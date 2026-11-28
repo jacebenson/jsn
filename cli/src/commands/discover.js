@@ -98,8 +98,9 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const items = indexedEntries(registry.entries).filter(({ entry }) => !table || entry.table === table);
   // An action the query names (its own name or alias, and no word outside its path) beats a partial
   // task phrase, unless more actions answer to that name than the list can show.
-  const named = items.filter(({ pathWords, ownNames }) => words.every(word => pathWords.has(word))
-    && ownNames.some(name => name.every(token => words.includes(token))));
+  const said = normalized.split(' ');
+  const named = items.filter(({ pathWords, ownNames }) => said.every(word => pathWords.has(word))
+    && ownNames.some(name => name.every(token => said.includes(token))));
   const outright = new Set(named.length <= limit ? named : []);
   for (const item of items) {
     const { entry } = item;
@@ -117,7 +118,7 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
     }
     for (const { task, phrases } of item.tasks) {
       const exact = phrases.some(phrase => phrase === normalized);
-      if (exact || phrases.some(matches)) add(exact ? 400 : 350, task.args || [], task.description, 'task');
+      if (exact || phrases.some(matches)) add(exact ? 400 : outright.has(item) ? 380 : 350, task.args || [], task.description, 'task');
     }
     for (const { example, text } of item.examples) {
       if (matches(text)) {
