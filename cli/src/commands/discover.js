@@ -99,7 +99,11 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
       add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
     } else if (matches(`${entry.group} ${entry.table}`)) add(50, [], entry.description, 'group');
   }
-  candidates.sort((a, b) => b.score - a.score || (a.invocation < b.invocation ? -1 : a.invocation > b.invocation ? 1 : 0));
+  // Equal scores go to the command whose registration matched in more places.
+  const places = new Map();
+  for (const { help } of candidates) places.set(help, (places.get(help) || 0) + 1);
+  candidates.sort((a, b) => b.score - a.score || places.get(b.help) - places.get(a.help)
+    || (a.invocation < b.invocation ? -1 : a.invocation > b.invocation ? 1 : 0));
   const seen = new Set();
   return candidates.filter(result => !seen.has(result.invocation) && seen.add(result.invocation))
     .slice(0, limit).map(({ score: _score, ...result }) => result);

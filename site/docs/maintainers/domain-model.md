@@ -397,7 +397,9 @@ root JSON registry; it is not a second command inventory or a mutation policy.
 `data.results` is an additive, deterministic action suggestion list, bounded to
 five results by default. Exact task phrases precede other task-word matches,
 registered examples, option help, action descriptions and broad group text.
-Equal scores sort by invocation. Human output shows these suggestions first;
+Equal scores go to the command whose registration matched in more places (task
+phrases, examples, options, its own help), then sort by invocation. Human
+output shows these suggestions first;
 exact-table searches also retain configured columns and view benefits.
 
 The adapter's opt-in `commandRegistry({ details: true })` walks visible nested
