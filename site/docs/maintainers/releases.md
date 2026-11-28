@@ -43,7 +43,7 @@ checkout's package version to match the channel's current npm tag.
 ## Publishing from the repository
 
 Package commands run in `cli/`; the repository root is private and must not be published.
-Production releases use the `Release production` GitHub Actions workflow with
+Production releases use the `Release: Cut Production Release (manual)` (`release-prod.yml`) GitHub Actions workflow with
 `patch`, `minor`, or `major`. The workflow tests and lints, bumps the version,
 pushes the commit and tag, dispatches npm publishing, and creates the GitHub release.
 Do not push release tags or publish locally as a substitute.

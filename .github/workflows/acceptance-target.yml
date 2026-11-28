@@ -1,4 +1,4 @@
-name: Acceptance target delivery
+name: "Internal: Acceptance Worker (called by Live Tests)"
 on:
   workflow_call:
     inputs:

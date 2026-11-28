@@ -67,8 +67,10 @@ const DISCOVERY_OWNED_ELSEWHERE = new Set(['auth', 'perf', 'skill', 'groupmember
 
 import { validateReadQuery, assertWriteQuery } from './query-validate.js';
 
+export const WRAPPED_HANDLER = Symbol('jsn.wrappedHandler');
+
 function wrap(handler) {
-  return async (argv) => {
+  const wrapped = async (argv) => {
     try {
       const app = argv.app;
       if (!app) {
@@ -100,6 +102,8 @@ function wrap(handler) {
       exitWithError(err, { app: argv.app, argv, identifier });
     }
   };
+  wrapped[WRAPPED_HANDLER] = true;
+  return wrapped;
 }
 
 export function buildCLI() {

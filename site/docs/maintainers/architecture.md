@@ -1102,7 +1102,7 @@ No live command or vendor trend is delivered in this slice. Integration with PR4
 
 ## Acceptance build identity
 
-The automatic Live acceptance results workflow tests the immutable source checkout selected by `github.sha`. It installs that checkout's CLI dependencies, stages the pinned scenario producer, and executes `cli/bin/jsn.js`. It does not install the npm dev channel.
+The automatic `Live Tests: Run Acceptance Suite` (`acceptance.yml`) workflow tests the immutable source checkout selected by `github.sha`. It installs that checkout's CLI dependencies, stages the pinned scenario producer, and executes `cli/bin/jsn.js`. It does not install the npm dev channel.
 
 The producer now reads `version --json` from the executable under test before running scenarios. Its complete version string is retained in the existing public `provenance.version` field. The source commit remains independent in `provenance.sourceSHA`. Workflow summaries explicitly identify the checkout, source commit and pinned harness commit. A checkout of package version `5.5.5` must not be relabeled `5.5.5-dev.197.1`.
 

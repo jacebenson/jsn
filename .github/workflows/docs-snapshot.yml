@@ -1,4 +1,4 @@
-name: Build documentation snapshot
+name: "Docs Index: Build SQLite Snapshot"
 on:
   schedule:
     - cron: '17 6 * * *'
