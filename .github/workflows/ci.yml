@@ -66,19 +66,57 @@ jobs:
         run: node .github/scripts/check-docs.mjs "$BASE_SHA"
 
   cli:
-    name: CLI tests
+    name: CLI tests (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.cli == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-2022]
+        include:
+          - os: ubuntu-latest
+            label: ubuntu
+            lane: suite
+            shard: 1/1
+            lint: true
+          - os: windows-2022
+            label: windows 1/4
+            lane: suite
+            shard: 1/4
+            lint: false
+          - os: windows-2022
+            label: windows 2/4
+            lane: suite
+            shard: 2/4
+            lint: false
+          - os: windows-2022
+            label: windows 3/4
+            lane: suite
+            shard: 3/4
+            lint: false
+          - os: windows-2022
+            label: windows 4/4
+            lane: suite
+            shard: 4/4
+            lint: false
+          - os: windows-2022
+            label: windows credentials
+            lane: windows-credentials
+            lint: false
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: cli
     steps:
       - uses: actions/checkout@v7
+      - name: Exclude ephemeral workspace and temp from Windows Defender scanning
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Skipping Defender exclusion: $($_.Exception.Message)"
+          }
       - uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
@@ -86,27 +124,31 @@ jobs:
           cache-dependency-path: cli/package-lock.json
       - run: npm ci
       - name: Native Windows Credential Manager (production discovery from PowerShell 7)
-        if: runner.os == 'Windows'
+        if: matrix.lane == 'windows-credentials'
         shell: pwsh
         env:
           JSN_REQUIRE_WINDOWS_CREDENTIAL_TEST: '1'
           JSN_TEST_WINDOWS_POWERSHELL: default
         run: node --test test/windows-credential-native.test.js
       - name: Native Windows Credential Manager (Windows PowerShell 5.1)
-        if: runner.os == 'Windows'
+        if: matrix.lane == 'windows-credentials'
         env:
           JSN_REQUIRE_WINDOWS_CREDENTIAL_TEST: '1'
           JSN_TEST_WINDOWS_POWERSHELL: powershell.exe
         run: node --test test/windows-credential-native.test.js
       - name: Native Windows Credential Manager (PowerShell 7)
-        if: runner.os == 'Windows'
+        if: matrix.lane == 'windows-credentials'
         env:
           JSN_REQUIRE_WINDOWS_CREDENTIAL_TEST: '1'
           JSN_TEST_WINDOWS_POWERSHELL: pwsh.exe
         run: node --test test/windows-credential-native.test.js
-      - run: npm test
-      - run: npm run lint
+      - name: Run CLI test suite
+        if: matrix.lane == 'suite'
+        run: npm test -- --test-shard=${{ matrix.shard }}
+      - if: matrix.lint
+        run: npm run lint
       - name: Verify npm package contents
+        if: matrix.lint
         run: npm pack --dry-run
 
   workflows:
