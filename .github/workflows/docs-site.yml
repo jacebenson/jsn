@@ -1,4 +1,4 @@
-name: Documentation site
+name: "Internal: Rails Site Tests (called by CI)"
 # CI owns automatic path selection. Manual runs remain available for diagnosis.
 on:
   workflow_call:
