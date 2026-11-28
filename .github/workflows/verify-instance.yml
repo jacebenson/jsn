@@ -1,4 +1,4 @@
-name: Verify selected instance
+name: "Live Tests: Check Instance Auth (manual)"
 
 on:
   workflow_dispatch:
