@@ -157,6 +157,7 @@ test('an action the query names outright ranks above partial task phrases and be
       .command({ command: 'show <id>', aliases: ['giz'], describe: 'Print one', handler() {} })
       .command({ command: 'purge-all', describe: 'Drop the lot', handler() {} })
       .command({ command: 'stock', describe: 'Stock tools', builder: z => z.command({ command: 'count', describe: 'Count stock', handler() {} }) }) })
+    .command({ command: 'release <id>', describe: 'Ship it', handler() {} })
     .command({ command: 'notes', describe: 'Notes', discoveryTasks: [
       { phrases: ['hold', 'release the gadgets note', 'free text', 'gizmo note', 'purge note', 'stock note'], args: [], description: 'Write notes' }], handler() {} });
   const first = query => ranked(cli, query)[0].invocation;
@@ -165,8 +166,9 @@ test('an action the query names outright ranks above partial task phrases and be
   assert.equal(first('purge all'), 'jsn gadgets purge-all');
   // A named action's own task phrase leads its bare form.
   assert.equal(ranked(cli, 'hold')[1].invocation, 'jsn gadgets hold <id> --plan');
-  // A top-level command is never named, because root help lists it.
+  // A top-level command, which root help lists, is named only beside a group's action.
   assert.equal(first('notes'), 'jsn gadgets hold <id> --plan');
+  assert.equal(ranked(cli, 'release')[1].invocation, 'jsn release <id>');
   // An exact phrase, a group name no action shares, part of a name, and any word outside the path, filler included, leave the phrase first.
   for (const query of ['hold', 'gizmo', 'stock', 'purge', 'release note', 'gadget release', 'release the gadgets']) assert.equal(first(query), 'jsn notes', query);
 });

@@ -83,7 +83,7 @@ function indexedEntries(entries) {
       })),
     actionText: normalize(`${entry.path.join(' ')} ${entry.aliases.join(' ')} ${entry.description}`),
     pathWords: new Set(normalize(`${entry.path.join(' ')} ${entry.aliases.join(' ')}`).split(' ')),
-    ownNames: entry.parent || entry.path.length < 2 ? [] : entry.names.map(name => normalize(name).split(' ')),
+    ownNames: entry.parent ? [] : entry.names.map(name => normalize(name).split(' ')),
     groupText: normalize(`${entry.group} ${entry.table}`),
   }));
   normalizedRegistryCache.set(entries, indexed);
@@ -96,12 +96,12 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const matches = normalizedText => words.length > 0 && words.every(word => normalizedText.includes(word));
   const candidates = [];
   const items = indexedEntries(registry.entries).filter(({ entry }) => !table || entry.table === table);
-  // A group's action that the query names (its own name or alias, and no word outside its path) beats a partial task
-  // phrase, unless more actions answer to that name than the list can show. Root help lists top-level commands.
+  // An action the query names (its own name or alias, and no word outside its path and aliases) beats a partial task
+  // phrase, unless more answer to that name than the list can show or only a top-level command does: root help lists it.
   const said = normalized.split(' ');
   const named = items.filter(({ pathWords, ownNames }) => said.every(word => pathWords.has(word))
     && ownNames.some(name => name.every(token => said.includes(token))));
-  const outright = new Set(named.length <= limit ? named : []);
+  const outright = new Set(named.length <= limit && named.some(({ entry }) => entry.path.length > 1) ? named : []);
   for (const item of items) {
     const { entry } = item;
     const add = (score, suffix, description, match) => {
@@ -166,7 +166,7 @@ export function discoverCmd(wrap, getRegistry) {
         '  Rich request views (attachments and variables): jsn requests show --help',
         '  Raw endpoints when needed: jsn rest --help',
         'Generic records supports any accessible table; specialized commands provide configured defaults and table-specific behavior.',
-        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, then a subcommand named outright, with stable ties and at most 5 results, one per command before any repeats.',
+        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, then an action named outright, with stable ties and at most 5 results, one per command before any repeats.',
         'Suggestions never run commands. Replace every <placeholder> before use; discovery does not infer record IDs or authorize writes.',
         'Compatibility: data.commands retains legacy unranked group matching unchanged. Additive data.results contains ranked action suggestions.',
         'Use --json --get data.results for ranked suggestions, or --json --get data.commands for legacy matches.',
