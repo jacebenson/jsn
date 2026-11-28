@@ -148,6 +148,15 @@ test('equal scores go to the command whose registration matched in more places b
   assert.deepEqual(ranked(make(true), 'rotate keys').map(result => result.invocation), invocations);
 });
 
+test('each command gets one result before any command gets a second', () => {
+  const cli = yargs();
+  cli.command({ command: 'apple', describe: 'Fruit', builder: y => y.option('one', { type: 'boolean', describe: 'rotate keys' })
+    .option('two', { type: 'boolean', describe: 'rotate keys' }), handler() {} });
+  cli.command({ command: 'zebra', describe: 'Other', builder: y => y.option('now', { type: 'boolean', describe: 'rotate keys' }), handler() {} });
+  assert.deepEqual(ranked(cli, 'rotate keys', { limit: 2 }).map(result => result.invocation), ['jsn apple --one', 'jsn zebra --now']);
+  assert.deepEqual(ranked(cli, 'rotate keys').map(result => result.invocation), ['jsn apple --one', 'jsn zebra --now', 'jsn apple --two']);
+});
+
 // The real parser validates paths, choices and missing arguments. Replace only
 // handlers/middleware in this fixture so none of the suggested operations run.
 async function intercepted(cli, result) {

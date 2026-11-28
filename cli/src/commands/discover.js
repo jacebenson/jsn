@@ -104,9 +104,13 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   for (const { help } of candidates) places.set(help, (places.get(help) || 0) + 1);
   candidates.sort((a, b) => b.score - a.score || places.get(b.help) - places.get(a.help)
     || (a.invocation < b.invocation ? -1 : a.invocation > b.invocation ? 1 : 0));
-  const seen = new Set();
-  return candidates.filter(result => !seen.has(result.invocation) && seen.add(result.invocation))
-    .slice(0, limit).map(({ score: _score, ...result }) => result);
+  // Each command's best suggestion comes before any command's second one.
+  const seen = new Set(), commands = new Set(), first = [], later = [];
+  for (const result of candidates) if (!seen.has(result.invocation) && seen.add(result.invocation)) {
+    (commands.has(result.help) ? later : first).push(result);
+    commands.add(result.help);
+  }
+  return [...first, ...later].slice(0, limit).map(({ score: _score, ...result }) => result);
 }
 
 export function discoverCmd(wrap, getRegistry) {
@@ -125,7 +129,7 @@ export function discoverCmd(wrap, getRegistry) {
         '  Rich request views (attachments and variables): jsn requests show --help',
         '  Raw endpoints when needed: jsn rest --help',
         'Generic records supports any accessible table; specialized commands provide configured defaults and table-specific behavior.',
-        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, with stable ties and at most 5 results.',
+        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, with stable ties and at most 5 results, one per command before any repeats.',
         'Suggestions never run commands. Replace every <placeholder> before use; discovery does not infer record IDs or authorize writes.',
         'Compatibility: data.commands retains legacy unranked group matching unchanged. Additive data.results contains ranked action suggestions.',
         'Use --json --get data.results for ranked suggestions, or --json --get data.commands for legacy matches.',
