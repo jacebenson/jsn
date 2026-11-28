@@ -137,13 +137,14 @@ test('equal scores go to the command whose registration matched in more places b
     const cli = yargs();
     const commands = [
       { command: 'apple', describe: 'Fruit', builder: y => y.option('fresh', { type: 'boolean', describe: 'rotate keys' }), handler() {} },
+      { command: 'mango', describe: 'Fruit', builder: y => y.option('ripe', { type: 'boolean', describe: 'rotate keys' }), handler() {} },
       { command: 'zebra', describe: 'Rotate keys', builder: y => y.option('now', { type: 'boolean', describe: 'rotate keys' }), handler() {} },
     ];
     for (const command of reverse ? commands.reverse() : commands) cli.command(command);
     return cli;
   };
   const invocations = ranked(make(false), 'rotate keys').map(result => result.invocation);
-  assert.deepEqual(invocations, ['jsn zebra --now', 'jsn apple --fresh', 'jsn zebra']);
+  assert.deepEqual(invocations, ['jsn zebra --now', 'jsn apple --fresh', 'jsn mango --ripe', 'jsn zebra']);
   assert.deepEqual(ranked(make(true), 'rotate keys').map(result => result.invocation), invocations);
 });
 
