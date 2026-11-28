@@ -9,7 +9,25 @@ const read = (name) => load(fs.readFileSync(new URL(`.github/workflows/${name}.y
 const workflows = Object.fromEntries(['ci', 'docs-site', 'docs-snapshot', 'promote-main-to-dev', 'publish-dev', 'publish-prod', 'release-prod'].map(name => [name, read(name)]));
 const commands = job => job.steps.filter(step => step.run).map(step => step.run).join('\n');
 
+const MASKED_VERIFICATION_STEP = /(?:^|[;&\n])\s*(?:npm\s+(?:--prefix\s+\S+\s+)?(?:test|run\s+(?:lint|test(?::\S+)?))|node\s+[^\n]*--test\b)[^\n]*(?:\|\s*(?:grep|head|tail|sed|awk|tee|cat)\b|\|\|\s*(?:true|:)\b)/m;
+
+function validateVerificationExitStatus(w) {
+  for (const [workflowName, workflow] of Object.entries(w)) {
+    for (const [jobName, job] of Object.entries(workflow.jobs || {})) {
+      for (const step of job.steps || []) {
+        if (!step.run) continue;
+        assert.doesNotMatch(
+          step.run,
+          MASKED_VERIFICATION_STEP,
+          `${workflowName}.${jobName} step "${step.name || '(unnamed)'}" must not mask test/lint exit status`,
+        );
+      }
+    }
+  }
+}
+
 function validate(w) {
+  validateVerificationExitStatus(w);
   const ci = w.ci;
   assert.equal(ci.concurrency.group, 'ci-${{ github.event.pull_request.number || github.run_id }}');
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
@@ -65,6 +83,8 @@ test('workflow guards reject regressions and pass after restoration', () => {
     w => { w['docs-site'].jobs.site.steps = w['docs-site'].jobs.site.steps.filter(step => !step.run?.includes('test/markdown.test.mjs')); },
     w => { w['publish-dev'].jobs.publish.environment = 'prod'; },
     w => { w['release-prod'].on.push = {}; },
+    w => { w.ci.jobs.cli.steps = [...w.ci.jobs.cli.steps, { name: 'masked', run: 'npm test | tail -n 20' }]; },
+    w => { w.ci.jobs.cli.steps = [...w.ci.jobs.cli.steps, { name: 'swallowed', run: 'npm run lint || true' }]; },
   ];
   for (const mutate of mutations) {
     const changed = structuredClone(workflows);
@@ -72,4 +92,13 @@ test('workflow guards reject regressions and pass after restoration', () => {
     assert.throws(() => validate(changed), assert.AssertionError);
     validate(workflows);
   }
+});
+
+test('.coderabbit.yaml parses cleanly and stays in low-noise review mode', () => {
+  const config = load(fs.readFileSync(new URL('.coderabbit.yaml', root), 'utf8'));
+  assert.equal(config.reviews.profile, 'quiet');
+  assert.equal(config.reviews.auto_review.auto_incremental_review, false);
+  assert.equal(config.chat.auto_reply, false);
+  assert.equal(config.reviews.tools.eslint.enabled, false);
+  assert.equal(config.reviews.tools.markdownlint.enabled, false);
 });
