@@ -395,14 +395,15 @@ root JSON registry; it is not a second command inventory or a mutation policy.
 
 `data.commands` retains the original unranked group matching and object shape.
 `data.results` is an additive, deterministic action suggestion list, bounded to
-five results by default. Exact task phrases come first, then an action the
-query names, then other task-word matches, registered examples, option help,
-action descriptions and broad group text. A query names an action when it holds
-the whole of the action's own name or one of its aliases and no word, filler
-included, outside the action's path and aliases; when more actions share that
-name than the list can show, it names none of them. A named action's own task
-phrases come before its bare form. Groups are never named, so a group's name
-alone can name another group's action: `events` names `midservers events`.
+five results by default. Exact task phrases come first, then a group's action
+that the query names, then other task-word matches, registered examples, option
+help, action descriptions and broad group text. A query names an action when it
+holds the whole of the action's own name or one of its aliases and no word,
+filler included, outside the action's path and aliases; when more actions share
+that name than the list can show, it names none of them. A named action's own
+task phrases come before its bare form. Groups are never named, and neither is a
+top-level command, which root help already lists. A group's name can still name
+another group's action: `events` names `midservers events`.
 Equal scores go to the command whose registration matched in more places: one
 for each matching task, example and option, and one for its own path, aliases
 and description or, failing those, its group or table. Remaining ties sort by

@@ -153,19 +153,22 @@ test('an action the query names outright ranks above partial task phrases and be
     .command({ command: 'gadgets', aliases: ['gizmo'], describe: 'Gadget tools', builder: y => y
       .command({ command: 'release <id>', aliases: ['free'], describe: 'Let a gadget go', handler() {} })
       .command({ command: 'hold <id>', describe: 'Keep a gadget', builder: y => y.option('plan', { type: 'boolean', describe: 'Count first' }),
-        discoveryTasks: [{ phrases: ['hold cost'], args: ['--plan'], description: 'Count first' }], handler() {} })
+        discoveryTasks: [{ phrases: ['hold cost', 'keep notes'], args: ['--plan'], description: 'Count first' }], handler() {} })
       .command({ command: 'show <id>', aliases: ['giz'], describe: 'Print one', handler() {} })
-      .command({ command: 'purge-all', describe: 'Drop the lot', handler() {} }) })
+      .command({ command: 'purge-all', describe: 'Drop the lot', handler() {} })
+      .command({ command: 'stock', describe: 'Stock tools', builder: z => z.command({ command: 'count', describe: 'Count stock', handler() {} }) }) })
     .command({ command: 'notes', describe: 'Notes', discoveryTasks: [
-      { phrases: ['hold', 'release the gadgets note', 'free text', 'gizmo note', 'purge note'], args: [], description: 'Write notes' }], handler() {} });
+      { phrases: ['hold', 'release the gadgets note', 'free text', 'gizmo note', 'purge note', 'stock note'], args: [], description: 'Write notes' }], handler() {} });
   const first = query => ranked(cli, query)[0].invocation;
   for (const query of ['release', 'free', 'gadgets release', 'gizmo free']) assert.equal(first(query), 'jsn gadgets release <id>', query);
   for (const query of ['gadgets show', 'show gadgets']) assert.equal(first(query), 'jsn gadgets show <id>', query);
   assert.equal(first('purge all'), 'jsn gadgets purge-all');
   // A named action's own task phrase leads its bare form.
   assert.equal(ranked(cli, 'hold')[1].invocation, 'jsn gadgets hold <id> --plan');
+  // A top-level command is never named, because root help lists it.
+  assert.equal(first('notes'), 'jsn gadgets hold <id> --plan');
   // An exact phrase, a group name no action shares, part of a name, and any word outside the path, filler included, leave the phrase first.
-  for (const query of ['hold', 'gizmo', 'purge', 'release note', 'gadget release', 'release the gadgets']) assert.equal(first(query), 'jsn notes', query);
+  for (const query of ['hold', 'gizmo', 'stock', 'purge', 'release note', 'gadget release', 'release the gadgets']) assert.equal(first(query), 'jsn notes', query);
 });
 
 test('a name more actions share than the list can show names none of them', () => {
