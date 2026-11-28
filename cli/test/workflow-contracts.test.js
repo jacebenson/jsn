@@ -31,7 +31,21 @@ function validate(w) {
   const ci = w.ci;
   assert.equal(ci.concurrency.group, 'ci-${{ github.event.pull_request.number || github.run_id }}');
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
-  assert.deepEqual(ci.jobs.cli.strategy.matrix.os, ['ubuntu-latest', 'windows-2022']);
+  const cliMatrix = ci.jobs.cli.strategy.matrix.include;
+  assert.ok(Array.isArray(cliMatrix), 'ci.jobs.cli must define matrix.include entries');
+  const ubuntuSuites = cliMatrix.filter(entry => entry.os === 'ubuntu-latest' && entry.lane === 'suite');
+  assert.deepEqual(ubuntuSuites.map(entry => entry.shard), ['1/1']);
+  assert.ok(ubuntuSuites.some(entry => entry.lint === true), 'Ubuntu suite must run lint and pack');
+  const windowsShards = cliMatrix.filter(entry => entry.os === 'windows-2022' && entry.lane === 'suite').map(entry => entry.shard);
+  assert.ok(windowsShards.length >= 1, 'Windows suite must run at least one shard');
+  const expectedWindowsShards = Array.from({ length: windowsShards.length }, (_, i) => `${i + 1}/${windowsShards.length}`);
+  assert.deepEqual(windowsShards, expectedWindowsShards, 'Windows shards must form a complete 1/N..N/N set');
+  assert.ok(
+    cliMatrix.some(entry => entry.os === 'windows-2022' && entry.lane === 'windows-credentials'),
+    'Windows native credential manager lane must be present in ci.jobs.cli',
+  );
+  assert.match(commands(ci.jobs.cli), /npm test -- --test-shard=\$\{\{ matrix\.shard \}\}/);
+  assert.match(commands(ci.jobs.cli), /node --test test\/windows-credential-native\.test\.js/);
   // The Keychain backend (#571) can only be verified against a real
   // /usr/bin/security, so macOS gets a scoped job rather than the full suite,
   // which is not macOS-clean yet. The repository is public: the runner is free.
@@ -85,6 +99,8 @@ test('workflow guards reject regressions and pass after restoration', () => {
     w => { w['release-prod'].on.push = {}; },
     w => { w.ci.jobs.cli.steps = [...w.ci.jobs.cli.steps, { name: 'masked', run: 'npm test | tail -n 20' }]; },
     w => { w.ci.jobs.cli.steps = [...w.ci.jobs.cli.steps, { name: 'swallowed', run: 'npm run lint || true' }]; },
+    w => { w.ci.jobs.cli.strategy.matrix.include = w.ci.jobs.cli.strategy.matrix.include.filter(e => e.shard !== '4/4'); },
+    w => { w.ci.jobs.cli.strategy.matrix.include = w.ci.jobs.cli.strategy.matrix.include.filter(e => e.lane !== 'windows-credentials'); },
   ];
   for (const mutate of mutations) {
     const changed = structuredClone(workflows);
