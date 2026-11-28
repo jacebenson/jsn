@@ -8,7 +8,7 @@ import assert from 'node:assert';
 
 // Importing cli.js runs buildCLI() at module scope, which runs every command
 // factory — that is what populates the capability registry.
-import '../src/cli.js';
+import { buildCLI, WRAPPED_HANDLER } from '../src/cli.js';
 import {
   collectCapabilities,
   mutationPaths,
@@ -132,4 +132,27 @@ it('suppresses the old instance header for auth/setup without disabling daily ch
     assert.ok(!dailyCheckSkipCommands().has(command));
   }
   assert.ok(!contextHeaderSkipCommands().has('incidents'));
+});
+
+// Architectural invariant (AGENTS.md): every executable leaf handler must go
+// through wrap(handler) so mutation-context guards, impersonation checks,
+// query validation, and unified JSON error envelopes cannot be bypassed.
+it('routes every registered leaf command handler through wrap(handler)', () => {
+  const cli = buildCLI();
+  const unwrapped = [];
+  let leafCount = 0;
+
+  function walk(node, trail) {
+    node.build();
+    const handler = node.definition.handler;
+    if (typeof handler === 'function' && node.children.length === 0) {
+      leafCount++;
+      if (handler[WRAPPED_HANDLER] !== true) unwrapped.push(trail.join(' '));
+    }
+    for (const child of node.children) walk(child, [...trail, child.name]);
+  }
+
+  for (const child of cli.root.children) walk(child, [child.name]);
+  assert.ok(leafCount > 0, 'expected registered leaf command handlers');
+  assert.deepStrictEqual(unwrapped, [], `unwrapped leaf command handlers bypass wrap(): ${unwrapped.join(', ')}`);
 });

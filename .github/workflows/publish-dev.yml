@@ -1,4 +1,4 @@
-name: Publish dev channel
+name: "Release (auto): Publish npm @dev"
 
 on:
   push:

@@ -1,4 +1,4 @@
-name: Live acceptance results
+name: "Live Tests: Run Acceptance Suite"
 on:
   push:
     branches: [main]

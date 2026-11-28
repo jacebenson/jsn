@@ -1026,7 +1026,7 @@ npm test
 npm run lint
 ```
 
-Releases run from the GitHub Actions workflow. Dispatch `Release production` with `patch`, `minor`, or `major`. The workflow tests and lints the repo, bumps the version, pushes the commit and tag, dispatches the npm publish workflow, and creates the GitHub release.
+Releases run from the GitHub Actions workflow. Dispatch `Release: Cut Production Release (manual)` (`release-prod.yml`) with `patch`, `minor`, or `major`. The workflow tests and lints the repo, bumps the version, pushes the commit and tag, dispatches the npm publish workflow, and creates the GitHub release.
 
 ## License
 

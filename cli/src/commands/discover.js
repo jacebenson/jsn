@@ -61,12 +61,40 @@ function invocationArgs(entry, suffix) {
   return [...entry.path, ...positional, ...flags];
 }
 
+const normalizedRegistryCache = new WeakMap();
+
+function indexedEntries(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  let indexed = normalizedRegistryCache.get(entries);
+  if (indexed) return indexed;
+  indexed = entries.map(entry => ({
+    entry,
+    tasks: entry.tasks
+      .filter(task => !task.hidden)
+      .map(task => ({ task, phrases: task.phrases.map(normalize) })),
+    examples: entry.examples
+      .filter(example => !example.hidden)
+      .map(example => ({ example, text: normalize(`${example.description} ${(example.args || []).join(' ')}`) })),
+    options: entry.parent
+      ? []
+      : entry.options.map(option => ({
+        option,
+        text: normalize(`${option.name} ${[].concat(option.alias || []).join(' ')} ${option.describe || option.description || ''}`),
+      })),
+    actionText: normalize(`${entry.path.join(' ')} ${entry.aliases.join(' ')} ${entry.description}`),
+    groupText: normalize(`${entry.group} ${entry.table}`),
+  }));
+  normalizedRegistryCache.set(entries, indexed);
+  return indexed;
+}
+
 export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 } = {}) {
   const normalized = normalize(query);
   const words = normalized.split(' ').filter(word => word && !filler.has(word));
-  const matches = text => words.length > 0 && words.every(word => normalize(text).includes(word));
+  const matches = normalizedText => words.length > 0 && words.every(word => normalizedText.includes(word));
   const candidates = [];
-  for (const entry of registry.entries || []) {
+  for (const item of indexedEntries(registry.entries)) {
+    const { entry } = item;
     if (table && entry.table !== table) continue;
     const add = (score, suffix, description, match) => {
       const args = invocationArgs(entry, suffix);
@@ -80,26 +108,30 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
       if (entry.path.length === 1) add(1, [], entry.description, 'group');
       continue;
     }
-    for (const task of entry.tasks) {
-      const exact = task.phrases.some(phrase => normalize(phrase) === normalized);
-      if (!task.hidden && (exact || task.phrases.some(matches))) add(exact ? 400 : 350, task.args || [], task.description, 'task');
+    for (const { task, phrases } of item.tasks) {
+      const exact = phrases.some(phrase => phrase === normalized);
+      if (exact || phrases.some(matches)) add(exact ? 400 : 350, task.args || [], task.description, 'task');
     }
-    for (const example of entry.examples) {
-      if (!example.hidden && matches(`${example.description} ${(example.args || []).join(' ')}`)) {
+    for (const { example, text } of item.examples) {
+      if (matches(text)) {
         add(275, example.args || [], example.description, 'example');
       }
     }
-    if (!entry.parent) for (const option of entry.options) {
-      if (matches(`${option.name} ${[].concat(option.alias || []).join(' ')} ${option.describe || option.description || ''}`)) {
+    for (const { option, text } of item.options) {
+      if (matches(text)) {
         add(250, [`--${option.token || option.name}`, ...(option.type && option.type !== 'boolean' ? [`<${option.name}>`] : [])],
           option.describe || option.description || entry.description, 'option');
       }
     }
-    if (matches(`${entry.path.join(' ')} ${entry.aliases.join(' ')} ${entry.description}`)) {
+    if (matches(item.actionText)) {
       add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
-    } else if (matches(`${entry.group} ${entry.table}`)) add(50, [], entry.description, 'group');
+    } else if (matches(item.groupText)) add(50, [], entry.description, 'group');
   }
-  candidates.sort((a, b) => b.score - a.score || (a.invocation < b.invocation ? -1 : a.invocation > b.invocation ? 1 : 0));
+  // Equal scores go to the command whose registration matched in more places.
+  const places = new Map();
+  for (const { help } of candidates) places.set(help, (places.get(help) || 0) + 1);
+  candidates.sort((a, b) => b.score - a.score || places.get(b.help) - places.get(a.help)
+    || (a.invocation < b.invocation ? -1 : a.invocation > b.invocation ? 1 : 0));
   const seen = new Set();
   return candidates.filter(result => !seen.has(result.invocation) && seen.add(result.invocation))
     .slice(0, limit).map(({ score: _score, ...result }) => result);
