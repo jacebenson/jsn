@@ -378,7 +378,7 @@ export class LocalCLI {
           ...position, ...node.positionals.get(position.name), name: position.name,
         }));
         registry.entries.push({
-          path, aliases: [...aliases, ...node.aliases],
+          path, names: [node.name, ...node.aliases], aliases: [...aliases, ...node.aliases],
           description: node.definition.describe || '',
           group: nodes[0].definition.describe || '',
           table: nodes[0].definition.discovery?.table || '',

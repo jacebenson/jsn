@@ -148,6 +148,31 @@ test('equal scores go to the command whose registration matched in more places b
   assert.deepEqual(ranked(make(true), 'rotate keys').map(result => result.invocation), invocations);
 });
 
+test('an action the query names outright ranks above partial task phrases and below exact ones', () => {
+  const cli = yargs()
+    .command({ command: 'gadgets', aliases: ['gizmo'], describe: 'Gadget tools', builder: y => y
+      .command({ command: 'release <id>', aliases: ['free'], describe: 'Let a gadget go', handler() {} })
+      .command({ command: 'hold <id>', describe: 'Keep a gadget', handler() {} })
+      .command({ command: 'purge-all', describe: 'Drop the lot', handler() {} }) })
+    .command({ command: 'notes', describe: 'Notes', discoveryTasks: [
+      { phrases: ['hold', 'release note draft', 'free text', 'gizmo note', 'purge note'], args: [], description: 'Write notes' }], handler() {} });
+  const first = query => ranked(cli, query)[0].invocation;
+  for (const query of ['release', 'free', 'gadgets release', 'gizmo free']) assert.equal(first(query), 'jsn gadgets release <id>', query);
+  assert.equal(first('purge all'), 'jsn gadgets purge-all');
+  // An exact phrase, the group alone, part of a hyphenated name, and a word outside the path all leave the phrase first.
+  for (const query of ['hold', 'gizmo', 'purge', 'release note']) assert.equal(first(query), 'jsn notes', query);
+});
+
+test('a name more actions share than the list can show names none of them', () => {
+  const cli = yargs().command({ command: 'notes', describe: 'Notes', discoveryTasks: [{ phrases: ['sweep note'], args: [], description: 'Write notes' }], handler() {} });
+  const add = command => cli.command({ command, describe: 'Tree', builder: y => y.command({ command: 'sweep', describe: 'Tidy up', handler() {} }) });
+  ['ash', 'elm', 'fir', 'oak', 'pine'].forEach(add);
+  assert.equal(ranked(cli, 'sweep')[0].invocation, 'jsn ash sweep');
+  add('yew');
+  assert.equal(ranked(cli, 'sweep')[0].invocation, 'jsn notes');
+  assert.equal(ranked(cli, 'sweep', { limit: 6 })[0].invocation, 'jsn ash sweep');
+});
+
 test('each command gets one result before any command gets a second', () => {
   const cli = yargs();
   cli.command({ command: 'apple', describe: 'Fruit', builder: y => y.option('one', { type: 'boolean', describe: 'rotate keys' })

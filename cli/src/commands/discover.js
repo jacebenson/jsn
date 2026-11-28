@@ -82,6 +82,8 @@ function indexedEntries(entries) {
         text: normalize(`${option.name} ${[].concat(option.alias || []).join(' ')} ${option.describe || option.description || ''}`),
       })),
     actionText: normalize(`${entry.path.join(' ')} ${entry.aliases.join(' ')} ${entry.description}`),
+    pathWords: new Set(normalize(`${entry.path.join(' ')} ${entry.aliases.join(' ')}`).split(' ')),
+    ownNames: entry.parent ? [] : entry.names.map(name => normalize(name).split(' ')),
     groupText: normalize(`${entry.group} ${entry.table}`),
   }));
   normalizedRegistryCache.set(entries, indexed);
@@ -93,9 +95,14 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const words = normalized.split(' ').filter(word => word && !filler.has(word));
   const matches = normalizedText => words.length > 0 && words.every(word => normalizedText.includes(word));
   const candidates = [];
-  for (const item of indexedEntries(registry.entries)) {
+  const items = indexedEntries(registry.entries).filter(({ entry }) => !table || entry.table === table);
+  // An action the query names (its own name or alias, and no word outside its path) beats a partial
+  // task phrase, unless more actions answer to that name than the list can show.
+  const named = items.filter(({ pathWords, ownNames }) => words.every(word => pathWords.has(word))
+    && ownNames.some(name => name.every(token => words.includes(token))));
+  const outright = new Set(named.length <= limit ? named : []);
+  for (const item of items) {
     const { entry } = item;
-    if (table && entry.table !== table) continue;
     const add = (score, suffix, description, match) => {
       const args = invocationArgs(entry, suffix);
       if (!args) return;
@@ -123,7 +130,8 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
           option.describe || option.description || entry.description, 'option');
       }
     }
-    if (matches(item.actionText)) {
+    if (outright.has(item)) add(375, [], entry.description, 'action');
+    else if (matches(item.actionText)) {
       add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
     } else if (matches(item.groupText)) add(50, [], entry.description, 'group');
   }
@@ -157,7 +165,7 @@ export function discoverCmd(wrap, getRegistry) {
         '  Rich request views (attachments and variables): jsn requests show --help',
         '  Raw endpoints when needed: jsn rest --help',
         'Generic records supports any accessible table; specialized commands provide configured defaults and table-specific behavior.',
-        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, with stable ties and at most 5 results, one per command before any repeats.',
+        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, then an action named outright, with stable ties and at most 5 results, one per command before any repeats.',
         'Suggestions never run commands. Replace every <placeholder> before use; discovery does not infer record IDs or authorize writes.',
         'Compatibility: data.commands retains legacy unranked group matching unchanged. Additive data.results contains ranked action suggestions.',
         'Use --json --get data.results for ranked suggestions, or --json --get data.commands for legacy matches.',
