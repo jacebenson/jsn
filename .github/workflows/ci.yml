@@ -74,10 +74,15 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            label: ubuntu
+            label: ubuntu 1/2
             lane: suite
-            shard: 1/1
+            shard: 1/2
             lint: true
+          - os: ubuntu-latest
+            label: ubuntu 2/2
+            lane: suite
+            shard: 2/2
+            lint: false
           - os: windows-2022
             label: windows 1/4
             lane: suite

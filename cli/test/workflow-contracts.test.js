@@ -33,13 +33,17 @@ function validate(w) {
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   const cliMatrix = ci.jobs.cli.strategy.matrix.include;
   assert.ok(Array.isArray(cliMatrix), 'ci.jobs.cli must define matrix.include entries');
-  const ubuntuSuites = cliMatrix.filter(entry => entry.os === 'ubuntu-latest' && entry.lane === 'suite');
-  assert.deepEqual(ubuntuSuites.map(entry => entry.shard), ['1/1']);
+  const assertCompleteShards = (os) => {
+    const entries = cliMatrix.filter(entry => entry.os === os && entry.lane === 'suite');
+    const shards = entries.map(entry => entry.shard);
+    assert.ok(shards.length >= 1, `${os} suite must run at least one shard`);
+    const expected = Array.from({ length: shards.length }, (_, i) => `${i + 1}/${shards.length}`);
+    assert.deepEqual(shards, expected, `${os} shards must form a complete 1/N..N/N set`);
+    return entries;
+  };
+  const ubuntuSuites = assertCompleteShards('ubuntu-latest');
   assert.ok(ubuntuSuites.some(entry => entry.lint === true), 'Ubuntu suite must run lint and pack');
-  const windowsShards = cliMatrix.filter(entry => entry.os === 'windows-2022' && entry.lane === 'suite').map(entry => entry.shard);
-  assert.ok(windowsShards.length >= 1, 'Windows suite must run at least one shard');
-  const expectedWindowsShards = Array.from({ length: windowsShards.length }, (_, i) => `${i + 1}/${windowsShards.length}`);
-  assert.deepEqual(windowsShards, expectedWindowsShards, 'Windows shards must form a complete 1/N..N/N set');
+  assertCompleteShards('windows-2022');
   assert.ok(
     cliMatrix.some(entry => entry.os === 'windows-2022' && entry.lane === 'windows-credentials'),
     'Windows native credential manager lane must be present in ci.jobs.cli',
@@ -99,6 +103,7 @@ test('workflow guards reject regressions and pass after restoration', () => {
     w => { w['release-prod'].on.push = {}; },
     w => { w.ci.jobs.cli.steps = [...w.ci.jobs.cli.steps, { name: 'masked', run: 'npm test | tail -n 20' }]; },
     w => { w.ci.jobs.cli.steps = [...w.ci.jobs.cli.steps, { name: 'swallowed', run: 'npm run lint || true' }]; },
+    w => { w.ci.jobs.cli.strategy.matrix.include = w.ci.jobs.cli.strategy.matrix.include.filter(e => e.shard !== '2/2'); },
     w => { w.ci.jobs.cli.strategy.matrix.include = w.ci.jobs.cli.strategy.matrix.include.filter(e => e.shard !== '4/4'); },
     w => { w.ci.jobs.cli.strategy.matrix.include = w.ci.jobs.cli.strategy.matrix.include.filter(e => e.lane !== 'windows-credentials'); },
   ];
