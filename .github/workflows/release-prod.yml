@@ -1,4 +1,4 @@
-name: Release production
+name: "Release: Cut Production Release (manual)"
 
 on:
   workflow_dispatch:
