@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { buildCLI } from '../src/cli.js';
-import { discoverCommands } from '../src/commands/discover.js';
+import { discoverCommands, rankedDiscoveries } from '../src/commands/discover.js';
 import { buildDevCmd } from '../src/commands/_generic.js';
 import { buildRecordProfile } from '../src/record-profiles.js';
 
@@ -43,6 +43,27 @@ test('CLI discovery supports JSON, extraction, text, exact table filtering and c
   assert.match(run('discover', '--table', 'x_unknown', '--markdown'), /jsn records list --help/);
   assert.match(run('discover', '--help'), /Cross-table tasks: jsn records list --table task/);
   assert.match(run('discover', '--help'), /jsn rest --help/);
+});
+
+test('--table alone also finds the families that declare that table', () => {
+  const registry = buildCLI().commandRegistry({ details: true });
+  const families = table => rankedDiscoveries(registry, { table, limit: 99 }).map(result => result.invocation);
+  assert.deepEqual(families('sys_user'), ['jsn users --help']);
+  assert.deepEqual(families('sysevent_email_action'), ['jsn notifications --help']);
+  // A family that picks its table by subcommand answers for each of them.
+  assert.deepEqual(families('sys_hub_flow'), ['jsn flows --help']);
+  assert.deepEqual(families('sys_flow_context'), ['jsn flows --help']);
+  assert.deepEqual(families('sys_audit_delete'), ['jsn records --help']);
+  assert.deepEqual(families('incident'), ['jsn incidents --help']);
+  assert.deepEqual(families('sys_hub_action_type_definition'), ['jsn actions --help']);
+  assert.deepEqual(families('x_unknown'), []);
+  assert.equal(rankedDiscoveries(registry, { query: '!!!', table: 'sys_user' })[0].invocation, 'jsn users --help');
+  // Search words keep to configured actions, so "delete" never reaches flows delete through a flow context.
+  for (const [query, table] of [['list', 'sys_user'], ['delete', 'sys_flow_context']]) assert.deepEqual(rankedDiscoveries(registry, { query, table }), []);
+  assert.equal(rankedDiscoveries(registry, { query: 'list', table: 'incident' })[0].args[0], 'incidents');
+  assert.equal(JSON.parse(run('discover', '--table', 'sys_user', '--json', '--get', 'data.results[0].help')), 'jsn users --help');
+  // data.commands keeps its legacy matching: configured tables only.
+  assert.deepEqual(discoverCommands(registry, { table: 'sys_user' }), []);
 });
 
 test('root help avoids the inaccurate universal picker/query claim and explains discovery', () => {
