@@ -80,6 +80,18 @@ export function collectCapabilities() {
 }
 
 /**
+ * The table a command declares that it queries: its queryTable, which may
+ * depend on the subcommand, else its table, else any --table.
+ *
+ * @param {object} caps - one command's declaration
+ * @param {object} argv - its command path (`_`) and any --table
+ * @returns {string|undefined}
+ */
+export function queryTable(caps, argv) {
+  return typeof caps.queryTable === 'function' ? caps.queryTable(argv) : caps.queryTable || caps.table || argv.table;
+}
+
+/**
  * Derive the set of root command names that run without an instance.
  * Preserves the legacy skip-list semantics exactly: help, version,
  * setup, auth, skill, docs.

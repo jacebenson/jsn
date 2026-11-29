@@ -1,4 +1,4 @@
-import { declareCapabilities } from '../capabilities.js';
+import { collectCapabilities, declareCapabilities, queryTable } from '../capabilities.js';
 
 declareCapabilities('discover', { noInstance: true, skipDailyChecks: true });
 
@@ -93,9 +93,12 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const words = normalized.split(' ').filter(word => word && !filler.has(word));
   const matches = normalizedText => words.length > 0 && words.every(word => normalizedText.includes(word));
   const candidates = [];
-  for (const item of indexedEntries(registry.entries)) {
+  const items = indexedEntries(registry.entries), caps = collectCapabilities();
+  // Without search words, --table also finds the families that declare it as a table they query.
+  const declared = new Set(normalized ? [] : items.filter(({ entry }) => queryTable(caps.get(entry.path[0]) || {}, { _: entry.path }) === table).map(({ entry }) => entry.path[0]));
+  for (const item of items) {
     const { entry } = item;
-    if (table && entry.table !== table) continue;
+    if (table && entry.table !== table && !declared.has(entry.path[0])) continue;
     const add = (score, suffix, description, match) => {
       const args = invocationArgs(entry, suffix);
       if (!args) return;

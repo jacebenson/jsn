@@ -405,6 +405,13 @@ so a command repeats only when fewer than five commands match. Human output
 shows these suggestions first; exact-table searches also retain configured
 columns and view benefits.
 
+`--table` keeps the families configured for that exact table. Without search
+words, `data.results` also keeps a family that declares the table as one it
+queries, taken from the same capability declaration that query validation uses,
+so `users` answers for `sys_user` and `flows` for `sys_hub_flow` and
+`sys_flow_context`. With search words, `--table` keeps to the configured
+families.
+
 The adapter's opt-in `commandRegistry({ details: true })` walks visible nested
 registrations and their inherited options. Action definitions can declare
 `discoveryTasks: [{ phrases, args, description }]` and

@@ -872,9 +872,11 @@ Tracking: #320 / #328. The skill integration is a separate change.
 
 `jsn discover [query]` matches words against live registered names, aliases,
 descriptions, child action descriptions, and optional command-owned metadata.
-`--table` selects an exact configured table. An unknown/custom table returns an
-explicit pointer to `jsn records list --help`; it does not imply the table is
-unsupported. Discovery runs without an instance or authentication.
+`--table` selects an exact configured table and, in `data.results` without
+search words, a table that a family declares it queries. An unknown/custom
+table returns an explicit pointer to `jsn records list --help`; it does not
+imply the table is unsupported. Discovery runs without an instance or
+authentication.
 
 The shared developer and ticket factories publish their actual table/default
 column configuration. Show extensions are marked only where a factory has an
