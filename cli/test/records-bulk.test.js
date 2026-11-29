@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { yargs } from '../src/cli-adapter.js';
 import { recordsCmd } from '../src/commands/records.js';
+import { buildRecordPayload } from '../src/helpers.js';
 import { queryMetadataFixture } from './support/query-metadata-fixture.js';
 import { makeApp } from './support/app-test-helpers.js';
 
@@ -193,6 +194,7 @@ test('bulk takes the payload options its own error names, one at a time', async 
   };
   const { message } = await fixture().run({ field: undefined }).catch(error => error);
   assert.deepEqual(message.match(/--[a-z-]+/g), ['--set', '--data-file', '--data-stdin']);
+  assert.throws(() => buildRecordPayload(), /with --data\/--data-file\/--data-stdin$/, 'every other command names --data');
   for (const args of [['--set', '{"state":"2"}'], ['--data-file', good], ['--data-stdin']]) {
     const preview = await bulk(...args);
     assert.deepEqual([preview.failures, preview.data.set, preview.data.dry_run, preview.writes], [[], { state: '2' }, true, []], args.join(' '));
