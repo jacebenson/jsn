@@ -330,23 +330,103 @@ export async function readRow(sdk, table, sysId, fieldNames) {
 }
 
 /**
+ * Whether each tombstoned row exists right now: `present`, `absent`, or
+ * `unknown` when the read itself failed.
+ *
+ * This is read *before* the upload, and it is what makes a delete provable. An
+ * empty result afterwards is ambiguous on its own: a row the account cannot see
+ * (an ACL that hides it, a table that refuses the read) returns no rows exactly
+ * like a deleted row does, so "nothing came back" is not evidence that this
+ * deploy removed anything. Comparing the two reads is:
+ *
+ *   present before, absent after  -> this install deleted it
+ *   absent before, absent after   -> nothing to prove; the delete was a no-op
+ *   unreadable before             -> unverified, never counted as a delete
+ *
+ * @param {object} sdk
+ * @param {object} project
+ * @returns {Promise<Map<string, 'present'|'absent'|'unknown'>>} keyed by table/sys_id
+ */
+export async function readDeletePresence(sdk, project) {
+  const presence = new Map();
+  for (const tombstone of packagedDeletes(project)) {
+    const key = `${tombstone.table}/${tombstone.sys_id}`;
+    try {
+      const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+      presence.set(key, read.rows.length === 0 ? 'absent' : 'present');
+    } catch {
+      presence.set(key, 'unknown');
+    }
+  }
+  return presence;
+}
+
+/**
+ * Judge every tombstone against the instance, using the pre-install presence.
+ *
+ * @param {{sdk: object, project: object, before: Map<string,string>|null}} input
+ * @returns {Promise<{verified: number, total: number, already_absent: string[],
+ *   unverified: string[], mismatches: string[]}>}
+ */
+async function checkDeletes({ sdk, project, before }) {
+  const tombstones = packagedDeletes(project);
+  const mismatches = [];
+  const alreadyAbsent = [];
+  const unverified = [];
+  let verified = 0;
+
+  for (const tombstone of tombstones) {
+    const label = `${tombstone.table}/${tombstone.sys_id}`;
+    // `readRow` asks for sys_id only: the row's fields are irrelevant once it
+    // must not exist.
+    const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+    if (read.rows.length > 0) {
+      mismatches.push(`${label}: the package deletes this row `
+        + `(records/${tombstone.table}/${tombstone.slug}.deleted.json), but the instance still holds `
+        + `${read.rows.length === 1 ? 'it' : `${read.rows.length} rows for it`}`);
+      continue;
+    }
+
+    const wasThere = before instanceof Map ? before.get(label) : undefined;
+    if (wasThere === 'present') {
+      verified += 1;
+      continue;
+    }
+    if (wasThere === 'absent') {
+      alreadyAbsent.push(`${label}: already absent before this deploy; the DELETE member was a no-op`);
+      continue;
+    }
+    // Either the pre-install read failed, or no pre-read was taken (a caller
+    // verifying an install it did not start). An absent row is consistent with
+    // a successful delete and with a row this account cannot see, so it is
+    // reported as unverified rather than counted as a delete.
+    unverified.push(`${label}: the row is absent, but its presence before the install was not `
+      + 'observable, so this deploy cannot claim the deletion');
+  }
+
+  return { verified, total: tombstones.length, already_absent: alreadyAbsent, unverified, mismatches };
+}
+
+/**
  * Read back everything the package installed and compare it field by field.
  *
  * Returns every disagreement rather than stopping at the first: an operator
  * fixing a project needs the whole list, and a deploy that reports "1 of 7
  * verified" without saying which six failed is not actionable.
  *
- * Tombstones (#763) are proved the only way a delete can be: by the row being
- * gone. A DELETE member the instance accepted but did not apply — a scope or
- * ACL refusal, a row another update set recreated — leaves the record exactly
- * where it was, so a readback that skipped it would report a successful delete
- * that never happened.
+ * Tombstones (#763) are proved the way a delete can be: the row was there
+ * before the install and is gone after it. A DELETE member the instance accepted
+ * but did not apply — a scope or ACL refusal, a row another update set recreated
+ * — leaves the record exactly where it was, so a readback that skipped it would
+ * report a successful delete that never happened.
  *
- * @param {{sdk: object, project: object}} input
+ * @param {{sdk: object, project: object, before?: Map<string,string>|null}} input
+ *   `before` is readDeletePresence() from immediately before the upload
  * @returns {Promise<{app_verified: boolean, verified: number, total: number,
- *   deletes_verified: number, deletes_total: number, mismatches: string[]}>}
+ *   deletes_verified: number, deletes_total: number, deletes_already_absent: string[],
+ *   deletes_unverified: string[], mismatches: string[]}>}
  */
-export async function verifyInstall({ sdk, project }) {
+export async function verifyInstall({ sdk, project, before = null }) {
   const app = project.app;
   const appSysId = packageAppSysId(app);
   const mismatches = [];
@@ -401,26 +481,19 @@ export async function verifyInstall({ sdk, project }) {
     else verified += 1;
   }
 
-  // A delete is verified by absence. `readRow` asks for sys_id only: the row's
-  // fields are irrelevant once it must not exist.
-  let deletesVerified = 0;
-  for (const tombstone of packagedDeletes(project)) {
-    const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
-    if (read.rows.length === 0) {
-      deletesVerified += 1;
-      continue;
-    }
-    mismatches.push(`${tombstone.table}/${tombstone.sys_id}: the package deletes this row `
-      + `(records/${tombstone.table}/${tombstone.slug}.deleted.json), but the instance still holds `
-      + `${read.rows.length === 1 ? 'it' : `${read.rows.length} rows for it`}`);
-  }
+  // A delete is proved by the row being gone after the install *and* having
+  // been there before it; checkDeletes owns that judgement.
+  const deleteChecks = await checkDeletes({ sdk, project, before });
+  mismatches.push(...deleteChecks.mismatches);
 
   return {
     app_verified: appVerified,
     verified,
     total: project.records.length,
-    deletes_verified: deletesVerified,
-    deletes_total: packagedDeletes(project).length,
+    deletes_verified: deleteChecks.verified,
+    deletes_total: deleteChecks.total,
+    deletes_already_absent: deleteChecks.already_absent,
+    deletes_unverified: deleteChecks.unverified,
     mismatches,
     skipped,
   };
@@ -719,10 +792,15 @@ export async function deployAppPackage({
     unverified_references: outcome.unverified,
   };
 
+  // Read what each tombstoned row looks like *before* the upload: a delete is
+  // only provable when the row was there to begin with. This read is a GET and
+  // happens before anything is uploaded, so a failure here cannot hide a write.
+  const beforeDeletes = await readDeletePresence(sdk, project);
+
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
   const progress = await awaitInstall(sdk, tracker, options.tracker);
 
-  const verification = await verifyInstall({ sdk, project });
+  const verification = await verifyInstall({ sdk, project, before: beforeDeletes });
   if (verification.mismatches.length) {
     const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
     const deleteCount = verification.deletes_total
@@ -772,8 +850,14 @@ export async function deployAppPackage({
     schema: schemaChecks,
     // A delete the instance did not apply is a failed deploy above; this is the
     // count a successful one reports, so a removal is visible in the result and
-    // not only in the absence of a failure.
-    deletes: { verified: verification.deletes_verified, total: verification.deletes_total },
+    // not only in the absence of a failure. `already_absent` and `unverified`
+    // keep a green deploy from claiming a delete it did not prove.
+    deletes: {
+      verified: verification.deletes_verified,
+      total: verification.deletes_total,
+      already_absent: verification.deletes_already_absent,
+      unverified: verification.deletes_unverified,
+    },
     // Fields the target tables do not expose: carried in the payload, not
     // readable back. Reported so a green deploy never hides them.
     unverified_fields: verification.skipped,
