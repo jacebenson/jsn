@@ -35,7 +35,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { errInvalidProject, readAppProject, validateAppProject, TABLE_NAME, TOMBSTONE_EXTENSION } from '../app-project.js';
+import {
+  errInvalidProject, readAppProject, readProjectTombstones, tombstoneKey, validateAppProject,
+  TABLE_NAME, TOMBSTONE_EXTENSION,
+} from '../app-project.js';
 import {
   checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema, uncheckedRecordsError,
 } from '../app-schema.js';
@@ -429,6 +432,8 @@ export function appCmd(wrap) {
             + 'The inventory is the application\'s sys_metadata rows; each record is read from its own table, with\n'
             + 'platform columns stripped and script columns lifted into code/.\n'
             + 'A local edit that was never uploaded blocks the pull; --force replaces the project deliberately.\n'
+            + 'A record with a committed tombstone is never written back: pull reports it and exits 1; delete\n'
+            + 'the row on the instance, or remove the tombstone deliberately to resurrect the record.\n'
             + 'Example: jsn app pull x_1234_my_app --dir ./my-app'),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
@@ -441,11 +446,19 @@ export function appCmd(wrap) {
 
           const model = await pullApplication(app.sdk, identifier, { allowPartial: argv.partial === true });
           const backend = argv.backend || existingBackend(dir) || 'update-set';
-          const plan = planProjectFiles(model, { backend });
+          // A tombstone is this project's committed delete intent for one
+          // identity. Planning reads them first so the row the instance still
+          // holds is never written back as a live record over that commit.
+          const tombstones = readProjectTombstones(dir);
+          const plan = planProjectFiles(model, { backend, tombstones });
           const applied = applyProjectPlan(dir, plan, { force: argv.force === true, dryRun });
+          const tombstoned = plan.tombstoned;
 
+          const liveRecords = model.records.filter(record => (
+            !tombstones.has(tombstoneKey(record.table, record.sys_id))
+          ));
           const byTable = {};
-          for (const record of model.records) byTable[record.table] = (byTable[record.table] ?? 0) + 1;
+          for (const record of liveRecords) byTable[record.table] = (byTable[record.table] ?? 0) + 1;
           const codeFiles = [...plan.files.keys()].filter(location => location.startsWith('code/')).length;
           const hiddenTables = Object.keys(model.hiddenFields).sort();
           const hiddenCount = hiddenTables.reduce((sum, table) => sum + model.hiddenFields[table].length, 0);
@@ -453,8 +466,15 @@ export function appCmd(wrap) {
           const buildCommand = `jsn app build --dir ${quoteShellArg(dir)}`;
           const summary = [
             `Pulled app "${model.app.name}" ${model.app.version || '(no version)'} (${model.app.scope}) into ${dir}`,
-            `  ${model.records.length} records, ${codeFiles} code files`
+            `  ${liveRecords.length} records, ${codeFiles} code files`
               + `${dryRun ? ' — dry run, nothing was written' : ''}`,
+            ...(tombstoned.length ? [
+              `  ${tombstoned.length} record(s) NOT written — a committed tombstone deletes them, `
+                + 'but the instance still holds the row:',
+              ...tombstoned.map(entry => `    ${entry.table} ${entry.sys_id} -> ${entry.tombstone}`),
+              '  Resolve it: delete the row on the instance and re-pull, or remove the tombstone '
+                + 'deliberately to resurrect the record.',
+            ] : []),
             ...(model.unreadable.length ? [`  unreadable (${model.unreadable.length}) — pulled with --partial: `
               + model.unreadable.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id}`).join(', ')] : []),
             ...(model.businessTables.length
@@ -480,8 +500,9 @@ export function appCmd(wrap) {
             backend,
             dir,
             dry_run: dryRun,
-            records: { total: model.records.length, by_table: byTable },
+            records: { total: liveRecords.length, by_table: byTable },
             code_files: codeFiles,
+            tombstoned,
             written: applied.written,
             removed: applied.removed,
             unchanged: applied.unchanged,
@@ -503,6 +524,14 @@ export function appCmd(wrap) {
               { action: 'build', cmd: buildCommand, description: 'Build the pulled project into a deployable artifact' },
             ],
           });
+          // Committed tombstones are the project's delete intent, so the pull
+          // refuses to write those identities back. That leaves the project
+          // deliberately behind the instance: a script that treats pull as a
+          // full reconciliation (pull && build) must not mistake the skipped
+          // rows for a complete download, so the exit status is non-zero. The
+          // rest of the project is still written — a tombstone blocks only its
+          // own identity — and the summary names both ways to resolve it.
+          if (tombstoned.length) process.exitCode = 1;
         }),
       })
       .command({
