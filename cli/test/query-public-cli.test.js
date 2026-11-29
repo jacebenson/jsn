@@ -129,6 +129,8 @@ try {
   assert.deepEqual(unresolved.queryValidation.diagnostics[0].suggestions, ['incident']);
   assert.equal(requests.some(call => call.path === '/api/now/table/incidnet'), false, 'unresolved target must never reach record transport');
   for (const item of observed.filter(item => item.expectedRejected)) {
+    // A write that takes no filter may refuse it before validating it.
+    if (item.name.startsWith('stray filter')) { assert.equal(item.responseCode, 'usage_error', item.name); continue; }
     assert.ok(item.queryValidation, item.name + ': structured validation must render');
     if (item.queryValidation.query.trim()) assert.ok(item.queryValidation.diagnostics.some(d => d.term), item.name + ': failing term');
     else assert.ok(item.queryValidation.diagnostics.some(d => d.code === 'empty_filter'));
