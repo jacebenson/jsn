@@ -22,7 +22,7 @@ test('real CLI read-only profile supports cold/warm/refresh and machine/human fo
     requests.push({ method: req.method, path: url.pathname });
     let response = { result: [] };
     if (url.pathname === '/api/now/stats/sys_hub_flow') response = { result: { stats: { count: '1' } } };
-    if (url.pathname === '/api/now/table/sys_hub_flow') response = { result: Number(url.searchParams.get('sysparm_offset')) ? [] : [{ sys_id: id, name: 'Offline fixture', type: 'flow', sys_updated_on: '2026-01-01 00:00:00' }] };
+    if (url.pathname === '/api/now/table/sys_hub_flow') response = { result: Number(url.searchParams.get('sysparm_offset')) ? [] : [{ sys_id: id, name: 'current.number fixture', type: 'flow', sys_updated_on: '2026-01-01 00:00:00' }] };
     if (url.pathname === `/api/now/processflow/flow/${id}`) response = { result: { data: fixture.definition, errorCode: '0', errorMessage: '' } };
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(response));
@@ -33,7 +33,7 @@ test('real CLI read-only profile supports cold/warm/refresh and machine/human fo
   await fs.mkdir(path.join(configDir, 'servicenow'), { recursive: true });
   await fs.writeFile(path.join(configDir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', read_only: true } } }));
   const env = loopbackFixtureEnv({ HOME: directory, XDG_CONFIG_HOME: configDir, XDG_CACHE_HOME: path.join(directory, 'cache'), JSN_DATA_HOME: path.join(directory, 'data'), JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', SN_USERNAME: 'fixture', SN_PASSWORD: 'synthetic-fixture-only' });
-  const run = (...args) => exec(process.execPath, [...loopbackCredentialArgs, cli, 'flows', 'search', 'current.number', ...args], { cwd: directory, env, timeout: 20000 });
+  const run = (...args) => exec(process.execPath, [...loopbackCredentialArgs, cli, 'flows', 'search', 'current.number', '--content', ...args], { cwd: directory, env, timeout: 20000 });
   const cold = await run('--json');
   assert.equal(cold.stderr, '');
   assert.equal(JSON.parse(cold.stdout).data.match_count, 1);
@@ -52,6 +52,15 @@ test('real CLI read-only profile supports cold/warm/refresh and machine/human fo
   assert.match((await run('--format', 'csv')).stdout, /current.number/);
   assert.ok(requests.some(request => request.path.includes('/processflow/')));
   assert.ok(requests.every(request => request.method === 'GET' || (request.method === 'POST' && request.path === '/angular.do')), JSON.stringify(requests));
+  // The default search is a name/description read: same real CLI, no
+  // --content, and no definition may be fetched for it.
+  const beforeNames = requests.length;
+  const names = JSON.parse((await exec(process.execPath, [...loopbackCredentialArgs, cli, 'flows', 'search', 'current.number', '--json'], { cwd: directory, env, timeout: 20000 })).stdout).data;
+  assert.equal(names.mode, 'name');
+  assert.equal(names.content_searched, false);
+  assert.equal(names.match_count, 1);
+  assert.equal(names.searched.table, 'sys_hub_flow');
+  assert.equal(requests.slice(beforeNames).some(request => request.path.includes('/processflow/')), false, 'name search must not read definitions');
   const cacheFile = JSON.parse(cold.stdout).data.cache.file;
   if (windows) {
     assert.equal(cacheFile, null);

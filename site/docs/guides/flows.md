@@ -147,15 +147,39 @@ package version or lockfile are changed.
 ## Flow definition search
 
 ```sh
-jsn flows search 'current.number'
-jsn flows search 'approval' --refresh
-jsn flows search 'current.number' --json
-jsn flows search 'current.number' --get data.matches
+jsn flows search 'approval'
+jsn flows search 'current.number' --content
+jsn flows search 'approval' --content --refresh
+jsn flows search 'current.number' --content --json
+jsn flows search 'current.number' --content --get data.matches
 ```
 
-`flows search <term>` is separate from normal code search. First use automatically downloads visible Flow Designer definitions and decodes them. POSIX systems write a private local cache; Windows searches in memory only. It never prompts, publishes, executes, creates or updates flows. Read-only profiles are supported.
+`flows search <term>` searches flow names and descriptions on the instance.
+`sys_hub_flow` carries both as ordinary columns, so the answer comes back
+without any definition leaving the instance. Step, action, script and variable
+text is not in a searchable column, so it cannot match, and the report says so:
+`mode: "name"`, `content_searched: false`, plus a coverage line naming what was
+not searched.
 
-Search is case-insensitive literal text. Each result identifies the flow name and sys_id, ProcessFlow source endpoint, JSON source path and line within that string value. Counts describe matching lines and distinct matching flows, not occurrences. Text and scripts are not truncated. JSON, extraction, styled, Markdown and CSV use the normal output writer.
+Add `--content` to search the definitions themselves. That downloads and
+decodes every visible Flow Designer definition, which is why it is opt-in:
+1,385 visible flows on a demo instance is minutes of reads, not seconds. It
+prints the flow count and its progress on stderr, and never prompts, publishes,
+executes, creates or updates flows. Read-only profiles are supported.
+
+`--limit` caps name/description matches (default 50) and reports when it cut the
+list. `--refresh` and `--concurrency` (default 6) tune the `--content` scan only;
+passing either without `--content` is a usage error instead of being silently
+ignored.
+
+Search is case-insensitive literal text, and a match is confirmed locally
+against the field value rather than trusted from the provider filter. A name or
+description result identifies the flow, the field and the matching text. A
+`--content` result identifies the flow name and sys_id, ProcessFlow source
+endpoint, JSON source path and line within that string value. Counts describe
+matching lines and distinct matching flows, not occurrences. In `--content`
+mode text and scripts are not truncated. JSON, extraction, styled, Markdown and
+CSV use the normal output writer.
 
 ### Cache and authorization
 

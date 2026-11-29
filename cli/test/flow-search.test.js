@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { decodeFlowSearchDefinition, searchFlows, formatFlowSearch } from '../src/flow-search.js';
+import { decodeFlowSearchDefinition, searchFlows, formatFlowSearch, searchFlowNames, formatFlowNameSearch } from '../src/flow-search.js';
 import { OutputWriter } from '../src/output.js';
 import { isMutationCommand } from '../src/mutations.js';
 import fs from 'node:fs/promises';
@@ -22,6 +22,7 @@ test('flows search is registered without a prompt and exposes refresh in executa
   assert.ok(searchCommand(), 'search command registered');
   const output = execFileSync(process.execPath, ['bin/jsn.js', 'flows', 'search', '--help'], { encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' } });
   assert.match(output, /--refresh/);
+  assert.match(output, /--content/);
 });
 
 function provider() {
@@ -207,7 +208,7 @@ test('handler uses normal JSON, extraction and human output with read-only comma
   for (const [format, jqFilter] of [['json', undefined], ['json', 'data.match_count'], ['styled', undefined], ['markdown', undefined]]) {
     let text = '';
     const output = new OutputWriter({ format, jqFilter, writer: { write: chunk => { text += chunk; } } });
-    await searchCommand().handler({ term: 'current.number', format, json: true }, { sdk, requireInstance() {}, session: { profileName: 'reader', username: 'alice', profile: { read_only: true } }, ok: (data, opts) => output.ok(data, opts) });
+    await searchCommand().handler({ term: 'current.number', format, json: true, content: true }, { sdk, requireInstance() {}, session: { profileName: 'reader', username: 'alice', profile: { read_only: true } }, ok: (data, opts) => output.ok(data, opts) });
     if (jqFilter) assert.equal(text.trim(), '1');
     else if (format === 'json') {
       const envelope = JSON.parse(text);
@@ -283,4 +284,74 @@ test('download concurrency of one stays sequential and produces the same ordered
   assert.equal(provider.maxInFlight(), 1);
   assert.deepEqual(report.matches.map(match => match.sys_id), provider.ids);
   await assert.rejects(() => searchFlows({ sdk: provider.sdk, cacheRoot, term: 'marker', concurrency: 0 }), /concurrency/);
+});
+
+// Names and descriptions are columns on sys_hub_flow, so the instance answers
+// them without a definition leaving it. Nothing here may touch /processflow/.
+function nameProvider(rows) {
+  const calls = [];
+  const sdk = {
+    baseURL: 'https://example.service-now.com',
+    list: async (table, params) => {
+      calls.push({ table, query: params.get('sysparm_query'), offset: Number(params.get('sysparm_offset')), limit: Number(params.get('sysparm_limit')) });
+      const offset = Number(params.get('sysparm_offset'));
+      return rows.slice(offset, offset + Number(params.get('sysparm_limit')));
+    },
+    request: async url => { throw new Error(`name search must not fetch definitions: ${url}`); },
+  };
+  return { sdk, calls };
+}
+
+test('name search answers from sys_hub_flow and downloads no definition', async () => {
+  const rows = [
+    { sys_id: 'a'.repeat(32), name: 'Approval Flow', description: 'routes requests', sys_updated_on: '2026-11-01 10:00:00' },
+    // The provider LIKE is a filter, not a contract: a row that does not hold
+    // the literal term must never be reported as a match.
+    { sys_id: 'b'.repeat(32), name: 'Rebuild index', description: 'calls re-APPROVAL logic' },
+    { sys_id: 'c'.repeat(32), name: 'Unrelated', description: 'nothing to see' },
+  ];
+  const { sdk, calls } = nameProvider(rows);
+  const report = await searchFlowNames({ sdk, term: 'approval', pageSize: 2 });
+  assert.equal(report.mode, 'name');
+  assert.equal(report.content_searched, false);
+  assert.deepEqual(report.searched.fields, ['name', 'description']);
+  assert.ok(calls.every(call => call.table === 'sys_hub_flow'));
+  assert.match(calls[0].query, /nameLIKEapproval\^ORdescriptionLIKEapproval/);
+  assert.deepEqual(report.matches.map(match => [match.sys_id, match.field]),
+    [['a'.repeat(32), 'name'], ['b'.repeat(32), 'description']]);
+  assert.equal(report.matches[1].text, 'calls re-APPROVAL logic');
+  // A name/description answer cannot claim the content was searched.
+  assert.equal(report.coverage.complete_visible_inventory, false);
+  assert.match(report.content_hint, /--content/);
+  const human = formatFlowNameSearch(report);
+  assert.match(human, /2 flow\(s\)/);
+  assert.match(human, /no definitions downloaded/i);
+});
+
+test('name search stops at the limit and says more may match', async () => {
+  const rows = Array.from({ length: 4 }, (_, index) => ({ sys_id: String(index).repeat(32), name: `Approval ${index}`, description: '' }));
+  const { sdk } = nameProvider(rows);
+  const report = await searchFlowNames({ sdk, term: 'approval', limit: 2, pageSize: 2 });
+  assert.equal(report.match_count, 2);
+  assert.equal(report.matches.length, 2);
+  assert.equal(report.truncated, true);
+  assert.match(formatFlowNameSearch(report), /limit reached/);
+});
+
+test('name search refuses encoded-query separators and empty terms', async () => {
+  const { sdk, calls } = nameProvider([]);
+  await assert.rejects(() => searchFlowNames({ sdk, term: 'a^b' }), /encoded-query/);
+  await assert.rejects(() => searchFlowNames({ sdk, term: 'javascript:gs.print(1)' }), /javascript/);
+  await assert.rejects(() => searchFlowNames({ sdk, term: '   ' }), /term is required/i);
+  assert.equal(calls.length, 0, 'a refused term sends nothing');
+});
+
+test('search without --content never reads definitions, and --content-only flags are refused', async () => {
+  const { sdk } = nameProvider([{ sys_id: 'a'.repeat(32), name: 'Approval Flow', description: '' }]);
+  const app = { sdk, requireInstance() {}, session: {}, ok: () => {} };
+  const report = await searchCommand().handler({ term: 'approval', format: 'json' }, app);
+  assert.equal(report, undefined, 'stub app swallows the result');
+  await assert.rejects(() => searchCommand().handler({ term: 'approval', refresh: true }, app), /--refresh applies only to --content/);
+  await assert.rejects(() => searchCommand().handler({ term: 'approval', concurrency: 4 }, app), /--concurrency applies only to --content/);
+  await assert.rejects(() => searchCommand().handler({ term: 'approval', refresh: true, concurrency: 2 }, app), /--refresh and --concurrency apply only to --content/);
 });
