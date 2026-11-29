@@ -26,7 +26,7 @@ import { pathToFileURL } from 'node:url';
 import { SaxesParser } from 'saxes';
 import { readAppProject } from '../src/app-project.js';
 import {
-  buildAppPackage, buildInventory, buildRecordXml, buildScopeXml, packageAppSysId,
+  buildAppPackage, buildDeleteXml, buildInventory, buildRecordXml, buildScopeXml, packageAppSysId,
   packageFileName, recordXmlPath, scopeXmlPath, validatePackageTarget,
   PACKAGE_FORMAT_VERSION,
 } from '../src/app-build-package.js';
@@ -34,7 +34,7 @@ import { writeZip, crc32, dosTimestamp } from '../src/zip-writer.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_INCLUDE,
   SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_YAML,
-  singleFileRecord, singleFileMetadata, sym,
+  singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
@@ -178,7 +178,8 @@ test('the inventory names the build, the app version, the type and one hash per 
 
   const lines = inventory.trimEnd().split('\n');
   assert.deepEqual(lines.slice(0, 4), [
-    '#build=x_1_demo',
+    // `#build` is the application sys_id for a scoped app, not the scope name.
+    `#build=${APP_SYS_ID}`,
     '#appVersion=1.0.0',
     '#type=scoped',
     `#version=${PACKAGE_FORMAT_VERSION}`,
@@ -214,11 +215,12 @@ test('the scope document is the reference sys_app record, byte for byte', (t) =>
     '<record_update table="sys_app">',
     '  <sys_app action="INSERT_OR_UPDATE" apply_defaults="true">',
     `    <sys_id>${APP_SYS_ID}</sys_id>`,
-    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
-    `    <sys_update_name>sys_app_${APP_SYS_ID}</sys_update_name>`,
     '    <active>true</active>',
     '    <js_level>es_latest</js_level>',
     '    <licensable>true</licensable>',
+    // The platform drops `vendor` (read-only column) and keeps `vendor_prefix`;
+    // an empty one makes the installer treat the package as third-party.
+    '    <vendor_prefix>1</vendor_prefix>',
     '    <name>Demo App</name>',
     '    <private>false</private>',
     '    <scope>x_1_demo</scope>',
@@ -546,7 +548,7 @@ test('the helpers agree with the entry list they are used to build', (t) => {
   assert.equal(buildScopeXml(project).split('\n')[1], '<record_update table="sys_app">');
   assert.ok(buildRecordXml(project.records[0], project.app).startsWith('<?xml version="1.0"?>\n<record_update table="sys_script">'));
   const inventory = buildInventory({ app: project.app, files: [{ name: 'a.xml', bytes: Buffer.from('x') }] });
-  assert.match(inventory, /^#build=x_1_demo\n#appVersion=1\.0\.0\n#type=scoped\n#version=1\.0\.0\na\.xml;[a-f0-9]{64}\n$/);
+  assert.match(inventory, new RegExp(`^#build=${APP_SYS_ID}\\n#appVersion=1\\.0\\.0\\n#type=scoped\\n#version=1\\.0\\.0\\na\\.xml;[a-f0-9]{64}\\n$`));
 });
 
 // ── CLI ──────────────────────────────────────────────────────────────────
@@ -599,7 +601,7 @@ test('jsn app build --backend package writes an installable zip and never takes 
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'backend', 'bytes', 'checks', 'deploy_hint', 'entries', 'out', 'records', 'scope',
+    'app', 'backend', 'bytes', 'checks', 'deletes', 'deploy_hint', 'entries', 'out', 'records', 'scope',
     'version', 'written_to_instance',
   ]);
   // No schema flag: the build is fully offline and says the fields were not
@@ -908,4 +910,366 @@ test('a cycle is emitted as a unit, in source order, ahead of its dependents', (
     'the whole cycle precedes the record that depends on it');
   assert.equal(cycles.length, 1);
   assert.deepEqual(cycles[0], [TARGET_ID, EXTERNAL_USER, TARGET_ID]);
+});
+
+// ── committed tombstones (#763) ──────────────────────────────────────────
+//
+// A tombstone is the only thing that turns "absent from the project" into
+// "delete on the instance". These cases assert the archive a consumer receives:
+// one DELETE document per tombstone, written last, with every other entry
+// unchanged, and the inventory carrying the new file like any other.
+
+const GONE_SYS_ID = 'c'.repeat(32);
+const NEW_SYS_ID = 'e'.repeat(32);
+
+/** The happy-path package project plus one tombstone, read from a real directory. */
+function projectWithDelete(t, overrides = {}) {
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+    },
+    ...overrides,
+  }));
+  return readAppProject(root);
+}
+
+test('a tombstone adds exactly one DELETE entry, last, and changes no other document', (t) => {
+  const { project: plain } = packageProject(t);
+  const withDelete = projectWithDelete(t);
+  const before = packageOf(plain);
+  const after = packageOf(withDelete);
+  const deletePath = `/update/sys_script_include_${GONE_SYS_ID}.xml`;
+
+  // Exactly one new entry, and it is the DELETE document.
+  const added = after.entries.map(item => item.name)
+    .filter(name => !before.entries.some(prev => prev.name === name));
+  assert.deepEqual(added, [deletePath]);
+  assert.equal(after.entries.at(-1).name, deletePath, 'deletes are applied last');
+  assert.equal(after.deletes.length, 1);
+
+  // Every scope/update document the unchanged project carried is identical.
+  for (const prev of before.entries.filter(item => item.name !== '/package_inventory.csv')) {
+    const now = after.entries.find(item => item.name === prev.name);
+    assert.ok(now, `${prev.name} is still emitted`);
+    assert.ok(now.bytes.equals(prev.bytes), `${prev.name}: bytes are unchanged`);
+  }
+
+  // The inventory differs by exactly the one new line, hashed from the entry's
+  // own stored bytes.
+  const inventoryLines = after.inventory.trimEnd().split('\n');
+  assert.deepEqual(inventoryLines.slice(0, -1), before.inventory.trimEnd().split('\n'));
+  assert.match(inventoryLines.at(-1), new RegExp(`^update/sys_script_include_${GONE_SYS_ID}\\.xml;`));
+  const [, hash] = inventoryLines.at(-1).split(';');
+  assert.equal(hash, createHash('sha256').update(entry(after.archive, deletePath).bytes).digest('hex'));
+});
+
+test('the DELETE document is a record_update with one row element and one sys_id', (t) => {
+  const project = projectWithDelete(t);
+  const { archive } = packageOf(project);
+  const xml = entry(archive, `/update/sys_script_include_${GONE_SYS_ID}.xml`).bytes.toString('utf8');
+
+  assert.equal(xml, [
+    '<?xml version="1.0"?>',
+    '<record_update table="sys_script_include">',
+    '  <sys_script_include action="DELETE">',
+    `    <sys_id>${GONE_SYS_ID}</sys_id>`,
+    '  </sys_script_include>',
+    '</record_update>',
+    '',
+  ].join('\n'));
+  const parsed = parseDocument(xml);
+  assert.deepEqual(parsed.root, { name: 'record_update', attributes: { table: 'sys_script_include' } });
+  assert.deepEqual(parsed.record, { name: 'sys_script_include', attributes: { action: 'DELETE' } });
+  assert.deepEqual(parsed.order, ['sys_id'], 'a delete names the row and nothing else');
+  assert.equal(parsed.values.sys_id, GONE_SYS_ID);
+  assert.equal(xml, buildDeleteXml(project.tombstones[0]), 'the exported builder is what the archive carries');
+});
+
+test('re-adding the name under a new id keeps the old identity deleted', (t) => {
+  // One slug is one identity, so the new record is a new file; the `name` field
+  // is what a human recognises, and it is the same.
+  const project = projectWithDelete(t, {
+    records: {
+      'sys_script_include/laptop-utils-v2': {
+        sys_id: NEW_SYS_ID,
+        table: 'sys_script_include',
+        fields: { name: 'LaptopUtils', api_name: 'x_1_demo.LaptopUtils' },
+      },
+    },
+  });
+  assert.deepEqual(project.tombstones.map(tombstone => tombstone.sys_id), [GONE_SYS_ID]);
+
+  const { archive } = packageOf(project);
+  const deleted = parseDocument(entry(archive, `/update/sys_script_include_${GONE_SYS_ID}.xml`).bytes.toString('utf8'));
+  assert.deepEqual(deleted.record.attributes, { action: 'DELETE' });
+  assert.equal(deleted.values.sys_id, GONE_SYS_ID);
+
+  const added = parseDocument(entry(archive, `/update/sys_script_include_${NEW_SYS_ID}.xml`).bytes.toString('utf8'));
+  assert.deepEqual(added.record.attributes, { action: 'INSERT_OR_UPDATE', apply_defaults: 'true' });
+  assert.equal(added.values.sys_id, NEW_SYS_ID);
+  assert.equal(added.values.name, 'LaptopUtils');
+});
+
+test('jsn app build --backend package reports the deletes it will ship', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+    },
+  }));
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-delete-'));
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const out = path.join(outDir, 'demo.zip');
+
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
+    '--out', out, '--json'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  assert.equal(run.status, 0, run.stderr);
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.data.deletes, 1);
+  assert.equal(envelope.data.records, 2);
+  assert.equal(envelope.data.entries, 5, 'inventory + scope + two records + one delete');
+  assert.match(envelope.data.deploy_hint, /--allow-deletes/,
+    'the hint offers the flag the install will require');
+
+  const archive = readZip(fs.readFileSync(out));
+  assert.equal(archive.at(-1).name, `/update/sys_script_include_${GONE_SYS_ID}.xml`);
+  assert.ok(archive.at(-1).bytes.toString('utf8').includes('<sys_script_include action="DELETE">'));
+});
+
+// ── grouped records (issue #764) ─────────────────────────────────────────
+//
+// `children` is source layout; the envelope is per table. UI policy actions
+// travel inside the policy's record_update, while ACL roles and dictionary
+// overrides are their own update entries.
+
+const POLICY_ID = 'e'.repeat(32);
+const ACTION_ID = 'f'.repeat(32);
+const ACL_ID = '1'.repeat(32);
+const ACL_ROLE_ID = '2'.repeat(32);
+const DICT_ID = '3'.repeat(32);
+const OVERRIDE_ID = '4'.repeat(32);
+
+function groupedProject(t, records) {
+  const root = writeAppProject(t, { appYaml: PACKAGE_APP_YAML, records });
+  return readAppProject(root);
+}
+
+test('a UI policy action is its own update entry, as the package carries it', (t) => {
+  const project = groupedProject(t, {
+    'sys_ui_policy/policy': {
+      sys_id: POLICY_ID,
+      table: 'sys_ui_policy',
+      fields: { short_description: 'Demo policy', table: 'incident' },
+      children: [{
+        sys_id: ACTION_ID,
+        table: 'sys_ui_policy_action',
+        fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+      }],
+    },
+  });
+  const { entries, archive } = packageOf(project);
+
+  // The package, not the table hierarchy, decides: the action is its own
+  // sys_update_xml member in SDK builds and exported update sets, so it is its
+  // own archive entry here and the policy payload carries only the policy.
+  assert.deepEqual(entries.map(item => item.name), [
+    '/package_inventory.csv',
+    `/scope/sys_app_${APP_SYS_ID}.xml`,
+    `/update/sys_ui_policy_${POLICY_ID}.xml`,
+    `/update/sys_ui_policy_action_${ACTION_ID}.xml`,
+  ], 'the action is a member of its own');
+
+  const policy = entry(archive, `/update/sys_ui_policy_${POLICY_ID}.xml`).bytes.toString('utf8');
+  assert.equal(policy.includes('<sys_ui_policy_action'), false, 'the policy payload carries only the policy');
+  assert.equal(entry(archive, `/update/sys_ui_policy_action_${ACTION_ID}.xml`).bytes.toString('utf8'), [
+    '<?xml version="1.0"?>',
+    '<record_update table="sys_ui_policy_action">',
+    '  <sys_ui_policy_action action="INSERT_OR_UPDATE" apply_defaults="true">',
+    `    <sys_id>${ACTION_ID}</sys_id>`,
+    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
+    `    <sys_update_name>sys_ui_policy_action_${ACTION_ID}</sys_update_name>`,
+    '    <field>priority</field>',
+    `    <ui_policy>${POLICY_ID}</ui_policy>`,
+    '    <visible>true</visible>',
+    '  </sys_ui_policy_action>',
+    '</record_update>',
+    '',
+  ].join('\n'));
+});
+
+test('the nested emitter keeps a child in the parent document when a table needs it', (t) => {
+  // No supported pair is nested today, so this drives the writer's seam: the
+  // platform's multi-record payload shape has to stay right for the first table
+  // that turns out to install its children inside the parent's update document.
+  const project = groupedProject(t, {
+    'sys_ui_policy/policy': {
+      sys_id: POLICY_ID,
+      table: 'sys_ui_policy',
+      fields: { short_description: 'Demo policy' },
+      children: [{
+        sys_id: ACTION_ID,
+        table: 'sys_ui_policy_action',
+        fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+      }],
+    },
+  });
+  const xml = buildRecordXml(project.records[0], project.app, { placement: () => 'nested' });
+
+  assert.equal(xml.includes('<record_update'), true);
+  assert.equal(xml.split('<record_update ').length, 2, 'one record_update root, not two');
+  assert.equal(xml.includes(`<sys_ui_policy action="INSERT_OR_UPDATE"`), true);
+  assert.equal(xml.includes(`<sys_ui_policy_action action="INSERT_OR_UPDATE"`), true);
+  assert.equal(xml.trimEnd().endsWith('</sys_ui_policy_action>\n</record_update>'), true,
+    'the child is a sibling of the parent inside the one document');
+});
+test('an ACL required-role row is its own update entry', (t) => {
+  const project = groupedProject(t, {
+    'sys_security_acl/acl': {
+      sys_id: ACL_ID,
+      table: 'sys_security_acl',
+      fields: { name: 'x_demo_task', operation: 'read' },
+      children: [{
+        sys_id: ACL_ROLE_ID,
+        table: 'sys_security_acl_role',
+        fields: { sys_security_acl: ACL_ID, sys_user_role: 'x_demo.demo_role' },
+      }],
+    },
+  });
+  const { entries, archive } = packageOf(project);
+
+  assert.deepEqual(entries.map(item => item.name), [
+    '/package_inventory.csv',
+    `/scope/sys_app_${APP_SYS_ID}.xml`,
+    `/update/sys_security_acl_${ACL_ID}.xml`,
+    `/update/sys_security_acl_role_${ACL_ROLE_ID}.xml`,
+  ], 'the m2m row is a member of its own');
+
+  const acl = entry(archive, `/update/sys_security_acl_${ACL_ID}.xml`).bytes.toString('utf8');
+  assert.equal(acl.includes('<sys_security_acl_role'), false, 'the ACL payload carries only the ACL');
+  const role = entry(archive, `/update/sys_security_acl_role_${ACL_ROLE_ID}.xml`).bytes.toString('utf8');
+  assert.equal(role, [
+    '<?xml version="1.0"?>',
+    '<record_update table="sys_security_acl_role">',
+    '  <sys_security_acl_role action="INSERT_OR_UPDATE" apply_defaults="true">',
+    `    <sys_id>${ACL_ROLE_ID}</sys_id>`,
+    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
+    `    <sys_update_name>sys_security_acl_role_${ACL_ROLE_ID}</sys_update_name>`,
+    `    <sys_security_acl>${ACL_ID}</sys_security_acl>`,
+    '    <sys_user_role>x_demo.demo_role</sys_user_role>',
+    '  </sys_security_acl_role>',
+    '</record_update>',
+    '',
+  ].join('\n'));
+});
+
+test('a dictionary override is its own update entry', (t) => {
+  const project = groupedProject(t, {
+    'sys_dictionary/state': {
+      sys_id: DICT_ID,
+      table: 'sys_dictionary',
+      fields: { name: 'x_demo_task', element: 'state' },
+      children: [{
+        sys_id: OVERRIDE_ID,
+        table: 'sys_dictionary_override',
+        fields: { name: 'x_demo_task', element: 'state', base_table: 'task', mandatory_override: 'true' },
+      }],
+    },
+  });
+  const { entries, archive } = packageOf(project);
+
+  assert.deepEqual(entries.map(item => item.name), [
+    '/package_inventory.csv',
+    `/scope/sys_app_${APP_SYS_ID}.xml`,
+    `/update/sys_dictionary_${DICT_ID}.xml`,
+    `/update/sys_dictionary_override_${OVERRIDE_ID}.xml`,
+  ], 'the override is a member of its own');
+
+  const dictionary = entry(archive, `/update/sys_dictionary_${DICT_ID}.xml`).bytes.toString('utf8');
+  assert.equal(dictionary.includes('sys_dictionary_override'), false,
+    'the dictionary payload carries only the column row');
+  const override = entry(archive, `/update/sys_dictionary_override_${OVERRIDE_ID}.xml`).bytes.toString('utf8');
+  assert.equal(override, [
+    '<?xml version="1.0"?>',
+    '<record_update table="sys_dictionary_override">',
+    '  <sys_dictionary_override action="INSERT_OR_UPDATE" apply_defaults="true">',
+    `    <sys_id>${OVERRIDE_ID}</sys_id>`,
+    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
+    `    <sys_update_name>sys_dictionary_override_${OVERRIDE_ID}</sys_update_name>`,
+    '    <name>x_demo_task</name>',
+    '    <element>state</element>',
+    '    <base_table>task</base_table>',
+    '    <mandatory_override>true</mandatory_override>',
+    '  </sys_dictionary_override>',
+    '</record_update>',
+    '',
+  ].join('\n'));
+});
+
+test('the build refuses a file grouping a table with no install-unit decision', () => {
+  const project = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+    backend: 'package',
+    records: [{
+      file: 'records/sys_ui_policy/policy.json',
+      table: 'sys_ui_policy',
+      sys_id: POLICY_ID,
+      fields: {},
+      code: {},
+      children: [{ table: 'sys_script_include', sys_id: ACTION_ID, fields: {}, code: {} }],
+    }],
+  };
+  assert.throws(() => buildAppPackage(project, { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /records\/sys_ui_policy\/policy\.json: child table "sys_script_include" is not a known child of "sys_ui_policy"/);
+    return true;
+  });
+});
+
+test('a project with children rebuilds byte-identically', (t) => {
+  const project = groupedProject(t, {
+    'sys_ui_policy/policy': {
+      sys_id: POLICY_ID,
+      table: 'sys_ui_policy',
+      fields: { short_description: 'Demo policy' },
+      children: [{
+        sys_id: ACTION_ID,
+        table: 'sys_ui_policy_action',
+        fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+      }],
+    },
+  });
+  const first = packageOf(project);
+  const second = packageOf(project);
+
+  assert.ok(first.zip.equals(second.zip), 'the archives are the same bytes');
+  first.entries.forEach((item, index) => {
+    assert.ok(item.bytes.equals(second.entries[index].bytes), `${item.name}: entry bytes are stable`);
+  });
+});
+
+test('the build summary counts a child as a record and as its own entry', (t) => {
+  const root = writeAppProject(t, {
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{
+          sys_id: ACTION_ID,
+          table: 'sys_ui_policy_action',
+          fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+        }],
+      },
+    },
+  });
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-grouped-'));
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const out = path.join(outDir, 'demo.zip');
+
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
+    '--out', out, '--styled'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /\(2 records, 0 deletes, 4 entries, \d+ bytes\)/);
 });

@@ -8,6 +8,8 @@
 //                                          `<path>;<sha256>` line per file
 //   /scope/sys_app_<sys_id>.xml            the application record
 //   /update/<table>_<sys_id>.xml           one record_update document per record
+//                                          (INSERT_OR_UPDATE) or tombstone
+//                                          (DELETE) — issue #763
 //
 // Entry names carry a leading slash — that is what the reference archive
 // contains, and zip-writer writes names verbatim. The inventory lists the same
@@ -28,10 +30,23 @@
 // after an install. They are the single description of "what this package
 // says", so the writer cannot drift from the verifier: the XML builders consume
 // the same lists, and a test asserts the produced documents carry exactly them.
+//
+// Not every record can ship as a bare `<record_update>`. A row on a table that
+// does not extend `sys_metadata` is not reapplied by an upgrade, so it travels
+// as a Metadata Snapshot instead: one `sys_metadata_link` document whose payload
+// is the record's own identity and fields (app-metadata-link.js holds the
+// decision and the row's shape). Install and upgrade both apply the payload, and
+// the readback still reads the record's own table — verification compares the
+// same recordVerificationFields either way, because the wrapped row's content is
+// unchanged.
 
 import { createHash } from 'node:crypto';
 import { escapeXmlText, escapeXmlAttribute, derivedSysId } from './app-build-update-set.js';
+import {
+  METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
+} from './app-metadata-link.js';
 import { errInvalidProject } from './app-project.js';
+import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { writeZip } from './zip-writer.js';
 
 /** The inventory's `#version` line: the package format, not the app version. */
@@ -70,6 +85,21 @@ export function scopeXmlPath(app) {
 /** `update/<table>_<sys_id>.xml` — the inventory's path, no leading slash. */
 export function recordXmlPath(record) {
   return `${UPDATE_DIR}/${record.table}_${record.sys_id}.xml`;
+}
+
+/**
+ * The tombstones a package carries, in the reader's stable order.
+ *
+ * One accessor so the build, the plan and the deploy gate all answer "does
+ * this package delete anything?" from the same place: a flag derived separately
+ * in three modules could drift, and the deploy gate is the wrong place to be
+ * wrong about a delete.
+ *
+ * @param {object} project — from readAppProject()
+ * @returns {Array<object>}
+ */
+export function packagedDeletes(project) {
+  return Array.isArray(project?.tombstones) ? project.tombstones : [];
 }
 
 /** Replace anything a filename cannot carry, so a default name stays in `cwd`. */
@@ -148,22 +178,36 @@ export function validatePackageTarget(project) {
   // The writer emits these from the record identity and the application, so a
   // user-supplied copy would be appended after the generated one and appear
   // twice in the payload; a readback then compares one returned value against
-  // two declared ones and can never agree.
-  for (const record of project.records ?? []) {
+  // two declared ones and can never agree. Children are records too, so the
+  // same names are refused inside them (a child has no code fields).
+  for (const record of projectRecords(project)) {
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
     for (const name of RESERVED_RECORD_FIELDS) {
       if (record.fields && Object.prototype.hasOwnProperty.call(record.fields, name)) {
-        errors.push(`${record.file}: fields.${name} is written by the package backend `
+        errors.push(`${at}: fields.${name} is written by the package backend `
           + '(it comes from the record identity and the application); remove it from the record');
       }
       // The writer emits code fields after the reserved ones, so the same name
       // there would put the element in the payload twice.
       if (record.code && Object.prototype.hasOwnProperty.call(record.code, name)) {
-        errors.push(`${record.file}: code.${name} is written by the package backend `
+        errors.push(`${at}: code.${name} is written by the package backend `
           + '(it comes from the record identity and the application); remove it from the record');
       }
     }
     if (record.code && Object.prototype.hasOwnProperty.call(record.code, 'sys_id')) {
-      errors.push(`${record.file}: code.sys_id is written by the package backend; remove it from the record`);
+      errors.push(`${at}: code.sys_id is written by the package backend; remove it from the record`);
+    }
+  }
+
+  // Grouping is only valid for a pair the install unit declares. The reader
+  // already refuses an unknown child table; this is the build's own refusal for
+  // a project object that did not come from the reader. Naming both tables is
+  // the actionable part: a new table needs an explicit placement decision.
+  for (const record of project?.records ?? []) {
+    for (const child of record.children ?? []) {
+      if (childPlacement(record.table, child.table) === null) {
+        errors.push(`${record.file}: child table "${child.table}" is not a known child of "${record.table}"`);
+      }
     }
   }
 
@@ -181,20 +225,39 @@ export function validatePackageTarget(project) {
  * @param {object} project
  * @returns {Array<{name: string, value: string}>}
  */
+/**
+ * The vendor a custom application declares in `sys_app`.
+ *
+ * ServiceNow names scopes `x_<vendor>_<app>`; the vendor is that middle
+ * segment. A `global` or unprefixed scope has no vendor to claim, so it stays
+ * empty rather than inventing one.
+ */
+export function vendorFor(app) {
+  const scope = String(app?.scope ?? '').trim();
+  const match = /^x_([a-z0-9]+)_/i.exec(scope);
+  return match ? match[1].toLowerCase() : '';
+}
+
 export function scopeVerificationFields(project) {
   const app = project.app;
   const sysId = packageAppSysId(app);
   return [
     { name: 'sys_id', value: String(sysId) },
-    // Write instructions, not readable attributes: the instance stores the scope
-    // as `scope` and does not echo a sys_update_name on sys_app, so comparing
-    // these two on readback would report a disagreement on every successful
-    // install. They stay in the document and out of the comparison.
-    { name: 'sys_scope', value: String(sysId), verify: false },
-    { name: 'sys_update_name', value: `sys_app_${sysId}`, verify: false },
+    // No `sys_scope` or `sys_update_name`: `sys_app` has neither column. The
+    // application's scope is its `scope` field and its identity is the sys_id.
+    // Emitting them made the installer treat the package as an application it
+    // could not resolve ("Unable to install third party application").
     { name: 'active', value: 'true' },
     { name: 'js_level', value: 'es_latest' },
     { name: 'licensable', value: 'true' },
+    // `vendor_prefix` is what tells the installer this row is a custom
+    // application rather than a third-party package: ServiceNow drops a
+    // `vendor` element on the floor (the column is read-only) and leaves
+    // `vendor_prefix` empty, and the installer then refuses the upload with
+    // "Unable to install third party application". A scoped project's prefix is
+    // the scope's vendor segment (x_acme_thing -> acme); a global project has
+    // none, so it stays blank.
+    { name: 'vendor_prefix', value: vendorFor(app), verify: false },
     { name: 'name', value: String(app.name ?? '') },
     { name: 'private', value: 'false' },
     { name: 'scope', value: String(app.scope) },
@@ -238,17 +301,13 @@ export function recordVerificationFields(record, app) {
 
 /** The `<sys_app>` document: the application record the package installs. */
 export function buildScopeXml(project) {
-  const app = project.app;
   const lines = [
     '<?xml version="1.0"?>',
     '<record_update table="sys_app">',
     '  <sys_app action="INSERT_OR_UPDATE" apply_defaults="true">',
   ];
   for (const field of scopeVerificationFields(project)) {
-    // The one field that also carries the scope's name for a human reader.
-    lines.push(field.name === 'sys_scope'
-      ? `    <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(field.value)}</sys_scope>`
-      : `    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
+    lines.push(`    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
   }
   lines.push('  </sys_app>', '</record_update>', '');
   return lines.join('\n');
@@ -259,25 +318,95 @@ export function buildScopeXml(project) {
  *
  * Element order is fixed by recordVerificationFields. A reserialization of the
  * same project is therefore byte-identical.
+ *
+ * `packageFields: false` drops the package's own write instructions (`sys_scope`
+ * and `sys_update_name`) and keeps only the record's identity and content. That
+ * is the shape a Metadata Snapshot payload has: the reference payload carries
+ * the source row's sys_id and fields and no scope or update name, because the
+ * installer stamps the application scope from the snapshot that carries it and
+ * computes the update name itself.
+ *
+ * Nested children (issue #764) are sibling record elements inside the same
+ * `<record_update>`: that is the platform's own multi-record payload shape, and
+ * the parent/child placement is already decided by app-install-unit.js.
+ * Standalone children never appear here; the builder emits them as their own
+ * documents.
+ *
+ * No pair is `nested` today — every evidenced pair ships its child as its own
+ * member — so the nested emitter has no supported input. `placement` is the
+ * seam its test drives, so the branch cannot rot untested while a future
+ * evidenced pair needs it; a caller that omits it gets the real table.
+ *
+ * @param {object} record — from readAppProject()
+ * @param {object} app
+ * @param {{packageFields?: boolean, placement?: Function}} [options]
+ * @returns {string}
  */
-export function buildRecordXml(record, app) {
+export function buildRecordXml(record, app, { packageFields = true, placement = childPlacement } = {}) {
   const table = record.table;
+  const fields = packageFields
+    ? recordVerificationFields(record, app)
+    : recordVerificationFields(record, app).filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
   const lines = [
     '<?xml version="1.0"?>',
     `<record_update table="${escapeXmlAttribute(table)}">`,
-    `  <${table} action="INSERT_OR_UPDATE" apply_defaults="true">`,
+    ...recordElementLines(record, app, fields),
   ];
-  for (const field of recordVerificationFields(record, app)) {
+  for (const child of record.children ?? []) {
+    if (placement(record.table, child.table) === 'nested') {
+      lines.push(...recordElementLines(child, app));
+    }
+  }
+  lines.push('</record_update>', '');
+  return lines.join('\n');
+}
+
+/** The record element and its fields, in the fixed verification order. */
+function recordElementLines(record, app, fields = recordVerificationFields(record, app)) {
+  const table = record.table;
+  const lines = [`  <${table} action="INSERT_OR_UPDATE" apply_defaults="true">`];
+  for (const field of fields) {
     lines.push(field.name === 'sys_scope'
       ? `    <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(field.value)}</sys_scope>`
       : `    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
   }
-  lines.push(`  </${table}>`, '</record_update>', '');
-  return lines.join('\n');
+  lines.push(`  </${table}>`);
+  return lines;
 }
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+/**
+ * The `<record_update>` document that deletes one tombstoned row.
+ *
+ * The shape is the platform's DELETE convention, which `record-xml.js` already
+ * accepts on import (`ACTIONS` there is INSERT_OR_UPDATE and DELETE, and its
+ * verifier treats a DELETE row as landed when the row is gone):
+ *
+ *   <record_update table="t"><t action="DELETE"><sys_id>…</sys_id></t></record_update>
+ *
+ * Exactly one `sys_id` element and nothing else: a DELETE names the row, it
+ * does not restate the fields — the instance's row is being removed, so any
+ * other element would describe state that will not exist. For the same reason
+ * there is no `apply_defaults`.
+ *
+ * @param {{table: string, sys_id: string}} tombstone — from readAppProject()
+ * @returns {string}
+ */
+export function buildDeleteXml(tombstone) {
+  const table = tombstone.table;
+  const lines = [
+    '<?xml version="1.0"?>',
+    `<record_update table="${escapeXmlAttribute(table)}">`,
+    `  <${table} action="DELETE">`,
+    `    <sys_id>${escapeXmlText(tombstone.sys_id)}</sys_id>`,
+    `  </${table}>`,
+    '</record_update>',
+    '',
+  ];
+  return lines.join('\n');
 }
 
 /**
@@ -290,8 +419,16 @@ function sha256(bytes) {
  */
 export function buildInventory({ app, files }) {
   const type = app.scope === 'global' ? 'global' : 'scoped';
+  // `#build` is the application's sys_id for a scoped app, not its scope name:
+  // the installer resolves the upload against that identity, and a scope name
+  // there makes it treat the package as an unresolvable third-party app
+  // ("Unable to install third party application '<scope>'"). Global has no
+  // application row, so it keeps the scope word. The SDK's own packer writes
+  // the same value (`generatePackageInventoryFromDirectory`: scopeId unless the
+  // scope is global).
+  const build = type === 'global' ? app.scope : packageAppSysId(app);
   const lines = [
-    `#build=${app.scope}`,
+    `#build=${build}`,
     `#appVersion=${app.version}`,
     `#type=${type}`,
     `#version=${PACKAGE_FORMAT_VERSION}`,
@@ -388,11 +525,15 @@ export function orderRecordsByReferences(records) {
 /** sys_ids this record's fields point at, ordered by the record's position. */
 function dependenciesOf(record, position) {
   const found = [];
-  for (const [name, value] of Object.entries(record.fields ?? {})) {
-    if (name === 'sys_id') continue;
-    const target = String(value);
-    if (target === record.sys_id) continue; // a self reference needs nothing
-    if (position.has(target) && !found.includes(target)) found.push(target);
+  // A nested child installs with its parent, so a reference the child carries
+  // is still a reference of this install unit and must be ordered the same way.
+  for (const source of [record, ...(record.children ?? [])]) {
+    for (const [name, value] of Object.entries(source.fields ?? {})) {
+      if (name === 'sys_id') continue;
+      const target = String(value);
+      if (target === source.sys_id) continue; // a self reference needs nothing
+      if (position.has(target) && !found.includes(target)) found.push(target);
+    }
   }
   // Independent dependencies tie-break on where their record sits in the
   // project, not on the order of the fields that mention them.
@@ -404,14 +545,34 @@ function dependenciesOf(record, position) {
  *
  * Entries are ordered inventory-first, then the scope record, then one update
  * document per project record — dependency first, and otherwise in the reader's
- * stable order (tables and files sorted). The clock does not reach an entry, so
- * an unchanged project always produces the same entry bytes.
+ * stable order (tables and files sorted) — and the tombstones last. The clock
+ * does not reach an entry, so an unchanged project always produces the same
+ * entry bytes.
+ *
+ * Deletes last is deliberate. The installer applies update documents in archive
+ * order, so a DELETE that ran before the live records would remove a row a
+ * later INSERT_OR_UPDATE still references, and a delete that ran before a
+ * re-add would be undone by it. Putting every delete after every add/update
+ * also means an install that dies halfway has added or changed records and not
+ * yet removed any — the recoverable direction.
+ *
+ * A record whose table has an evidenced `METADATA` decision ships as its own
+ * document. Every other record ships as a `sys_metadata_link` snapshot, because
+ * a bare row outside `sys_metadata` is never changed by an upgrade. A table with
+ * no per-table decision still wraps — that is the safe direction — and the
+ * returned `warnings` names it, so the build can say what it defaulted.
+ *
+ * `wrapping` is the seam a test uses to prove the refusal path; production
+ * always classifies through app-metadata-link.js. An `wrapped` decision without
+ * evidence refuses the whole build before any entry exists, so a future entry
+ * can never ship guessed XML.
  *
  * @param {object} project — from readAppProject()
- * @param {{now?: Date}} [options]
- * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string, cycles: string[][]}}
+ * @param {{now?: Date, wrapping?: (table: string) => object}} [options]
+ * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string,
+ *   cycles: string[][], warnings: string[], deletes: Array<object>}}
  */
-export function buildAppPackage(project, { now = new Date() } = {}) {
+export function buildAppPackage(project, { now = new Date(), wrapping = decisionFor } = {}) {
   const errors = validatePackageTarget(project);
   if (errors.length) throw errInvalidProject(errors);
 
@@ -423,14 +584,62 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
   }
 
   const app = project.app;
-  const { ordered, cycles } = orderRecordsByReferences(project.records);
+  const appSysId = packageAppSysId(app);
+  const deletes = packagedDeletes(project);
+  // Every record the project carries: a grouped child is a record like any
+  // other for ordering, wrapping and verification.
+  const { ordered, cycles } = orderRecordsByReferences(projectInstallRecords(project));
+
+  // Classify every record before emitting anything: a decision this build
+  // cannot evidence must refuse the package as a whole, not half-emit it.
+  const decisions = new Map();
+  const refusals = [];
+  for (const record of ordered) {
+    const decision = wrapping(record.table);
+    decisions.set(record.sys_id, decision);
+    const label = record.file ?? `${record.table}/${record.sys_id}`;
+    if (decision.decision !== METADATA && decision.decision !== WRAPPED) {
+      refusals.push(`${label}: unknown wrapping decision "${decision.decision}" for table "${record.table}"`);
+    } else if (decision.decision === WRAPPED && !decision.evidence) {
+      refusals.push(`${label}: the sys_metadata_link payload for this table is not yet evidenced `
+        + `(table "${record.table}"); nothing was emitted`);
+    }
+  }
+  if (refusals.length) throw errInvalidProject(refusals);
+
+  const warnings = [];
+  const warns = new Set();
   const files = [
     { name: scopeXmlPath(app), bytes: Buffer.from(buildScopeXml(project), 'utf8') },
-    ...ordered.map(record => ({
-      name: recordXmlPath(record),
-      bytes: Buffer.from(buildRecordXml(record, app), 'utf8'),
+    ...ordered.map(record => {
+      const decision = decisions.get(record.sys_id);
+      if (decision.decision === METADATA) {
+        return { name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app), 'utf8') };
+      }
+      // One warning per table: two defaulted rows on the same table are one
+      // maintainer decision, and the summary should not repeat it per record.
+      if (decision.explicit !== true && !warns.has(record.table)) {
+        warns.add(record.table);
+        warnings.push(defaultWrappedWarning(record.table));
+      }
+      // The wrapper carries the record's identity and content only — no
+      // sys_scope/sys_update_name write instructions, which are the package's
+      // bookkeeping and not the row's fields. The installer scopes the row
+      // from the snapshot and computes the update name itself.
+      const innerXml = buildRecordXml(record, app, { packageFields: false });
+      return {
+        name: metadataLinkXmlPath(record),
+        bytes: Buffer.from(buildMetadataLinkXml({ record, app, appSysId, innerXml }), 'utf8'),
+      };
+    }),
+    // Tombstones last: the installer applies entries in order, so every add and
+    // update lands before any delete removes a row they might reference.
+    ...deletes.map(tombstone => ({
+      name: recordXmlPath(tombstone),
+      bytes: Buffer.from(buildDeleteXml(tombstone), 'utf8'),
     })),
   ];
+  warnings.sort();
 
   const inventory = buildInventory({ app, files });
   const entries = [
@@ -438,7 +647,7 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
     { name: `/${INVENTORY_PATH}`, bytes: Buffer.from(inventory, 'utf8') },
     ...files.map(file => ({ name: `/${file.name}`, bytes: file.bytes })),
   ];
-  return { entries, inventory, cycles };
+  return { entries, inventory, cycles, warnings, deletes };
 }
 
 /**
@@ -450,10 +659,11 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
  * parts that could drift.
  *
  * @param {object} project — from readAppProject()
- * @param {{now?: Date}} [options]
- * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string, zip: Buffer}}
+ * @param {{now?: Date, wrapping?: (table: string) => object}} [options]
+ * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string,
+ *   warnings: string[], zip: Buffer}}
  */
-export function buildPackageZip(project, { now = new Date() } = {}) {
-  const built = buildAppPackage(project, { now });
+export function buildPackageZip(project, { now = new Date(), wrapping = decisionFor } = {}) {
+  const built = buildAppPackage(project, { now, wrapping });
   return { ...built, zip: writeZip(built.entries, { now }) };
 }

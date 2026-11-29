@@ -2,10 +2,29 @@
 //
 // A project is a plain directory:
 //
-//   <project>/app.yaml                     project identity + deployment backend
-//   <project>/records/<table>/<slug>.json  one record per file
-//   <project>/records/<table>/<slug>.js    one record per file, script inline
-//   <project>/code/<file>.js               lifted script bodies
+//   <project>/app.yaml                          project identity + deployment backend
+//   <project>/records/<table>/<slug>.json       one record per file
+//   <project>/records/<table>/<slug>.js         one record per file, script inline
+//   <project>/records/<table>/<slug>.deleted.json  one committed deletion per file
+//   <project>/code/<file>.js                    lifted script bodies
+//
+// A tombstone (issue #763) is the project's record of a deletion: a commit that
+// records intent, not an inference from a missing file. A record that is simply
+// absent stays live on every instance, so nothing in this reader ever treats a
+// gap as a delete — only a `.deleted.json` file asks for one. Its shape is the
+// record it replaced, closed the same way:
+//
+//   { "sys_id": "<32 hex>", "table": "<directory name>", "deleted": true,
+//     "name": "LaptopUtils" }
+//
+// `sys_id` and `table` are required, `table` must equal the directory, and
+// `deleted` must be the literal JSON `true` — `false`, `"true"` and a missing
+// key are all refused so a half-edited tombstone cannot ship nothing quietly.
+// `name` is optional: the record's display name at removal, kept so the
+// identity stays readable in a diff. `fields`, `code` and `script` do not exist
+// here (unknown keys are refused), and a tombstone may not share its sys_id or
+// slug with a live record: the file that names the row and the file that
+// deletes it are one identity in two states, never two copies at once.
 //
 // A `.js` record keeps the script and the metadata in one file:
 //
@@ -51,6 +70,27 @@
 // Only one
 // field may claim the file body.
 //
+// A record file may also carry a `children` array (issue #764): records the
+// platform installs as a unit with the parent, written in the same authored
+// file so they cannot drift apart. A child is an object with `sys_id` and
+// `table` required and `fields` optional. It has no `code`/`script` body and no
+// `children` of its own: grouping is one level deep, and a child is a record,
+// not another authored unit. Each child is validated exactly like a top-level
+// record (SYS_ID, table name, field names and types, XML-valid text, duplicate
+// sys_id across the whole project), and every parent/child pair must have an
+// explicit placement decision in app-install-unit.js — a child table that is
+// not a known child of the parent's table is a validation error naming the
+// file, the parent table and the child table.
+//
+// `children` is source layout only. Whether a child travels inside the
+// parent's update payload or as its own update member is decided per table in
+// app-install-unit.js, never inferred here. The parsed record exposes
+// `children` (with the same `file` the parent came from) so `jsn app pull` can
+// write a grouped row back to that file: app-pull.js reads the layout with
+// `readProjectGrouping` and reproduces it in `planProjectFiles`, keeping the
+// file's own child order and sorting each child's fields like any other
+// record's. A pull into a project with no grouping writes one file per record.
+//
 // This module only reads and validates; it never serializes and never touches
 // an instance. app-build-update-set.js turns the returned project into the
 // update-set export envelope the existing importer already accepts.
@@ -64,14 +104,23 @@ import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
+import { childPlacement } from './app-install-unit.js';
 
 export const APP_PROJECT_VERSION = 1;
 export const PROJECT_BACKENDS = ['update-set', 'package'];
 export const APP_YAML_KEYS = Object.freeze(['version', 'app', 'backend', 'description']);
 export const APP_KEYS = Object.freeze(['name', 'scope', 'sys_id', 'version']);
-export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script']);
+export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script', 'children']);
+// A child is a record, not a second authored unit: identity, table and fields
+// only. `code`/`script` would need a body in the same file (already claimed by
+// the parent) and `children` would make grouping recursive.
+export const CHILD_KEYS = Object.freeze(['sys_id', 'table', 'fields']);
 // A `.js` record file is metadata only when it ends with one of these.
 export const RECORD_EXTENSIONS = Object.freeze(['.json', '.js']);
+// A tombstone is a `.json` file whose name ends this way; it is the only thing
+// in a project that asks for a delete.
+export const TOMBSTONE_EXTENSION = '.deleted.json';
+export const TOMBSTONE_KEYS = Object.freeze(['sys_id', 'table', 'deleted', 'name']);
 
 // Validation failures are a local input problem, not a usage mistake in the
 // command line: `jsn app build` exits 1 (not the usage class's exit 2) and
@@ -79,7 +128,7 @@ export const RECORD_EXTENSIONS = Object.freeze(['.json', '.js']);
 export const PROJECT_ERROR_CODE = 'invalid_project';
 
 const SYS_ID = /^[a-f0-9]{32}$/;
-const TABLE_NAME = /^[a-z][a-z0-9_]*$/;
+export const TABLE_NAME = /^[a-z][a-z0-9_]*$/;
 // Field and code keys become XML element names in the payload. ServiceNow
 // columns always satisfy this; a name that does not is a project mistake the
 // writer would otherwise only discover from the importer contract.
@@ -190,7 +239,7 @@ function looksLikePath(value) {
 export function validateAppProject(dir = '.') {
   const root = path.resolve(dir);
   const errors = [];
-  const project = { root, app: {}, backend: '', description: '', records: [] };
+  const project = { root, app: {}, backend: '', description: '', records: [], tombstones: [] };
 
   const appYamlFile = path.join(root, 'app.yaml');
   let doc;
@@ -285,16 +334,25 @@ export function validateAppProject(dir = '.') {
     let files;
     try {
       files = fs.readdirSync(tableDir)
-        .filter(name => RECORD_EXTENSIONS.some(extension => name.endsWith(extension)))
+        .filter(name => isTombstoneFile(name) || RECORD_EXTENSIONS.some(extension => name.endsWith(extension)))
         .sort();
     } catch (error) {
       errors.push(`records/${table}: directory is unreadable (${error.code || oneLine(error.message)})`);
       continue;
     }
-    for (const file of files) {
+    // Live records are validated before this table's tombstones, and the order
+    // is part of the diagnostics: when a sys_id or slug is claimed twice the
+    // message names the live file as the owner, which is the file an author
+    // edits. The build itself is order-independent — a project with both files
+    // is invalid either way.
+    const liveSlugs = new Map();
+    for (const file of files.filter(name => !isTombstoneFile(name))) {
       const before = errors.length;
       const record = validateRecord({ root, table, tableDir, file, errors, seenSysIds });
-      if (record) project.records.push(record);
+      if (record) {
+        project.records.push(record);
+        liveSlugs.set(record.slug, record.file);
+      }
       // A record file that produced any diagnostic is rejected: the build cannot
       // ship it, and the schema check (#767) must be able to name it when
       // another record points at its sys_id.
@@ -304,9 +362,77 @@ export function validateAppProject(dir = '.') {
         accepted.push(record);
       }
     }
+    for (const file of files.filter(isTombstoneFile)) {
+      const tombstone = validateTombstone({ root, table, tableDir, file, errors, seenSysIds, liveSlugs });
+      if (tombstone) project.tombstones.push(tombstone);
+    }
   }
 
   return { project: errors.length ? null : project, errors, records: accepted, rejected };
+}
+
+/** True for `records/<table>/<slug>.deleted.json` — the one file that asks for a delete. */
+export function isTombstoneFile(name) {
+  return name.endsWith(TOMBSTONE_EXTENSION);
+}
+
+/** One deletion identity as a map key: `<table>\u0000<sys_id>` (neither value holds NUL). */
+export function tombstoneKey(table, sysId) {
+  return `${table}\u0000${sysId}`;
+}
+
+/**
+ * The project's committed deletions, by identity.
+ *
+ * `jsn app pull` reads this before planning so an instance row can never be
+ * written back as a live record over the commit that deleted it. Only a file
+ * that would validate as a deletion takes part: the directory names the table,
+ * `deleted` must be the literal `true`, and `sys_id` must be a record identity.
+ * A malformed tombstone is skipped here — `readAppProject` is where a project
+ * reports its own errors — and pull's cleanup still never treats any
+ * `.deleted.json` file as an unmanaged record to remove.
+ *
+ * @returns {Map<string, {table: string, sys_id: string, file: string, name?: string}>}
+ */
+export function readProjectTombstones(dir = '.') {
+  const root = path.resolve(dir);
+  const tombstones = new Map();
+  let tables;
+  try {
+    tables = fs.readdirSync(path.join(root, 'records'), { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort();
+  } catch {
+    return tombstones;
+  }
+  for (const table of tables) {
+    const tableDir = path.join(root, 'records', table);
+    let files;
+    try {
+      files = fs.readdirSync(tableDir).filter(isTombstoneFile).sort();
+    } catch {
+      continue;
+    }
+    for (const name of files) {
+      let raw;
+      try {
+        raw = JSON.parse(fs.readFileSync(path.join(tableDir, name), 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!isPlainObject(raw) || raw.deleted !== true) continue;
+      if (typeof raw.sys_id !== 'string' || !SYS_ID.test(raw.sys_id)) continue;
+      if (raw.table !== table || !TABLE_NAME.test(table)) continue;
+      tombstones.set(tombstoneKey(table, raw.sys_id), {
+        table,
+        sys_id: raw.sys_id,
+        file: `records/${table}/${name}`,
+        ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name } : {}),
+      });
+    }
+  }
+  return tombstones;
 }
 
 function validateRecord(context) {
@@ -359,6 +485,92 @@ function validateSingleFileRecord({ root, table, tableDir, file, errors, seenSys
 }
 
 /**
+ * Validate one committed deletion: `records/<table>/<slug>.deleted.json`.
+ *
+ * The key set is closed exactly like a record's, and `deleted` must be the
+ * literal JSON `true`. Both rules exist so a half-edited file fails loudly: a
+ * typo (`delete: true`, `deleted: "true"`) would otherwise sit in the project
+ * looking authoritative while the package shipped no delete at all — the one
+ * failure mode a tombstone cannot afford, because its only job is to remove a
+ * row that every other mechanism leaves alone.
+ *
+ * `name` is metadata for a human reading the diff. It never reaches the
+ * payload (a DELETE carries the identity and nothing else), so it is not
+ * XML-checked.
+ */
+function validateTombstone({ root, table, tableDir, file, errors, seenSysIds, liveSlugs }) {
+  const display = `records/${table}/${file}`;
+  const slug = file.slice(0, -TOMBSTONE_EXTENSION.length);
+  let raw;
+  try {
+    const text = readProjectFile(root, path.join(tableDir, file));
+    try {
+      raw = JSON.parse(text);
+    } catch (error) {
+      errors.push(`${display}: invalid JSON (${oneLine(error.message)})`);
+      return null;
+    }
+  } catch (error) {
+    errors.push(`${display}: cannot read file (${error.code || oneLine(error.message)})`);
+    return null;
+  }
+  if (!isPlainObject(raw)) {
+    errors.push(`${display}: expected a JSON object`);
+    return null;
+  }
+
+  for (const key of Object.keys(raw)) {
+    if (!TOMBSTONE_KEYS.includes(key)) errors.push(`${display}: unknown key "${key}"`);
+  }
+
+  // One identity, one file. A record and its tombstone in the same directory
+  // describe the same row in two states; keeping both would leave the build
+  // shipping an INSERT_OR_UPDATE and a DELETE for one sys_id, and the winner
+  // would depend on archive order.
+  if (liveSlugs.has(slug)) {
+    errors.push(`${display}: slug "${slug}" is still a live record (${liveSlugs.get(slug)}); `
+      + 'a tombstone replaces that file, it never accompanies it');
+  }
+
+  const sysId = raw.sys_id;
+  if (typeof sysId !== 'string' || !SYS_ID.test(sysId)) {
+    errors.push(`${display}: sys_id must be 32 lowercase hexadecimal characters`);
+  } else if (seenSysIds.has(sysId)) {
+    errors.push(`${display}: duplicate sys_id ${sysId} (already used by ${seenSysIds.get(sysId)})`);
+  } else {
+    seenSysIds.set(sysId, display);
+  }
+
+  if (typeof raw.table !== 'string' || !raw.table) {
+    errors.push(`${display}: table is required`);
+  } else if (raw.table !== table) {
+    errors.push(`${display}: table "${raw.table}" does not match its directory records/${table}`);
+  } else if (!TABLE_NAME.test(table)) {
+    errors.push(`${display}: table "${table}" is not a valid table name`);
+  }
+
+  // `!== true` on purpose: "true", 1, {} and a missing key are all refusals,
+  // never coerced. A tombstone is an explicit act, so anything short of the
+  // literal is a project error rather than a lenient reading.
+  if (raw.deleted !== true) {
+    errors.push(`${display}: deleted must be the literal JSON true `
+      + '(a tombstone is a deletion someone committed, not an inference)');
+  }
+
+  if (raw.name !== undefined && (typeof raw.name !== 'string' || raw.name.trim() === '')) {
+    errors.push(`${display}: name must be a non-empty string when present`);
+  }
+
+  return {
+    table,
+    slug,
+    file: display,
+    sys_id: typeof sysId === 'string' ? sysId : '',
+    ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name } : {}),
+  };
+}
+
+/**
  * Validate one record's metadata and resolve every code field to its text.
  *
  * `body` is the script above the default export for a `.js` record, and null
@@ -386,21 +598,10 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
     errors.push(`${display}: table "${table}" is not a valid table name`);
   }
 
-  const fields = raw.fields === undefined ? {} : raw.fields;
-  if (!isPlainObject(fields)) errors.push(`${display}: fields must be an object`);
+  const fieldValue = raw.fields === undefined ? {} : raw.fields;
+  const fields = validateFieldMap({ display, prefix: '', fields: fieldValue, errors });
 
-  const fieldEntries = isPlainObject(fields) ? Object.entries(fields) : [];
-  for (const [name, value] of fieldEntries) {
-    if (!FIELD_NAME.test(name)) errors.push(`${display}: field "${name}" is not a valid field name`);
-    if (!['string', 'number', 'boolean'].includes(typeof value)) {
-      errors.push(`${display}: field "${name}" must be a string, number, or boolean`);
-    } else if (typeof value === 'string') {
-      const invalid = invalidXmlCharacter(value);
-      if (invalid) errors.push(`${display}: field "${name}" contains ${invalid}, which XML cannot represent`);
-    }
-  }
-
-  const resolved = resolveCodeFields({ root, display, raw, fields: isPlainObject(fields) ? fields : {},
+  const resolved = resolveCodeFields({ root, display, raw, fields,
     errors, allowBody: body !== null, body: body || '', declarations: body ? topLevelDeclarations(body) : [] });
 
   const claims = resolved.filter(entry => entry.body).map(entry => entry.name);
@@ -433,8 +634,116 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
     slug: file.slice(0, -path.extname(file).length),
     file: display,
     sys_id: typeof sysId === 'string' ? sysId : '',
-    fields: isPlainObject(fields) ? { ...fields } : {},
+    fields: { ...fields },
     code: Object.fromEntries(resolved.map(entry => [entry.name, { path: entry.path, text: entry.text }])),
+    children: validateChildren({ display, parentTable: table, raw, errors, seenSysIds }),
+  };
+}
+
+/**
+ * Field names and values, exactly as a top-level record validates them.
+ *
+ * `prefix` is the child context (`child <table>/<sys_id>: `) when the fields
+ * belong to a child; a top-level record passes ''. The function returns a copy
+ * so callers never mutate the parsed document, and an empty object when the
+ * value is not a mapping (the error is already recorded).
+ */
+function validateFieldMap({ display, prefix, fields, errors }) {
+  if (!isPlainObject(fields)) {
+    errors.push(`${display}: ${prefix}fields must be an object`);
+    return {};
+  }
+  for (const [name, value] of Object.entries(fields)) {
+    if (!FIELD_NAME.test(name)) errors.push(`${display}: ${prefix}field "${name}" is not a valid field name`);
+    if (!['string', 'number', 'boolean'].includes(typeof value)) {
+      errors.push(`${display}: ${prefix}field "${name}" must be a string, number, or boolean`);
+    } else if (typeof value === 'string') {
+      const invalid = invalidXmlCharacter(value);
+      if (invalid) errors.push(`${display}: ${prefix}field "${name}" contains ${invalid}, which XML cannot represent`);
+    }
+  }
+  return { ...fields };
+}
+
+/**
+ * Validate a record file's `children` array (issue #764).
+ *
+ * One level only: a child has identity, table and fields, and no body of its
+ * own. Every child is added to the same `seenSysIds` map as the top-level
+ * records, so a child that reuses any record's sys_id is reported exactly like
+ * a duplicate top-level record. A pair with no explicit placement decision is
+ * refused here, before the build, naming the file, the parent table and the
+ * child table.
+ */
+function validateChildren({ display, parentTable, raw, errors, seenSysIds }) {
+  if (raw.children === undefined) return [];
+  if (!Array.isArray(raw.children)) {
+    errors.push(`${display}: children must be an array`);
+    return [];
+  }
+
+  const children = [];
+  raw.children.forEach((rawChild, index) => {
+    const child = validateChild({ display, parentTable, index, rawChild, errors, seenSysIds });
+    if (child) children.push(child);
+  });
+  return children;
+}
+
+function validateChild({ display, parentTable, index, rawChild, errors, seenSysIds }) {
+  const at = `children[${index}]`;
+  if (!isPlainObject(rawChild)) {
+    errors.push(`${display}: ${at} must be an object`);
+    return null;
+  }
+
+  for (const key of Object.keys(rawChild)) {
+    if (CHILD_KEYS.includes(key)) continue;
+    if (key === 'children') {
+      errors.push(`${display}: ${at}: a child record cannot hold children (grouping is one level only)`);
+    } else if (key === 'code' || key === 'script') {
+      errors.push(`${display}: ${at}: a child record cannot carry "${key}" (a child is a record, not a second file body)`);
+    } else {
+      errors.push(`${display}: ${at}: unknown key "${key}"`);
+    }
+  }
+
+  const tableName = typeof rawChild.table === 'string' ? rawChild.table : '';
+  const rawSysId = typeof rawChild.sys_id === 'string' ? rawChild.sys_id : '';
+  const label = `child ${tableName || '(no table)'}${rawSysId ? `/${rawSysId}` : ''}`;
+
+  if (typeof rawChild.sys_id !== 'string' || !SYS_ID.test(rawChild.sys_id)) {
+    errors.push(`${display}: ${at} (${label}): sys_id must be 32 lowercase hexadecimal characters`);
+  } else if (seenSysIds.has(rawChild.sys_id)) {
+    errors.push(`${display}: ${at} (${label}): duplicate sys_id ${rawChild.sys_id} `
+      + `(already used by ${seenSysIds.get(rawChild.sys_id)})`);
+  } else {
+    // Record where the id was claimed: a later top-level record or another
+    // child that reuses it must name this child, not just the file.
+    seenSysIds.set(rawChild.sys_id, `${display} ${at}`);
+  }
+
+  if (typeof rawChild.table !== 'string' || !rawChild.table) {
+    errors.push(`${display}: ${at} (${label}): table is required`);
+  } else if (!TABLE_NAME.test(rawChild.table)) {
+    errors.push(`${display}: ${at} (${label}): table "${rawChild.table}" is not a valid table name`);
+  } else if (childPlacement(parentTable, rawChild.table) === null) {
+    errors.push(`${display}: ${at} (${label}): child table "${rawChild.table}" `
+      + `is not a known child of "${parentTable}"`);
+  }
+
+  const fieldValue = rawChild.fields === undefined ? {} : rawChild.fields;
+  const fields = validateFieldMap({ display, prefix: `${label}: `, fields: fieldValue, errors });
+
+  return {
+    table: tableName,
+    // The parent's file is the only place a pull can write this child back to;
+    // `child` distinguishes it from a top-level record in diagnostics.
+    file: display,
+    child: true,
+    sys_id: rawSysId,
+    fields,
+    code: {},
   };
 }
 

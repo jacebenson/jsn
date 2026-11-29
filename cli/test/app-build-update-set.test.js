@@ -28,7 +28,7 @@ import {
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SYS_ID_A, SYS_ID_B, APP_SYS_ID,
-  singleFileRecord, singleFileMetadata, sym,
+  singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
@@ -437,7 +437,7 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'backend', 'bytes', 'checks', 'out', 'scope', 'update_set', 'updates', 'written_to_instance', 'xml',
+    'app', 'backend', 'bytes', 'checks', 'deletes', 'out', 'scope', 'update_set', 'updates', 'written_to_instance', 'xml',
   ]);
   // The default build is local-only and says the fields were not checked.
   assert.deepEqual(envelope.data.checks, {
@@ -568,6 +568,9 @@ test('jsn app build is registered local-only and is not a mutation', async () =>
   assert.ok(noInstanceCommands().has('app'));
   assert.deepEqual(mutationPaths().filter(pattern => pattern[0] === 'app'), [['app', 'deploy']]);
   assert.equal(isMutationCommand({ _: ['app', 'build'] }), false);
+  // `remove` writes a local tombstone and deletes a local file; no instance is
+  // contacted, so a read-only profile can run it and it is not a mutation path.
+  assert.equal(isMutationCommand({ _: ['app', 'remove'], target: 'sys_script_include/x' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
 });
 
@@ -590,4 +593,103 @@ test('the set identity follows the content, so a changed build is a new set', (t
   const changed = buildUpdateSetDocument(edited, { now: NOW });
   assert.notEqual(changed.set.sys_id, first.set.sys_id);
   assert.notEqual(changed.members[0].fields.sys_id, first.members[0].fields.sys_id);
+});
+
+// ── committed tombstones (#763) ──────────────────────────────────────────
+//
+// The update-set backend ships deletes rather than refusing tombstoned
+// projects: the importer's inspector accepts DELETE at both the member and the
+// payload level, and `record-xml.js` already verifies a DELETE by absence, so
+// the promotion path is the one that understands this artifact.
+
+const GONE_SYS_ID = 'c'.repeat(32);
+
+test('a tombstone becomes one DELETE member after every live record', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+    },
+  }));
+  const project = readAppProject(root);
+  const { document, inspection, xml } = buildAppUpdateSet(project, { now: NOW });
+
+  assert.deepEqual(inspection.members.map(member => member.action),
+    ['INSERT_OR_UPDATE', 'INSERT_OR_UPDATE', 'DELETE'],
+    'the deletes follow the records they may reference');
+  assert.equal(inspection.count, 3);
+
+  const member = document.members.at(-1).fields;
+  assert.equal(member.action, 'DELETE');
+  assert.equal(member.name, `sys_script_include_${GONE_SYS_ID}`);
+  assert.equal(member.target_name, `sys_script_include_${GONE_SYS_ID}`);
+  assert.equal(member.payload, '<record_update table="sys_script_include">'
+    + `<sys_script_include action="DELETE"><sys_id>${GONE_SYS_ID}</sys_id></sys_script_include>`
+    + '</record_update>');
+
+  // The inspector parses the payload too, so the DELETE row is visible to the
+  // importer that would apply it — and it agreed with the member or threw.
+  assert.deepEqual(inspection.payload_operations.find(operation => operation.action === 'DELETE'),
+    { table: 'sys_script_include', action: 'DELETE', count: 1 });
+  assert.deepEqual(inspection.summary.find(row => row.action === 'DELETE'),
+    { table: 'sys_script_include', action: 'DELETE', count: 1 });
+  assert.ok(xml.includes('<action>DELETE</action>'));
+});
+
+test('adding a tombstone changes the set identity so the delete cannot be "already loaded"', (t) => {
+  const plain = buildFixtureProject(t);
+  const withDelete = readAppProject(writeAppProject(t, happyProjectSpec({
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+    },
+  })));
+
+  const before = buildUpdateSetDocument(plain, { now: NOW });
+  const after = buildUpdateSetDocument(withDelete, { now: NOW });
+  assert.notEqual(after.set.sys_id, before.set.sys_id,
+    'a project that gained a delete is a different set, not a rebuild of the old one');
+  assert.notEqual(after.set.remote_sys_id, before.set.remote_sys_id);
+});
+// ── grouped records (issue #764) ─────────────────────────────────────────
+//
+// The update-set envelope follows the same per-table placement as the package:
+// every evidenced pair ships its child as its own member, including a UI policy
+// action (SDK builds and exported update sets both keep it separate from the
+// policy). The inspector counts update members, so a child that some future
+// table nests would appear in payload_operations rather than in `count`.
+
+test('children follow their install unit in the update-set envelope', (t) => {
+  const POLICY_ID = 'e'.repeat(32);
+  const ACTION_ID = 'f'.repeat(32);
+  const ACL_ID = '1'.repeat(32);
+  const ROLE_ID = '2'.repeat(32);
+  const root = writeAppProject(t, {
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{ sys_id: ACTION_ID, table: 'sys_ui_policy_action', fields: { field: 'priority', ui_policy: POLICY_ID } }],
+      },
+      'sys_security_acl/acl': {
+        sys_id: ACL_ID,
+        table: 'sys_security_acl',
+        fields: { name: 'x_demo_task' },
+        children: [{ sys_id: ROLE_ID, table: 'sys_security_acl_role', fields: { sys_security_acl: ACL_ID } }],
+      },
+    },
+  });
+  const project = readAppProject(root);
+  const { inspection, xml } = buildAppUpdateSet(project, { now: NOW });
+
+  assert.equal(inspection.count, 4, 'policy, action, ACL and ACL role are each a member');
+  assert.deepEqual(inspection.members.map(member => member.name), [
+    `sys_security_acl_${ACL_ID}`,
+    `sys_security_acl_role_${ROLE_ID}`,
+    `sys_ui_policy_${POLICY_ID}`,
+    `sys_ui_policy_action_${ACTION_ID}`,
+  ]);
+  assert.ok(inspection.payload_operations.some(op => op.table === 'sys_security_acl_role' && op.count === 1));
+  const policyMember = readEnvelope(xml).members.find(member => member.fields.name === `sys_ui_policy_${POLICY_ID}`);
+  assert.equal(policyMember.fields.payload.includes('<sys_ui_policy_action'),
+    false, 'the policy payload carries only the policy');
 });

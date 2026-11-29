@@ -30,8 +30,12 @@ import {
   deployAppPackage, executionTrackerFrom, isRedirectFailure, uploadForm, uploadQueryParams,
 } from '../src/app-deploy.js';
 import { planAppPackage, planSummary } from '../src/app-plan.js';
+import { projectRecords } from '../src/app-install-unit.js';
 import { SDKClient } from '../src/sdk.js';
-import { writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, TRICKY_SCRIPT, SIMPLE_INCLUDE } from './support/app-project-fixtures.js';
+import {
+  writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, TRICKY_SCRIPT, SIMPLE_INCLUDE,
+  tombstoneMetadata,
+} from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const SCOPE = 'x_1_demo';
@@ -59,6 +63,10 @@ const FORM_HTML = '<html><form action="/sys_upload.do" method="post">'
 const DICTIONARY = {
   sys_script: { name: 'string', active: 'boolean', order: 'integer', condition: 'string', script: 'script' },
   sys_script_include: { name: 'string', api_name: 'string', script: 'script' },
+  // A grouped project carries these too, and the deploy validates every record
+  // it packages, children included.
+  sys_ui_policy: { short_description: 'string', table: 'string', active: 'boolean' },
+  sys_ui_policy_action: { field: 'string', ui_policy: 'reference', visible: 'boolean' },
 };
 
 function projectFor(t, overrides = {}) {
@@ -84,6 +92,11 @@ function fakeTransport({
   scopeExists = false,
   instance = null,
   scopeHTML = FORM_HTML,
+  // What the instance reports as its vendor prefix; '' skips the scope guard.
+  vendorPrefix = '',
+  // Runs after a successful upload POST, so a test can simulate what the
+  // platform does to the instance without a second fake transport.
+  afterUpload = null,
 } = {}) {
   const calls = [];
   const queue = [...progress];
@@ -98,6 +111,11 @@ function fakeTransport({
       form: opts.body instanceof FormData ? opts.body : null,
     };
     calls.push(call);
+    // The instance's own vendor prefix (the deploy guard reads it before the
+    // upload). `null` means "the endpoint is unavailable", which must not block.
+    if (call.method === 'GET' && String(url).includes('/api/now/appcreator/app/vendorprefix')) {
+      return vendorPrefix === null ? '<html>not found</html>' : JSON.stringify({ result: vendorPrefix });
+    }
     if (call.method === 'GET') return scopeHTML;
     if (upload instanceof Error) throw upload;
     if (upload.redirect === true) {
@@ -108,6 +126,7 @@ function fakeTransport({
       error.cause = new Error('unexpected redirect');
       throw error;
     }
+    if (typeof afterUpload === 'function') afterUpload(instance);
     return upload.body;
   };
 
@@ -141,6 +160,11 @@ function fakeTransport({
   // request. Recorded as SCHEMA, not READ: the readback assertions below count
   // only the reads that verify the install.
   sdk.listStrict = async (table, params) => {
+    if (table !== 'sys_db_object' && table !== 'sys_dictionary') {
+      // A strict identity read (tombstone presence) goes through the same
+      // instance model as the lenient ones, and is recorded as a READ.
+      return sdk.list(table, params);
+    }
     calls.push({ method: 'SCHEMA', table });
     if (table === 'sys_db_object') {
       const name = String(params?.get('sysparm_query') || '').replace(/^name=/, '');
@@ -162,7 +186,7 @@ function fakeTransport({
 function installedInstance(project, { patchScope = {}, patchRecord = {} } = {}) {
   const app = project.app;
   const records = {};
-  for (const record of project.records) {
+  for (const record of projectRecords(project)) {
     records[`${record.table}/${record.sys_id}`] = {
       ...rowFromFields(recordVerificationFields(record, app)),
       ...(patchRecord[record.sys_id] || {}),
@@ -216,7 +240,9 @@ test('deploy sends the processor request with the zip, the session and the CSRF 
   const report = await deploy(project, transport);
 
   assert.equal(report.uploaded, true);
-  const page = transport.calls.find(call => call.method === 'GET');
+  // The deploy reads the instance's vendor prefix first, so the form page is the
+  // GET for upload.do, not simply the first request.
+  const page = transport.calls.find(call => call.method === 'GET' && call.url.includes('upload.do'));
   assert.equal(page.url, `${INSTANCE}/upload.do?sysparm_target=sys_app`);
   assert.equal(page.headers.Cookie, 'JSESSIONID=session-cookie');
 
@@ -1239,4 +1265,418 @@ test('a read-only profile runs the plan against a real scope, twice, with GET-on
   assert.equal(install.status, 1, install.stdout + install.stderr);
   assert.equal(install.json.code, 'read_only');
   assert.equal(fixtureInstance.requests.some(call => call.path === '/sn_appclient_upload_processor.do'), false);
+});
+
+// ── committed tombstones (#763) ──────────────────────────────────────────
+//
+// A tombstone is the only source of a delete. The plan reports it with whether
+// the row is still there; a deploy verifies it by absence; and an unattended
+// deploy refuses without --allow-deletes, before any request is sent.
+
+const GONE_SYS_ID = 'c'.repeat(32);
+
+/** The happy-path package project plus one tombstone, read from a real directory. */
+function projectWithDelete(t, overrides = {}) {
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+    },
+    ...overrides,
+  }));
+  return readAppProject(root);
+}
+
+/** Run `body` with prompts disabled, restoring the environment afterwards. */
+async function unattended(t, body) {
+  const previous = process.env.JSN_NO_PROMPTS;
+  process.env.JSN_NO_PROMPTS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.JSN_NO_PROMPTS;
+    else process.env.JSN_NO_PROMPTS = previous;
+  });
+  return body();
+}
+
+test('a plan lists a tombstone as a delete with whether the row is there, never as unmanaged', async t => {
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  // The row is still in scope AND still readable by id: the deploy will delete
+  // it. The unmanaged scan sees the same id and must not report it.
+  instance.scope = { sys_script_include: [{ sys_id: GONE_SYS_ID, sys_scope: APP_SYS_ID }] };
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID, sys_scope: APP_SYS_ID };
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.deepEqual(report.deletes, [{
+    table: 'sys_script_include',
+    sys_id: GONE_SYS_ID,
+    file: 'records/sys_script_include/laptop-utils.deleted.json',
+    name: 'LaptopUtils',
+    present: true,
+  }]);
+  assert.deepEqual(report.unmanaged, [], 'the tombstoned row is managed, not unmanaged');
+  assert.deepEqual(report.adds, []);
+  assert.deepEqual(report.changes, []);
+  assert.equal(report.counts.deletes, 1);
+  assert.equal(report.requires_allow_deletes, true, 'the deploy gate can read this flag');
+  const summary = planSummary(report, INSTANCE);
+  assert.match(summary, new RegExp(`delete\\s+sys_script_include/${GONE_SYS_ID}`));
+  assert.match(summary, /present: the deploy will delete it/);
+  // The preview also reads the table dictionary (#789), so a strict read is as
+  // read-only as a plain one: nothing but reads may be sent.
+  assert.ok(transport.calls.every(call => call.method === 'READ' || call.method === 'SCHEMA'),
+    'a plan still writes nothing');
+});
+
+test('a tombstone whose row is already gone is reported absent, and is still not unmanaged', async t => {
+  const project = projectWithDelete(t);
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const report = await plan(project, transport);
+
+  assert.equal(report.deletes.length, 1);
+  assert.equal(report.deletes[0].present, false);
+  assert.equal(report.counts.deletes, 1);
+  assert.deepEqual(report.unmanaged, []);
+  assert.match(planSummary(report, INSTANCE), /already absent: the delete is a no-op/);
+});
+
+test('a deploy proves a delete the row was there for, and reports one that was already gone', async t => {
+  // The row is there when the deploy starts and gone when it finishes: that is
+  // the only shape that proves this install removed it.
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  const transport = fakeTransport({
+    instance,
+    afterUpload: (target) => { delete target.records[`sys_script_include/${GONE_SYS_ID}`]; },
+  });
+  const report = await deploy(project, transport);
+
+  assert.deepEqual(report.deletes, { verified: 1, total: 1, already_absent: [], unverified: [] });
+  assert.equal(report.records.verified, project.records.length);
+  // The tombstoned id was read back by identity, like any packaged record.
+  assert.ok(transport.calls.some(call => call.method === 'READ' && call.query === `sys_id=${GONE_SYS_ID}`));
+});
+
+test('a delete that was already gone before the install is not counted as a delete', async t => {
+  // An absent row afterwards only proves the install deleted it when the row
+  // was there before. Otherwise the deploy says so instead of taking credit.
+  const project = projectWithDelete(t);
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.deletes.verified, 0);
+  assert.equal(report.deletes.total, 1);
+  assert.equal(report.deletes.already_absent.length, 1);
+  assert.match(report.deletes.already_absent[0], /already absent before this deploy/);
+});
+
+test('an unreadable pre-install row makes the delete unverified, never verified', async t => {
+  const project = projectWithDelete(t);
+  // The id read fails before the upload: the account cannot tell absent from
+  // invisible, so the deploy must not claim the removal.
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const inner = transport.sdk.list;
+  let failed = false;
+  transport.sdk.list = async (table, params) => {
+    if (!failed && table === 'sys_script_include' && String(params?.get('sysparm_query')) === `sys_id=${GONE_SYS_ID}`) {
+      failed = true;
+      throw Object.assign(new Error('403 Forbidden'), { status: 403 });
+    }
+    return inner(table, params);
+  };
+  const report = await deploy(project, transport);
+
+  assert.equal(report.deletes.verified, 0);
+  assert.equal(report.deletes.unverified.length, 1);
+  assert.match(report.deletes.unverified[0], /presence before the install was not observable/);
+});
+
+test('a malformed post-install tombstone read is unverified, never a verified delete', async t => {
+  // The row was there before the install and the delete member was accepted.
+  // The readback then answers with a 200 body that carries no result array — an
+  // HTML page, an error envelope, anything but a Table API answer. The lenient
+  // seam turns that into "no rows", which would let a malformed read prove a
+  // delete: only a well-formed empty result may.
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  let uploaded = false;
+  const transport = fakeTransport({
+    instance,
+    afterUpload: (target) => {
+      uploaded = true;
+      delete target.records[`sys_script_include/${GONE_SYS_ID}`];
+    },
+  });
+  const inner = transport.sdk.listStrict;
+  transport.sdk.listStrict = async (table, params) => {
+    if (uploaded && table === 'sys_script_include') return { result: [] };
+    return inner(table, params);
+  };
+
+  const report = await deploy(project, transport);
+  assert.equal(report.deletes.verified, 0, 'a malformed answer must not count as a proved delete');
+  assert.equal(report.deletes.total, 1);
+  assert.equal(report.deletes.unverified.length, 1);
+  assert.match(report.deletes.unverified[0], /could not be read back after the install/);
+  assert.match(report.deletes.unverified[0], /Malformed table response/);
+});
+
+test('a 403 on one tombstone read still reports the other delete and the install', async t => {
+  const OTHER_SYS_ID = 'e'.repeat(32);
+  const project = projectWithDelete(t, {
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+      'sys_script_include/other-helper': tombstoneMetadata({ sys_id: OTHER_SYS_ID, name: 'OtherHelper' }),
+    },
+  });
+  const instance = installedInstance(project);
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  instance.records[`sys_script_include/${OTHER_SYS_ID}`] = { sys_id: OTHER_SYS_ID };
+  let uploaded = false;
+  const transport = fakeTransport({
+    instance,
+    // The install applies both deletes; only the readback of one is refused.
+    afterUpload: (target) => {
+      uploaded = true;
+      delete target.records[`sys_script_include/${GONE_SYS_ID}`];
+      delete target.records[`sys_script_include/${OTHER_SYS_ID}`];
+    },
+  });
+  const inner = transport.sdk.listStrict;
+  transport.sdk.listStrict = async (table, params) => {
+    if (uploaded && String(params?.get('sysparm_query')) === `sys_id=${GONE_SYS_ID}`) {
+      throw Object.assign(new Error('403 Forbidden'), { status: 403 });
+    }
+    return inner(table, params);
+  };
+
+  // One unreadable tombstone is that tombstone's problem: the deploy keeps the
+  // other verdict and the install report instead of throwing out of the loop.
+  const report = await deploy(project, transport);
+  assert.equal(report.records.verified, report.records.total, 'the install report survives');
+  assert.equal(report.deletes.verified, 1, 'the readable tombstone is still proved');
+  assert.equal(report.deletes.total, 2);
+  assert.equal(report.deletes.unverified.length, 1);
+  assert.match(report.deletes.unverified[0], new RegExp(GONE_SYS_ID));
+  assert.match(report.deletes.unverified[0], /403 Forbidden/);
+});
+
+test('a delete the instance did not apply fails the deploy and names the row', async t => {
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  // The DELETE member landed, but the row is still there: the deploy must not
+  // report the removal as done.
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  const transport = fakeTransport({ instance });
+
+  await assert.rejects(deploy(project, transport), error => {
+    assert.equal(error.code, 'api_error');
+    assert.match(error.message, new RegExp(`sys_script_include/${GONE_SYS_ID}: the package deletes this row`));
+    assert.match(error.message, /the instance still holds it/);
+    assert.match(error.message, /0 of 1 deletes verified/);
+    assert.equal(error.report.deletes_total, 1);
+    assert.equal(error.report.deletes_verified, 0);
+    return true;
+  });
+});
+
+test('an unattended deploy of a tombstoned package refuses without --allow-deletes, before any request', async t => {
+  await unattended(t, async () => {
+    for (const extra of [['--yes'], []]) {
+      const project = projectWithDelete(t);
+      const transport = fakeTransport({ instance: installedInstance(project) });
+      await assert.rejects(
+        runDeploy(['deploy', '--dir', project.root, '--json', ...extra], commandApp(transport)),
+        error => {
+          assert.equal(error.code, 'usage_error');
+          assert.match(error.message, /deletes 1 record/);
+          assert.match(error.message, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
+          assert.match(error.message, /A tombstone in the project is not authorization/);
+          assert.match(error.hint, /--allow-deletes/);
+          return true;
+        },
+      );
+      assert.deepEqual(transport.calls, [], 'a refused delete approval sends nothing at all');
+    }
+  });
+});
+
+test('--allow-deletes authorizes the unattended deploy, which reports the delete', async t => {
+  await unattended(t, async () => {
+    const project = projectWithDelete(t);
+    // The row is there when the deploy starts and gone when it finishes, so the
+    // report has a delete to prove.
+    const instance = installedInstance(project);
+    instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+    const transport = fakeTransport({
+      instance,
+      afterUpload: (target) => { delete target.records[`sys_script_include/${GONE_SYS_ID}`]; },
+    });
+    const app = commandApp(transport);
+    let reported = null;
+    app.ok = (data, opts) => { reported = { data, opts }; };
+
+    await runDeploy(['deploy', '--dir', project.root, '--yes', '--allow-deletes', '--json'], app);
+    assert.deepEqual(reported.data.deletes, { verified: 1, total: 1, already_absent: [], unverified: [] });
+    assert.match(reported.opts.summary, /deletes verified 1\/1/);
+    assert.match(reported.opts.summary, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
+  });
+});
+
+test('a scope whose vendor prefix is not the instance\'s is refused before anything is uploaded', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({ instance: installedInstance(project), vendorPrefix: '8821' });
+
+  await assert.rejects(deploy(project, transport), error => {
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /vendor prefix "1"/);
+    assert.match(error.message, /only accepts scoped applications under "x_8821_\.\.\."/);
+    assert.match(error.message, /Unable to install third party application/);
+    return true;
+  });
+  assert.deepEqual(transport.calls.filter(call => call.method === 'POST'), [],
+    'a foreign scope sends no request that could install anything');
+});
+
+test('a matching vendor prefix, or an instance that cannot report one, deploys', async t => {
+  const project = projectFor(t);
+  const matched = fakeTransport({ instance: installedInstance(project), vendorPrefix: '1' });
+  const report = await deploy(project, matched);
+  assert.equal(report.uploaded, true, 'x_1_demo matches vendor prefix 1');
+
+  const unknown = fakeTransport({ instance: installedInstance(project), vendorPrefix: null });
+  const allowed = await deploy(project, unknown);
+  assert.equal(allowed.uploaded, true, 'an instance without the endpoint still deploys');
+});
+
+test('--yes alone does not authorize a delete; --allow-deletes does', async () => {
+  const { deleteApprovalRequired } = await import('../src/commands/app.js');
+  const base = { hasDeletes: true, unattended: false, yes: true, allowDeletes: false };
+  assert.equal(deleteApprovalRequired(base), true,
+    '--yes answers "on this target?" and never shows which rows would go');
+  assert.equal(deleteApprovalRequired({ ...base, yes: false }), false,
+    'an interactive confirmation names every row, so it approves the delete');
+  assert.equal(deleteApprovalRequired({ ...base, unattended: true }), true,
+    'a script or agent has to say --allow-deletes');
+  assert.equal(deleteApprovalRequired({ ...base, allowDeletes: true }), false);
+  assert.equal(deleteApprovalRequired({ ...base, hasDeletes: false }), false,
+    'a package with no tombstones keeps the ordinary --yes flow');
+});
+
+test('a failed tombstone write leaves no partial tombstone behind', async (t) => {
+  const { writeTombstoneFile } = await import('../src/commands/app.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-tombstone-write-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'laptop-utils.deleted.json');
+
+  // The exclusive create succeeds and the data write fails: a leftover empty
+  // file would make every later project read reject the project.
+  assert.throws(() => writeTombstoneFile(file, '{}\n', {
+    write: () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); },
+  }), /no space left/);
+  assert.equal(fs.existsSync(file), false, 'the file this call created is removed');
+
+  // A file somebody else put there is never removed by a failed attempt.
+  fs.writeFileSync(file, '{"sys_id":"kept"}\n');
+  assert.throws(() => writeTombstoneFile(file, '{}\n'), error => error.created === false);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"sys_id":"kept"}\n', 'the existing file is untouched');
+});
+
+test('the deploy confirmation names the delete count and every row', async t => {
+  const { confirmDeployInstall } = await import('../src/commands/app.js');
+  const project = projectWithDelete(t);
+  let asked = '';
+  const proceed = await confirmDeployInstall({ dir: '.', yes: false },
+    { getEffectiveInstance: () => INSTANCE }, project, {
+      confirm: async (argv, app, question) => { asked = question; return true; },
+    });
+
+  assert.equal(proceed, true);
+  assert.match(asked, /DELETES 1 record:/);
+  assert.match(asked, new RegExp(`sys_script_include/${GONE_SYS_ID} \\(LaptopUtils\\)`));
+  assert.match(asked, /This writes to the instance/);
+
+  // A project with no tombstone asks nothing about deletes.
+  let plainAsked = '';
+  await confirmDeployInstall({ dir: '.', yes: false },
+    { getEffectiveInstance: () => INSTANCE }, projectFor(t), {
+      confirm: async (argv, app, question) => { plainAsked = question; return true; },
+    });
+  assert.equal(plainAsked.includes('DELETES'), false);
+});
+
+// ── grouped records (issue #764) ─────────────────────────────────────────
+//
+// A child is a record: the plan lists it and reads it back, and the deploy's
+// total includes it, whether it travels inside the parent's payload or as its
+// own member.
+
+test('a plan and a deploy count a grouped child as a record', async t => {
+  const POLICY_ID = 'e'.repeat(32);
+  const ACTION_ID = 'f'.repeat(32);
+  const project = projectFor(t, {
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{
+          sys_id: ACTION_ID,
+          table: 'sys_ui_policy_action',
+          fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+        }],
+      },
+    },
+  });
+
+  const transport = fakeTransport({});
+  const report = await plan(project, transport);
+  const total = projectRecords(project).length;
+  assert.equal(total, 4, 'two fixture records plus the policy and its action');
+  assert.equal(report.counts.adds, total + 1, 'the app row and every record, children included');
+  assert.ok(report.adds.some(add => add.table === 'sys_ui_policy_action' && add.sys_id === ACTION_ID),
+    JSON.stringify(report.adds));
+  assert.ok(report.notes.some(note => /at most 10000 rows per table/.test(note)));
+
+  const installed = fakeTransport({ instance: installedInstance(project) });
+  const deployed = await deploy(project, installed);
+  assert.equal(deployed.records.total, total);
+  assert.equal(deployed.records.verified, total);
+
+});
+
+test('a grouped child field missing from the dictionary is refused before upload', async t => {
+  const POLICY_ID = 'e'.repeat(32);
+  const ACTION_ID = 'f'.repeat(32);
+  // `visibile` is the typo the installer ignores: a child carried inside the
+  // parent's payload is still a record, so its fields are checked against
+  // sys_dictionary exactly like a top-level record's.
+  const project = projectFor(t, {
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{
+          sys_id: ACTION_ID,
+          table: 'sys_ui_policy_action',
+          fields: { field: 'priority', ui_policy: POLICY_ID, visibile: 'true' },
+        }],
+      },
+    },
+  });
+
+  const transport = fakeTransport({});
+  await assert.rejects(deploy(project, transport), error => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /fields\.visibile is not a column on sys_ui_policy_action/);
+    assert.match(error.message, /did you mean "visible"\?/);
+    assert.match(error.message, /records\/sys_ui_policy\/policy\.json/);
+    return true;
+  });
+  assert.equal(transport.calls.some(call => call.method === 'POST'), false,
+    'a refused field check never reaches the upload processor');
 });

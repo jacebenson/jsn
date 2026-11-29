@@ -11,11 +11,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { yargs } from '../src/cli-adapter.js';
 import { appCmd } from '../src/commands/app.js';
-import { readAppProject } from '../src/app-project.js';
+import { readAppProject, readProjectTombstones } from '../src/app-project.js';
+import { appYamlText } from '../src/app-init.js';
+import { buildPackageZip } from '../src/app-build-package.js';
 import { SDKClient } from '../src/sdk.js';
 import {
-  applyProjectPlan, compareProjectPlan, isStrippedField, planProjectFiles,
-  pullApplication, readAll, readMetadataRecords, resolveApplication, splitRecordFields,
+  applyProjectPlan, compareProjectPlan, isStrippedField, listProjectFiles, planProjectFiles,
+  pullApplication, readAll, readMetadataRecords, readProjectGrouping, resolveApplication, splitRecordFields,
 } from '../src/app-pull.js';
 
 const APP = 'd'.repeat(32);
@@ -171,6 +173,102 @@ function tempDir(t, label) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+const SECOND = 'e'.repeat(32);
+
+/** A project whose only record intent is one committed deletion of INCLUDE. */
+function tombstoneProject(t, dir) {
+  fs.mkdirSync(path.join(dir, 'records', 'sys_script_include'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'code'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'app.yaml'), appYamlText({
+    name: 'Demo App', scope: 'x_1_demo', sysId: APP, version: '1.2.3',
+    backend: 'update-set', description: 'A demo application',
+  }), 'utf8');
+  const file = path.join(dir, 'records', 'sys_script_include', 'DemoUtils.deleted.json');
+  fs.writeFileSync(file, `${JSON.stringify({
+    sys_id: INCLUDE, table: 'sys_script_include', deleted: true, name: 'DemoUtils',
+  }, null, 2)}\n`, 'utf8');
+  return { file, bytes: fs.readFileSync(file) };
+}
+
+/** The demo instance plus a second sys_script_include row in the same table. */
+function instanceWithUnrelatedInclude() {
+  return instance({
+    tables: {
+      sys_metadata: [
+        { sys_id: INCLUDE, sys_scope: APP, sys_class_name: 'sys_script_include', sys_update_name: `sys_script_include_${INCLUDE}`, sys_name: 'DemoUtils' },
+        { sys_id: SECOND, sys_scope: APP, sys_class_name: 'sys_script_include', sys_update_name: `sys_script_include_${SECOND}`, sys_name: 'OtherUtils' },
+        { sys_id: DICTIONARY, sys_scope: APP, sys_class_name: 'sys_dictionary', sys_update_name: `sys_dictionary_${DICTIONARY}`, sys_name: 'x_1_demo_cfg.name' },
+      ],
+      sys_script_include: [
+        { sys_id: INCLUDE, name: 'DemoUtils', active: 'true', script: SCRIPT, sys_scope: APP },
+        { sys_id: SECOND, name: 'OtherUtils', active: 'true', script: 'var OtherUtils = Class.create();\n', sys_scope: APP },
+      ],
+    },
+  });
+}
+
+test('a committed tombstone keeps its row out of the plan, and its file untouched', async (t) => {
+  const dir = tempDir(t, 'tombstone-plan');
+  const { file, bytes } = tombstoneProject(t, dir);
+
+  assert.equal(readProjectTombstones(dir).size, 1, 'the deletion is read as intent');
+  const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'), {
+    tombstones: readProjectTombstones(dir),
+  });
+
+  assert.equal([...plan.files.keys()].some(location => location.includes('DemoUtils')), false,
+    'the tombstoned identity is not planned as a live record');
+  assert.deepEqual(plan.tombstoned, [{
+    table: 'sys_script_include',
+    sys_id: INCLUDE,
+    tombstone: 'records/sys_script_include/DemoUtils.deleted.json',
+    instance_holds: true,
+  }]);
+
+  const applied = applyProjectPlan(dir, plan);
+  assert.equal(fs.existsSync(path.join(dir, 'records/sys_script_include/DemoUtils.json')), false);
+  assert.ok(applied.written.includes('records/sys_dictionary/x_1_demo_cfg.name.json'),
+    'an unrelated record still pulls');
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is byte-identical');
+});
+
+test('a tombstone whose row the instance no longer has is not a conflict', async (t) => {
+  const dir = tempDir(t, 'tombstone-gone');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const sdk = instance({
+    tables: {
+      sys_metadata: [
+        { sys_id: DICTIONARY, sys_scope: APP, sys_class_name: 'sys_dictionary', sys_update_name: `sys_dictionary_${DICTIONARY}`, sys_name: 'x_1_demo_cfg.name' },
+      ],
+      sys_script_include: [],
+    },
+  });
+
+  const plan = planProjectFiles(await pullApplication(sdk, 'x_1_demo'), {
+    tombstones: readProjectTombstones(dir),
+  });
+  assert.deepEqual(plan.tombstoned, []);
+  applyProjectPlan(dir, plan);
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is left alone');
+});
+
+test('an unrelated record in the same table still pulls beside a tombstone', async (t) => {
+  const dir = tempDir(t, 'tombstone-sibling');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const plan = planProjectFiles(await pullApplication(instanceWithUnrelatedInclude(), 'x_1_demo'), {
+    tombstones: readProjectTombstones(dir),
+  });
+
+  const locations = [...plan.files.keys()].sort();
+  assert.ok(locations.includes('records/sys_script_include/OtherUtils.json'),
+    `the live sibling is planned: ${locations.join(', ')}`);
+  assert.equal(locations.some(location => location.includes('DemoUtils')), false);
+
+  applyProjectPlan(dir, plan);
+  assert.ok(fs.existsSync(path.join(dir, 'records/sys_script_include/OtherUtils.json')));
+  assert.deepEqual(fs.readFileSync(file), bytes);
+});
 
 test('strips only the platform’s own columns', () => {
   for (const field of ['sys_id', 'sys_scope', 'sys_update_name', 'sys_created_on', 'sys_tags', 'api_name', '_context']) {
@@ -534,6 +632,345 @@ test('a project that belongs to another application is refused', async (t) => {
   assert.match(fs.readFileSync(path.join(dir, 'app.yaml'), 'utf8'), /x_2_other/);
 });
 
+// ── grouping (issue #764) ───────────────────────────────────────────────
+//
+// Grouping a parent and its install-unit children in one record file is source
+// layout (app-project.js), so a pull reproduces the layout the project already
+// has instead of flattening it. Every case reads an injected instance model:
+// no socket, no credential, no instance.
+
+const POLICY = '5'.repeat(32);
+const ACTION_A = '6'.repeat(32);
+const ACTION_B = '7'.repeat(32);
+// The manifest this application pulls to, byte for byte: the round trip
+// compares app.yaml too, so it is built from the same writer the pull uses.
+const GROUPED_APP_YAML = appYamlText({
+  name: 'Demo App', scope: 'x_1_demo', sysId: APP, version: '1.2.3', backend: 'package',
+});
+
+function policyRow(fields = { short_description: 'Demo policy', table: 'incident' }) {
+  return { table: 'sys_ui_policy', sys_id: POLICY, fields };
+}
+
+function actionRow(sysId, field, visible) {
+  return { table: 'sys_ui_policy_action', sys_id: sysId, fields: { field, ui_policy: POLICY, visible } };
+}
+
+/** The parent record file: canonical key and field order, children last. */
+function policyRecord(children) {
+  return {
+    sys_id: POLICY,
+    table: 'sys_ui_policy',
+    fields: { short_description: 'Demo policy', table: 'incident' },
+    ...(children.length ? { children } : {}),
+  };
+}
+
+/** A grouped child as a record file writes it: identity, table, sorted fields. */
+function groupedChild(row) {
+  return {
+    sys_id: row.sys_id,
+    table: row.table,
+    fields: Object.fromEntries(Object.entries(row.fields).sort(([left], [right]) => (left < right ? -1 : 1))),
+  };
+}
+
+/** The instance rows for a set of records, each with its own sys_metadata row. */
+function instanceOf(rows) {
+  const tables = {
+    sys_app: [{ sys_id: APP, name: 'Demo App', scope: 'x_1_demo', version: '1.2.3' }],
+    sys_repo_config: [],
+    sys_db_object: [],
+    sys_dictionary: [],
+    sys_metadata: [],
+  };
+  for (const row of rows) {
+    (tables[row.table] ??= []).push({ sys_id: row.sys_id, sys_scope: APP, ...row.fields });
+    tables.sys_metadata.push({
+      sys_id: row.sys_id,
+      sys_scope: APP,
+      sys_class_name: row.table,
+      sys_update_name: `${row.table}_${row.sys_id}`,
+      sys_name: row.fields.name ?? '',
+    });
+  }
+  return fakeInstance({ tables });
+}
+
+function writeRecord(root, table, slug, record) {
+  const file = path.join(root, 'records', table, `${slug}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+}
+
+async function pullInto(root, rows) {
+  const model = await pullApplication(instanceOf(rows), 'x_1_demo');
+  const grouping = readProjectGrouping(root);
+  return { model, grouping, plan: planProjectFiles(model, { backend: 'package', grouping }) };
+}
+
+function snapshotProject(root) {
+  const files = new Map();
+  for (const file of listProjectFiles(root)) files.set(file, fs.readFileSync(path.join(root, file)));
+  files.set('app.yaml', fs.readFileSync(path.join(root, 'app.yaml')));
+  return files;
+}
+
+test('a pull into a grouped project reproduces it byte for byte', async (t) => {
+  const dir = tempDir(t, 'grouped-round-trip');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  // Authored order is not sys_id order: the pull keeps the file's own order.
+  const children = [groupedChild(actionRow(ACTION_B, 'state', 'true')), groupedChild(actionRow(ACTION_A, 'priority', 'false'))];
+  writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord(children));
+  const before = snapshotProject(dir);
+
+  // The authored project builds: the grouping is a real project shape, not a
+  // fixture the pull alone understands.
+  const project = readAppProject(dir);
+  assert.ok(buildPackageZip(project, { now: new Date('2026-11-26T12:34:56Z') }).zip.length > 0);
+
+  const { model, plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'false'), actionRow(ACTION_B, 'state', 'true')]);
+  assert.equal(model.records.length, 3, 'the instance carries the parent and both children');
+  assert.deepEqual([...plan.files.keys()], ['records/sys_ui_policy/policy.json'],
+    'the two children are written into the parent file, not beside it');
+  assert.deepEqual(plan.grouping.grouped, [
+    { file: 'records/sys_ui_policy/policy.json', table: 'sys_ui_policy', sys_id: POLICY, children: 2 },
+  ]);
+
+  const applied = applyProjectPlan(dir, plan);
+  assert.deepEqual(applied.written, [], 'nothing differs from the authored project');
+  assert.equal(applied.unchanged, 1);
+
+  const after = snapshotProject(dir);
+  assert.deepEqual([...after.keys()].sort(), [...before.keys()].sort());
+  for (const [file, bytes] of before) {
+    assert.ok(after.get(file).equals(bytes), `${file} is byte-identical`);
+  }
+});
+
+test('a pull into a project with no grouping stays one file per record', async (t) => {
+  const dir = tempDir(t, 'grouped-flat');
+  const { plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'true')]);
+
+  assert.deepEqual([...plan.files.keys()].sort(), [
+    `records/sys_ui_policy/${POLICY}.json`,
+    `records/sys_ui_policy_action/${ACTION_A}.json`,
+  ], 'nothing on disk claims the action, so it is its own file');
+  assert.deepEqual(plan.grouping, { grouped: [], dropped: [], ungrouped: [] });
+  const parent = JSON.parse(plan.files.get(`records/sys_ui_policy/${POLICY}.json`));
+  assert.equal(Object.hasOwn(parent, 'children'), false, 'the pull does not invent a grouping');
+});
+
+test('a child the project does not list is written as its own file', async (t) => {
+  const dir = tempDir(t, 'grouped-unlisted');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
+
+  const { plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'true'), actionRow(ACTION_B, 'state', 'true')]);
+
+  assert.deepEqual([...plan.files.keys()].sort(), [
+    'records/sys_ui_policy/policy.json',
+    `records/sys_ui_policy_action/${ACTION_B}.json`,
+  ], 'the listed child stays grouped; the unlisted one is its own record');
+  const action = JSON.parse(plan.files.get(`records/sys_ui_policy_action/${ACTION_B}.json`));
+  assert.equal(action.table, 'sys_ui_policy_action');
+  assert.equal(Object.hasOwn(action, 'children'), false);
+  assert.deepEqual(plan.grouping.dropped, []);
+});
+
+test('a grouped child the instance no longer has is dropped, and reported', async (t) => {
+  const dir = tempDir(t, 'grouped-removed');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([
+    groupedChild(actionRow(ACTION_A, 'priority', 'true')),
+    groupedChild(actionRow(ACTION_B, 'state', 'true')),
+  ]));
+
+  const { plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'true')]);
+  assert.deepEqual(plan.grouping.dropped, [{
+    file: 'records/sys_ui_policy/policy.json',
+    parent_table: 'sys_ui_policy',
+    parent_sys_id: POLICY,
+    table: 'sys_ui_policy_action',
+    sys_id: ACTION_B,
+  }]);
+
+  // Removing a line the project authored is a local change like any other: it
+  // needs --force, and the refusal writes nothing.
+  assert.throws(() => applyProjectPlan(dir, plan), (error) => {
+    assert.equal(error.code, 'local_edits');
+    assert.match(error.message, /records\/sys_ui_policy\/policy\.json/);
+    return true;
+  });
+  const untouched = JSON.parse(fs.readFileSync(path.join(dir, 'records/sys_ui_policy/policy.json'), 'utf8'));
+  assert.equal(untouched.children.length, 2, 'the refused pull does not drop the child');
+
+  applyProjectPlan(dir, plan, { force: true });
+  const written = JSON.parse(fs.readFileSync(path.join(dir, 'records/sys_ui_policy/policy.json'), 'utf8'));
+  assert.deepEqual(written.children.map(child => child.sys_id), [ACTION_A], 'the parent keeps the child it still has');
+  assert.equal(written.table, 'sys_ui_policy', 'the parent stays a normal record');
+  assert.equal(readAppProject(dir).records[0].children.length, 1);
+});
+
+test('a parent that lost every grouped child is written as a normal record', async (t) => {
+  const dir = tempDir(t, 'grouped-last-child');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
+
+  const { plan } = await pullInto(dir, [policyRow()]);
+  assert.deepEqual(plan.grouping.grouped, []);
+  assert.deepEqual(plan.grouping.dropped.map(entry => entry.sys_id), [ACTION_A]);
+
+  applyProjectPlan(dir, plan, { force: true });
+  const written = JSON.parse(fs.readFileSync(path.join(dir, 'records/sys_ui_policy/policy.json'), 'utf8'));
+  assert.equal(Object.hasOwn(written, 'children'), false, 'no empty children array is left behind');
+  assert.equal(readAppProject(dir).records.length, 1);
+});
+
+test('pulling a grouped project twice is idempotent', async (t) => {
+  const dir = tempDir(t, 'grouped-idempotent');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
+
+  // The instance disagrees about one field, so the first pull rewrites the
+  // parent file — and must keep the child in it.
+  const rows = [policyRow({ short_description: 'Changed on the instance', table: 'incident' }), actionRow(ACTION_A, 'priority', 'true')];
+  const first = await pullInto(dir, rows);
+  applyProjectPlan(dir, first.plan, { force: true });
+  const afterFirst = fs.readFileSync(path.join(dir, 'records/sys_ui_policy/policy.json'), 'utf8');
+  assert.deepEqual(JSON.parse(afterFirst).children.map(child => child.sys_id), [ACTION_A]);
+
+  const second = await pullInto(dir, rows);
+  assert.deepEqual([...second.plan.files.keys()], ['records/sys_ui_policy/policy.json']);
+  const applied = applyProjectPlan(dir, second.plan);
+  assert.deepEqual(applied.written, [], 'the second pull writes nothing');
+  assert.equal(applied.removed.length, 0);
+  assert.equal(fs.readFileSync(path.join(dir, 'records/sys_ui_policy/policy.json'), 'utf8'), afterFirst);
+});
+
+test('a file that claims a child which cannot be grouped keeps it in its own file', async (t) => {
+  const dir = tempDir(t, 'grouped-unpairable');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  // A script include is not a known child of a UI policy: the project is
+  // invalid, and the pull must not write the pairing back.
+  writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([
+    { sys_id: INCLUDE, table: 'sys_script_include', fields: { name: 'DemoUtils' } },
+  ]));
+
+  const { plan } = await pullInto(dir, [
+    policyRow(),
+    { table: 'sys_script_include', sys_id: INCLUDE, fields: { name: 'DemoUtils' } },
+  ]);
+  assert.equal(plan.grouping.ungrouped.length, 1);
+  assert.match(plan.grouping.ungrouped[0].reason, /no install-unit decision/);
+  assert.deepEqual([...plan.files.keys()].sort(), [
+    'records/sys_script_include/DemoUtils.json',
+    'records/sys_ui_policy/policy.json',
+  ]);
+  assert.equal(Object.hasOwn(JSON.parse(plan.files.get('records/sys_ui_policy/policy.json')), 'children'), false);
+});
+
+// ── destination reservation (#763, #764) ────────────────────────────────
+//
+// A pull writes files into a project that already has intent on disk. Two
+// destinations must never be taken by a derived name: a tombstone's
+// `<slug>.deleted.json`, and a code path another record already authored.
+
+test('a live record named like a tombstone does not take the tombstone path', async (t) => {
+  const dir = tempDir(t, 'tombstone-name');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  const tombstoneFile = path.join(dir, 'records', 'sys_script_include', 'DemoUtils.deleted.json');
+  fs.mkdirSync(path.dirname(tombstoneFile), { recursive: true });
+  fs.writeFileSync(tombstoneFile, `${JSON.stringify({
+    sys_id: INCLUDE, table: 'sys_script_include', deleted: true, name: 'DemoUtils',
+  }, null, 2)}\n`);
+
+  // The instance still holds a live record whose name derives exactly the
+  // tombstone's file stem. Writing it back unchanged would replace the committed
+  // delete with a record, so the live record is the one that moves.
+  const model = await pullApplication(instanceOf([
+    { table: 'sys_script_include', sys_id: SECOND, fields: { name: 'DemoUtils.deleted' } },
+  ]), 'x_1_demo');
+  const tombstones = readProjectTombstones(dir);
+  const grouping = readProjectGrouping(dir);
+  const plan = planProjectFiles(model, { backend: 'package', tombstones, grouping });
+
+  assert.equal(plan.files.has('records/sys_script_include/DemoUtils.deleted.json'), false,
+    'the tombstone path is never a plan destination');
+  const live = [...plan.files.keys()].filter(location => location.startsWith('records/sys_script_include/'));
+  assert.equal(live.length, 1, JSON.stringify(live));
+  assert.match(live[0], /^records\/sys_script_include\/DemoUtils\.deleted-[0-9a-f]{8}\.json$/);
+
+  applyProjectPlan(dir, plan, { force: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tombstoneFile, 'utf8')), {
+    sys_id: INCLUDE, table: 'sys_script_include', deleted: true, name: 'DemoUtils',
+  }, 'the delete intent is still on disk');
+});
+
+test('a generated code path never overwrites an authored one', async (t) => {
+  const dir = tempDir(t, 'code-reservation');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  const authored = 'code/sys_script_include/DemoUtils.script.js';
+  fs.mkdirSync(path.join(dir, 'code', 'sys_script_include'), { recursive: true });
+  fs.writeFileSync(path.join(dir, authored), '// authored by the helper record\n');
+  writeRecord(dir, 'sys_script_include', 'helper', {
+    sys_id: INCLUDE,
+    table: 'sys_script_include',
+    fields: { name: 'Helper' },
+    code: { script: authored },
+  });
+
+  // This record's derived name is also DemoUtils, so its generated code path is
+  // the authored one. The reservation makes the generated file move instead of
+  // replacing the helper's script.
+  const model = await pullApplication(instanceOf([
+    { table: 'sys_script_include', sys_id: SECOND, fields: { name: 'DemoUtils', script: '// generated' } },
+  ]), 'x_1_demo');
+  const grouping = readProjectGrouping(dir);
+  const plan = planProjectFiles(model, { backend: 'package', grouping });
+
+  assert.equal(plan.files.has(authored), false, 'the authored path is not rewritten');
+  assert.equal(fs.readFileSync(path.join(dir, authored), 'utf8'), '// authored by the helper record\n');
+  const generated = [...plan.files.keys()].filter(location => location.startsWith('code/sys_script_include/'));
+  assert.deepEqual(generated, [`code/sys_script_include/DemoUtils-${SECOND.slice(0, 8)}.script.js`]);
+  assert.equal(plan.files.get(generated[0]), '// generated');
+});
+
+test('a .js parent keeps its children through pull', async (t) => {
+  const dir = tempDir(t, 'single-file-group');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  const file = path.join(dir, 'records', 'sys_ui_policy', 'policy.js');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    'export default {',
+    `  sys_id: '${POLICY}',`,
+    "  table: 'sys_ui_policy',",
+    "  fields: { short_description: 'Demo policy', table: 'incident' },",
+    '  children: [',
+    '    {',
+    `      sys_id: '${ACTION_A}',`,
+    "      table: 'sys_ui_policy_action',",
+    "      fields: { field: 'priority', ui_policy: '" + POLICY + "', visible: 'true' },",
+    '    },',
+    '  ],',
+    '};',
+    '',
+  ].join('\n'));
+
+  const { plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'true')]);
+  assert.deepEqual([...plan.files.keys()], ['records/sys_ui_policy/policy.js'],
+    'the parent stays a single-file record; the child is written into it');
+  assert.deepEqual(plan.grouping.grouped, [
+    { file: 'records/sys_ui_policy/policy.js', table: 'sys_ui_policy', sys_id: POLICY, children: 1 },
+  ]);
+
+  applyProjectPlan(dir, plan, { force: true });
+  const project = readAppProject(dir);
+  assert.equal(project.records.length, 1);
+  assert.deepEqual(project.records[0].children.map(child => child.sys_id), [ACTION_A]);
+  assert.equal(project.records[0].file, 'records/sys_ui_policy/policy.js');
+});
+
 // ── the command ─────────────────────────────────────────────────────────
 
 async function runPull(args, app) {
@@ -588,6 +1025,24 @@ test('jsn app pull downloads the application and writes only local files', async
   assert.ok(sdk.calls.filter(call => call.table === 'sys_metadata').length >= 1);
 });
 
+test('jsn app pull reports the grouping it reproduced', async (t) => {
+  const dir = tempDir(t, 'command-grouped');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
+  const app = commandApp(instanceOf([policyRow(), actionRow(ACTION_A, 'priority', 'true')]));
+
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--json'], app);
+
+  const { data } = app.reported;
+  assert.equal(data.records.total, 2);
+  assert.deepEqual(data.written, [], 'the grouped project is already what the instance holds');
+  assert.deepEqual(data.grouping.grouped, [
+    { file: 'records/sys_ui_policy/policy.json', table: 'sys_ui_policy', sys_id: POLICY, children: 1 },
+  ]);
+  assert.deepEqual(data.grouping.dropped, []);
+  assert.deepEqual(data.grouping.ungrouped, []);
+});
+
 test('jsn app pull without an application names the candidates and writes nothing', async (t) => {
   const dir = tempDir(t, 'no-target');
   const sdk = instance();
@@ -612,4 +1067,64 @@ test('a real SDKClient never reaches the network for a pull that fails on its fi
   await assert.rejects(pullApplication(client, 'x_1_demo'));
   assert.ok(attempted.length > 0);
   assert.ok(attempted.every(entry => entry.method === 'GET'), JSON.stringify(attempted.map(entry => entry.method)));
+});
+
+/** Restore the process-wide exit status the command layer sets on a conflict. */
+function captureExitCode(t) {
+  const before = process.exitCode;
+  t.after(() => { process.exitCode = before; });
+}
+
+test('jsn app pull never writes a tombstoned row back, and exits 1', async (t) => {
+  captureExitCode(t);
+  process.exitCode = 0;
+  const dir = tempDir(t, 'tombstone-command');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const app = commandApp(instance());
+
+  // --force is the destructive path: it must still not remove the tombstone.
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--force', '--json'], app);
+
+  const { data, opts } = app.reported;
+  assert.deepEqual(data.tombstoned, [{
+    table: 'sys_script_include',
+    sys_id: INCLUDE,
+    tombstone: 'records/sys_script_include/DemoUtils.deleted.json',
+    instance_holds: true,
+  }]);
+  assert.equal(data.records.total, 1, 'only the live record is counted as pulled');
+  assert.equal(fs.existsSync(path.join(dir, 'records/sys_script_include/DemoUtils.json')), false,
+    'the deleted identity is not re-created');
+  assert.ok(fs.existsSync(file), '--force cleanup leaves the tombstone in place');
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is byte-identical');
+
+  assert.equal(process.exitCode, 1, 'a skipped row the instance still holds fails the pull (documented)');
+  assert.match(opts.summary, /NOT written/);
+  assert.match(opts.summary, /delete the row on the instance and re-pull/);
+  assert.match(opts.summary, /remove the tombstone deliberately/);
+});
+
+test('jsn app pull leaves a tombstone whose row is gone alone, and exits 0', async (t) => {
+  captureExitCode(t);
+  process.exitCode = 0;
+  const dir = tempDir(t, 'tombstone-command-gone');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const sdk = instance({
+    tables: {
+      sys_metadata: [
+        { sys_id: DICTIONARY, sys_scope: APP, sys_class_name: 'sys_dictionary', sys_update_name: `sys_dictionary_${DICTIONARY}`, sys_name: 'x_1_demo_cfg.name' },
+      ],
+      sys_script_include: [],
+    },
+  });
+  const app = commandApp(sdk);
+
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--json'], app);
+
+  assert.deepEqual(app.reported.data.tombstoned, [], 'no row on the instance means no conflict');
+  assert.equal(app.reported.data.records.total, 1);
+  assert.equal(process.exitCode, 0);
+  assert.ok(fs.existsSync(file));
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is untouched');
+  assert.doesNotMatch(app.reported.opts.summary, /NOT written/);
 });
