@@ -134,6 +134,11 @@ test('search builds a bounded number/description query and rejects query separat
   await assert.rejects(run('search')(argv({ text: 'printer^active=true', app: bad.app }), bad.app), /\^/);
   assert.equal(bad.calls.length, 0);
   await assert.rejects(run('search')(argv({ text: '  ', app: bad.app }), bad.app), /nonempty/);
+  const narrowed = setup(() => [CASE]);
+  await run('search')(argv({ text: 'printer', query: 'active=true', app: narrowed.app }), narrowed.app);
+  assert.equal(narrowed.calls.at(-1).params.get('sysparm_query'), 'numberLIKEprinter^ORshort_descriptionLIKEprinter^active=true^ORDERBYDESCsys_updated_on');
+  for (const query of ['active=true^NQstate=1', 'ORstate=1']) await assert.rejects(run('search')(argv({ text: 'printer', query, app: bad.app }), bad.app), /literal AND filters/);
+  assert.equal(bad.calls.length, 0);
 });
 
 test('tables reports each case application separately without claiming access', async () => {

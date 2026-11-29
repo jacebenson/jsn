@@ -21,6 +21,7 @@ const definitions = [
   { sys_id: id('2'), name: 'task', super_class: '' },
   { sys_id: id('3'), name: 'sys_user', super_class: '' },
   { sys_id: id('5'), name: 'sys_update_xml', super_class: '' },
+  ...['sys_hub_action_type_definition', 'scan_check', 'scan_check_suite'].map((name, i) => ({ sys_id: id('bcd'[i]), name, super_class: '' })),
 ];
 const dictionary = [
   ...['sys_id', 'name', 'active', 'short_description'].map(element => ({ sys_id: element, name: 'task', element, internal_type: 'string', reference: '' })),
@@ -28,6 +29,7 @@ const dictionary = [
   { sys_id: 'caller', name: 'incident', element: 'caller_id', internal_type: 'reference', reference: 'sys_user' },
   ...['sys_id', 'name', 'nameINTERNAL', 'user_name', 'email'].map(element => ({ sys_id: `user-${element}`, name: 'sys_user', element, internal_type: 'string', reference: '' })),
   ...['sys_id', 'name', 'target_name', 'update_set'].map(element => ({ sys_id: `xml-${element}`, name: 'sys_update_xml', element, internal_type: 'string', reference: '' })),
+  ...['sys_hub_action_type_definition', 'scan_check', 'scan_check_suite'].map(name => ({ sys_id: `${name}-active`, name, element: 'active', internal_type: 'boolean', reference: '' })),
 ];
 let rows;
 const requests = [];
@@ -93,6 +95,8 @@ try {
     { name: 'operator typo read', args: ['records', 'list', '--table', 'incident', '--query', 'nameSTARTWITHfixture', '--no-count'], rejected: true, zeroWrites: true },
     { name: 'unknown later OR/NQ term bulk mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'nameSTARTSWITHfixture^ORbogus=1^NQactive=true', '-f', 'short_description=changed', '--execute', '--force', '--limit', '1'], rejected: true, zeroWrites: true },
     { name: 'unknown field update set move', args: ['updatesets', 'move', '--from', id('6'), '--to', id('7'), '--query', 'target_nmae=FooUtils', '--expect-count', '1', '--yes'], rejected: true, zeroWrites: true },
+    ...[['actions', 'test'], ['actions', 'delete'], ['scan', 'checks', 'deactivate'], ['scan', 'suites', 'delete']].map(verb => ({
+      name: `stray filter on ${verb.join(' ')}`, args: [...verb, id('8'), '--query=active=true', '--expect-scope', 'global', '--expect-update-set', id('9'), '--force'], rejected: true, zeroWrites: true })),
     { name: 'operator typo delete mutation', args: ['records', 'delete-many', '--table', 'incident', '--query', 'nameSTARTWITHfixture', '--yes', '--expect-count', '1', '--limit', '1'], rejected: true, zeroWrites: true },
     { name: 'unresolved table mutation with accessible suggestions', args: ['records', 'bulk', '--table', 'incidnet', '--query', 'name=fixture', '-f', 'active=false', '--execute', '--force'], rejected: true, zeroWrites: true },
     { name: 'unsupported platform mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'nameONtoday', '-f', 'active=false', '--execute', '--force'], rejected: true, zeroWrites: true },
@@ -125,6 +129,8 @@ try {
   assert.deepEqual(unresolved.queryValidation.diagnostics[0].suggestions, ['incident']);
   assert.equal(requests.some(call => call.path === '/api/now/table/incidnet'), false, 'unresolved target must never reach record transport');
   for (const item of observed.filter(item => item.expectedRejected)) {
+    // A write that takes no filter may refuse it before validating it.
+    if (item.name.startsWith('stray filter')) { assert.equal(item.responseCode, 'usage_error', item.name); continue; }
     assert.ok(item.queryValidation, item.name + ': structured validation must render');
     if (item.queryValidation.query.trim()) assert.ok(item.queryValidation.diagnostics.some(d => d.term), item.name + ': failing term');
     else assert.ok(item.queryValidation.diagnostics.some(d => d.code === 'empty_filter'));

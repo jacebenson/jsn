@@ -212,7 +212,7 @@ export async function validateReadQuery(app, { table, query, refresh = false } =
   const local = localQueryFailure(table, query);
   if (local) throw validationError(local, 'Read');
   if (!query || !String(query).trim()) return { state: 'valid', table, query: query || '', diagnostics: [], limits: LIMITS };
-  if (app.queryValidation?.table === table && app.queryValidation.query === query) return app.queryValidation;
+  if (app.queryValidation?.query === query && app.queryValidation.table === table) return app.queryValidation;
   const verdict = await validateEncodedQuery({ sdk: app.sdk, table, query, identity: await authenticatedIdentity(app), refresh });
   if (verdict.state === 'invalid') throw validationError(verdict, 'Read');
   return verdict;

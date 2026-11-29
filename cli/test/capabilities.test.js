@@ -51,6 +51,10 @@ describe('capabilities registry', () => {
     assert.strictEqual(queryTable({ table: 'task' }, { _: ['x'], table: 'problem' }), 'task');
     assert.strictEqual(queryTable({}, { _: ['x'], table: 'problem' }), 'problem');
     assert.strictEqual(queryTable({}, { _: ['x'] }), undefined);
+    // A write that takes no query names no table, so a stray --query on it is refused.
+    const writes = mutationPaths().filter(p => ['actions', 'scan'].includes(p[0]));
+    assert.ok(writes.length > 2);
+    for (const path of writes) assert.strictEqual(queryTable(caps.get(path[0]), { _: path }), undefined, path.join(' '));
   });
 
   it('marks the real catalogitems create as a mutation (regression: mutations.js registered catalog create-item)', () => {
