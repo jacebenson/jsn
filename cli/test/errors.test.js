@@ -123,6 +123,43 @@ describe('errForbidden', () => {
   });
 });
 
+describe('errAPI 403', () => {
+  it('surfaces the platform reason instead of asserting one cause', async () => {
+    const { errAPI } = await import('../src/errors.js');
+    const e = errAPI(403, JSON.stringify({ error: { message: 'Access denied', detail: 'ACL Restricted' } }));
+    assert.strictEqual(e.status, 403);
+    assert.match(e.message, /Access forbidden \(HTTP 403\): Access denied: ACL Restricted/);
+    assert.match(e.hint, /cross-scope/);
+  });
+
+  it('does not repeat an identical message and detail', async () => {
+    const { errAPI } = await import('../src/errors.js');
+    const e = errAPI(403, JSON.stringify({ error: { message: 'ACL Restricted', detail: 'ACL Restricted' } }));
+    assert.match(e.message, /^Access forbidden \(HTTP 403\): ACL Restricted$/);
+  });
+
+  it('keeps the generic wording and never echoes a non-JSON body', async () => {
+    const { errAPI } = await import('../src/errors.js');
+    const e = errAPI(403, '<html><body>Login required: user=jdoe password=hunter2</body></html>');
+    assert.strictEqual(e.message, 'Access forbidden (HTTP 403).');
+    assert.strictEqual(e.hint, 'This is an authorization/ACL/role problem, not a login problem. Check access to this endpoint.');
+    assert.doesNotMatch(`${e.message} ${e.hint}`, /hunter2|<html>/);
+  });
+
+  it('bounds a pathological detail', async () => {
+    const { errAPI } = await import('../src/errors.js');
+    const e = errAPI(403, JSON.stringify({ error: { message: 'Access denied', detail: 'x'.repeat(5000) } }));
+    assert.ok(e.message.length < 400, `message was ${e.message.length} chars`);
+  });
+
+  it('still adds the elevation boundary for a refused authoring write', async () => {
+    const { errAPI } = await import('../src/errors.js');
+    const e = errAPI(403, JSON.stringify({ error: { message: 'Access denied', detail: 'ACL Restricted' } }),
+      { mutation: true, authMethod: 'basic' });
+    assert.match(e.hint, /Role elevation/);
+  });
+});
+
 describe('errRateLimit', () => {
   it('creates rate limit error', async () => {
     const { errRateLimit } = await import('../src/errors.js');

@@ -129,6 +129,29 @@ export function formatTimeout(ms) {
   return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`;
 }
 
+/**
+ * The platform's own reason, read from its JSON error envelope.
+ *
+ * ServiceNow puts the distinguishing fact in `error.detail`/`error.message` —
+ * "ACL Restricted", a cross-scope refusal, a field-level denial — and a bare
+ * status code throws exactly that away. Only those two fields are read, each
+ * bounded and flattened: a 403 body can also be an HTML login or proxy page,
+ * and echoing that would bury the one line that matters.
+ */
+function platformReason(msg, limit = 300) {
+  if (typeof msg !== 'string' || !msg.startsWith('{')) return '';
+  try {
+    const parsed = JSON.parse(msg);
+    const errObj = parsed?.error || parsed;
+    const message = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
+    const detail = typeof errObj?.detail === 'string' ? errObj.detail.trim() : '';
+    const parts = [message, detail].filter((part, index, all) => part && part !== all[index - 1]);
+    return parts.join(': ').replace(/\s+/g, ' ').slice(0, limit);
+  } catch {
+    return '';
+  }
+}
+
 export function errAPI(status, msg, context = {}) {
   // A rate limit is a wait, not an API fault: keep the delay the instance sent.
   if (status === 429) return errRateLimit(context.retryAfter);
@@ -139,9 +162,17 @@ export function errAPI(status, msg, context = {}) {
     return error;
   }
   if (status === 403) {
-    const base = 'This is an authorization/ACL/role problem, not a login problem. Check access to this endpoint.';
+    // A 403 is not one thing: an ACL/role denial, a cross-scope access policy
+    // refusal and a field-level deny all look alike by status and differ only
+    // in the reason the instance sends with them. Surface it instead of
+    // asserting the first explanation.
+    const reason = platformReason(msg);
+    const base = reason
+      ? 'An ACL/role, a cross-scope access policy and a field-level restriction can all refuse this way; the platform reason above says which one did. Nothing here says the login is wrong.'
+      : 'This is an authorization/ACL/role problem, not a login problem. Check access to this endpoint.';
     const elevation = context.mutation ? elevationHint(context.authMethod) : '';
-    return new AppError(CodeForbidden, 'Access forbidden (HTTP 403).',
+    return new AppError(CodeForbidden,
+      reason ? `Access forbidden (HTTP 403): ${reason}` : 'Access forbidden (HTTP 403).',
       elevation ? `${base} ${elevation}` : base, 403);
   }
   let hint = 'Check the API documentation for this endpoint.';
