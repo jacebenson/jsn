@@ -28,9 +28,21 @@
 // after an install. They are the single description of "what this package
 // says", so the writer cannot drift from the verifier: the XML builders consume
 // the same lists, and a test asserts the produced documents carry exactly them.
+//
+// Not every record can ship as a bare `<record_update>`. A row on a table that
+// does not extend `sys_metadata` is not reapplied by an upgrade, so it travels
+// as a Metadata Snapshot instead: one `sys_metadata_link` document whose payload
+// is the record's own identity and fields (app-metadata-link.js holds the
+// decision and the row's shape). Install and upgrade both apply the payload, and
+// the readback still reads the record's own table — verification compares the
+// same recordVerificationFields either way, because the wrapped row's content is
+// unchanged.
 
 import { createHash } from 'node:crypto';
 import { escapeXmlText, escapeXmlAttribute, derivedSysId } from './app-build-update-set.js';
+import {
+  METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
+} from './app-metadata-link.js';
 import { errInvalidProject } from './app-project.js';
 import { writeZip } from './zip-writer.js';
 
@@ -259,15 +271,30 @@ export function buildScopeXml(project) {
  *
  * Element order is fixed by recordVerificationFields. A reserialization of the
  * same project is therefore byte-identical.
+ *
+ * `packageFields: false` drops the package's own write instructions (`sys_scope`
+ * and `sys_update_name`) and keeps only the record's identity and content. That
+ * is the shape a Metadata Snapshot payload has: the reference payload carries
+ * the source row's sys_id and fields and no scope or update name, because the
+ * installer stamps the application scope from the snapshot that carries it and
+ * computes the update name itself.
+ *
+ * @param {object} record — from readAppProject()
+ * @param {object} app
+ * @param {{packageFields?: boolean}} [options]
+ * @returns {string}
  */
-export function buildRecordXml(record, app) {
+export function buildRecordXml(record, app, { packageFields = true } = {}) {
   const table = record.table;
+  const fields = packageFields
+    ? recordVerificationFields(record, app)
+    : recordVerificationFields(record, app).filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
   const lines = [
     '<?xml version="1.0"?>',
     `<record_update table="${escapeXmlAttribute(table)}">`,
     `  <${table} action="INSERT_OR_UPDATE" apply_defaults="true">`,
   ];
-  for (const field of recordVerificationFields(record, app)) {
+  for (const field of fields) {
     lines.push(field.name === 'sys_scope'
       ? `    <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(field.value)}</sys_scope>`
       : `    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
@@ -407,11 +434,23 @@ function dependenciesOf(record, position) {
  * stable order (tables and files sorted). The clock does not reach an entry, so
  * an unchanged project always produces the same entry bytes.
  *
+ * A record whose table has an evidenced `METADATA` decision ships as its own
+ * document. Every other record ships as a `sys_metadata_link` snapshot, because
+ * a bare row outside `sys_metadata` is never changed by an upgrade. A table with
+ * no per-table decision still wraps — that is the safe direction — and the
+ * returned `warnings` names it, so the build can say what it defaulted.
+ *
+ * `wrapping` is the seam a test uses to prove the refusal path; production
+ * always classifies through app-metadata-link.js. An `wrapped` decision without
+ * evidence refuses the whole build before any entry exists, so a future entry
+ * can never ship guessed XML.
+ *
  * @param {object} project — from readAppProject()
- * @param {{now?: Date}} [options]
- * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string, cycles: string[][]}}
+ * @param {{now?: Date, wrapping?: (table: string) => object}} [options]
+ * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string,
+ *   cycles: string[][], warnings: string[]}}
  */
-export function buildAppPackage(project, { now = new Date() } = {}) {
+export function buildAppPackage(project, { now = new Date(), wrapping = decisionFor } = {}) {
   const errors = validatePackageTarget(project);
   if (errors.length) throw errInvalidProject(errors);
 
@@ -423,14 +462,53 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
   }
 
   const app = project.app;
+  const appSysId = packageAppSysId(app);
   const { ordered, cycles } = orderRecordsByReferences(project.records);
+
+  // Classify every record before emitting anything: a decision this build
+  // cannot evidence must refuse the package as a whole, not half-emit it.
+  const decisions = new Map();
+  const refusals = [];
+  for (const record of ordered) {
+    const decision = wrapping(record.table);
+    decisions.set(record.sys_id, decision);
+    const label = record.file ?? `${record.table}/${record.sys_id}`;
+    if (decision.decision !== METADATA && decision.decision !== WRAPPED) {
+      refusals.push(`${label}: unknown wrapping decision "${decision.decision}" for table "${record.table}"`);
+    } else if (decision.decision === WRAPPED && !decision.evidence) {
+      refusals.push(`${label}: the sys_metadata_link payload for this table is not yet evidenced `
+        + `(table "${record.table}"); nothing was emitted`);
+    }
+  }
+  if (refusals.length) throw errInvalidProject(refusals);
+
+  const warnings = [];
+  const warns = new Set();
   const files = [
     { name: scopeXmlPath(app), bytes: Buffer.from(buildScopeXml(project), 'utf8') },
-    ...ordered.map(record => ({
-      name: recordXmlPath(record),
-      bytes: Buffer.from(buildRecordXml(record, app), 'utf8'),
-    })),
+    ...ordered.map(record => {
+      const decision = decisions.get(record.sys_id);
+      if (decision.decision === METADATA) {
+        return { name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app), 'utf8') };
+      }
+      // One warning per table: two defaulted rows on the same table are one
+      // maintainer decision, and the summary should not repeat it per record.
+      if (decision.explicit !== true && !warns.has(record.table)) {
+        warns.add(record.table);
+        warnings.push(defaultWrappedWarning(record.table));
+      }
+      // The wrapper carries the record's identity and content only — no
+      // sys_scope/sys_update_name write instructions, which are the package's
+      // bookkeeping and not the row's fields. The installer scopes the row
+      // from the snapshot and computes the update name itself.
+      const innerXml = buildRecordXml(record, app, { packageFields: false });
+      return {
+        name: metadataLinkXmlPath(record),
+        bytes: Buffer.from(buildMetadataLinkXml({ record, app, appSysId, innerXml }), 'utf8'),
+      };
+    }),
   ];
+  warnings.sort();
 
   const inventory = buildInventory({ app, files });
   const entries = [
@@ -438,7 +516,7 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
     { name: `/${INVENTORY_PATH}`, bytes: Buffer.from(inventory, 'utf8') },
     ...files.map(file => ({ name: `/${file.name}`, bytes: file.bytes })),
   ];
-  return { entries, inventory, cycles };
+  return { entries, inventory, cycles, warnings };
 }
 
 /**
@@ -450,10 +528,11 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
  * parts that could drift.
  *
  * @param {object} project — from readAppProject()
- * @param {{now?: Date}} [options]
- * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string, zip: Buffer}}
+ * @param {{now?: Date, wrapping?: (table: string) => object}} [options]
+ * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string,
+ *   warnings: string[], zip: Buffer}}
  */
-export function buildPackageZip(project, { now = new Date() } = {}) {
-  const built = buildAppPackage(project, { now });
+export function buildPackageZip(project, { now = new Date(), wrapping = decisionFor } = {}) {
+  const built = buildAppPackage(project, { now, wrapping });
   return { ...built, zip: writeZip(built.entries, { now }) };
 }
