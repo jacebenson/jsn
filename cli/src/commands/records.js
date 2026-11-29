@@ -699,6 +699,8 @@ export function recordsCmd(wrap) {
             .option('query', { type: 'string', demandOption: true, describe: 'Encoded query selecting the records to update (e.g. "priority=1^state=1")' })
             .option('refresh-metadata', { type: 'boolean', default: false, describe: 'Refresh table metadata before validating the filter (five-minute cache)' })
             .option('set', { type: 'string', describe: 'JSON object of fields to set' })
+            .option('data-file', { type: 'string', describe: 'Read the fields to set from a JSON file' })
+            .option('data-stdin', { type: 'boolean', describe: 'Read the fields to set as JSON from stdin' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
             .option('dry-run', { type: 'boolean', default: true, describe: 'Preview the count + a sample without mutating (default)' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
@@ -707,9 +709,10 @@ export function recordsCmd(wrap) {
             .epilogue('--execute lists every match in sys_id order before the first write, updates each one, then reads back up to 5 updated records (journal fields such as work_notes are not compared). Any failed write, or a field the read-back shows was not persisted, exits nonzero.'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
+            if (['set', 'data-file', 'data-stdin'].filter(name => argv[name]).length > 1) throw errUsage('Supply only one of --set, --data-file or --data-stdin. No records updated.');
             // Validate the complete original filter before confirmation, count or any write.
             await assertWriteQuery(app, { table: argv.table, query: argv.query, refresh: argv['refresh-metadata'] });
-            const set = buildRecordPayload({ ...argv, data: argv.set }, { required: true });
+            const set = buildRecordPayload({ ...argv, data: argv.set }, { data: '--set' });
             if (!argv['dry-run'] && !argv.execute) {
               argv.execute = true; // explicit --no-dry-run implies execute intent
             }

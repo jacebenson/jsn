@@ -59,7 +59,7 @@ echo ""
 
 # 8. List table columns
 echo "8. Incident Table Columns:"
-jsn columns --table incident --limit 20
+jsn columns list --table incident --limit 20
 echo ""
 
 # 9. Query system logs

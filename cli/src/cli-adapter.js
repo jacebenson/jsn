@@ -37,6 +37,8 @@ const optionSpec = (name, config = {}) => ({ ...config, name,
  * silently kept the LAST value of `-f a=1 -f b=2` and dropped the rest.
  */
 const isArrayOption = (spec) => spec?.type === 'array' || spec?.array === true;
+// Accepted undeclared: the write guards answer --yes by asking for --force, and cli.js reads --no-skill-check.
+const UNDECLARED_OK = new Set(['yes', 'no-skill-check']);
 const commandName = (command) => command.trim().split(/\s+/)[0];
 const positionSpec = (command) => [...command.matchAll(/([<[])([^>\]]+)[>\]]/g)].map((m) => ({ name: m[2].replace(/\.\.$/, ''), array: m[2].endsWith('..'), required: m[1] === '<' }));
 
@@ -179,7 +181,7 @@ export class LocalCLI {
     return this;
   }
   strictCommands() { this.strictCmd = true; return this; }
-  strictOptions() { return this; }
+  strictOptions(value = true) { this.strictOpts = value; return this; }
   fail(fn) { this.failHandler = fn; return this; }
   getInternalMethods() {
     const all = this.root.children;
@@ -277,12 +279,16 @@ export class LocalCLI {
     catch (err) { this._fail(err.message, err); return { values: {}, positionals: [] }; }
     const argv = { _: path.map((n) => n.name) };
     for (const [key, value] of Object.entries(parsed.values)) {
-      if (opts.validate !== false && path.some(node => node.strict) && !Object.hasOwn(defs, key)) {
-        this._fail(`Unknown option: --${key}`);
-        return null;
-      }
       if (opts.validate !== false && key === 'q' && !options.has('q')) {
         this._fail('Option -q (--query) is not supported by this command.');
+        return null;
+      }
+      if (opts.validate !== false && !Object.hasOwn(defs, key) && (path.some(node => node.strict) || this.strictOpts && !UNDECLARED_OK.has(key))) {
+        const typed = parsed.tokens.find(token => token.name === key).rawName;
+        const { definition, children, options: own } = path.at(-1) || this.root;
+        const subcommands = children.filter(child => !child.definition.hidden && !positionSpec(child.name).length).map(child => child.name);
+        const takes = [...(subcommands.length && !definition.defaultPositionals ? [] : definition.command.trim().split(/\s+/).slice(1)), ...subcommands, ...[...own.values()].filter(spec => !spec.hidden).map(spec => `--${spec.name}`)];
+        this._fail(`Unknown option: ${typed}${takes.length ? `. This command takes ${takes.join(', ')}.` : ''}`);
         return null;
       }
       const spec = this._specFor(options, key, value);

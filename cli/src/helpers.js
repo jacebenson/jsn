@@ -702,11 +702,11 @@ export function parseFieldPairs(argv = {}) {
 /**
  * Build a record mutation payload from JSON input and/or field pairs.
  */
-export function buildRecordPayload(argv = {}, { required = true } = {}) {
+export function buildRecordPayload(argv = {}, { required = true, data = '--data' } = {}) {
   const hasData = Boolean(argv.data || argv['data-file'] || argv['data-stdin']);
   const hasFields = argv.field != null && (Array.isArray(argv.field) ? argv.field.length > 0 : true);
   if (!hasData && !hasFields) {
-    if (required) throw new Error('Provide fields with -f name=value, or a JSON payload with --data/--data-file/--data-stdin');
+    if (required) throw new Error(`Provide fields with -f name=value, or a JSON payload with ${data}/--data-file/--data-stdin`);
     return {};
   }
   const payload = hasData ? parseDataArg(argv) : {};

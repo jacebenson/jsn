@@ -127,7 +127,7 @@ export function withTableAudit(command, wrap) {
       builder: (y) => {
         let builder = y.strict()
           .positional('table', { type: 'string', describe: 'Table name (e.g. incident)' })
-          .option('field', { type: 'string', describe: 'Column to give a verdict for, with its reason' })
+          .option('field', { type: 'string', global: false, describe: 'Column to give a verdict for, with its reason' })
           .epilogue(READ_EPILOGUE);
         for (const sw of SWITCHES) builder = builder.command(switchCommand(sw, wrap));
         return builder;

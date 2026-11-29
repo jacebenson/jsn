@@ -496,7 +496,7 @@ export function buildCLI() {
     .help('help', 'Show help')
     .version(getVersion())
     .strictCommands()
-    .strictOptions(false)
+    .strictOptions()
     .fail((msg, err) => {
       if (err) throw err;
       const raw = process.argv.slice(2);

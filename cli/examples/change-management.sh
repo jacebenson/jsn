@@ -16,7 +16,7 @@ echo ""
 echo "2. Creating standard change..."
 NEW_CHANGE=$(jsn changes create \
   --description "Monthly security patch deployment" \
-  --risk "low" \
+  -f risk=4 \
   --json)
 
 echo "Created: $(echo "$NEW_CHANGE" | jq -r '.number')"
