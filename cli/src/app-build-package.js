@@ -317,12 +317,17 @@ export function buildScopeXml(project) {
  * Standalone children never appear here; the builder emits them as their own
  * documents.
  *
+ * No pair is `nested` today — every evidenced pair ships its child as its own
+ * member — so the nested emitter has no supported input. `placement` is the
+ * seam its test drives, so the branch cannot rot untested while a future
+ * evidenced pair needs it; a caller that omits it gets the real table.
+ *
  * @param {object} record — from readAppProject()
  * @param {object} app
- * @param {{packageFields?: boolean}} [options]
+ * @param {{packageFields?: boolean, placement?: Function}} [options]
  * @returns {string}
  */
-export function buildRecordXml(record, app, { packageFields = true } = {}) {
+export function buildRecordXml(record, app, { packageFields = true, placement = childPlacement } = {}) {
   const table = record.table;
   const fields = packageFields
     ? recordVerificationFields(record, app)
@@ -333,7 +338,7 @@ export function buildRecordXml(record, app, { packageFields = true } = {}) {
     ...recordElementLines(record, app, fields),
   ];
   for (const child of record.children ?? []) {
-    if (childPlacement(record.table, child.table) === 'nested') {
+    if (placement(record.table, child.table) === 'nested') {
       lines.push(...recordElementLines(child, app));
     }
   }

@@ -10,17 +10,18 @@
 //
 // Evidence per pair (no instance was contacted; nothing here is live proof):
 //
-//  * sys_ui_policy / sys_ui_policy_action — nested. #764 pins this pair to one
-//    update payload, and the Fluent SDK models the actions as part of the
-//    policy: UiPolicyPlugin declares sys_ui_policy_action as a
-//    `descendant: true` relationship via `ui_policy` and builds the action
-//    records from the UiPolicy object's `actions` array
-//    (https://servicenow.github.io/sdk/category/api-reference,
-//    https://www.servicenow.com/docs/r/application-development/servicenow-sdk/fluent-ui-policy-api.html).
-//    Honest limit: SDK 4.14.3's own `now-sdk build` writes each action to a
-//    separate `update/sys_ui_policy_action_<id>.xml`, and a 2026 exported
-//    update set does the same, so nesting here is the issue's deliberate
-//    envelope decision rather than an observed SDK byte layout.
+//  * sys_ui_policy / sys_ui_policy_action — standalone. The action is its own
+//    update member: the SDK's build writes each action to
+//    `update/sys_ui_policy_action_<id>.xml`, and an exported update set keeps
+//    the action as its own `sys_update_xml` entry, so the policy payload
+//    carries only the policy. The Fluent SDK models the actions inside the
+//    UiPolicy object (UiPolicyPlugin declares sys_ui_policy_action a
+//    `descendant: true` relationship via `ui_policy`), but that is authoring,
+//    not the installed envelope — and #764's rule is to follow what the
+//    package actually contains, not the table hierarchy.
+//    https://servicenow.github.io/sdk/category/api-reference
+//    Live install is still the confirmation; nothing here was observed on an
+//    instance.
 //
 //  * sys_security_acl / sys_security_acl_role — standalone. A required-role
 //    m2m row has its own sys_update_name and is its own sys_update_xml member;
@@ -51,8 +52,8 @@
 export const INSTALL_UNIT_DECISIONS = Object.freeze({
   sys_ui_policy: Object.freeze({
     sys_ui_policy_action: Object.freeze({
-      placement: 'nested',
-      reason: '#764 installs a policy and its actions as one update payload; Fluent declares the action a descendant of the policy.',
+      placement: 'standalone',
+      reason: 'The action is its own update member with its own sys_update_name; the policy payload carries only the policy. The Fluent model nests actions in the authored object, not in the installed envelope.',
     }),
   }),
   sys_security_acl: Object.freeze({

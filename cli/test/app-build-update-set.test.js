@@ -652,9 +652,10 @@ test('adding a tombstone changes the set identity so the delete cannot be "alrea
 // ── grouped records (issue #764) ─────────────────────────────────────────
 //
 // The update-set envelope follows the same per-table placement as the package:
-// a UI policy action travels in the policy payload, an ACL role is its own
-// member. The inspector counts update members, so a nested child appears in
-// payload_operations rather than in `count`.
+// every evidenced pair ships its child as its own member, including a UI policy
+// action (SDK builds and exported update sets both keep it separate from the
+// policy). The inspector counts update members, so a child that some future
+// table nests would appear in payload_operations rather than in `count`.
 
 test('children follow their install unit in the update-set envelope', (t) => {
   const POLICY_ID = 'e'.repeat(32);
@@ -680,16 +681,15 @@ test('children follow their install unit in the update-set envelope', (t) => {
   const project = readAppProject(root);
   const { inspection, xml } = buildAppUpdateSet(project, { now: NOW });
 
-  assert.equal(inspection.count, 3, 'policy, ACL and the standalone ACL role are members');
+  assert.equal(inspection.count, 4, 'policy, action, ACL and ACL role are each a member');
   assert.deepEqual(inspection.members.map(member => member.name), [
     `sys_security_acl_${ACL_ID}`,
     `sys_security_acl_role_${ROLE_ID}`,
     `sys_ui_policy_${POLICY_ID}`,
+    `sys_ui_policy_action_${ACTION_ID}`,
   ]);
-  assert.ok(inspection.payload_operations.some(op => op.table === 'sys_ui_policy_action' && op.count === 1));
   assert.ok(inspection.payload_operations.some(op => op.table === 'sys_security_acl_role' && op.count === 1));
   const policyMember = readEnvelope(xml).members.find(member => member.fields.name === `sys_ui_policy_${POLICY_ID}`);
-  assert.ok(policyMember.fields.payload.includes('<sys_ui_policy_action action="INSERT_OR_UPDATE">'),
-    'the action is inside the policy payload');
+  assert.equal(policyMember.fields.payload.includes('<sys_ui_policy_action'),
+    false, 'the policy payload carries only the policy');
 });
-

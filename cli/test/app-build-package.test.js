@@ -1053,7 +1053,7 @@ function groupedProject(t, records) {
   return readAppProject(root);
 }
 
-test('a nested UI policy action is in the policy payload, not its own entry', (t) => {
+test('a UI policy action is its own update entry, as the package carries it', (t) => {
   const project = groupedProject(t, {
     'sys_ui_policy/policy': {
       sys_id: POLICY_ID,
@@ -1068,22 +1068,21 @@ test('a nested UI policy action is in the policy payload, not its own entry', (t
   });
   const { entries, archive } = packageOf(project);
 
+  // The package, not the table hierarchy, decides: the action is its own
+  // sys_update_xml member in SDK builds and exported update sets, so it is its
+  // own archive entry here and the policy payload carries only the policy.
   assert.deepEqual(entries.map(item => item.name), [
     '/package_inventory.csv',
     `/scope/sys_app_${APP_SYS_ID}.xml`,
     `/update/sys_ui_policy_${POLICY_ID}.xml`,
-  ], 'the action is not a separate archive entry');
+    `/update/sys_ui_policy_action_${ACTION_ID}.xml`,
+  ], 'the action is a member of its own');
 
-  const expected = [
+  const policy = entry(archive, `/update/sys_ui_policy_${POLICY_ID}.xml`).bytes.toString('utf8');
+  assert.equal(policy.includes('<sys_ui_policy_action'), false, 'the policy payload carries only the policy');
+  assert.equal(entry(archive, `/update/sys_ui_policy_action_${ACTION_ID}.xml`).bytes.toString('utf8'), [
     '<?xml version="1.0"?>',
-    '<record_update table="sys_ui_policy">',
-    '  <sys_ui_policy action="INSERT_OR_UPDATE" apply_defaults="true">',
-    `    <sys_id>${POLICY_ID}</sys_id>`,
-    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
-    `    <sys_update_name>sys_ui_policy_${POLICY_ID}</sys_update_name>`,
-    '    <short_description>Demo policy</short_description>',
-    '    <table>incident</table>',
-    '  </sys_ui_policy>',
+    '<record_update table="sys_ui_policy_action">',
     '  <sys_ui_policy_action action="INSERT_OR_UPDATE" apply_defaults="true">',
     `    <sys_id>${ACTION_ID}</sys_id>`,
     `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
@@ -1094,10 +1093,34 @@ test('a nested UI policy action is in the policy payload, not its own entry', (t
     '  </sys_ui_policy_action>',
     '</record_update>',
     '',
-  ].join('\n');
-  assert.equal(entry(archive, `/update/sys_ui_policy_${POLICY_ID}.xml`).bytes.toString('utf8'), expected);
+  ].join('\n'));
 });
 
+test('the nested emitter keeps a child in the parent document when a table needs it', (t) => {
+  // No supported pair is nested today, so this drives the writer's seam: the
+  // platform's multi-record payload shape has to stay right for the first table
+  // that turns out to install its children inside the parent's update document.
+  const project = groupedProject(t, {
+    'sys_ui_policy/policy': {
+      sys_id: POLICY_ID,
+      table: 'sys_ui_policy',
+      fields: { short_description: 'Demo policy' },
+      children: [{
+        sys_id: ACTION_ID,
+        table: 'sys_ui_policy_action',
+        fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+      }],
+    },
+  });
+  const xml = buildRecordXml(project.records[0], project.app, { placement: () => 'nested' });
+
+  assert.equal(xml.includes('<record_update'), true);
+  assert.equal(xml.split('<record_update ').length, 2, 'one record_update root, not two');
+  assert.equal(xml.includes(`<sys_ui_policy action="INSERT_OR_UPDATE"`), true);
+  assert.equal(xml.includes(`<sys_ui_policy_action action="INSERT_OR_UPDATE"`), true);
+  assert.equal(xml.trimEnd().endsWith('</sys_ui_policy_action>\n</record_update>'), true,
+    'the child is a sibling of the parent inside the one document');
+});
 test('an ACL required-role row is its own update entry', (t) => {
   const project = groupedProject(t, {
     'sys_security_acl/acl': {
@@ -1223,7 +1246,7 @@ test('a project with children rebuilds byte-identically', (t) => {
   });
 });
 
-test('the build summary counts a nested child as a record but not as an entry', (t) => {
+test('the build summary counts a child as a record and as its own entry', (t) => {
   const root = writeAppProject(t, {
     appYaml: PACKAGE_APP_YAML,
     records: {
@@ -1246,5 +1269,5 @@ test('the build summary counts a nested child as a record but not as an entry', 
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
     '--out', out, '--styled'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /\(2 records, 3 entries, \d+ bytes\)/);
+  assert.match(run.stdout, /\(2 records, 4 entries, \d+ bytes\)/);
 });
