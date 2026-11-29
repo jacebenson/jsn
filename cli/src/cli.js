@@ -414,6 +414,7 @@ export function buildCLI() {
     .command(deferredFamily('uxscripts', wrap))
     .command(deferredFamily('uxlists', wrap))
     .command(deferredFamily('uxapplicability', wrap))
+    .command(deferredFamily('workspaces', wrap))
     // USER EXPERIENCE — Navigation
     .command(deferredFamily('appmenu', wrap))
     .command(deferredFamily('appmodules', wrap))
