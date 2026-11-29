@@ -129,14 +129,43 @@ export function formatTimeout(ms) {
   return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`;
 }
 
+// Credential-bearing bursts a 403 body can carry: an Authorization/Cookie
+// header echoed back, a token pair from a proxy, an OAuth field. The value is
+// what must never reach a log, so the key (and any scheme) is kept and the
+// value replaced; redaction runs before the text is bounded or flattened.
+const CREDENTIAL_KEY = 'authorization|proxy-authorization|cookie|set-cookie|x-usertoken|x-user-token|g_ck|jsessionid|access_token|refresh_token|id_token|token|password|passwd|pwd|secret|client_secret|api[_-]?key|apikey';
+
+// A key can be bare or quoted (`password=…`, `"password": "…"`, `'token'='…'`),
+// and a quoted value redacts whole, spaces included. The negative lookarounds
+// keep `token` from matching inside `access_token`.
+const credentialPattern = (keys, value) => new RegExp(
+  `(["']?)(?<![\\w-])(${keys})(?![\\w-])\\1(\\s*[:=]\\s*)(?:(?:Bearer|Basic)\\s+)?${value}`, 'gi');
+const CREDENTIAL_PAIR = credentialPattern(CREDENTIAL_KEY,
+  `("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;&]+)`);
+// A Cookie header carries one or more `name=value` cookies separated by `;`,
+// `,` or whitespace; one `\S+` left every cookie after the first in the log.
+// Pairs are consumed up to the first token that is not `name=value`, so a
+// following diagnostic reason ("ACL Restricted") survives untouched.
+const CREDENTIAL_COOKIE = credentialPattern('cookie|set-cookie',
+  '(?!["\'])(?:[^\\s=;,]+=[^\\s;,]*)(?:[;,]?\\s+[^\\s=;,]+=[^\\s;,]*)*');
+
+const AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+
+function redactCredentials(text) {
+  return text
+    .replace(CREDENTIAL_COOKIE, '$1$2$1$3[redacted]')
+    .replace(CREDENTIAL_PAIR, '$1$2$1$3[redacted]')
+    .replace(AUTH_SCHEME, '$1 [redacted]');
+}
+
 /**
  * The platform's own reason, read from its JSON error envelope.
  *
  * ServiceNow puts the distinguishing fact in `error.detail`/`error.message` —
  * "ACL Restricted", a cross-scope refusal, a field-level denial — and a bare
  * status code throws exactly that away. Only those two fields are read, each
- * bounded and flattened: a 403 body can also be an HTML login or proxy page,
- * and echoing that would bury the one line that matters.
+ * credential-redacted, bounded and flattened: a 403 body can also be an HTML
+ * login or proxy page, and echoing that would bury the one line that matters.
  */
 function platformReason(msg, limit = 300) {
   if (typeof msg !== 'string' || !msg.startsWith('{')) return '';
@@ -146,7 +175,7 @@ function platformReason(msg, limit = 300) {
     const message = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
     const detail = typeof errObj?.detail === 'string' ? errObj.detail.trim() : '';
     const parts = [message, detail].filter((part, index, all) => part && part !== all[index - 1]);
-    return parts.join(': ').replace(/\s+/g, ' ').slice(0, limit);
+    return redactCredentials(parts.join(': ')).replace(/\s+/g, ' ').slice(0, limit);
   } catch {
     return '';
   }
