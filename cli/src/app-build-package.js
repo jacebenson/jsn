@@ -278,8 +278,13 @@ export function buildScopeXml(project) {
  * platform's own multi-record payload shape, and the parent/child placement is
  * already decided by app-install-unit.js. Standalone children never appear
  * here; the builder emits them as their own documents.
+ *
+ * No pair is `nested` today — every evidenced pair ships its child as its own
+ * member — so the nested emitter has no supported input. `placement` is the
+ * seam its test drives, so the branch cannot rot untested while a future
+ * evidenced pair needs it; a caller that omits it gets the real table.
  */
-export function buildRecordXml(record, app) {
+export function buildRecordXml(record, app, { placement = childPlacement } = {}) {
   const table = record.table;
   const lines = [
     '<?xml version="1.0"?>',
@@ -287,7 +292,7 @@ export function buildRecordXml(record, app) {
     ...recordElementLines(record, app),
   ];
   for (const child of record.children ?? []) {
-    if (childPlacement(record.table, child.table) === 'nested') {
+    if (placement(record.table, child.table) === 'nested') {
       lines.push(...recordElementLines(child, app));
     }
   }
