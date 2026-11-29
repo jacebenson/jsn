@@ -1,4 +1,4 @@
-name: Publish production package
+name: "Release (auto): Publish npm @latest"
 
 on:
   push:

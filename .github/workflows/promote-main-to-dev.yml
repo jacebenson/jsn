@@ -1,4 +1,4 @@
-name: Promote main to dev
+name: "Release (auto): Sync main -> dev"
 
 on:
   push:
