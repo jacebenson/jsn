@@ -49,7 +49,7 @@ import { deployAppPackage } from '../app-deploy.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
 import {
-  applyProjectPlan, planProjectFiles, pullApplication,
+  applyProjectPlan, planProjectFiles, pullApplication, readProjectGrouping,
 } from '../app-pull.js';
 import { updateSetFilename } from '../update-set-xml.js';
 import { errUsage, errUsageHint, AppError, CodeAPI } from '../errors.js';
@@ -526,11 +526,15 @@ export function appCmd(wrap) {
 
           const model = await pullApplication(app.sdk, identifier, { allowPartial: argv.partial === true });
           const backend = argv.backend || existingBackend(dir) || 'update-set';
-          // A tombstone is this project's committed delete intent for one
-          // identity. Planning reads them first so the row the instance still
-          // holds is never written back as a live record over that commit.
+          // Two things are read before anything is written. A tombstone is this
+          // project's committed delete intent for one identity, so the row the
+          // instance still holds is never written back as a live record over
+          // that commit. The grouping is the layout the project already has, so
+          // the plan reproduces it instead of flattening a parent and its
+          // children into separate files.
           const tombstones = readProjectTombstones(dir);
-          const plan = planProjectFiles(model, { backend, tombstones });
+          const grouping = readProjectGrouping(dir);
+          const plan = planProjectFiles(model, { backend, tombstones, grouping });
           const applied = applyProjectPlan(dir, plan, { force: argv.force === true, dryRun });
           const tombstoned = plan.tombstoned;
 
@@ -566,6 +570,18 @@ export function appCmd(wrap) {
             ...(model.notRepresentable.length
               ? [`  app.yaml cannot carry these application fields, so they were not written: ${model.notRepresentable.join(', ')}`]
               : []),
+            ...(plan.grouping.grouped.length
+              ? [`  kept ${plan.grouping.grouped.length} grouped record file(s): `
+                + plan.grouping.grouped.slice(0, 3).map(entry => `${entry.file} (${entry.children})`).join(', ')]
+              : []),
+            ...(plan.grouping.dropped.length
+              ? [`  dropped ${plan.grouping.dropped.length} grouped child(ren) this pull did not find: `
+                + plan.grouping.dropped.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id} from ${entry.file}`).join(', ')]
+              : []),
+            ...(plan.grouping.ungrouped.length
+              ? [`  ${plan.grouping.ungrouped.length} grouped child(ren) stay their own file: `
+                + plan.grouping.ungrouped.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id} (${entry.reason})`).join(', ')]
+              : []),
             ...(applied.removed.length ? [`  removed ${applied.removed.length} local file(s) the application no longer has`] : []),
             'Nothing was written to the instance.',
             `To build it: ${buildCommand}`,
@@ -588,6 +604,10 @@ export function appCmd(wrap) {
             unchanged: applied.unchanged,
             replaced: applied.replaced,
             app_yaml: applied.appYaml,
+            // The layout this pull kept: the record files that stayed grouped,
+            // the grouped children it did not find, and any pair it could not
+            // write into a file.
+            grouping: plan.grouping,
             excluded: {
               business_data_tables: model.businessTables,
               deleted: model.metadata.deleted,
