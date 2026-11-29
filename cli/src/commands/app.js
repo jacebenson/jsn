@@ -170,7 +170,12 @@ function buildPackageArtifact(project, { out, dir = '.' } = {}) {
  * choice, and the profile the caller selected (buildRerunCommand re-pins it).
  */
 function deployRerun(argv) {
-  return ['app', 'deploy', '--dir', path.resolve(argv.dir ?? '.'), ...(argv['demo-data'] ? ['--demo-data'] : []), '--yes'];
+  // The preview's own dictionary source travels with the command it suggests:
+  // a cache-backed preview that hands back an instance-backed deploy would
+  // succeed and then fail on the read it deliberately avoided.
+  const schema = typeof argv.schema === 'string' && argv.schema ? ['--schema', path.resolve(argv.schema)] : [];
+  return ['app', 'deploy', '--dir', path.resolve(argv.dir ?? '.'), ...(argv['demo-data'] ? ['--demo-data'] : []),
+    ...schema, '--yes'];
 }
 
 /**

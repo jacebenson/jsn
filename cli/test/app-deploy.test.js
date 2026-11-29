@@ -983,6 +983,33 @@ test('--plan runs the preview through the command, uploads nothing and carries t
   assert.equal(transport.calls.some(call => call.method === 'POST'), false);
 });
 
+test('--plan --schema carries the cache into the deploy it suggests', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({});
+  const app = commandApp(transport);
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  const cache = path.join(project.root, 'schema.json');
+  fs.writeFileSync(cache, JSON.stringify({
+    version: 1,
+    source: 'sys_dictionary',
+    tables: Object.fromEntries(Object.entries(DICTIONARY).map(([name, columns]) => [name,
+      Object.fromEntries(Object.entries(columns).map(([element, type]) => [element, { type }]))])),
+  }));
+
+  await runDeploy(['deploy', '--dir', project.root, '--plan', '--schema', cache, '--json'], app);
+
+  assert.equal(reported.data.schema.source, 'file');
+  assert.equal(transport.calls.some(call => call.method === 'SCHEMA'), false,
+    'the cache replaces the dictionary read');
+  // The suggested deploy must keep the dictionary source the preview used: an
+  // instance-backed rerun would fail on the read the cache exists to avoid.
+  assert.equal(reported.data.next_commands.length, 1);
+  assert.match(reported.data.next_commands[0], /--schema/);
+  assert.ok(reported.data.next_commands[0].replace(/'/g, '').includes(cache),
+    reported.data.next_commands[0]);
+});
+
 test('--plan wins over --yes and still uploads nothing', async t => {
   const project = projectFor(t);
   const transport = fakeTransport({});
