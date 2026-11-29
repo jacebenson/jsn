@@ -148,6 +148,44 @@ test('equal scores go to the command whose registration matched in more places b
   assert.deepEqual(ranked(make(true), 'rotate keys').map(result => result.invocation), invocations);
 });
 
+test('an action the query names outright ranks above partial task phrases and below exact ones', () => {
+  const cli = yargs()
+    .command({ command: 'gadgets', aliases: ['gizmo'], describe: 'Gadget tools', builder: y => y
+      .command({ command: 'release <id>', aliases: ['free'], describe: 'Let a gadget go', handler() {} })
+      .command({ command: 'hold <id>', describe: 'Keep a gadget', builder: y => y.option('plan', { type: 'boolean', describe: 'Count first' }),
+        discoveryTasks: [{ phrases: ['hold cost', 'keep notes'], args: ['--plan'], description: 'Count first' }], handler() {} })
+      .command({ command: 'show <id>', aliases: ['giz', 'gizmos'], describe: 'Print one', handler() {} })
+      .command({ command: 'purge-all', describe: 'Drop the lot', handler() {} })
+      .command({ command: 'stock', describe: 'Stock tools', builder: z => z.command({ command: 'count', describe: 'Count stock', handler() {} }) }) })
+    .command({ command: 'release <id>', describe: 'Ship it', handler() {} })
+    .command({ command: 'notes', describe: 'Notes', discoveryTasks: [
+      { phrases: ['hold', 'release the gadgets note', 'free text', 'gizmo note', 'purge note', 'stock note'], args: [], description: 'Write notes' }], handler() {} });
+  const first = query => ranked(cli, query)[0].invocation;
+  for (const query of ['release', 'free', 'gadgets release', 'gizmo free']) assert.equal(first(query), 'jsn gadgets release <id>', query);
+  for (const query of ['gadgets show', 'show gadgets']) assert.equal(first(query), 'jsn gadgets show <id>', query);
+  assert.equal(first('purge all'), 'jsn gadgets purge-all');
+  // A named action's own task phrase leads its bare form.
+  assert.equal(ranked(cli, 'hold')[1].invocation, 'jsn gadgets hold <id> --plan');
+  // A top-level command, which root help lists, is named only beside a group's action.
+  assert.equal(first('notes'), 'jsn gadgets hold <id> --plan');
+  assert.equal(ranked(cli, 'release')[1].invocation, 'jsn release <id>');
+  // An exact phrase, a group name no action shares, part of a name, and any word outside the path, filler included, leave the phrase first.
+  for (const query of ['hold', 'gizmo', 'stock', 'purge', 'release note', 'gadget release', 'release the gadgets']) assert.equal(first(query), 'jsn notes', query);
+});
+
+test('a name more actions share than the list can show names none of them', () => {
+  const cli = yargs();
+  const add = command => cli.command({ command, describe: 'Tree', discovery: { table: `${command}_tree` }, builder: y => y
+    .command({ command: 'sweep', describe: 'Tidy up', handler() {} })
+    .command({ command: 'log', describe: 'Read it', discoveryTasks: [{ phrases: ['sweep log'], args: [], description: 'Read the log' }], handler() {} }) });
+  ['ash', 'elm', 'fir', 'oak', 'pine'].forEach(add);
+  assert.equal(ranked(cli, 'sweep')[0].invocation, 'jsn ash sweep');
+  add('yew');
+  assert.equal(ranked(cli, 'sweep')[0].invocation, 'jsn ash log');
+  assert.equal(ranked(cli, 'sweep', { limit: 6 })[0].invocation, 'jsn ash sweep');
+  assert.equal(ranked(cli, 'sweep', { table: 'yew_tree' })[0].invocation, 'jsn yew sweep');
+});
+
 test('each command gets one result before any command gets a second', () => {
   const cli = yargs();
   cli.command({ command: 'apple', describe: 'Fruit', builder: y => y.option('one', { type: 'boolean', describe: 'rotate keys' })
