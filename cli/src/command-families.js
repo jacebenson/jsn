@@ -797,6 +797,20 @@ const deferredFamilies = {
     },
     module: "./commands/atf.js", exportName: "atfCmd",
   },
+  "workspaces": {
+    definition: {
+      command: "workspaces [subcommand]",
+      aliases: ["workspace"],
+      describe: "Inspect Next Experience workspaces: routes, screens and page properties (read-only)",
+    },
+    capabilities: {
+      // Read-only by construction: every request is a Table API GET, so the
+      // family declares no mutation subcommand and a read-only profile may use it.
+      queryTable: "sys_ux_page_registry",
+      mutationSubcommands: [],
+    },
+    module: "./commands/workspaces.js", exportName: "workspacesCmd",
+  },
 };
 
 /**

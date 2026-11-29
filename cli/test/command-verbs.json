@@ -315,11 +315,14 @@
     },
     "why": {
       "why": "why explains the per-record cause for one artifact - why a scheduled job did not run, why an email was ignored, why a flow, field or column did not apply, why a notification was not sent. show prints the configuration record, status reports across records without testing one, and inspect reads history rather than explaining cause."
+    },
+    "workspaces": {
+      "why": "workspaces names the Next Experience workspace noun the way uxlists names sys_ux_list and workflows names the legacy Workflow Editor; list and show are its verbs. uxscripts, uxlists and uxapplicability are flat per-table readers and cannot carry the workspace->app config->route->screen join, while a generic records query leaves the six-table join to the caller, which is the work this family removes."
     }
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 498,
+    "total": 500,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -421,7 +424,8 @@
       "uxscripts": 5,
       "version": 0,
       "views": 5,
-      "workflows": 2
+      "workflows": 2,
+      "workspaces": 2
     }
   }
 }
