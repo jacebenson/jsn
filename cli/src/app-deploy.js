@@ -235,7 +235,10 @@ export async function awaitInstall(sdk, tracker, options = {}) {
     throw notInstalled(
       `The app install did not succeed (${progress.label}${progress.percent_complete ? `, ${progress.percent_complete}%` : ''})${detail}.\n`
       + 'The upload was accepted, but the install tracker reports a failure, so the app is not deployed.',
-      'Inspect Application Manager → Installed apps (and the instance log) before retrying. jsn does not repeat the install.',
+      'Inspect Application Manager → Installed apps for this install, then read the install log. '
+      + 'The failure detail lives in sys_upgrade_history and its sys_upgrade_history_log rows. '
+      + 'The installing user needs read access to both tables: a 403 there means the account cannot see why the install failed. '
+      + 'jsn does not repeat the install.',
     );
   }
   return progress;
@@ -278,13 +281,18 @@ function compareField({ table, sysId, field, actual }) {
 
 /** Fetch one row by sys_id with raw (not display) values. */
 async function readRow(sdk, table, sysId, fieldNames) {
-  const rows = await sdk.list(table, new URLSearchParams({
+  const found = await sdk.list(table, new URLSearchParams({
     sysparm_query: `sys_id=${sysId}`,
     sysparm_fields: fieldNames.join(','),
     sysparm_limit: '1',
     sysparm_display_value: 'false',
   }));
-  return Array.isArray(rows) ? rows : [];
+  const rows = Array.isArray(found) ? found : [];
+  // A table that does not carry a column omits it from the row, so the payload's
+  // value was never stored anywhere to read back. Report what came back and let
+  // the comparison skip the rest instead of demanding an impossible match.
+  const present = new Set(rows.length ? Object.keys(rows[0]) : []);
+  return { rows, present };
 }
 
 /**
@@ -324,15 +332,25 @@ export async function verifyInstall({ sdk, project }) {
   }
 
   let verified = 0;
+  const skipped = [];
   for (const record of project.records) {
     const fields = recordVerificationFields(record, app);
-    const found = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
+    const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
+    const found = read.rows;
     if (found.length !== 1) {
       mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`);
       continue;
     }
     const differences = [];
     for (const field of fields) {
+      // A field the payload never expected to read back, or one this table does
+      // not expose at all, is not a disagreement - it is unverifiable and is
+      // reported separately.
+      if (field.verify === false) continue;
+      if (!read.present.has(field.name)) {
+        skipped.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+        continue;
+      }
       const difference = compareField({
         table: record.table, sysId: record.sys_id, field, actual: rawText(found[0][field.name]),
       });
@@ -342,7 +360,7 @@ export async function verifyInstall({ sdk, project }) {
     else verified += 1;
   }
 
-  return { app_verified: appVerified, verified, total: project.records.length, mismatches };
+  return { app_verified: appVerified, verified, total: project.records.length, mismatches, skipped };
 }
 
 /**
@@ -403,6 +421,9 @@ export async function deployAppPackage({
     },
     app_verified: verification.app_verified,
     records: { verified: verification.verified, total: verification.total },
+    // Fields the target tables do not expose: carried in the payload, not
+    // readable back. Reported so a green deploy never hides them.
+    unverified_fields: verification.skipped,
     written_to_instance: true,
   };
 }
