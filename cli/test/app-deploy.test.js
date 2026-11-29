@@ -762,6 +762,10 @@ test('a plan on a fresh scope lists the app row and every record as adds and wri
   assert.deepEqual(report.unmanaged, []);
   assert.deepEqual(report.problems, []);
   assert.deepEqual(report.counts, { adds: 3, changes: 0, deletes: 0, unmanaged: 0, unchanged: 0 });
+  // The scan is bounded and says so, so a partial table read is never
+  // presented as a complete one.
+  assert.ok(report.notes.some(note => /at most 10000 rows per table/.test(note)), JSON.stringify(report.notes));
+  assert.match(planSummary(report, INSTANCE), /unmanaged scan: at most 10000 rows per table/);
   // Every request the preview made is a read: no upload, no tracker, no write.
   assert.ok(transport.calls.length > 0);
   assert.ok(transport.calls.every(call => call.method === 'READ'), JSON.stringify(transport.calls));
@@ -790,6 +794,24 @@ test('a plan compares the package values field by field and lists only real diff
   assert.ok(scriptChange.instance_bytes > scriptChange.package_bytes);
   assert.equal(typeof scriptChange.first_difference_byte, 'number');
   assert.equal(report.counts.unchanged, 1);
+});
+
+test('a packaged field the table does not expose is reported as unverified, never as a change', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // The fixture's row has no `condition` column, so the value cannot be compared.
+  delete instance.records[`sys_script/${SYS_ID_A}`].condition;
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.deepEqual(report.changes, []);
+  assert.deepEqual(report.unverified_fields, [
+    `sys_script/${SYS_ID_A} condition: not a column on this table`,
+  ]);
+  assert.equal(report.counts.unchanged, 3);
+  const summary = planSummary(report, INSTANCE);
+  assert.match(summary, /fields the instance does not expose \(1\):/);
+  assert.match(summary, /sys_script\/a{32} condition: not a column on this table/);
 });
 
 test('the same plan run twice with no local change produces an empty diff', async t => {
@@ -924,11 +946,32 @@ test('a project that cannot be packaged fails the plan before reading the instan
   assert.deepEqual(transport.calls, [], 'validation must not reach the instance');
 });
 
-test('the plan flag is a declared read-only invocation, not a mutation', async () => {
+test('the plan flag is a declared read-only invocation, not a mutation', async t => {
   const { buildCLI } = await import('../src/cli.js');
   const { collectCapabilities, operationOf } = await import('../src/capabilities.js');
   const { isMutationCommand } = await import('../src/mutations.js');
-  buildCLI([]);
+
+  // buildCLI constructs an App from the config, so point every config root at a
+  // temporary directory: this test reads capability declarations, never a
+  // developer's profiles.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-plan-capabilities-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const saved = {
+    HOME: process.env.HOME,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    JSN_DATA_HOME: process.env.JSN_DATA_HOME,
+  };
+  process.env.HOME = home;
+  process.env.XDG_CONFIG_HOME = path.join(home, 'config');
+  process.env.JSN_DATA_HOME = path.join(home, 'data');
+  try {
+    buildCLI([]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 
   assert.deepEqual(collectCapabilities().get('app').mutationReadOnlyFlags, { deploy: ['plan'] });
   assert.equal(isMutationCommand({ _: ['app', 'deploy'], plan: true }), false);

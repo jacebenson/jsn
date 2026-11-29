@@ -144,7 +144,7 @@ The plan requires no upload, no install tracker and no confirmation, so a
 read-only profile can run it:
 
 ```sh
-jsn profiles show ro
+jsn auth status --local          # show the saved profile state, no instance request
 jsn app deploy --dir . --profile ro --plan
 ```
 
@@ -158,7 +158,9 @@ a problem that blocks a deploy:
 
 A table with no `sys_scope` column cannot be searched by scope. The plan names
 it under `unscanned_tables` with the instance's own reason; that is a limit of
-the report, not a deploy failure.
+the report, not a deploy failure. The unmanaged scan reads at most 10,000 rows
+per table and says so in its output; a table that returns that many is reported
+as truncated rather than as complete.
 
 Two plans with no local or instance change produce identical output, so the
 JSON form is safe to diff in CI.

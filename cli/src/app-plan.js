@@ -122,6 +122,7 @@ export async function planAppPackage({ sdk, project }) {
   const problems = [];
   const unmanaged = [];
   const unscanned = [];
+  const unverified = [];
   let unchanged = 0;
 
   const scopeFields = scopeVerificationFields(project);
@@ -156,6 +157,14 @@ export async function planAppPackage({ sdk, project }) {
       continue;
     }
     const row = read.rows[0];
+    // A field the target table does not expose is carried in the payload but
+    // cannot be compared, exactly as the deploy's readback reports it: never
+    // silently drop it, and never call it a change.
+    for (const field of fields) {
+      if (field.verify !== false && !read.present.has(field.name)) {
+        unverified.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+      }
+    }
     // A packaged id that already belongs to another application is not a
     // routine update: the install would move that record into this scope.
     const storedScope = read.present.has('sys_scope') ? rawText(row.sys_scope) : '';
@@ -204,6 +213,9 @@ export async function planAppPackage({ sdk, project }) {
     deletes,
     unmanaged,
     unscanned_tables: unscanned,
+    // Fields carried in the payload that the target tables do not expose: the
+    // plan cannot compare them and says so, as the deploy's readback does.
+    unverified_fields: unverified,
     problems,
     counts: {
       adds: adds.length,
@@ -215,6 +227,8 @@ export async function planAppPackage({ sdk, project }) {
     notes: [
       'A package install inserts or updates; it never deletes. Records in scope that this package '
       + 'does not carry are listed under unmanaged and are left untouched.',
+      `The unmanaged scan reads at most ${SCAN_LIMIT} rows per table the package writes; a table `
+      + 'that returns the bound is reported as truncated.',
     ],
   };
 }
@@ -230,6 +244,7 @@ export function planSummary(plan, instance) {
     `  app record sys_app/${plan.sys_id}: ${plan.app_record}`,
     `  adds ${plan.counts.adds}, changes ${plan.counts.changes}, deletes ${plan.counts.deletes}, `
       + `unmanaged ${plan.counts.unmanaged}, unchanged ${plan.counts.unchanged}`,
+    `  unmanaged scan: at most ${SCAN_LIMIT} rows per table`,
   ];
   for (const add of plan.adds) lines.push(`    add       ${add.table}/${add.sys_id}  ${add.file}`);
   for (const change of plan.changes) {
@@ -243,6 +258,10 @@ export function planSummary(plan, instance) {
   }
   for (const table of plan.unscanned_tables) {
     lines.push(`    unscanned ${table.table}: ${table.reason}`);
+  }
+  if (plan.unverified_fields.length) {
+    lines.push(`  fields the instance does not expose (${plan.unverified_fields.length}):`);
+    for (const line of plan.unverified_fields) lines.push(`    ${line}`);
   }
   for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
   lines.push(plan.adds.length || plan.changes.length || plan.unmanaged.length
