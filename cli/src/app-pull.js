@@ -45,7 +45,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError, errAPI, errUsage } from './errors.js';
-import { readAppProject } from './app-project.js';
+import { APP_PROJECT_VERSION, readAppProject } from './app-project.js';
 import { appYamlText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { isSysId } from './resolve-record.js';
@@ -324,11 +324,18 @@ export function splitRecordFields(table, values, types) {
   const code = {};
   for (const [element, value] of Object.entries(values)) {
     if (isStrippedField(element)) continue;
-    if (value === '') continue;
     const type = types.get(`${table}.${element}`);
     const lift = type ? CODE_TYPES.includes(type) : SCRIPT_ELEMENTS.includes(element);
-    if (lift) code[element] = value;
-    else fields[element] = value;
+    if (lift) {
+      // An empty script is a value, not an absence: the column exists on the
+      // instance and holds nothing, so the record keeps it and the writers emit
+      // an explicit empty element. Dropping it would make a script the pull
+      // never saw indistinguishable from one the instance left blank.
+      code[element] = value;
+      continue;
+    }
+    if (value === '') continue;
+    fields[element] = value;
   }
   return { fields, code };
 }
@@ -369,13 +376,25 @@ export async function pullApplication(sdk, identifier, { allowPartial = false } 
   const repositories = await readRepositoryLink(sdk, app.sys_id);
   const versionRows = await countVersionRows(sdk, app.sys_id);
 
-  if (repositories.length && versionRows) {
+  if (repositories.length) {
     const where = repositories.map(entry => `${entry.url}${entry.branch ? ` (${entry.branch})` : ''}`).join(', ');
-    throw new AppError('mixed_deployment',
-      `Application "${app.name}" (${app.scope}) is linked to a repository (${where}) and also holds `
-      + `${versionRows} captured update versions. KB0715422: an application moves by update sets or by a `
-      + 'repository, never both, so jsn cannot tell which one is the source of truth. Nothing was written.',
-      'Pull from the repository with its own tooling, or detach the application from source control first.');
+    if (versionRows === null) {
+      // The refusal below needs the count. An unmeasurable count is not a zero:
+      // a source-controlled application that also moves by update sets is
+      // exactly the mix KB0715422 forbids, so an unknown answer refuses too.
+      throw new AppError('unverified_deployment',
+        `Application "${app.name}" (${app.scope}) is linked to a repository (${where}), and its captured `
+        + 'update-version count could not be measured, so jsn cannot tell whether it also moves by update sets '
+        + '(KB0715422). Nothing was written.',
+        'Re-run with an account that can count sys_update_version, or detach the application from source control.');
+    }
+    if (versionRows > 0) {
+      throw new AppError('mixed_deployment',
+        `Application "${app.name}" (${app.scope}) is linked to a repository (${where}) and also holds `
+        + `${versionRows} captured update versions. KB0715422: an application moves by update sets or by a `
+        + 'repository, never both, so jsn cannot tell which one is the source of truth. Nothing was written.',
+        'Pull from the repository with its own tooling, or detach the application from source control first.');
+    }
   }
 
   const metadata = await readMetadataRecords(sdk, app.sys_id);
@@ -460,10 +479,39 @@ export async function pullApplication(sdk, identifier, { allowPartial = false } 
 }
 
 /**
+ * A slug no other record in the table has, compared without case.
+ *
+ * macOS and Windows are case-insensitive, so `Room` and `room` are one file
+ * there. A collision is resolved from the record's own sys_id, never from the
+ * order records arrived in, so the same project is produced every time.
+ */
+function allocateSlug(taken, record) {
+  const base = recordSlug(record);
+  const key = value => value.toLowerCase();
+  if (!taken.has(key(base))) {
+    taken.add(key(base));
+    return base;
+  }
+  const short = `${base}-${record.sys_id.slice(0, 8)}`;
+  if (!taken.has(key(short))) {
+    taken.add(key(short));
+    return short;
+  }
+  const full = `${base}-${record.sys_id}`;
+  if (taken.has(key(full))) {
+    throw new AppError('duplicate_slug',
+      `Two records in ${record.table} resolve to the same file name (${base}) and the same identity. `
+      + 'Nothing was written.');
+  }
+  taken.add(key(full));
+  return full;
+}
+
+/**
  * The files a pulled application becomes: `app.yaml`, one JSON record per
  * record, and one `.js` file per lifted code field.
  *
- * @returns {{appYaml: string, files: Map<string, string>, identity: object}}
+ * @returns {{appYaml: string, manifest: object, files: Map<string, string>, identity: object}}
  */
 export function planProjectFiles(model, { backend = 'update-set' } = {}) {
   const files = new Map();
@@ -475,13 +523,7 @@ export function planProjectFiles(model, { backend = 'update-set' } = {}) {
   for (const record of ordered) {
     const taken = used.get(record.table) ?? new Set();
     used.set(record.table, taken);
-    let slug = recordSlug(record);
-    if (taken.has(slug)) {
-      let suffix = 2;
-      while (taken.has(`${slug}-${suffix}`)) suffix += 1;
-      slug = `${slug}-${suffix}`;
-    }
-    taken.add(slug);
+    const slug = allocateSlug(taken, record);
 
     const code = {};
     for (const element of Object.keys(record.code).sort()) {
@@ -499,6 +541,17 @@ export function planProjectFiles(model, { backend = 'update-set' } = {}) {
     files.set(`records/${record.table}/${slug}.json`, `${JSON.stringify(document, null, 2)}\n`);
   }
 
+  const manifest = {
+    version: APP_PROJECT_VERSION,
+    app: {
+      name: model.app.name,
+      scope: model.app.scope,
+      ...(model.app.sys_id !== 'global' ? { sys_id: model.app.sys_id } : {}),
+      ...(model.app.version ? { version: model.app.version } : {}),
+    },
+    backend,
+    ...(model.app.description ? { description: model.app.description } : {}),
+  };
   return {
     appYaml: appYamlText({
       name: model.app.name,
@@ -508,6 +561,7 @@ export function planProjectFiles(model, { backend = 'update-set' } = {}) {
       backend,
       description: model.app.description,
     }),
+    manifest,
     files,
     identity: { name: model.app.name, scope: model.app.scope, sys_id: model.app.sys_id },
   };
@@ -564,7 +618,9 @@ function firstLine(message) {
  *
  * `edited` files differ from what the instance holds (an unuploaded local edit),
  * `extra` files are in the project but not on the instance, and `appYaml`
- * reports whether the local project belongs to this application.
+ * reports whether the local manifest says what this pull would write. The
+ * manifest is compared by content, not by formatting: an `app.yaml` that
+ * declares a different backend or version is a local change like any other.
  */
 export function compareProjectPlan(root, plan) {
   const edited = [];
@@ -582,30 +638,89 @@ export function compareProjectPlan(root, plan) {
   let appYaml = local.state;
   let detail = '';
   if (local.state === 'present') {
-    const identity = local.app.app ?? {};
-    const same = text(identity.scope) === plan.identity.scope
-      && text(identity.sys_id) === (plan.identity.sys_id === 'global' ? '' : plan.identity.sys_id)
-      && text(identity.name) === plan.identity.name;
-    appYaml = same ? 'match' : 'differs';
-    if (!same) {
-      detail = `app.yaml names "${text(identity.name)}" [${text(identity.scope)}]`
-        + `${text(identity.sys_id) ? ` (${text(identity.sys_id)})` : ''}`;
+    const changed = manifestChanges(local.app, plan.manifest);
+    appYaml = changed.length ? 'differs' : 'match';
+    if (changed.length) {
+      const named = local.app.app && typeof local.app.app === 'object' ? local.app.app : {};
+      const identity = changed.some(key => key.startsWith('app.'));
+      detail = `app.yaml differs from the instance in: ${changed.join(', ')}`
+        + (identity ? ` (the file names "${text(named.name)}" [${text(named.scope)}])` : '');
     }
   }
   if (local.state === 'unreadable') detail = local.reason;
   return { edited, missing, extra, appYaml, detail };
 }
 
+/** The manifest keys whose value on disk differs from what the pull would write. */
+function manifestChanges(local, manifest) {
+  const changed = [];
+  const same = (left, right) => text(left ?? '') === text(right ?? '');
+  if (!same(local.version, manifest.version)) changed.push('version');
+  if (!same(local.backend, manifest.backend)) changed.push('backend');
+  if (!same(local.description, manifest.description)) changed.push('description');
+  const localApp = local.app && typeof local.app === 'object' ? local.app : {};
+  for (const key of ['name', 'scope', 'sys_id', 'version']) {
+    if (!same(localApp[key], manifest.app[key])) changed.push(`app.${key}`);
+  }
+  return changed;
+}
+
+/** The project root as a real path, created when it does not exist yet. */
+function ensureProjectRoot(root) {
+  fs.mkdirSync(root, { recursive: true });
+  return fs.realpathSync(root);
+}
+
+/** The nearest directory at or above `target` that exists on disk. */
+function existingAncestor(target) {
+  let current = path.dirname(target);
+  for (;;) {
+    if (fs.existsSync(current)) return current;
+    const parent = path.dirname(current);
+    if (parent === current) return current;
+    current = parent;
+  }
+}
+
+/**
+ * Refuse a destination that a link inside the project points outside it.
+ *
+ * The reader already canonicalizes paths before reading; the writer has to do
+ * the same, or `records/<table>` could be a link to a directory the project does
+ * not own and the pull would write through it. The check runs against the
+ * nearest existing ancestor, so a missing directory cannot hide a linked parent.
+ */
+function assertInsideProject(realRoot, target) {
+  const ancestor = fs.realpathSync(existingAncestor(target));
+  const relative = path.relative(realRoot, ancestor);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new AppError('write_error',
+      `${target} is reached through a link that leaves the project root (${realRoot}). Nothing was written.`,
+      'Remove the link, or pull into a project directory that is a real directory.');
+  }
+}
+
 /** Write one file through a same-directory temp file, so a failure leaves no partial file. */
-function writeFileAtomic(file, contents) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
+function writeFileAtomic(realRoot, target, contents) {
+  assertInsideProject(realRoot, target);
+  const directory = path.dirname(target);
+  fs.mkdirSync(directory, { recursive: true });
+  // The directory may have appeared between the check and the mkdir; prove the
+  // real one is still inside the project before anything is written into it.
+  const realDirectory = fs.realpathSync(directory);
+  const relative = path.relative(realRoot, realDirectory);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new AppError('write_error',
+      `${target} is reached through a link that leaves the project root (${realRoot}). Nothing was written.`,
+      'Remove the link, or pull into a project directory that is a real directory.');
+  }
+  const temporary = path.join(realDirectory, `.${path.basename(target)}.${process.pid}.tmp`);
   try {
     fs.writeFileSync(temporary, contents, { flag: 'w' });
-    fs.renameSync(temporary, file);
+    fs.renameSync(temporary, target);
   } catch (error) {
     try { fs.rmSync(temporary, { force: true }); } catch { /* nothing to clean up */ }
-    throw new AppError('write_error', `Cannot write ${file}: ${error.message}`);
+    throw new AppError('write_error', `Cannot write ${target}: ${error.message}`);
   }
 }
 
@@ -639,8 +754,9 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
 
   const written = [];
   const removed = [];
+  const realRoot = dryRun ? null : ensureProjectRoot(root);
   const write = (location, contents) => {
-    if (!dryRun) writeFileAtomic(path.join(root, location), contents);
+    if (!dryRun) writeFileAtomic(realRoot, path.join(root, location), contents);
     written.push(location);
   };
 
@@ -653,7 +769,17 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
   }
   for (const location of comparison.extra) {
     if (!dryRun) {
-      try { fs.rmSync(path.join(root, location), { force: true }); } catch { /* reported below */ }
+      const target = path.join(root, location);
+      assertInsideProject(realRoot, target);
+      try {
+        fs.rmSync(target);
+      } catch (error) {
+        // A removal that did not happen must not be reported as one: the call
+        // stops here, with the project in the state it was actually left in.
+        throw new AppError('write_error',
+          `Cannot remove ${location} from the project: ${error.message}. `
+          + 'Files written before it are in place; nothing on the instance was changed.');
+      }
     }
     removed.push(location);
   }

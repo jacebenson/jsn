@@ -133,7 +133,10 @@ async function requireAppIdentifier(argv, app) {
       sysparm_limit: '40',
     }));
     if (rows.length) {
-      hint = 'Applications this instance exposes:\n'
+      // The list is bounded, and the bound is disclosed: a user who does not see
+      // their application must know the hint is truncated, not that it is absent.
+      const bounded = rows.length >= 40 ? ' (first 40 by name)' : '';
+      hint = `Applications this instance exposes${bounded}:\n`
         + rows.map(row => `  ${row.scope || '(no scope)'}  ${row.name || ''}`).join('\n')
         + '\nPass one by scope or sys_id: jsn app pull <scope>';
     }

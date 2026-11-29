@@ -119,9 +119,16 @@ export function initAppProject(dir = '.', options = {}) {
       }
     }
     // `wx` keeps the existence check above honest: a project that appeared
-    // between the check and the write is refused instead of replaced.
-    fs.writeFileSync(appYaml, text, { flag: 'wx' });
+    // between the check and the open is refused instead of replaced. The file
+    // joins `created` the moment the descriptor exists, so a failed write is
+    // cleaned up instead of being left as a half-written manifest.
+    const descriptor = fs.openSync(appYaml, 'wx');
     created.push('app.yaml');
+    try {
+      fs.writeFileSync(descriptor, text);
+    } finally {
+      fs.closeSync(descriptor);
+    }
   } catch (error) {
     removeCreated(root, created, true);
     throw new AppError('write_error', `Cannot create the project in ${root}: ${error.message}`,

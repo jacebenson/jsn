@@ -42,7 +42,11 @@ stripped, `script` and `javascript` columns are lifted into
 
 What it reports, rather than assumes:
 
-- `records` counts what was written, by table, with the code-file count.
+- `records` is the pulled inventory: `records.total` and `records.by_table` count
+  what the project now holds. `code_files` is a separate count of lifted code
+  files, not part of the record total. Neither says what changed on disk.
+- `written`, `removed` and `unchanged` are the comparison result, so use those to
+  see the effect of a pull, not the inventory counts.
 - `excluded.business_data_tables` names the application's own data tables. A
   project holds application metadata and code, not the application's records.
 - `excluded.unreadable` lists records this account could not read. The pull
@@ -239,9 +243,10 @@ jsn app deploy --dir ./my-app --profile dev --plan
 # 5. Install it. This writes to the instance.
 jsn app deploy --dir ./my-app --profile dev --yes
 
-# 6. Read the installed application record, and pull it back to compare.
-jsn records get sys_app <sys_id>
-jsn app pull x_8821_my_app --dir ./my-app
+# 6. Read the installed application record and pull it back to compare, both
+#    on the same instance the deploy used.
+jsn records get sys_app <sys_id> --profile dev
+jsn app pull x_8821_my_app --dir ./my-app --profile dev
 ```
 
 The last pull is the round trip's own check: an unchanged application writes

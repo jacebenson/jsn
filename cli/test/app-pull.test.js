@@ -198,6 +198,20 @@ test('a record splits into fields and lifted code by dictionary type', () => {
   assert.deepEqual(split.code, { script: SCRIPT });
 });
 
+test('an empty script is kept: the column exists and holds nothing', () => {
+  const types = new Map([['sys_dictionary.calculation', 'script']]);
+  const split = splitRecordFields('sys_dictionary', {
+    name: 'x_1_demo_cfg',
+    element: 'name',
+    calculation: '',
+    internal_type: 'string',
+  }, types);
+
+  assert.deepEqual(split.code, { calculation: '' }, 'the empty script is a value, not an absence');
+  assert.deepEqual(split.fields, { name: 'x_1_demo_cfg', element: 'name', internal_type: 'string' },
+    'empty metadata fields are still skipped');
+});
+
 test('an inherited script column is still lifted, by its element name', () => {
   const split = splitRecordFields('sys_ui_action', { name: 'Do', client_script: 'function () {}' }, new Map());
   assert.deepEqual(split.code, { client_script: 'function () {}' });
@@ -330,7 +344,7 @@ test('the plan is deterministic, with stable slugs and code paths', async () => 
   assert.match(first.appYaml, new RegExp(`sys_id: ${APP}`));
 });
 
-test('two records with the same display name get distinct files', () => {
+test('two records with the same display name get distinct files, by identity', () => {
   const model = {
     app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP, version: '1.0.0', description: '' },
     records: [
@@ -341,9 +355,26 @@ test('two records with the same display name get distinct files', () => {
   const plan = planProjectFiles(model);
   const locations = [...plan.files.keys()].filter(location => location.startsWith('records/')).sort();
   assert.deepEqual(locations, [
-    'records/sys_ui_section/room-2.json',
+    `records/sys_ui_section/room-${'f'.repeat(8)}.json`,
     'records/sys_ui_section/room.json',
   ]);
+});
+
+test('a name that differs only by case is still one file on a case-insensitive disk', () => {
+  const model = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP, version: '1.0.0', description: '' },
+    records: [
+      { sys_id: INCLUDE, table: 'sys_ui_section', fields: { name: 'Room' }, code: {} },
+      { sys_id: 'f'.repeat(32), table: 'sys_ui_section', fields: { name: 'room' }, code: {} },
+    ],
+  };
+  const plan = planProjectFiles(model);
+  const locations = [...plan.files.keys()].filter(location => location.startsWith('records/')).sort();
+  assert.equal(locations.length, 2);
+  assert.equal(new Set(locations.map(location => location.toLowerCase())).size, 2,
+    `case-only differences collide on macOS and Windows: ${locations.join(', ')}`);
+  assert.ok(locations.includes('records/sys_ui_section/Room.json'));
+  assert.ok(locations.includes(`records/sys_ui_section/room-${'f'.repeat(8)}.json`));
 });
 
 test('a fresh plan writes the project, and the second apply writes nothing', async (t) => {
@@ -416,6 +447,71 @@ test('a dry run reports the plan and writes nothing', async (t) => {
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
+test('a source-controlled application whose version count cannot be measured is refused', async () => {
+  const sdk = instance({
+    tables: { sys_repo_config: [{ sys_app: APP, sys_id: '1'.repeat(32), url: 'https://git.example/repo' }] },
+    fail: { sys_update_version: 'the Stats API is not readable' },
+  });
+  await assert.rejects(pullApplication(sdk, 'x_1_demo'), (error) => {
+    assert.equal(error.code, 'unverified_deployment');
+    assert.match(error.message, /could not be measured/);
+    assert.match(error.message, /KB0715422/);
+    return true;
+  });
+
+  // A measured zero is a confirmed answer, not an unknown one.
+  const zero = instance({
+    tables: { sys_repo_config: [{ sys_app: APP, sys_id: '1'.repeat(32), url: 'https://git.example/repo' }] },
+    counts: { sys_update_version: 0 },
+  });
+  const model = await pullApplication(zero, 'x_1_demo');
+  assert.equal(model.records.length, 2);
+});
+
+test('a local manifest change is a conflict, and --force replaces the manifest', async (t) => {
+  const dir = tempDir(t, 'manifest');
+  const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'));
+  applyProjectPlan(dir, plan);
+
+  const manifest = path.join(dir, 'app.yaml');
+  fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('backend: update-set', 'backend: package'), 'utf8');
+
+  const comparison = compareProjectPlan(dir, plan);
+  assert.equal(comparison.appYaml, 'differs');
+  assert.match(comparison.detail, /backend/);
+  assert.throws(() => applyProjectPlan(dir, plan), (error) => {
+    assert.equal(error.code, 'local_edits');
+    assert.match(error.message, /app\.yaml/);
+    return true;
+  });
+  assert.match(fs.readFileSync(manifest, 'utf8'), /backend: package/, 'the refusal changes nothing');
+
+  const forced = applyProjectPlan(dir, plan, { force: true });
+  assert.ok(forced.written.includes('app.yaml'));
+  assert.match(fs.readFileSync(manifest, 'utf8'), /backend: update-set/);
+
+  // An identical manifest is left untouched.
+  const again = compareProjectPlan(dir, plan);
+  assert.equal(again.appYaml, 'match');
+});
+
+test('a linked destination inside the project is refused before anything is written', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('creating a directory link needs privileges on Windows');
+    return;
+  }
+  const dir = tempDir(t, 'link');
+  const outside = tempDir(t, 'outside');
+  fs.symlinkSync(outside, path.join(dir, 'records'), 'dir');
+
+  const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'));
+  assert.throws(() => applyProjectPlan(dir, plan), (error) => {
+    assert.equal(error.code, 'write_error');
+    assert.match(error.message, /leaves the project root/);
+    return true;
+  });
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing was written through the link');
+});
 test('a project that belongs to another application is refused', async (t) => {
   const dir = tempDir(t, 'other-app');
   fs.writeFileSync(path.join(dir, 'app.yaml'), [
