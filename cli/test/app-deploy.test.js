@@ -30,6 +30,7 @@ import {
   deployAppPackage, executionTrackerFrom, isRedirectFailure, uploadForm, uploadQueryParams,
 } from '../src/app-deploy.js';
 import { planAppPackage, planSummary } from '../src/app-plan.js';
+import { projectRecords } from '../src/app-install-unit.js';
 import { SDKClient } from '../src/sdk.js';
 import { writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, TRICKY_SCRIPT, SIMPLE_INCLUDE } from './support/app-project-fixtures.js';
 
@@ -136,7 +137,7 @@ function fakeTransport({
 function installedInstance(project, { patchScope = {}, patchRecord = {} } = {}) {
   const app = project.app;
   const records = {};
-  for (const record of project.records) {
+  for (const record of projectRecords(project)) {
     records[`${record.table}/${record.sys_id}`] = {
       ...rowFromFields(recordVerificationFields(record, app)),
       ...(patchRecord[record.sys_id] || {}),
@@ -1112,4 +1113,43 @@ test('a read-only profile runs the plan against a real scope, twice, with GET-on
   assert.equal(install.status, 1, install.stdout + install.stderr);
   assert.equal(install.json.code, 'read_only');
   assert.equal(fixtureInstance.requests.some(call => call.path === '/sn_appclient_upload_processor.do'), false);
+});
+
+// ── grouped records (issue #764) ─────────────────────────────────────────
+//
+// A child is a record: the plan lists it and reads it back, and the deploy's
+// total includes it, whether it travels inside the parent's payload or as its
+// own member.
+
+test('a plan and a deploy count a grouped child as a record', async t => {
+  const POLICY_ID = 'e'.repeat(32);
+  const ACTION_ID = 'f'.repeat(32);
+  const project = projectFor(t, {
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{
+          sys_id: ACTION_ID,
+          table: 'sys_ui_policy_action',
+          fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+        }],
+      },
+    },
+  });
+
+  const transport = fakeTransport({});
+  const report = await plan(project, transport);
+  const total = projectRecords(project).length;
+  assert.equal(total, 4, 'two fixture records plus the policy and its action');
+  assert.equal(report.counts.adds, total + 1, 'the app row and every record, children included');
+  assert.ok(report.adds.some(add => add.table === 'sys_ui_policy_action' && add.sys_id === ACTION_ID),
+    JSON.stringify(report.adds));
+  assert.ok(report.notes.some(note => /at most 10000 rows per table/.test(note)));
+
+  const installed = fakeTransport({ instance: installedInstance(project) });
+  const deployed = await deploy(project, installed);
+  assert.equal(deployed.records.total, total);
+  assert.equal(deployed.records.verified, total);
 });

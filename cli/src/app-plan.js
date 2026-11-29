@@ -26,6 +26,7 @@
 import { validatePackageTarget, packageAppSysId, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { fieldDifference, rawText, readRow } from './app-deploy.js';
+import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
 // bound is about request size, not payload; a table that fills it is reported
@@ -34,7 +35,9 @@ export const SCAN_LIMIT = 10000;
 
 /** The tables this package writes, sorted: the only ones whose scope rows can be attributed to it. */
 export function managedTables(project) {
-  return [...new Set((project.records ?? []).map(record => record.table))].sort();
+  // A child is a record too: its table is written by the install (inside the
+  // parent's payload or as its own member), so its scope rows must be scanned.
+  return [...new Set(projectRecords(project).map(record => record.table))].sort();
 }
 
 /** Strip values the install writes but the instance never stores (write instructions). */
@@ -149,7 +152,7 @@ export async function planAppPackage({ sdk, project }) {
     }
   }
 
-  for (const record of project.records) {
+  for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
     if (read.rows.length === 0) {
@@ -177,7 +180,7 @@ export async function planAppPackage({ sdk, project }) {
     else unchanged += 1;
   }
 
-  const packaged = new Set(project.records.map(record => `${record.table}/${record.sys_id}`));
+  const packaged = new Set(projectRecords(project).map(record => `${record.table}/${record.sys_id}`));
   for (const table of managedTables(project)) {
     const scanned = await scanScopeTable(sdk, table, appSysId);
     if (scanned.error) {

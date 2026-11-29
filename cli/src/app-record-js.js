@@ -446,12 +446,23 @@ function evaluateMetadata(literal, bindings) {
       if (t === 'symbol') { const m = {}; m[MARK] = String(v.description || ''); return m; }
       if (t === 'function') throw new Error(at + ' is a function');
       if (t !== 'object') throw new Error(at + ' is a ' + t);
-      if (Array.isArray(v)) throw new Error(at + ' is an array');
-      const proto = Object.getPrototypeOf(v);
-      if (!(proto === null || Object.getPrototypeOf(proto) === null)) throw new Error(at + ' is a non-plain object');
+      // Arrays are not record data, with one exception: a record file's
+      // children array (#764). Its elements are walked like any object, so a
+      // non-data value inside a child is still refused. Every array under
+      // children is left to the project validator, which reports the precise
+      // rule (fields must be a mapping, grouping is one level only).
+      const childPath = at === 'the default export.children' || at.startsWith('the default export.children[');
+      if (Array.isArray(v) && !childPath) throw new Error(at + ' is an array');
+      const proto = Array.isArray(v) ? null : Object.getPrototypeOf(v);
+      if (!Array.isArray(v) && !(proto === null || Object.getPrototypeOf(proto) === null)) throw new Error(at + ' is a non-plain object');
       if (depth >= MAX_DEPTH) throw new Error(at + ' is an object nested too deeply');
       if (seen.has(v)) throw new Error(at + ' is a circular reference');
       seen.add(v);
+      if (Array.isArray(v)) {
+        const list = v.map((item, index) => walk(item, depth + 1, at + '[' + index + ']'));
+        seen.delete(v);
+        return list;
+      }
       const out = Object.create(null);
       for (const key of Reflect.ownKeys(v)) {
         if (typeof key !== 'string') throw new Error(at + ' has a symbol key');

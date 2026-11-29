@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { readAppProject } from '../app-project.js';
+import { projectRecordCount } from '../app-install-unit.js';
 import { buildAppUpdateSet } from '../app-build-update-set.js';
 import { buildPackageZip, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
@@ -58,7 +59,7 @@ const SUPPORTED_BACKENDS = ['update-set', 'package'];
 export async function confirmDeployInstall(argv, app, project, deps = {}) {
   const confirm = deps.confirm || confirmWrite;
   const question = `Install app "${project.app.name}" ${project.app.version} `
-    + `(scope ${project.app.scope}, ${project.records.length} records) on ${app.getEffectiveInstance()}? `
+    + `(scope ${project.app.scope}, ${projectRecordCount(project)} records) on ${app.getEffectiveInstance()}? `
     + 'This writes to the instance.';
   return (await confirm(argv, app, question, { rerun: deployRerun(argv) })) === true;
 }
@@ -348,7 +349,7 @@ export function appCmd(wrap) {
               scope: project.app.scope,
               version: project.app.version,
               backend,
-              records: project.records.length,
+              records: projectRecordCount(project),
               entries: built.entries.length,
               bytes: zip.length,
               // A record cycle cannot be ordered; name it so the build can say
@@ -359,7 +360,7 @@ export function appCmd(wrap) {
               deploy_hint: deployHint,
             }, {
               summary: `Packaged app "${project.app.name}" ${project.app.version} `
-                + `(${project.records.length} records, ${built.entries.length} entries, ${zip.length} bytes)\n`
+                + `(${projectRecordCount(project)} records, ${built.entries.length} entries, ${zip.length} bytes)\n`
                 + `  ${written}\n`
                 + (built.cycles.length
                   ? `  reference cycle(s), kept in source order: ${built.cycles.map(c => c.join(' -> ')).join('; ')}\n`

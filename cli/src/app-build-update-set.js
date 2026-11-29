@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto';
 import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
+import { childPlacement, projectInstallRecords } from './app-install-unit.js';
 
 // Element order is part of the output format: a document serializes the same
 // way every time, and a parsed-then-reserialized document is byte-identical.
@@ -90,9 +91,18 @@ export function escapeXmlAttribute(value) {
  * inspector reads it as text, never as nested envelope elements.
  */
 export function buildRecordPayload(record) {
+  return `<record_update table="${escapeXmlAttribute(record.table)}">${recordPayloadElements(record)}</record_update>`;
+}
+
+/**
+ * The record element and its fields. Nested children are additional record
+ * elements in the same document (issue #764): the payload is the install unit,
+ * so a nested child must not also become its own update member. Standalone
+ * children never reach this function; the builder emits them separately.
+ */
+function recordPayloadElements(record) {
   const table = record.table;
   const parts = [
-    `<record_update table="${escapeXmlAttribute(table)}">`,
     `<${table} action="INSERT_OR_UPDATE">`,
     `<sys_id>${escapeXmlText(record.sys_id)}</sys_id>`,
   ];
@@ -100,10 +110,15 @@ export function buildRecordPayload(record) {
     if (name === 'sys_id') continue; // emitted once, from the record identity
     parts.push(`<${name}>${escapeXmlText(value)}</${name}>`);
   }
-  for (const [name, entry] of Object.entries(record.code)) {
+  for (const [name, entry] of Object.entries(record.code ?? {})) {
     parts.push(`<${name}>${escapeXmlText(entry.text)}</${name}>`);
   }
-  parts.push(`</${table}>`, '</record_update>');
+  parts.push(`</${table}>`);
+  for (const child of record.children ?? []) {
+    if (childPlacement(record.table, child.table) === 'nested') {
+      parts.push(recordPayloadElements(child));
+    }
+  }
   return parts.join('');
 }
 
@@ -122,6 +137,16 @@ export function contentFingerprint(records) {
     record.sys_id,
     Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value)]),
     Object.entries(record.code ?? {}).map(([name, entry]) => [name, entry.text]),
+    // A child is content too: grouping changes the payload, so a project that
+    // only edits a child must not reuse the set id of the previous build
+    // (`already_loaded` would keep the stale payload). Absent children add
+    // nothing, so a project that does not use grouping keeps its previous id.
+    ...(record.children?.length ? [record.children.map(child => [
+      child.table,
+      child.sys_id,
+      Object.entries(child.fields ?? {}).map(([name, value]) => [name, String(value)]),
+      Object.entries(child.code ?? {}).map(([name, entry]) => [name, entry.text]),
+    ])] : []),
   ]);
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex').slice(0, 16);
 }
@@ -170,7 +195,7 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   const remoteSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'source', fingerprint);
   const used = new Set([setSysId]);
 
-  const members = project.records.map(record => {
+  const members = projectInstallRecords(project).map(record => {
     // Member ids carry the export identity too: a renamed app changes the set
     // ids, and members seeded only by record identity would already exist.
     const memberId = uniqueSysId(`jsn-app-member:${fingerprint}:${record.table}:${record.sys_id}`, used);

@@ -40,6 +40,7 @@ import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
   buildPackageZip, packageAppSysId, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
+import { projectRecords } from './app-install-unit.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { parseUploadFormCSRF } from './sdk.js';
 
@@ -364,7 +365,7 @@ export async function verifyInstall({ sdk, project }) {
 
   let verified = 0;
   const skipped = [];
-  for (const record of project.records) {
+  for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
     const found = read.rows;
@@ -391,7 +392,7 @@ export async function verifyInstall({ sdk, project }) {
     else verified += 1;
   }
 
-  return { app_verified: appVerified, verified, total: project.records.length, mismatches, skipped };
+  return { app_verified: appVerified, verified, total: projectRecords(project).length, mismatches, skipped };
 }
 
 /**

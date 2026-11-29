@@ -876,3 +876,100 @@ test('app.sys_id must be a string, not a one-element list that stringifies to on
   });
   expectInvalid(root, /app\.sys_id must be 32 lowercase hexadecimal characters/);
 });
+
+// ── grouped records (issue #764) ─────────────────────────────────────────
+//
+// A parent file may hold the records the platform installs with it. The
+// reader validates them like any record and exposes them for a future pull;
+// whether they travel nested or standalone is decided per table later.
+
+const POLICY_ID = 'e'.repeat(32);
+const ACTION_ID = 'f'.repeat(32);
+
+/** One UI policy file carrying the given children. */
+function policyWithChildren(children) {
+  return {
+    'sys_ui_policy/policy': {
+      sys_id: POLICY_ID,
+      table: 'sys_ui_policy',
+      fields: { short_description: 'Demo policy' },
+      children,
+    },
+  };
+}
+
+test('a record file exposes its children, with the file they came from', (t) => {
+  const root = writeAppProject(t, {
+    records: policyWithChildren([{
+      sys_id: ACTION_ID,
+      table: 'sys_ui_policy_action',
+      fields: { field: 'priority', visible: 'true', ui_policy: POLICY_ID },
+    }]),
+  });
+
+  const [record] = readAppProject(root).records;
+  assert.equal(record.children.length, 1);
+  const [child] = record.children;
+  assert.equal(child.table, 'sys_ui_policy_action');
+  assert.equal(child.sys_id, ACTION_ID);
+  assert.deepEqual(child.fields, { field: 'priority', visible: 'true', ui_policy: POLICY_ID });
+  // The parent's file is the only place a pull can write this child back to.
+  assert.equal(child.file, 'records/sys_ui_policy/policy.json');
+  assert.equal(child.child, true);
+  assert.deepEqual(child.code, {});
+});
+
+test('a child sys_id is validated exactly like a top-level sys_id', (t) => {
+  const root = writeAppProject(t, {
+    records: policyWithChildren([{ sys_id: 'not-a-sys-id', table: 'sys_ui_policy_action' }]),
+  });
+  expectInvalid(root,
+    /records\/sys_ui_policy\/policy\.json: children\[0\] \(child sys_ui_policy_action\/not-a-sys-id\): sys_id must be 32 lowercase hexadecimal characters/);
+});
+
+test('a child may not reuse a top-level record sys_id', (t) => {
+  const root = writeAppProject(t, {
+    code: baseCode,
+    records: {
+      ...oneRecord(),
+      ...policyWithChildren([{ sys_id: SYS_ID_A, table: 'sys_ui_policy_action' }]),
+    },
+  });
+  expectInvalid(root,
+    /records\/sys_ui_policy\/policy\.json: children\[0\] \(child sys_ui_policy_action\/a{32}\): duplicate sys_id a{32} \(already used by records\/sys_script\/rule\.json\)/);
+});
+
+test('a child table must be a known child of the parent table', (t) => {
+  const root = writeAppProject(t, {
+    records: policyWithChildren([{ sys_id: ACTION_ID, table: 'sys_script' }]),
+  });
+  expectInvalid(root,
+    /records\/sys_ui_policy\/policy\.json: children\[0\] \(child sys_script\/f{32}\): child table "sys_script" is not a known child of "sys_ui_policy"/);
+});
+
+test('grouping is one level deep: a child may not hold children', (t) => {
+  const root = writeAppProject(t, {
+    records: policyWithChildren([{
+      sys_id: ACTION_ID,
+      table: 'sys_ui_policy_action',
+      children: [{ sys_id: SYS_ID_B, table: 'sys_ui_policy_action' }],
+    }]),
+  });
+  expectInvalid(root, /a child record cannot hold children \(grouping is one level only\)/);
+});
+
+test('a .js record may carry children too', (t) => {
+  const source = `export default {\n`
+    + `  sys_id: '${POLICY_ID}',\n`
+    + `  table: 'sys_ui_policy',\n`
+    + `  children: [\n`
+    + `    { sys_id: '${ACTION_ID}', table: 'sys_ui_policy_action', fields: { field: 'priority', visible: 'true' } },\n`
+    + `  ],\n`
+    + `};\n`;
+  const root = writeAppProject(t, { raw: { 'records/sys_ui_policy/policy.js': source } });
+
+  const [record] = readAppProject(root).records;
+  assert.equal(record.children.length, 1);
+  assert.deepEqual(record.children[0].fields, { field: 'priority', visible: 'true' });
+  assert.equal(record.children[0].file, 'records/sys_ui_policy/policy.js');
+});

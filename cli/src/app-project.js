@@ -51,6 +51,27 @@
 // Only one
 // field may claim the file body.
 //
+// A record file may also carry a `children` array (issue #764): records the
+// platform installs as a unit with the parent, written in the same authored
+// file so they cannot drift apart. A child is an object with `sys_id` and
+// `table` required and `fields` optional. It has no `code`/`script` body and no
+// `children` of its own: grouping is one level deep, and a child is a record,
+// not another authored unit. Each child is validated exactly like a top-level
+// record (SYS_ID, table name, field names and types, XML-valid text, duplicate
+// sys_id across the whole project), and every parent/child pair must have an
+// explicit placement decision in app-install-unit.js — a child table that is
+// not a known child of the parent's table is a validation error naming the
+// file, the parent table and the child table.
+//
+// `children` is source layout only. Whether a child travels inside the
+// parent's update payload or as its own update member is decided per table in
+// app-install-unit.js, never inferred here. The parsed record exposes
+// `children` (with the same `file` the parent came from) so a future pull can
+// write them back to that file, preserving their order and their authored
+// fields; pull is issue #761 and does not exist on this base. The round-trip
+// invariant for that future writer: serialize every child back into the same
+// `children` array of the parent's file, with no wrapper and no reordering.
+//
 // This module only reads and validates; it never serializes and never touches
 // an instance. app-build-update-set.js turns the returned project into the
 // update-set export envelope the existing importer already accepts.
@@ -64,12 +85,17 @@ import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
+import { childPlacement } from './app-install-unit.js';
 
 export const APP_PROJECT_VERSION = 1;
 export const PROJECT_BACKENDS = ['update-set', 'package'];
 export const APP_YAML_KEYS = Object.freeze(['version', 'app', 'backend', 'description']);
 export const APP_KEYS = Object.freeze(['name', 'scope', 'sys_id', 'version']);
-export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script']);
+export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script', 'children']);
+// A child is a record, not a second authored unit: identity, table and fields
+// only. `code`/`script` would need a body in the same file (already claimed by
+// the parent) and `children` would make grouping recursive.
+export const CHILD_KEYS = Object.freeze(['sys_id', 'table', 'fields']);
 // A `.js` record file is metadata only when it ends with one of these.
 export const RECORD_EXTENSIONS = Object.freeze(['.json', '.js']);
 
@@ -365,21 +391,10 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
     errors.push(`${display}: table "${table}" is not a valid table name`);
   }
 
-  const fields = raw.fields === undefined ? {} : raw.fields;
-  if (!isPlainObject(fields)) errors.push(`${display}: fields must be an object`);
+  const fieldValue = raw.fields === undefined ? {} : raw.fields;
+  const fields = validateFieldMap({ display, prefix: '', fields: fieldValue, errors });
 
-  const fieldEntries = isPlainObject(fields) ? Object.entries(fields) : [];
-  for (const [name, value] of fieldEntries) {
-    if (!FIELD_NAME.test(name)) errors.push(`${display}: field "${name}" is not a valid field name`);
-    if (!['string', 'number', 'boolean'].includes(typeof value)) {
-      errors.push(`${display}: field "${name}" must be a string, number, or boolean`);
-    } else if (typeof value === 'string') {
-      const invalid = invalidXmlCharacter(value);
-      if (invalid) errors.push(`${display}: field "${name}" contains ${invalid}, which XML cannot represent`);
-    }
-  }
-
-  const resolved = resolveCodeFields({ root, display, raw, fields: isPlainObject(fields) ? fields : {},
+  const resolved = resolveCodeFields({ root, display, raw, fields,
     errors, allowBody: body !== null, body: body || '', declarations: body ? topLevelDeclarations(body) : [] });
 
   const claims = resolved.filter(entry => entry.body).map(entry => entry.name);
@@ -412,8 +427,116 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
     slug: file.slice(0, -path.extname(file).length),
     file: display,
     sys_id: typeof sysId === 'string' ? sysId : '',
-    fields: isPlainObject(fields) ? { ...fields } : {},
+    fields: { ...fields },
     code: Object.fromEntries(resolved.map(entry => [entry.name, { path: entry.path, text: entry.text }])),
+    children: validateChildren({ display, parentTable: table, raw, errors, seenSysIds }),
+  };
+}
+
+/**
+ * Field names and values, exactly as a top-level record validates them.
+ *
+ * `prefix` is the child context (`child <table>/<sys_id>: `) when the fields
+ * belong to a child; a top-level record passes ''. The function returns a copy
+ * so callers never mutate the parsed document, and an empty object when the
+ * value is not a mapping (the error is already recorded).
+ */
+function validateFieldMap({ display, prefix, fields, errors }) {
+  if (!isPlainObject(fields)) {
+    errors.push(`${display}: ${prefix}fields must be an object`);
+    return {};
+  }
+  for (const [name, value] of Object.entries(fields)) {
+    if (!FIELD_NAME.test(name)) errors.push(`${display}: ${prefix}field "${name}" is not a valid field name`);
+    if (!['string', 'number', 'boolean'].includes(typeof value)) {
+      errors.push(`${display}: ${prefix}field "${name}" must be a string, number, or boolean`);
+    } else if (typeof value === 'string') {
+      const invalid = invalidXmlCharacter(value);
+      if (invalid) errors.push(`${display}: ${prefix}field "${name}" contains ${invalid}, which XML cannot represent`);
+    }
+  }
+  return { ...fields };
+}
+
+/**
+ * Validate a record file's `children` array (issue #764).
+ *
+ * One level only: a child has identity, table and fields, and no body of its
+ * own. Every child is added to the same `seenSysIds` map as the top-level
+ * records, so a child that reuses any record's sys_id is reported exactly like
+ * a duplicate top-level record. A pair with no explicit placement decision is
+ * refused here, before the build, naming the file, the parent table and the
+ * child table.
+ */
+function validateChildren({ display, parentTable, raw, errors, seenSysIds }) {
+  if (raw.children === undefined) return [];
+  if (!Array.isArray(raw.children)) {
+    errors.push(`${display}: children must be an array`);
+    return [];
+  }
+
+  const children = [];
+  raw.children.forEach((rawChild, index) => {
+    const child = validateChild({ display, parentTable, index, rawChild, errors, seenSysIds });
+    if (child) children.push(child);
+  });
+  return children;
+}
+
+function validateChild({ display, parentTable, index, rawChild, errors, seenSysIds }) {
+  const at = `children[${index}]`;
+  if (!isPlainObject(rawChild)) {
+    errors.push(`${display}: ${at} must be an object`);
+    return null;
+  }
+
+  for (const key of Object.keys(rawChild)) {
+    if (CHILD_KEYS.includes(key)) continue;
+    if (key === 'children') {
+      errors.push(`${display}: ${at}: a child record cannot hold children (grouping is one level only)`);
+    } else if (key === 'code' || key === 'script') {
+      errors.push(`${display}: ${at}: a child record cannot carry "${key}" (a child is a record, not a second file body)`);
+    } else {
+      errors.push(`${display}: ${at}: unknown key "${key}"`);
+    }
+  }
+
+  const tableName = typeof rawChild.table === 'string' ? rawChild.table : '';
+  const rawSysId = typeof rawChild.sys_id === 'string' ? rawChild.sys_id : '';
+  const label = `child ${tableName || '(no table)'}${rawSysId ? `/${rawSysId}` : ''}`;
+
+  if (typeof rawChild.sys_id !== 'string' || !SYS_ID.test(rawChild.sys_id)) {
+    errors.push(`${display}: ${at} (${label}): sys_id must be 32 lowercase hexadecimal characters`);
+  } else if (seenSysIds.has(rawChild.sys_id)) {
+    errors.push(`${display}: ${at} (${label}): duplicate sys_id ${rawChild.sys_id} `
+      + `(already used by ${seenSysIds.get(rawChild.sys_id)})`);
+  } else {
+    // Record where the id was claimed: a later top-level record or another
+    // child that reuses it must name this child, not just the file.
+    seenSysIds.set(rawChild.sys_id, `${display} ${at}`);
+  }
+
+  if (typeof rawChild.table !== 'string' || !rawChild.table) {
+    errors.push(`${display}: ${at} (${label}): table is required`);
+  } else if (!TABLE_NAME.test(rawChild.table)) {
+    errors.push(`${display}: ${at} (${label}): table "${rawChild.table}" is not a valid table name`);
+  } else if (childPlacement(parentTable, rawChild.table) === null) {
+    errors.push(`${display}: ${at} (${label}): child table "${rawChild.table}" `
+      + `is not a known child of "${parentTable}"`);
+  }
+
+  const fieldValue = rawChild.fields === undefined ? {} : rawChild.fields;
+  const fields = validateFieldMap({ display, prefix: `${label}: `, fields: fieldValue, errors });
+
+  return {
+    table: tableName,
+    // The parent's file is the only place a pull can write this child back to;
+    // `child` distinguishes it from a top-level record in diagnostics.
+    file: display,
+    child: true,
+    sys_id: rawSysId,
+    fields,
+    code: {},
   };
 }
 
