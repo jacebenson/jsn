@@ -39,8 +39,12 @@ export async function searchFlowNames({ sdk, term, limit = 50, pageSize = 200 })
   const query = `nameLIKE${text}^ORdescriptionLIKE${text}^ORDERBYname`;
   const matches = [];
   let scanned = 0;
-  let exhausted = false;
-  for (let page = 0, offset = 0; page < 200; page++, offset += pageSize) {
+  let offset = 0;
+  // A short page is not proof of exhaustion: ACL filtering can return fewer
+  // rows than requested while later rows still exist. Only an empty page ends
+  // the query; the page cap is a safety bound, and reaching it is truncation.
+  let stop = 'page_cap';
+  for (let page = 0; page < 200; page++) {
     const params = new URLSearchParams({
       sysparm_query: query,
       sysparm_fields: NAME_FIELDS,
@@ -48,8 +52,9 @@ export async function searchFlowNames({ sdk, term, limit = 50, pageSize = 200 })
       sysparm_limit: String(pageSize),
       sysparm_offset: String(offset),
     });
-    const rows = await sdk.list(TABLE, params);
+    const rows = await sdk.listStrict(TABLE, params);
     scanned += rows.length;
+    if (!rows.length) { stop = 'exhausted'; break; }
     for (const row of rows) {
       const name = field(row.name);
       const description = field(row.description);
@@ -66,10 +71,10 @@ export async function searchFlowNames({ sdk, term, limit = 50, pageSize = 200 })
         updated: field(row.sys_updated_on), scope: field(row.sys_scope),
       });
     }
-    if (rows.length < pageSize) { exhausted = true; break; }
-    if (matches.length >= limit) break;
+    offset += rows.length;
+    if (matches.length >= limit) { stop = 'limit'; break; }
   }
-  const truncated = !exhausted && matches.length >= limit;
+  const truncated = stop !== 'exhausted';
   return {
     term: text,
     mode: 'name',
@@ -80,6 +85,7 @@ export async function searchFlowNames({ sdk, term, limit = 50, pageSize = 200 })
     content_searched: false,
     content_hint: 'Flow step, action, script and variable content was not searched: no definition was read. Re-run with --content to download and search every visible definition.',
     truncated,
+    truncation_reason: truncated ? stop : null,
     coverage: {
       complete_visible_inventory: false,
       scope: 'Flow name and description on sys_hub_flow only. Content inside steps, actions, scripts and variables is not in a searchable column, so a match there is not reported.',
@@ -88,11 +94,15 @@ export async function searchFlowNames({ sdk, term, limit = 50, pageSize = 200 })
 }
 
 export function formatFlowNameSearch(report) {
-  const lines = [`${report.match_count} flow(s) matching "${report.term}" in name or description`
-    + `${report.truncated ? ` (limit reached; more may match)` : ''}`,
+  // The page cap is a different stop than the result limit: saying "limit
+  // reached" would name --limit when the safety bound, not --limit, cut it.
+  const truncation = report.truncation_reason === 'page_cap'
+    ? ' (pagination safety cap reached; more may match)'
+    : report.truncated ? ' (limit reached; more may match)' : '';
+  const lines = [`${report.match_count} flow(s) matching "${report.term}" in name or description${truncation}`,
   `Searched sys_hub_flow.name and .description on the instance: ${report.searched.rows_scanned} row(s) read, no definitions downloaded.`];
   for (const match of report.matches) lines.push(`${match.name} [${match.sys_id}] ${match.field}: ${match.text}`);
-  if (!report.matches.length) lines.push('No flow name or description contains that text.');
+  if (!report.matches.length && !report.truncated) lines.push('No flow name or description contains that text.');
   lines.push(report.content_hint);
   return lines.join('\n');
 }

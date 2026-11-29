@@ -292,7 +292,7 @@ function nameProvider(rows) {
   const calls = [];
   const sdk = {
     baseURL: 'https://example.service-now.com',
-    list: async (table, params) => {
+    listStrict: async (table, params) => {
       calls.push({ table, query: params.get('sysparm_query'), offset: Number(params.get('sysparm_offset')), limit: Number(params.get('sysparm_limit')) });
       const offset = Number(params.get('sysparm_offset'));
       return rows.slice(offset, offset + Number(params.get('sysparm_limit')));
@@ -335,7 +335,58 @@ test('name search stops at the limit and says more may match', async () => {
   assert.equal(report.match_count, 2);
   assert.equal(report.matches.length, 2);
   assert.equal(report.truncated, true);
+  assert.equal(report.truncation_reason, 'limit');
   assert.match(formatFlowNameSearch(report), /limit reached/);
+});
+
+test('name search keeps paging after a short nonempty page', async () => {
+  // ACL filtering can return fewer rows than requested without the query
+  // ending, so a short page must not be read as exhaustion.
+  const pages = [
+    [{ sys_id: 'a'.repeat(32), name: 'First page only', description: '' }],
+    [{ sys_id: 'b'.repeat(32), name: 'Approval later', description: '' }],
+    [],
+  ];
+  const offsets = [];
+  const sdk = {
+    listStrict: async (table, params) => { offsets.push(Number(params.get('sysparm_offset'))); return pages.shift(); },
+  };
+  const report = await searchFlowNames({ sdk, term: 'approval', pageSize: 2 });
+  assert.deepEqual(offsets, [0, 1, 2]);
+  assert.equal(report.match_count, 1);
+  assert.equal(report.matches[0].sys_id, 'b'.repeat(32));
+  assert.equal(report.truncated, false);
+  assert.equal(report.truncation_reason, null);
+  assert.doesNotMatch(formatFlowNameSearch(report), /more may match/);
+});
+
+test('name search names the pagination cap when that bound stopped it', async () => {
+  let reads = 0;
+  const sdk = {
+    listStrict: async () => {
+      reads++;
+      return [{ sys_id: reads.toString(16).padStart(32, '0'), name: `Flow ${reads}`, description: '' }];
+    },
+  };
+  const report = await searchFlowNames({ sdk, term: 'approval', pageSize: 1 });
+  assert.equal(reads, 200);
+  assert.equal(report.match_count, 0);
+  assert.equal(report.truncated, true);
+  assert.equal(report.truncation_reason, 'page_cap');
+  const human = formatFlowNameSearch(report);
+  assert.match(human, /pagination safety cap reached/);
+  assert.doesNotMatch(human, /limit reached/);
+  assert.doesNotMatch(human, /No flow name or description contains/);
+});
+
+test('name search reports a malformed envelope instead of zero matches', async () => {
+  const malformed = Object.assign(
+    new Error('Malformed table response for sys_hub_flow: expected a JSON envelope with a result array'),
+    { code: 'malformed_response' },
+  );
+  const sdk = { listStrict: async () => { throw malformed; } };
+  await assert.rejects(() => searchFlowNames({ sdk, term: 'approval' }),
+    error => error === malformed && error.code === 'malformed_response');
 });
 
 test('name search refuses encoded-query separators and empty terms', async () => {

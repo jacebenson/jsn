@@ -68,3 +68,23 @@ test('real CLI read-only profile supports cold/warm/refresh and machine/human fo
     assert.match(human.stdout, /Windows.*in-memory/);
   } else assert.doesNotMatch(await fs.readFile(cacheFile, 'utf8'), /synthetic-fixture-only|Authorization|Basic /);
 });
+
+// A 2xx body without a result array is not an empty table. The name search
+// must surface the strict SDK error instead of reporting zero matches.
+test('name search reports a malformed table envelope as an error', async t => {
+  const directory = await fs.mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), 'jsn-flow-name-malformed-'));
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ unexpected: true }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await fs.rm(directory, { recursive: true, force: true }); });
+  const configDir = path.join(directory, 'config');
+  await fs.mkdir(path.join(configDir, 'servicenow'), { recursive: true });
+  await fs.writeFile(path.join(configDir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', read_only: true } } }));
+  const env = loopbackFixtureEnv({ HOME: directory, XDG_CONFIG_HOME: configDir, XDG_CACHE_HOME: path.join(directory, 'cache'), JSN_DATA_HOME: path.join(directory, 'data'), JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', SN_USERNAME: 'fixture', SN_PASSWORD: 'synthetic-fixture-only' });
+  const failed = await exec(process.execPath, [...loopbackCredentialArgs, cli, 'flows', 'search', 'approval', '--json'], { cwd: directory, env, timeout: 20000 }).catch(error => error);
+  assert.equal(failed.code, 1);
+  assert.equal(failed.stdout, '');
+  assert.match(failed.stderr, /Malformed table response for sys_hub_flow/);
+});
