@@ -26,6 +26,24 @@
 // directory iteration order, so a second pull of an unchanged application
 // writes byte-identical files.
 //
+// Grouping (issue #764)
+// ---------------------
+// A record file may carry the records the platform installs with the parent in
+// a `children` array (app-project.js). That grouping is source layout, so a
+// pull reproduces the layout the project already has instead of flattening it:
+// the project directory is read before planning (readProjectGrouping), and a
+// pulled row that an existing record file lists as its child is written back
+// into that same file, in that file's own child order, with its fields sorted
+// like any other record's. Nothing else about the grouping changes.
+//
+// The pull never invents grouping. A row that no file lists stays its own
+// record file, and a parent/child pair the install-unit table does not decide
+// (app-install-unit.js) is never grouped, because the reader would refuse the
+// file the pull wrote. A child the inventory no longer lists is dropped from
+// the array and reported (it is a removal of authored text, so it needs
+// --force, like any other record the application no longer has); a parent that
+// loses every child becomes a normal record file.
+//
 // Stripping
 // ---------
 // Identity, audit and platform-managed columns are dropped: the record's sys_id
@@ -46,6 +64,7 @@ import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError, errAPI, errUsage } from './errors.js';
 import { APP_PROJECT_VERSION, readAppProject } from './app-project.js';
+import { childPlacement } from './app-install-unit.js';
 import { appYamlText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { isSysId } from './resolve-record.js';
@@ -509,36 +528,72 @@ function allocateSlug(taken, record) {
 
 /**
  * The files a pulled application becomes: `app.yaml`, one JSON record per
- * record, and one `.js` file per lifted code field.
+ * record (or one record file per grouping the project already declares), and
+ * one `.js` file per lifted code field.
  *
- * @returns {{appYaml: string, manifest: object, files: Map<string, string>, identity: object}}
+ * @param {object} model — from pullApplication
+ * @param {{backend?: string, grouping?: object|null}} [options]
+ *   `grouping` is the layout read from the project on disk
+ *   (`readProjectGrouping`); without it every record is its own file.
+ * @returns {{appYaml: string, manifest: object, files: Map<string, string>,
+ *   identity: object, grouping: {grouped: object[], dropped: object[], ungrouped: object[]}}}
  */
-export function planProjectFiles(model, { backend = 'update-set' } = {}) {
+export function planProjectFiles(model, { backend = 'update-set', grouping = null } = {}) {
   const files = new Map();
   const used = new Map();
   const ordered = [...model.records].sort((left, right) => (
     left.table.localeCompare(right.table) || left.sys_id.localeCompare(right.sys_id)
   ));
+  const byIdentity = new Map(ordered.map(record => [recordIdentity(record), record]));
+  const layout = resolveGrouping(grouping, byIdentity);
+
+  // A parent file's own name is source layout: it is kept exactly, and reserved
+  // before any derived slug so a record whose derived name collides with it is
+  // the one that moves, not the authored file.
+  for (const parent of layout.parents.values()) {
+    const taken = used.get(parent.record.table) ?? new Set();
+    used.set(parent.record.table, taken);
+    taken.add(parent.stem.toLowerCase());
+  }
 
   for (const record of ordered) {
+    const identity = recordIdentity(record);
+    // A grouped child is written into its parent's file below, never as a file
+    // of its own and never consuming a slug in its table.
+    if (layout.grouped.has(identity)) continue;
     const taken = used.get(record.table) ?? new Set();
     used.set(record.table, taken);
-    const slug = allocateSlug(taken, record);
+    const parent = layout.parents.get(identity) ?? null;
+    const slug = parent ? parent.stem : allocateSlug(taken, record);
 
     const code = {};
+    const authoredCode = authoredCodePaths(parent);
     for (const element of Object.keys(record.code).sort()) {
-      const location = `code/${record.table}/${slug}.${element}.js`;
+      // A code path the project already names is layout too: keeping it is what
+      // makes a grouped parent's file byte-identical after a pull.
+      const authored = authoredCode[element];
+      const location = authored ?? `code/${record.table}/${slug}.${element}.js`;
       files.set(location, record.code[element]);
       code[element] = location;
     }
+
+    const children = parent
+      ? parent.children.map(child => ({
+        sys_id: child.sys_id,
+        table: child.table,
+        fields: sortedObject(child.fields),
+      }))
+      : [];
 
     const document = {
       sys_id: record.sys_id,
       table: record.table,
       fields: sortedObject(record.fields),
       ...(Object.keys(code).length ? { code: sortedObject(code) } : {}),
+      ...(children.length ? { children } : {}),
     };
-    files.set(`records/${record.table}/${slug}.json`, `${JSON.stringify(document, null, 2)}\n`);
+    const location = parent ? parent.file : `records/${record.table}/${slug}.json`;
+    files.set(location, `${JSON.stringify(document, null, 2)}\n`);
   }
 
   const manifest = {
@@ -564,6 +619,189 @@ export function planProjectFiles(model, { backend = 'update-set' } = {}) {
     manifest,
     files,
     identity: { name: model.app.name, scope: model.app.scope, sys_id: model.app.sys_id },
+    grouping: {
+      grouped: [...layout.parents.values()].filter(parent => parent.children.length).map(parent => ({
+        file: parent.file,
+        table: parent.record.table,
+        sys_id: parent.record.sys_id,
+        children: parent.children.length,
+      })),
+      dropped: layout.dropped,
+      ungrouped: layout.ungrouped,
+    },
+  };
+}
+
+/** `table/sys_id`: the identity both the inventory and a grouping name a record by. */
+function recordIdentity(record) {
+  return `${record.table}/${record.sys_id}`;
+}
+
+/**
+ * The code paths a grouped parent's file already names, by field.
+ *
+ * Reusing them keeps a pulled parent byte-identical. Only `code/…` paths are
+ * honoured: a record may point a code field at any `.js` inside the project,
+ * and rewriting that file with a lifted script would overwrite something the
+ * pull has no business owning.
+ */
+function authoredCodePaths(parent) {
+  const paths = {};
+  const code = parent?.document?.code;
+  if (!code || typeof code !== 'object' || Array.isArray(code)) return paths;
+  for (const [element, value] of Object.entries(code)) {
+    if (typeof value === 'string' && value.startsWith('code/')) paths[element] = value;
+  }
+  return paths;
+}
+
+/** A record file whose `children` array is source layout, as the project states it. */
+function groupedFile(document) {
+  const table = text(document.table).trim();
+  const sysId = text(document.sys_id).trim();
+  if (!table || !sysId) return null;
+  if (!Array.isArray(document.children)) return null;
+  const children = [];
+  for (const child of document.children) {
+    if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
+    const childTable = text(child.table).trim();
+    const childSysId = text(child.sys_id).trim();
+    if (!childTable || !childSysId) continue;
+    if (children.some(entry => entry.table === childTable && entry.sys_id === childSysId)) continue;
+    children.push({ table: childTable, sys_id: childSysId });
+  }
+  return { table, sys_id: sysId, children };
+}
+
+/**
+ * The grouping the project on disk already expresses: parent file → the
+ * (table, sys_id) pairs it carries in `children`.
+ *
+ * Best effort by design. This runs before the pull writes anything, and a
+ * record file that does not parse is a local problem `jsn app build` reports in
+ * full — not a reason to refuse a pull that would fix it. Only `.json` record
+ * files are read: a `.js` record's body is not something the pull reproduces,
+ * so its layout is left to the author.
+ *
+ * @returns {{parents: Map<string, object>, children: Map<string, string>}}
+ *   `parents` is keyed by project-relative file path, `children` by
+ *   `table/sys_id` and pointing at the file that claims it.
+ */
+export function readProjectGrouping(root) {
+  const parents = new Map();
+  const children = new Map();
+  for (const file of listProjectFiles(root)) {
+    if (!file.endsWith('.json')) continue;
+    let document;
+    try {
+      document = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!document || typeof document !== 'object' || Array.isArray(document)) continue;
+    const grouped = groupedFile(document);
+    if (!grouped || !grouped.children.length) continue;
+    // A grouping only reproduces its own file when the file is the record's own
+    // slot in the project. A file under another table's directory is an invalid
+    // project the reader refuses; the pull does not build on it.
+    const stem = path.basename(file).slice(0, -'.json'.length);
+    if (file !== `records/${grouped.table}/${stem}.json`) continue;
+    parents.set(file, { file, stem, document, ...grouped });
+    for (const child of grouped.children) {
+      const identity = `${child.table}/${child.sys_id}`;
+      // Two files claiming one child is an invalid project; the project's own
+      // listing order decides, so the choice is never arbitrary.
+      if (!children.has(identity)) children.set(identity, file);
+    }
+  }
+  return { parents, children };
+}
+
+/**
+ * Resolve the project's stated grouping against the rows this pull has.
+ *
+ * A pair is honoured only when both records are in the inventory and the
+ * install-unit table decides the pair: the reader refuses a grouped table it
+ * has no decision for, so writing one would produce a project that cannot be
+ * build. A listed child the inventory does not carry is reported (with
+ * --partial, an unreadable record is not in the inventory either, and is
+ * reported the same way), and a child that cannot live in a record file (it
+ * carries a code field) is left as its own file and reported rather than
+ * silently dropped.
+ *
+ * @returns {{parents: Map<string, object>, grouped: Set<string>,
+ *   dropped: object[], ungrouped: object[]}}
+ */
+function resolveGrouping(grouping, byIdentity) {
+  const parents = new Map();
+  const grouped = new Set();
+  const dropped = [];
+  const ungrouped = [];
+  const stated = [...(grouping?.parents?.values() ?? [])]
+    .sort((left, right) => (left.file < right.file ? -1 : left.file > right.file ? 1 : 0));
+  // A record another file claims as a child is not a parent file of its own:
+  // that project already repeats a sys_id, which the reader refuses.
+  const claimed = new Set();
+  for (const parent of stated) {
+    for (const child of parent.children) claimed.add(`${child.table}/${child.sys_id}`);
+  }
+
+  for (const parent of stated) {
+    if (claimed.has(`${parent.table}/${parent.sys_id}`)) continue;
+    const record = byIdentity.get(`${parent.table}/${parent.sys_id}`);
+    // The instance no longer has the parent: its file is removed like any other
+    // record the application no longer has, and the children are not grouped.
+    if (!record) continue;
+    const planned = { file: parent.file, stem: parent.stem, document: parent.document, record, children: [] };
+    for (const child of parent.children) {
+      const identity = `${child.table}/${child.sys_id}`;
+      // One child belongs to one file. Two files claiming it is an invalid
+      // project; the project's own listing already decided which file keeps it,
+      // so the pull writes the pair once instead of repeating a sys_id.
+      if (grouping?.children && grouping.children.get(identity) !== parent.file) continue;
+      const childRecord = byIdentity.get(identity);
+      if (!childRecord) {
+        dropped.push({
+          file: parent.file,
+          parent_table: parent.table,
+          parent_sys_id: parent.sys_id,
+          table: child.table,
+          sys_id: child.sys_id,
+        });
+        continue;
+      }
+      if (childPlacement(parent.table, child.table) === null) {
+        ungrouped.push({
+          file: parent.file,
+          table: child.table,
+          sys_id: child.sys_id,
+          reason: `no install-unit decision pairs ${child.table} with ${parent.table}`,
+        });
+        continue;
+      }
+      if (Object.keys(childRecord.code ?? {}).length) {
+        ungrouped.push({
+          file: parent.file,
+          table: child.table,
+          sys_id: child.sys_id,
+          reason: 'a grouped child cannot carry a code field, so it stays its own file',
+        });
+        continue;
+      }
+      planned.children.push(childRecord);
+      grouped.add(identity);
+    }
+    parents.set(`${parent.table}/${parent.sys_id}`, planned);
+  }
+
+  const byLocation = (left, right) => (left.file.localeCompare(right.file)
+    || left.table.localeCompare(right.table)
+    || left.sys_id.localeCompare(right.sys_id));
+  return {
+    parents,
+    grouped,
+    dropped: dropped.sort(byLocation),
+    ungrouped: ungrouped.sort(byLocation),
   };
 }
 

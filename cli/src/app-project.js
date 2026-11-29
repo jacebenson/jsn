@@ -66,11 +66,11 @@
 // `children` is source layout only. Whether a child travels inside the
 // parent's update payload or as its own update member is decided per table in
 // app-install-unit.js, never inferred here. The parsed record exposes
-// `children` (with the same `file` the parent came from) so a future pull can
-// write them back to that file, preserving their order and their authored
-// fields; pull is issue #761 and does not exist on this base. The round-trip
-// invariant for that future writer: serialize every child back into the same
-// `children` array of the parent's file, with no wrapper and no reordering.
+// `children` (with the same `file` the parent came from) so `jsn app pull` can
+// write a grouped row back to that file: app-pull.js reads the layout with
+// `readProjectGrouping` and reproduces it in `planProjectFiles`, keeping the
+// file's own child order and sorting each child's fields like any other
+// record's. A pull into a project with no grouping writes one file per record.
 //
 // This module only reads and validates; it never serializes and never touches
 // an instance. app-build-update-set.js turns the returned project into the

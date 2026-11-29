@@ -35,7 +35,7 @@ import { deployAppPackage } from '../app-deploy.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
 import {
-  applyProjectPlan, planProjectFiles, pullApplication,
+  applyProjectPlan, planProjectFiles, pullApplication, readProjectGrouping,
 } from '../app-pull.js';
 import { updateSetFilename } from '../update-set-xml.js';
 import { errUsage, errUsageHint, AppError } from '../errors.js';
@@ -239,7 +239,11 @@ export function appCmd(wrap) {
 
           const model = await pullApplication(app.sdk, identifier, { allowPartial: argv.partial === true });
           const backend = argv.backend || existingBackend(dir) || 'update-set';
-          const plan = planProjectFiles(model, { backend });
+          // The grouping is read before anything is written: it is the layout
+          // the project already has, and the plan reproduces it rather than
+          // flattening a parent and its children into separate files.
+          const grouping = readProjectGrouping(dir);
+          const plan = planProjectFiles(model, { backend, grouping });
           const applied = applyProjectPlan(dir, plan, { force: argv.force === true, dryRun });
 
           const byTable = {};
@@ -264,6 +268,18 @@ export function appCmd(wrap) {
             ...(model.notRepresentable.length
               ? [`  app.yaml cannot carry these application fields, so they were not written: ${model.notRepresentable.join(', ')}`]
               : []),
+            ...(plan.grouping.grouped.length
+              ? [`  kept ${plan.grouping.grouped.length} grouped record file(s): `
+                + plan.grouping.grouped.slice(0, 3).map(entry => `${entry.file} (${entry.children})`).join(', ')]
+              : []),
+            ...(plan.grouping.dropped.length
+              ? [`  dropped ${plan.grouping.dropped.length} grouped child(ren) this pull did not find: `
+                + plan.grouping.dropped.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id} from ${entry.file}`).join(', ')]
+              : []),
+            ...(plan.grouping.ungrouped.length
+              ? [`  ${plan.grouping.ungrouped.length} grouped child(ren) stay their own file: `
+                + plan.grouping.ungrouped.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id} (${entry.reason})`).join(', ')]
+              : []),
             ...(applied.removed.length ? [`  removed ${applied.removed.length} local file(s) the application no longer has`] : []),
             'Nothing was written to the instance.',
             `To build it: ${buildCommand}`,
@@ -285,6 +301,10 @@ export function appCmd(wrap) {
             unchanged: applied.unchanged,
             replaced: applied.replaced,
             app_yaml: applied.appYaml,
+            // The layout this pull kept: the record files that stayed grouped,
+            // the grouped children it did not find, and any pair it could not
+            // write into a file.
+            grouping: plan.grouping,
             excluded: {
               business_data_tables: model.businessTables,
               deleted: model.metadata.deleted,
