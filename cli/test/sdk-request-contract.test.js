@@ -54,7 +54,7 @@ test('JSON and text timeouts include consuming the body, raw-response timers end
     };
   });
   for (const method of ['request', 'rawRequest']) {
-    await assert.rejects(sdk[method]('https://example.invalid'), /Request timed out/);
+    await assert.rejects(sdk[method]('https://example.invalid'), /did not answer within 20ms/);
   }
   await sdk.fetchResponse('https://example.invalid');
   await new Promise((resolve) => setTimeout(resolve, 40));
@@ -68,7 +68,7 @@ test('rawRequest takes a per-call timeout for long bodies such as an XML export'
     setTimeout(() => resolve('<unload/>'), 60);
     request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
   }) }));
-  await assert.rejects(sdk.rawRequest('https://example.invalid'), /Request timed out/);
+  await assert.rejects(sdk.rawRequest('https://example.invalid'), /did not answer within 20ms/);
   assert.equal(await sdk.rawRequest('https://example.invalid', { timeout: 500 }), '<unload/>');
 });
 

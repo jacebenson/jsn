@@ -242,7 +242,7 @@ pre-existing non-MFA Basic behavior remains. The MFA lifecycle is:
    rules remain unchanged; Basic has no automatic credential renewal.
 
 Every network exchange in this challenge, including form and verification body
-consumption, is independently bounded by the SDK client's timeout (30 seconds by
+consumption, is independently bounded by the SDK client's timeout (60 seconds by
 default) and an AbortController. The pending operation's timeout starts only
 after authentication, so human typing consumes none of it.
 

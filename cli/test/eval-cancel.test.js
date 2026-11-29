@@ -156,11 +156,24 @@ describe('eval cancels its background script when it stops waiting', () => {
     assertOneCancelInSession(calls);
   });
 
-  it('a caller that passes neither timeout nor signal gets no cancel and keeps the transport timeout', async () => {
-    const { client, calls } = scriptClient({ run: () => new Promise((_resolve, reject) => setTimeout(reject, 60, new Error('Network error: Request timed out'))), cancel: () => assert.fail('no cancel') });
-    await assert.rejects(client.executeScript('FlowDesignerUtils.publishAll()', ''), /^Error: Network error: Request timed out$/);
-    assert.strictEqual(calls.cancels.length, 0);
-    assert.strictEqual(calls.posts[0].opts.timeout, undefined);
+  it('a caller that passes neither timeout nor signal still cancels with the client timeout', async () => {
+    // The transport fails on its own if no cancel arrives, as it did before the fix.
+    let end;
+    const { client, calls } = scriptClient({
+      run: () => new Promise((resolve, reject) => {
+        end = resolve;
+        setTimeout(reject, 100, new Error('Network error: Request timed out'));
+      }),
+      cancel: () => { setImmediate(() => end(CANCELLED)); return CANCELING; },
+    });
+    await assert.rejects(client.executeScript('FlowDesignerUtils.publishAll()', ''), (error) => {
+      assert.match(error.message, /still running after \d+s; it was cancelled on the instance/);
+      assert.strictEqual(error.cancel.status, 'cancelled');
+      return true;
+    });
+    assertOneCancelInSession(calls);
+    // The request outlives the client's default wait so it can carry the cancel's answer.
+    assert.ok(calls.posts[0].opts.timeout > 20);
   });
 
   it('a script the platform cancels on its own is never reported as success', async () => {

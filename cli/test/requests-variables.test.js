@@ -41,6 +41,7 @@ describe('requests show catalog variables', () => {
       sysparm_query: `request_item=${RITM}^ORDERBYsc_item_option.order`,
       sysparm_limit: '101',
       sysparm_exclude_reference_link: 'true',
+      sysparm_no_count: 'true',
     } });
   });
 
@@ -129,6 +130,7 @@ describe('requests show multi-row variable sets', () => {
       sysparm_query: `parent_id=${RITM}^parent_table_name=sc_req_item^ORDERBYvariable_set^ORDERBYrow_index^ORDERBYitem_option_new.order`,
       sysparm_limit: '501',
       sysparm_exclude_reference_link: 'true',
+      sysparm_no_count: 'true',
     } }]);
   });
 
