@@ -161,10 +161,13 @@ test('jsn app init writes a project with no instance and no profile', (t) => {
   assert.equal(envelope.data.sys_id, APP_SYS_ID);
   assert.equal(envelope.data.backend, 'update-set');
   assert.equal(envelope.data.written_to_instance, false);
-  assert.deepEqual(envelope.data.next_commands, [
-    `jsn app pull x_1_demo --dir ${root}`,
-    `jsn app build --dir ${root}`,
-  ]);
+  // The hint is a shell command; the path is quoted the way every jsn hint is,
+  // which differs per platform, so assert the shape and the target.
+  assert.equal(envelope.data.next_commands.length, 2);
+  assert.match(envelope.data.next_commands[0], /^jsn app pull x_1_demo --dir /);
+  assert.ok(envelope.data.next_commands[0].includes(root), envelope.data.next_commands[0]);
+  assert.match(envelope.data.next_commands[1], /^jsn app build --dir /);
+  assert.ok(envelope.data.next_commands[1].includes(root), envelope.data.next_commands[1]);
   assert.deepEqual(readAppProject(root).app, {
     name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: DEFAULT_APP_VERSION,
   });
