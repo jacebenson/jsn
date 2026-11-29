@@ -154,6 +154,9 @@ export function appCmd(wrap) {
               records: project.records.length,
               entries: built.entries.length,
               bytes: zip.length,
+              // A record cycle cannot be ordered; name it so the build can say
+              // what the installer, not the project, has to resolve.
+              ...(built.cycles.length ? { cycles: built.cycles } : {}),
               written_to_instance: false,
               out: written,
               deploy_hint: deployHint,
@@ -161,6 +164,9 @@ export function appCmd(wrap) {
               summary: `Packaged app "${project.app.name}" ${project.app.version} `
                 + `(${project.records.length} records, ${built.entries.length} entries, ${zip.length} bytes)\n`
                 + `  ${written}\n`
+                + (built.cycles.length
+                  ? `  reference cycle(s), kept in source order: ${built.cycles.map(c => c.join(' -> ')).join('; ')}\n`
+                  : '')
                 + 'Nothing was written to any instance. To deploy it:\n'
                 + `  ${deployCommand}`
                 // deploy installs only the package backend, so a build that
