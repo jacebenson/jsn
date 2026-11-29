@@ -271,6 +271,10 @@ test('a failing tracker fails the deploy even though the upload answered 200', a
     assert.equal(error.code, 'api_error');
     assert.match(error.message, /did not succeed/);
     assert.match(error.message, /missing dependency/);
+    // The failure detail is not in the upload response: name the table an
+    // operator can read, and the access it needs (a 403 hid it in practice).
+    assert.match(error.hint, /sys_upgrade_history/);
+    assert.match(error.hint, /read access/);
     return true;
   });
   assert.equal(transport.calls.some(call => call.method === 'READ' && call.table === 'sys_app'), false);
@@ -329,6 +333,61 @@ test('the happy path reports n of n records verified and the exact identity', as
   assert.equal(reads[0].query, `scope=${SCOPE}`);
   assert.deepEqual(reads.slice(1).map(call => call.query).sort(),
     [SYS_ID_A, SYS_ID_B].map(id => `sys_id=${id}`).sort());
+});
+
+test('a table that has no sys_scope or sys_update_name column verifies instead of failing', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // Custom data tables and platform tables such as sys_variable_value or
+  // sys_ui_element carry no sys_scope or sys_update_name column. The read omits
+  // those keys rather than returning them empty, so comparing the absence failed
+  // an install that had in fact succeeded.
+  for (const key of Object.keys(instance.records)) {
+    delete instance.records[key].sys_scope;
+    delete instance.records[key].sys_update_name;
+  }
+  const transport = fakeTransport({ instance });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.records.verified, project.records.length);
+  assert.equal(report.records.total, project.records.length);
+  assert.equal(report.app_verified, true);
+  assert.equal(report.written_to_instance, true);
+  // Not silent: every field the table cannot give back is named in the report.
+  assert.equal(report.unverified_fields.length, project.records.length);
+  for (const line of report.unverified_fields) {
+    assert.match(line, /sys_scope: not a column on this table$/);
+  }
+});
+
+test('a recomputed sys_update_name is not a disagreement', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // The instance canonicalises sys_update_name on update (sys_dictionary becomes
+  // <table>_<element>), so an unchanged project redeployed must still verify.
+  for (const key of Object.keys(instance.records)) {
+    instance.records[key].sys_update_name = 'sys_dictionary_demo_field';
+  }
+  const transport = fakeTransport({ instance });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.records.verified, project.records.length);
+  assert.equal(report.unverified_fields.length, 0);
+});
+
+test('a column that exists but is empty is still compared', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  const key = `sys_script/${SYS_ID_A}`;
+  // Present and empty is a real value, not a missing column: it must still fail.
+  instance.records[key].sys_scope = '';
+  const transport = fakeTransport({ instance });
+
+  await assert.rejects(deploy(project, transport), error => {
+    assert.match(error.message, /sys_scope: uploaded .*, instance has ""/);
+    assert.match(error.message, /1 of 2 records verified/);
+    return true;
+  });
 });
 
 test('a readback field mismatch is a failed deploy listing every disagreement', async t => {
@@ -492,6 +551,37 @@ test('--yes runs the deploy and reports the verified counts', async t => {
   assert.match(reported.opts.summary, /records verified 2\/2/);
   assert.match(reported.opts.summary, /tracker successful/);
   assert.match(reported.opts.summary, /app sys_id/);
+});
+
+test('the human summary names every unverified field and drops the exact-match claim', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // The tables carry no sys_scope column, so the deploy verifies every record but
+  // cannot compare that field. The summary must say so instead of claiming an
+  // exact match.
+  for (const key of Object.keys(instance.records)) {
+    delete instance.records[key].sys_scope;
+  }
+  const transport = fakeTransport({ instance });
+  const app = commandApp(transport);
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
+
+  const summary = reported.opts.summary;
+  assert.equal(reported.data.records.verified, project.records.length);
+  assert.doesNotMatch(summary, /exactly what was uploaded/);
+  assert.match(summary, /fields the instance does not expose \(2\):/);
+  // Each entry names the table, the record and the field.
+  for (const record of project.records) {
+    assert.match(summary, new RegExp(`${record.table}/${record.sys_id} sys_scope: not a column`));
+  }
+  assert.match(summary, /could not be compared/);
+  // The JSON report is unchanged: the same data is available structurally.
+  assert.deepEqual(reported.data.unverified_fields, [
+    `${project.records[0].table}/${project.records[0].sys_id} sys_scope: not a column on this table`,
+    `${project.records[1].table}/${project.records[1].sys_id} sys_scope: not a column on this table`,
+  ]);
 });
 
 test('a read-only profile blocks app deploy before the handler runs', () => {
