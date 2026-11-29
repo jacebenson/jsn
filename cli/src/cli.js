@@ -420,6 +420,7 @@ export function buildCLI() {
     // DATA — DB Schema
     .command(deferredFamily('tables', wrap))
     .command(deferredFamily('columns', wrap))
+    .command(deferredFamily('choices', wrap))
     .command(deferredFamily('relationships', wrap))
     // DATA — Shared Code, Transforms, Logs
     .command(deferredFamily('includes', wrap))

@@ -85,7 +85,7 @@ async function resolveRecordScope(sdk, record) {
  * enabled and the record lives outside the current scope, refuse with a
  * "switch scope first" error. Pass the resolved record straight through.
  */
-async function guardScope(sdk, record) {
+export async function guardScope(sdk, record) {
   const recordScope = await resolveRecordScope(sdk, record);
   const scopeErr = await checkScope(sdk, recordScope);
   if (scopeErr) {

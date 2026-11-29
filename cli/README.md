@@ -123,6 +123,34 @@ and reads it back, exiting nonzero unless the row says Allowed. With
 application administration on, only the target application's admins can allow
 it. The row is an application file, so the write needs a capture context.
 
+## A field's choices
+
+```sh
+jsn choices list incident priority
+jsn choices create incident priority --value 5 --label Planning --sequence 500   # preview
+jsn choices create incident priority --value 5 --label Planning --yes
+jsn choices update incident priority 5 --label Planning --no-inactive --yes
+jsn choices delete incident priority 5 --yes
+```
+
+`choices list` resolves the column the way `jsn columns show` does, reads
+`sys_choice` for every table in the hierarchy, and marks each set owned or
+inherited. The most specific table with an active choice supplies the effective
+list and parents are not merged, so an inherited row is not part of `incident`'s
+list once `incident` defines its own. Row ACLs can hide rows, so an empty set
+does not prove the field has none.
+
+Writes preview unless `--yes`, need a write-enabled profile and the capture
+context any customization write needs, and read the row back; a write whose
+read-back disagrees exits 1. A value defined on more than one choice set is
+refused rather than guessed, and an inherited choice is refused unless
+`--set <parent>` names where to change it, because that changes every table
+inheriting the parent. `--set` also decides a create on a field whose choices
+live on a parent: the parent (shared) or this table (its own set replaces the
+inherited list). Choice rows have no update name of their own: a change is
+captured through the set, whose update name is `sys_choice_<table>_<element>`,
+and the result names that set, its update name and the update set.
+
 ## Record version history
 
 ```sh

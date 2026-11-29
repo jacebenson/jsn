@@ -146,6 +146,7 @@ const DATA_COMMANDS = [
   { divider: '── DB Schema ──' },
   { name: 'tables', alias: 't', desc: 'Table definitions' },
   { name: 'columns', alias: 'col', desc: 'Column definitions' },
+  { name: 'choices', desc: "A field's choices (sys_choice) and their update names" },
   { name: 'relationships', alias: 'rel', desc: 'Table relationships' },
   { name: 'cmdb', desc: 'CMDB: CI lookup and relationship traversal (read-only)' },
 

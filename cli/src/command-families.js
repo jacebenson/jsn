@@ -448,6 +448,27 @@ const deferredFamilies = {
     },
     module: "./commands/_simple.js", exportName: "columnsCmd",
   },
+  "choices": {
+    definition: {
+      command: "choices [subcommand]",
+      describe: "List a field's choice values and create, update or delete one on sys_choice",
+      summary: "Read and edit a field's choices",
+      discovery: {
+        table: "sys_choice",
+        defaultColumns: ["name", "element", "value", "label", "sequence", "inactive"],
+        benefits: ["Resolves inherited choices through the table hierarchy, as columns show does",
+          "Reports the choice set and its sys_choice_<table>_<element> update name for every write"],
+      },
+    },
+    capabilities: {
+      // sys_choice is not a sys_metadata descendant, so table ancestry cannot
+      // classify the write. The platform does capture a choice change through
+      // the set's sys_choice_<table>_<element> update name, so the conservative
+      // default (customization) is the correct one: capture context is verified.
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/choices.js", exportName: "choicesCmd",
+  },
   "import": {
     definition: {
       command: "import [subcommand]",
