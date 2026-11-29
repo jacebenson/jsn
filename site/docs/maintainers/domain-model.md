@@ -400,8 +400,10 @@ registered examples, option help, action descriptions and broad group text.
 Equal scores go to the command whose registration matched in more places: one
 for each matching task, example and option, and one for its own path, aliases
 and description or, failing those, its group or table. Remaining ties sort by
-invocation. Human output shows these suggestions first; exact-table searches
-also retain configured columns and view benefits.
+invocation. Each command's best suggestion comes before any command's second,
+so a command repeats only when fewer than five commands match. Human output
+shows these suggestions first; exact-table searches also retain configured
+columns and view benefits.
 
 The adapter's opt-in `commandRegistry({ details: true })` walks visible nested
 registrations and their inherited options. Action definitions can declare
