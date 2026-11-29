@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { globalConfigDir } from '../config.js';
 import { resolveFieldsParam } from '../helpers.js';
+import { validateReadQuery } from '../query-validate.js';
 
 function snippetsPath() {
   const dir = globalConfigDir();
@@ -82,6 +83,7 @@ export function snippetsCmd(wrap) {
             const fields = columns.length ? resolveFieldsParam(columns) : undefined;
             if (fields) params.set('sysparm_fields', fields);
             if (query) params.set('sysparm_query', query);
+            if (argv.query) app.queryValidation = await validateReadQuery(app, { table: snip.table, query, refresh: argv['refresh-metadata'] });
             const records = await app.sdk.list(snip.table, params);
             app.ok({
               table: snip.table,

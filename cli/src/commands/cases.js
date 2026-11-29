@@ -5,6 +5,7 @@
 // normal authenticated Table API, so application roles and ACLs decide
 // visibility; nothing here widens or bypasses them.
 import { deferredFamilyDefinition } from '../command-families.js';
+import { constrainQuery } from '../constrained-query.js';
 import { AppError, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
 import { buildQuerySuffix, formatCommandList, formatRecordForDisplay, getStringField, quoteShellArg, resolveFieldsParam } from '../helpers.js';
 import { getRecord, listRecords, recordListParams } from '../records-engine.js';
@@ -88,7 +89,8 @@ async function resolveTable(app, argv) {
 async function listCases(app, argv, resolved, query) {
   const columns = argv.columns ? argv.columns.split(',') : DEFAULT_COLUMNS;
   const fields = resolveFieldsParam(columns);
-  const verdict = await validateReadQuery(app, { table: resolved.table, query });
+  // Only the handler knows the table, so its verdict replaces the unresolved one reached before it ran.
+  const verdict = app.queryValidation = await validateReadQuery(app, { table: resolved.table, query, refresh: argv['refresh-metadata'] });
   const ordered = query ? `${query}^ORDERBYDESCsys_updated_on` : 'ORDERBYDESCsys_updated_on';
   const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: ordered });
   let records;
@@ -164,8 +166,9 @@ export function casesCmd(wrap) {
         builder: y => listOptions(y).positional('text', { type: 'string' }),
         handler: wrap(async (argv, app) => {
           const text = requireText(argv.text);
+          const query = constrainQuery(argv.query, `numberLIKE${text}^ORshort_descriptionLIKE${text}`);
           const resolved = await resolveTable(app, argv);
-          await listCases(app, argv, resolved, `numberLIKE${text}^ORshort_descriptionLIKE${text}`);
+          await listCases(app, argv, resolved, query);
         }),
       })
       .command({

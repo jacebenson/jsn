@@ -85,7 +85,7 @@ export const perfCmdDefinition = {
 // Capture, list, show, transactions and slow only read. explain and suggest-index
 // run the platform's own UI-action APIs, which write plan rows and a suggestion
 // record: operational data, not customization, so no update-set selection applies.
-declareCapabilities('perf', { mutationContext: 'operational', mutationSubcommands: ['explain', 'suggest-index'] });
+declareCapabilities('perf', { queryTable: argv => argv._?.[1] === 'transactions' ? 'syslog_transaction' : undefined, mutationContext: 'operational', mutationSubcommands: ['explain', 'suggest-index'] });
 
 export const perfCmd = wrap => ({ ...perfCmdDefinition, load: () => require('./commands/perf.js').perfCmd(wrap) });
 
@@ -429,6 +429,7 @@ const deferredFamilies = {
       describe: "Flow Designer actions: create, edit full definitions, and test with outputs",
     },
     capabilities: {
+      queryTable: argv => argv._?.[1] === "list" ? "sys_hub_action_type_definition" : undefined,
       transactionScopeOption: "scope",
       mutationContextExemptSubcommands: ["test"],
       mutationSubcommands: ["create", "update", "edit", "delete", "test"],
@@ -572,7 +573,7 @@ const deferredFamilies = {
       describe: "Manage update sets. Global + Default mutations require approval (--force only after user approval); create/set remain available to select a dedicated capture set. Scope mismatches warn; completed capture sets block writes.",
     },
     capabilities: {
-      queryTable: argv => argv._?.[1] === "move" ? "sys_update_xml"
+      queryTable: argv => argv._?.[1] === "move" ? "sys_update_xml" : argv._?.[1] === "sources" ? "sys_update_set_source"
         : argv._?.[1] === "retrieve" ? "sys_remote_update_set" : "sys_update_set",
       mutationSubcommands: ["create", "set", "complete", "ignore", "parent", "import", "reopen", "preview", "commit", "move", "retrieve"],
       mutationContextExemptSubcommands: ["create", "set", "import", "reopen", "preview", "commit", "move", "retrieve"],
@@ -695,6 +696,8 @@ const deferredFamilies = {
       describe: "Instance Scan checks, suites, explicit targets, progress and findings",
     },
     capabilities: {
+      queryTable: argv => argv._?.[2] !== "list" ? undefined : argv._?.[1] === "suites" ? "scan_check_suite"
+        : argv._?.[1] === "checks" ? require("./scan.js").CHECK_TABLES[argv.type] || "scan_check" : undefined,
       mutationSubcommands: ["checks create", "checks update", "checks delete", "checks activate", "checks deactivate", "suites create", "suites update", "suites delete", "suites activate", "suites deactivate", "suites add-check", "suites remove-check", "run", "cancel"],
     },
     module: "./commands/scan.js", exportName: "scanCmd",

@@ -2,6 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateEncodedQuery, validateReadQuery, assertWriteQuery, queryDiagnostics, metadataIdentity } from '../src/query-validate.js';
 import { recordsCmd } from '../src/commands/records.js';
+import { casesCmd } from '../src/commands/cases.js';
+import { snippetsCmd } from '../src/commands/snippets.js';
+import { captureCommands } from './support/command-test-helpers.js';
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -84,6 +87,30 @@ test('unknown field and invalid dot-walk are invalid with actionable suggestions
   const walk = await validateEncodedQuery({ sdk: metadataSdk(), identity: ident(), table: 'x_case', query: 'short_description.foo=1' });
   assert.equal(walk.state, 'invalid');
   assert.equal(walk.diagnostics.find(d => d.code === 'invalid_dot_walk').field, 'short_description');
+});
+
+test('a handler that finds its own table reads its metadata again with --refresh-metadata', { skip: process.platform === 'win32' ? 'Windows private cache ACLs are not verified; disk cache disabled' : false }, async () => {
+  process.env.XDG_CONFIG_HOME = cacheHome;
+  const handler = (cmd, verb) => captureCommands(cmd(fn => fn)).find(c => c.command.split(' ')[0] === verb).handler;
+  await handler(snippetsCmd, 'save')({ name: 'mine', table: 'x_case' }, appFor(metadataSdk()));
+  for (const [cmd, verb, args] of [[casesCmd, 'list', { table: 'x_case', limit: 20, offset: 0 }], [snippetsCmd, 'run', { name: 'mine' }]]) {
+    const sdk = metadataSdk();
+    sdk.listStrict = async (table, ...rest) => table === 'sys_user' ? [{ sys_id: id('a'), user_name: 'alice' }] : sdk.list(table, ...rest);
+    const read = [];
+    for (const refresh of [undefined, undefined, true]) {
+      sdk.calls.length = 0;
+      await handler(cmd, verb)({ ...args, query: 'short_description=x', 'refresh-metadata': refresh }, appFor(sdk, { profile: verb }));
+      read.push(sdk.calls.some(call => call.query === 'name=x_case'));
+    }
+    assert.deepEqual(read, [true, false, true], verb);
+  }
+});
+
+test('a verdict is reused only for the same table and query', async () => {
+  const app = appFor(metadataSdk()), given = { table: 'x_case', query: 'short_description=a' };
+  app.queryValidation = { ...given, state: 'valid', diagnostics: [] };
+  assert.equal(await validateReadQuery(app, given), app.queryValidation);
+  for (const other of [{ ...given, table: 'task' }, { ...given, query: 'short_description=b' }]) assert.notEqual(await validateReadQuery(app, other), app.queryValidation);
 });
 
 test('operator typo is rejected using visible field metadata', async () => {
