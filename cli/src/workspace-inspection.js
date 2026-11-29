@@ -335,7 +335,9 @@ export async function inspectWorkspace(sdk, identifier, options = {}) {
 
   const appConfigRead = await readAppConfig(sdk, reads, workspace);
   note(notes, APP_CONFIG, appConfigRead);
-  const appConfigRow = appConfigRead.rows[0];
+  // A failed app config read carries no rows: report the state and keep the
+  // reads that do not depend on it instead of crashing on the missing row.
+  const appConfigRow = (appConfigRead.rows || [])[0];
   const appConfig = appConfigRow ? {
     sys_id: raw(appConfigRow.sys_id),
     name: text(appConfigRow.name),
@@ -347,7 +349,7 @@ export async function inspectWorkspace(sdk, identifier, options = {}) {
   // Routes: one bounded read, one row of lookahead.
   let routes = [];
   let routesTruncated = false;
-  let routesState = 'skipped';
+  let routesState;
   if (appConfig) {
     const read = await readTable(sdk, reads, ROUTE, {
       query: `app_config=${appConfig.sys_id}`, fields: ROUTE_FIELDS, limit: routeLimit + 1,
@@ -362,6 +364,9 @@ export async function inspectWorkspace(sdk, identifier, options = {}) {
   } else if (appConfigRead.state === 'ok' || appConfigRead.state === 'unlinked' || appConfigRead.state === 'missing') {
     // Nothing to follow routes through. Say so instead of implying zero routes.
     routesState = 'unlinked';
+  } else {
+    // The app config itself was not readable, so its routes were never read.
+    routesState = appConfigRead.state;
   }
 
   // Screens: one bounded read per route, four in flight. A route with no screen
@@ -683,10 +688,17 @@ export function formatWorkspace(data) {
     lines.push(`  ${dashboard.name} [${dashboard.sys_id}] — ${dashboard.widget_count} widget(s)${dashboard.widgets_truncated ? '+' : ''}`);
     if (dashboard.widgets_state !== 'ok') lines.push(`    widgets: not readable (${dashboard.widgets_state})`);
     for (const widget of dashboard.widgets) {
-      const component = widget.component.sys_id
+      const component = widget.component?.sys_id
         ? ` → ${widget.component.name || widget.component.sys_id} (${widget.component.sys_id})`
         : '';
-      lines.push(`    - ${widget.name || '(unnamed widget)'} [${widget.sys_id}]${component}`);
+      // A widget may reference a visualization only; say what it has instead
+      // of dereferencing a missing component.
+      const visualization = component
+        ? ''
+        : widget.visualization?.sys_id
+          ? ` → no component reference (visualization ${widget.visualization.sys_id})`
+          : ' → no component reference';
+      lines.push(`    - ${widget.name || '(unnamed widget)'} [${widget.sys_id}]${component}${visualization}`);
     }
   }
 

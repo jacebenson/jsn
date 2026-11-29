@@ -53,6 +53,8 @@ const DASHBOARD = id('0');
 const CANVAS = 'abc'.padEnd(32, '1');
 const WIDGET = 'def'.padEnd(32, '2');
 const MAC_WIDGET = 'a1b'.padEnd(32, '3');
+const WIDGET_VIS = 'fed'.padEnd(32, '2');
+const VISUALIZATION = id('14');
 
 const ref = (display, value) => ({ display_value: display, value });
 
@@ -174,8 +176,9 @@ function project(record, fields) {
   return Object.fromEntries(Object.entries(record).filter(([key]) => fields.includes(key)));
 }
 
-async function fixture(t, { failTable = null, failStatus = 403, profile = {} } = {}) {
+async function fixture(t, { failTable = null, failStatus = 403, profile = {}, tables: overrides = {} } = {}) {
   const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'jsn-workspaces-'));
+  const data = { ...tables, ...overrides };
   const requests = [];
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://fixture');
@@ -192,7 +195,7 @@ async function fixture(t, { failTable = null, failStatus = 403, profile = {} } =
       return;
     }
     const table = url.pathname.startsWith('/api/now/table/') ? url.pathname.slice('/api/now/table/'.length) : '';
-    if (!tables[table]) {
+    if (!data[table]) {
       response.statusCode = 404;
       response.end('{"error":{"message":"no such table"}}');
       return;
@@ -205,7 +208,7 @@ async function fixture(t, { failTable = null, failStatus = 403, profile = {} } =
     const query = url.searchParams.get('sysparm_query') || '';
     const fields = url.searchParams.get('sysparm_fields')?.split(',');
     const limit = Number(url.searchParams.get('sysparm_limit') || '20');
-    const rows = tables[table].filter(record => matches(record, query)).slice(0, limit)
+    const rows = data[table].filter(record => matches(record, query)).slice(0, limit)
       .map(record => project(record, fields));
     response.end(JSON.stringify({ result: rows }));
   });
@@ -390,6 +393,63 @@ test('workspaces list and show work on a read-only profile with GET-only traffic
   assert.equal(show.json.data.workspace.path, 'demo');
   assert.ok(f.requests.every(r => r.method === 'GET' || (r.method === 'POST' && r.path === '/angular.do')),
     'a read-only profile must only ever see GET table reads');
+});
+
+test('an unreadable app config is a partial workspace that still reads the independent tables', async t => {
+  const f = await fixture(t, { failTable: 'sys_ux_app_config', failStatus: 403 });
+  const result = await f.run(['workspaces', 'show', 'demo']);
+  assert.equal(result.exitCode, 0, result.stderr);
+  const data = result.json.data;
+  assert.equal(data.app_config, null);
+  assert.equal(data.app_config_state, 'inaccessible');
+  assert.equal(data.coverage.complete, false);
+  assert.equal(data.coverage.components.app_config, 'inaccessible');
+  assert.equal(data.coverage.components.routes, 'inaccessible');
+  assert.ok(data.coverage.notes.some(item => item.table === 'sys_ux_app_config'
+    && item.state === 'inaccessible' && item.reason.includes('HTTP 403')));
+
+  // Routes hang off the app config, so they are not even attempted; the reads
+  // that do not depend on it still run.
+  assert.deepEqual(data.routes, []);
+  assert.equal(tableRequests(f.requests, 'sys_ux_app_route').length, 0);
+  assert.equal(data.page_properties.length, 2);
+  assert.equal(data.dashboards.length, 1);
+  assert.equal(data.dashboards[0].widgets.length, 1);
+
+  // The human line names the table's state instead of crashing or claiming routes.
+  const human = await f.run(['workspaces', 'show', 'demo', '--styled'], { json: false });
+  assert.equal(human.exitCode, 0, human.stderr);
+  assert.match(human.stdout, /app config: not readable \(inaccessible\)/);
+  assert.match(human.stdout, /sys_ux_app_config: inaccessible — inaccessible HTTP 403/);
+});
+
+test('a dashboard widget with no component but a visualization is kept in every format', async t => {
+  const f = await fixture(t, {
+    tables: {
+      par_dashboard_widget: [
+        ...tables.par_dashboard_widget,
+        {
+          sys_id: ref(WIDGET_VIS, WIDGET_VIS), name: ref('Visualization only', 'Visualization only'),
+          canvas: ref('', CANVAS), component: ref('', ''), visualization: ref('Bar chart', VISUALIZATION),
+          x: ref('6', '6'), y: ref('0', '0'), w: ref('6', '6'), h: ref('4', '4'),
+        },
+      ],
+    },
+  });
+  const result = await f.run(['workspaces', 'show', 'demo']);
+  assert.equal(result.exitCode, 0, result.stderr);
+  const widgets = result.json.data.dashboards[0].widgets;
+  assert.equal(widgets.length, 2);
+  const visualOnly = widgets.find(widget => widget.sys_id === WIDGET_VIS);
+  assert.equal(visualOnly.component, null);
+  assert.deepEqual(visualOnly.visualization, { sys_id: VISUALIZATION, name: null });
+  assert.equal(visualOnly.name, 'Visualization only');
+
+  const human = await f.run(['workspaces', 'show', 'demo', '--styled'], { json: false });
+  assert.equal(human.exitCode, 0, human.stderr);
+  assert.match(human.stdout, new RegExp(`Visualization only \\[${WIDGET_VIS}\\] → no component reference \\(visualization ${VISUALIZATION}\\)`));
+  // A widget that does have a component still renders it.
+  assert.match(human.stdout, /→ Score Card \(/);
 });
 
 test('human output states the bounds and reads it used', async t => {
