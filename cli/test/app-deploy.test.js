@@ -793,8 +793,58 @@ test('a plan on a fresh scope lists the app row and every record as adds and wri
   assert.ok(report.notes.some(note => /at most 10000 rows per table/.test(note)), JSON.stringify(report.notes));
   assert.match(planSummary(report, INSTANCE), /unmanaged scan: at most 10000 rows per table/);
   // Every request the preview made is a read: no upload, no tracker, no write.
+  // The transport records the dictionary reads separately (SCHEMA) because the
+  // deploy's readback assertions count only its own post-install reads; both
+  // kinds are GET-only here, which the loopback test proves over real HTTP.
   assert.ok(transport.calls.length > 0);
-  assert.ok(transport.calls.every(call => call.method === 'READ'), JSON.stringify(transport.calls));
+  assert.ok(transport.calls.every(call => call.method === 'READ' || call.method === 'SCHEMA'),
+    JSON.stringify(transport.calls));
+  assert.deepEqual(report.schema, {
+    checked: true, source: 'instance', tables: 2, records_checked: 2, unverified_references: 0,
+  });
+});
+
+test('a plan refuses a field the target table does not have, before any install', async t => {
+  const project = projectFor(t, {
+    records: {
+      'sys_script/before-query': {
+        sys_id: SYS_ID_A,
+        table: 'sys_script',
+        fields: { name: 'Before Query', activ: true },
+        code: { script: 'code/before-query.js' },
+      },
+    },
+  });
+  const transport = fakeTransport({});
+  const report = await plan(project, transport);
+
+  // The deploy would refuse this project, so the preview must not present it as
+  // ready: the typo is a plan problem, named with the file and the column.
+  assert.equal(report.problems.length, 1);
+  assert.match(report.problems[0], /records\/sys_script\/before-query\.json: fields\.activ is not a column on sys_script \(did you mean "active"\?\)/);
+  assert.match(planSummary(report, INSTANCE), /problem: .*activ is not a column on sys_script/);
+  assert.deepEqual(report.schema, {
+    checked: true, source: 'instance', tables: 2, records_checked: 2, unverified_references: 0,
+  });
+  // Still a read: the preview checks fields, it does not try to fix them.
+  assert.ok(transport.calls.every(call => call.method === 'READ' || call.method === 'SCHEMA'), JSON.stringify(transport.calls));
+});
+
+test('a plan with --schema validates from the cache and reads no dictionary', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({});
+  const schema = {
+    version: 1,
+    source: 'sys_dictionary',
+    tables: Object.fromEntries(Object.entries(DICTIONARY).map(([name, columns]) => [name,
+      Object.fromEntries(Object.entries(columns).map(([element, type]) => [element, { type }]))])),
+  };
+  const report = await planAppPackage({ sdk: transport.sdk, project, schema });
+
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.schema.source, 'file');
+  assert.equal(transport.calls.some(call => call.method === 'SCHEMA'), false,
+    'a cache-backed plan reads no dictionary');
 });
 
 test('a plan compares the package values field by field and lists only real differences', async t => {
@@ -1055,10 +1105,25 @@ async function loopbackInstance(t, rows, profile = {}) {
     }
     const query = url.searchParams.get('sysparm_query') || '';
     const limit = Number(url.searchParams.get('sysparm_limit') || '20');
-    const matched = rows[table].filter(row => query.split('^').filter(Boolean).every((clause) => {
-      const [field, ...value] = clause.split('=');
-      return String(row[field] ?? '') === value.join('=');
-    })).slice(0, limit);
+    // Enough of the encoded-query grammar for the reads under test: equality,
+    // `fieldINa,b`, `fieldISNOTEMPTY`, and the ORDERBY clauses (which do not
+    // filter). Anything else compares as equality, so a new clause shape shows
+    // up as a mismatch rather than a silent match.
+    const clauseMatches = (row, clause) => {
+      if (/^ORDERBY/i.test(clause)) return true;
+      const [field, ...rest] = clause.split('=');
+      const value = rest.join('=');
+      if (field.endsWith('ISNOTEMPTY')) {
+        const name = field.slice(0, -'ISNOTEMPTY'.length);
+        return row[name] !== undefined && row[name] !== null && String(row[name]) !== '';
+      }
+      if (field.endsWith('IN') && value) {
+        const name = field.slice(0, -'IN'.length);
+        return value.split(',').includes(String(row[name] ?? ''));
+      }
+      return String(row[field] ?? '') === value;
+    };
+    const matched = rows[table].filter(row => query.split('^').filter(Boolean).every(clause => clauseMatches(row, clause))).slice(0, limit);
     response.end(JSON.stringify({ result: matched }));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -1107,6 +1172,15 @@ test('a read-only profile runs the plan against a real scope, twice, with GET-on
     sys_app: [instance.sys_app],
     sys_script: [instance.records[`sys_script/${SYS_ID_A}`], { sys_id: EXTRA_SYS_ID, sys_scope: APP_SYS_ID }],
     sys_script_include: [instance.records[`sys_script_include/${SYS_ID_B}`]],
+    // The plan validates every record field against the target dictionary
+    // before it reports a change, so the fixture serves the same read the
+    // instance would: one db_object row per record table, one dictionary row
+    // per column.
+    sys_db_object: Object.keys(DICTIONARY).map((name, index) => ({ name, sys_id: String(index + 1).repeat(32), super_class: '' })),
+    sys_dictionary: Object.entries(DICTIONARY).flatMap(([name, columns]) => Object.entries(columns)
+      .map(([element, internal_type], index) => ({
+        name, element, internal_type, reference: '', active: 'true', sys_id: `${index}${'a'.repeat(31)}`,
+      }))),
   };
   const fixtureInstance = await loopbackInstance(t, rows, { read_only: true });
 

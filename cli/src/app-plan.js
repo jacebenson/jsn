@@ -25,6 +25,7 @@
 
 import { validatePackageTarget, packageAppSysId, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
+import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
 import { fieldDifference, rawText, readRow } from './app-deploy.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -103,12 +104,48 @@ async function scanScopeTable(sdk, table, appSysId) {
 }
 
 /**
+ * The same field check the deploy performs, run for the preview.
+ *
+ * A `--schema` cache is used as given; otherwise the dictionary is read from
+ * the instance. A failed read is a plan problem rather than a crash: the rest of
+ * the plan is still worth printing, and a problem already makes the exit
+ * non-zero.
+ *
+ * @param {{sdk: object, project: object, schema: object|null}} input
+ * @returns {Promise<{problems: string[], report: object}>}
+ */
+async function checkPlanFields({ sdk, project, schema }) {
+  try {
+    const dictionary = schema ?? await readInstanceSchema(sdk, [...new Set(project.records.map(record => record.table))].sort());
+    const outcome = checkRecordsAgainstSchema(project, dictionary);
+    const problems = [...outcome.errors];
+    for (const entry of outcome.unchecked) {
+      problems.push(`${entry.file}: no columns were read for table "${entry.table}", so this record was not checked`);
+    }
+    return {
+      problems,
+      report: {
+        checked: true,
+        source: schema ? 'file' : 'instance',
+        tables: outcome.tables,
+        ...(outcome.package_tables ? { package_tables: outcome.package_tables } : {}),
+        records_checked: outcome.checked,
+        unverified_references: outcome.unverified,
+      },
+    };
+  } catch (error) {
+    const reason = oneLine(error?.message) || String(error);
+    return { problems: [`record fields could not be checked: ${reason}`], report: { checked: false, error: reason } };
+  }
+}
+
+/**
  * Preview an install without performing one.
  *
- * @param {{sdk: object, project: object}} input — project from readAppProject()
+ * @param {{sdk: object, project: object, schema?: object|null}} input — project from readAppProject()
  * @returns {Promise<object>} the plan report (no timestamps, stable ordering)
  */
-export async function planAppPackage({ sdk, project }) {
+export async function planAppPackage({ sdk, project, schema = null }) {
   // A project that cannot be packaged must not produce a plan: the preview is
   // of what a deploy would upload, and a deploy would refuse this project.
   const errors = validatePackageTarget(project);
@@ -128,6 +165,12 @@ export async function planAppPackage({ sdk, project }) {
   const scopeFields = scopeVerificationFields(project);
   const appRows = await readAppRows(sdk, project, scopeFields);
   let appRecord = 'conflict';
+
+  // The deploy refuses a field the target table does not have, so the preview
+  // checks it too. A plan that says "ready" followed by a deploy that says
+  // "not a column" is a lie about what would happen. Both reads are read-only.
+  const fieldCheck = await checkPlanFields({ sdk, project, schema });
+  problems.push(...fieldCheck.problems);
 
   if (appRows.length === 0) {
     appRecord = 'add';
@@ -217,6 +260,9 @@ export async function planAppPackage({ sdk, project }) {
     // plan cannot compare them and says so, as the deploy's readback does.
     unverified_fields: unverified,
     problems,
+    // What the field check covered before an install would be attempted, in the
+    // same shape the deploy reports after its own check.
+    schema: fieldCheck.report,
     counts: {
       adds: adds.length,
       changes: changes.length,
@@ -263,11 +309,23 @@ export function planSummary(plan, instance) {
     lines.push(`  fields the instance does not expose (${plan.unverified_fields.length}):`);
     for (const line of plan.unverified_fields) lines.push(`    ${line}`);
   }
+  if (plan.schema) lines.push(schemaCheckLine(plan.schema));
   for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
   lines.push(plan.adds.length || plan.changes.length || plan.unmanaged.length
     ? 'Nothing was written.'
     : 'No changes: the instance holds exactly what this package carries.');
   return lines.join('\n');
+}
+
+/**
+ * One line describing what the field check covered, in the same words the
+ * deploy's summary uses.
+ */
+function schemaCheckLine(schema) {
+  if (!schema.checked) return `  schema: not checked (${schema.error || 'the dictionary could not be read'})`;
+  const records = schema.records_checked === 1 ? 'record' : 'records';
+  return `  schema: ${schema.tables} table(s) from ${schema.source}, ${schema.records_checked} ${records} checked, `
+    + `${schema.unverified_references} unverified reference(s)`;
 }
 
 function fieldLine(field) {

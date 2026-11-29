@@ -613,7 +613,8 @@ export function appCmd(wrap) {
             + '--plan runs none of that: it reads the application row and every packaged record, compares\n'
             + 'them field by field with what the package carries, and lists records in the app scope that\n'
             + 'the package does not carry. It uploads nothing, needs no tracker and writes nothing, so a\n'
-            + 'read-only profile can run it. It does not validate record fields, because it changes nothing.\n'
+            + 'read-only profile can run it. It runs the same read-only field check as a real install, so a\n'
+            + 'typo\'d field is a plan problem rather than a surprise at deploy time.\n'
             + 'Its exit code is non-zero only for a problem that blocks a\n'
             + 'deploy (a scope owned by another app, or a packaged id owned by another scope).\n'
             + 'A real install requires a write-enabled profile; --yes confirms the target, as with jsn updatesets.\n'
@@ -632,11 +633,14 @@ export function appCmd(wrap) {
             );
           }
 
+          // An untrusted cache is a usage error before anything else happens.
+          const schema = typeof argv.schema === 'string' && argv.schema ? loadSchemaFile(argv.schema) : null;
+
           // The preview is a different execution path on purpose: it must reach
           // no upload, no tracker, no confirmation and no write, so `--yes` is
           // ignored rather than honoured here.
           if (argv.plan === true) {
-            const plan = await planAppPackage({ sdk: app.sdk, project });
+            const plan = await planAppPackage({ sdk: app.sdk, project, schema });
             const rerunCommand = buildRerunCommand(argv, { rerun: deployRerun(argv) });
             // A blocked plan offers no deploy command: the problem is the next step.
             const nextCommands = plan.problems.length ? [] : [rerunCommand];
@@ -651,9 +655,6 @@ export function appCmd(wrap) {
             if (plan.problems.length) process.exitCode = 1;
             return;
           }
-
-          // An untrusted cache is a usage error before anything else happens.
-          const schema = typeof argv.schema === 'string' && argv.schema ? loadSchemaFile(argv.schema) : null;
 
           // Build before asking anything: a project that cannot be packaged
           // must fail with nothing uploaded and nothing to confirm.
