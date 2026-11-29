@@ -171,6 +171,36 @@ describe('errAPI 403', () => {
     assert.match(e.message, /authorization: \[redacted\]/);
   });
 
+  it('redacts quoted credential keys and their whole quoted value', async () => {
+    const { errAPI } = await import('../src/errors.js');
+    const secrets = ['fixture-oauth-secret', 'fixture-token-secret'];
+    const e = errAPI(403, JSON.stringify({ error: {
+      message: 'Access denied',
+      detail: `"password": "${secrets[0]}", 'token'='${secrets[1]}'`,
+    } }));
+    for (const secret of secrets) assert.ok(!e.message.includes(secret), `message leaked ${secret}`);
+    // The key keeps its quotes and the value is replaced whole.
+    assert.match(e.message, /"password": \[redacted\]/);
+    assert.match(e.message, /'token'=\[redacted\]/);
+    assert.match(e.message, /Access denied/);
+  });
+
+  it('redacts every cookie in a header and keeps the following reason', async () => {
+    const { errAPI, renderAppError } = await import('../src/errors.js');
+    const secrets = ['fixture-cookie-secret', 'fixture-other-secret'];
+    const e = errAPI(403, JSON.stringify({ error: {
+      message: 'Access denied',
+      detail: `cookie: JSESSIONID=${secrets[0]} other=${secrets[1]}; third=x ACL Restricted`,
+    } }));
+    const text = renderAppError(e).text;
+    for (const secret of secrets) {
+      assert.ok(!e.message.includes(secret), `message leaked ${secret}`);
+      assert.ok(!text.includes(secret), `rendered text leaked ${secret}`);
+    }
+    assert.match(e.message, /cookie: \[redacted\]/);
+    assert.match(e.message, /ACL Restricted/, 'the platform reason must survive cookie redaction');
+  });
+
   it('still adds the elevation boundary for a refused authoring write', async () => {
     const { errAPI } = await import('../src/errors.js');
     const e = errAPI(403, JSON.stringify({ error: { message: 'Access denied', detail: 'ACL Restricted' } }),

@@ -134,11 +134,28 @@ export function formatTimeout(ms) {
 // what must never reach a log, so the key (and any scheme) is kept and the
 // value replaced; redaction runs before the text is bounded or flattened.
 const CREDENTIAL_KEY = 'authorization|proxy-authorization|cookie|set-cookie|x-usertoken|x-user-token|g_ck|jsessionid|access_token|refresh_token|id_token|token|password|passwd|pwd|secret|client_secret|api[_-]?key|apikey';
-const CREDENTIAL_PAIR = new RegExp(`\\b(${CREDENTIAL_KEY})\\b(\\s*[:=]\\s*)(?:(?:Bearer|Basic)\\s+)?\\S+`, 'gi');
+
+// A key can be bare or quoted (`password=…`, `"password": "…"`, `'token'='…'`),
+// and a quoted value redacts whole, spaces included. The negative lookarounds
+// keep `token` from matching inside `access_token`.
+const credentialPattern = (keys, value) => new RegExp(
+  `(["']?)(?<![\\w-])(${keys})(?![\\w-])\\1(\\s*[:=]\\s*)(?:(?:Bearer|Basic)\\s+)?${value}`, 'gi');
+const CREDENTIAL_PAIR = credentialPattern(CREDENTIAL_KEY,
+  `("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;&]+)`);
+// A Cookie header carries one or more `name=value` cookies separated by `;`,
+// `,` or whitespace; one `\S+` left every cookie after the first in the log.
+// Pairs are consumed up to the first token that is not `name=value`, so a
+// following diagnostic reason ("ACL Restricted") survives untouched.
+const CREDENTIAL_COOKIE = credentialPattern('cookie|set-cookie',
+  '(?!["\'])(?:[^\\s=;,]+=[^\\s;,]*)(?:[;,]?\\s+[^\\s=;,]+=[^\\s;,]*)*');
+
 const AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
 
 function redactCredentials(text) {
-  return text.replace(CREDENTIAL_PAIR, '$1$2[redacted]').replace(AUTH_SCHEME, '$1 [redacted]');
+  return text
+    .replace(CREDENTIAL_COOKIE, '$1$2$1$3[redacted]')
+    .replace(CREDENTIAL_PAIR, '$1$2$1$3[redacted]')
+    .replace(AUTH_SCHEME, '$1 [redacted]');
 }
 
 /**
