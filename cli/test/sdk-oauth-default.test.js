@@ -61,7 +61,6 @@ test('same-origin OAuth profiles keep separate cookie/token generations', async 
   const data = [];
   t.mock.method(globalThis, 'fetch', async req => {
     const path = pathOf(req);
-    const cookie = req.headers.get('Cookie');
     if (path === '/angular.do') {
       // One sign-in now carries the access token and answers with the session
       // bound to that identity, so two profiles cannot share a cookie.
