@@ -331,6 +331,61 @@ test('the happy path reports n of n records verified and the exact identity', as
     [SYS_ID_A, SYS_ID_B].map(id => `sys_id=${id}`).sort());
 });
 
+test('a table that has no sys_scope or sys_update_name column verifies instead of failing', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // Custom data tables and platform tables such as sys_variable_value or
+  // sys_ui_element carry no sys_scope or sys_update_name column. The read omits
+  // those keys rather than returning them empty, so comparing the absence failed
+  // an install that had in fact succeeded.
+  for (const key of Object.keys(instance.records)) {
+    delete instance.records[key].sys_scope;
+    delete instance.records[key].sys_update_name;
+  }
+  const transport = fakeTransport({ instance });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.records.verified, project.records.length);
+  assert.equal(report.records.total, project.records.length);
+  assert.equal(report.app_verified, true);
+  assert.equal(report.written_to_instance, true);
+  // Not silent: every field the table cannot give back is named in the report.
+  assert.equal(report.unverified_fields.length, project.records.length);
+  for (const line of report.unverified_fields) {
+    assert.match(line, /sys_scope: not a column on this table$/);
+  }
+});
+
+test('a recomputed sys_update_name is not a disagreement', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // The instance canonicalises sys_update_name on update (sys_dictionary becomes
+  // <table>_<element>), so an unchanged project redeployed must still verify.
+  for (const key of Object.keys(instance.records)) {
+    instance.records[key].sys_update_name = 'sys_dictionary_demo_field';
+  }
+  const transport = fakeTransport({ instance });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.records.verified, project.records.length);
+  assert.equal(report.unverified_fields.length, 0);
+});
+
+test('a column that exists but is empty is still compared', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  const key = `sys_script/${SYS_ID_A}`;
+  // Present and empty is a real value, not a missing column: it must still fail.
+  instance.records[key].sys_scope = '';
+  const transport = fakeTransport({ instance });
+
+  await assert.rejects(deploy(project, transport), error => {
+    assert.match(error.message, /sys_scope: uploaded .*, instance has ""/);
+    assert.match(error.message, /1 of 2 records verified/);
+    return true;
+  });
+});
+
 test('a readback field mismatch is a failed deploy listing every disagreement', async t => {
   const project = projectFor(t);
   const instance = installedInstance(project);
