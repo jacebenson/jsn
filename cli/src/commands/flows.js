@@ -522,7 +522,8 @@ export function flowsCmd(wrap) {
               readUpdateSet: () => readCurrentUpdateSet(app.sdk),
               ensureCapture: intended => alignUpdateSetCapture(app.sdk, intended),
             });
-            const captureNote = result.update_set_capture?.available && result.update_set_capture.status !== 'captured'
+            const captureNote = result.update_set_capture && result.update_set_capture.status !== 'captured'
+              && (result.update_set_capture.available || result.update_set_capture.verification_failed)
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
             app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
@@ -582,7 +583,8 @@ export function flowsCmd(wrap) {
             const preservation = result.lifecycle?.published && !result.preview
               ? `; published snapshot ${result.runtime_preservation?.before?.published_definition?.snapshot_id ?? ''} unchanged`
               : '';
-            const captureNote = !result.preview && result.update_set_capture?.available && result.update_set_capture.status !== 'captured'
+            const captureNote = !result.preview && result.update_set_capture && result.update_set_capture.status !== 'captured'
+              && (result.update_set_capture.available || result.update_set_capture.verification_failed)
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
             return app.ok({ ...result, _formatted: diff }, {

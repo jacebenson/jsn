@@ -34,6 +34,7 @@ const FLOW_RECORD_FIELDS = 'sys_id,name,sys_scope,scope,active,status,type,sys_u
 // version capture and prevents a caller from switching update sets mid-flight.
 const DEFAULT_CAPTURE_POLLS = 14;
 const DEFAULT_CAPTURE_POLL_DELAY_MS = 1500;
+const ELSEWHERE_CAPTURE_LIMIT = 50;
 const SAFE_EXACT_TOKEN_RE = /^[0-9a-zA-Z_-]{1,64}$/;
 // Non-greedy field group with longest-first operators so operator substrings
 // inside condition values (e.g., "..._CROSS_INVOCATION_..." containing "IN")
@@ -1292,9 +1293,16 @@ function formatDestinationSets(sets) {
   return sets.map(set => `${set.name || set.sys_id} (${set.sys_id})`).join(', ');
 }
 
-function buildCaptureDiagnosis({ status, updateSet, updateSetId, flowId, expectedVersionId, stale, elsewhere }) {
+function buildCaptureDiagnosis({ status, updateSet, updateSetId, flowId, expectedVersionId, stale, elsewhere, error }) {
   const targetLabel = updateSet?.name || updateSetId;
   const destinations = elsewhere?.update_sets || [];
+  const capNote = elsewhere?.truncated
+    ? ` Cross-set search reached the ${elsewhere.limit}-record cap, so coverage is incomplete; inspect sys_update_xml directly before assuming no other set received this version.`
+    : '';
+  if (status === 'unavailable') {
+    return `Content was saved${expectedVersionId ? ` (version ${expectedVersionId})` : ''}, but update-set capture verification failed while reading sys_update_xml for ${targetLabel}: ${error}. `
+      + 'No save was replayed, no XML was moved, and the saved flow was kept intact; inspect sys_update_xml before exporting.';
+  }
   if (status === 'misrouted') {
     const confirmed = destinations.filter(set => set.matches_saved_version);
     const staleVersions = [...new Set(stale.map(row => row.observed_version_record).filter(Boolean))];
@@ -1311,7 +1319,7 @@ function buildCaptureDiagnosis({ status, updateSet, updateSetId, flowId, expecte
       ? ` ${destinations.reduce((sum, set) => sum + set.count, 0)} historical matching record(s) exist in ${formatDestinationSets(destinations)}; these do not prove this save was routed elsewhere.`
       : '';
     return `Content was saved (version ${expectedVersionId}), but ${targetLabel} still only contains stale update XML `
-      + `pointing at version ${staleVersions.join(', ') || 'unknown'}.${elsewhereNote} `
+      + `pointing at version ${staleVersions.join(', ') || 'unknown'}.${elsewhereNote}${capNote} `
       + 'Capture can be asynchronous; re-check the intended set before completing or exporting it. No save was replayed and no XML was moved or rolled back.';
   }
   return destinations.length
@@ -1319,10 +1327,10 @@ function buildCaptureDiagnosis({ status, updateSet, updateSetId, flowId, expecte
       + `${destinations.reduce((sum, set) => sum + set.count, 0)} matching record(s) are in `
       + `${formatDestinationSets(destinations)}. `
       + 'These may be historical captures and do not prove this save was routed elsewhere. '
-      + 'Capture can be asynchronous; re-check the intended set before completing or exporting it.'
+      + `Capture can be asynchronous; re-check the intended set before completing or exporting it.${capNote}`
     : `Content was saved, but no update XML naming this flow${expectedVersionId ? ` (version ${expectedVersionId})` : ''} was found in ${targetLabel} `
       + `or by nameLIKE${flowId}. Capture may be absent or recorded under a different name; `
-      + 'inspect sys_update_xml for the flow sys_id before completing the set.';
+      + `inspect sys_update_xml for the flow sys_id before completing the set.${capNote}`;
 }
 
 export async function readUpdateSetCapture(sdk, updateSet, flowId, {
@@ -1344,12 +1352,27 @@ export async function readUpdateSetCapture(sdk, updateSet, flowId, {
   let elsewhere;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const rows = await sdk.list('sys_update_xml', new URLSearchParams({
-      sysparm_query: query,
-      sysparm_limit: limit,
-      sysparm_display_value: 'all',
-      sysparm_fields: 'sys_id,name,type,action,target_name,update_set,update_guid,sys_updated_on,payload,xml',
-    }));
+    let rows;
+    try {
+      rows = await sdk.list('sys_update_xml', new URLSearchParams({
+        sysparm_query: query,
+        sysparm_limit: limit,
+        sysparm_display_value: 'all',
+        sysparm_fields: 'sys_id,name,type,action,target_name,update_set,update_guid,sys_updated_on,payload,xml',
+      }));
+    } catch (error) {
+      return {
+        available: false,
+        status: 'unavailable',
+        verification_failed: true,
+        update_set: updateSet,
+        ...(expectedVersionId ? { expected_version_id: expectedVersionId, verified_version: false, attempts: attempt + 1 } : {}),
+        reason: error.message,
+        ...(stale.length ? { stale_records: stale } : {}),
+        ...(elsewhere ? { elsewhere } : {}),
+        diagnosis: buildCaptureDiagnosis({ status: 'unavailable', updateSet, updateSetId, flowId, expectedVersionId, stale, elsewhere, error: error.message }),
+      };
+    }
     const classified = classifyCaptureRows(rows, flowId, expectedVersionId);
     stale = classified.stale;
     if (classified.matched.length) {
@@ -1415,7 +1438,7 @@ async function findCaptureElsewhere(sdk, flowId, intendedSetId, { versionId = ''
   const expectedVersionId = idValue(versionId);
   const params = new URLSearchParams({
     sysparm_query: `nameLIKE${id}`,
-    sysparm_limit: '50',
+    sysparm_limit: String(ELSEWHERE_CAPTURE_LIMIT + 1),
     sysparm_display_value: 'all',
     sysparm_fields: 'sys_id,name,type,action,target_name,update_set,update_guid,sys_created_on,sys_updated_on,payload,xml',
   });
@@ -1425,8 +1448,10 @@ async function findCaptureElsewhere(sdk, flowId, intendedSetId, { versionId = ''
   } catch (error) {
     return { checked: true, available: false, reason: error.message, update_sets: [] };
   }
+  const truncated = rows.length > ELSEWHERE_CAPTURE_LIMIT;
+  const bounded = truncated ? rows.slice(0, ELSEWHERE_CAPTURE_LIMIT) : rows;
   const bySet = new Map();
-  for (const row of rows) {
+  for (const row of bounded) {
     const raw = row.update_set;
     const setId = idValue(raw);
     if (!setId || setId === intendedSetId) continue;
@@ -1445,7 +1470,14 @@ async function findCaptureElsewhere(sdk, flowId, intendedSetId, { versionId = ''
     });
     bySet.set(setId, entry);
   }
-  return { checked: true, available: true, query: `nameLIKE${id}`, update_sets: [...bySet.values()] };
+  return {
+    checked: true,
+    available: true,
+    query: `nameLIKE${id}`,
+    limit: ELSEWHERE_CAPTURE_LIMIT,
+    truncated,
+    update_sets: [...bySet.values()],
+  };
 }
 
 // Verify requested step content independently of the mutation acknowledgement.
@@ -2145,8 +2177,10 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     const { version } = await mutationContext('autosave_version', readUpdateSet, snapshots, () => createVerifiedFlowVersion(sdk, {
       instance, flowId, scope, type: 'Autosave', annotation: 'JSN flow create',
     }), updateSet => readUpdateSetCapture(sdk, updateSet, flowId));
-    const selectedUpdateSet = await readUpdateSet();
-    const updateSetCapture = await readUpdateSetCapture(sdk, selectedUpdateSet, flowId, {
+    // Verify capture against the pre-write intended update set so a concurrent
+    // switch during creation is reported as misrouted rather than captured.
+    const intendedUpdateSet = captureContext?.intended || snapshots[0]?.before || null;
+    const updateSetCapture = await readUpdateSetCapture(sdk, intendedUpdateSet, flowId, {
       locateElsewhere: true,
       versionId: idValue(version?.sys_id || version?.sysId),
       capturePolls: options.capturePolls ?? DEFAULT_CAPTURE_POLLS,
@@ -2729,13 +2763,6 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
         runtime.design_time_changes = comparison.design_time_changes;
         completedStage = 'runtime_verified';
       }
-      const selectedUpdateSet = await readUpdateSet();
-      const updateSetCapture = await readUpdateSetCapture(sdk, selectedUpdateSet, flowId, {
-        locateElsewhere: true,
-        versionId: idValue(version?.sys_id || version?.sysId),
-        capturePolls: options.capturePolls ?? DEFAULT_CAPTURE_POLLS,
-        capturePollDelayMs: options.capturePollDelayMs ?? DEFAULT_CAPTURE_POLL_DELAY_MS,
-      });
       // Report what the record says after the save, not the pre-edit label: a
       // published flow that now has a draft working copy must not look published
       // in the result. `active` and the snapshot pointers are the runtime gates.
@@ -2753,7 +2780,6 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
         version,
         ...(runtime ? { runtime_preservation: runtime } : {}),
         ...(captureContext ? { capture_context: captureContext } : {}),
-        update_set_capture: updateSetCapture,
         update_set_mutations: snapshots,
         lifecycle: {
           published,
@@ -2777,6 +2803,16 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
     outcome.lifecycle = { ...outcome.lifecycle, safe_edit_lease: 'absent' };
     outcome.runtime_preservation = { ...outcome.runtime_preservation, safe_edit_lease: 'absent' };
   }
+  // Poll for deferred update-set capture after releasing the safe-edit lease,
+  // verified against the pre-write intended update set so a mid-save switch
+  // cannot be reported as captured.
+  const intendedUpdateSet = captureContext?.intended || snapshots[0]?.before || null;
+  outcome.update_set_capture = await readUpdateSetCapture(sdk, intendedUpdateSet, flowId, {
+    locateElsewhere: true,
+    versionId: idValue(outcome.version?.sys_id || outcome.version?.sysId),
+    capturePolls: options.capturePolls ?? DEFAULT_CAPTURE_POLLS,
+    capturePollDelayMs: options.capturePollDelayMs ?? DEFAULT_CAPTURE_POLL_DELAY_MS,
+  });
   return outcome;
 }
 
