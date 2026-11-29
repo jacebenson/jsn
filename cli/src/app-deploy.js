@@ -43,6 +43,7 @@ import {
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
+import { publishFlows } from './flow-publish.js';
 import { parseUploadFormCSRF } from './sdk.js';
 
 export const UPLOAD_PROCESSOR = '/sn_appclient_upload_processor.do';
@@ -396,6 +397,216 @@ export async function verifyInstall({ sdk, project }) {
   return { app_verified: appVerified, verified, total: project.records.length, mismatches, skipped };
 }
 
+// Flow Designer keeps design-time records in two tables. A packaged flow is a
+// sys_hub_flow row; a packaged custom action is a sys_hub_action_type_definition
+// row. Both install as drafts: the platform writes the design-time row and
+// leaves master_snapshot (the published definition the runtime executes) empty
+// until activate_flows compiles one. `status` on a flow and `state` on an
+// action are the platform's own lifecycle labels, but flowStatus() judges
+// "published" by master_snapshot, so the readback below does the same and
+// treats the label as supporting evidence only.
+export const FLOW_TABLE = 'sys_hub_flow';
+export const ACTION_TABLE = 'sys_hub_action_type_definition';
+const DESIGNER_TABLES = new Set([FLOW_TABLE, ACTION_TABLE]);
+const DESIGNER_READ_FIELDS = {
+  [FLOW_TABLE]: ['sys_id', 'name', 'status', 'master_snapshot'],
+  [ACTION_TABLE]: ['sys_id', 'name', 'state', 'master_snapshot'],
+};
+
+/**
+ * The flow and action records this project packages, in project order.
+ *
+ * The project directory, not the package zip, is the input: every entry is a
+ * record readAppProject() already validated and buildPackageZip() already
+ * wrote, so the ids published are exactly the ids installed. Duplicates are
+ * collapsed by table/sys_id so one record is never activated twice.
+ *
+ * @param {object} project — from readAppProject()
+ * @returns {Array<{sys_id: string, name: string, table: string, kind: string, file: string}>}
+ */
+export function packagedDesignerRecords(project) {
+  const items = [];
+  const seen = new Set();
+  for (const record of project?.records ?? []) {
+    if (!DESIGNER_TABLES.has(record.table)) continue;
+    const key = `${record.table}/${record.sys_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      sys_id: String(record.sys_id),
+      name: String(record.fields?.name ?? ''),
+      table: record.table,
+      kind: record.table === FLOW_TABLE ? 'flow' : 'action',
+      file: String(record.file ?? ''),
+    });
+  }
+  return items;
+}
+
+/** Whether a read-back row carries a published definition or says it is published. */
+function rowIsPublished(row) {
+  if (rawText(row?.master_snapshot)) return true;
+  const lifecycle = rawText(row?.status) || rawText(row?.state);
+  return lifecycle.toLowerCase() === 'published';
+}
+
+/**
+ * Read one designer record back. Never throws: an unreadable row is a reported
+ * outcome, not a reason to lose the rest of the report.
+ */
+async function readDesignerState(sdk, item) {
+  try {
+    const read = await readRow(sdk, item.table, item.sys_id, DESIGNER_READ_FIELDS[item.table]);
+    if (read.rows.length !== 1) {
+      return { found: false, name: '', published: false, lifecycle: '', error: '' };
+    }
+    const row = read.rows[0];
+    return {
+      found: true,
+      name: rawText(row.name),
+      published: rowIsPublished(row),
+      lifecycle: rawText(row.status) || rawText(row.state),
+      error: '',
+    };
+  } catch (error) {
+    return { found: false, name: '', published: false, lifecycle: '', error: String(error?.message || error) };
+  }
+}
+
+/**
+ * Publish the flows and actions this package installed, and report each one.
+ *
+ * Activation is a separate verdict from the install on purpose. The install
+ * tracker says the package was installed; this says whether the installed
+ * flows can actually run. A partial activation must not turn a successful
+ * install into an unconditional failure (the records are still there and the
+ * readback list still belongs to the report), and an install failure must not
+ * be hidden behind a cheerful activation. The two verdicts therefore stay in
+ * separate fields and separate summary lines.
+ *
+ * The publisher is flow-publish.js, not a second implementation: it owns the
+ * endpoint, the 207/422 body parsing and the FlowDesignerUtils fallback. This
+ * function only maps its per-item results onto the packaged records and reads
+ * the published column back.
+ *
+ * There is deliberately no retry. The issue reports an intermittent failure
+ * for one flow in four; a retry would hide which flow failed and why, which is
+ * the information the operator needs. Every item is named instead.
+ *
+ * @param {object} sdk
+ * @param {object} project
+ * @param {object} [options] — publisher seams (background-script timeout)
+ * @returns {Promise<object>} the activation verdict
+ */
+export async function activatePackagedDesignerRecords(sdk, project, options = {}) {
+  const items = packagedDesignerRecords(project);
+  if (items.length === 0) {
+    // No records means no request: an empty activation call would be a write
+    // with nothing to publish, and an empty report section would be ambiguous.
+    return {
+      status: 'none',
+      attempted: false,
+      total: 0,
+      published: 0,
+      stayed_draft: 0,
+      failed: 0,
+      via: '',
+      error: '',
+      message: 'No packaged flows or actions; no activation call was made.',
+      outcomes: [],
+    };
+  }
+
+  const flowIDs = items.filter(item => item.table === FLOW_TABLE).map(item => item.sys_id);
+  const actionIDs = items.filter(item => item.table === ACTION_TABLE).map(item => item.sys_id);
+
+  let published = null;
+  let callError = '';
+  try {
+    // scriptOptions are the background-script fallback's seams; the wfa_fluent
+    // path ignores them. Passing none keeps the publisher's defaults.
+    published = await publishFlows(sdk, flowIDs, actionIDs, options.publish ?? {});
+  } catch (error) {
+    // The install already succeeded. Losing the install report because
+    // activation failed would mask the verdict this command must never hide.
+    callError = String(error?.message || error);
+  }
+
+  // Results are matched by sys_id, never by position: the endpoint answers
+  // flows and actions in one list and the fallback orders items its own way.
+  const results = new Map();
+  for (const result of published?.results ?? []) {
+    const sysId = rawText(result?.sys_id ?? result?.id);
+    if (sysId && !results.has(sysId)) results.set(sysId, result);
+  }
+
+  const outcomes = [];
+  for (const item of items) {
+    const result = results.get(item.sys_id);
+    const reported = String(result?.status ?? '').toLowerCase();
+    const succeeded = reported === 'success' || reported === 'published';
+    const reportedReason = rawText(result?.errorMessage) || rawText(result?.message);
+    let outcome;
+    let reason = '';
+    let name = item.name;
+
+    if (callError) {
+      outcome = 'failed';
+      reason = `activation call failed: ${callError}`;
+    } else if (!result) {
+      outcome = 'failed';
+      reason = 'the publisher returned no result for this record';
+    } else if (!succeeded) {
+      outcome = 'failed';
+      reason = reportedReason || `the publisher reported "${reported || 'no status'}"`;
+    } else {
+      const state = await readDesignerState(sdk, item);
+      name = item.name || state.name;
+      if (state.error) {
+        outcome = 'failed';
+        reason = `activation reported success but the record could not be read back: ${state.error}`;
+      } else if (!state.found) {
+        outcome = 'failed';
+        reason = 'activation reported success but the record could not be read back';
+      } else if (!state.published) {
+        outcome = 'stayed_draft';
+        reason = `activation reported success but ${item.table} still has no published snapshot`
+          + (state.lifecycle ? ` (${state.lifecycle})` : '');
+      } else {
+        outcome = 'published';
+      }
+    }
+
+    outcomes.push({
+      sys_id: item.sys_id,
+      name: name || rawText(result?.flow_name),
+      table: item.table,
+      kind: item.kind,
+      outcome,
+      reason,
+    });
+  }
+
+  const publishedCount = outcomes.filter(item => item.outcome === 'published').length;
+  const draftCount = outcomes.filter(item => item.outcome === 'stayed_draft').length;
+  const failedCount = outcomes.filter(item => item.outcome === 'failed').length;
+  const status = publishedCount === outcomes.length
+    ? 'complete'
+    : publishedCount === 0 ? 'failed' : 'partial';
+
+  return {
+    status,
+    attempted: true,
+    total: outcomes.length,
+    published: publishedCount,
+    stayed_draft: draftCount,
+    failed: failedCount,
+    via: published?.via ?? '',
+    error: callError,
+    outcomes,
+  };
+}
+
 /**
  * The dictionary a deploy validates against, read-only.
  *
@@ -487,6 +698,13 @@ export async function deployAppPackage({
     throw error;
   }
 
+  // Only a verified install is activated: publishing compiles a runtime
+  // snapshot from the design-time rows, so running it against rows that did
+  // not match the package would publish the wrong definition. Verification
+  // also reads the flow/action rows before activation changes their snapshot
+  // pointers, so this order keeps the field-by-field comparison meaningful.
+  const activation = await activatePackagedDesignerRecords(sdk, project, options);
+
   return {
     app: app.name,
     scope: app.scope,
@@ -512,6 +730,10 @@ export async function deployAppPackage({
     // Fields the target tables do not expose: carried in the payload, not
     // readable back. Reported so a green deploy never hides them.
     unverified_fields: verification.skipped,
+    // A separate verdict from the tracker above: the app is installed, but its
+    // flows and actions may not all be published. Neither verdict may mask the
+    // other, so this is never folded into `tracker` or into an error.
+    activation,
     written_to_instance: true,
   };
 }

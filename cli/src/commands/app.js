@@ -215,6 +215,38 @@ function existingBackend(dir) {
   }
 }
 
+const OUTCOME_LABELS = { published: 'published', stayed_draft: 'stayed draft', failed: 'failed' };
+
+/**
+ * The human lines for the activation verdict: one line per flow or action,
+ * never a single aggregate. The operator needs to know which item stayed a
+ * draft and why before re-running anything.
+ */
+function activationLines(activation) {
+  if (activation.status === 'none') {
+    return ['  flows and actions: none packaged — no activation call was made'];
+  }
+  const via = activation.via ? ` (via ${activation.via})` : '';
+  const callError = activation.error ? ` — activation call failed: ${activation.error}` : '';
+  const lines = [`  flows and actions: ${activation.published}/${activation.total} published${via}${callError}`];
+  for (const item of activation.outcomes) {
+    const label = OUTCOME_LABELS[item.outcome] ?? item.outcome;
+    const reason = item.reason ? ` — ${item.reason}` : '';
+    lines.push(`    ${label} ${item.table}/${item.sys_id} ${item.name}${reason}`);
+  }
+  return lines;
+}
+
+/** The activation verdict as one line, separate from the install verdict. */
+function activationVerdict(activation) {
+  if (activation.status === 'none') return 'activation verdict: none — no packaged flows or actions';
+  if (activation.status === 'complete') return `activation verdict: complete — ${activation.total} of ${activation.total} published`;
+  const counts = [`${activation.published} published`];
+  if (activation.stayed_draft) counts.push(`${activation.stayed_draft} stayed draft`);
+  if (activation.failed) counts.push(`${activation.failed} failed`);
+  return `activation verdict: ${activation.status} — ${counts.join(', ')} of ${activation.total}`;
+}
+
 export function appCmd(wrap) {
   return {
     ...deferredFamilyDefinition('app'),
@@ -597,7 +629,7 @@ export function appCmd(wrap) {
       })
       .command({
         command: 'deploy',
-        describe: 'Install this package-backend app on the selected instance and verify every record (writes to the instance); --plan previews without writing',
+        describe: 'Install this package-backend app on the selected instance, verify every record, then publish its flows and actions (writes to the instance); --plan previews without writing',
         builder: b => b
           .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
           .option('plan', { type: 'boolean', describe: 'Read-only preview: add, change, delete and unmanaged records. Writes nothing, so a read-only profile can run it' })
@@ -610,10 +642,15 @@ export function appCmd(wrap) {
             + 'row and every packaged record back. A field the table does not have rejects the deploy before the\n'
             + 'upload request, so a typo never looks like a successful install. A readback disagreement is a\n'
             + 'failed deploy, never a warning.\n'
+            + 'After a verified install, packaged flows (sys_hub_flow) and custom actions\n'
+            + '(sys_hub_action_type_definition) are published through the instance activate_flows endpoint,\n'
+            + 'and every item is reported as published, stayed draft or failed with its reason. A partial\n'
+            + 'activation exits non-zero, but the install verdict stays separate and still reads as\n'
+            + 'installed. A project with no flows or actions makes no activation call.\n'
             + '--plan runs none of that: it reads the application row and every packaged record, compares\n'
             + 'them field by field with what the package carries, and lists records in the app scope that\n'
-            + 'the package does not carry. It uploads nothing, needs no tracker and writes nothing, so a\n'
-            + 'read-only profile can run it. It does not validate record fields, because it changes nothing.\n'
+            + 'the package does not carry. It uploads nothing, publishes nothing, needs no tracker and\n'
+            + 'writes nothing, so a read-only profile can run it. It does not validate record fields, because it changes nothing.\n'
             + 'Its exit code is non-zero only for a problem that blocks a\n'
             + 'deploy (a scope owned by another app, or a packaged id owned by another scope).\n'
             + 'A real install requires a write-enabled profile; --yes confirms the target, as with jsn updatesets.\n'
@@ -675,6 +712,7 @@ export function appCmd(wrap) {
 
           const appRecordCommand = `jsn records get sys_app ${quoteShellArg(report.sys_id)}`;
           const unverified = Array.isArray(report.unverified_fields) ? report.unverified_fields : [];
+          const activation = report.activation ?? { status: 'none', attempted: false, total: 0, published: 0, stayed_draft: 0, failed: 0, outcomes: [] };
           // Every record can verify while individual fields could not be read back,
           // so "exactly what was uploaded" is only honest when nothing was skipped.
           const verdict = report.records.verified !== report.records.total
@@ -696,11 +734,23 @@ export function appCmd(wrap) {
                 ? `  fields the instance does not expose (${unverified.length}):\n`
                   + unverified.map(line => `    ${line}`).join('\n') + '\n'
                 : '')
-              + verdict,
+              + verdict + '\n'
+              + activationLines(activation).join('\n') + '\n'
+              // Two verdicts, two lines: the install tracker answered the
+              // upload, activation answered whether the installed flows can
+              // run. A partial activation is non-zero below, but the install
+              // line above must still read as installed.
+              + `  install verdict: installed (tracker ${report.tracker.label})\n`
+              + `  ${activationVerdict(activation)}`,
             breadcrumbs: [
               { action: 'records', cmd: appRecordCommand, description: 'Read the installed application record' },
             ],
           });
+          // A partial or failed activation is a non-zero deploy: some installed
+          // flows cannot run. The report is already emitted, so this changes
+          // only the exit status, never the install verdict. `none` leaves the
+          // status alone because a project with no flows has nothing to fail.
+          if (activation.status === 'partial' || activation.status === 'failed') process.exitCode = 1;
         }),
       }),
   };
