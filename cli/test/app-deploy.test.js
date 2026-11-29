@@ -92,6 +92,8 @@ function fakeTransport({
   scopeExists = false,
   instance = null,
   scopeHTML = FORM_HTML,
+  // What the instance reports as its vendor prefix; '' skips the scope guard.
+  vendorPrefix = '',
   // Runs after a successful upload POST, so a test can simulate what the
   // platform does to the instance without a second fake transport.
   afterUpload = null,
@@ -109,6 +111,11 @@ function fakeTransport({
       form: opts.body instanceof FormData ? opts.body : null,
     };
     calls.push(call);
+    // The instance's own vendor prefix (the deploy guard reads it before the
+    // upload). `null` means "the endpoint is unavailable", which must not block.
+    if (call.method === 'GET' && String(url).includes('/api/now/appcreator/app/vendorprefix')) {
+      return vendorPrefix === null ? '<html>not found</html>' : JSON.stringify({ result: vendorPrefix });
+    }
     if (call.method === 'GET') return scopeHTML;
     if (upload instanceof Error) throw upload;
     if (upload.redirect === true) {
@@ -228,7 +235,9 @@ test('deploy sends the processor request with the zip, the session and the CSRF 
   const report = await deploy(project, transport);
 
   assert.equal(report.uploaded, true);
-  const page = transport.calls.find(call => call.method === 'GET');
+  // The deploy reads the instance's vendor prefix first, so the form page is the
+  // GET for upload.do, not simply the first request.
+  const page = transport.calls.find(call => call.method === 'GET' && call.url.includes('upload.do'));
   assert.equal(page.url, `${INSTANCE}/upload.do?sysparm_target=sys_app`);
   assert.equal(page.headers.Cookie, 'JSESSIONID=session-cookie');
 
@@ -1436,6 +1445,32 @@ test('--allow-deletes authorizes the unattended deploy, which reports the delete
     assert.match(reported.opts.summary, /deletes verified 1\/1/);
     assert.match(reported.opts.summary, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
   });
+});
+
+test('a scope whose vendor prefix is not the instance\'s is refused before anything is uploaded', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({ instance: installedInstance(project), vendorPrefix: '8821' });
+
+  await assert.rejects(deploy(project, transport), error => {
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /vendor prefix "1"/);
+    assert.match(error.message, /only accepts scoped applications under "x_8821_\.\.\."/);
+    assert.match(error.message, /Unable to install third party application/);
+    return true;
+  });
+  assert.deepEqual(transport.calls.filter(call => call.method === 'POST'), [],
+    'a foreign scope sends no request that could install anything');
+});
+
+test('a matching vendor prefix, or an instance that cannot report one, deploys', async t => {
+  const project = projectFor(t);
+  const matched = fakeTransport({ instance: installedInstance(project), vendorPrefix: '1' });
+  const report = await deploy(project, matched);
+  assert.equal(report.uploaded, true, 'x_1_demo matches vendor prefix 1');
+
+  const unknown = fakeTransport({ instance: installedInstance(project), vendorPrefix: null });
+  const allowed = await deploy(project, unknown);
+  assert.equal(allowed.uploaded, true, 'an instance without the endpoint still deploys');
 });
 
 test('--yes alone does not authorize a delete; --allow-deletes does', async () => {

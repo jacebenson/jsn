@@ -746,6 +746,62 @@ async function loadDeploySchema({ sdk, project, schema }) {
   }
 }
 
+/** The path that reports the instance's own vendor prefix (the SDK's connector uses it). */
+export const VENDOR_PREFIX_PATH = '/api/now/appcreator/app/vendorprefix';
+
+/**
+ * The vendor segment of a scoped project's scope (`x_8821_thing` -> `8821`).
+ * Global and unprefixed scopes have none.
+ */
+export function scopeVendorPrefix(scope) {
+  const match = /^x_([a-z0-9]+)_/i.exec(String(scope ?? '').trim());
+  return match ? match[1].toLowerCase() : '';
+}
+
+/**
+ * The instance's vendor prefix, or '' when it cannot be read.
+ *
+ * A PDI (and many enterprise instances) assign one vendor prefix per instance
+ * and only accept scoped applications under it. A package whose scope uses a
+ * different prefix is not a custom app to that instance — the installer answers
+ * "Unable to install third party application '<scope>'" and nothing explains
+ * why, so jsn asks first and refuses with the reason instead.
+ *
+ * A read failure is not a refusal: an older instance that does not expose the
+ * endpoint should still deploy, so this returns '' and the check is skipped.
+ *
+ * @param {object} sdk
+ * @returns {Promise<string>}
+ */
+export async function readVendorPrefix(sdk) {
+  try {
+    const body = await sdk.rawRequest(`${sdk.baseURL}${VENDOR_PREFIX_PATH}`, { method: 'GET' });
+    const parsed = JSON.parse(String(body ?? ''));
+    const prefix = parsed?.result ?? parsed?.vendorPrefix ?? '';
+    return typeof prefix === 'string' ? prefix.trim().toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Refuse a scoped package whose scope prefix is not this instance's.
+ *
+ * @param {{app: object, prefix: string}} input
+ * @returns {string} the refusal, or '' when the package may install
+ */
+export function foreignScopeRefusal({ app, prefix }) {
+  const scope = String(app?.scope ?? '');
+  if (!prefix || scope === 'global') return '';
+  const own = scopeVendorPrefix(scope);
+  if (!own || own === prefix) return '';
+  return `The application scope "${scope}" uses vendor prefix "${own}", but this instance only accepts `
+    + `scoped applications under "x_${prefix}_...". A package with a foreign prefix is not a custom `
+    + 'application to this instance: the installer answers "Unable to install third party application" '
+    + 'and installs nothing. Rename the scope (app.yaml app.scope, and the app sys_id stays a new '
+    + 'application) or deploy to an instance whose vendor prefix is the one the scope claims.';
+}
+
 /**
  * Build, upload, wait for the tracker, then verify the instance.
  *
@@ -797,6 +853,13 @@ export async function deployAppPackage({
   // only provable when the row was there to begin with. This read is a GET and
   // happens before anything is uploaded, so a failure here cannot hide a write.
   const beforeDeletes = await readDeletePresence(sdk, project);
+
+  // The instance decides what a custom application is: a foreign vendor prefix
+  // is installed as a third-party package and fails with no useful message, so
+  // this is checked before the first request.
+  const vendorPrefix = await readVendorPrefix(sdk);
+  const refused = foreignScopeRefusal({ app, prefix: vendorPrefix });
+  if (refused) throw new AppError(CodeUsage, refused, 'Nothing was uploaded and nothing was written.');
 
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
   const progress = await awaitInstall(sdk, tracker, options.tracker);
