@@ -80,7 +80,7 @@ const MODE_SKIPPED = {
   data: [{ source: 'Configuration such as scheduled jobs and assignment rules: reference, list and document ID fields on sys_metadata tables, conditions, properties, templates, defaults and policies', reason: 'Run with --mode system' }],
   system: [
     { source: 'Records on data tables (incidents, group members, catalog answers)', reason: 'Run with --mode data, the default' },
-    { source: 'Flow Designer (sys_hub_*)', reason: 'Flow values are compressed (gzip and base64); try jsn flows search <sys_id>, which decodes every visible flow and can be slow on first use' },
+    { source: 'Flow Designer (sys_hub_*)', reason: 'Flow values are compressed (gzip and base64); try jsn flows search <sys_id> --content, which decodes every visible flow and can take minutes' },
   ],
 };
 

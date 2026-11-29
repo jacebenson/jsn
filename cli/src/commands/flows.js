@@ -1,5 +1,5 @@
 import { flowsCmdDefinition } from '../command-families.js';
-import { searchFlows, formatFlowSearch } from '../flow-search.js';
+import { searchFlows, formatFlowSearch, searchFlowNames, formatFlowNameSearch } from '../flow-search.js';
 import fs from 'node:fs';
 import { prepareFlowClone, cloneFlow } from '../flow-clone.js';
 import { canUsePicker } from '../helpers.js';
@@ -20,7 +20,7 @@ import { assertMutationScope, assertMutationRecordScope } from '../intended-cont
 import { EXCLUDED_TRIGGER_TYPES, SUPPORTED_TRIGGER_TYPES, readTriggerCatalog, readTriggerInputDefinitions } from '../flow-triggers.js';
 import { testFlow } from '../flow-test.js';
 import { releaseOwnFlowSafeEdit } from '../flow-safe-edit.js';
-import { AppError, CodeAPI, CodeForbidden, errUsage } from '../errors.js';
+import { AppError, CodeAPI, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
 import { cancelled, pickDesignerRecord, guidedFlowCreate, guidedFlowEdit, guidedFlowTestRecord, hasDefinitionData, confirmDesignerMutation } from '../flow-designer-interactive.js';
 
 const pickFlow = (argv, app, query = '') => pickDesignerRecord(argv, app, argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow', argv.action ? 'action' : 'flow', query);
@@ -46,7 +46,7 @@ function describeOwned(counts) {
 const FLOW_COMMANDS = [
   { name: 'schemas', description: 'Read live trigger catalog and input schemas' },
   { name: 'catalog-variables [identifier]', description: 'List a catalog item\'s variables for a service_catalog trigger' },
-  { name: 'search <term>', description: 'Download, decode and search a private local flow cache (--refresh to rebuild)' },
+  { name: 'search <term>', description: 'Search flow names and descriptions; --content reads every definition and searches its text' },
   { name: 'list', description: 'List flows' },
   { name: 'executions', description: 'List flow executions from sys_flow_context; executions show <context> for one run' },
   { name: 'show [identifier]', description: 'Show a flow: structure, inputs, steps and conditions' },
@@ -100,24 +100,37 @@ export function flowsCmd(wrap) {
       return yargs
         .command({
           command: 'search <term>',
-          describe: 'Download/decode visible flows into a private cache and search literal text (first use can be slow)',
+          describe: 'Search flow names and descriptions on the instance; --content downloads every visible definition and searches its text too',
           builder: y => y
-            .positional('term', { type: 'string', describe: 'Case-insensitive literal text to find in readable definitions' })
-            .option('refresh', { type: 'boolean', default: false, describe: 'Rebuild the decoded cache; warm searches still revalidate source access' })
-            .option('concurrency', { type: 'number', default: 6, describe: 'Parallel definition downloads (1 = one at a time); instance reads still happen for every visible flow' })
-            .epilogue(`Example:
-  jsn flows search approval
-Interactive use can pick a flow; scripts pass the term.
-Documentation: ${docLink('flows')}`),
+            .positional('term', { type: 'string', describe: 'Case-insensitive literal text' })
+            .option('content', { type: 'boolean', default: false, describe: 'Also search step, action, script and variable text: downloads and decodes every visible flow definition (long on large instances)' })
+            .option('limit', { type: 'number', default: 50, describe: 'Name/description match cap; --content reports every match' })
+            .option('refresh', { type: 'boolean', describe: '(--content only) Rebuild the decoded cache; warm searches still revalidate source access' })
+            .option('concurrency', { type: 'number', describe: '(--content only) Parallel definition downloads, default 6; instance reads still happen for every visible flow' })
+            .epilogue(`Names and descriptions are searched on the instance, so nothing is downloaded. Content lives in the definitions, so --content reads every visible one.\nExamples:\n  jsn flows search approval\n  jsn flows search 'current.number' --content\n  jsn flows search approval --content --refresh\nInteractive use can pick a flow; scripts pass the term.\nDocumentation: ${docLink('flows')}`),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const session = app.session || {};
+            const progress = message => {
+              if (!argv.json && !argv.get && (!argv.format || ['auto', 'pretty', 'styled'].includes(argv.format))) process.stderr.write(`${message}\n`);
+            };
+            if (!argv.content) {
+              // Both flags exist only to tune the definition scan. Silently
+              // ignoring one would look like it had been applied.
+              const wrong = ['refresh', 'concurrency'].filter(name => argv[name] !== undefined);
+              if (wrong.length) {
+                throw errUsageHint(`--${wrong.join(' and --')} ${wrong.length > 1 ? 'apply' : 'applies'} only to --content, which reads flow definitions.`,
+                  'Drop the flag to search names and descriptions, or add --content.');
+              }
+              const result = await searchFlowNames({ sdk: app.sdk, term: argv.term, limit: argv.limit });
+              Object.defineProperty(result, '_formatted', { value: formatFlowNameSearch(result), enumerable: false });
+              app.ok(result, { summary: `${result.match_count} flow(s) match "${result.term}" in name or description; ${result.searched.rows_scanned} row(s) read, no definitions downloaded. Use --content to search step and action text.` });
+              return;
+            }
             const result = await searchFlows({
-              sdk: app.sdk, term: argv.term, refresh: argv.refresh, concurrency: argv.concurrency,
+              sdk: app.sdk, term: argv.term, refresh: argv.refresh === true, concurrency: argv.concurrency ?? 6,
               context: { profile: session.profileName, username: session.username, domain: session.domain, authMethod: session.profile?.auth_method },
-              progress: message => {
-                if (!argv.json && !argv.get && (!argv.format || ['auto', 'pretty', 'styled'].includes(argv.format))) process.stderr.write(`${message}\n`);
-              },
+              progress,
             });
             Object.defineProperty(result, '_formatted', { value: formatFlowSearch(result), enumerable: false });
             app.ok(result, { summary: `${result.match_count} matching line(s) in ${result.matching_flows} flow(s); ${result.coverage.decoded}/${result.coverage.inventoried} definitions decoded${result.coverage.complete_visible_inventory ? '' : '; PARTIAL/UNKNOWN coverage'}` });
