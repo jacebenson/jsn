@@ -329,6 +329,65 @@ export function isTombstoneFile(name) {
   return name.endsWith(TOMBSTONE_EXTENSION);
 }
 
+/** One deletion identity as a map key: `<table>\u0000<sys_id>` (neither value holds NUL). */
+export function tombstoneKey(table, sysId) {
+  return `${table}\u0000${sysId}`;
+}
+
+/**
+ * The project's committed deletions, by identity.
+ *
+ * `jsn app pull` reads this before planning so an instance row can never be
+ * written back as a live record over the commit that deleted it. Only a file
+ * that would validate as a deletion takes part: the directory names the table,
+ * `deleted` must be the literal `true`, and `sys_id` must be a record identity.
+ * A malformed tombstone is skipped here — `readAppProject` is where a project
+ * reports its own errors — and pull's cleanup still never treats any
+ * `.deleted.json` file as an unmanaged record to remove.
+ *
+ * @returns {Map<string, {table: string, sys_id: string, file: string, name?: string}>}
+ */
+export function readProjectTombstones(dir = '.') {
+  const root = path.resolve(dir);
+  const tombstones = new Map();
+  let tables;
+  try {
+    tables = fs.readdirSync(path.join(root, 'records'), { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort();
+  } catch {
+    return tombstones;
+  }
+  for (const table of tables) {
+    const tableDir = path.join(root, 'records', table);
+    let files;
+    try {
+      files = fs.readdirSync(tableDir).filter(isTombstoneFile).sort();
+    } catch {
+      continue;
+    }
+    for (const name of files) {
+      let raw;
+      try {
+        raw = JSON.parse(fs.readFileSync(path.join(tableDir, name), 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!isPlainObject(raw) || raw.deleted !== true) continue;
+      if (typeof raw.sys_id !== 'string' || !SYS_ID.test(raw.sys_id)) continue;
+      if (raw.table !== table || !TABLE_NAME.test(table)) continue;
+      tombstones.set(tombstoneKey(table, raw.sys_id), {
+        table,
+        sys_id: raw.sys_id,
+        file: `records/${table}/${name}`,
+        ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name } : {}),
+      });
+    }
+  }
+  return tombstones;
+}
+
 function validateRecord(context) {
   return context.file.endsWith('.js')
     ? validateSingleFileRecord(context)

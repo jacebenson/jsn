@@ -45,7 +45,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError, errAPI, errUsage } from './errors.js';
-import { APP_PROJECT_VERSION, readAppProject } from './app-project.js';
+import { APP_PROJECT_VERSION, isTombstoneFile, readAppProject, tombstoneKey } from './app-project.js';
 import { appYamlText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { isSysId } from './resolve-record.js';
@@ -511,14 +511,32 @@ function allocateSlug(taken, record) {
  * The files a pulled application becomes: `app.yaml`, one JSON record per
  * record, and one `.js` file per lifted code field.
  *
- * @returns {{appYaml: string, manifest: object, files: Map<string, string>, identity: object}}
+ * A record whose identity (`table` + `sys_id`) has a committed tombstone is
+ * left out of the plan. The tombstone is the project's delete intent for that
+ * row, and a pull must never overwrite that intent by writing the identity
+ * back as a live record. Such a record is reported in `tombstoned` so the
+ * caller can say the instance still holds a row the project has deleted.
+ *
+ * @returns {{appYaml: string, manifest: object, files: Map<string, string>,
+ *   identity: object, tombstoned: object[]}}
  */
-export function planProjectFiles(model, { backend = 'update-set' } = {}) {
+export function planProjectFiles(model, { backend = 'update-set', tombstones = new Map() } = {}) {
   const files = new Map();
   const used = new Map();
+  const tombstoned = [];
   const ordered = [...model.records].sort((left, right) => (
     left.table.localeCompare(right.table) || left.sys_id.localeCompare(right.sys_id)
-  ));
+  )).filter((record) => {
+    const tombstone = tombstones.get(tombstoneKey(record.table, record.sys_id));
+    if (!tombstone) return true;
+    tombstoned.push({
+      table: record.table,
+      sys_id: record.sys_id,
+      tombstone: tombstone.file,
+      instance_holds: true,
+    });
+    return false;
+  });
 
   for (const record of ordered) {
     const taken = used.get(record.table) ?? new Set();
@@ -564,10 +582,16 @@ export function planProjectFiles(model, { backend = 'update-set' } = {}) {
     manifest,
     files,
     identity: { name: model.app.name, scope: model.app.scope, sys_id: model.app.sys_id },
+    tombstoned,
   };
 }
 
-/** Every project file under records/ and code/, as a project-relative path. */
+/**
+ * Every live project file under records/ and code/, as a project-relative path.
+ *
+ * A tombstone is a committed deletion, not an unmanaged record: it is never
+ * listed here, so cleanup never treats it as extra and never removes it.
+ */
 export function listProjectFiles(root) {
   const found = [];
   const walk = (directory) => {
@@ -580,7 +604,7 @@ export function listProjectFiles(root) {
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(target);
-      else if (entry.isFile() && /\.(json|js)$/.test(entry.name)) {
+      else if (entry.isFile() && /\.(json|js)$/.test(entry.name) && !isTombstoneFile(entry.name)) {
         found.push(path.relative(root, target).split(path.sep).join('/'));
       }
     }

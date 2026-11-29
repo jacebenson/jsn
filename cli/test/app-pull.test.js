@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { yargs } from '../src/cli-adapter.js';
 import { appCmd } from '../src/commands/app.js';
-import { readAppProject } from '../src/app-project.js';
+import { readAppProject, readProjectTombstones } from '../src/app-project.js';
+import { appYamlText } from '../src/app-init.js';
 import { SDKClient } from '../src/sdk.js';
 import {
   applyProjectPlan, compareProjectPlan, isStrippedField, planProjectFiles,
@@ -171,6 +172,102 @@ function tempDir(t, label) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+const SECOND = 'e'.repeat(32);
+
+/** A project whose only record intent is one committed deletion of INCLUDE. */
+function tombstoneProject(t, dir) {
+  fs.mkdirSync(path.join(dir, 'records', 'sys_script_include'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'code'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'app.yaml'), appYamlText({
+    name: 'Demo App', scope: 'x_1_demo', sysId: APP, version: '1.2.3',
+    backend: 'update-set', description: 'A demo application',
+  }), 'utf8');
+  const file = path.join(dir, 'records', 'sys_script_include', 'DemoUtils.deleted.json');
+  fs.writeFileSync(file, `${JSON.stringify({
+    sys_id: INCLUDE, table: 'sys_script_include', deleted: true, name: 'DemoUtils',
+  }, null, 2)}\n`, 'utf8');
+  return { file, bytes: fs.readFileSync(file) };
+}
+
+/** The demo instance plus a second sys_script_include row in the same table. */
+function instanceWithUnrelatedInclude() {
+  return instance({
+    tables: {
+      sys_metadata: [
+        { sys_id: INCLUDE, sys_scope: APP, sys_class_name: 'sys_script_include', sys_update_name: `sys_script_include_${INCLUDE}`, sys_name: 'DemoUtils' },
+        { sys_id: SECOND, sys_scope: APP, sys_class_name: 'sys_script_include', sys_update_name: `sys_script_include_${SECOND}`, sys_name: 'OtherUtils' },
+        { sys_id: DICTIONARY, sys_scope: APP, sys_class_name: 'sys_dictionary', sys_update_name: `sys_dictionary_${DICTIONARY}`, sys_name: 'x_1_demo_cfg.name' },
+      ],
+      sys_script_include: [
+        { sys_id: INCLUDE, name: 'DemoUtils', active: 'true', script: SCRIPT, sys_scope: APP },
+        { sys_id: SECOND, name: 'OtherUtils', active: 'true', script: 'var OtherUtils = Class.create();\n', sys_scope: APP },
+      ],
+    },
+  });
+}
+
+test('a committed tombstone keeps its row out of the plan, and its file untouched', async (t) => {
+  const dir = tempDir(t, 'tombstone-plan');
+  const { file, bytes } = tombstoneProject(t, dir);
+
+  assert.equal(readProjectTombstones(dir).size, 1, 'the deletion is read as intent');
+  const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'), {
+    tombstones: readProjectTombstones(dir),
+  });
+
+  assert.equal([...plan.files.keys()].some(location => location.includes('DemoUtils')), false,
+    'the tombstoned identity is not planned as a live record');
+  assert.deepEqual(plan.tombstoned, [{
+    table: 'sys_script_include',
+    sys_id: INCLUDE,
+    tombstone: 'records/sys_script_include/DemoUtils.deleted.json',
+    instance_holds: true,
+  }]);
+
+  const applied = applyProjectPlan(dir, plan);
+  assert.equal(fs.existsSync(path.join(dir, 'records/sys_script_include/DemoUtils.json')), false);
+  assert.ok(applied.written.includes('records/sys_dictionary/x_1_demo_cfg.name.json'),
+    'an unrelated record still pulls');
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is byte-identical');
+});
+
+test('a tombstone whose row the instance no longer has is not a conflict', async (t) => {
+  const dir = tempDir(t, 'tombstone-gone');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const sdk = instance({
+    tables: {
+      sys_metadata: [
+        { sys_id: DICTIONARY, sys_scope: APP, sys_class_name: 'sys_dictionary', sys_update_name: `sys_dictionary_${DICTIONARY}`, sys_name: 'x_1_demo_cfg.name' },
+      ],
+      sys_script_include: [],
+    },
+  });
+
+  const plan = planProjectFiles(await pullApplication(sdk, 'x_1_demo'), {
+    tombstones: readProjectTombstones(dir),
+  });
+  assert.deepEqual(plan.tombstoned, []);
+  applyProjectPlan(dir, plan);
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is left alone');
+});
+
+test('an unrelated record in the same table still pulls beside a tombstone', async (t) => {
+  const dir = tempDir(t, 'tombstone-sibling');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const plan = planProjectFiles(await pullApplication(instanceWithUnrelatedInclude(), 'x_1_demo'), {
+    tombstones: readProjectTombstones(dir),
+  });
+
+  const locations = [...plan.files.keys()].sort();
+  assert.ok(locations.includes('records/sys_script_include/OtherUtils.json'),
+    `the live sibling is planned: ${locations.join(', ')}`);
+  assert.equal(locations.some(location => location.includes('DemoUtils')), false);
+
+  applyProjectPlan(dir, plan);
+  assert.ok(fs.existsSync(path.join(dir, 'records/sys_script_include/OtherUtils.json')));
+  assert.deepEqual(fs.readFileSync(file), bytes);
+});
 
 test('strips only the platform’s own columns', () => {
   for (const field of ['sys_id', 'sys_scope', 'sys_update_name', 'sys_created_on', 'sys_tags', 'api_name', '_context']) {
@@ -612,4 +709,64 @@ test('a real SDKClient never reaches the network for a pull that fails on its fi
   await assert.rejects(pullApplication(client, 'x_1_demo'));
   assert.ok(attempted.length > 0);
   assert.ok(attempted.every(entry => entry.method === 'GET'), JSON.stringify(attempted.map(entry => entry.method)));
+});
+
+/** Restore the process-wide exit status the command layer sets on a conflict. */
+function captureExitCode(t) {
+  const before = process.exitCode;
+  t.after(() => { process.exitCode = before; });
+}
+
+test('jsn app pull never writes a tombstoned row back, and exits 1', async (t) => {
+  captureExitCode(t);
+  process.exitCode = 0;
+  const dir = tempDir(t, 'tombstone-command');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const app = commandApp(instance());
+
+  // --force is the destructive path: it must still not remove the tombstone.
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--force', '--json'], app);
+
+  const { data, opts } = app.reported;
+  assert.deepEqual(data.tombstoned, [{
+    table: 'sys_script_include',
+    sys_id: INCLUDE,
+    tombstone: 'records/sys_script_include/DemoUtils.deleted.json',
+    instance_holds: true,
+  }]);
+  assert.equal(data.records.total, 1, 'only the live record is counted as pulled');
+  assert.equal(fs.existsSync(path.join(dir, 'records/sys_script_include/DemoUtils.json')), false,
+    'the deleted identity is not re-created');
+  assert.ok(fs.existsSync(file), '--force cleanup leaves the tombstone in place');
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is byte-identical');
+
+  assert.equal(process.exitCode, 1, 'a skipped row the instance still holds fails the pull (documented)');
+  assert.match(opts.summary, /NOT written/);
+  assert.match(opts.summary, /delete the row on the instance and re-pull/);
+  assert.match(opts.summary, /remove the tombstone deliberately/);
+});
+
+test('jsn app pull leaves a tombstone whose row is gone alone, and exits 0', async (t) => {
+  captureExitCode(t);
+  process.exitCode = 0;
+  const dir = tempDir(t, 'tombstone-command-gone');
+  const { file, bytes } = tombstoneProject(t, dir);
+  const sdk = instance({
+    tables: {
+      sys_metadata: [
+        { sys_id: DICTIONARY, sys_scope: APP, sys_class_name: 'sys_dictionary', sys_update_name: `sys_dictionary_${DICTIONARY}`, sys_name: 'x_1_demo_cfg.name' },
+      ],
+      sys_script_include: [],
+    },
+  });
+  const app = commandApp(sdk);
+
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--json'], app);
+
+  assert.deepEqual(app.reported.data.tombstoned, [], 'no row on the instance means no conflict');
+  assert.equal(app.reported.data.records.total, 1);
+  assert.equal(process.exitCode, 0);
+  assert.ok(fs.existsSync(file));
+  assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is untouched');
+  assert.doesNotMatch(app.reported.opts.summary, /NOT written/);
 });
