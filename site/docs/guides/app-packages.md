@@ -111,6 +111,60 @@ appears in the `--help` of every command whose writes need it, including
 `jsn tables create`, `jsn columns create`, `jsn records create` and
 `jsn scopes create`.
 
+## Preview before you install
+
+`jsn app deploy --plan` reads the instance and writes nothing. It is the same
+comparison the deploy makes after an install, run before one:
+
+```sh
+jsn app deploy --dir . --plan
+```
+
+It reports four lists:
+
+| List | Meaning |
+|---|---|
+| `adds` | Packaged records the instance does not hold, including the `sys_app` row the package mints |
+| `changes` | Packaged records the instance holds with at least one field that differs, field by field |
+| `deletes` | Records the package explicitly tombstones. Record format v1 has no tombstone, so this is empty today |
+| `unmanaged` | Records in the app's scope, on a table the package writes, that the package does not carry |
+
+A change is decided by comparing the values the package carries with the values
+the instance returns — never by an `sys_updated_on` heuristic. Code fields are
+compared as bytes, so a script the instance rewrote is a difference the plan
+names (package bytes, instance bytes, first differing byte).
+
+The unmanaged list is the reason to run a plan on a shared development instance.
+Another branch's records live in the same scope and in the same tables; the
+package does not carry them, and a deploy never deletes them. The plan reports
+them and leaves them alone. `deletes` only ever holds what the package
+explicitly tombstones.
+
+The plan requires no upload, no install tracker and no confirmation, so a
+read-only profile can run it:
+
+```sh
+jsn auth status --local          # show the saved profile state, no instance request
+jsn app deploy --dir . --profile ro --plan
+```
+
+Its exit code is 0 for a clean or partially differing plan. It exits 1 only for
+a problem that blocks a deploy:
+
+- the instance already owns the scope with a different application `sys_id`, so
+  the installer would refuse a pre-created scope;
+- a packaged `sys_id` already exists in a *different* scope, so the install
+  would move that record into this app.
+
+A table with no `sys_scope` column cannot be searched by scope. The plan names
+it under `unscanned_tables` with the instance's own reason; that is a limit of
+the report, not a deploy failure. The unmanaged scan reads at most 10,000 rows
+per table and says so in its output; a table that returns that many is reported
+as truncated rather than as complete.
+
+Two plans with no local or instance change produce identical output, so the
+JSON form is safe to diff in CI.
+
 ## Typical sequence
 
 ```sh
@@ -120,15 +174,20 @@ jsn properties show glide.appcreator.company.code
 # 2. Build the package locally. Nothing is uploaded.
 jsn app build --dir . --backend package
 
-# 3. Install it. This writes to the instance.
+# 3. Preview the install. Nothing is uploaded and nothing is written.
+jsn app deploy --dir . --profile dev --plan
+
+# 4. Install it. This writes to the instance.
 jsn app deploy --dir . --profile dev --yes
 
-# 4. Read the installed application record.
+# 5. Read the installed application record.
 jsn records get sys_app <sys_id>
 ```
 
-`jsn app build` never contacts an instance. `jsn app deploy` requires a
-write-enabled profile and `--yes` to confirm the target.
+`jsn app build` never contacts an instance. `jsn app deploy --plan` reads the
+target and writes nothing, so it runs on a read-only profile. A real
+`jsn app deploy` requires a write-enabled profile and `--yes` to confirm the
+target.
 
 ## Evidence status
 

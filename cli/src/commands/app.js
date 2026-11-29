@@ -24,6 +24,7 @@ import { readAppProject } from '../app-project.js';
 import { buildAppUpdateSet } from '../app-build-update-set.js';
 import { buildPackageZip, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
+import { planAppPackage, planSummary } from '../app-plan.js';
 import { updateSetFilename } from '../update-set-xml.js';
 import { errUsage, errUsageHint, AppError } from '../errors.js';
 import { buildRerunCommand, confirmWrite, quoteShellArg } from '../helpers.js';
@@ -230,16 +231,22 @@ export function appCmd(wrap) {
       })
       .command({
         command: 'deploy',
-        describe: 'Install this package-backend app on the selected instance and verify every record (writes to the instance)',
+        describe: 'Install this package-backend app on the selected instance and verify every record (writes to the instance); --plan previews without writing',
         builder: b => b
           .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .option('plan', { type: 'boolean', describe: 'Read-only preview: add, change, delete and unmanaged records. Writes nothing, so a read-only profile can run it' })
           .option('demo-data', { type: 'boolean', describe: 'Install the app with its demo data (load_demo=true)' })
           .option('yes', { type: 'boolean', describe: 'Confirm installing this package on the selected target' })
           .epilogue('Writes to the instance: builds the package in memory, uploads it through the platform app\n'
             + 'upload processor, waits for the install tracker, then reads the application row and every\n'
             + 'packaged record back. A readback disagreement is a failed deploy, never a warning.\n'
-            + 'Requires a write-enabled profile; --yes confirms the target, as with jsn updatesets.\n'
-            + 'Example: jsn app deploy --dir . --profile dev --yes'),
+            + '--plan runs none of that: it reads the application row and every packaged record, compares\n'
+            + 'them field by field with what the package carries, and lists records in the app scope that\n'
+            + 'the package does not carry. It uploads nothing, needs no tracker and writes nothing, so a\n'
+            + 'read-only profile can run it. Its exit code is non-zero only for a problem that blocks a\n'
+            + 'deploy (a scope owned by another app, or a packaged id owned by another scope).\n'
+            + 'A real install requires a write-enabled profile; --yes confirms the target, as with jsn updatesets.\n'
+            + 'Example: jsn app deploy --dir . --plan'),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
           const project = readAppProject(argv.dir);
@@ -252,6 +259,26 @@ export function appCmd(wrap) {
               + 'Set "backend: package" (and app.version) in app.yaml to deploy a package, or promote the update set instead.',
               'jsn updatesets import <file>, then preview and commit',
             );
+          }
+
+          // The preview is a different execution path on purpose: it must reach
+          // no upload, no tracker, no confirmation and no write, so `--yes` is
+          // ignored rather than honoured here.
+          if (argv.plan === true) {
+            const plan = await planAppPackage({ sdk: app.sdk, project });
+            const rerunCommand = buildRerunCommand(argv, { rerun: deployRerun(argv) });
+            // A blocked plan offers no deploy command: the problem is the next step.
+            const nextCommands = plan.problems.length ? [] : [rerunCommand];
+            app.ok({ ...plan, next_commands: nextCommands }, {
+              summary: planSummary(plan, app.getEffectiveInstance()),
+              breadcrumbs: plan.problems.length ? [] : [
+                { action: 'deploy', cmd: rerunCommand, description: 'Install the package and verify every record' },
+              ],
+            });
+            // Non-zero only for a problem that blocks the deploy; an unmanaged
+            // record is a report and never changes the exit status.
+            if (plan.problems.length) process.exitCode = 1;
+            return;
           }
 
           // Build before asking anything: a project that cannot be packaged

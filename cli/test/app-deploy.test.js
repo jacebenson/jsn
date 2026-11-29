@@ -16,7 +16,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import http from 'node:http';
 import { yargs } from '../src/cli-adapter.js';
 import { appCmd } from '../src/commands/app.js';
 import { readAppProject } from '../src/app-project.js';
@@ -28,8 +29,9 @@ import {
 import {
   deployAppPackage, executionTrackerFrom, isRedirectFailure, uploadForm, uploadQueryParams,
 } from '../src/app-deploy.js';
+import { planAppPackage, planSummary } from '../src/app-plan.js';
 import { SDKClient } from '../src/sdk.js';
-import { writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, TRICKY_SCRIPT } from './support/app-project-fixtures.js';
+import { writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, TRICKY_SCRIPT, SIMPLE_INCLUDE } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const SCOPE = 'x_1_demo';
@@ -114,6 +116,11 @@ function fakeTransport({
     }
     if (!instance) return [];
     const query = String(params?.get('sysparm_query') || '');
+    // The plan's unmanaged scan asks for records in the application's scope.
+    if (/^sys_scope=[0-9a-f]{32}$/.test(query)) {
+      if (instance.scopeErrors?.[table]) throw instance.scopeErrors[table];
+      return instance.scope?.[table] ?? [];
+    }
     if (table === 'sys_app') {
       if (!('sys_app' in instance)) return [];
       return [instance.sys_app];
@@ -727,4 +734,382 @@ test('division after a keyword property preserves the metadata literal', () => {
   assert.equal(result.ok, true, result.error);
   assert.equal(result.literal, literal);
   assert.equal(result.metadata.fields.half, 4);
+});
+
+// ── the read-only plan (#762) ───────────────────────────────────────────
+
+const EXTRA_SYS_ID = 'c'.repeat(32);
+
+async function plan(project, transport) {
+  return planAppPackage({ sdk: transport.sdk, project });
+}
+
+test('a plan on a fresh scope lists the app row and every record as adds and writes nothing', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({});
+  const report = await plan(project, transport);
+
+  assert.equal(report.plan, true);
+  assert.equal(report.written_to_instance, false);
+  assert.equal(report.app_record, 'add');
+  assert.deepEqual(report.adds, [
+    { table: 'sys_app', sys_id: APP_SYS_ID, file: 'app.yaml' },
+    { table: 'sys_script', sys_id: SYS_ID_A, file: 'records/sys_script/before-query.json' },
+    { table: 'sys_script_include', sys_id: SYS_ID_B, file: 'records/sys_script_include/demo-helper.json' },
+  ]);
+  assert.deepEqual(report.changes, []);
+  assert.deepEqual(report.deletes, []);
+  assert.deepEqual(report.unmanaged, []);
+  assert.deepEqual(report.problems, []);
+  assert.deepEqual(report.counts, { adds: 3, changes: 0, deletes: 0, unmanaged: 0, unchanged: 0 });
+  // The scan is bounded and says so, so a partial table read is never
+  // presented as a complete one.
+  assert.ok(report.notes.some(note => /at most 10000 rows per table/.test(note)), JSON.stringify(report.notes));
+  assert.match(planSummary(report, INSTANCE), /unmanaged scan: at most 10000 rows per table/);
+  // Every request the preview made is a read: no upload, no tracker, no write.
+  assert.ok(transport.calls.length > 0);
+  assert.ok(transport.calls.every(call => call.method === 'READ'), JSON.stringify(transport.calls));
+});
+
+test('a plan compares the package values field by field and lists only real differences', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  instance.records[`sys_script/${SYS_ID_A}`].condition = 'active=false';
+  instance.records[`sys_script_include/${SYS_ID_B}`].script = `${SIMPLE_INCLUDE}// changed locally\n`;
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.equal(report.app_record, 'unchanged');
+  assert.deepEqual(report.adds, []);
+  assert.equal(report.changes.length, 2);
+  assert.equal(report.changes[0].table, 'sys_script');
+  assert.deepEqual(report.changes[0].fields, [
+    { field: 'condition', code: false, package_value: 'active=true', instance_value: 'active=false' },
+  ]);
+  // A script is compared as bytes; the report names the sizes and the offset
+  // rather than shipping the whole body into a diffable report.
+  const scriptChange = report.changes[1].fields.find(field => field.field === 'script');
+  assert.equal(scriptChange.code, true);
+  assert.equal(scriptChange.package_bytes, Buffer.byteLength(SIMPLE_INCLUDE, 'utf8'));
+  assert.ok(scriptChange.instance_bytes > scriptChange.package_bytes);
+  assert.equal(typeof scriptChange.first_difference_byte, 'number');
+  assert.equal(report.counts.unchanged, 1);
+});
+
+test('a packaged field the table does not expose is reported as unverified, never as a change', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // The fixture's row has no `condition` column, so the value cannot be compared.
+  delete instance.records[`sys_script/${SYS_ID_A}`].condition;
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.deepEqual(report.changes, []);
+  assert.deepEqual(report.unverified_fields, [
+    `sys_script/${SYS_ID_A} condition: not a column on this table`,
+  ]);
+  assert.equal(report.counts.unchanged, 3);
+  const summary = planSummary(report, INSTANCE);
+  assert.match(summary, /fields the instance does not expose \(1\):/);
+  assert.match(summary, /sys_script\/a{32} condition: not a column on this table/);
+});
+
+test('the same plan run twice with no local change produces an empty diff', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const first = await plan(project, transport);
+  const second = await plan(project, transport);
+
+  assert.deepEqual(first.adds, []);
+  assert.deepEqual(first.changes, []);
+  assert.deepEqual(first.unmanaged, []);
+  assert.deepEqual(second, first);
+  assert.match(planSummary(first, INSTANCE), /No changes: the instance holds exactly what this package carries\./);
+});
+
+test('a record created in the app scope outside the project is unmanaged and a deploy never deletes it', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // Another branch created this row in the same scope; the package does not carry it.
+  instance.scope = { sys_script: [{ sys_id: SYS_ID_A }, { sys_id: EXTRA_SYS_ID }] };
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.deepEqual(report.unmanaged, [{ table: 'sys_script', sys_id: EXTRA_SYS_ID }]);
+  assert.equal(report.counts.unmanaged, 1);
+  // Unmanaged is a report, never a plan problem: the plan exits 0.
+  assert.deepEqual(report.problems, []);
+  assert.match(planSummary(report, INSTANCE), /unmanaged sys_script\/c{32}/);
+
+  // A following deploy stays inside INSERT_OR_UPDATE and leaves the row alone.
+  const deployed = await deploy(project, transport);
+  assert.equal(deployed.records.verified, project.records.length);
+  assert.equal(transport.calls.some(call => call.method === 'DELETE'), false);
+  assert.ok(instance.scope.sys_script.some(row => row.sys_id === EXTRA_SYS_ID), 'the unmanaged row must still exist');
+});
+
+test('a table the scope scan cannot read is reported as unscanned, not as an empty result', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  instance.scopeErrors = {
+    sys_script: Object.assign(new Error('Invalid field sys_scope for table sys_script'), { status: 400 }),
+  };
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.deepEqual(report.unmanaged, []);
+  assert.equal(report.unscanned_tables.length, 1);
+  assert.equal(report.unscanned_tables[0].table, 'sys_script');
+  assert.equal(report.unscanned_tables[0].status, 400);
+  assert.match(report.unscanned_tables[0].reason, /Invalid field sys_scope/);
+  assert.deepEqual(report.problems, []);
+});
+
+test('a scope already owned by another application is a plan problem', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  instance.sys_app = { ...instance.sys_app, sys_id: 'f'.repeat(32) };
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.equal(report.app_record, 'conflict');
+  assert.equal(report.problems.length, 1);
+  assert.match(report.problems[0], /scope x_1_demo on the instance belongs to app f{32}/);
+  assert.match(report.problems[0], /refuses a scope that already exists/);
+});
+
+test('a packaged id that belongs to another scope on the instance is a plan problem', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  instance.records[`sys_script/${SYS_ID_A}`].sys_scope = 'e'.repeat(32);
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.equal(report.problems.length, 1);
+  assert.match(report.problems[0], new RegExp(`sys_script/${SYS_ID_A} belongs to scope e{32}`));
+});
+
+test('--plan runs the preview through the command, uploads nothing and carries the rerun', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({});
+  const app = commandApp(transport);
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--plan', '--json'], app);
+
+  assert.equal(reported.data.plan, true);
+  assert.equal(reported.data.written_to_instance, false);
+  assert.equal(reported.data.counts.adds, 3);
+  assert.match(reported.opts.summary, /adds 3, changes 0, deletes 0, unmanaged 0/);
+  assert.match(reported.opts.summary, /Nothing was written\./);
+  assert.equal(reported.data.next_commands.length, 1);
+  assert.match(reported.data.next_commands[0], /app deploy .*--yes/);
+  assert.equal(transport.calls.some(call => call.method === 'POST'), false);
+});
+
+test('--plan wins over --yes and still uploads nothing', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({});
+  await runDeploy(['deploy', '--dir', project.root, '--plan', '--yes', '--json'], commandApp(transport));
+  assert.equal(transport.calls.some(call => call.method === 'POST'), false);
+});
+
+test('a plan problem exits non-zero, and an unmanaged record does not', async t => {
+  const project = projectFor(t);
+  const previous = process.exitCode;
+  try {
+    const clean = fakeTransport({ instance: installedInstance(project) });
+    await runDeploy(['deploy', '--dir', project.root, '--plan', '--json'], commandApp(clean));
+    assert.notEqual(process.exitCode, 1, 'an empty plan must exit 0');
+
+    const instance = installedInstance(project);
+    instance.sys_app = { ...instance.sys_app, sys_id: 'f'.repeat(32) };
+    const conflicted = fakeTransport({ instance });
+    await runDeploy(['deploy', '--dir', project.root, '--plan', '--json'], commandApp(conflicted));
+    assert.equal(process.exitCode, 1);
+  } finally {
+    process.exitCode = previous;
+  }
+});
+
+test('a project that cannot be packaged fails the plan before reading the instance', async t => {
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML.replace('  version: 1.2.3\n', ''),
+  }));
+  const transport = fakeTransport({});
+  const project = readAppProject(root);
+  await assert.rejects(plan(project, transport), error => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /app\.version/);
+    return true;
+  });
+  assert.deepEqual(transport.calls, [], 'validation must not reach the instance');
+});
+
+test('the plan flag is a declared read-only invocation, not a mutation', async t => {
+  const { buildCLI } = await import('../src/cli.js');
+  const { collectCapabilities, operationOf } = await import('../src/capabilities.js');
+  const { isMutationCommand } = await import('../src/mutations.js');
+
+  // buildCLI constructs an App from the config, so point every config root at a
+  // temporary directory: this test reads capability declarations, never a
+  // developer's profiles.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-plan-capabilities-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const saved = {
+    HOME: process.env.HOME,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    JSN_DATA_HOME: process.env.JSN_DATA_HOME,
+  };
+  process.env.HOME = home;
+  process.env.XDG_CONFIG_HOME = path.join(home, 'config');
+  process.env.JSN_DATA_HOME = path.join(home, 'data');
+  try {
+    buildCLI([]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  assert.deepEqual(collectCapabilities().get('app').mutationReadOnlyFlags, { deploy: ['plan'] });
+  assert.equal(isMutationCommand({ _: ['app', 'deploy'], plan: true }), false);
+  assert.equal(isMutationCommand({ _: ['app', 'deploy'], plan: false }), true);
+  assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
+  // The preference guard must not classify a preview as a write. `deploy` has
+  // no preference verb of its own, so pin the mechanism on a synthetic map:
+  // without the flag it classifies, with it the invocation writes nothing.
+  const caps = new Map([['app', {
+    mutationSubcommands: ['deploy'],
+    operations: { deploy: 'create' },
+    mutationReadOnlyFlags: { deploy: ['plan'] },
+  }]]);
+  assert.equal(operationOf({ _: ['app', 'deploy'], plan: true }, caps), null);
+  assert.equal(operationOf({ _: ['app', 'deploy'] }, caps), 'create');
+});
+
+// ── the plan against a loopback instance, on a read-only profile ────────
+
+/**
+ * A loopback Table API holding `rows` per table, and nothing else.
+ *
+ * Any request that is not a GET and not the basic-auth session bootstrap is
+ * answered 405, so a plan that tried to upload, poll a tracker or write would
+ * fail the run instead of quietly succeeding.
+ */
+async function loopbackInstance(t, rows, profile = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-plan-'));
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    requests.push({ method: request.method, path: url.pathname, query: Object.fromEntries(url.searchParams) });
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'POST' && url.pathname === '/angular.do') {
+      response.setHeader('x-usertoken-response', 'synthetic-session-token');
+      response.end('{}');
+      return;
+    }
+    if (request.method !== 'GET') {
+      response.statusCode = 405;
+      response.end('{"error":{"message":"fixture refuses every write"}}');
+      return;
+    }
+    const prefix = '/api/now/table/';
+    if (!url.pathname.startsWith(prefix)) {
+      response.statusCode = 404;
+      response.end('{"error":{"message":"not a table read"}}');
+      return;
+    }
+    const table = url.pathname.slice(prefix.length);
+    if (!rows[table]) {
+      response.statusCode = 404;
+      response.end('{"error":{"message":"no such table"}}');
+      return;
+    }
+    const query = url.searchParams.get('sysparm_query') || '';
+    const limit = Number(url.searchParams.get('sysparm_limit') || '20');
+    const matched = rows[table].filter(row => query.split('^').filter(Boolean).every((clause) => {
+      const [field, ...value] = clause.split('=');
+      return String(row[field] ?? '') === value.join('=');
+    })).slice(0, limit);
+    response.end(JSON.stringify({ result: matched }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  fs.mkdirSync(path.join(root, 'servicenow'));
+  fs.writeFileSync(path.join(root, 'servicenow/config.json'), JSON.stringify({
+    default_profile: 'fixture',
+    profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', ...profile } },
+  }));
+  const env = {
+    ...process.env,
+    HOME: root,
+    XDG_CONFIG_HOME: root,
+    XDG_CACHE_HOME: path.join(root, 'cache'),
+    JSN_DATA_HOME: path.join(root, 'data'),
+    SN_USERNAME: 'fixture',
+    SN_PASSWORD: 'fixture-secret',
+    JSN_NO_HEADER: '1',
+    JSN_NO_PROMPTS: '1',
+    JSN_NO_VERSION_CHECK: '1',
+    JSN_NO_SKILL_CHECK: '1',
+    JSN_NO_DOCS_CHECK: '1',
+    CI: '1',
+  };
+  for (const key of Object.keys(env)) if (/PROXY|^NODE_OPTIONS$|^SERVICENOW_/i.test(key)) delete env[key];
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const run = args => new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args, '--profile', 'fixture', '--json'], { cwd: path.resolve('.'), env });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', status => {
+      let json; try { json = JSON.parse(stdout); } catch { /* asserted by the caller */ }
+      resolve({ status, stdout, stderr, json });
+    });
+  });
+  return { requests, run };
+}
+
+test('a read-only profile runs the plan against a real scope, twice, with GET-only traffic', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  const rows = {
+    sys_app: [instance.sys_app],
+    sys_script: [instance.records[`sys_script/${SYS_ID_A}`], { sys_id: EXTRA_SYS_ID, sys_scope: APP_SYS_ID }],
+    sys_script_include: [instance.records[`sys_script_include/${SYS_ID_B}`]],
+  };
+  const fixtureInstance = await loopbackInstance(t, rows, { read_only: true });
+
+  const first = await fixtureInstance.run(['app', 'deploy', '--dir', project.root, '--plan']);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.equal(first.json.ok, true);
+  const planData = first.json.data;
+  assert.equal(planData.plan, true);
+  assert.equal(planData.written_to_instance, false);
+  assert.deepEqual(planData.adds, []);
+  assert.deepEqual(planData.changes, []);
+  assert.deepEqual(planData.deletes, []);
+  assert.deepEqual(planData.unmanaged, [{ table: 'sys_script', sys_id: EXTRA_SYS_ID }]);
+  assert.deepEqual(planData.problems, []);
+
+  // The same plan twice is byte-identical JSON: diffable in CI.
+  const second = await fixtureInstance.run(['app', 'deploy', '--dir', project.root, '--plan']);
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.deepEqual(second.json.data, planData);
+
+  // A read-only profile only ever produced table GETs (plus the auth bootstrap).
+  assert.ok(fixtureInstance.requests.length > 0);
+  assert.ok(fixtureInstance.requests.every(call => call.method === 'GET' || call.path === '/angular.do'),
+    JSON.stringify(fixtureInstance.requests));
+  assert.equal(fixtureInstance.requests.some(call => call.path === '/sn_appclient_upload_processor.do'), false);
+
+  // The same profile still refuses the install itself.
+  const install = await fixtureInstance.run(['app', 'deploy', '--dir', project.root, '--yes']);
+  assert.equal(install.status, 1, install.stdout + install.stderr);
+  assert.equal(install.json.code, 'read_only');
+  assert.equal(fixtureInstance.requests.some(call => call.path === '/sn_appclient_upload_processor.do'), false);
 });
