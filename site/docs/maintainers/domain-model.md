@@ -386,7 +386,8 @@ files require explicit `--overwrite`. Results use the normal output envelope.
 
 ## Command discovery
 
-`jsn discover` searches the live command registrations used for dispatch. Root
+`jsn discover` searches the live command registrations used for dispatch. The
+words typed after it are one query, quoted or not, as in `jsn docs`. Root
 names, aliases, descriptions and child help paths are derived from the command
 tree. Factory-built commands additionally expose their actual table/default
 column configuration and supported view benefits through optional `discovery`

@@ -870,7 +870,7 @@ Tracking: #320 / #328. The skill integration is a separate change.
 
 ### Discovery contract
 
-`jsn discover [query]` matches words against live registered names, aliases,
+`jsn discover [query..]` matches words against live registered names, aliases,
 descriptions, child action descriptions, and optional command-owned metadata.
 `--table` selects an exact configured table and, in `data.results` without
 search words, a table that a family declares it queries. An unknown/custom
