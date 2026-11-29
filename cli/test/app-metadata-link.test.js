@@ -54,9 +54,9 @@ function undecidedProject(t) {
   const root = writeAppProject(t, happyProjectSpec({
     appYaml: PACKAGE_APP_YAML,
     records: {
-      'sys_ui_policy/unreviewed': {
+      'x_demo_undecided/unreviewed': {
         sys_id: GROUP_ID,
-        table: 'sys_ui_policy',
+        table: 'x_demo_undecided',
         fields: { short_description: 'Not yet decided' },
       },
     },
@@ -209,7 +209,7 @@ test('a data-table record ships as a sys_metadata_link whose payload is the unch
 test('an undecided table is wrapped and its default is surfaced once in the build result', (t) => {
   const { project } = undecidedProject(t);
   const { entries, warnings } = buildAppPackage(project, { now: NOW });
-  const record = project.records.find(item => item.table === 'sys_ui_policy');
+  const record = project.records.find(item => item.table === 'x_demo_undecided');
 
   assert.deepEqual(entries.map(item => item.name), [
     '/package_inventory.csv',
@@ -218,11 +218,11 @@ test('an undecided table is wrapped and its default is surfaced once in the buil
     `/update/sys_script_include_${SYS_ID_B}.xml`,
     `/${metadataLinkXmlPath(record)}`,
   ]);
-  assert.deepEqual(warnings, [defaultWrappedWarning('sys_ui_policy')]);
+  assert.deepEqual(warnings, [defaultWrappedWarning('x_demo_undecided')]);
 
   const doc = parseXml(entryFor(entries, metadataLinkXmlPath(record)));
   assert.equal(doc.values.directory, 'update');
-  assert.equal(doc.values.tablename, 'sys_ui_policy');
+  assert.equal(doc.values.tablename, 'x_demo_undecided');
   assert.equal(doc.values.sys_name, GROUP_ID, 'no name/title/sys_name field falls back to the id');
 });
 
@@ -293,12 +293,12 @@ test('jsn app build reports a defaulted wrapping decision in JSON and in the sum
   assert.equal(json.status, 0, json.stderr);
   const envelope = JSON.parse(json.stdout);
   assert.equal(envelope.ok, true);
-  assert.deepEqual(envelope.data.warnings, [defaultWrappedWarning('sys_ui_policy')]);
+  assert.deepEqual(envelope.data.warnings, [defaultWrappedWarning('x_demo_undecided')]);
 
   const text = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
     '--out', path.join(outDir, 'demo.zip'), '--format', 'styled'], { encoding: 'utf8', timeout: 30000, env });
   assert.equal(text.status, 0, text.stderr);
   // A pipe defaults to the JSON envelope; `styled` is the human summary path.
   const plain = text.stdout.split(String.fromCharCode(27)).join('').replace(/\[[0-9;]*m/g, '');
-  assert.match(plain, /warning: table "sys_ui_policy": no per-table wrapping decision/);
+  assert.match(plain, /warning: table "x_demo_undecided": no per-table wrapping decision/);
 });

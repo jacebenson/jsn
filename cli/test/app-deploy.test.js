@@ -63,6 +63,10 @@ const FORM_HTML = '<html><form action="/sys_upload.do" method="post">'
 const DICTIONARY = {
   sys_script: { name: 'string', active: 'boolean', order: 'integer', condition: 'string', script: 'script' },
   sys_script_include: { name: 'string', api_name: 'string', script: 'script' },
+  // A grouped project carries these too, and the deploy validates every record
+  // it packages, children included.
+  sys_ui_policy: { short_description: 'string', table: 'string', active: 'boolean' },
+  sys_ui_policy_action: { field: 'string', ui_policy: 'reference', visible: 'boolean' },
 };
 
 function projectFor(t, overrides = {}) {

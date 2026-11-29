@@ -107,6 +107,28 @@ const METADATA_LINK_TABLES = Object.freeze({
     'Roles are application metadata (unlike the assignment tables under them); an upgrade reapplies the role row itself.',
     `${SDK_TABLES}/sys_user_role.now.js: extends 'sys_metadata'`),
 
+  // The tables issue #764 groups into an install unit are metadata in the
+  // platform's own terms: they are customization records that appear in an
+  // update set under their own update name, which is what `sys_metadata`
+  // membership means. Two of them are confirmed in the SDK's generated table
+  // definitions; the two UI Policy tables are absent from SDK 4.14.3, so their
+  // entry says so rather than pretending to a source it does not have.
+  sys_security_acl_role: entry(METADATA,
+    'ACL required-role rows are customization records with their own update name, so an upgrade reapplies them without a snapshot.',
+    `${SDK_TABLES}/sys_security_acl_role.now.js: extends 'sys_metadata'`),
+  sys_dictionary_override: entry(METADATA,
+    'Dictionary overrides are customization records with their own update name, so an upgrade reapplies them without a snapshot.',
+    `${SDK_TABLES}/sys_dictionary_override.now.js: extends 'sys_metadata'`),
+  sys_ui_policy: entry(METADATA,
+    'UI policies are customization records tracked by the platform as application metadata.',
+    `${SDK_TABLES}/ has no sys_ui_policy.now.js in 4.14.3; classified from the platform record `
+      + '(a UI policy carries sys_update_name and ships in update sets as customization). '
+      + 'Pending a live confirmation.'),
+  sys_ui_policy_action: entry(METADATA,
+    'UI policy actions are customization records tracked with their policy as application metadata.',
+    `${SDK_TABLES}/ has no sys_ui_policy_action.now.js in 4.14.3; classified from the platform record `
+      + '(the action carries its own sys_update_name and ships as customization). Pending a live confirmation.'),
+
   sys_choice: entry(WRAPPED,
     'sys_choice is not a sys_metadata descendant, so a bare choice row is skipped by an upgrade; its snapshot is what the app carries.',
     'cli/src/command-families.js (choices capability): "sys_choice is not a sys_metadata descendant"; '

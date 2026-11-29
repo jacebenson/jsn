@@ -1269,5 +1269,5 @@ test('the build summary counts a child as a record and as its own entry', (t) =>
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
     '--out', out, '--styled'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /\(2 records, 4 entries, \d+ bytes\)/);
+  assert.match(run.stdout, /\(2 records, 0 deletes, 4 entries, \d+ bytes\)/);
 });
