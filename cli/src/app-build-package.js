@@ -220,7 +220,11 @@ export function recordVerificationFields(record, app) {
   const fields = [
     { name: 'sys_id', value: String(record.sys_id) },
     { name: 'sys_scope', value: String(packageAppSysId(app)) },
-    { name: 'sys_update_name', value: `${record.table}_${record.sys_id}` },
+    // Platform bookkeeping: an instance recomputes this on update (for
+    // sys_dictionary it becomes <table>_<element>), so comparing it against the
+    // value the package carried reports a disagreement on every redeploy of an
+    // unchanged project. It stays in the payload and out of the comparison.
+    { name: 'sys_update_name', value: `${record.table}_${record.sys_id}`, verify: false },
   ];
   for (const [name, value] of Object.entries(record.fields ?? {})) {
     if (name === 'sys_id' || RESERVED_RECORD_FIELDS.includes(name)) continue; // emitted once, from the identity

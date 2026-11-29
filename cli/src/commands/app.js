@@ -115,7 +115,7 @@ export function appCmd(wrap) {
           .epilogue('Local only: reads app.yaml, records/ and code/, writes one file, and never contacts an instance.\n'
             + 'A record is records/<table>/<slug>.json, or one .js file whose script is the code above its default export.\n'
             + 'update-set: promote with jsn updatesets import, then preview and commit.\n'
-            + 'package: install the zip on the target instance (Application Manager → Install from file).\n'
+            + 'package: install the zip with jsn app deploy, or Application Manager → Install from file.\n'
             + 'Example: jsn app build --dir . --out My-App.xml --backend update-set'),
         handler: wrap(async (argv, app) => {
           // The backend is a decision about how the project ships. A name this
@@ -265,6 +265,14 @@ export function appCmd(wrap) {
           });
 
           const appRecordCommand = `jsn records get sys_app ${quoteShellArg(report.sys_id)}`;
+          const unverified = Array.isArray(report.unverified_fields) ? report.unverified_fields : [];
+          // Every record can verify while individual fields could not be read back,
+          // so "exactly what was uploaded" is only honest when nothing was skipped.
+          const verdict = report.records.verified !== report.records.total
+            ? 'Readback did not match what was uploaded.'
+            : unverified.length
+              ? 'Readback matched every field the instance exposes; the fields above could not be compared.'
+              : 'The instance holds exactly what was uploaded.';
           app.ok({
             ...report,
             next_commands: [appRecordCommand],
@@ -274,9 +282,11 @@ export function appCmd(wrap) {
               + `  uploaded ${report.bytes} bytes (${report.entries} entries), `
               + `tracker ${report.tracker.label}${report.tracker.percent_complete ? ` (${report.tracker.percent_complete}%)` : ''}\n`
               + `  records verified ${report.records.verified}/${report.records.total}\n`
-              + (report.records.verified === report.records.total
-                ? 'The instance holds exactly what was uploaded.'
-                : 'Readback did not match what was uploaded.'),
+              + (unverified.length
+                ? `  fields the instance does not expose (${unverified.length}):\n`
+                  + unverified.map(line => `    ${line}`).join('\n') + '\n'
+                : '')
+              + verdict,
             breadcrumbs: [
               { action: 'records', cmd: appRecordCommand, description: 'Read the installed application record' },
             ],

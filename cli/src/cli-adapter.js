@@ -2,9 +2,29 @@ import { parseArgs } from 'node:util';
 import process from 'node:process';
 import { renderSubcommandHelp } from './help.js';
 import { resolveDocLink } from './docs-links.js';
+import { collectCapabilities } from './capabilities.js';
+import { isMutationCommand } from './mutations.js';
+import { MUTATION_CONTEXT_HELP } from './customization-guidance.js';
 
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const names = (x) => typeof x === 'string' ? [x] : (x || []);
+
+/**
+ * Whether this exact command path can require capture context.
+ *
+ * Mirrors needsMutationContext() without a parsed argv: help is rendered for
+ * the resolved command path, before a flag like `--method GET` is known, so the
+ * page states the requirement for writes rather than deciding per invocation.
+ */
+function requiresMutationContext(path) {
+  if (!path.length) return false;
+  const caps = collectCapabilities().get(path[0]) || {};
+  // Operational writes are not customizations and never ask for a capture set.
+  if (caps.mutationContext === 'operational') return false;
+  if (!isMutationCommand({ _: path })) return false;
+  const exempt = caps.mutationContextExemptSubcommands || [];
+  return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
+}
 // Query shorthand belongs only to commands that declare the query option.
 const optionSpec = (name, config = {}) => ({ ...config, name,
   ...(name === 'query' ? { alias: [...new Set([...names(config.alias), 'q'])] } : {}),
@@ -482,8 +502,13 @@ export class LocalCLI {
    * it, and a family with no migrated guide gains no invented URL.
    */
   _docsEpilogue(node, path) {
-    const base = typeof node.epilogueText === 'function'
+    let base = typeof node.epilogueText === 'function'
       ? node.epilogueText(this.parseGlobalOptions(this.args) || {}) : node.epilogueText;
+    // The intent flags are global, so they never appear in a command's own
+    // Options list. A command whose write needs them says so on its page.
+    if (requiresMutationContext(path)) {
+      base = base ? `${base}\n\n${MUTATION_CONTEXT_HELP}` : MUTATION_CONTEXT_HELP;
+    }
     const link = path.length ? resolveDocLink(path[0]) : null;
     if (!link || (base && base.includes(link))) return base;
     const line = `Documentation: ${link}`;
