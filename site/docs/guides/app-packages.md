@@ -2,16 +2,75 @@
 title: App packages
 ---
 
-Build a local app project into a package and install it on an instance without guessing why the install failed.
+Start an app project locally, bring an existing application down into it, then build it into a package and install that package without guessing why the install failed.
 
 ## What this covers
 
-`jsn app build --backend package` writes one native app-package zip from an
-`app.yaml` project. `jsn app deploy` installs that package, waits for the install
-tracker, and reads the application and every packaged record back.
+`jsn app init` creates a project. `jsn app pull` fills it from an application
+that already exists on an instance. `jsn app build --backend package` writes one
+native app-package zip from that project. `jsn app deploy` installs the package,
+waits for the install tracker, and reads the application and every packaged
+record back.
 
-Four things decide whether that install succeeds. Three of them are silent until
-the install fails, so check them before naming a scope.
+## Starting a project
+
+```sh
+# A scoped application: name the scope and the application sys_id.
+jsn app init --dir ./my-app --name "My App" --scope x_1234_my_app --sys-id <32 hex>
+
+# Global is an explicit target. It is never inferred from the directory.
+jsn app init --dir ./my-app --name "Global Work" --scope global
+```
+
+`init` writes `app.yaml`, `records/` and `code/`. It never contacts an instance:
+creating the configuration does not create an application, and no directory
+placement decides the scope. A scoped project must name the application `sys_id`
+the instance holds. If you do not have it, pull the application you already have
+instead of inventing one.
+
+## Bringing an existing application down
+
+```sh
+jsn app pull x_1234_my_app --dir ./my-app
+```
+
+`pull` is read-only on the instance: every request is a GET, and only the local
+project is written. It reads the application's `sys_metadata` rows, then reads
+each record from its own table. Platform columns (`sys_*`, `api_name`) are
+stripped, `script` and `javascript` columns are lifted into
+`code/<table>/<slug>.<field>.js`, and every other value stays a field.
+
+What it reports, rather than assumes:
+
+- `records` is the pulled inventory: `records.total` and `records.by_table` count
+  what the project now holds. `code_files` is a separate count of lifted code
+  files, not part of the record total. Neither says what changed on disk.
+- `written`, `removed` and `unchanged` are the comparison result, so use those to
+  see the effect of a pull, not the inventory counts.
+- `excluded.business_data_tables` names the application's own data tables. A
+  project holds application metadata and code, not the application's records.
+- `excluded.unreadable` lists records this account could not read. The pull
+  refuses rather than writing a project that claims a completeness it does not
+  have; `--partial` accepts the gap deliberately.
+- `hidden_fields` names columns the account cannot read, so an empty value in
+  the project is never mistaken for an empty value on the instance.
+- `excluded.not_representable` names application-row fields `app.yaml` cannot
+  carry.
+
+A second pull of an unchanged application writes nothing: files are compared
+byte-for-byte before they are replaced. A local edit that was never uploaded
+blocks the pull by name, and `--force` replaces the project deliberately
+(restoring the instance bytes and removing records the application no longer
+has). `--dry-run` reports all of the above and writes nothing.
+
+An application linked to a repository that also holds captured update versions
+is refused (KB0715422): jsn will not guess which deployment model is the source
+of truth.
+
+## Four things decide whether an install succeeds
+
+Three of them are silent until the install fails, so check them before naming a
+scope.
 
 ## 1. The scope prefix must match the instance's company code
 
@@ -171,19 +230,30 @@ JSON form is safe to diff in CI.
 # 1. Check the instance's company code and name the scope to match.
 jsn properties show glide.appcreator.company.code
 
-# 2. Build the package locally. Nothing is uploaded.
-jsn app build --dir . --backend package
+# 2. Start from an application that already exists, or create the project.
+jsn app pull x_8821_my_app --dir ./my-app
+# or: jsn app init --dir ./my-app --name "My App" --scope x_8821_my_app --sys-id <32 hex>
 
-# 3. Preview the install. Nothing is uploaded and nothing is written.
-jsn app deploy --dir . --profile dev --plan
+# 3. Build the package locally. Nothing is uploaded.
+jsn app build --dir ./my-app --backend package
 
-# 4. Install it. This writes to the instance.
-jsn app deploy --dir . --profile dev --yes
+# 4. Preview the install. Nothing is uploaded and nothing is written.
+jsn app deploy --dir ./my-app --profile dev --plan
 
-# 5. Read the installed application record.
-jsn records get sys_app <sys_id>
+# 5. Install it. This writes to the instance.
+jsn app deploy --dir ./my-app --profile dev --yes
+
+# 6. Read the installed application record and pull it back to compare, both
+#    on the same instance the deploy used.
+jsn records get sys_app <sys_id> --profile dev
+jsn app pull x_8821_my_app --dir ./my-app --profile dev
 ```
 
+The last pull is the round trip's own check: an unchanged application writes
+nothing, so any file it lists is a difference between the project and the
+instance.
+
+`jsn app init` and `jsn app pull` write only to the local project, and
 `jsn app build` never contacts an instance. `jsn app deploy --plan` reads the
 target and writes nothing, so it runs on a read-only profile. A real
 `jsn app deploy` requires a write-enabled profile and `--yes` to confirm the

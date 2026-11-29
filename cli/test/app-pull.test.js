@@ -1,0 +1,615 @@
+// `jsn app pull` — an application downloaded into a record-format v1 project (#761).
+//
+// Every case uses a fake instance: a table map plus the two SDK reads the pull
+// makes. Nothing here opens a socket, and the read-only guarantee is asserted on
+// the call log (no create, update, delete or raw request is ever made).
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { yargs } from '../src/cli-adapter.js';
+import { appCmd } from '../src/commands/app.js';
+import { readAppProject } from '../src/app-project.js';
+import { SDKClient } from '../src/sdk.js';
+import {
+  applyProjectPlan, compareProjectPlan, isStrippedField, planProjectFiles,
+  pullApplication, readAll, readMetadataRecords, resolveApplication, splitRecordFields,
+} from '../src/app-pull.js';
+
+const APP = 'd'.repeat(32);
+const INCLUDE = 'a'.repeat(32);
+const DICTIONARY = 'b'.repeat(32);
+const DELETED = 'c'.repeat(32);
+const INSTANCE = 'https://dev00000.service-now.com';
+const SCRIPT = 'var DemoUtils = Class.create();\nDemoUtils.prototype.ping = function () {\n  return "pong";\n};\n';
+
+/** A row the pull reads with display values: `_display` overrides a cell's display text. */
+function row(values) {
+  return { ...values };
+}
+
+function wrapCell(value, display) {
+  return { value: value === undefined ? '' : String(value), display_value: display === undefined ? String(value ?? '') : display };
+}
+
+/**
+ * A fake instance: tables of rows, answered for the `=`/`IN` queries the pull
+ * builds. `counts` forces an aggregate answer that disagrees with the rows.
+ */
+function fakeInstance({ tables = {}, counts = {}, fail = {} } = {}) {
+  const calls = [];
+  const matches = (record, query) => String(query || '').split('^').every((clause) => {
+    if (!clause || clause.startsWith('ORDERBY')) return true;
+    const valueOf = name => {
+      const value = record[name];
+      return value && typeof value === 'object' ? value.value : value;
+    };
+    const inMatch = clause.match(/^([A-Za-z_][A-Za-z0-9_]*)IN(.+)$/);
+    if (inMatch) {
+      const [, name, list] = inMatch;
+      return list.split(',').includes(String(valueOf(name) ?? ''));
+    }
+    const [field, expression] = clause.split('=');
+    if (expression === undefined) return true;
+    return String(valueOf(field) ?? '') === expression;
+  });
+
+  const sdk = {
+    calls,
+    async listStrict(table, params) {
+      const query = params.get('sysparm_query') || '';
+      const display = params.get('sysparm_display_value');
+      calls.push({ method: 'listStrict', table, query, display });
+      if (fail[table]) throw new Error(fail[table]);
+      const rows = (tables[table] || []).filter(record => matches(record, query));
+      return rows.map((record) => {
+        if (display !== 'all') return { ...record };
+        const shaped = {};
+        for (const [field, value] of Object.entries(record)) {
+          if (field.startsWith('_')) continue;
+          shaped[field] = wrapCell(value, record._display?.[field]);
+        }
+        return shaped;
+      });
+    },
+    async aggregateCount(table, query) {
+      calls.push({ method: 'aggregateCount', table, query });
+      if (counts[table] !== undefined) return counts[table];
+      if (fail[table]) throw new Error(fail[table]);
+      return (tables[table] || []).filter(record => matches(record, query)).length;
+    },
+    async get() { throw new Error('the pull must not read through get'); },
+    async create() { throw new Error('the pull must not create'); },
+    async update() { throw new Error('the pull must not update'); },
+    async delete() { throw new Error('the pull must not delete'); },
+  };
+  return sdk;
+}
+
+/** The instance the happy-path tests pull. */
+function demoInstance(overrides = {}) {
+  return fakeInstance({
+    tables: {
+      sys_app: [
+        { sys_id: APP, name: 'Demo App', scope: 'x_1_demo', version: '1.2.3', short_description: 'A demo application', user_role: 'x_1_demo_user' },
+      ],
+      sys_repo_config: [],
+      sys_metadata: [
+        { sys_id: INCLUDE, sys_scope: APP, sys_class_name: 'sys_script_include', sys_update_name: `sys_script_include_${INCLUDE}`, sys_name: 'DemoUtils' },
+        { sys_id: DICTIONARY, sys_scope: APP, sys_class_name: 'sys_dictionary', sys_update_name: `sys_dictionary_${DICTIONARY}`, sys_name: 'x_1_demo_cfg.name' },
+        { sys_id: DELETED, sys_scope: APP, sys_class_name: 'sys_metadata_delete', sys_update_name: `sys_script_include_${DELETED}`, sys_name: 'Gone' },
+      ],
+      sys_db_object: [
+        { sys_scope: APP, name: 'x_1_demo_cfg', super_class: '', _display: { super_class: '' } },
+      ],
+      sys_dictionary: [
+        { name: 'sys_script_include', element: 'script', internal_type: 'script_plain' },
+        { name: 'sys_script_include', element: 'name', internal_type: 'string' },
+        { name: 'sys_dictionary', element: 'name', internal_type: 'string' },
+        { name: 'sys_dictionary', element: 'element', internal_type: 'string' },
+        { name: 'sys_dictionary', element: 'calculation', internal_type: 'script' },
+      ],
+      sys_script_include: [
+        {
+          sys_id: INCLUDE,
+          name: 'DemoUtils',
+          active: 'true',
+          access: 'package_private',
+          script: SCRIPT,
+          sys_scope: APP,
+          sys_package: 'p'.repeat(32),
+          sys_update_name: `sys_script_include_${INCLUDE}`,
+          sys_created_on: '2026-01-01 00:00:00',
+          sys_updated_on: '2026-01-02 00:00:00',
+          sys_mod_count: '4',
+          api_name: 'x_1_demo.DemoUtils',
+        },
+      ],
+      ...overrides.tables,
+    },
+    counts: overrides.counts,
+    fail: overrides.fail,
+  });
+}
+
+// The dictionary row and the dictionary *table* share a key in the map above;
+// the record row lives in sys_dictionary_rows so the two reads stay separate.
+function instance(overrides = {}) {
+  const sdk = demoInstance(overrides);
+  // A sys_dictionary record read: sys_id=<DICTIONARY> returns the row itself.
+  const dictionaryRecords = [row({
+    sys_id: DICTIONARY,
+    name: 'x_1_demo_cfg',
+    element: 'name',
+    internal_type: 'string',
+    column_label: 'Name',
+    active: 'true',
+    max_length: '40',
+    sys_scope: APP,
+  })];
+  const original = sdk.listStrict.bind(sdk);
+  sdk.listStrict = async (table, params) => {
+    const query = params.get('sysparm_query') || '';
+    // Dictionary *definitions* are read with nameIN…; the record read is sys_id=…
+    if (table === 'sys_dictionary' && query.startsWith('sys_id=')) {
+      sdk.calls.push({ method: 'listStrict', table, query, display: params.get('sysparm_display_value') });
+      return dictionaryRecords.map((record) => {
+        const shaped = {};
+        for (const [field, value] of Object.entries(record)) shaped[field] = wrapCell(value);
+        return shaped;
+      });
+    }
+    return original(table, params);
+  };
+  return sdk;
+}
+
+function tempDir(t, label) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jsn-app-pull-${label}-`));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('strips only the platform’s own columns', () => {
+  for (const field of ['sys_id', 'sys_scope', 'sys_update_name', 'sys_created_on', 'sys_tags', 'api_name', '_context']) {
+    assert.equal(isStrippedField(field), true, `${field} is the platform's`);
+  }
+  for (const field of ['name', 'script', 'element', 'active', 'internal_type']) {
+    assert.equal(isStrippedField(field), false, `${field} is authored`);
+  }
+});
+
+test('a record splits into fields and lifted code by dictionary type', () => {
+  const types = new Map([
+    ['sys_script_include.script', 'script_plain'],
+    ['sys_script_include.name', 'string'],
+  ]);
+  const split = splitRecordFields('sys_script_include', {
+    sys_id: INCLUDE,
+    name: 'DemoUtils',
+    script: SCRIPT,
+    active: 'true',
+    empty_value: '',
+  }, types);
+
+  assert.deepEqual(split.fields, { name: 'DemoUtils', active: 'true' });
+  assert.deepEqual(split.code, { script: SCRIPT });
+});
+
+test('an empty script is kept: the column exists and holds nothing', () => {
+  const types = new Map([['sys_dictionary.calculation', 'script']]);
+  const split = splitRecordFields('sys_dictionary', {
+    name: 'x_1_demo_cfg',
+    element: 'name',
+    calculation: '',
+    internal_type: 'string',
+  }, types);
+
+  assert.deepEqual(split.code, { calculation: '' }, 'the empty script is a value, not an absence');
+  assert.deepEqual(split.fields, { name: 'x_1_demo_cfg', element: 'name', internal_type: 'string' },
+    'empty metadata fields are still skipped');
+});
+
+test('an inherited script column is still lifted, by its element name', () => {
+  const split = splitRecordFields('sys_ui_action', { name: 'Do', client_script: 'function () {}' }, new Map());
+  assert.deepEqual(split.code, { client_script: 'function () {}' });
+  assert.deepEqual(split.fields, { name: 'Do' });
+});
+
+test('the application resolves by scope and reports an ambiguous name', async () => {
+  const sdk = instance();
+  const app = await resolveApplication(sdk, 'x_1_demo');
+  assert.equal(app.sys_id, APP);
+  assert.equal(app.name, 'Demo App');
+  assert.equal(app.version, '1.2.3');
+
+  const ambiguous = fakeInstance({
+    tables: {
+      sys_app: [
+        { sys_id: APP, name: 'Shared', scope: 'global' },
+        { sys_id: 'f'.repeat(32), name: 'Shared', scope: 'x_2_shared' },
+      ],
+    },
+  });
+  await assert.rejects(resolveApplication(ambiguous, 'Shared'), (error) => {
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /matches 2 applications/);
+    return true;
+  });
+});
+
+test('an identifier that would change the query is refused, not escaped', async () => {
+  await assert.rejects(resolveApplication(fakeInstance(), 'x_1_demo,global'), (error) => {
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /Unsafe identifier/);
+    return true;
+  });
+});
+
+test('a short read is an error, not an inventory', async () => {
+  const sdk = fakeInstance({ tables: { sys_metadata: [] }, counts: { sys_metadata: 5 } });
+  await assert.rejects(
+    readAll(sdk, 'sys_metadata', { query: 'sys_scope=global', fields: 'sys_id' }),
+    (error) => {
+      assert.equal(error.code, 'api_error');
+      assert.match(error.message, /counted 5 sys_metadata rows/);
+      return true;
+    });
+});
+
+test('deleted metadata rows are counted, not pulled', async () => {
+  const sdk = instance();
+  const metadata = await readMetadataRecords(sdk, APP);
+  assert.equal(metadata.records.length, 2);
+  assert.equal(metadata.deleted, 1);
+  assert.deepEqual(metadata.records.map(entry => entry.table).sort(), ['sys_dictionary', 'sys_script_include']);
+});
+
+test('a pull reads every record and reports what it cannot represent', async () => {
+  const sdk = instance();
+  const model = await pullApplication(sdk, 'x_1_demo');
+
+  assert.equal(model.app.sys_id, APP);
+  assert.equal(model.records.length, 2);
+  assert.deepEqual(model.metadata, { total: 3, counted: true, listed: 2, deleted: 1 });
+  assert.deepEqual(model.businessTables, ['x_1_demo_cfg']);
+  assert.deepEqual(model.unreadable, []);
+  assert.deepEqual(model.notRepresentable, ['user_role']);
+
+  const include = model.records.find(record => record.table === 'sys_script_include');
+  assert.deepEqual(include.fields, { name: 'DemoUtils', active: 'true', access: 'package_private' });
+  assert.deepEqual(include.code, { script: SCRIPT });
+
+  const dictionary = model.records.find(record => record.table === 'sys_dictionary');
+  assert.deepEqual(dictionary.fields, {
+    name: 'x_1_demo_cfg', element: 'name', internal_type: 'string', column_label: 'Name',
+    active: 'true', max_length: '40',
+  });
+  assert.deepEqual(dictionary.code, {});
+});
+
+test('a source-controlled application with captured updates is refused (KB0715422)', async () => {
+  const sdk = instance({
+    tables: { sys_repo_config: [{ sys_app: APP, sys_id: '1'.repeat(32), url: 'https://git.example/repo', current_branch: 'main' }] },
+    counts: { sys_update_version: 12 },
+  });
+  await assert.rejects(pullApplication(sdk, 'x_1_demo'), (error) => {
+    assert.equal(error.code, 'mixed_deployment');
+    assert.match(error.message, /KB0715422/);
+    assert.match(error.message, /git\.example/);
+    return true;
+  });
+});
+
+test('an unreadable record blocks the pull unless --partial is explicit', async () => {
+  const sdk = instance({ fail: { sys_script_include: 'ACL restricted' } });
+  await assert.rejects(pullApplication(sdk, 'x_1_demo'), (error) => {
+    assert.equal(error.code, 'unreadable_records');
+    assert.match(error.message, /sys_script_include/);
+    assert.match(error.hint, /--partial/);
+    return true;
+  });
+
+  const partial = instance({ fail: { sys_script_include: 'ACL restricted' } });
+  const model = await pullApplication(partial, 'x_1_demo', { allowPartial: true });
+  assert.equal(model.records.length, 1, 'the readable record is still written');
+  assert.equal(model.unreadable.length, 1);
+  assert.match(model.unreadable[0].reason, /ACL restricted/);
+});
+
+test('the plan is deterministic, with stable slugs and code paths', async () => {
+  const sdk = instance();
+  const model = await pullApplication(sdk, 'x_1_demo');
+  const first = planProjectFiles(model, { backend: 'package' });
+  const second = planProjectFiles(model, { backend: 'package' });
+
+  assert.deepEqual([...first.files.keys()].sort(), [
+    'code/sys_script_include/DemoUtils.script.js',
+    'records/sys_dictionary/x_1_demo_cfg.name.json',
+    'records/sys_script_include/DemoUtils.json',
+  ]);
+  for (const [location, contents] of first.files) {
+    assert.equal(second.files.get(location), contents, `${location} is byte-identical on a re-plan`);
+  }
+  const record = JSON.parse(first.files.get('records/sys_script_include/DemoUtils.json'));
+  assert.deepEqual(record, {
+    sys_id: INCLUDE,
+    table: 'sys_script_include',
+    fields: { access: 'package_private', active: 'true', name: 'DemoUtils' },
+    code: { script: 'code/sys_script_include/DemoUtils.script.js' },
+  });
+  assert.match(first.appYaml, /backend: package/);
+  assert.match(first.appYaml, new RegExp(`sys_id: ${APP}`));
+});
+
+test('two records with the same display name get distinct files, by identity', () => {
+  const model = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP, version: '1.0.0', description: '' },
+    records: [
+      { sys_id: INCLUDE, table: 'sys_ui_section', fields: { name: 'room' }, code: {} },
+      { sys_id: 'f'.repeat(32), table: 'sys_ui_section', fields: { name: 'room' }, code: {} },
+    ],
+  };
+  const plan = planProjectFiles(model);
+  const locations = [...plan.files.keys()].filter(location => location.startsWith('records/')).sort();
+  assert.deepEqual(locations, [
+    `records/sys_ui_section/room-${'f'.repeat(8)}.json`,
+    'records/sys_ui_section/room.json',
+  ]);
+});
+
+test('a name that differs only by case is still one file on a case-insensitive disk', () => {
+  const model = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP, version: '1.0.0', description: '' },
+    records: [
+      { sys_id: INCLUDE, table: 'sys_ui_section', fields: { name: 'Room' }, code: {} },
+      { sys_id: 'f'.repeat(32), table: 'sys_ui_section', fields: { name: 'room' }, code: {} },
+    ],
+  };
+  const plan = planProjectFiles(model);
+  const locations = [...plan.files.keys()].filter(location => location.startsWith('records/')).sort();
+  assert.equal(locations.length, 2);
+  assert.equal(new Set(locations.map(location => location.toLowerCase())).size, 2,
+    `case-only differences collide on macOS and Windows: ${locations.join(', ')}`);
+  assert.ok(locations.includes('records/sys_ui_section/Room.json'));
+  assert.ok(locations.includes(`records/sys_ui_section/room-${'f'.repeat(8)}.json`));
+});
+
+test('a fresh plan writes the project, and the second apply writes nothing', async (t) => {
+  const dir = tempDir(t, 'apply');
+  const sdk = instance();
+  const model = await pullApplication(sdk, 'x_1_demo');
+  const plan = planProjectFiles(model);
+
+  const first = applyProjectPlan(dir, plan);
+  assert.deepEqual(first.written.sort(), [
+    'app.yaml',
+    'code/sys_script_include/DemoUtils.script.js',
+    'records/sys_dictionary/x_1_demo_cfg.name.json',
+    'records/sys_script_include/DemoUtils.json',
+  ]);
+  assert.equal(first.unchanged, 0);
+
+  const project = readAppProject(dir);
+  assert.equal(project.app.scope, 'x_1_demo');
+  assert.equal(project.records.length, 2);
+  assert.equal(project.records.find(record => record.table === 'sys_script_include').code.script.text, SCRIPT);
+
+  const second = applyProjectPlan(dir, plan);
+  assert.deepEqual(second.written, []);
+  assert.equal(second.unchanged, 3);
+  assert.equal(second.removed.length, 0);
+});
+
+test('a local edit blocks the pull by name, and --force replaces it', async (t) => {
+  const dir = tempDir(t, 'local-edit');
+  const sdk = instance();
+  const model = await pullApplication(sdk, 'x_1_demo');
+  const plan = planProjectFiles(model);
+  applyProjectPlan(dir, plan);
+
+  const edited = path.join(dir, 'code/sys_script_include/DemoUtils.script.js');
+  fs.writeFileSync(edited, 'var DemoUtils = Class.create(); // local edit\n', 'utf8');
+  const extra = path.join(dir, 'records/sys_script_include/Extra.json');
+  fs.writeFileSync(extra, '{}\n', 'utf8');
+
+  const comparison = compareProjectPlan(dir, plan);
+  assert.deepEqual(comparison.edited, ['code/sys_script_include/DemoUtils.script.js']);
+  assert.deepEqual(comparison.extra, ['records/sys_script_include/Extra.json']);
+
+  assert.throws(() => applyProjectPlan(dir, plan), (error) => {
+    assert.equal(error.code, 'local_edits');
+    assert.match(error.message, /code\/sys_script_include\/DemoUtils\.script\.js/);
+    assert.match(error.message, /Extra\.json/);
+    assert.match(error.hint, /--force/);
+    return true;
+  });
+  assert.equal(fs.readFileSync(edited, 'utf8'), 'var DemoUtils = Class.create(); // local edit\n',
+    'the refused pull does not touch the local edit');
+
+  const forced = applyProjectPlan(dir, plan, { force: true });
+  assert.deepEqual(forced.written, ['code/sys_script_include/DemoUtils.script.js']);
+  assert.deepEqual(forced.removed, ['records/sys_script_include/Extra.json']);
+  assert.equal(forced.replaced, true);
+  assert.equal(fs.readFileSync(edited, 'utf8'), SCRIPT, 'the forced pull restores the instance bytes');
+  assert.equal(fs.existsSync(extra), false);
+});
+
+test('a dry run reports the plan and writes nothing', async (t) => {
+  const dir = tempDir(t, 'dry-run');
+  const sdk = instance();
+  const plan = planProjectFiles(await pullApplication(sdk, 'x_1_demo'));
+
+  const applied = applyProjectPlan(dir, plan, { dryRun: true });
+  assert.equal(applied.written.length, 4);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('a source-controlled application whose version count cannot be measured is refused', async () => {
+  const sdk = instance({
+    tables: { sys_repo_config: [{ sys_app: APP, sys_id: '1'.repeat(32), url: 'https://git.example/repo' }] },
+    fail: { sys_update_version: 'the Stats API is not readable' },
+  });
+  await assert.rejects(pullApplication(sdk, 'x_1_demo'), (error) => {
+    assert.equal(error.code, 'unverified_deployment');
+    assert.match(error.message, /could not be measured/);
+    assert.match(error.message, /KB0715422/);
+    return true;
+  });
+
+  // A measured zero is a confirmed answer, not an unknown one.
+  const zero = instance({
+    tables: { sys_repo_config: [{ sys_app: APP, sys_id: '1'.repeat(32), url: 'https://git.example/repo' }] },
+    counts: { sys_update_version: 0 },
+  });
+  const model = await pullApplication(zero, 'x_1_demo');
+  assert.equal(model.records.length, 2);
+});
+
+test('a local manifest change is a conflict, and --force replaces the manifest', async (t) => {
+  const dir = tempDir(t, 'manifest');
+  const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'));
+  applyProjectPlan(dir, plan);
+
+  const manifest = path.join(dir, 'app.yaml');
+  fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('backend: update-set', 'backend: package'), 'utf8');
+
+  const comparison = compareProjectPlan(dir, plan);
+  assert.equal(comparison.appYaml, 'differs');
+  assert.match(comparison.detail, /backend/);
+  assert.throws(() => applyProjectPlan(dir, plan), (error) => {
+    assert.equal(error.code, 'local_edits');
+    assert.match(error.message, /app\.yaml/);
+    return true;
+  });
+  assert.match(fs.readFileSync(manifest, 'utf8'), /backend: package/, 'the refusal changes nothing');
+
+  const forced = applyProjectPlan(dir, plan, { force: true });
+  assert.ok(forced.written.includes('app.yaml'));
+  assert.match(fs.readFileSync(manifest, 'utf8'), /backend: update-set/);
+
+  // An identical manifest is left untouched.
+  const again = compareProjectPlan(dir, plan);
+  assert.equal(again.appYaml, 'match');
+});
+
+test('a linked destination inside the project is refused before anything is written', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('creating a directory link needs privileges on Windows');
+    return;
+  }
+  const dir = tempDir(t, 'link');
+  const outside = tempDir(t, 'outside');
+  fs.symlinkSync(outside, path.join(dir, 'records'), 'dir');
+
+  const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'));
+  assert.throws(() => applyProjectPlan(dir, plan), (error) => {
+    assert.equal(error.code, 'write_error');
+    assert.match(error.message, /leaves the project root/);
+    return true;
+  });
+  assert.deepEqual(fs.readdirSync(outside), [], 'nothing was written through the link');
+});
+test('a project that belongs to another application is refused', async (t) => {
+  const dir = tempDir(t, 'other-app');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), [
+    'version: 1',
+    'app:',
+    '  name: Other App',
+    '  scope: x_2_other',
+    `  sys_id: ${'f'.repeat(32)}`,
+    'backend: update-set',
+    '',
+  ].join('\n'), 'utf8');
+
+  const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'));
+  assert.throws(() => applyProjectPlan(dir, plan), (error) => {
+    assert.equal(error.code, 'local_edits');
+    assert.match(error.message, /app\.yaml/);
+    assert.match(error.message, /x_2_other/);
+    return true;
+  });
+  assert.match(fs.readFileSync(path.join(dir, 'app.yaml'), 'utf8'), /x_2_other/);
+});
+
+// ── the command ─────────────────────────────────────────────────────────
+
+async function runPull(args, app) {
+  await yargs(['app', ...args]).strictCommands().strictOptions()
+    .option('json', { type: 'boolean' }).option('format', { type: 'string' })
+    .option('get', { type: 'string' })
+    .option('profile', { type: 'string' }).option('instance', { type: 'string' })
+    .command(appCmd(handler => argv => handler(argv, app)))
+    .fail((message, error) => { throw error || new Error(message); }).parse();
+}
+
+function commandApp(sdk) {
+  const app = {
+    sdk,
+    ok: (data, opts) => { app.reported = { data, opts }; },
+    requireInstance: () => {},
+    getEffectiveInstance: () => INSTANCE,
+    output: { getFormat: () => 'json' },
+    config: { profiles: {}, activeProfile: null },
+  };
+  return app;
+}
+
+test('jsn app pull downloads the application and writes only local files', async (t) => {
+  const dir = tempDir(t, 'command');
+  const sdk = instance();
+  const app = commandApp(sdk);
+
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--json'], app);
+
+  const { data } = app.reported;
+  assert.equal(data.app, 'Demo App');
+  assert.equal(data.scope, 'x_1_demo');
+  assert.equal(data.records.total, 2);
+  assert.equal(data.code_files, 1);
+  assert.equal(data.written_to_instance, false);
+  assert.equal(data.dry_run, false);
+  assert.deepEqual(data.written.sort(), [
+    'app.yaml',
+    'code/sys_script_include/DemoUtils.script.js',
+    'records/sys_dictionary/x_1_demo_cfg.name.json',
+    'records/sys_script_include/DemoUtils.json',
+  ]);
+  assert.deepEqual(data.excluded.deleted, 1);
+  assert.deepEqual(data.excluded.business_data_tables, ['x_1_demo_cfg']);
+  assert.equal(readAppProject(dir).records.length, 2);
+
+  // Read-only on the instance: the pulls the fake exposes are the only calls,
+  // and no mutating method on the client was reached.
+  assert.ok(sdk.calls.every(call => ['listStrict', 'aggregateCount'].includes(call.method)),
+    `unexpected call: ${JSON.stringify(sdk.calls.map(call => call.method))}`);
+  assert.ok(sdk.calls.filter(call => call.table === 'sys_metadata').length >= 1);
+});
+
+test('jsn app pull without an application names the candidates and writes nothing', async (t) => {
+  const dir = tempDir(t, 'no-target');
+  const sdk = instance();
+  await assert.rejects(runPull(['pull', '--dir', dir, '--json'], commandApp(sdk)), (error) => {
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /needs an application/);
+    assert.match(error.hint, /x_1_demo/);
+    return true;
+  });
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('a real SDKClient never reaches the network for a pull that fails on its first read', async () => {
+  // The seam proof: the module only calls listStrict/aggregateCount, so a client
+  // whose requests all fail still fails as a read, not as a write.
+  const client = new SDKClient(INSTANCE, { getAuthHeader: () => 'Basic x' });
+  const attempted = [];
+  client.request = async (endpoint, options) => {
+    attempted.push({ endpoint, method: options?.method });
+    throw new Error('offline');
+  };
+  await assert.rejects(pullApplication(client, 'x_1_demo'));
+  assert.ok(attempted.length > 0);
+  assert.ok(attempted.every(entry => entry.method === 'GET'), JSON.stringify(attempted.map(entry => entry.method)));
+});
