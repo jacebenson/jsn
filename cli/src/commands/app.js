@@ -1,5 +1,12 @@
 // `jsn app ...` — local app-project tooling, plus installing a package.
 //
+// `init` creates a project (app.yaml + records/ + code/) locally, and never
+// contacts an instance: creating the configuration is not creating an
+// application. `pull` is the other direction: it downloads an existing
+// application's metadata and code into the same format, read-only on the
+// instance. Apart from `deploy`, which only writes locally, nothing in this
+// family writes to an instance.
+//
 // `build` turns a validated project directory (app.yaml + records/ + code/)
 // into a deployable artifact. Two backends exist, and the choice is the
 // project's (`app.yaml` `backend:`) unless `--backend` overrides it:
@@ -25,6 +32,10 @@ import { buildAppUpdateSet } from '../app-build-update-set.js';
 import { buildPackageZip, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
+import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
+import {
+  applyProjectPlan, planProjectFiles, pullApplication,
+} from '../app-pull.js';
 import { updateSetFilename } from '../update-set-xml.js';
 import { errUsage, errUsageHint, AppError } from '../errors.js';
 import { buildRerunCommand, confirmWrite, quoteShellArg } from '../helpers.js';
@@ -102,10 +113,192 @@ function deployRerun(argv) {
   return ['app', 'deploy', '--dir', path.resolve(argv.dir ?? '.'), ...(argv['demo-data'] ? ['--demo-data'] : []), '--yes'];
 }
 
+/**
+ * The target a pull needs, or a refusal that lists the candidates.
+ *
+ * The target is never inferred from the directory or from a default: pulling
+ * the wrong scope writes another application's records over the project. The
+ * positional is not called `app` because cli.js attaches the command's App
+ * context as argv.app on every command.
+ */
+async function requireAppIdentifier(argv, app) {
+  const wanted = typeof argv.application === 'string' ? argv.application.trim() : '';
+  if (wanted) return wanted;
+  let hint = 'jsn app pull <scope>';
+  try {
+    const rows = await app.sdk.listStrict('sys_app', new URLSearchParams({
+      sysparm_query: 'ORDERBYname',
+      sysparm_fields: 'name,scope',
+      sysparm_display_value: 'false',
+      sysparm_limit: '40',
+    }));
+    if (rows.length) {
+      hint = 'Applications this instance exposes:\n'
+        + rows.map(row => `  ${row.scope || '(no scope)'}  ${row.name || ''}`).join('\n')
+        + '\nPass one by scope or sys_id: jsn app pull <scope>';
+    }
+  } catch {
+    // A read failure only costs the candidate list, not the refusal.
+  }
+  throw errUsageHint('app pull needs an application: its scope or sys_id (jsn app pull x_1234_my_app).', hint);
+}
+
+/** The backend an existing project already declares, so a pull never changes it. */
+function existingBackend(dir) {
+  try {
+    return readAppProject(dir).backend;
+  } catch {
+    return null;
+  }
+}
+
 export function appCmd(wrap) {
   return {
     ...deferredFamilyDefinition('app'),
     builder: y => y
+      .command({
+        command: 'init',
+        describe: 'Create a local app project: app.yaml, records/ and code/ (never contacts an instance)',
+        builder: b => b
+          .option('dir', { type: 'string', default: '.', describe: 'Directory to create the project in' })
+          .option('name', { type: 'string', describe: 'Application name as the instance shows it (required)' })
+          .option('scope', { type: 'string', describe: 'Application scope, or "global" for Global (required)' })
+          .option('sys-id', { type: 'string', describe: 'Application sys_id (required for a scoped application; omit for global)' })
+          .option('version', { type: 'string', describe: `App version (default ${DEFAULT_APP_VERSION})` })
+          .option('backend', { type: 'string', describe: 'Deployment backend: update-set or package (default: update-set)' })
+          .option('description', { type: 'string', describe: 'One-line description, written to app.yaml' })
+          .epilogue('Local only: writes app.yaml, records/ and code/, and never contacts an instance.\n'
+            + 'Global is an explicit target: pass --scope global. It is never chosen from the directory.\n'
+            + 'A scoped project must name the application sys_id the instance holds; jsn app pull reads it\n'
+            + 'from an application you already have.\n'
+            + 'Example: jsn app init --dir ./my-app --name "My App" --scope x_1234_my_app --sys-id <32 hex>'),
+        handler: wrap(async (argv, app) => {
+          const result = initAppProject(argv.dir, {
+            name: argv.name,
+            scope: argv.scope,
+            sysId: argv['sys-id'],
+            version: argv.version,
+            backend: argv.backend,
+            description: argv.description,
+          });
+          const pullCommand = result.app.scope === 'global'
+            ? `jsn app pull global --dir ${quoteShellArg(result.root)}`
+            : `jsn app pull ${result.app.scope} --dir ${quoteShellArg(result.root)}`;
+          const buildCommand = `jsn app build --dir ${quoteShellArg(result.root)}`;
+          app.ok({
+            dir: result.root,
+            app: result.app.name,
+            scope: result.app.scope,
+            sys_id: result.app.sys_id ?? null,
+            version: result.app.version,
+            backend: result.app.backend,
+            created: result.created,
+            written_to_instance: false,
+            app_yaml: result.text,
+            next_commands: [pullCommand, buildCommand],
+          }, {
+            summary: `Created app project for "${result.app.name}" (${result.app.scope}) in ${result.root}\n`
+              + `  app.yaml, records/, code/\n`
+              + 'Nothing was written to any instance. Next:\n'
+              + `  ${pullCommand}   # bring an existing application down\n`
+              + `  ${buildCommand}  # build what is here`,
+            breadcrumbs: [
+              { action: 'pull', cmd: pullCommand, description: 'Download an existing application into this project' },
+              { action: 'build', cmd: buildCommand, description: 'Build the local project into a deployable artifact' },
+            ],
+          });
+        }),
+      })
+      .command({
+        command: 'pull [application]',
+        describe: 'Download an application\'s metadata and code into this project (read-only on the instance)',
+        builder: b => b
+          .positional('application', { type: 'string', describe: 'Application scope or sys_id to download' })
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory to write' })
+          .option('backend', { type: 'string', describe: 'Backend for a new app.yaml (default: the existing app.yaml backend, else update-set)' })
+          .option('force', { type: 'boolean', describe: 'Replace local edits and remove records the application no longer has' })
+          .option('partial', { type: 'boolean', describe: 'Write what is readable when some records cannot be read' })
+          .option('dry-run', { type: 'boolean', describe: 'Report what would be written without touching the project' })
+          .epilogue('Read-only on the instance: every request is a GET, and only the local project is written.\n'
+            + 'The inventory is the application\'s sys_metadata rows; each record is read from its own table, with\n'
+            + 'platform columns stripped and script columns lifted into code/.\n'
+            + 'A local edit that was never uploaded blocks the pull; --force replaces the project deliberately.\n'
+            + 'Example: jsn app pull x_1234_my_app --dir ./my-app'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          if (argv.backend !== undefined && argv.backend !== '' && !SUPPORTED_BACKENDS.includes(argv.backend)) {
+            throw errUsage(`Unknown backend "${argv.backend}". Supported: ${SUPPORTED_BACKENDS.join(', ')}.`);
+          }
+          const identifier = await requireAppIdentifier(argv, app);
+          const dir = path.resolve(argv.dir ?? '.');
+          const dryRun = argv['dry-run'] === true;
+
+          const model = await pullApplication(app.sdk, identifier, { allowPartial: argv.partial === true });
+          const backend = argv.backend || existingBackend(dir) || 'update-set';
+          const plan = planProjectFiles(model, { backend });
+          const applied = applyProjectPlan(dir, plan, { force: argv.force === true, dryRun });
+
+          const byTable = {};
+          for (const record of model.records) byTable[record.table] = (byTable[record.table] ?? 0) + 1;
+          const codeFiles = [...plan.files.keys()].filter(location => location.startsWith('code/')).length;
+          const hiddenTables = Object.keys(model.hiddenFields).sort();
+          const hiddenCount = hiddenTables.reduce((sum, table) => sum + model.hiddenFields[table].length, 0);
+
+          const buildCommand = `jsn app build --dir ${quoteShellArg(dir)}`;
+          const summary = [
+            `Pulled app "${model.app.name}" ${model.app.version || '(no version)'} (${model.app.scope}) into ${dir}`,
+            `  ${model.records.length} records, ${codeFiles} code files`
+              + `${dryRun ? ' — dry run, nothing was written' : ''}`,
+            ...(model.unreadable.length ? [`  unreadable (${model.unreadable.length}) — pulled with --partial: `
+              + model.unreadable.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id}`).join(', ')] : []),
+            ...(model.businessTables.length
+              ? [`  not part of a project (the application's own data tables): ${model.businessTables.join(', ')}`]
+              : []),
+            ...(model.metadata.deleted ? [`  ${model.metadata.deleted} deleted record(s) in sys_metadata skipped`] : []),
+            ...(hiddenCount ? [`  ${hiddenCount} column(s) are not readable by this account across ${hiddenTables.length} table(s): `
+              + hiddenTables.map(table => `${table} (${model.hiddenFields[table].join(', ')})`).slice(0, 5).join('; ')] : []),
+            ...(model.notRepresentable.length
+              ? [`  app.yaml cannot carry these application fields, so they were not written: ${model.notRepresentable.join(', ')}`]
+              : []),
+            ...(applied.removed.length ? [`  removed ${applied.removed.length} local file(s) the application no longer has`] : []),
+            'Nothing was written to the instance.',
+            `To build it: ${buildCommand}`,
+          ].join('\n');
+
+          app.ok({
+            app: model.app.name,
+            scope: model.app.scope,
+            sys_id: model.app.sys_id,
+            version: model.app.version,
+            description: model.app.description,
+            backend,
+            dir,
+            dry_run: dryRun,
+            records: { total: model.records.length, by_table: byTable },
+            code_files: codeFiles,
+            written: applied.written,
+            removed: applied.removed,
+            unchanged: applied.unchanged,
+            replaced: applied.replaced,
+            app_yaml: applied.appYaml,
+            excluded: {
+              business_data_tables: model.businessTables,
+              deleted: model.metadata.deleted,
+              unreadable: model.unreadable,
+              not_representable: model.notRepresentable,
+            },
+            hidden_fields: model.hiddenFields,
+            coverage: { metadata: model.metadata, update_versions: model.versions },
+            written_to_instance: false,
+            next_commands: [buildCommand],
+          }, {
+            summary,
+            breadcrumbs: [
+              { action: 'build', cmd: buildCommand, description: 'Build the pulled project into a deployable artifact' },
+            ],
+          });
+        }),
+      })
       .command({
         command: 'build',
         describe: 'Build a local app project into an update-set XML envelope or an app-package zip (never contacts an instance)',

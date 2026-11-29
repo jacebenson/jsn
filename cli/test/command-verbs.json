@@ -256,6 +256,9 @@
     "include": {
       "why": "audit include reverses audit exclude; create would imply a new dictionary row, which it never makes."
     },
+    "init": {
+      "why": "app init creates the local project itself, which is exactly what the platform calls initialising an application; create would read as creating an application on the instance, and new would not say that the directory is the thing being made."
+    },
     "maps": {
       "why": "import maps reads the transform maps (sys_transform_map) that turn a staging table's rows into target records, with their field maps and transform scripts; list and show read import sets, runs reads transform history, and transform runs the maps rather than describing them."
     },
@@ -270,6 +273,9 @@
     },
     "preferences": {
       "why": "preferences changes JSN's own workflow opinions in the global config, not ServiceNow records; setup configures connections and update would imply a sys_properties write, while show and set remain the ordinary read and write verbs underneath it and the noun is what the command actually manages."
+    },
+    "pull": {
+      "why": "app pull downloads an application from the instance into the project, the opposite of build and deploy; download would collide with the record export commands, and import is the instance-side direction of an update set."
     },
     "queue": {
       "why": "list reads one table's newest page and show reads one record; neither aggregates a backlog over a window, so queue names the read that answers how much is stuck and for how long."
@@ -322,13 +328,13 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 500,
+    "total": 502,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
       "actions": 10,
       "aliases": 5,
-      "app": 2,
+      "app": 4,
       "appmenu": 5,
       "appmodules": 5,
       "approvals": 5,

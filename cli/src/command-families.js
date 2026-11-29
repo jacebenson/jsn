@@ -586,14 +586,15 @@ const deferredFamilies = {
   "app": {
     definition: {
       command: "app [subcommand]",
-      describe: "Build a local app project into a deployable artifact, or deploy the package backend to an instance",
+      describe: "Start a local app project, pull an existing application into it, build a deployable artifact, or deploy the package backend to an instance",
     },
     capabilities: {
       noInstance: true,
       skipDailyChecks: true,
-      // `app` reads and builds locally with no instance. `deploy` installs a
-      // package, so it is a mutation: declared here so the instance requirement,
-      // read-only refusal and help all derive from this one declaration.
+      // `app` reads and builds locally, and `pull` reads an instance. `deploy`
+      // installs a package, so it is a mutation: declared here so the instance
+      // requirement, read-only refusal and help all derive from this one
+      // declaration.
       mutationSubcommands: ["deploy"],
       // An install writes application records, not a record in a chosen table:
       // there is no capture context (scope + update set) to verify.
