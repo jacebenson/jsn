@@ -386,7 +386,8 @@ files require explicit `--overwrite`. Results use the normal output envelope.
 
 ## Command discovery
 
-`jsn discover` searches the live command registrations used for dispatch. Root
+`jsn discover` searches the live command registrations used for dispatch. The
+words typed after it are one query, quoted or not, as in `jsn docs`. Root
 names, aliases, descriptions and child help paths are derived from the command
 tree. Factory-built commands additionally expose their actual table/default
 column configuration and supported view benefits through optional `discovery`
@@ -395,8 +396,16 @@ root JSON registry; it is not a second command inventory or a mutation policy.
 
 `data.commands` retains the original unranked group matching and object shape.
 `data.results` is an additive, deterministic action suggestion list, bounded to
-five results by default. Exact task phrases precede other task-word matches,
-registered examples, option help, action descriptions and broad group text.
+five results by default. Exact task phrases come first, then an action that the
+query names, then other task-word matches, registered examples, option help,
+action descriptions and broad group text. A query names an action when it holds
+the whole of the action's own name or one of its aliases and no word, filler
+included, outside the action's path and aliases; when more actions share that
+name than the list can show, it names none of them. A named action's own task
+phrases come before its bare form. A group that does not run itself is never
+named. A top-level command, which root help already lists, is named only beside
+a group's action, as `compare` is. A group's name can still name another group's
+action: `events` names `midservers events`.
 Equal scores go to the command whose registration matched in more places: one
 for each matching task, example and option, and one for its own path, aliases
 and description or, failing those, its group or table. Remaining ties sort by
@@ -404,6 +413,13 @@ invocation. Each command's best suggestion comes before any command's second,
 so a command repeats only when fewer than five commands match. Human output
 shows these suggestions first; exact-table searches also retain configured
 columns and view benefits.
+
+`--table` keeps the families configured for that exact table. Without search
+words, `data.results` also keeps a family that declares the table as one it
+queries, taken from the same capability declaration that query validation uses,
+so `users` answers for `sys_user` and `flows` for `sys_hub_flow` and
+`sys_flow_context`. With search words, `--table` keeps to the configured
+families.
 
 The adapter's opt-in `commandRegistry({ details: true })` walks visible nested
 registrations and their inherited options. Action definitions can declare

@@ -93,6 +93,12 @@ test('CLI -q filters records and generic commands, -S/quiet stay data-only', t =
   assert.ok(urls.every(r => new URL(r.url).searchParams.get('sysparm_query').split('^').includes('active=true')));
 });
 
+test('CLI -q is checked against the table the subcommand declares', t => {
+  const f = fixture(t);
+  f.run(['flows', 'executions', '-q', 'active=true', '--json']);
+  assert.ok(f.requests().some(r => new URL(r.url).pathname.endsWith('/sys_db_object') && new URL(r.url).searchParams.get('sysparm_query').includes('name=sys_flow_context')));
+});
+
 test('CLI -q without query support fails clearly instead of silently ignoring it', () => {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/jsn.js', import.meta.url)),
     'version', '-q', 'active=true', '--json'], { encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' } });

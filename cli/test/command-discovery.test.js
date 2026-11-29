@@ -1,11 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { buildCLI } from '../src/cli.js';
-import { discoverCommands } from '../src/commands/discover.js';
+import { discoverCommands, rankedDiscoveries } from '../src/commands/discover.js';
 import { buildDevCmd } from '../src/commands/_generic.js';
 import { buildRecordProfile } from '../src/record-profiles.js';
+
+// A developer's saved profiles change what discovery answers, so this file runs against an
+// empty config home: loadConfig() reads $XDG_CONFIG_HOME or ~/.config/servicenow/config.json.
+// The spawned CLIs inherit it, and so does the in-process registry, which reads it at call time.
+const configHome = mkdtempSync(path.join(os.tmpdir(), 'jsn-discovery-'));
+const priorHome = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME };
+Object.assign(process.env, { HOME: configHome, XDG_CONFIG_HOME: configHome, XDG_CACHE_HOME: configHome });
+process.on('exit', () => {
+  for (const [name, value] of Object.entries(priorHome)) {
+    if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
+  rmSync(configHome, { recursive: true, force: true });
+});
 
 const env = { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1' };
 function run(...args) {
@@ -43,6 +58,27 @@ test('CLI discovery supports JSON, extraction, text, exact table filtering and c
   assert.match(run('discover', '--table', 'x_unknown', '--markdown'), /jsn records list --help/);
   assert.match(run('discover', '--help'), /Cross-table tasks: jsn records list --table task/);
   assert.match(run('discover', '--help'), /jsn rest --help/);
+});
+
+test('--table alone also finds the families that declare that table', () => {
+  const registry = buildCLI().commandRegistry({ details: true });
+  const families = table => rankedDiscoveries(registry, { table, limit: 99 }).map(result => result.invocation);
+  assert.deepEqual(families('sys_user'), ['jsn users --help']);
+  assert.deepEqual(families('sysevent_email_action'), ['jsn notifications --help']);
+  // A family that picks its table by subcommand answers for each of them.
+  assert.deepEqual(families('sys_hub_flow'), ['jsn flows --help']);
+  assert.deepEqual(families('sys_flow_context'), ['jsn flows --help']);
+  assert.deepEqual(families('sys_audit_delete'), ['jsn records --help']);
+  assert.deepEqual(families('incident'), ['jsn incidents --help']);
+  assert.deepEqual(families('sys_hub_action_type_definition'), ['jsn actions --help']);
+  assert.deepEqual(families('x_unknown'), []);
+  assert.equal(rankedDiscoveries(registry, { query: '!!!', table: 'sys_user' })[0].invocation, 'jsn users --help');
+  // Search words keep to configured actions, so "delete" never reaches flows delete through a flow context.
+  for (const [query, table] of [['list', 'sys_user'], ['delete', 'sys_flow_context']]) assert.deepEqual(rankedDiscoveries(registry, { query, table }), []);
+  assert.equal(rankedDiscoveries(registry, { query: 'list', table: 'incident' })[0].args[0], 'incidents');
+  assert.equal(JSON.parse(run('discover', '--table', 'sys_user', '--json', '--get', 'data.results[0].help')), 'jsn users --help');
+  // data.commands keeps its legacy matching: configured tables only.
+  assert.deepEqual(discoverCommands(registry, { table: 'sys_user' }), []);
 });
 
 test('root help avoids the inaccurate universal picker/query claim and explains discovery', () => {

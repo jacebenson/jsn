@@ -13,7 +13,7 @@ import { renderHelp, renderTips } from './help.js';
 import { isMutationCommand, refreshMutationCommands } from './mutations.js';
 import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from './impersonation.js';
 import { maybeShowHome } from './welcome.js';
-import { isLocalPreview, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf } from './capabilities.js';
+import { isLocalPreview, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
 import { resolveRuntimePreferences } from './preferences.js';
 import { guardExit, exitWithError, AppError, CodeUsage, errUsageHint } from './errors.js';
 import { writesCustomization } from './mutation-context.js';
@@ -82,8 +82,7 @@ function wrap(handler) {
       app.queryValidation = null;
       if (((typeof argv.query === 'string' && argv.query.trim()) || caps.filteredMutationSubcommands?.includes(argv._?.[1]))
         && !caps.noInstance && caps.encodedQuery !== false) {
-        const target = typeof caps.queryTable === 'function' ? caps.queryTable(argv) : caps.queryTable || caps.table || argv.table;
-        const options = { table: target, query: argv.query, refresh: argv['refresh-metadata'] };
+        const options = { table: queryTable(caps, argv), query: argv.query, refresh: argv['refresh-metadata'] };
         app.queryValidation = await (isMutationCommand(argv) ? assertWriteQuery : validateReadQuery)(app, options);
       }
       if (argv.impersonate === undefined) {

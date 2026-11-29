@@ -20,7 +20,7 @@ export function catalogCmd(wrap) {
             .option('short-description', { alias: 'd', type: 'string' })
             .option('category', { alias: 'c', type: 'string', describe: 'Title of an existing category' })
             .option('variable', { alias: 'v', type: 'array', describe: 'Variable: "name:type:label" (created not mandatory)' })
-            .option('variables', { type: 'string', describe: 'JSON for submit_producer: {"key":"value"}' }),
+            .option('variables', { type: 'string', describe: 'Submit the record producer in --name with these answers (submit_producer), as JSON: {"key":"value"}' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
 

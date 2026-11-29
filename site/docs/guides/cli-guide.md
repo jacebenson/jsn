@@ -1174,7 +1174,9 @@ The server remains the authority.
 What the API returns is what a caller can send: questions withheld by a catalog UI
 policy are absent, and a policy-applied mandatory flag is not visible here, so the
 server still decides at submission. Record producers and order guides expose their
-variables but are not orderable through `order`.
+variables but are not orderable through `order`. Submit a record producer with
+`jsn catalogitems create --name <name-or-sys_id> --variables '<json>'`, which has no
+preview and creates no catalog item.
 
 Orders use `order_now`, preserving catalog fulfillment rather than inserting an
 RITM directly. `order_now` returns the request (REQ); JSN then reads the request's
@@ -1182,16 +1184,17 @@ items and reports `request_id`, `request_number` and `requested_items`
 (`sys_id`/`number`). If that follow-up read is denied, the order is still
 reported as placed with `requested_items_readable: false` — inspect requests
 rather than resubmitting. The command handles standard, hardware and software
-catalog items; record producers and order guides require separate workflows.
-Server rules validate dynamic variables at submission; a preview does not
-validate those rules.
+catalog items; record producers use `create --variables`, and order guides need a
+separate workflow. Server rules validate dynamic variables at submission; a preview
+does not validate those rules.
 Preview output lists variable names and required names, not entered values.
 Previews only read, so they work on a read-only profile; submitting requires a
 write-enabled profile and no development update set. Confirmation follows the
 existing profile policy; automation can supply `--force` only for an approved
 order. Timeout or incomplete response is an uncertain outcome: inspect requests
 before retrying. JSN does not automatically submit a second order.
-`create/list/show` retain their definition-management behavior.
+`create` without `--variables`, `list` and `show` retain their
+definition-management behavior.
 
 See the [Service Catalog API reference](https://www.servicenow.com/docs/r/api-reference/rest-apis/c_ServiceCatalogAPI.html).
 

@@ -83,7 +83,8 @@ test('malformed input and unsupported item types cannot submit', async () => {
     const f=fixture(); await assert.rejects(f.run('order',args)); assert.equal(f.calls.length,0);
   }
   for(const cls of ['sc_cat_item_producer','sc_cat_item_composite_producer','std_change_record_producer','sc_cat_item_guide','sc_cat_item_content']) {
-    const f=fixture({cls}); await assert.rejects(f.run('order',{}),e=>e.code==='usage_error'&&e.message.includes(cls)&&/record producers/.test(e.message));
+    const f=fixture({cls}); await assert.rejects(f.run('order',{profile:'work'}),e=>e.code==='usage_error'&&e.message.includes(cls)&&/record producers/.test(e.message)
+      &&e.hint===`If it is a record producer, submit it (there is no preview) with: jsn catalogitems create --name ${ID} --variables '<json>' --profile work`);
     assert.deepEqual(f.calls.map(c=>c.method),['GET']);
   }
 });
@@ -173,4 +174,11 @@ test('real CLI blocks both canonical and alias ordering for a read-only profile 
     const r=spawnSync(process.execPath,[fileURLToPath(cli),command,'order',ID,'--profile','ro','--json'],{encoding:'utf8',cwd:root,env:{...process.env,XDG_CONFIG_HOME:root,JSN_NO_VERSION_CHECK:'1',JSN_NO_SKILL_CHECK:'1'}});
     assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/read.only/i);
   }
+});
+
+test('real CLI says record producer in create --variables help, where discover finds it', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jsn-producer-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const jsn=(...args)=>spawnSync(process.execPath,[fileURLToPath(new URL('../bin/jsn.js',import.meta.url)),...args],{encoding:'utf8',cwd:root,env:{...process.env,XDG_CONFIG_HOME:root,JSN_NO_VERSION_CHECK:'1',JSN_NO_SKILL_CHECK:'1'}}).stdout;
+  assert.match(jsn('catalogitems','create','--help').replace(/\s+/g,' '),/--variables Submit the record producer in --name with these answers \(submit_producer\), as JSON: \{"key":"value"\} \[string\]/);
+  assert.equal(JSON.parse(jsn('discover','record producer','--json')).data.results[0]?.invocation,'jsn catalogitems create --variables <variables> --name <name>');
 });

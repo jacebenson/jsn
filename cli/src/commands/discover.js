@@ -1,4 +1,4 @@
-import { declareCapabilities } from '../capabilities.js';
+import { collectCapabilities, declareCapabilities, queryTable } from '../capabilities.js';
 
 declareCapabilities('discover', { noInstance: true, skipDailyChecks: true });
 
@@ -82,6 +82,8 @@ function indexedEntries(entries) {
         text: normalize(`${option.name} ${[].concat(option.alias || []).join(' ')} ${option.describe || option.description || ''}`),
       })),
     actionText: normalize(`${entry.path.join(' ')} ${entry.aliases.join(' ')} ${entry.description}`),
+    pathWords: new Set(normalize(`${entry.path.join(' ')} ${entry.aliases.join(' ')}`).split(' ')),
+    ownNames: entry.parent ? [] : entry.names.map(name => normalize(name).split(' ')),
     groupText: normalize(`${entry.group} ${entry.table}`),
   }));
   normalizedRegistryCache.set(entries, indexed);
@@ -93,9 +95,18 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const words = normalized.split(' ').filter(word => word && !filler.has(word));
   const matches = normalizedText => words.length > 0 && words.every(word => normalizedText.includes(word));
   const candidates = [];
-  for (const item of indexedEntries(registry.entries)) {
+  const items = indexedEntries(registry.entries), caps = collectCapabilities();
+  // Without search words, --table also finds the families that declare it as a table they query.
+  const declared = new Set(normalized ? [] : items.filter(({ entry }) => queryTable(caps.get(entry.path[0]) || {}, { _: entry.path }) === table).map(({ entry }) => entry.path[0]));
+  const kept = items.filter(({ entry }) => !table || entry.table === table || declared.has(entry.path[0]));
+  // An action the query names (its own name or alias, and no word outside its path and aliases) beats a partial task
+  // phrase, unless more answer to that name than the list can show or only a top-level command does: root help lists it.
+  const said = normalized.split(' ');
+  const named = kept.filter(({ pathWords, ownNames }) => said.every(word => pathWords.has(word))
+    && ownNames.some(name => name.every(token => said.includes(token))));
+  const outright = new Set(named.length <= limit && named.some(({ entry }) => entry.path.length > 1) ? named : []);
+  for (const item of kept) {
     const { entry } = item;
-    if (table && entry.table !== table) continue;
     const add = (score, suffix, description, match) => {
       const args = invocationArgs(entry, suffix);
       if (!args) return;
@@ -110,7 +121,7 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
     }
     for (const { task, phrases } of item.tasks) {
       const exact = phrases.some(phrase => phrase === normalized);
-      if (exact || phrases.some(matches)) add(exact ? 400 : 350, task.args || [], task.description, 'task');
+      if (exact || phrases.some(matches)) add(exact ? 400 : outright.has(item) ? 380 : 350, task.args || [], task.description, 'task');
     }
     for (const { example, text } of item.examples) {
       if (matches(text)) {
@@ -123,7 +134,8 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
           option.describe || option.description || entry.description, 'option');
       }
     }
-    if (matches(item.actionText)) {
+    if (outright.has(item)) add(375, [], entry.description, 'action');
+    else if (matches(item.actionText)) {
       add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
     } else if (matches(item.groupText)) add(50, [], entry.description, 'group');
   }
@@ -143,11 +155,11 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
 
 export function discoverCmd(wrap, getRegistry) {
   return {
-    command: 'discover [query]',
+    command: 'discover [query..]',
     describe: 'Find commands by words in their names, aliases, descriptions, or configured table',
     summary: 'Find commands by task word or table',
     builder: y => y
-      .positional('query', { type: 'string', describe: 'Search words (quote multiple words)' })
+      .positional('query', { type: 'string', describe: 'Search words' })
       .option('table', { type: 'string', describe: 'Find specialized commands configured for this exact table' })
       .epilogue([
         'Choose by intent:',
@@ -157,14 +169,14 @@ export function discoverCmd(wrap, getRegistry) {
         '  Rich request views (attachments and variables): jsn requests show --help',
         '  Raw endpoints when needed: jsn rest --help',
         'Generic records supports any accessible table; specialized commands provide configured defaults and table-specific behavior.',
-        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, with stable ties and at most 5 results, one per command before any repeats.',
+        'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, then an action named outright, with stable ties and at most 5 results, one per command before any repeats.',
         'Suggestions never run commands. Replace every <placeholder> before use; discovery does not infer record IDs or authorize writes.',
         'Compatibility: data.commands retains legacy unranked group matching unchanged. Additive data.results contains ranked action suggestions.',
         'Use --json --get data.results for ranked suggestions, or --json --get data.commands for legacy matches.',
       ].join('\n')),
     handler: wrap(async (argv, app) => {
       const registry = getRegistry(argv);
-      const search = { query: argv.query, table: argv.table };
+      const search = { query: Array.isArray(argv.query) ? argv.query.join(' ') : argv.query, table: argv.table };
       const commands = discoverCommands(registry, search);
       const results = rankedDiscoveries(registry, search);
       const lines = results.flatMap(result => [

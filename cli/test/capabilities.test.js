@@ -15,6 +15,7 @@ import {
   noInstanceCommands,
   dailyCheckSkipCommands,
   contextHeaderSkipCommands,
+  queryTable,
 } from '../src/capabilities.js';
 
 describe('capabilities registry', () => {
@@ -39,6 +40,17 @@ describe('capabilities registry', () => {
     assert.deepStrictEqual(caps.get('docs'), { noInstance: true, skipDailyChecks: true });
     // Built-ins
     assert.deepStrictEqual(caps.get('help'), { noInstance: true, skipDailyChecks: true });
+  });
+
+  it('resolves the table a command declares that it queries', () => {
+    const caps = collectCapabilities();
+    assert.strictEqual(queryTable(caps.get('flows'), { _: ['flows', 'executions'] }), 'sys_flow_context');
+    assert.strictEqual(queryTable(caps.get('flows'), { _: ['flows', 'list'] }), 'sys_hub_flow');
+    assert.strictEqual(queryTable(caps.get('records'), { _: ['records', 'list'], table: 'incident' }), 'incident');
+    assert.strictEqual(queryTable({ queryTable: 'incident', table: 'task' }, { _: ['x'], table: 'problem' }), 'incident');
+    assert.strictEqual(queryTable({ table: 'task' }, { _: ['x'], table: 'problem' }), 'task');
+    assert.strictEqual(queryTable({}, { _: ['x'], table: 'problem' }), 'problem');
+    assert.strictEqual(queryTable({}, { _: ['x'] }), undefined);
   });
 
   it('marks the real catalogitems create as a mutation (regression: mutations.js registered catalog create-item)', () => {
