@@ -152,6 +152,9 @@ test('a malformed cache is a usage error naming the file', (t) => {
     [{ version: 1, tables: [] }, /has no "tables" object/],
     [{ version: 1, tables: { sys_script: 'nope' } }, /invalid column map for table "sys_script"/],
     [{ version: 1, tables: { sys_script: { name: 'string' } } }, /invalid entry for sys_script\.name/],
+    [{ version: 1, tables: {}, hierarchy: [] }, /invalid "hierarchy" map/],
+    [{ version: 1, tables: {}, hierarchy: { incident: 'task' } }, /invalid hierarchy for table "incident"/],
+    [{ version: 1, tables: {}, hierarchy: { incident: ['task', 1] } }, /invalid hierarchy for table "incident"/],
     [[], /must be a JSON object/],
   ];
   for (const [doc, pattern] of cases) {
@@ -209,6 +212,86 @@ test('the human summary says what a fully offline build did not check', (t) => {
   assert.match(run.stdout, /schema: not checked \(fully offline build: record fields were not validated\)/);
 });
 
+test('a reference accepts a packaged record on a child table', (t) => {
+  const schema = writeSchema(t, {
+    ...baseSchema({
+      incident: {
+        short_description: { type: 'string' },
+        parent_task: { type: 'reference', reference: 'task' },
+        caller: { type: 'reference', reference: 'sys_user' },
+      },
+    }),
+    hierarchy: { incident: ['incident', 'task'] },
+  });
+  const records = {
+    'incident/parent': {
+      sys_id: '3'.repeat(32), table: 'incident',
+      fields: { short_description: 'Parent', parent_task: '4'.repeat(32) },
+    },
+    'incident/child': { sys_id: '4'.repeat(32), table: 'incident', fields: { short_description: 'Child' } },
+  };
+
+  const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML, records }));
+  const dir = outDir(t);
+  const run = runBuild(root, ['--backend', 'package', '--schema', schema, '--out', path.join(dir, 'demo.zip')]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.data.checks.schema.unverified_references, 0, 'the ancestor is a valid target');
+  assert.ok(fs.existsSync(path.join(dir, 'demo.zip')));
+});
+
+test('without a hierarchy a child-table reference is unverified, not rejected', (t) => {
+  const schema = writeSchema(t, baseSchema({
+    incident: {
+      short_description: { type: 'string' },
+      parent_task: { type: 'reference', reference: 'task' },
+    },
+  }));
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'incident/parent': {
+        sys_id: '3'.repeat(32), table: 'incident',
+        fields: { short_description: 'Parent', parent_task: '4'.repeat(32) },
+      },
+      'incident/child': { sys_id: '4'.repeat(32), table: 'incident', fields: { short_description: 'Child' } },
+    },
+  }));
+  const dir = outDir(t);
+  const run = runBuild(root, ['--backend', 'package', '--schema', schema, '--out', path.join(dir, 'demo.zip')]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.data.checks.schema.unverified_references, 1);
+});
+
+test('a known hierarchy still rejects a reference the target does not extend', (t) => {
+  const schema = writeSchema(t, {
+    ...baseSchema({
+      incident: {
+        short_description: { type: 'string' },
+        caller: { type: 'reference', reference: 'sys_user' },
+      },
+    }),
+    hierarchy: { incident: ['incident', 'task'] },
+  });
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'incident/parent': {
+        sys_id: '3'.repeat(32), table: 'incident',
+        fields: { short_description: 'Parent', caller: '4'.repeat(32) },
+      },
+      'incident/child': { sys_id: '4'.repeat(32), table: 'incident', fields: { short_description: 'Child' } },
+    },
+  }));
+  const run = runBuild(root, ['--backend', 'package', '--schema', schema, '--out', path.join(outDir(t), 'demo.zip')]);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  const envelope = failure(run);
+  assert.match(envelope.error, /records\/incident\/parent\.json: fields\.caller references/);
+  assert.match(envelope.error, /but incident\.caller references sys_user/);
+});
+
+
 // ── build: every rejection case ─────────────────────────────────────────
 
 test('a typo\'d field name fails, names the file and suggests the column', (t) => {
@@ -259,6 +342,52 @@ test('a typo\'d code field name fails the same way', (t) => {
   assert.match(envelope.error, /code\.scrpt is not a column on sys_script/);
   assert.match(envelope.error, /did you mean "script"\?/);
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('a package supplies the dictionary for a table it creates', (t) => {
+  const table = 'x_1_demo_thing';
+  const schema = writeSchema(t, baseSchema({
+    sys_db_object: { name: { type: 'string' } },
+    sys_dictionary: {
+      name: { type: 'string' },
+      element: { type: 'string' },
+      internal_type: { type: 'string' },
+      reference: { type: 'string' },
+    },
+  }));
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'sys_db_object/demo-thing': { sys_id: '3'.repeat(32), table: 'sys_db_object', fields: { name: table } },
+      'sys_dictionary/demo-thing-name': {
+        sys_id: '4'.repeat(32), table: 'sys_dictionary',
+        fields: { name: table, element: 'name', internal_type: 'string' },
+      },
+      [`${table}/one`]: { sys_id: '5'.repeat(32), table, fields: { name: 'One' } },
+    },
+  }));
+  const dir = outDir(t);
+  const run = runBuild(root, ['--backend', 'package', '--schema', schema, '--out', path.join(dir, 'demo.zip')]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.data.checks.schema.package_tables, 1);
+  // The two fixture records plus the package table's record.
+  assert.equal(envelope.data.checks.schema.records_checked, 5);
+  assert.ok(fs.existsSync(path.join(dir, 'demo.zip')));
+
+  // The package dictionary covers only the table it declares: a record on any
+  // other table is still rejected.
+  const badRoot = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'sys_db_object/demo-thing': { sys_id: '3'.repeat(32), table: 'sys_db_object', fields: { name: table } },
+      'x_1_demo_other/one': { sys_id: '4'.repeat(32), table: 'x_1_demo_other', fields: { name: 'One' } },
+    },
+  }));
+  const bad = runBuild(badRoot, ['--backend', 'package', '--schema', schema, '--out', path.join(outDir(t), 'demo.zip')]);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(failure(bad).error, /table "x_1_demo_other" is not in the schema/);
 });
 
 test('a table with no dictionary entry fails naming the record file', (t) => {
@@ -323,7 +452,10 @@ test('a reference to a packaged record on the wrong table fails', (t) => {
       },
     },
   }));
-  const schema = writeSchema(t, baseSchema());
+  // The cache names the target table's real ancestry. Without a hierarchy the
+  // same reference is unverified by design (pinned in the child-table tests
+  // below); here the ancestry is known and sys_db_object is not in it.
+  const schema = writeSchema(t, { ...baseSchema(), hierarchy: { sys_script_include: ['sys_script_include'] } });
   const run = runBuild(root, ['--backend', 'package', '--schema', schema, '--out', path.join(outDir(t), 'demo.zip')]);
   assert.equal(run.status, 1, run.stdout + run.stderr);
 
@@ -354,6 +486,46 @@ test('a foreign sys_scope value fails naming the record and the scope id', (t) =
   assert.match(envelope.error, /records\/sys_script\/before-query\.json: fields\.sys_scope carries sys_scope f{32}/);
   assert.match(envelope.error, new RegExp(`not this app's scope sys_id ${APP_SYS_ID}`));
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('a scope reference other than sys_scope is not an ownership check', () => {
+  const foreign = 'f'.repeat(32);
+  const schema = normalizeSchema(baseSchema({
+    sys_scope_privilege: {
+      source_scope: { type: 'reference', reference: 'sys_scope' },
+      target_scope: { type: 'reference', reference: 'sys_scope' },
+    },
+  }), 'schema.json');
+  const privilege = checkRecordsAgainstSchema({
+    app: { sys_id: APP_SYS_ID },
+    records: [{
+      table: 'sys_scope_privilege',
+      file: 'records/sys_scope_privilege/cross-scope.json',
+      sys_id: SYS_ID_A,
+      fields: { source_scope: APP_SYS_ID, target_scope: foreign },
+      code: {},
+    }],
+  }, schema);
+  // A cross-scope privilege row is supposed to name another application's
+  // scope: both ids are references to records outside the package.
+  assert.deepEqual(privilege.errors, []);
+  assert.equal(privilege.unverified, 2);
+
+  // The element actually named sys_scope keeps the ownership comparison.
+  const owned = checkRecordsAgainstSchema({
+    app: { sys_id: APP_SYS_ID },
+    records: [{
+      table: 'sys_script',
+      file: 'records/sys_script/before-query.json',
+      sys_id: SYS_ID_A,
+      fields: { sys_scope: foreign },
+      code: {},
+    }],
+  }, normalizeSchema(baseSchema(), 'schema.json'));
+  assert.deepEqual(owned.errors, [
+    `records/sys_script/before-query.json: fields.sys_scope carries sys_scope ${foreign}, `
+    + `which is not this app's scope sys_id ${APP_SYS_ID}`,
+  ]);
 });
 
 test('an external reference is counted as unverified, not rejected', (t) => {
@@ -440,6 +612,7 @@ test('the live read expands inheritance and pages through the dictionary', async
 
   assert.deepEqual(schema.tables.incident.inherited_field, { type: 'integer' });
   assert.deepEqual(schema.tables.incident.caller, { type: 'reference', reference: 'sys_user' });
+  assert.deepEqual(schema.hierarchy, { incident: ['incident', 'task'] });
   assert.equal(Object.hasOwn(schema.tables.incident, ''), false, 'table-level rows are skipped');
   assert.equal(Object.keys(schema.tables.incident).length, 1001);
 
@@ -525,6 +698,23 @@ test('a deploy with a typo\'d field reads the dictionary, then fails before any 
   assert.equal(calls.some(call => call.kind === 'session'), false, 'no session warm-up');
 });
 
+test('a deploy fails closed when the dictionary returned no columns', async (t) => {
+  const project = typoProject(t);
+  const { sdk, calls } = deploySdk({ dictionary: { ...DEPLOY_DICTIONARY, sys_script: {} } });
+
+  await assert.rejects(deployAppPackage({ sdk, project }), error => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /records\/sys_script\/before-query\.json/);
+    assert.match(error.message, /table "sys_script"/);
+    assert.match(error.message, /dictionary returned no columns/);
+    assert.match(error.hint, /sys_dictionary/);
+    assert.match(error.hint, /--schema/);
+    return true;
+  });
+  assert.equal(calls.some(call => call.kind === 'raw'), false, 'zero upload requests');
+  assert.equal(calls.some(call => call.kind === 'session'), false, 'no session warm-up');
+});
+
 test('a deploy --schema rejects a typo with zero requests of any kind', async (t) => {
   const project = typoProject(t);
   const { sdk, calls } = deploySdk();
@@ -593,6 +783,38 @@ async function runAppCommand(subcommand, args, app) {
 async function runBuildCommand(args, app) {
   return runAppCommand('build', args, app);
 }
+
+test('a schema-checked build fails closed when the dictionary returned no columns', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'sys_script/before-query': {
+        sys_id: SYS_ID_A, table: 'sys_script', fields: { name: 'Before Query' },
+      },
+    },
+  }));
+  const schema = writeSchema(t, baseSchema({ sys_script: {} }));
+  const dir = outDir(t);
+  const run = runBuild(root, ['--backend', 'package', '--schema', schema, '--out', path.join(dir, 'demo.zip')]);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+
+  const envelope = failure(run);
+  assert.equal(envelope.code, 'invalid_project');
+  assert.match(envelope.error, /records\/sys_script\/before-query\.json/);
+  assert.match(envelope.error, /no columns were read for table "sys_script"/);
+  assert.match(envelope.error, /dictionary returned no columns/);
+  assert.deepEqual(fs.readdirSync(dir), [], 'a rejected build writes no artifact');
+});
+
+test('a package with no records has nothing to check', () => {
+  const outcome = checkRecordsAgainstSchema(
+    { app: { sys_id: APP_SYS_ID }, records: [] },
+    normalizeSchema(baseSchema(), 'schema.json'),
+  );
+  assert.deepEqual(outcome, {
+    errors: [], unverified: 0, tables: 0, checked: 0, unchecked: [], package_tables: 0,
+  });
+});
 
 test('jsn app schema writes a cache that an offline build then accepts', async (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML }));

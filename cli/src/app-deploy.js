@@ -41,7 +41,7 @@ import {
   buildPackageZip, packageAppSysId, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
-import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
+import { checkRecordsAgainstSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { parseUploadFormCSRF } from './sdk.js';
 
@@ -455,11 +455,15 @@ export async function deployAppPackage({
   const dictionary = await loadDeploySchema({ sdk, project, schema });
   const outcome = checkRecordsAgainstSchema(project, dictionary);
   if (outcome.errors.length) throw errInvalidProject(outcome.errors);
+  // A record whose table returned no columns was never checked. Uploading it
+  // would repeat the original silent-drop bug, so a deploy fails closed.
+  if (outcome.unchecked.length) throw uncheckedRecordsError(outcome.unchecked);
   const schemaChecks = {
     checked: true,
     source: schema ? 'file' : 'instance',
     ...(schema && schemaFile ? { file: schemaFile } : {}),
     tables: outcome.tables,
+    ...(outcome.package_tables ? { package_tables: outcome.package_tables } : {}),
     records_checked: outcome.checked,
     unverified_references: outcome.unverified,
   };

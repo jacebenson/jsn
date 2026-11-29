@@ -20,19 +20,27 @@
 //         "name":       { "type": "string" },
 //         "collection": { "type": "reference", "reference": "sys_db_object" }
 //       }
-//     }
+//     },
+//     "hierarchy": { "sys_script": ["sys_script"] }
 //   }
 //
+// `hierarchy` is optional in a hand-written cache: table -> [table, ancestors
+// nearest-first]. It lets a reference accept a record whose table extends the
+// declared one (a `task` reference may name an `incident`). Without it such a
+// reference is unverified, not wrong.
+//
 // A table with an entry but no columns means "this table is known but no column
-// is readable": its records are unchecked, not wrong. A table with no entry
-// cannot be checked at all, and that is reported per record rather than
+// is readable": its records are unchecked, not wrong — but deploy and a
+// schema-checked build fail closed rather than upload them. A table with no
+// entry cannot be checked at all, and that is reported per record rather than
 // pretending the fields are valid.
 //
 // Nothing here writes: `readInstanceSchema` only queries sys_db_object (for
 // inheritance) and sys_dictionary.
 
 import fs from 'node:fs';
-import { errUsage } from './errors.js';
+import { AppError, errUsage } from './errors.js';
+import { PROJECT_ERROR_CODE } from './app-project.js';
 import { loadHierarchy } from './table-behavior.js';
 
 export const SCHEMA_VERSION = 1;
@@ -114,10 +122,27 @@ export function normalizeSchema(doc, file) {
     }
     tables[table] = normalized;
   }
+  // A hand-written cache may omit the hierarchy; absence is "unverified", not
+  // an error. A hierarchy that is present must be table -> table-name array.
+  let hierarchy;
+  if (doc.hierarchy !== undefined) {
+    if (!isPlainObject(doc.hierarchy)) {
+      throw errUsage(`The schema cache ${label} has an invalid "hierarchy" map (expected an object of table-name arrays).`);
+    }
+    hierarchy = {};
+    for (const [table, ancestors] of Object.entries(doc.hierarchy)) {
+      if (!Array.isArray(ancestors) || ancestors.some(name => typeof name !== 'string' || name === '')) {
+        throw errUsage(`The schema cache ${label} has an invalid hierarchy for table "${table}" `
+          + '(expected an array of table names).');
+      }
+      hierarchy[table] = [...ancestors];
+    }
+  }
   return {
     version: SCHEMA_VERSION,
     source: typeof doc.source === 'string' && doc.source ? doc.source : SCHEMA_SOURCE,
     tables,
+    ...(hierarchy ? { hierarchy } : {}),
   };
 }
 
@@ -161,7 +186,7 @@ export async function readInstanceSchema(sdk, tables) {
     throw errUsage('Reading a table dictionary needs an authenticated instance connection.');
   }
   const requested = [...new Set((tables || []).filter(name => typeof name === 'string' && name))].sort();
-  const schema = { version: SCHEMA_VERSION, source: SCHEMA_SOURCE, tables: {} };
+  const schema = { version: SCHEMA_VERSION, source: SCHEMA_SOURCE, tables: {}, hierarchy: {} };
 
   for (const table of requested) {
     let names;
@@ -173,6 +198,9 @@ export async function readInstanceSchema(sdk, tables) {
       if (error?.code === 'usage_error') continue;
       throw error;
     }
+    // First the table itself, then its ancestors nearest-first. A reference
+    // may legitimately name any of them.
+    schema.hierarchy[table] = [...names];
     const rank = new Map(names.map((name, index) => [name, index]));
     const columns = {};
     const columnRank = new Map();
@@ -268,20 +296,29 @@ function unknownField(record, label, name, table, columns) {
  *
  *  1. a sys_id naming a record file the project rejected — the author meant a
  *     packaged record and it is not in the package
- *  2. a packaged record whose table is not the column's reference table
- *  3. a sys_scope element/reference carrying a foreign scope id
+ *  2. a packaged record whose table is not the column's reference table (or
+ *     one of its ancestors, when the hierarchy is known)
+ *  3. a sys_scope element carrying a foreign scope id
  *  4. any other sys_id on a reference column — external, unverified, not an
  *     error
+ *
+ * Tables the package itself creates (`sys_db_object`/`sys_dictionary` records)
+ * are derived from those records and merged under the instance/cache schema,
+ * so a package can deploy a table the target does not have yet. The instance
+ * stays authoritative: packaged columns only fill what it does not know.
  *
  * @param {object} project — `{app, records}`: accepted records only
  * @param {object} schema — from loadSchemaFile() or readInstanceSchema()
  * @param {{rejected?: Array<{sys_id: string, file: string, reason: string}>}} [options]
- * @returns {{errors: string[], unverified: number, tables: number, checked: number}}
+ * @returns {{errors: string[], unverified: number, tables: number, checked: number,
+ *   unchecked: Array<{table: string, file: string}>, package_tables: number}}
  */
 export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {}) {
   const errors = [];
-  const tables = isPlainObject(schema?.tables) ? schema.tables : {};
   const records = Array.isArray(project?.records) ? project.records : [];
+  const instanceTables = isPlainObject(schema?.tables) ? schema.tables : {};
+  const { tables, packageTables } = mergePackageTables(instanceTables, packageTablesFor(records));
+  const hierarchy = isPlainObject(schema?.hierarchy) ? schema.hierarchy : {};
   const packaged = new Map(records.map(record => [record.sys_id, record]).filter(([id]) => id));
   const rejectedById = new Map();
   for (const entry of rejected) {
@@ -289,6 +326,7 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
   }
   const appSysId = typeof project?.app?.sys_id === 'string' ? project.app.sys_id.trim() : '';
   const usedTables = new Set();
+  const uncheckedRecords = [];
   let unverified = 0;
   let checked = 0;
 
@@ -302,7 +340,11 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
     // A known table with no readable columns is unchecked, not a table of
     // typos. Reference integrity is dictionary-independent and still runs.
     const columns = hasTable ? tables[table] : {};
-    const unchecked = !hasTable || Object.keys(columns).length === 0;
+    const noColumns = hasTable && Object.keys(columns).length === 0;
+    const unchecked = !hasTable || noColumns;
+    // A table whose dictionary returned no columns leaves these records
+    // unverified. Deploy and a schema-checked build fail closed on them.
+    if (noColumns) uncheckedRecords.push({ table, file: record.file });
     if (!unchecked) checked += 1;
 
     for (const name of Object.keys(record.fields ?? {}).sort()) {
@@ -325,9 +367,12 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
       // `sys_scope` and `sys_update_name` are written from the identity, so they
       // have no dictionary row of their own; every other check needs the column.
       const column = known ? columns[name] : {};
-      // A scope column always names the app's own scope record: a foreign
-      // sys_id would move the row into someone else's application.
-      if (name === 'sys_scope' || column.reference === 'sys_scope') {
+      // The element named `sys_scope` always names the app's own scope record:
+      // a foreign sys_id would move the row into someone else's application.
+      // Other scope-referencing columns (`sys_scope_privilege.source_scope`,
+      // `target_scope`) legitimately name another application's scope and fall
+      // through to the ordinary reference checks.
+      if (name === 'sys_scope') {
         if (value !== '' && appSysId && value !== appSysId) {
           errors.push(`${record.file}: ${label} carries sys_scope ${value}, `
             + `which is not this app's scope sys_id ${appSysId}`);
@@ -338,9 +383,20 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
 
       const target = SYS_ID.test(value) ? packaged.get(value) : null;
       if (column.type === 'reference' && column.reference && target && target.table !== column.reference) {
-        errors.push(`${record.file}: ${label} references ${target.file} (table ${target.table}), `
-          + `but ${table}.${name} references ${column.reference}`);
-        continue;
+        // A reference accepts a record whose table extends the declared one
+        // (a `task` reference may name an `incident`). Without a hierarchy in
+        // a hand-written cache the ancestry cannot be checked from the package
+        // alone, so that stays unverified instead of becoming a false reject.
+        const ancestry = Object.hasOwn(hierarchy, target.table) ? hierarchy[target.table] : null;
+        if (!Array.isArray(ancestry)) {
+          unverified += 1;
+          continue;
+        }
+        if (!ancestry.includes(column.reference)) {
+          errors.push(`${record.file}: ${label} references ${target.file} (table ${target.table}), `
+            + `but ${table}.${name} references ${column.reference}`);
+          continue;
+        }
       }
       if (column.type === 'reference' && SYS_ID.test(value) && !target) unverified += 1;
     }
@@ -350,7 +406,91 @@ export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {
       errors.push(unknownField(record, `code.${name}`, name, table, columns));
     }
   }
-  return { errors, unverified, tables: usedTables.size, checked };
+  return {
+    errors, unverified, tables: usedTables.size, checked, unchecked: uncheckedRecords, package_tables: packageTables,
+  };
+}
+
+/**
+ * The tables and columns a package creates, derived from its own records.
+ *
+ * A package that ships `sys_db_object` and `sys_dictionary` rows installs those
+ * tables itself. Before that install the target has no dictionary for them, so
+ * without this the package could never deploy a table it creates. Only the
+ * declared columns are known; a table with an object row but no dictionary
+ * rows is known with no columns and remains unchecked.
+ *
+ * @param {Array<object>} records
+ * @returns {Object<string, Object<string, {type: string, reference?: string}>>}
+ */
+export function packageTablesFor(records) {
+  const derived = {};
+  for (const record of Array.isArray(records) ? records : []) {
+    const fields = isPlainObject(record?.fields) ? record.fields : {};
+    const table = typeof fields.name === 'string' ? fields.name.trim() : '';
+    if (!table) continue;
+    if (record.table === 'sys_db_object') {
+      if (!derived[table]) derived[table] = {};
+      continue;
+    }
+    if (record.table !== 'sys_dictionary') continue;
+    const element = typeof fields.element === 'string' ? fields.element.trim() : '';
+    if (!element) continue; // a table-level row names no column
+    if (!derived[table]) derived[table] = {};
+    const reference = typeof fields.reference === 'string' ? fields.reference.trim() : '';
+    derived[table][element] = {
+      type: typeof fields.internal_type === 'string' && fields.internal_type
+        ? fields.internal_type : 'unknown',
+      ...(reference ? { reference } : {}),
+    };
+  }
+  return derived;
+}
+
+/**
+ * Merge package-derived tables under the target schema. The instance/cache is
+ * authoritative where it knows a column; packaged rows only fill gaps.
+ *
+ * @returns {{tables: object, packageTables: number}} packageTables counts the
+ *   tables the target schema did not know at all
+ */
+function mergePackageTables(instanceTables, derived) {
+  const tables = {};
+  for (const [table, columns] of Object.entries(instanceTables)) {
+    tables[table] = { ...columns };
+  }
+  let packageTables = 0;
+  for (const [table, columns] of Object.entries(derived)) {
+    if (!Object.hasOwn(tables, table)) {
+      tables[table] = { ...columns };
+      packageTables += 1;
+      continue;
+    }
+    for (const [element, column] of Object.entries(columns)) {
+      if (!Object.hasOwn(tables[table], element)) tables[table][element] = column;
+    }
+  }
+  return { tables, packageTables };
+}
+
+/**
+ * The `invalid_project` failure for records whose dictionary returned no
+ * columns. Shared by deploy and a schema-checked build so they cannot diverge.
+ *
+ * @param {Array<{table: string, file: string}>} unchecked
+ * @returns {AppError}
+ */
+export function uncheckedRecordsError(unchecked) {
+  const list = Array.isArray(unchecked) ? unchecked : [];
+  const noun = list.length === 1 ? 'record' : 'records';
+  const lines = list.map(({ table, file }) => `  - ${file}: no columns were read for table "${table}"`).join('\n');
+  return new AppError(
+    PROJECT_ERROR_CODE,
+    `Invalid app project (${list.length} unchecked ${noun}): the table dictionary returned no columns, `
+    + `so these ${noun} could not be checked:\n${lines}`,
+    'The account may need read access to sys_dictionary (and sys_db_object for table inheritance), '
+    + 'or pass --schema <file> with an offline dictionary cache, then re-run.',
+  );
 }
 
 /**

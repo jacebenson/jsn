@@ -28,7 +28,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { errInvalidProject, readAppProject, validateAppProject } from '../app-project.js';
-import { checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema } from '../app-schema.js';
+import {
+  checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema, uncheckedRecordsError,
+} from '../app-schema.js';
 import { buildAppUpdateSet } from '../app-build-update-set.js';
 import { buildPackageZip, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
@@ -65,6 +67,7 @@ function schemaChecks(outcome, { source, file } = {}) {
       source,
       ...(file ? { file } : {}),
       tables: outcome.tables,
+      ...(outcome.package_tables ? { package_tables: outcome.package_tables } : {}),
       records_checked: outcome.checked,
       unverified_references: outcome.unverified,
     },
@@ -426,6 +429,9 @@ export function appCmd(wrap) {
             errors.push(...outcome.errors);
           }
           if (errors.length) throw errInvalidProject(errors);
+          // The user asked for validation (--schema or --check-schema), so an
+          // unchecked record is a failure, exactly as it is in deploy.
+          if (outcome?.unchecked?.length) throw uncheckedRecordsError(outcome.unchecked);
 
           const project = validation.project;
           const backend = argv.backend || project.backend;

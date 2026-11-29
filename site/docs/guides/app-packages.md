@@ -282,6 +282,17 @@ record file named. A reference that cannot be resolved from the package alone is
 counted as unverified instead of failing, so an ordinary `sys_user` reference
 still builds.
 
+A reference also accepts a packaged record whose table extends the declared one:
+the cache records each table's ancestry (nearest first) under `hierarchy`, so a
+reference to `task` accepts an `incident` record. A hand-written cache without
+`hierarchy` degrades that case to unverified rather than rejecting it. A package
+that ships `sys_db_object`/`sys_dictionary` rows may deploy the tables it creates:
+those rows fill in a dictionary the target does not have yet, while the
+instance's dictionary stays authoritative for tables it already knows. If a
+record's table returns no columns at all, `deploy` and a build with `--schema` or
+`--check-schema` fail closed instead of uploading unchecked fields, naming the
+table and record and suggesting `--schema` or `sys_dictionary` read access.
+
 Without `--schema` or `--check-schema`, `jsn app build` behaves as before and
 says so in its output: `schema: not checked (fully offline build: record fields
 were not validated)`.
