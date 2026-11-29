@@ -579,16 +579,97 @@ function buildSchemaSdk({ readError = null } = {}) {
   return { sdk, calls };
 }
 
-async function runBuildCommand(args, app) {
+async function runAppCommand(subcommand, args, app) {
   const { yargs } = await import('../src/cli-adapter.js');
   const { appCmd } = await import('../src/commands/app.js');
-  await yargs(['app', 'build', ...args]).strictCommands().strictOptions()
+  await yargs(['app', subcommand, ...args]).strictCommands().strictOptions()
     .option('json', { type: 'boolean' }).option('format', { type: 'string' })
     .option('get', { type: 'string' })
     .option('profile', { type: 'string' }).option('instance', { type: 'string' })
     .command(appCmd(handler => argv => handler(argv, app)))
     .fail((message, error) => { throw error || new Error(message); }).parse();
 }
+
+async function runBuildCommand(args, app) {
+  return runAppCommand('build', args, app);
+}
+
+test('jsn app schema writes a cache that an offline build then accepts', async (t) => {
+  const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML }));
+  const dir = outDir(t);
+  const cache = path.join(dir, 'schema.json');
+  const { sdk, calls } = buildSchemaSdk();
+  const reports = [];
+  const app = {
+    sdk,
+    requireInstance: () => {},
+    getEffectiveInstance: () => INSTANCE,
+    ok: (data, opts) => { reports.push({ data, opts }); },
+    config: { profiles: {}, activeProfile: null },
+  };
+
+  await runAppCommand('schema', ['--dir', root, '--out', cache, '--json'], app);
+
+  const report = reports.at(-1);
+  assert.equal(report.data.written_to_instance, false);
+  assert.deepEqual(report.data.tables.names, ['sys_script', 'sys_script_include']);
+  assert.equal(report.data.records, 2);
+  // The suggested next command has to name both paths in the shell the reader
+  // is in, so it is quoted by the same helper; assert the paths survive the
+  // quoting rather than pinning one platform's quotes.
+  const next = report.data.next_commands[0];
+  const unquoted = next.replace(/'/g, '');
+  assert.ok(next.startsWith('jsn app build --dir '), next);
+  assert.ok(unquoted.includes(root), `the suggested build names the project: ${next}`);
+  assert.ok(unquoted.includes(cache), `the suggested build names the cache: ${next}`);
+  assert.equal(calls.some(call => call.kind === 'raw'), false, 'the producer only reads');
+
+  // The file is a cache the validator accepts, and it carries the columns the
+  // records need — not merely valid JSON.
+  const written = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  assert.equal(written.version, 1);
+  assert.deepEqual(Object.keys(written.tables).sort(), ['sys_script', 'sys_script_include']);
+  assert.deepEqual(Object.keys(written.tables.sys_script).sort(),
+    Object.keys(DEPLOY_DICTIONARY.sys_script).sort());
+
+  const offline = [];
+  const offlineApp = {
+    sdk: { async listStrict() { throw new Error('an offline build must not read the instance'); } },
+    requireInstance: () => { throw new Error('an offline build must not require an instance'); },
+    getEffectiveInstance: () => INSTANCE,
+    ok: (data, opts) => { offline.push({ data, opts }); },
+    config: { profiles: {}, activeProfile: null },
+  };
+  await runBuildCommand(['--dir', root, '--backend', 'package', '--out', path.join(dir, 'demo.zip'),
+    '--schema', cache, '--json'], offlineApp);
+  assert.deepEqual(offline.at(-1).data.checks, {
+    schema: { checked: true, source: 'file', file: cache, tables: 2, records_checked: 2, unverified_references: 0 },
+  });
+});
+
+test('jsn app schema writes no cache when the dictionary is unreadable', async (t) => {
+  const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML }));
+  const dir = outDir(t);
+  const denied = Object.assign(new Error('Read access denied for sys_dictionary'), { status: 403 });
+  const { sdk } = buildSchemaSdk({ readError: denied });
+  const app = {
+    sdk,
+    requireInstance: () => {},
+    getEffectiveInstance: () => INSTANCE,
+    ok: () => { throw new Error('a failed read must not report a written cache'); },
+    config: { profiles: {}, activeProfile: null },
+  };
+
+  await assert.rejects(
+    runAppCommand('schema', ['--dir', root, '--out', path.join(dir, 'schema.json'), '--json'], app),
+    error => {
+      assert.match(error.message, /No schema cache was written/);
+      assert.match(error.hint, /sys_dictionary/);
+      return true;
+    },
+  );
+  assert.deepEqual(fs.readdirSync(dir), [], 'a failed read leaves no cache behind');
+});
 
 test('jsn app build --check-schema performs only the declared read', async (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML }));

@@ -76,8 +76,13 @@ function schemaChecks(outcome, { source, file } = {}) {
  *
  * A failed read is a hard failure: a build that cannot check a field must not
  * look like one that did.
+ *
+ * @param {object} app
+ * @param {Array<object>} records
+ * @param {string} [onFailure] — the sentence that says what did not happen
+ * @returns {Promise<object>} a versioned schema document
  */
-async function readBuildSchema(app, records) {
+async function readBuildSchema(app, records, onFailure = 'Record fields were not validated, so nothing was built.') {
   const tables = [...new Set(records.map(record => record.table))].sort();
   try {
     return await readInstanceSchema(app.sdk, tables);
@@ -85,7 +90,7 @@ async function readBuildSchema(app, records) {
     throw new AppError(
       CodeAPI,
       `The table dictionary could not be read from ${app.getEffectiveInstance()}: ${oneLine(error.message)}\n`
-      + 'Record fields were not validated, so nothing was built.',
+      + onFailure,
       'jsn app build --check-schema needs read access to sys_dictionary (and sys_db_object for table '
       + 'inheritance). Grant that read, or pass --schema <file> with an offline dictionary cache.',
       0,
@@ -365,7 +370,7 @@ export function appCmd(wrap) {
           .option('check-schema', { type: 'boolean', describe: 'Read the table dictionary read-only from the selected instance and validate record fields (requires an instance; no writes)' })
           .epilogue('Local only: reads app.yaml, records/ and code/, writes one file, and never contacts an instance.\n'
             + 'Without --schema or --check-schema a record\'s fields are not validated against its table.\n'
-            + '--schema <file> validates them against an offline cache and stays fully offline.\n'
+            + '--schema <file> validates them against an offline cache (write one with jsn app schema) and stays fully offline.\n'
             + '--check-schema performs one read-only sys_dictionary read (via sys_db_object for inheritance);\n'
             + 'it never writes, and it says which fields it could not check.\n'
             + 'A record is records/<table>/<slug>.json, or one .js file whose script is the code above its default export.\n'
@@ -526,6 +531,60 @@ export function appCmd(wrap) {
               { action: 'import', cmd: commands[0], description: 'Load the XML on the target instance as a retrieved update set' },
               { action: 'preview', cmd: commands[1], description: 'Preview the loaded set before committing it' },
               { action: 'commit', cmd: commands[2], description: 'Commit after reviewing the preview' },
+            ],
+          });
+        }),
+      })
+      .command({
+        command: 'schema',
+        describe: "Write a versioned offline table-dictionary cache from the selected instance (read-only)",
+        builder: b => b
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .option('out', { alias: 'o', type: 'string', describe: 'Write the cache to this file, or "-" for stdout. Default: schema.json' })
+          .epilogue('Read-only: reads sys_db_object (for table inheritance) and sys_dictionary for every record\n'
+            + 'table, writes one local JSON file, and never writes to the instance.\n'
+            + 'Feed the file to jsn app build --schema <file> to validate fields with no instance at all.\n'
+            + 'Example: jsn app schema --dir . --out schema.json'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const project = readAppProject(argv.dir);
+          // The same read `build --check-schema` performs, saved instead of
+          // thrown away: that is what makes a later build fully offline.
+          const document = await readBuildSchema(app, project.records, 'No schema cache was written.');
+          const text = `${JSON.stringify(document, null, 2)}\n`;
+          const names = Object.keys(document.tables).sort();
+          const data = {
+            app: project.app.name,
+            scope: project.app.scope,
+            tables: { count: names.length, names },
+            records: project.records.length,
+            written_to_instance: false,
+          };
+          const out = argv.out === undefined ? 'schema.json' : argv.out;
+          const next = `jsn app build --dir ${quoteShellArg(path.resolve(argv.dir))} --schema ${quoteShellArg(out)}`;
+
+          if (out === '-') {
+            // Raw JSON on stdout unless an extraction was asked for, exactly as
+            // `build --out -` treats its own document.
+            if (argv.json === true || argv.format === 'json' || argv.get) {
+              app.ok({ ...data, out: null, schema: document }, {
+                summary: `Wrote a schema cache for ${names.length} table(s) to stdout`,
+              });
+              return;
+            }
+            process.stdout.write(text);
+            return;
+          }
+
+          const written = writeArtifact(out, text);
+          app.ok({ ...data, out: written, next_commands: [next] }, {
+            summary: `Wrote a schema cache for ${names.length} table(s) (${names.join(', ')}) `
+              + `and ${project.records.length} record(s)\n`
+              + `  ${written}\n`
+              + 'Nothing was written to any instance. To build offline against it:\n'
+              + `  ${next}`,
+            breadcrumbs: [
+              { action: 'build', cmd: next, description: 'Validate record fields against this cache with no instance' },
             ],
           });
         }),
