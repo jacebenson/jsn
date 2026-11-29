@@ -245,7 +245,7 @@ export async function awaitInstall(sdk, tracker, options = {}) {
 }
 
 /** Raw text of a field that may be a string or a {value, display_value} object. */
-function rawText(value) {
+export function rawText(value) {
   if (value === null || value === undefined) return '';
   if (typeof value === 'object') {
     if (value.value !== null && value.value !== undefined) return String(value.value);
@@ -256,13 +256,21 @@ function rawText(value) {
 }
 
 /**
- * Compare one field the package carried with what the instance stored.
+ * How one field the package carries differs from what the instance stored.
  *
- * Code fields are compared as bytes: the package writes a script verbatim (CRLF
- * and BOM included), so anything the instance changed is a real difference, not
- * a formatting nicety.
+ * The single comparison both the post-install readback (`verifyInstall`) and
+ * the pre-install plan (`app-plan.js`) use, so a plan can never disagree with
+ * the verdict a deploy would reach. Code fields are compared as bytes: the
+ * package writes a script verbatim (CRLF and BOM included), so anything the
+ * instance changed is a real difference, not a formatting nicety.
+ *
+ * @param {{name: string, value: string, code?: boolean}} field
+ * @param {unknown} actual — the instance's raw value
+ * @returns {null|{code: boolean, package_value?: string, instance_value?: string,
+ *   package_bytes?: number, instance_bytes?: number, first_difference_byte?: number}}
  */
-function compareField({ table, sysId, field, actual }) {
+export function fieldDifference(field, actualRaw) {
+  const actual = rawText(actualRaw);
   if (field.code) {
     const uploaded = Buffer.from(field.value, 'utf8');
     const stored = Buffer.from(actual, 'utf8');
@@ -270,17 +278,40 @@ function compareField({ table, sysId, field, actual }) {
     const limit = Math.min(uploaded.length, stored.length);
     let offset = 0;
     while (offset < limit && uploaded[offset] === stored[offset]) offset += 1;
-    return `${table}/${sysId} ${field.name}: stored script is not the uploaded script `
-      + `(uploaded ${uploaded.length} bytes, stored ${stored.length} bytes, first difference at byte ${offset})`;
+    return {
+      code: true,
+      package_bytes: uploaded.length,
+      instance_bytes: stored.length,
+      first_difference_byte: offset,
+    };
   }
   if (field.value !== actual) {
-    return `${table}/${sysId} ${field.name}: uploaded ${JSON.stringify(field.value)}, instance has ${JSON.stringify(actual)}`;
+    return { code: false, package_value: field.value, instance_value: actual };
   }
   return null;
 }
 
-/** Fetch one row by sys_id with raw (not display) values. */
-async function readRow(sdk, table, sysId, fieldNames) {
+/**
+ * Compare one field the package carried with what the instance stored, as the
+ * one line a failed deploy reports. Null when they agree.
+ */
+function compareField({ table, sysId, field, actual }) {
+  const difference = fieldDifference(field, actual);
+  if (!difference) return null;
+  if (difference.code) {
+    return `${table}/${sysId} ${field.name}: stored script is not the uploaded script `
+      + `(uploaded ${difference.package_bytes} bytes, stored ${difference.instance_bytes} bytes, `
+      + `first difference at byte ${difference.first_difference_byte})`;
+  }
+  return `${table}/${sysId} ${field.name}: uploaded ${JSON.stringify(difference.package_value)}, `
+    + `instance has ${JSON.stringify(difference.instance_value)}`;
+}
+
+/**
+ * Fetch one row by sys_id with raw (not display) values, and the set of columns
+ * the table actually returned (a column that does not exist is absent, not empty).
+ */
+export async function readRow(sdk, table, sysId, fieldNames) {
   const found = await sdk.list(table, new URLSearchParams({
     sysparm_query: `sys_id=${sysId}`,
     sysparm_fields: fieldNames.join(','),

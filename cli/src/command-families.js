@@ -597,6 +597,10 @@ const deferredFamilies = {
       // An install writes application records, not a record in a chosen table:
       // there is no capture context (scope + update set) to verify.
       mutationContextExemptSubcommands: ["deploy"],
+      // `deploy --plan` is the read-only preview: it reads and writes nothing,
+      // so a read-only profile may run it. Declared here so the read-only
+      // guard, the preference guard and the mutation guard agree.
+      mutationReadOnlyFlags: { deploy: ["plan"] },
     },
     module: "./commands/app.js", exportName: "appCmd",
   },
