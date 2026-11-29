@@ -800,7 +800,19 @@ header-only OAuth only on stateless-capable routes; required UI endpoints and
 `stateful:true` cannot be opted out. Value 1 still forces session use. Basic/TOTP,
 supplied token and GCK policies, existing bootstrap-unavailable Bearer fallback,
 and bounded recovery/mutation-replay rules are unchanged. No 403 warm/retry is
-introduced. See [OAuth request transport](../guides/setup.md#oauth-request-transport).
+introduced for OAuth or Basic. See [OAuth request transport](../guides/setup.md#oauth-request-transport).
+
+**Updated 2026-11-29 (#776, #777):** the bootstrap is now one request per auth family.
+OAuth sends a single `get_user` carrying the access token, which answers with the
+session cookies and the user token together; the unauthenticated seed POST and the
+`sys_scope` read are gone, with that pair kept only as a fallback when no token comes
+back. Basic's login response already carries `{"status":"success","session_token"}`,
+so its second `get_user` was removed and Basic data requests now send Cookie and
+X-UserToken, which is what makes a `ws_access=false` table readable on a Basic profile.
+A supplied token keeps its one-request Bearer path and opens the same session lazily,
+once, only after a read is refused with `Failed API level ACL Validation`; it is never
+used to replay a mutation and is never persisted. One `get_user` with a Bearer header
+opens a session for a supplied token in the same single request.
 
 ### Table audit status extends `tables` (2026-11-25)
 

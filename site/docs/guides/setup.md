@@ -168,12 +168,17 @@ The focused auth tests cover same-instance username isolation, explicit refresh/
 ### OAuth request transport
 
 OAuth requests prefer JSN's existing cookie-backed UI session by default, including
-Table, Stats, Batch and Import Set. The normal OAuth bootstrap binds the existing credential
-to a UI session; data requests then send Cookie and its matching X-UserToken,
-without a Bearer Authorization header. A client reuses its session and shares a
-concurrent bootstrap. No new credential type, browser login or profile migration
-is involved. This matters for tables such as sys_store_app where ws_access=false
-can reject Bearer requests while the same account's UI session can read them.
+Table, Stats, Batch and Import Set. The OAuth bootstrap is a single request: `get_user`
+carrying the access token answers with the session cookies and the user token together,
+so the earlier unauthenticated seed request and `sys_scope` read are gone. That response
+is a 401 on a healthy instance and the token still arrives in its header, so a missing
+token — not the status — is what triggers the fallback: an authenticated `sys_scope`
+read followed by a second `get_user`. Data requests then send Cookie and its matching
+X-UserToken, without a Bearer Authorization header. A client reuses its session and
+shares a concurrent bootstrap. No new credential type, browser login or profile
+migration is involved. This matters for tables such as sys_store_app where
+ws_access=false can reject Bearer requests while the same account's UI session can read
+them.
 
 Use the existing environment switch for an explicit header-only opt-out:
 
@@ -197,28 +202,39 @@ A 403 does not trigger warming, recovery or automatic retry. Existing bounded,
 identity-verified 401 recovery and mutation-replay rules are unchanged; ambiguous
 writes are never duplicated merely because authentication may have expired.
 
-This default change is OAuth-only. Supplied `token` credentials keep their
-endpoint-based policy, GCK keeps its supplied cookie/token pair, and Basic keeps
-its pre-dispatch MFA gate and existing non-MFA REST behavior. The opt-out cannot
-bypass Basic/TOTP checks or a recognized challenge's terminal state. Cookies,
-user tokens and OAuth credentials are never printed by transport diagnostics.
+This default change is OAuth-only for eager warming. Supplied `token` credentials keep
+their single Bearer request on every table that accepts it, and open a session lazily —
+one `get_user` carrying the token — only when a read is refused with the API-level gate
+(`Failed API level ACL Validation`). That session is reused for the rest of the process,
+is never persisted, and is never used to replay a mutation. GCK keeps its supplied
+cookie/token pair, and Basic keeps its pre-dispatch MFA gate. The opt-out cannot bypass
+Basic/TOTP checks or a recognized challenge's terminal state. Cookies, user tokens and
+OAuth credentials are never printed by transport diagnostics.
 
 ### Basic-auth TOTP challenges (#402)
 
 Basic credentials can require TOTP even for Table, Stats, Batch and Import Set calls. Those
 normal SDK request paths therefore bootstrap Basic login **before** dispatching
 the pending operation. Its policy is unchanged by the OAuth default described
-above. Supplied token credentials retain endpoint-based header auth on stateless
-routes; GCK uses its supplied cookie/token pair. This deliberate Basic gate costs
-login round trips; it prevents a mutation from being used as a probe for an
-unresolved MFA challenge. Internal
+above. Supplied token credentials retain a single Bearer request and open a session
+only after the API-level gate; GCK uses its supplied cookie/token pair. This deliberate
+Basic gate costs one login round trip; it prevents a mutation from being used as a probe
+for an unresolved MFA challenge. Internal
 auth bootstrap bypasses recursion, not a recognized challenge's terminal state.
 Public `fetchResponse` operations use the same pre-dispatch gate and bounded,
 identity-verified recovery/replay rules; their response bodies remain available
 for the caller (including binary and non-2xx bodies). Only private authentication
-exchanges bypass warming/recovery. Without a recognized MFA challenge, stateless
-Basic REST retains its Basic Authorization header, even if UI bootstrap returns
-guest cookies or a token; those cookies are not proof of REST authentication.
+exchanges bypass warming/recovery.
+
+That login response is the session. A non-challenged success returns
+`{"status":"success","session_token":"…"}`, and that token sent with the response
+cookies as `X-UserToken` is the same authenticated UI session OAuth uses. JSN therefore
+sends Cookie and X-UserToken on Basic data requests instead of the Basic Authorization
+header, which is what lets a Basic profile read a table where `ws_access=false`. There is
+no second `get_user` call: the earlier one could not succeed without the token it was
+being used to fetch. A login response that proves nothing (no success status, no token)
+falls back to the previous behavior — the `get_user` probe, then the Basic header and
+guest cookies never being adopted as REST authorization.
 
 Only JSON `status: "mfa_code_required"` enters MFA. Bad credentials, ACL failures,
 transport errors and unrecognized login bodies are not guessed to be MFA; the

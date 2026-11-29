@@ -22,7 +22,15 @@
 export const MFA_REQUIRED_STATUS = 'mfa_code_required';
 export const MFA_INVALID_TOKEN_HEADER_VALUE = 'invalid';
 
-/** Read the login endpoint's JSON body without trusting its content type. */
+/**
+ * Read the login endpoint's JSON body without trusting its content type.
+ *
+ * A non-challenged success on a real instance answers
+ * `{"session_token":"…","status":"success","message":"Login successful"}`.
+ * That token, sent with the response cookies as `X-UserToken`, is the same
+ * authenticated UI session the OAuth and MFA-verified paths already use.
+ * Anonymous/guest pages and error bodies have no such JSON shape.
+ */
 export function parseLoginStatus(body) {
   if (typeof body !== 'string' || body.trim() === '') return null;
   let parsed;
@@ -34,7 +42,24 @@ export function parseLoginStatus(body) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const status = typeof parsed.status === 'string' ? parsed.status : '';
   const message = typeof parsed.message === 'string' ? parsed.message : '';
-  return { status, message };
+  const sessionToken = typeof parsed.session_token === 'string' ? parsed.session_token : '';
+  return { status, message, sessionToken };
+}
+
+/**
+ * The UI session token a Basic login response proved, or '' when it proved
+ * nothing.
+ *
+ * Only an explicit `status: "success"` qualifies. A token is not identity
+ * proof, and an anonymous/guest bootstrap can mint cookies and a header token;
+ * adopting those would replace working Basic REST credentials with an
+ * unauthenticated session. When a success body omits `session_token`, the
+ * `x-usertoken-response` header is accepted as its value.
+ */
+export function loginSessionToken(result, headerToken = '') {
+  if (!result || result.status !== 'success') return '';
+  if (result.sessionToken) return result.sessionToken;
+  return typeof headerToken === 'string' ? headerToken : '';
 }
 
 /**
