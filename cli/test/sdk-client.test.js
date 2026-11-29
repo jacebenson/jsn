@@ -46,6 +46,8 @@ describe('SDKClient', () => {
 
   it('replaces rotated OAuth cookies instead of sending duplicate cookie names', async () => {
     const { SDKClient } = await import('../src/sdk.js');
+    // A first call that yields no user token exercises the fallback sequence,
+    // which is where cookies rotate across more than one request.
     const responses = [
       ['JSESSIONID=old; Path=/'],
       ['JSESSIONID=new; Path=/'],
@@ -55,11 +57,13 @@ describe('SDKClient', () => {
     const previousFetch = globalThis.fetch;
     globalThis.fetch = async (request) => {
       calls.push({ url: request.url, cookie: request.headers.get('cookie') });
+      const setCookie = responses.shift();
+      const issued = calls.length === 3;
       return {
         ok: true,
         headers: {
-          getSetCookie: () => responses.shift(),
-          get: (name) => name === 'x-usertoken-response' ? 'user-token' : null,
+          getSetCookie: () => setCookie,
+          get: (name) => name === 'x-usertoken-response' && issued ? 'user-token' : null,
         },
         text: async () => '{"result":[]}',
       };
@@ -70,6 +74,7 @@ describe('SDKClient', () => {
       });
       const cookies = await client._warmSession();
       assert.strictEqual(cookies, 'JSESSIONID=new; glide_user=abc');
+      assert.strictEqual(calls.length, 3);
       assert.strictEqual(calls[1].cookie, 'JSESSIONID=old');
       assert.strictEqual(calls[2].cookie, 'JSESSIONID=new');
     } finally {

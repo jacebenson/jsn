@@ -249,7 +249,7 @@ describe('transactions active', () => {
     const server = createServer((req, res) => {
       const url = new URL(req.url, 'http://fixture.invalid');
       calls.push({ method: req.method, pathname: url.pathname, query: url.searchParams.get('sysparm_query'), cookie: req.headers.cookie || '' });
-      if (url.pathname === '/angular.do') { res.setHeader('Set-Cookie', 'JSESSIONID=fixture-session; Path=/'); res.setHeader('Content-Type', 'application/json'); res.end('{"result":{}}'); return; }
+      if (url.pathname === '/angular.do') { res.setHeader('Set-Cookie', 'JSESSIONID=fixture-session; Path=/'); res.setHeader('Content-Type', 'application/json'); res.end('{"status":"success","session_token":"fixture-user-token"}'); return; }
       if (url.pathname === '/loading_transactions.do') { res.setHeader('Content-Type', 'text/html'); res.end(`<script>var executionID = '${EXEC}';</script>`); return; }
       const table = url.pathname.split('/').pop();
       const result = table === 'sys_execution_tracker' ? [{ parent: pair(EXEC), name: pair('Node A'), state: pair(state) }] : table === 'v_cluster_transaction' ? [activeRow(1)] : [];

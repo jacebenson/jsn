@@ -41,9 +41,10 @@ test('fresh OAuth Table/Stats/batch share one bootstrap, reuse matching session 
     sdk.request(`${base}/api/now/stats/sys_store_app?sysparm_count=true`),
     sdk.request(`${base}/api/now/v1/batch`, { method: 'POST', body: '{"rest_requests":[]}' }),
   ]);
-  assert.equal(calls.filter(req => pathOf(req) === '/angular.do').length, 2);
-  assert.equal(calls.filter(req => pathOf(req).endsWith('sys_scope')).length, 1);
-  assert.equal(calls.find(req => pathOf(req).endsWith('sys_scope')).headers.get('Authorization'), 'Bearer fixture-access', 'internal bootstrap must still bind the existing OAuth identity');
+  assert.equal(calls.filter(req => pathOf(req) === '/angular.do').length, 1, 'one sign-in opens the session');
+  assert.equal(calls.filter(req => pathOf(req).endsWith('sys_scope')).length, 0, 'no sys_scope bootstrap read');
+  assert.equal(calls.find(req => pathOf(req) === '/angular.do').headers.get('Authorization'), 'Bearer fixture-access',
+    'the single sign-in carries the existing OAuth identity');
   const count = calls.length;
   await sdk.request(`${base}/api/now/table/sys_properties`, { headers: { Authorization: 'Bearer caller-stale' } });
   assert.equal(calls.length, count + 1);
@@ -62,8 +63,10 @@ test('same-origin OAuth profiles keep separate cookie/token generations', async 
     const path = pathOf(req);
     const cookie = req.headers.get('Cookie');
     if (path === '/angular.do') {
-      const value = cookie || `JSESSIONID=anonymous-${++seed}`;
-      return new Response('{}', { headers: { 'Set-Cookie': `${value}; Path=/`, 'X-UserToken-Response': `token-${value}` } });
+      // One sign-in now carries the access token and answers with the session
+      // bound to that identity, so two profiles cannot share a cookie.
+      const identity = req.headers.get('Authorization')?.slice('Bearer '.length) || `anonymous-${++seed}`;
+      return new Response('{}', { headers: { 'Set-Cookie': `JSESSIONID=${identity}; Path=/`, 'X-UserToken-Response': `token-JSESSIONID=${identity}` } });
     }
     if (path.endsWith('sys_scope')) {
       const identity = req.headers.get('Authorization').slice('Bearer '.length);

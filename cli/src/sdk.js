@@ -7,7 +7,7 @@ import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAu
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
 import { canPrompt, getStringField } from './helpers.js';
 import { errMfaRequired, errMfaRejected, isTerminalAuthError } from './errors.js';
-import { buildMfaVerificationBody, extractMfaFormTokens, normalizeTotpCode, parseLoginStatus } from './auth/mfa.js';
+import { buildMfaVerificationBody, extractMfaFormTokens, loginSessionToken, normalizeTotpCode, parseLoginStatus } from './auth/mfa.js';
 import { getAction, getStepTypes, createAction, updateAction, testAction } from './processflow-actions.js';
 import { readSkippedBaseline, revertSkippedUpdate } from './skipped-update-provider.js';
 import {
@@ -65,6 +65,19 @@ function collectSetCookies(cookieJar, response) {
 
 function serializeCookies(cookieJar) {
   return [...cookieJar].map(([name, value]) => `${name}=${value}`).join('; ');
+}
+
+// The API-level gate on a ws_access=false table answers 403 with a detail
+// string of its own. A record or field ACL denial does not carry it, so the
+// gate can be told apart from an ordinary permission failure without guessing.
+const API_LEVEL_GATE = /Failed API level ACL Validation/i;
+
+async function isApiLevelGate(response) {
+  try {
+    return API_LEVEL_GATE.test(await response.clone().text());
+  } catch {
+    return false;
+  }
 }
 
 // Seconds from a Retry-After header, which is either delta-seconds or an
@@ -193,6 +206,16 @@ export class SDKClient {
     this.sessionUserToken = '';
     this._sessionFailure = null;
     this._mfaRecognized = false;
+    // True only when the login response itself proved an authenticated
+    // non-challenged session (status "success" plus a user token). Anonymous
+    // bootstrap cookies never set it.
+    this._sessionAuthenticated = false;
+    // A supplied token can mint the same UI session on demand. It is opened
+    // only when an instance refuses a read with the API-level gate, so tables
+    // that accept Bearer keep their single-request path.
+    this._tokenSession = false;
+    this._tokenSessionPromise = null;
+    this._tokenSessionTried = false;
     this.canInteract = opts.canInteract || canPrompt;
     this.promptMfaCode = opts.promptMfaCode || (async config => {
       const { mfaCode } = await import('./prompts.js');
@@ -229,12 +252,17 @@ export class SDKClient {
         if (this._sessionFailure) throw this._sessionFailure;
         if (!skipOAuthSession || basicSession || this._mfaRecognized) {
           const cookies = await this._warmSession();
-          // Stateless REST historically uses Basic. A non-challenge UI
-          // bootstrap (even one minting guest cookies/tokens) must not replace
-          // working REST credentials. Only verified MFA overrides that policy.
-          if (cookies && (!skipOAuthSession || this._mfaRecognized)) {
+          // The sign-in POST's own token plus its cookies are the same
+          // authenticated UI session OAuth uses; such a session is preferred
+          // on every route, including ws_access=false tables that reject Basic.
+          // An unproven bootstrap (guest cookies, or get_user without a login
+          // success) keeps the historical policy: session on required UI
+          // endpoints, Basic header on stateless REST.
+          const proven = this._mfaRecognized || this._sessionAuthenticated;
+          if (cookies && this.sessionUserToken && (proven || !skipOAuthSession)) {
+            if (proven) req.headers.delete('Authorization');
             req.headers.set('Cookie', cookies);
-            if (this.sessionUserToken) req.headers.set('X-UserToken', this.sessionUserToken);
+            req.headers.set('X-UserToken', this.sessionUserToken);
             break;
           }
         }
@@ -242,6 +270,17 @@ export class SDKClient {
         req.headers.set('Authorization', 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64'));
         break;
       case 'token':
+        // A supplied token cannot open a session eagerly (there is no password
+        // to sign in with), so it is opened lazily after the instance refuses
+        // a read with the API-level gate. Until then the Bearer header is used.
+        if (this._tokenSession && this.oauthCookies && this.sessionUserToken) {
+          req.headers.delete('Authorization');
+          req.headers.set('Cookie', this.oauthCookies);
+          req.headers.set('X-UserToken', this.sessionUserToken);
+          break;
+        }
+        req.headers.set('Authorization', `Bearer ${creds.access_token}`);
+        break;
       case 'oauth':
         if (!skipOAuthSession || creds.auth_method === 'oauth' && preferOAuthSession) {
           const cookies = await this._warmSession();
@@ -303,6 +342,19 @@ export class SDKClient {
         });
         timer = setTimeout(() => controller.abort(), timeout);
         const response = await fetch(req);
+        // A supplied token reaches a ws_access=false table only through the UI
+        // session it can mint. Recognise that specific gate before anything
+        // else touches the body; any other 403 is returned to the caller
+        // untouched. Reads only, one attempt: a mutation is never replayed and
+        // never triggers a sign-in.
+        if (!rejection && method === 'GET' && response.status === 403
+            && this._authMethod === 'token' && !this._tokenSessionTried
+            && attempt < MAX_SESSION_REPLAYS && process.env.JSN_ALWAYS_WARM_SESSION !== '0'
+            && await isApiLevelGate(response)) {
+          this._tokenSessionTried = true;
+          if (await this._bootstrapTokenSession()) continue;
+        }
+
         if (!skipOAuthSession && this.recovery) {
           // A 401 is definitive; only then is the body sniffed for a login
           // page. Provider bodies are cancelled, never echoed.
@@ -345,8 +397,39 @@ export class SDKClient {
   _invalidateSession() {
     this.oauthCookies = null;
     this.sessionUserToken = '';
+    this._sessionAuthenticated = false;
+    this._tokenSession = false;
+    this._tokenSessionTried = false;
     this._sessionPromise = null;
     this._sessionGeneration += 1;
+  }
+
+  /**
+   * Open the UI session a supplied access token can mint, for tables that
+   * refuse Bearer. One request: get_user carrying the token answers with the
+   * session cookies and the user token together. Never persisted, and never
+   * called for a mutation.
+   */
+  async _bootstrapTokenSession() {
+    if (!this._tokenSessionPromise) {
+      this._tokenSessionPromise = (async () => {
+        const cookieJar = new Map();
+        const login = `${this.baseURL}/angular.do?sysparm_type=get_user`;
+        const response = await this._fetchWithAuth(login, { method: 'POST' });
+        collectSetCookies(cookieJar, response);
+        const token = response.headers.get('x-usertoken-response') || '';
+        await response.body?.cancel?.();
+        const cookies = serializeCookies(cookieJar);
+        if (!token || !cookies) return false;
+        this.sessionUserToken = token;
+        this.oauthCookies = cookies;
+        this._tokenSession = true;
+        return true;
+      })().catch(() => false).finally(() => {
+        this._tokenSessionPromise = null;
+      });
+    }
+    return this._tokenSessionPromise;
   }
 
   /**
@@ -1541,26 +1624,39 @@ export class SDKClient {
       if (creds.auth_method === 'oauth') {
         const cookieJar = new Map();
         const login = `${this.baseURL}/angular.do?sysparm_type=get_user`;
-        collectSetCookies(cookieJar, await fetch(new Request(login, { method: 'POST', redirect: 'error' })));
-        const scopeEndpoint = `${this.baseURL}/api/now/table/sys_scope?sysparm_fields=sys_id%2Csys_class_name&sysparm_limit=1`;
-        collectSetCookies(cookieJar, await this._fetchWithAuth(scopeEndpoint, {
-          method: 'GET',
-          headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
-        }));
-        const finalLogin = await fetch(new Request(login, {
-          redirect: 'error',
-          method: 'POST',
-          headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
-        }));
-        collectSetCookies(cookieJar, finalLogin);
-        this.sessionUserToken = finalLogin.headers.get('x-usertoken-response') || '';
+        // One request opens the session: get_user carrying the access token
+        // answers with the session cookies and the user token together. The
+        // 401 status is expected on a healthy instance and the token arrives in
+        // the header regardless, so only a missing token counts as failure.
+        // The unauthenticated seed post and the sys_scope read are gone.
+        const single = await this._fetchWithAuth(login, { method: 'POST' });
+        collectSetCookies(cookieJar, single);
+        this.sessionUserToken = single.headers.get('x-usertoken-response') || '';
+        await single.body?.cancel?.();
+        if (!this.sessionUserToken) {
+          // Fallback for an instance that answers the single call without a
+          // token: sign the session in with an authenticated read, then ask
+          // for the token again. Same sequence as before, minus the seed.
+          const scopeEndpoint = `${this.baseURL}/api/now/table/sys_scope?sysparm_fields=sys_id%2Csys_class_name&sysparm_limit=1`;
+          collectSetCookies(cookieJar, await this._fetchWithAuth(scopeEndpoint, {
+            method: 'GET',
+            headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
+          }));
+          const finalLogin = await fetch(new Request(login, {
+            redirect: 'error',
+            method: 'POST',
+            headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
+          }));
+          collectSetCookies(cookieJar, finalLogin);
+          this.sessionUserToken = finalLogin.headers.get('x-usertoken-response') || '';
+        }
         const cookies = serializeCookies(cookieJar);
         this.oauthCookies = cookies;
         return cookies;
       }
       const endpoint = `${this.baseURL}/angular.do`;
       const cookieJar = new Map();
-      const loginStatus = await this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
+      const loginResult = await this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -1569,8 +1665,11 @@ export class SDKClient {
           user_name: creds.username,
           user_password: creds.password,
         }).toString(),
-      }, cookieJar, async response => parseLoginStatus(await response.text()));
-      challenged = loginStatus?.status === 'mfa_code_required';
+      }, cookieJar, async response => ({
+        ...parseLoginStatus(await response.text()),
+        headerToken: response.headers.get('x-usertoken-response') || '',
+      }));
+      challenged = loginResult?.status === 'mfa_code_required';
       if (challenged) {
         this._mfaRecognized = true;
         const token = await this._completeMfaChallenge(cookieJar, creds.username);
@@ -1580,6 +1679,18 @@ export class SDKClient {
         return this.oauthCookies;
       }
       if (this._mfaRecognized) throw errMfaRejected();
+      // The sign-in POST already returns the authenticated session token, so
+      // no get_user round trip is needed to reach a real session. Only a
+      // response that proves nothing falls back to the historical get_user
+      // probe (and then, if that yields no token, to Basic headers).
+      const sessionToken = loginSessionToken(loginResult, loginResult?.headerToken);
+      const loginCookies = serializeCookies(cookieJar);
+      if (sessionToken && loginCookies) {
+        this.sessionUserToken = sessionToken;
+        this._sessionAuthenticated = true;
+        this.oauthCookies = loginCookies;
+        return this.oauthCookies;
+      }
       const refreshResp = await this._fetchWithAuth(`${endpoint}?sysparm_type=get_user`, {
         method: 'POST',
         headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
