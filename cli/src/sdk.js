@@ -3,7 +3,7 @@
 import { batchRead } from './sdk-batch.js';
 import { tableReadParams } from './table-read-params.js';
 import { gunzipSync } from 'node:zlib';
-import { AppError, CodeAPI, CodeAuth, CodeNetwork, errAuth, errAuthHint, errAPI, errNetwork, errUsage } from './errors.js';
+import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errTimeout, errUsage } from './errors.js';
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
 import { canPrompt, getStringField } from './helpers.js';
 import { errMfaRequired, errMfaRejected, isTerminalAuthError } from './errors.js';
@@ -21,7 +21,22 @@ import {
   listPreviewProblems,
 } from './update-set-apply.js';
 
-const DEFAULT_TIMEOUT = 30000;
+// The platform's default quota rule lets Table, Aggregate, Import Set and
+// Attachment API transactions run for 60s. Stopping earlier aborts a read that
+// would have answered, while the instance keeps working.
+const DEFAULT_TIMEOUT = 60000;
+// A background script is not a REST transaction: it runs through /sys.scripts.do
+// and the platform ends a runaway one only at its four-hour cancellation. The
+// 60s quota rule above does not apply to it, so using the REST default here
+// would cancel legitimate loads (an import transform, a flow publish) that the
+// instance would have finished. Callers that know better pass --timeout.
+const BACKGROUND_SCRIPT_TIMEOUT = 300000;
+/** The same limit in whole seconds, for commands that offer --timeout. */
+export const BACKGROUND_SCRIPT_TIMEOUT_SECONDS = BACKGROUND_SCRIPT_TIMEOUT / 1000;
+// A 429 is retried once for a GET, but never for a write and never after a
+// delay longer than this: waiting minutes inside a CLI invocation is worse than
+// telling the caller when to retry.
+const MAX_RATE_LIMIT_WAIT = 60;
 
 /**
  * Node reports every network-layer problem as "fetch failed" and hides the
@@ -50,6 +65,16 @@ function collectSetCookies(cookieJar, response) {
 
 function serializeCookies(cookieJar) {
   return [...cookieJar].map(([name, value]) => `${name}=${value}`).join('; ');
+}
+
+// Seconds from a Retry-After header, which is either delta-seconds or an
+// HTTP-date. Anything unreadable is left undefined: never invent a wait.
+function parseRetryAfter(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return undefined;
+  const text = String(value).trim();
+  if (/^\d+$/.test(text)) return Number(text);
+  const at = Date.parse(text);
+  return Number.isFinite(at) ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : undefined;
 }
 
 // Endpoint capability, not authentication policy: these REST surfaces can use
@@ -130,10 +155,13 @@ function stopReason(run, ms, signal) {
   ]).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); });
 }
 
-function scriptStoppedError(stop, timeout, cancel) {
+function scriptStoppedError(stop, timeout, cancel, timeoutFlag) {
   const what = stop === 'timeout' ? `The background script was still running after ${Math.round(timeout / 1000)}s` : 'Interrupted while the background script was running';
+  // The advice names a flag only when the caller's command accepts one: telling
+  // a caller to pass --timeout on a command that has no such option is a dead end.
+  const longer = timeoutFlag ? ` Re-run with ${timeoutFlag} if it needs longer.` : ' Re-run with a longer wait if it needs longer.';
   const outcome = {
-    cancelled: `; it was cancelled on the instance (${cancel.output}).${stop === 'timeout' ? ' Re-run with --timeout <seconds> if it needs longer.' : ''}`,
+    cancelled: `; it was cancelled on the instance (${cancel.output}).${stop === 'timeout' ? longer : ''}`,
     not_confirmed: `; jsn asked the instance to cancel it, but the cancel was not confirmed (instance answered: ${cancel.message}). It may still be running until its transaction quota ends it.`,
     failed: `; the cancel request failed (${cancel.message}), so it may still be running until its transaction quota ends it.`,
   }[cancel.status];
@@ -286,7 +314,7 @@ export class SDKClient {
         await response.body?.cancel?.();
       } catch (err) {
         if (normalizeErrors) {
-          if (err.name === 'AbortError') throw errNetwork(new Error('Request timed out'));
+          if (err.name === 'AbortError') throw errTimeout(timeout);
           if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || err.code === 'ETIMEDOUT') {
             throw errNetwork(err);
           }
@@ -416,12 +444,35 @@ export class SDKClient {
     };
   }
 
+  // Error context taken from the response itself: a 429 carries its wait there.
+  _responseContext(resp, opts = {}) {
+    const context = this._forbiddenContext(opts);
+    if (resp.status === 429) context.retryAfter = parseRetryAfter(resp.headers?.get?.('Retry-After'));
+    return context;
+  }
+
+  // One retry for a rate-limited GET after the instance's Retry-After. Writes
+  // are never replayed: a 429 does not prove the write did not run. A wait
+  // longer than MAX_RATE_LIMIT_WAIT is reported instead of slept through.
+  async _retryRateLimited(method, run) {
+    try {
+      return await run();
+    } catch (error) {
+      const retryable = error.code === CodeRateLimit
+        && String(method || 'GET').toUpperCase() === 'GET'
+        && error.retryAfter <= MAX_RATE_LIMIT_WAIT;
+      if (!retryable) throw error;
+      await new Promise(resolve => setTimeout(resolve, error.retryAfter * 1000));
+      return run();
+    }
+  }
+
   async request(endpoint, opts = {}) {
     // Some provider mutations are GET-shaped. Keep this local replay policy
     // out of fetch options rather than treating their HTTP method as read-only.
     const { timeout = this.timeout, readOnly = false, stateful = false, touchLastSeen, domain = this.domain, responseMetadata, ...requestOptions } = opts;
     if (readOnly && (requestOptions.method || 'GET').toUpperCase() !== 'GET') throw new Error('Read-only SDK requests require GET');
-    return this._withAuthenticatedRequest(endpoint, requestOptions, {
+    return this._retryRateLimited(requestOptions.method, () => this._withAuthenticatedRequest(endpoint, requestOptions, {
       timeout,
       stateful,
       normalizeErrors: true,
@@ -434,7 +485,7 @@ export class SDKClient {
       },
     }, async (resp) => {
       const body = await resp.text();
-      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText, this._forbiddenContext(requestOptions));
+      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText, this._responseContext(resp, requestOptions));
       if (responseMetadata) {
         // Invocation-local receipt, never a cache: only accept a complete safe
         // integer from this exact successful response (not an empty header).
@@ -452,7 +503,7 @@ export class SDKClient {
         }
       } catch { /* non-fatal */ }
       return JSON.parse(body);
-    });
+    }));
   }
 
   // Authentication bootstrap bypasses session warming to avoid recursion.
@@ -468,7 +519,7 @@ export class SDKClient {
 
   async rawRequest(endpoint, opts = {}) {
     const { timeout = this.timeout, ...requestOptions } = opts;
-    return this._withAuthenticatedRequest(endpoint, requestOptions, {
+    return this._retryRateLimited(requestOptions.method, () => this._withAuthenticatedRequest(endpoint, requestOptions, {
       timeout, normalizeErrors: true,
       prepare: (req) => {
         if (opts.body && typeof opts.body === 'string') {
@@ -477,9 +528,9 @@ export class SDKClient {
       },
     }, async (resp) => {
       const body = await resp.text();
-      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText, this._forbiddenContext(opts));
+      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText, this._responseContext(resp, opts));
       return body;
-    });
+    }));
   }
 
   // Explicit opt-in; ordinary SDK methods remain unbatched.
@@ -496,8 +547,12 @@ export class SDKClient {
   }
 
   async list(table, params = {}, opts = {}) {
-    const query = tableReadParams(params, this).toString();
-    const endpoint = `${this.baseURL}/api/now/table/${table}${query ? '?' + query : ''}`;
+    const query = tableReadParams(params, this);
+    // X-Total-Count is read only when the caller asks for responseMetadata;
+    // otherwise skip the platform's select count(*).
+    if (opts.responseMetadata) query.delete('sysparm_no_count');
+    const queryString = query.toString();
+    const endpoint = `${this.baseURL}/api/now/table/${table}${queryString ? '?' + queryString : ''}`;
     const result = await this.request(endpoint, { method: 'GET', ...opts });
     return result?.result || [];
   }
@@ -507,8 +562,10 @@ export class SDKClient {
   // table. Capture paths use this so an unexpected body becomes an unavailable
   // source instead of a complete-looking empty inventory.
   async listStrict(table, params = {}, opts = {}) {
-    const query = tableReadParams(params, this).toString();
-    const endpoint = `${this.baseURL}/api/now/table/${table}${query ? '?' + query : ''}`;
+    const query = tableReadParams(params, this);
+    if (opts.responseMetadata) query.delete('sysparm_no_count');
+    const queryString = query.toString();
+    const endpoint = `${this.baseURL}/api/now/table/${table}${queryString ? '?' + queryString : ''}`;
     const response = await this.request(endpoint, { method: 'GET', ...opts });
     if (!response || typeof response !== 'object' || !Array.isArray(response.result)) {
       const error = new Error(`Malformed table response for ${table}: expected a JSON envelope with a result array`);
@@ -594,7 +651,7 @@ export class SDKClient {
     const endpoint = `${this.baseURL}/api/now/attachment/${sysID}/file`;
     const resp = await this._fetchWithAuth(endpoint, { method: 'GET', headers: { Accept: 'application/octet-stream' } });
     if (!resp.ok) {
-      throw errAPI(resp.status, String(resp.statusText));
+      throw errAPI(resp.status, String(resp.statusText), this._responseContext(resp));
     }
     const buf = Buffer.from(await resp.arrayBuffer());
     return buf;
@@ -1232,11 +1289,15 @@ export class SDKClient {
    *   - quotaManagedTransaction (default true) → quota_managed_transaction
    *   - sandbox (default false) → sandbox (KittyScript, single expression)
    *   - scriptlet (default false) → scriptlet
-   *   - timeout (ms) and signal (AbortSignal): a caller that passes either
-   *     gets the cancel. When either stops the wait, the script is cancelled on
-   *     the instance through cancel_my_transaction.do in the same session, and
-   *     the error says whether the platform confirmed it (error.cancel.status).
-   *     A caller with neither keeps the client timeout and no cancel.
+   *   - timeout (ms), timeoutFlag (the caller's flag, for the error's advice)
+   *     and signal (AbortSignal): when either stops the wait, the script is
+   *     cancelled on the instance through cancel_my_transaction.do in the same
+   *     session, and the error says whether the platform confirmed it
+   *     (error.cancel.status). A caller that passes no timeout waits
+   *     BACKGROUND_SCRIPT_TIMEOUT (300s), not the REST client timeout: the 60s
+   *     quota rule governs REST transactions, while the platform only ends a
+   *     runaway /sys.scripts.do script after four hours, so the REST default
+   *     would cancel legitimate loads. Every caller gets the cancel.
    *   - finished (RegExp): what the script prints when it completes. When the
    *     output matches, errors the platform logged on the way do not throw;
    *     the caller reports them.
@@ -1268,9 +1329,12 @@ export class SDKClient {
       scriptlet: opts.scriptlet,
     });
 
-    // Only callers that pass a timeout or a signal (jsn eval) get the cancel; others keep the plain request.
-    const cancellable = Boolean(opts.timeout || opts.signal);
-    const timeout = opts.timeout || this.timeout;
+    // Every background script goes through the cancellable path. The platform
+    // only cancels a runaway script after four hours, so leaving one running
+    // while jsn reports a timeout lets a rerun apply the same work twice.
+    // Background scripts get their own default: the 60s REST quota does not
+    // bound /sys.scripts.do, so using it here would cancel work that would finish.
+    const timeout = opts.timeout || BACKGROUND_SCRIPT_TIMEOUT;
     if (opts.signal?.aborted) throw new AppError('interrupted', 'Interrupted before the background script was sent; nothing ran on the instance.');
     // A cancellable request outlives the deadline so it can carry the platform's answer to a cancel.
     const run = this.rawRequest(endpoint, {
@@ -1280,10 +1344,10 @@ export class SDKClient {
         ...(cookies ? { Cookie: cookies } : {}),
       },
       body: formBody.toString(),
-      ...(cancellable ? { timeout: timeout + SCRIPT_CANCEL_WAIT } : {}),
+      timeout: timeout + SCRIPT_CANCEL_WAIT,
     });
-    const stop = cancellable && await stopReason(run, timeout, opts.signal);
-    if (stop) throw scriptStoppedError(stop, timeout, await this._cancelScript(cookies, run));
+    const stop = await stopReason(run, timeout, opts.signal);
+    if (stop) throw scriptStoppedError(stop, timeout, await this._cancelScript(cookies, run), opts.timeoutFlag);
 
     // The response body is needed twice: for the output and for the execution id.
     const html = await run;

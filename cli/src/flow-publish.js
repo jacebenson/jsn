@@ -35,7 +35,7 @@ const MISSING_ENDPOINT = 'does not represent any resource';
  * @param {string[]} actionIDs sys_ids of custom actions to publish
  * @returns {Promise<{summary: object, results: object[], via: string}>}
  */
-export async function publishFlows(sdk, flowIDs = [], actionIDs = []) {
+export async function publishFlows(sdk, flowIDs = [], actionIDs = [], scriptOptions = {}) {
   if (flowIDs.length === 0 && actionIDs.length === 0) {
     throw new Error('Nothing to publish: provide at least one flow or action sys_id.');
   }
@@ -71,7 +71,7 @@ export async function publishFlows(sdk, flowIDs = [], actionIDs = []) {
     ?? resp.statusText;
 
   if (message && message.includes(MISSING_ENDPOINT)) {
-    return publishViaScript(sdk, flowIDs, actionIDs);
+    return publishViaScript(sdk, flowIDs, actionIDs, scriptOptions);
   }
 
   throw new Error(`Publish failed (HTTP ${resp.status}): ${message}`);
@@ -123,7 +123,7 @@ export async function publishFlowLifecycle(sdk, instance, flowId) {
  * Fallback: call FlowDesignerUtils.publishAll() through a background script.
  * Same code path the REST endpoint uses internally.
  */
-export async function publishViaScript(sdk, flowIDs = [], actionIDs = []) {
+export async function publishViaScript(sdk, flowIDs = [], actionIDs = [], { timeout, timeoutFlag } = {}) {
   const script = `
 var helper = new FlowDesignerUtils();
 var result = helper.publishAll({
@@ -133,7 +133,7 @@ var result = helper.publishAll({
 gs.print('JSN_PUBLISH_RESULT:' + JSON.stringify(result));
 `.trim();
 
-  const out = await sdk.executeScript(script, 'global');
+  const out = await sdk.executeScript(script, 'global', { timeout, timeoutFlag });
   const text = typeof out === 'string' ? out : (out?.output ?? '');
   const match = text.match(/JSN_PUBLISH_RESULT:(\{.*\})/);
   if (!match) {

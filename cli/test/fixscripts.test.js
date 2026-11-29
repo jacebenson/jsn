@@ -167,7 +167,7 @@ test('run --yes runs the stored script unchanged, once, in the fix script\'s sco
   const result = run(['fixscripts', 'run', 'Lower impact', ...intent, '--yes', '--json', '--verbose']);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(result.calls.filter(call => call[0] === 'runBackgroundScript'),
-    [['runBackgroundScript', stored, scope, { rollback: true, quotaManagedTransaction: true, sandbox: false, scriptlet: false, timeout: 240000, signal: true }]]);
+    [['runBackgroundScript', stored, scope, { rollback: true, quotaManagedTransaction: true, sandbox: false, scriptlet: false, timeout: 240000, timeoutFlag: '--timeout <seconds>', signal: true }]]);
   const output = JSON.parse(result.stdout);
   assert.equal(output.data.output, 'lowered 3');
   assert.equal(output.data.execution, execution);

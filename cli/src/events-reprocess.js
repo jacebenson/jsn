@@ -260,9 +260,9 @@ async function readBackCopies(sdk, results, sources) {
   return checked;
 }
 
-export async function executeReprocess(sdk, plan) {
+export async function executeReprocess(sdk, plan, { timeout, timeoutFlag } = {}) {
   const script = buildReprocessScript(plan.action.script, plan.queueable.map(event => event.sys_id));
-  const output = await sdk.executeScript(script, 'global');
+  const output = await sdk.executeScript(script, 'global', { timeout, timeoutFlag });
   const results = parseReprocessOutput(output);
   const readback = await readBackCopies(sdk, results, plan.queueable);
   const success = readback.filter(row => row.verified).length;

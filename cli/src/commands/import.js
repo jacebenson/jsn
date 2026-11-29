@@ -5,6 +5,7 @@ import { errUsage } from '../errors.js';
 import { readImportFile, checkStagingTable, loadImportRows, loadRerun, formatLoad, activeTransformMaps, readImportSet, checkTransformable,
   transformImportSet, transformResult, readImportRuns, formatImportRuns, readImportMaps, formatImportMaps } from '../import-sets.js';
 import { detailCount } from './_detail-count.js';
+import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 
 export const importCmd = (wrap) => withWrites(buildDevCmd('import', 'sys_import_set', [],
   ['number', 'table_name', 'state', 'sys_created_on'], wrap, {
@@ -148,6 +149,7 @@ function withWrites(base, wrap) {
           .positional('import_set', { type: 'string', describe: 'Import set number (ISET0010001) or sys_id' })
           .option('yes', { type: 'boolean', default: false, describe: 'Run the transform' })
           .option('limit', { type: 'number', default: 200, describe: 'Safety cap: refuse a set with more rows than this' })
+          .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
           .epilogue('Runs on a loaded set with pending rows, or a processed set, which is set back to loaded first as the Reprocess action does\n'
             + '(the platform then sets every row back to pending). A web service set stays loading until the platform closes it.\n'
             + 'Afterwards re-reads the set and its rows and reports what they show, not what the transform call returned.'),
@@ -155,6 +157,8 @@ function withWrites(base, wrap) {
           const id = argv.import_set || '';
           if (!/^[a-zA-Z0-9]+$/.test(id)) throw errUsage('The import set must be its number (ISET0010001) or its 32-hex sys_id.');
           if (!Number.isSafeInteger(argv.limit) || argv.limit < 1) throw errUsage('--limit must be a positive safe integer.');
+          const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
+          if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing transformed.');
           const before = await readImportSet(app.sdk, id, argv.limit);
           checkTransformable(before, argv.limit);
           const { set } = before;
@@ -168,7 +172,7 @@ function withWrites(base, wrap) {
               breadcrumbs: [{ action: 'transform', cmd: rerun, description: 'Run the transform' }],
             });
           }
-          const transformError = await transformImportSet(app.sdk, set);
+          const transformError = await transformImportSet(app.sdk, set, { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
           const after = await readImportSet(app.sdk, set.sys_id, argv.limit).catch(error => {
             throw errUsage(`The transform ran, but ${set.number} could not be read back (${error.message}); inspect its rows before retrying.`);
           });

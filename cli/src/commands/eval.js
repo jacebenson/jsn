@@ -107,6 +107,7 @@ export function evalCmd(wrap) {
               sandbox: argv.sandbox,
               scriptlet: argv.scriptlet,
               timeout,
+              timeoutFlag: '--timeout <seconds>',
             });
           },
         });
@@ -167,6 +168,7 @@ export function evalCmd(wrap) {
           sandbox: argv.sandbox,
           scriptlet: argv.scriptlet,
           timeout,
+          timeoutFlag: '--timeout <seconds>',
           signal: controller.signal,
         }));
       } finally {

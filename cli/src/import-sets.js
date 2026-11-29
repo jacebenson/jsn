@@ -165,7 +165,7 @@ export function checkTransformable({ set, rows }, limit) {
 
 // Platform contract (PDI Australia): the Reprocess UI action sets a processed set back to loaded, which fires the
 // Reload import sets rule that sets every row back to pending; Transform then runs the maps over the pending rows.
-export async function transformImportSet(sdk, set) {
+export async function transformImportSet(sdk, set, { timeout, timeoutFlag } = {}) {
   const unknown = detail => errUsage(`Transform outcome is unknown${detail}; inspect the rows (jsn records list --table sys_import_set_row --query "sys_import_set=${set.sys_id}") before retrying.`);
   let output;
   try {
@@ -189,7 +189,7 @@ export async function transformImportSet(sdk, set) {
     transformer.setSyncImport(true);
     transformer.transformAllMaps(set);
     gs.print('JSN_IMPORT_TRANSFORM:' + JSON.stringify({error: transformer.isError()}));
-  })();`, 'global');
+  })();`, 'global', { timeout, timeoutFlag });
   } catch (error) {
     // The script's own guards stop before anything changes; any other failure (a timeout, a map error) may come mid-transform.
     if (/Import set unavailable or not writable|Import set changed to|Could not set the import set back|No rows are pending/.test(error.message)) throw error;

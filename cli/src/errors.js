@@ -88,11 +88,18 @@ export function errForbidden(msg) {
 }
 
 export function errRateLimit(retryAfter) {
-  return new AppError(
+  const seconds = retryAfter === null || retryAfter === undefined || retryAfter === '' ? NaN : Number(retryAfter);
+  const known = Number.isFinite(seconds) && seconds >= 0;
+  const error = new AppError(
     CodeRateLimit,
-    `Rate limited. Retry after ${retryAfter} seconds.`,
-    'Wait before retrying, or use pagination for large queries.'
+    known ? `Rate limited. Retry after ${seconds} seconds.` : 'Rate limited by the instance (HTTP 429).',
+    known
+      ? 'Wait before retrying, or use pagination for large queries.'
+      : 'The instance did not send Retry-After. Wait before retrying, or use pagination for large queries.',
+    429
   );
+  if (known) error.retryAfter = seconds;
+  return error;
 }
 
 export function errNetwork(cause) {
@@ -105,7 +112,26 @@ export function errNetwork(cause) {
   );
 }
 
+/**
+ * The client stopped waiting. A timed-out request is not automatically a
+ * network problem: the instance may still be working, so say that instead of
+ * blaming the caller's connection.
+ */
+export function errTimeout(ms) {
+  return new AppError(
+    CodeNetwork,
+    `The instance did not answer within ${formatTimeout(ms)}.`,
+    'It may still be working on the instance. Check the result before re-running a write.'
+  );
+}
+
+export function formatTimeout(ms) {
+  return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`;
+}
+
 export function errAPI(status, msg, context = {}) {
+  // A rate limit is a wait, not an API fault: keep the delay the instance sent.
+  if (status === 429) return errRateLimit(context.retryAfter);
   // Authentication/authorization bodies can echo credentials. Never render them.
   if (status === 401) {
     const error = new AppError(CodeAuth, 'Authentication rejected for the active profile (HTTP 401).', 'Run: jsn auth login', 401);
