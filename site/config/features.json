@@ -167,7 +167,7 @@
     "tagline": "Create a catalog item with its variables in a single command.",
     "commands": [
       {
-        "cmd": "jsn catalogitems create --name \"Demo Hero Laptop\" --variable \"model:string:Model\" --variables '{\"model\":\"X1 Carbon\"}'",
+        "cmd": "jsn catalogitems create --name \"Demo Hero Laptop\" --variable \"model:string:Model\"",
         "what": "Item + variables, one shot"
       },
       {
