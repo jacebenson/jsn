@@ -96,9 +96,13 @@ export async function readChoiceSets(sdk, { table, element, hierarchy, limit = C
       }));
       Object.assign(set, { active: choices.some((choice) => !choice.inactive), truncated: rows.length > limit, choices });
       if (!set.active) continue;
-      block.source = name;
-      block.truncated = set.truncated;
-      block.choices = choices;
+      // The hierarchy is most specific first, so the first active set is the
+      // effective one; a parent's active set must never replace it.
+      if (block.source === null) {
+        block.source = name;
+        block.truncated = set.truncated;
+        block.choices = choices;
+      }
       if (!all) break;
     }
   } catch (err) {

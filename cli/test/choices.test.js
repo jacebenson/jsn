@@ -7,7 +7,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { choicesCmd } from '../src/commands/choices.js';
-import { CHOICE_FIELDS_WITH_ID } from '../src/choices.js';
+import { CHOICE_FIELDS_WITH_ID, CHOICE_LIMIT } from '../src/choices.js';
 import { mutationPaths } from '../src/capabilities.js';
 import { isMutationCommand } from '../src/mutations.js';
 
@@ -142,6 +142,17 @@ describe('jsn choices list', () => {
     assert.deepEqual(calls.filter((call) => call.table === 'sys_choice').map((call) => call.query),
       [CHOICE_QUERY('incident'), CHOICE_QUERY('task')]);
     assert.ok(calls.filter((call) => call.table === 'sys_choice').every((call) => call.fields === CHOICE_FIELDS_WITH_ID));
+  });
+
+  it('reports the most specific active set as the effective source when a parent also has active choices', async () => {
+    const { data, error, calls } = await run('list', { table: 'incident', field: 'priority' }, {
+      sets: { incident: [choice('incident', '1')], task: [choice('task', '2')] },
+    });
+    assert.equal(error, undefined);
+    assert.equal(data.source, 'incident');
+    assert.equal(data.searched.join(','), 'incident,task');
+    assert.deepEqual(data.sets.map((set) => [set.name, set.active]), [['incident', true], ['task', true]]);
+    assert.deepEqual(writes(calls), []);
   });
 
   it('reports a denied read as unavailable rather than as no choices', async () => {
@@ -284,6 +295,40 @@ describe('jsn choices update', () => {
     assert.deepEqual(writes(calls), []);
   });
 
+  it('refuses an update when a set was truncated and a second matching row could be hidden', async () => {
+    const rows = Array.from({ length: CHOICE_LIMIT }, (_, index) => choice('task', `v${index}`, { label: `Label v${index}` }));
+    rows[0] = choice('task', '5', { label: 'Five' });
+    rows.push(choice('task', '5', { label: 'Five duplicate' }));
+    const { error, calls } = await run('update', { table: 'task', field: 'priority', value: '5', label: 'X', yes: true }, {
+      sets: { task: rows },
+    });
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /task\.priority has more than the 100 choice rows jsn reads/);
+    assert.match(error.hint, /jsn records list --table sys_choice/);
+    assert.deepEqual(writes(calls), []);
+  });
+
+  it('writes in a non-Global scope when the raw dictionary sys_scope is a sys_id', async () => {
+    const { data, error, calls } = await run('update', { table: 'task', field: 'priority', value: '5', label: 'Planning+', yes: true }, {
+      sets: { task: [choice('task', '5', { label: 'Planning' })] },
+      dictionary: { ...DICTIONARY, sys_scope: APP },
+      scope: { application: APP },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(writes(calls).map((call) => call.method), ['PUT']);
+    assert.equal(data.verified, true);
+  });
+
+  it('still refuses a raw sys_scope that resolves to another scope, with no write', async () => {
+    const { error, calls } = await run('update', { table: 'task', field: 'priority', value: '5', label: 'X', yes: true }, {
+      sets: { task: [choice('task', '5')] },
+      dictionary: { ...DICTIONARY, sys_scope: OTHER_APP },
+      scope: { application: APP },
+    });
+    assert.match(error.message, /record is in scope 'x_other', but your current scope is 'x_current'/);
+    assert.deepEqual(writes(calls), []);
+  });
+
   it('rejects a malformed request before any request at all', async () => {
     for (const argv of [
       { table: 'task', field: 'priority', value: '5', label: 'X', sequence: 'not-a-number' },
@@ -349,6 +394,28 @@ describe('jsn choices create', () => {
     });
     assert.match(outside.error.message, /not in this field's choice hierarchy/);
     assert.deepEqual(writes(outside.calls), []);
+  });
+
+  it('adds to the owned set when the table and its parent both have active choices', async () => {
+    const { data, error, calls } = await run('create', { table: 'incident', field: 'priority', value: '9', label: 'Nine', yes: true }, {
+      sets: { incident: [choice('incident', '1')], task: [choice('task', '2')] },
+    });
+    assert.equal(error, undefined);
+    assert.equal(data.choice_set.name, 'incident');
+    assert.equal(data.choice_set.inherited, false);
+    assert.deepEqual(writes(calls).map((call) => call.body.name), ['incident']);
+    assert.equal(data.verified, true);
+  });
+
+  it('refuses a create when the target set was truncated, with no write', async () => {
+    const rows = Array.from({ length: CHOICE_LIMIT }, (_, index) => choice('task', `v${index}`, { label: `Label v${index}` }));
+    rows.push(choice('task', 'hidden', { label: 'Hidden duplicate' }));
+    const { error, calls } = await run('create', { table: 'task', field: 'priority', value: 'hidden', label: 'Hidden', yes: true }, {
+      sets: { task: rows },
+    });
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /task\.priority has more than the 100 choice rows jsn reads/);
+    assert.deepEqual(writes(calls), []);
   });
 });
 

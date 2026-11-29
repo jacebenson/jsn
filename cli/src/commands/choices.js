@@ -110,6 +110,34 @@ function findSet(field, name) {
   return set;
 }
 
+/**
+ * A write decides uniqueness and ambiguity from a bounded read. When a set was
+ * cut short, a seeded value past the limit is invisible, so the write could
+ * duplicate it (create) or miss a second match (update/delete). Refuse before
+ * writing; a read-back afterwards is too late.
+ */
+function assertComplete(field, set) {
+  if (!set.truncated) return;
+  throw errUsageHint(
+    `${set.name}.${field.element} has more than the ${field.reading.limit} choice rows jsn reads, so a duplicate or a second matching row could be hidden. Nothing was written.`,
+    `List every row before retrying: jsn records list --table sys_choice --query "name=${set.name}^element=${field.element}^language=en" --json`);
+}
+
+/**
+ * The dictionary read is raw (`sysparm_display_value=false`), so `sys_scope`
+ * is a sys_id; `guardScope` only resolves a `{value}` reference. Resolve the
+ * id to its scope name here so a non-Global scope can be compared correctly.
+ */
+async function guardDictionaryScope(sdk, field) {
+  const id = raw(field.dictionary.sys_scope);
+  let scope = id;
+  if (id) {
+    try { scope = (await sdk.get('sys_scope', id))?.scope || id; }
+    catch { scope = id; }
+  }
+  await guardScope(sdk, { sys_scope: scope });
+}
+
 function inheritedRefusal(field, set, verb, value) {
   return errUsageHint(
     `${field.table}.${field.element} inherits this choice from ${set.name}'s set, so changing it there changes every table that inherits ${set.name}. Refusing to edit the parent set without naming it.`,
@@ -120,6 +148,7 @@ function inheritedRefusal(field, set, verb, value) {
 function targetForCreate(field, argv, value) {
   if (argv.set) {
     const set = findSet(field, argv.set);
+    assertComplete(field, set);
     if (set.choices.some((choice) => choice.value === value)) {
       throw errUsage(`${set.name}.${field.element} already has a choice with value ${JSON.stringify(value)}; use jsn choices update. No request was sent.`);
     }
@@ -131,6 +160,7 @@ function targetForCreate(field, argv, value) {
       `${field.table}.${field.element} inherits its choices from ${field.reading.source}. Refusing to add a choice without naming the set.`,
       `Add it to the shared set: --set ${field.reading.source} (changes every table that inherits ${field.reading.source}), or give ${field.table} its own set: --set ${field.table} (replaces the inherited list on ${field.table}). Nothing was written.`);
   }
+  assertComplete(field, owned);
   if (owned.choices.some((choice) => choice.value === value)) {
     throw errUsage(`${owned.name}.${field.element} already has a choice with value ${JSON.stringify(value)}; use jsn choices update. No request was sent.`);
   }
@@ -144,6 +174,7 @@ function targetRow(field, argv, value) {
     .map((choice) => ({ set, choice })));
   if (argv.set) {
     const set = findSet(field, argv.set);
+    assertComplete(field, set);
     matches = matches.filter((match) => match.set === set);
     if (!matches.length) {
       throw errNotFoundHint('choice', `${set.name}.${field.element}=${value}`,
@@ -155,6 +186,9 @@ function targetRow(field, argv, value) {
     }
     return matches[0];
   }
+  // Without --set the decision spans every set, so any cut-short set could hide
+  // the second row this refusal exists to find.
+  for (const set of field.reading.sets) assertComplete(field, set);
   const sets = [...new Set(matches.map((match) => match.set.name))];
   if (!matches.length) {
     throw errNotFoundHint('choice', `${field.table}.${field.element}=${value}`,
@@ -284,7 +318,7 @@ export const choicesCmd = (wrap) => {
           const field = await load(app, argv);
           assertReadable(field);
           const set = targetForCreate(field, argv, value);
-          await guardScope(app.sdk, field.dictionary);
+          await guardDictionaryScope(app.sdk, field);
           const body = { name: set.name, element: field.element, value, label, language: 'en', ...(sequence !== undefined ? { sequence } : {}) };
           const plan = { table: field.table, field: field.element, action: 'create', value,
             choice_set: { name: set.name, update_name: set.update_name, inherited: set.inherited },
@@ -339,7 +373,7 @@ export const choicesCmd = (wrap) => {
             return app.ok({ ...plan, already: true, verified: true, readback: [choice] },
               { summary: `No change: ${set.name}.${field.element}=${value} already matches`, breadcrumbs: [{ action: 'list', cmd: `jsn choices list ${field.table} ${field.element}`, description: 'Read the field\'s choices back' }] });
           }
-          await guardScope(app.sdk, field.dictionary);
+          await guardDictionaryScope(app.sdk, field);
           if (!argv.yes) {
             const rerun = rerunFor(argv, 'update');
             const line = `Dry run: would update ${set.name}.${field.element}=${value} ${Object.entries(written).map(([key, next]) => `${key}=${JSON.stringify(next)}`).join(' ')} in set ${set.name} (update name ${set.update_name}).`;
@@ -376,7 +410,7 @@ export const choicesCmd = (wrap) => {
           const plan = { table: field.table, field: field.element, action: 'delete', value,
             choice_set: { name: set.name, update_name: set.update_name, inherited: set.inherited },
             sys_id: choice.sys_id, choice, update_set: updateSetOf(app) };
-          await guardScope(app.sdk, field.dictionary);
+          await guardDictionaryScope(app.sdk, field);
           if (!argv.yes) {
             const rerun = rerunFor(argv, 'delete');
             return app.ok(human(app) ? { ...plan, dry_run: true, rerun, _formatted: `Dry run: would delete ${set.name}.${field.element}=${value} "${choice.label}" from set ${set.name} (update name ${set.update_name}).\nRerun with --yes to delete: ${rerun.join(' ')}` } : { ...plan, dry_run: true, rerun },
