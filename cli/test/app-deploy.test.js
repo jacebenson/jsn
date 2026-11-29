@@ -271,6 +271,10 @@ test('a failing tracker fails the deploy even though the upload answered 200', a
     assert.equal(error.code, 'api_error');
     assert.match(error.message, /did not succeed/);
     assert.match(error.message, /missing dependency/);
+    // The failure detail is not in the upload response: name the table an
+    // operator can read, and the access it needs (a 403 hid it in practice).
+    assert.match(error.hint, /sys_upgrade_history/);
+    assert.match(error.hint, /read access/);
     return true;
   });
   assert.equal(transport.calls.some(call => call.method === 'READ' && call.table === 'sys_app'), false);

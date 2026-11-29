@@ -13,6 +13,7 @@ export const DOC_LINKS = Object.freeze({
   setup: '/docs/setup/#connect-an-instance',
   auth: '/docs/setup/#authentication-lifecycle-review',
   skill: '/docs/agents/#use-jsn-with-ai-agents',
+  app: '/docs/app-packages/',
 });
 
 /** Absolute documentation URL for one registered command family, or null when

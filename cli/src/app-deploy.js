@@ -235,7 +235,10 @@ export async function awaitInstall(sdk, tracker, options = {}) {
     throw notInstalled(
       `The app install did not succeed (${progress.label}${progress.percent_complete ? `, ${progress.percent_complete}%` : ''})${detail}.\n`
       + 'The upload was accepted, but the install tracker reports a failure, so the app is not deployed.',
-      'Inspect Application Manager → Installed apps (and the instance log) before retrying. jsn does not repeat the install.',
+      'Inspect Application Manager → Installed apps for this install, then read the install log. '
+      + 'The failure detail lives in sys_upgrade_history and its sys_upgrade_history_log rows. '
+      + 'The installing user needs read access to both tables: a 403 there means the account cannot see why the install failed. '
+      + 'jsn does not repeat the install.',
     );
   }
   return progress;
