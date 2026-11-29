@@ -136,6 +136,7 @@ const UX_COMMANDS = [
   { name: 'uxscripts', alias: 'ux', desc: 'UX source scripts' },
   { name: 'uxlists', desc: 'Workspace lists (sys_ux_list)' },
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
+  { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
