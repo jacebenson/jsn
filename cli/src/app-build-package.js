@@ -243,12 +243,10 @@ export function scopeVerificationFields(project) {
   const sysId = packageAppSysId(app);
   return [
     { name: 'sys_id', value: String(sysId) },
-    // Write instructions, not readable attributes: the instance stores the scope
-    // as `scope` and does not echo a sys_update_name on sys_app, so comparing
-    // these two on readback would report a disagreement on every successful
-    // install. They stay in the document and out of the comparison.
-    { name: 'sys_scope', value: String(sysId), verify: false },
-    { name: 'sys_update_name', value: `sys_app_${sysId}`, verify: false },
+    // No `sys_scope` or `sys_update_name`: `sys_app` has neither column. The
+    // application's scope is its `scope` field and its identity is the sys_id.
+    // Emitting them made the installer treat the package as an application it
+    // could not resolve ("Unable to install third party application").
     { name: 'active', value: 'true' },
     { name: 'js_level', value: 'es_latest' },
     { name: 'licensable', value: 'true' },
@@ -303,17 +301,13 @@ export function recordVerificationFields(record, app) {
 
 /** The `<sys_app>` document: the application record the package installs. */
 export function buildScopeXml(project) {
-  const app = project.app;
   const lines = [
     '<?xml version="1.0"?>',
     '<record_update table="sys_app">',
     '  <sys_app action="INSERT_OR_UPDATE" apply_defaults="true">',
   ];
   for (const field of scopeVerificationFields(project)) {
-    // The one field that also carries the scope's name for a human reader.
-    lines.push(field.name === 'sys_scope'
-      ? `    <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(field.value)}</sys_scope>`
-      : `    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
+    lines.push(`    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
   }
   lines.push('  </sys_app>', '</record_update>', '');
   return lines.join('\n');

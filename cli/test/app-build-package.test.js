@@ -215,8 +215,6 @@ test('the scope document is the reference sys_app record, byte for byte', (t) =>
     '<record_update table="sys_app">',
     '  <sys_app action="INSERT_OR_UPDATE" apply_defaults="true">',
     `    <sys_id>${APP_SYS_ID}</sys_id>`,
-    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
-    `    <sys_update_name>sys_app_${APP_SYS_ID}</sys_update_name>`,
     '    <active>true</active>',
     '    <js_level>es_latest</js_level>',
     '    <licensable>true</licensable>',
