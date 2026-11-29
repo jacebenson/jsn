@@ -1323,7 +1323,10 @@ test('a plan lists a tombstone as a delete with whether the row is there, never 
   const summary = planSummary(report, INSTANCE);
   assert.match(summary, new RegExp(`delete\\s+sys_script_include/${GONE_SYS_ID}`));
   assert.match(summary, /present: the deploy will delete it/);
-  assert.ok(transport.calls.every(call => call.method === 'READ'), 'a plan still writes nothing');
+  // The preview also reads the table dictionary (#789), so a strict read is as
+  // read-only as a plain one: nothing but reads may be sent.
+  assert.ok(transport.calls.every(call => call.method === 'READ' || call.method === 'SCHEMA'),
+    'a plan still writes nothing');
 });
 
 test('a tombstone whose row is already gone is reported absent, and is still not unmanaged', async t => {
