@@ -1183,7 +1183,9 @@ policy are absent, and a policy-applied mandatory flag is not visible here, so t
 server still decides at submission. Record producers and order guides expose their
 variables but are not orderable through `order`. Submit a record producer with
 `jsn catalogitems create --name <name-or-sys_id> --variables '<json>'`, which has no
-preview and creates no catalog item.
+preview and creates no catalog item. Its JSON reports the created record's sys_id as
+`requested_item`, with its `number` and `table`, each null when the instance does not
+return it.
 
 Orders use `order_now`, preserving catalog fulfillment rather than inserting an
 RITM directly. `order_now` returns the request (REQ); JSN then reads the request's
