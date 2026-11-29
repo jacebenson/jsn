@@ -275,7 +275,8 @@ jsn app build --dir . --backend package --schema schema.json
 ```
 
 `jsn app deploy` performs the same dictionary read and refuses the deploy before
-any upload request. A field the table does not have, a table the dictionary does
+any upload request. `jsn app deploy --plan` runs that check before it reports a
+diff, so a typo'd field is a plan problem instead of a surprise at install time. A field the table does not have, a table the dictionary does
 not know, a sys_id pointing at a record the project rejected, a reference to the
 wrong table, or a `sys_scope` naming another application each fail with the
 record file named. A reference that cannot be resolved from the package alone is
