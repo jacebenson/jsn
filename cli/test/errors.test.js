@@ -152,6 +152,25 @@ describe('errAPI 403', () => {
     assert.ok(e.message.length < 400, `message was ${e.message.length} chars`);
   });
 
+  it('redacts credentials a structured 403 body echoes back', async () => {
+    const { errAPI, renderAppError } = await import('../src/errors.js');
+    const secrets = ['fixture-access-secret', 'fixture-cookie-secret', 'fixture-gck-secret'];
+    const e = errAPI(403, JSON.stringify({ error: {
+      message: 'Access denied',
+      detail: `authorization: Bearer ${secrets[0]}; cookie: JSESSIONID=${secrets[1]}; access_token=${secrets[2]}`,
+    } }));
+    const text = renderAppError(e).text;
+    const json = JSON.stringify({ ok: false, error: e.message, code: e.code, hint: e.hint });
+    for (const secret of secrets) {
+      assert.ok(!e.message.includes(secret), `message leaked ${secret}`);
+      assert.ok(!text.includes(secret), `rendered text leaked ${secret}`);
+      assert.ok(!json.includes(secret), `JSON envelope leaked ${secret}`);
+    }
+    // The diagnostic value survives: the reason and the credential keys remain.
+    assert.match(e.message, /Access denied/);
+    assert.match(e.message, /authorization: \[redacted\]/);
+  });
+
   it('still adds the elevation boundary for a refused authoring write', async () => {
     const { errAPI } = await import('../src/errors.js');
     const e = errAPI(403, JSON.stringify({ error: { message: 'Access denied', detail: 'ACL Restricted' } }),
