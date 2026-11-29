@@ -336,6 +336,8 @@ jsn records export --table incident --query "priority=1" --out p1.xml         # 
 jsn records import p1.xml                                                     # preview; --yes loads it and re-reads each record
 jsn records list --table incident --limit 10 --csv                            # output CSV
 jsn columns show incident.priority                                            # dictionary entry + choices; names the table they come from
+jsn choices list incident priority                                            # every choice set, owned or inherited, with its sys_choice update name
+jsn choices update incident priority 5 --set task --label Planning --yes      # a write previews without --yes and reads the row back
 
 # Import sets: load rows into a staging table; each row is transformed as it loads
 jsn import load u_staging --file rows.csv                                   # preview: checks columns and transform maps, sends nothing

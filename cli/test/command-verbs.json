@@ -217,6 +217,9 @@
     "build": {
       "why": "build compiles a validated local project into one artifact in a single step; export downloads an existing update set from an instance, create makes instance rows, and neither reads app.yaml or writes anything without an instance."
     },
+    "choices": {
+      "why": "choices names the sys_choice rows that give a field its values; columns is the dictionary entry that owns them and records needs one encoded query per set, so neither can list or edit a field's choices. create and update alone would hide which set the row belongs to."
+    },
     "connections": {
       "why": "connections names the http_connection family the way aliases names sys_alias; list and show are its verbs, and aliases (a CRUD table command over sys_alias) cannot hold read-only connection verbs without mixing writes into a read-only view."
     },
@@ -316,7 +319,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 494,
+    "total": 498,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -337,6 +340,7 @@
       "catalogscripts": 5,
       "cataloguipolicies": 5,
       "changes": 5,
+      "choices": 4,
       "clientscripts": 5,
       "cmdb": 4,
       "codesearch": 1,
