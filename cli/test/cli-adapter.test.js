@@ -50,6 +50,47 @@ describe('local CLI adapter', () => {
     assert.match(failures[0], /Unknown option: --query/);
   });
 
+  describe('strictOptions', () => {
+    const run = async (args, setup = cli => cli.strictOptions()) => {
+      const seen = [], failures = [];
+      await setup(yargs(args).option('json', { type: 'boolean' })).command({
+        command: 'groups', builder: (y) => y.option('scope', { type: 'string' }).option('limit', { type: 'number', global: false })
+          .command({ command: 'list', builder: (y) => y.option('columns', { type: 'string', alias: 'c' }).option('old', { type: 'string', hidden: true }), handler: (argv) => seen.push(argv) })
+          .command({ command: 'sync', builder: (y) => y.strict(), handler: (argv) => seen.push(argv) }),
+        handler: (argv) => seen.push(argv),
+      }).command({ command: 'version', handler: (argv) => seen.push(argv) }).fail((msg) => failures.push(msg)).parse();
+      return { seen, failures };
+    };
+
+    it('refuses an undeclared option as typed, names the command\'s own options, and runs nothing', async () => {
+      for (const [args, failure] of [
+        [['groups', 'list', '--group', 'x'], 'Unknown option: --group. This command takes --scope, --columns.'],
+        [['groups', 'list', '--group=x', '--json'], 'Unknown option: --group. This command takes --scope, --columns.'],
+        [['groups', 'list', '-z'], 'Unknown option: -z. This command takes --scope, --columns.'],
+        [['groups', 'list', '--no-group'], 'Unknown option: --no-group. This command takes --scope, --columns.'],
+        [['groups', '--group', 'x'], 'Unknown option: --group. This command takes --scope, --limit.'],
+        [['version', '--group', 'x'], 'Unknown option: --group'],
+        [['version', '-q', 'x'], 'Option -q (--query) is not supported by this command.'],
+      ]) assert.deepEqual(await run(args), { seen: [], failures: [failure] }, args.join(' '));
+    });
+
+    it('accepts declared options, --yes and --no-skill-check, and keeps --yes refused where a command is strict', async () => {
+      for (const args of [['groups', 'list', '--scope', 'x', '-c', 'name', '--old', 'x', '--json'], ['groups', 'list', '--yes'], ['groups', 'list', '--no-skill-check']]) {
+        const { seen, failures } = await run(args);
+        assert.deepEqual([seen.length, failures], [1, []], args.join(' '));
+      }
+      assert.deepEqual(await run(['groups', 'sync', '--yes']), { seen: [], failures: ['Unknown option: --yes. This command takes --scope.'] });
+    });
+
+    it('stays off until asked for, and never fails the tolerant global parse', async () => {
+      for (const setup of [cli => cli, cli => cli.strictOptions(false)]) {
+        assert.equal((await run(['groups', 'list', '--group', 'x'], setup)).seen.length, 1);
+      }
+      const values = yargs([]).option('json', { type: 'boolean' }).strictOptions().command({ command: 'groups' }).parseGlobalOptions(['groups', '--group', 'x', '--json']);
+      assert.equal(values.json, true);
+    });
+  });
+
   it('preserves repeated array options as a flat array', async () => {
     let seen;
     await yargs(['catalogitems', 'create', '--name', 'Laptop', '--variable', 'model:string:Model', '-v', 'serial:string:Serial'])

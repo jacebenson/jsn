@@ -710,7 +710,9 @@ Run `jsn` for the full grouped list. Commands are organized by ServiceNow domain
 
 **Platform** — `platform health` (cluster records) and `platform stats` (bounded, read-only `/xmlstats.do` summary; allowlisted metrics only)
 
-Every command supports `--json`, `--query`, and `--help`.
+Every command supports `--json` and `--help`. An option a command does not
+declare stops it before anything is sent: exit 2, naming the option and the ones
+the command takes.
 
 For multiline script fields, `--data-file` parses the file as UTF-8 JSON and
 passes the resulting values through unchanged. On Windows PowerShell, generate
