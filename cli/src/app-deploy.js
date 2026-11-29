@@ -413,6 +413,10 @@ export async function deployAppPackage({
   // A build failure throws here, before the first request: nothing is uploaded.
   const artifact = built ?? buildPackageZip(project, { now: options.now });
   const appSysId = packageAppSysId(app);
+  // A table classified by the default wrapping decision must stay visible on
+  // the write path too: the upload changes rows in that table, and a silent
+  // default is exactly what the build summary refuses to be.
+  const warnings = Array.isArray(artifact.warnings) ? artifact.warnings : [];
 
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
   const progress = await awaitInstall(sdk, tracker, options.tracker);
@@ -455,6 +459,7 @@ export async function deployAppPackage({
     // Fields the target tables do not expose: carried in the payload, not
     // readable back. Reported so a green deploy never hides them.
     unverified_fields: verification.skipped,
+    ...(warnings.length ? { warnings } : {}),
     written_to_instance: true,
   };
 }

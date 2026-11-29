@@ -354,6 +354,10 @@ export function appCmd(wrap) {
               // A record cycle cannot be ordered; name it so the build can say
               // what the installer, not the project, has to resolve.
               ...(built.cycles.length ? { cycles: built.cycles } : {}),
+              // A table with no evidenced wrapping decision was wrapped by
+              // default. It must be visible in machine output too, not only in
+              // the human summary, or CI would ship the default silently.
+              ...(built.warnings.length ? { warnings: built.warnings } : {}),
               written_to_instance: false,
               out: written,
               deploy_hint: deployHint,
@@ -364,6 +368,7 @@ export function appCmd(wrap) {
                 + (built.cycles.length
                   ? `  reference cycle(s), kept in source order: ${built.cycles.map(c => c.join(' -> ')).join('; ')}\n`
                   : '')
+                + built.warnings.map(warning => `  warning: ${warning}\n`).join('')
                 + 'Nothing was written to any instance. To deploy it:\n'
                 + `  ${deployCommand}`
                 // deploy installs only the package backend, so a build that
@@ -514,6 +519,9 @@ export function appCmd(wrap) {
               + (unverified.length
                 ? `  fields the instance does not expose (${unverified.length}):\n`
                   + unverified.map(line => `    ${line}`).join('\n') + '\n'
+                : '')
+              + (Array.isArray(report.warnings) && report.warnings.length
+                ? report.warnings.map(warning => `  warning: ${warning}\n`).join('')
                 : '')
               + verdict,
             breadcrumbs: [
