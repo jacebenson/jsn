@@ -154,7 +154,7 @@ test('an action the query names outright ranks above partial task phrases and be
       .command({ command: 'release <id>', aliases: ['free'], describe: 'Let a gadget go', handler() {} })
       .command({ command: 'hold <id>', describe: 'Keep a gadget', builder: y => y.option('plan', { type: 'boolean', describe: 'Count first' }),
         discoveryTasks: [{ phrases: ['hold cost', 'keep notes'], args: ['--plan'], description: 'Count first' }], handler() {} })
-      .command({ command: 'show <id>', aliases: ['giz'], describe: 'Print one', handler() {} })
+      .command({ command: 'show <id>', aliases: ['giz', 'gizmos'], describe: 'Print one', handler() {} })
       .command({ command: 'purge-all', describe: 'Drop the lot', handler() {} })
       .command({ command: 'stock', describe: 'Stock tools', builder: z => z.command({ command: 'count', describe: 'Count stock', handler() {} }) }) })
     .command({ command: 'release <id>', describe: 'Ship it', handler() {} })
