@@ -483,11 +483,12 @@ function mergePackageTables(instanceTables, derived) {
 export function uncheckedRecordsError(unchecked) {
   const list = Array.isArray(unchecked) ? unchecked : [];
   const noun = list.length === 1 ? 'record' : 'records';
+  const determiner = list.length === 1 ? 'this' : 'these';
   const lines = list.map(({ table, file }) => `  - ${file}: no columns were read for table "${table}"`).join('\n');
   return new AppError(
     PROJECT_ERROR_CODE,
     `Invalid app project (${list.length} unchecked ${noun}): the table dictionary returned no columns, `
-    + `so these ${noun} could not be checked:\n${lines}`,
+    + `so ${determiner} ${noun} could not be checked:\n${lines}`,
     'The account may need read access to sys_dictionary (and sys_db_object for table inheritance), '
     + 'or pass --schema <file> with an offline dictionary cache, then re-run.',
   );
