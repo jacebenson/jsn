@@ -12,6 +12,15 @@
 // normalization would turn a literal CR into LF before any consumer saw it.
 // Escaping keeps CR as `&#13;`, which is exempt from that normalization.
 //
+// Tombstones (#763) become one DELETE member each, after every live record.
+// Emitting them, rather than refusing them as the package backend's concern, is
+// the honest choice here: `inspectUpdateSetXML` already accepts DELETE at both
+// the envelope and the payload level, and `record-xml.js` already verifies a
+// DELETE by the row being absent — so the importer path that would carry this
+// artifact is the one that understands it. Refusing would make a removal
+// unshippable for update-set projects while package projects could ship one,
+// for no reason the format justifies.
+//
 // Nothing here contacts an instance; the artifact is a local file.
 
 import { createHash } from 'node:crypto';
@@ -108,6 +117,29 @@ export function buildRecordPayload(record) {
 }
 
 /**
+ * The inert `<record_update>` document that deletes one tombstoned row
+ * (issue #763).
+ *
+ * A DELETE carries the identity and nothing else: the row is being removed, so
+ * restating fields would describe state that is about to stop existing. The
+ * action is written on both the member and the payload row because
+ * `inspectUpdateSetXML` requires them to agree — the envelope cannot claim a
+ * delete while the payload says INSERT_OR_UPDATE, or the importer would apply
+ * whichever half it read last.
+ */
+export function buildDeletePayload(tombstone) {
+  const table = tombstone.table;
+  const parts = [
+    `<record_update table="${escapeXmlAttribute(table)}">`,
+    `<${table} action="DELETE">`,
+    `<sys_id>${escapeXmlText(tombstone.sys_id)}</sys_id>`,
+    `</${table}>`,
+    '</record_update>',
+  ];
+  return parts.join('');
+}
+
+/**
  * A stable fingerprint of everything the set carries.
  *
  * The instance keeps an update set by its sys_id, and `importUpdateSet`
@@ -115,15 +147,20 @@ export function buildRecordPayload(record) {
  * from the app name and scope therefore made a rebuilt set with a changed
  * script unimportable: the target kept the first payload. The fingerprint
  * keeps an identical retry idempotent while a changed build is a new set.
+ *
+ * Tombstones are part of the fingerprint for the same reason a changed field
+ * is: adding a delete to a project otherwise rebuilt the same set id, and the
+ * target answered "already loaded" with the pre-delete payload.
  */
-export function contentFingerprint(records) {
+export function contentFingerprint(records, tombstones = []) {
   const canonical = records.map(record => [
     record.table,
     record.sys_id,
     Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value)]),
     Object.entries(record.code ?? {}).map(([name, entry]) => [name, entry.text]),
   ]);
-  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex').slice(0, 16);
+  const deletes = tombstones.map(tombstone => [tombstone.table, tombstone.sys_id, 'DELETE']);
+  return createHash('sha256').update(JSON.stringify([...canonical, ...deletes])).digest('hex').slice(0, 16);
 }
 
 function uniqueSysId(seed, used) {
@@ -163,31 +200,43 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   const timestamp = updateSetTimestamp(now);
   const name = project.app.name;
   const application = applicationReference(project.app);
+  const tombstones = Array.isArray(project.tombstones) ? project.tombstones : [];
   // Content-scoped identity: a changed build gets a new set, an identical one
-  // keeps its id and stays idempotent on re-import.
-  const fingerprint = contentFingerprint(project.records);
+  // keeps its id and stays idempotent on re-import. Tombstones are part of it:
+  // a project that gained a delete must not reuse a set id the target already
+  // holds, or the import answers "already loaded" and the delete never lands.
+  const fingerprint = contentFingerprint(project.records, tombstones);
   const setSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'retrieved', fingerprint);
   const remoteSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'source', fingerprint);
   const used = new Set([setSysId]);
 
-  const members = project.records.map(record => {
+  const memberOf = (row, action, payload) => {
     // Member ids carry the export identity too: a renamed app changes the set
     // ids, and members seeded only by record identity would already exist.
-    const memberId = uniqueSysId(`jsn-app-member:${fingerprint}:${record.table}:${record.sys_id}`, used);
+    const memberId = uniqueSysId(`jsn-app-member:${fingerprint}:${row.table}:${row.sys_id}`, used);
     used.add(memberId);
     return {
       fields: {
         sys_id: memberId,
-        name: `${record.table}_${record.sys_id}`,
+        name: `${row.table}_${row.sys_id}`,
         category: 'customer',
-        action: 'INSERT_OR_UPDATE',
+        action,
         application,
         remote_update_set: setSysId,
-        target_name: `${record.table}_${record.sys_id}`,
-        payload: buildRecordPayload(record),
+        target_name: `${row.table}_${row.sys_id}`,
+        payload,
       },
     };
-  });
+  };
+
+  // Live records first, deletes last: an importer applies members in document
+  // order, so a delete written before an insert/update of the same identity
+  // would be undone, and a delete of a row a live record references must run
+  // after that record exists.
+  const members = [
+    ...project.records.map(record => memberOf(record, 'INSERT_OR_UPDATE', buildRecordPayload(record))),
+    ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE', buildDeletePayload(tombstone))),
+  ];
 
   return {
     unload_date: timestamp,

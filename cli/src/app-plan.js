@@ -13,17 +13,18 @@
 //    (app-deploy.js `fieldDifference`). A timestamp is not evidence.
 //  * Records in the app's scope that the package does not carry are reported
 //    as `unmanaged` and are never a delete. A package install is
-//    INSERT_OR_UPDATE and jsn never removes a record it did not author, so
-//    `deletes` only ever carries what the package explicitly tombstones —
-//    which record format v1 cannot express yet. The list exists so a later
-//    tombstone format fills it without changing this report's shape.
+//    INSERT_OR_UPDATE and jsn never removes a record it did not author, so a
+//    delete appears only for a tombstone the project commits
+//    (`records/<table>/<slug>.deleted.json`, issue #763). Each one is reported
+//    with whether the row is still there: present means the deploy will delete
+//    it, absent means it is already gone and the delete is a no-op.
 //
 // The app row itself is part of the plan: `sys_app` is written by the install
 // like any packaged record, so an absent row is an add and a differing field is
 // a change. A scope already owned by a different application sys_id is a
 // problem, because the installer refuses to register a pre-created scope.
 
-import { validatePackageTarget, packageAppSysId, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
+import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
 import { fieldDifference, rawText, readRow } from './app-deploy.js';
@@ -33,9 +34,19 @@ import { fieldDifference, rawText, readRow } from './app-deploy.js';
 // as truncated instead of being silently treated as complete.
 export const SCAN_LIMIT = 10000;
 
-/** The tables this package writes, sorted: the only ones whose scope rows can be attributed to it. */
+/**
+ * The tables this package writes, sorted: the only ones whose scope rows can be
+ * attributed to it.
+ *
+ * A tombstone writes to its table too, so a table that holds only a tombstone
+ * still needs its scope scan — otherwise its rows would be invisible to the
+ * unmanaged report, which is the one place a delete must never come from.
+ */
 export function managedTables(project) {
-  return [...new Set((project.records ?? []).map(record => record.table))].sort();
+  return [...new Set([
+    ...(project.records ?? []).map(record => record.table),
+    ...packagedDeletes(project).map(tombstone => tombstone.table),
+  ])].sort();
 }
 
 /** Strip values the install writes but the instance never stores (write instructions). */
@@ -153,6 +164,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
 
   const app = project.app;
   const appSysId = packageAppSysId(app);
+  const tombstones = packagedDeletes(project);
   const adds = [];
   const changes = [];
   const deletes = [];
@@ -221,6 +233,26 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   }
 
   const packaged = new Set(project.records.map(record => `${record.table}/${record.sys_id}`));
+
+  // Tombstones are checked by identity, never inferred from the scope scan: the
+  // scan can be truncated or fail, and a delete derived from it would remove a
+  // row the project never asked to delete.
+  for (const tombstone of tombstones) {
+    const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+    deletes.push({
+      table: tombstone.table,
+      sys_id: tombstone.sys_id,
+      file: tombstone.file,
+      ...(tombstone.name ? { name: tombstone.name } : {}),
+      // Present: the deploy will remove this row. Absent: it is already gone,
+      // and the DELETE member is a no-op the plan reports rather than hides.
+      present: read.rows.length > 0,
+    });
+    // The id is the package's: the unmanaged scan sees it in scope and must not
+    // report it as a record this package leaves alone.
+    packaged.add(`${tombstone.table}/${tombstone.sys_id}`);
+  }
+
   for (const table of managedTables(project)) {
     const scanned = await scanScopeTable(sdk, table, appSysId);
     if (scanned.error) {
@@ -254,6 +286,11 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     adds,
     changes,
     deletes,
+    // The deploy gate's input: a plan that carries deletes is a plan for a
+    // destructive install. Surfaced here so a caller deciding whether to pass
+    // --allow-deletes reads the same fact the deploy reads, instead of
+    // re-deriving it from the project.
+    requires_allow_deletes: tombstones.length > 0,
     unmanaged,
     unscanned_tables: unscanned,
     // Fields carried in the payload that the target tables do not expose: the
@@ -271,7 +308,8 @@ export async function planAppPackage({ sdk, project, schema = null }) {
       unchanged,
     },
     notes: [
-      'A package install inserts or updates; it never deletes. Records in scope that this package '
+      'A package install inserts or updates the records it carries; a delete happens only for a '
+      + 'committed tombstone (records/<table>/<slug>.deleted.json). Records in scope that this package '
       + 'does not carry are listed under unmanaged and are left untouched.',
       `The unmanaged scan reads at most ${SCAN_LIMIT} rows per table the package writes; a table `
       + 'that returns the bound is reported as truncated.',
@@ -299,6 +337,10 @@ export function planSummary(plan, instance) {
       lines.push(`      ${field.field}${fieldLine(field)}`);
     }
   }
+  for (const row of plan.deletes) {
+    lines.push(`    delete    ${row.table}/${row.sys_id}  ${row.file}  `
+      + (row.present ? '(present: the deploy will delete it)' : '(already absent: the delete is a no-op)'));
+  }
   for (const record of plan.unmanaged) {
     lines.push(`    unmanaged ${record.table}/${record.sys_id}  (in scope, not in this package; left untouched)`);
   }
@@ -311,7 +353,7 @@ export function planSummary(plan, instance) {
   }
   if (plan.schema) lines.push(schemaCheckLine(plan.schema));
   for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
-  lines.push(plan.adds.length || plan.changes.length || plan.unmanaged.length
+  lines.push(plan.adds.length || plan.changes.length || plan.deletes.length || plan.unmanaged.length
     ? 'Nothing was written.'
     : 'No changes: the instance holds exactly what this package carries.');
   return lines.join('\n');
