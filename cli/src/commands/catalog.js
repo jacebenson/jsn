@@ -31,10 +31,11 @@ export function catalogCmd(wrap) {
               const itemSysID = await resolveSysId(app.sdk, { table: 'sc_cat_item', identifier: argv.name, matchField: 'name', resource: 'Catalog item' });
               const endpoint = `${app.sdk.baseURL}/api/sn_sc/servicecatalog/items/${itemSysID}/submit_producer`;
               const result = await app.sdk.request(endpoint, { method: 'POST', body: JSON.stringify({ variables: varsObj }) });
-              const reqID = result?.result?.sys_id || result?.result?.number || '';
+              const { sys_id: recordID, number, table } = result?.result || {};
+              const reqID = recordID || number || '';
               if (!reqID) throw new Error(`submit_producer returned no created record for ${argv.name}; check it is a record producer.`);
-              app.ok({ requested_item: reqID, item_id: itemSysID, variables: varsObj },
-                { summary: `Request: ${result?.result?.number || reqID}` });
+              app.ok({ requested_item: reqID, item_id: itemSysID, variables: varsObj, number: number || null, table: table || null },
+                { summary: `Request: ${number || reqID}` });
               return;
             }
 

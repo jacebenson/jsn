@@ -121,8 +121,27 @@ describe('catalog create writes only what was asked', () => {
     assert.strictEqual(creates.length, 0);
   });
 
+  it('reports the number and table of the record the producer made, null where the answer lacks them', async () => {
+    const base = { requested_item: 'r1', item_id: 'a'.repeat(32), variables: { model: 'X1' } };
+    for (const [answer, extra, label] of [
+      [{ sys_id: 'r1', number: 'INC0010006', parent_id: null, record: 'api/now/table/incident/r1', parent_table: 'task', table: 'incident', redirect_to: '' }, { number: 'INC0010006', table: 'incident' }, 'INC0010006'],
+      [{ sys_id: 'r1', number: '', table: 'u_request' }, { number: null, table: 'u_request' }, 'r1'],
+      [{ sys_id: 'r1', number: null, table: '' }, { number: null, table: null }, 'r1'],
+      [{ sys_id: 'r1' }, { number: null, table: null }, 'r1'],
+    ]) {
+      const { app, run } = await runCreate({ name: 'New Laptop', variables: '{"model":"X1"}' }, {
+        list: async () => [{ sys_id: 'a'.repeat(32) }],
+        request: async () => ({ result: answer }),
+      });
+      await run;
+      assert.deepStrictEqual(app.lastOk.data, { ...base, ...extra });
+      assert.deepStrictEqual(Object.keys(app.lastOk.data), ['requested_item', 'item_id', 'variables', 'number', 'table']);
+      assert.strictEqual(app.lastOk.opts.summary, `Request: ${label}`);
+    }
+  });
+
   it('never reports a submit_producer answer with no created record as success', async () => {
-    for (const answer of [null, { result: {} }]) {
+    for (const answer of [null, { result: {} }, { result: { sys_id: null, number: null, table: 'incident' } }]) {
       const { app, run } = await runCreate({ name: 'New Laptop', variables: '{"model":"X1"}' }, {
         list: async () => [{ sys_id: 'a'.repeat(32) }],
         request: async () => answer,
