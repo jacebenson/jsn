@@ -665,6 +665,10 @@ export async function deployAppPackage({
   // A build failure throws here, before the first request: nothing is uploaded.
   const artifact = built ?? buildPackageZip(project, { now: options.now });
   const appSysId = packageAppSysId(app);
+  // A table classified by the default wrapping decision must stay visible on
+  // the write path too: the upload changes rows in that table, and a silent
+  // default is exactly what the build summary refuses to be.
+  const warnings = Array.isArray(artifact.warnings) ? artifact.warnings : [];
 
   // Field validation is the gate before the first request that could install
   // anything. The installer ignores an element that is not a column, so a typo
@@ -741,6 +745,9 @@ export async function deployAppPackage({
     // flows and actions may not all be published. Neither verdict may mask the
     // other, so this is never folded into `tracker` or into an error.
     activation,
+    // A table classified by the default wrapping decision: the upload changes
+    // rows in that table, so the warning follows the report.
+    ...(warnings.length ? { warnings } : {}),
     written_to_instance: true,
   };
 }
