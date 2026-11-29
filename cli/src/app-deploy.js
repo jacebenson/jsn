@@ -544,34 +544,36 @@ export async function activatePackagedDesignerRecords(sdk, project, options = {}
     const reported = String(result?.status ?? '').toLowerCase();
     const succeeded = reported === 'success' || reported === 'published';
     const reportedReason = rawText(result?.errorMessage) || rawText(result?.message);
+
+    // The readback is the verdict, always. The publisher's answer is a claim:
+    // it can throw, omit an item, or say "success" while the row still has no
+    // published snapshot. Reading every packaged record gives one rule for every
+    // case — published means a published definition exists — and keeps each
+    // item's publisher complaint next to that verdict instead of replacing it.
+    const state = await readDesignerState(sdk, item);
+    const name = item.name || state.name;
     let outcome;
     let reason = '';
-    let name = item.name;
 
-    if (callError) {
+    if (state.error) {
       outcome = 'failed';
-      reason = `activation call failed: ${callError}`;
-    } else if (!result) {
+      reason = `the record could not be read back: ${state.error}`;
+    } else if (!state.found) {
       outcome = 'failed';
-      reason = 'the publisher returned no result for this record';
-    } else if (!succeeded) {
-      outcome = 'failed';
-      reason = reportedReason || `the publisher reported "${reported || 'no status'}"`;
+      reason = 'the record could not be read back';
+    } else if (state.published) {
+      outcome = 'published';
     } else {
-      const state = await readDesignerState(sdk, item);
-      name = item.name || state.name;
-      if (state.error) {
-        outcome = 'failed';
-        reason = `activation reported success but the record could not be read back: ${state.error}`;
-      } else if (!state.found) {
-        outcome = 'failed';
-        reason = 'activation reported success but the record could not be read back';
-      } else if (!state.published) {
-        outcome = 'stayed_draft';
-        reason = `activation reported success but ${item.table} still has no published snapshot`
-          + (state.lifecycle ? ` (${state.lifecycle})` : '');
-      } else {
-        outcome = 'published';
+      outcome = 'stayed_draft';
+      reason = `${item.table} still has no published snapshot`
+        + (state.lifecycle ? ` (${state.lifecycle})` : '');
+    }
+
+    if (outcome !== 'published') {
+      if (callError) reason = `activation call failed: ${callError}; ${reason}`;
+      else if (!result) reason = `the publisher returned no result for this record; ${reason}`;
+      else if (!succeeded) {
+        reason = `${reportedReason || `the publisher reported "${reported || 'no status'}"`}; ${reason}`;
       }
     }
 
@@ -588,9 +590,14 @@ export async function activatePackagedDesignerRecords(sdk, project, options = {}
   const publishedCount = outcomes.filter(item => item.outcome === 'published').length;
   const draftCount = outcomes.filter(item => item.outcome === 'stayed_draft').length;
   const failedCount = outcomes.filter(item => item.outcome === 'failed').length;
-  const status = publishedCount === outcomes.length
-    ? 'complete'
-    : publishedCount === 0 ? 'failed' : 'partial';
+  // A call that never reached the publisher is a failed activation, even when
+  // some rows were already published by an earlier deploy: the per-item
+  // readback still reports each row's true state, and the reason says why.
+  const status = callError
+    ? 'failed'
+    : publishedCount === outcomes.length
+      ? 'complete'
+      : publishedCount === 0 ? 'failed' : 'partial';
 
   return {
     status,

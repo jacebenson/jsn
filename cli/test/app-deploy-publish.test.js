@@ -319,14 +319,18 @@ test('a flow that stays a draft and a failed action report partial, exit non-zer
   const activation = reported.data.activation;
   assert.equal(activation.status, 'partial');
   assert.equal(activation.published, 1);
-  assert.equal(activation.stayed_draft, 1);
-  assert.equal(activation.failed, 1);
+  assert.equal(activation.stayed_draft, 2);
+  assert.equal(activation.failed, 0);
   const byId = Object.fromEntries(activation.outcomes.map(item => [item.sys_id, item]));
   assert.equal(byId[FLOW_A].outcome, 'published');
   assert.equal(byId[FLOW_B].outcome, 'stayed_draft');
   assert.match(byId[FLOW_B].reason, /still has no published snapshot/);
-  assert.equal(byId[ACTION_A].outcome, 'failed');
+  // The endpoint reported an error for the action AND its row has no published
+  // snapshot. The readback decides the outcome; the publisher's complaint is
+  // kept in the reason instead of being lost.
+  assert.equal(byId[ACTION_A].outcome, 'stayed_draft');
   assert.match(byId[ACTION_A].reason, /Action has no published version/);
+  assert.match(byId[ACTION_A].reason, /still has no published snapshot/);
 
   // The install verdict and its record readback survive the partial publish.
   assert.equal(reported.data.tracker.label, 'successful');
@@ -334,11 +338,11 @@ test('a flow that stays a draft and a failed action report partial, exit non-zer
   const summary = reported.opts.summary;
   assert.match(summary, /records verified 3\/3/);
   assert.match(summary, /install verdict: installed \(tracker successful\)/);
-  assert.match(summary, /activation verdict: partial — 1 published, 1 stayed draft, 1 failed of 3/);
+  assert.match(summary, /activation verdict: partial — 1 published, 2 stayed draft of 3/);
   // Every flow and action is named, with its outcome and reason.
   assert.match(summary, new RegExp(`published sys_hub_flow/${FLOW_A} Flow One`));
   assert.match(summary, new RegExp(`stayed draft sys_hub_flow/${FLOW_B} Flow Two — .*no published snapshot`));
-  assert.match(summary, new RegExp(`failed sys_hub_action_type_definition/${ACTION_A} Send Email — Action has no published version`));
+  assert.match(summary, new RegExp(`stayed draft sys_hub_action_type_definition/${ACTION_A} Send Email — Action has no published version`));
 });
 
 test('an activation endpoint failure is its own verdict, not an install failure', async t => {
@@ -363,16 +367,25 @@ test('an activation endpoint failure is its own verdict, not an install failure'
   assert.equal(reported.data.records.verified, reported.data.records.total);
   assert.equal(reported.data.activation.status, 'failed');
   assert.equal(reported.data.activation.attempted, true);
-  assert.equal(reported.data.activation.published, 0);
-  assert.equal(reported.data.activation.failed, 3);
+  // Every row is read back whatever the publisher did. FLOW_A was already
+  // published by an earlier deploy, so it reads as published; the other two have
+  // no snapshot and stayed drafts. The failed call is named in each reason
+  // rather than replacing the readback verdict, and the overall status stays
+  // failed: the publisher was never reached.
+  assert.equal(reported.data.activation.published, 1);
+  assert.equal(reported.data.activation.failed, 0);
+  assert.equal(reported.data.activation.stayed_draft, 2);
   assert.match(reported.data.activation.error, /Background script execution is unavailable/);
-  for (const item of reported.data.activation.outcomes) {
-    assert.equal(item.outcome, 'failed');
-    assert.match(item.reason, /activation call failed/);
+  const byId = Object.fromEntries(reported.data.activation.outcomes.map(item => [item.sys_id, item]));
+  assert.equal(byId[FLOW_A].outcome, 'published');
+  for (const sysId of [FLOW_B, ACTION_A]) {
+    assert.equal(byId[sysId].outcome, 'stayed_draft');
+    assert.match(byId[sysId].reason, /activation call failed/);
+    assert.match(byId[sysId].reason, /still has no published snapshot/);
   }
   const summary = reported.opts.summary;
   assert.match(summary, /install verdict: installed/);
-  assert.match(summary, /activation verdict: failed — 0 published, 3 failed of 3/);
+  assert.match(summary, /activation verdict: failed — 1 published, 2 stayed draft of 3/);
 });
 
 test('a project with no flows or actions makes no activation call and says so', async t => {
