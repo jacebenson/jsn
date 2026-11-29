@@ -40,6 +40,8 @@ import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
   buildPackageZip, packageAppSysId, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
+import { errInvalidProject } from './app-project.js';
+import { checkRecordsAgainstSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { parseUploadFormCSRF } from './sdk.js';
 
@@ -395,6 +397,35 @@ export async function verifyInstall({ sdk, project }) {
 }
 
 /**
+ * The dictionary a deploy validates against, read-only.
+ *
+ * A `--schema` cache is used as given. Otherwise the dictionary is read from
+ * the instance itself. A failed read is a hard failure: a deploy that could not
+ * check the fields must not upload, and it must never look like it did.
+ *
+ * @param {{sdk: object, project: object, schema: object|null}} input
+ * @returns {Promise<object>} a versioned schema document
+ */
+async function loadDeploySchema({ sdk, project, schema }) {
+  if (schema) return schema;
+  const tables = [...new Set(project.records.map(record => record.table))].sort();
+  try {
+    return await readInstanceSchema(sdk, tables);
+  } catch (error) {
+    const detail = String(error?.message || error).split('\n')[0].trim();
+    throw new AppError(
+      CodeAPI,
+      `The table dictionary could not be read, so the package was not uploaded: ${detail}`,
+      'jsn app deploy validates every record field against sys_dictionary before it uploads anything. '
+      + 'Grant the account read access to sys_dictionary (and sys_db_object for table inheritance), '
+      + 'or pass --schema <file> with an offline dictionary cache, then re-run.',
+      Number(error?.status) || 0,
+      error,
+    );
+  }
+}
+
+/**
  * Build, upload, wait for the tracker, then verify the instance.
  *
  * @param {object} input
@@ -403,16 +434,39 @@ export async function verifyInstall({ sdk, project }) {
  * @param {{entries: Array, inventory: string, zip: Buffer}} [input.built] — from
  *   buildPackageZip(); built here when omitted
  * @param {boolean} [input.demoData]
+ * @param {object|null} [input.schema] — from loadSchemaFile(); read from the
+ *   instance when omitted
+ * @param {string} [input.schemaFile] — the cache path, for the report
  * @param {object} [input.options] — build clock, tracker seams, rerun hint
  * @returns {Promise<object>} the deploy report
  */
 export async function deployAppPackage({
-  sdk, project, built = null, demoData = false, options = {},
+  sdk, project, built = null, demoData = false, schema = null, schemaFile = '', options = {},
 }) {
   const app = project.app;
   // A build failure throws here, before the first request: nothing is uploaded.
   const artifact = built ?? buildPackageZip(project, { now: options.now });
   const appSysId = packageAppSysId(app);
+
+  // Field validation is the gate before the first request that could install
+  // anything. The installer ignores an element that is not a column, so a typo
+  // would otherwise ship as a successful install; here it is a rejected deploy
+  // with zero requests to the upload processor.
+  const dictionary = await loadDeploySchema({ sdk, project, schema });
+  const outcome = checkRecordsAgainstSchema(project, dictionary);
+  if (outcome.errors.length) throw errInvalidProject(outcome.errors);
+  // A record whose table returned no columns was never checked. Uploading it
+  // would repeat the original silent-drop bug, so a deploy fails closed.
+  if (outcome.unchecked.length) throw uncheckedRecordsError(outcome.unchecked);
+  const schemaChecks = {
+    checked: true,
+    source: schema ? 'file' : 'instance',
+    ...(schema && schemaFile ? { file: schemaFile } : {}),
+    tables: outcome.tables,
+    ...(outcome.package_tables ? { package_tables: outcome.package_tables } : {}),
+    records_checked: outcome.checked,
+    unverified_references: outcome.unverified,
+  };
 
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
   const progress = await awaitInstall(sdk, tracker, options.tracker);
@@ -452,6 +506,9 @@ export async function deployAppPackage({
     },
     app_verified: verification.app_verified,
     records: { verified: verification.verified, total: verification.total },
+    // What the pre-upload field check covered, and what it could not resolve
+    // from the package alone (an external reference is not a failure).
+    schema: schemaChecks,
     // Fields the target tables do not expose: carried in the payload, not
     // readable back. Reported so a green deploy never hides them.
     unverified_fields: verification.skipped,

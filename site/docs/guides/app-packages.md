@@ -259,6 +259,44 @@ target and writes nothing, so it runs on a read-only profile. A real
 `jsn app deploy` requires a write-enabled profile and `--yes` to confirm the
 target.
 
+## Validate record fields before an install
+
+The installer ignores an element that is not a column on the target table, so a
+typo'd field name would otherwise install cleanly and silently drop its value.
+Both commands can check every record against the table dictionary first:
+
+```sh
+# One read-only dictionary read; the build still writes only a local file.
+jsn app build --dir . --backend package --check-schema
+
+# Save that dictionary once, then build with no instance at all (CI, review).
+jsn app schema --dir . --out schema.json
+jsn app build --dir . --backend package --schema schema.json
+```
+
+`jsn app deploy` performs the same dictionary read and refuses the deploy before
+any upload request. A field the table does not have, a table the dictionary does
+not know, a sys_id pointing at a record the project rejected, a reference to the
+wrong table, or a `sys_scope` naming another application each fail with the
+record file named. A reference that cannot be resolved from the package alone is
+counted as unverified instead of failing, so an ordinary `sys_user` reference
+still builds.
+
+A reference also accepts a packaged record whose table extends the declared one:
+the cache records each table's ancestry (nearest first) under `hierarchy`, so a
+reference to `task` accepts an `incident` record. A hand-written cache without
+`hierarchy` degrades that case to unverified rather than rejecting it. A package
+that ships `sys_db_object`/`sys_dictionary` rows may deploy the tables it creates:
+those rows fill in a dictionary the target does not have yet, while the
+instance's dictionary stays authoritative for tables it already knows. If a
+record's table returns no columns at all, `deploy` and a build with `--schema` or
+`--check-schema` fail closed instead of uploading unchecked fields, naming the
+table and record and suggesting `--schema` or `sys_dictionary` read access.
+
+Without `--schema` or `--check-schema`, `jsn app build` behaves as before and
+says so in its output: `schema: not checked (fully offline build: record fields
+were not validated)`.
+
 ## Evidence status
 
 The scope-prefix and pre-created-scope failures above were observed while

@@ -27,7 +27,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { readAppProject } from '../app-project.js';
+import { errInvalidProject, readAppProject, validateAppProject } from '../app-project.js';
+import {
+  checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema, uncheckedRecordsError,
+} from '../app-schema.js';
 import { buildAppUpdateSet } from '../app-build-update-set.js';
 import { buildPackageZip, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
@@ -37,10 +40,67 @@ import {
   applyProjectPlan, planProjectFiles, pullApplication,
 } from '../app-pull.js';
 import { updateSetFilename } from '../update-set-xml.js';
-import { errUsage, errUsageHint, AppError } from '../errors.js';
+import { errUsage, errUsageHint, AppError, CodeAPI } from '../errors.js';
 import { buildRerunCommand, confirmWrite, quoteShellArg } from '../helpers.js';
 
 const SUPPORTED_BACKENDS = ['update-set', 'package'];
+
+function oneLine(message) {
+  return String(message || '').split('\n')[0].trim();
+}
+
+/**
+ * The `checks` object and the human line that says what a build validated.
+ *
+ * `jsn app build` is local-only by default, so "nothing was checked" is a fact
+ * to state, not something to leave a reader to infer.
+ */
+function schemaChecks(outcome, { source, file } = {}) {
+  if (!outcome) {
+    return {
+      schema: { checked: false, reason: 'fully offline build: record fields were not validated' },
+    };
+  }
+  return {
+    schema: {
+      checked: true,
+      source,
+      ...(file ? { file } : {}),
+      tables: outcome.tables,
+      ...(outcome.package_tables ? { package_tables: outcome.package_tables } : {}),
+      records_checked: outcome.checked,
+      unverified_references: outcome.unverified,
+    },
+  };
+}
+
+/**
+ * Read the dictionary for the build's tables, read-only.
+ *
+ * A failed read is a hard failure: a build that cannot check a field must not
+ * look like one that did.
+ *
+ * @param {object} app
+ * @param {Array<object>} records
+ * @param {string} [onFailure] — the sentence that says what did not happen
+ * @returns {Promise<object>} a versioned schema document
+ */
+async function readBuildSchema(app, records, onFailure = 'Record fields were not validated, so nothing was built.') {
+  const tables = [...new Set(records.map(record => record.table))].sort();
+  try {
+    return await readInstanceSchema(app.sdk, tables);
+  } catch (error) {
+    throw new AppError(
+      CodeAPI,
+      `The table dictionary could not be read from ${app.getEffectiveInstance()}: ${oneLine(error.message)}\n`
+      + onFailure,
+      'jsn app build --check-schema needs read access to sys_dictionary (and sys_db_object for table '
+      + 'inheritance). Grant that read, or pass --schema <file> with an offline dictionary cache.',
+      0,
+      error,
+    );
+  }
+}
 
 /**
  * The confirmation gate for `app deploy`.
@@ -304,16 +364,22 @@ export function appCmd(wrap) {
       })
       .command({
         command: 'build',
-        describe: 'Build a local app project into an update-set XML envelope or an app-package zip (never contacts an instance)',
+        describe: 'Build a local app project into an update-set XML envelope or an app-package zip (local only unless --check-schema)',
         builder: b => b
           .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
           .option('out', { alias: 'o', type: 'string', describe: 'Write the artifact to this file, or "-" for stdout (update-set only). Default: <app name>.xml, or <scope>-<version>.zip for the package backend' })
           .option('backend', { type: 'string', describe: 'Deployment backend: update-set or package (default: app.yaml backend)' })
+          .option('schema', { type: 'string', describe: 'Validate record fields against a versioned offline table-dictionary cache (JSON); no instance is contacted' })
+          .option('check-schema', { type: 'boolean', describe: 'Read the table dictionary read-only from the selected instance and validate record fields (requires an instance; no writes)' })
           .epilogue('Local only: reads app.yaml, records/ and code/, writes one file, and never contacts an instance.\n'
+            + 'Without --schema or --check-schema a record\'s fields are not validated against its table.\n'
+            + '--schema <file> validates them against an offline cache (write one with jsn app schema) and stays fully offline.\n'
+            + '--check-schema performs one read-only sys_dictionary read (via sys_db_object for inheritance);\n'
+            + 'it never writes, and it says which fields it could not check.\n'
             + 'A record is records/<table>/<slug>.json, or one .js file whose script is the code above its default export.\n'
             + 'update-set: promote with jsn updatesets import, then preview and commit.\n'
             + 'package: install the zip with jsn app deploy, or Application Manager → Install from file.\n'
-            + 'Example: jsn app build --dir . --out My-App.xml --backend update-set'),
+            + 'Example: jsn app build --dir . --out My-App.xml --backend update-set --schema schema.json'),
         handler: wrap(async (argv, app) => {
           // The backend is a decision about how the project ships. A name this
           // build does not implement is refused explicitly rather than being
@@ -324,14 +390,59 @@ export function appCmd(wrap) {
             }
           }
 
-          const project = readAppProject(argv.dir);
+          const schemaFile = typeof argv.schema === 'string' && argv.schema ? argv.schema : '';
+          const checkSchema = argv['check-schema'] === true;
+          if (schemaFile && checkSchema) {
+            throw errUsage('--schema and --check-schema cannot be combined: --schema reads an offline '
+              + 'cache, --check-schema reads the dictionary from the selected instance. Choose one.');
+          }
+
+          const validation = validateAppProject(argv.dir);
+          if (checkSchema) app.requireInstance();
+
+          let schema = null;
+          let schemaSource = null;
+          if (schemaFile) {
+            // A cache jsn cannot trust is a usage error, whatever the project
+            // holds: validating against it would prove nothing.
+            schema = loadSchemaFile(schemaFile);
+            schemaSource = { source: 'file', file: schemaFile };
+          } else if (checkSchema && validation.errors.length === 0) {
+            // A project that cannot be read is never sent to an instance: the
+            // local diagnostics are the actionable ones and the read would only
+            // delay them.
+            schema = await readBuildSchema(app, validation.records);
+            schemaSource = { source: 'instance' };
+          }
+
+          let outcome = null;
+          const errors = [...validation.errors];
+          if (schema) {
+            outcome = checkRecordsAgainstSchema(
+              // A failed project has no `project`, but its accepted records and
+              // the rejected list are enough to check the fields that did parse
+              // and to name a reference to a rejected record.
+              { app: validation.project?.app ?? {}, records: validation.records },
+              schema,
+              { rejected: validation.rejected },
+            );
+            errors.push(...outcome.errors);
+          }
+          if (errors.length) throw errInvalidProject(errors);
+          // The user asked for validation (--schema or --check-schema), so an
+          // unchecked record is a failure, exactly as it is in deploy.
+          if (outcome?.unchecked?.length) throw uncheckedRecordsError(outcome.unchecked);
+
+          const project = validation.project;
           const backend = argv.backend || project.backend;
-          // `readAppProject` already restricted project.backend to a known
+          // The reader already restricted project.backend to a known
           // value, so this only catches a caller that bypassed it.
           if (!SUPPORTED_BACKENDS.includes(backend)) {
             throw errUsage(`Unknown backend "${backend}". Supported: ${SUPPORTED_BACKENDS.join(', ')}.`);
           }
           const jsonMode = argv.json === true || argv.format === 'json';
+          const checks = schemaChecks(outcome, schemaSource ?? {});
+          const schemaLine = `  ${formatSchemaCheck(checks.schema)}\n`;
 
           if (backend === 'package') {
             // A zip is binary: streaming it to stdout would corrupt a pipe.
@@ -354,12 +465,14 @@ export function appCmd(wrap) {
               // A record cycle cannot be ordered; name it so the build can say
               // what the installer, not the project, has to resolve.
               ...(built.cycles.length ? { cycles: built.cycles } : {}),
+              checks,
               written_to_instance: false,
               out: written,
               deploy_hint: deployHint,
             }, {
               summary: `Packaged app "${project.app.name}" ${project.app.version} `
                 + `(${project.records.length} records, ${built.entries.length} entries, ${zip.length} bytes)\n`
+                + schemaLine
                 + `  ${written}\n`
                 + (built.cycles.length
                   ? `  reference cycle(s), kept in source order: ${built.cycles.map(c => c.join(' -> ')).join('; ')}\n`
@@ -387,6 +500,7 @@ export function appCmd(wrap) {
             backend,
             updates: inspection.count,
             bytes,
+            checks,
             update_set: {
               name: inspection.name,
               sys_id: inspection.sys_id,
@@ -401,7 +515,8 @@ export function appCmd(wrap) {
             // swallow --get.
             if (jsonMode || argv.get) {
               app.ok({ ...data, out: null, xml }, {
-                summary: `Built update set "${inspection.name}" (${inspection.count} updates) on stdout; nothing was written to any instance`,
+                summary: `Built update set "${inspection.name}" (${inspection.count} updates) on stdout; nothing was written to any instance\n`
+                  + schemaLine.replace(/\n$/, ''),
               });
               return;
             }
@@ -414,6 +529,7 @@ export function appCmd(wrap) {
           const commands = nextCommands(out, inspection.name);
           app.ok({ ...data, out, next_commands: commands }, {
             summary: `Built update set "${inspection.name}" (${inspection.count} updates) for app "${project.app.name}"\n`
+              + schemaLine
               + `  ${out}\n`
               + 'Nothing was written to any instance. To promote it:\n'
               + commands.map(command => `  ${command}`).join('\n'),
@@ -426,6 +542,60 @@ export function appCmd(wrap) {
         }),
       })
       .command({
+        command: 'schema',
+        describe: "Write a versioned offline table-dictionary cache from the selected instance (read-only)",
+        builder: b => b
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .option('out', { alias: 'o', type: 'string', describe: 'Write the cache to this file, or "-" for stdout. Default: schema.json' })
+          .epilogue('Read-only: reads sys_db_object (for table inheritance) and sys_dictionary for every record\n'
+            + 'table, writes one local JSON file, and never writes to the instance.\n'
+            + 'Feed the file to jsn app build --schema <file> to validate fields with no instance at all.\n'
+            + 'Example: jsn app schema --dir . --out schema.json'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const project = readAppProject(argv.dir);
+          // The same read `build --check-schema` performs, saved instead of
+          // thrown away: that is what makes a later build fully offline.
+          const document = await readBuildSchema(app, project.records, 'No schema cache was written.');
+          const text = `${JSON.stringify(document, null, 2)}\n`;
+          const names = Object.keys(document.tables).sort();
+          const data = {
+            app: project.app.name,
+            scope: project.app.scope,
+            tables: { count: names.length, names },
+            records: project.records.length,
+            written_to_instance: false,
+          };
+          const out = argv.out === undefined ? 'schema.json' : argv.out;
+          const next = `jsn app build --dir ${quoteShellArg(path.resolve(argv.dir))} --schema ${quoteShellArg(out)}`;
+
+          if (out === '-') {
+            // Raw JSON on stdout unless an extraction was asked for, exactly as
+            // `build --out -` treats its own document.
+            if (argv.json === true || argv.format === 'json' || argv.get) {
+              app.ok({ ...data, out: null, schema: document }, {
+                summary: `Wrote a schema cache for ${names.length} table(s) to stdout`,
+              });
+              return;
+            }
+            process.stdout.write(text);
+            return;
+          }
+
+          const written = writeArtifact(out, text);
+          app.ok({ ...data, out: written, next_commands: [next] }, {
+            summary: `Wrote a schema cache for ${names.length} table(s) (${names.join(', ')}) `
+              + `and ${project.records.length} record(s)\n`
+              + `  ${written}\n`
+              + 'Nothing was written to any instance. To build offline against it:\n'
+              + `  ${next}`,
+            breadcrumbs: [
+              { action: 'build', cmd: next, description: 'Validate record fields against this cache with no instance' },
+            ],
+          });
+        }),
+      })
+      .command({
         command: 'deploy',
         describe: 'Install this package-backend app on the selected instance and verify every record (writes to the instance); --plan previews without writing',
         builder: b => b
@@ -433,13 +603,18 @@ export function appCmd(wrap) {
           .option('plan', { type: 'boolean', describe: 'Read-only preview: add, change, delete and unmanaged records. Writes nothing, so a read-only profile can run it' })
           .option('demo-data', { type: 'boolean', describe: 'Install the app with its demo data (load_demo=true)' })
           .option('yes', { type: 'boolean', describe: 'Confirm installing this package on the selected target' })
-          .epilogue('Writes to the instance: builds the package in memory, uploads it through the platform app\n'
-            + 'upload processor, waits for the install tracker, then reads the application row and every\n'
-            + 'packaged record back. A readback disagreement is a failed deploy, never a warning.\n'
+          .option('schema', { type: 'string', describe: 'Validate record fields against a versioned offline table-dictionary cache (JSON) instead of reading sys_dictionary from the instance' })
+          .epilogue('Writes to the instance: builds the package in memory, validates every record field against the\n'
+            + 'target table\'s dictionary (a read-only sys_dictionary read, or --schema <file>), then uploads it\n'
+            + 'through the platform app upload processor, waits for the install tracker, and reads the application\n'
+            + 'row and every packaged record back. A field the table does not have rejects the deploy before the\n'
+            + 'upload request, so a typo never looks like a successful install. A readback disagreement is a\n'
+            + 'failed deploy, never a warning.\n'
             + '--plan runs none of that: it reads the application row and every packaged record, compares\n'
             + 'them field by field with what the package carries, and lists records in the app scope that\n'
             + 'the package does not carry. It uploads nothing, needs no tracker and writes nothing, so a\n'
-            + 'read-only profile can run it. Its exit code is non-zero only for a problem that blocks a\n'
+            + 'read-only profile can run it. It does not validate record fields, because it changes nothing.\n'
+            + 'Its exit code is non-zero only for a problem that blocks a\n'
             + 'deploy (a scope owned by another app, or a packaged id owned by another scope).\n'
             + 'A real install requires a write-enabled profile; --yes confirms the target, as with jsn updatesets.\n'
             + 'Example: jsn app deploy --dir . --plan'),
@@ -477,6 +652,9 @@ export function appCmd(wrap) {
             return;
           }
 
+          // An untrusted cache is a usage error before anything else happens.
+          const schema = typeof argv.schema === 'string' && argv.schema ? loadSchemaFile(argv.schema) : null;
+
           // Build before asking anything: a project that cannot be packaged
           // must fail with nothing uploaded and nothing to confirm.
           const built = buildPackageZip(project, { now: new Date() });
@@ -490,6 +668,8 @@ export function appCmd(wrap) {
             project,
             built,
             demoData: argv['demo-data'] === true,
+            schema,
+            schemaFile: schema ? argv.schema : '',
             options: { rerun: rerunCommand },
           });
 
@@ -511,6 +691,7 @@ export function appCmd(wrap) {
               + `  uploaded ${report.bytes} bytes (${report.entries} entries), `
               + `tracker ${report.tracker.label}${report.tracker.percent_complete ? ` (${report.tracker.percent_complete}%)` : ''}\n`
               + `  records verified ${report.records.verified}/${report.records.total}\n`
+              + `  ${formatSchemaCheck(report.schema)}\n`
               + (unverified.length
                 ? `  fields the instance does not expose (${unverified.length}):\n`
                   + unverified.map(line => `    ${line}`).join('\n') + '\n'

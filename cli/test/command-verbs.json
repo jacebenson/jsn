@@ -295,6 +295,9 @@
     "runs": {
       "why": "import runs lists sys_import_set_run records (TH numbers) with their counts; list already lists import sets, and history reads one record's trail in approvals history rather than a table of transform runs."
     },
+    "schema": {
+      "why": "app schema writes the table dictionary to a local cache file that app build --schema validates against with no instance. columns list prints one table's columns for a human and build only consumes the cache, so neither produces the artifact a fully offline build needs."
+    },
     "slas": {
       "why": "slas names the contract_sla and task_sla family the way connections names http_connection; tickets and tasks are CRUD profiles over task tables and cannot hold read-only SLA verbs without mixing writes into a read-only view."
     },
@@ -328,13 +331,13 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 502,
+    "total": 503,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
       "actions": 10,
       "aliases": 5,
-      "app": 4,
+      "app": 5,
       "appmenu": 5,
       "appmodules": 5,
       "approvals": 5,
