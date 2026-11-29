@@ -28,6 +28,7 @@ import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerifica
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
 import { fieldDifference, rawText, readRow } from './app-deploy.js';
+import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
 // bound is about request size, not payload; a table that fills it is reported
@@ -43,8 +44,13 @@ export const SCAN_LIMIT = 10000;
  * unmanaged report, which is the one place a delete must never come from.
  */
 export function managedTables(project) {
+  // A child is a record too: its table is written by the install (inside the
+  // parent's payload or as its own member), so its scope rows must be scanned.
+  // A table that holds only a tombstone needs the same scan, or its rows would
+  // be invisible to the unmanaged report — the one place a delete must never
+  // come from.
   return [...new Set([
-    ...(project.records ?? []).map(record => record.table),
+    ...projectRecords(project).map(record => record.table),
     ...packagedDeletes(project).map(tombstone => tombstone.table),
   ])].sort();
 }
@@ -204,7 +210,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     }
   }
 
-  for (const record of project.records) {
+  for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
     if (read.rows.length === 0) {
@@ -232,7 +238,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     else unchanged += 1;
   }
 
-  const packaged = new Set(project.records.map(record => `${record.table}/${record.sys_id}`));
+  const packaged = new Set(projectRecords(project).map(record => `${record.table}/${record.sys_id}`));
 
   // Tombstones are checked by identity, never inferred from the scope scan: the
   // scan can be truncated or fail, and a delete derived from it would remove a
@@ -252,6 +258,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // report it as a record this package leaves alone.
     packaged.add(`${tombstone.table}/${tombstone.sys_id}`);
   }
+
 
   for (const table of managedTables(project)) {
     const scanned = await scanScopeTable(sdk, table, appSysId);

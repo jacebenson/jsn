@@ -46,6 +46,7 @@ import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
 import { errInvalidProject } from './app-project.js';
+import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { writeZip } from './zip-writer.js';
 
 /** The inventory's `#version` line: the package format, not the app version. */
@@ -177,22 +178,36 @@ export function validatePackageTarget(project) {
   // The writer emits these from the record identity and the application, so a
   // user-supplied copy would be appended after the generated one and appear
   // twice in the payload; a readback then compares one returned value against
-  // two declared ones and can never agree.
-  for (const record of project.records ?? []) {
+  // two declared ones and can never agree. Children are records too, so the
+  // same names are refused inside them (a child has no code fields).
+  for (const record of projectRecords(project)) {
+    const at = record.child ? `${record.file} (child ${record.table}/${record.sys_id})` : record.file;
     for (const name of RESERVED_RECORD_FIELDS) {
       if (record.fields && Object.prototype.hasOwnProperty.call(record.fields, name)) {
-        errors.push(`${record.file}: fields.${name} is written by the package backend `
+        errors.push(`${at}: fields.${name} is written by the package backend `
           + '(it comes from the record identity and the application); remove it from the record');
       }
       // The writer emits code fields after the reserved ones, so the same name
       // there would put the element in the payload twice.
       if (record.code && Object.prototype.hasOwnProperty.call(record.code, name)) {
-        errors.push(`${record.file}: code.${name} is written by the package backend `
+        errors.push(`${at}: code.${name} is written by the package backend `
           + '(it comes from the record identity and the application); remove it from the record');
       }
     }
     if (record.code && Object.prototype.hasOwnProperty.call(record.code, 'sys_id')) {
-      errors.push(`${record.file}: code.sys_id is written by the package backend; remove it from the record`);
+      errors.push(`${at}: code.sys_id is written by the package backend; remove it from the record`);
+    }
+  }
+
+  // Grouping is only valid for a pair the install unit declares. The reader
+  // already refuses an unknown child table; this is the build's own refusal for
+  // a project object that did not come from the reader. Naming both tables is
+  // the actionable part: a new table needs an explicit placement decision.
+  for (const record of project?.records ?? []) {
+    for (const child of record.children ?? []) {
+      if (childPlacement(record.table, child.table) === null) {
+        errors.push(`${record.file}: child table "${child.table}" is not a known child of "${record.table}"`);
+      }
     }
   }
 
@@ -296,6 +311,12 @@ export function buildScopeXml(project) {
  * installer stamps the application scope from the snapshot that carries it and
  * computes the update name itself.
  *
+ * Nested children (issue #764) are sibling record elements inside the same
+ * `<record_update>`: that is the platform's own multi-record payload shape, and
+ * the parent/child placement is already decided by app-install-unit.js.
+ * Standalone children never appear here; the builder emits them as their own
+ * documents.
+ *
  * @param {object} record — from readAppProject()
  * @param {object} app
  * @param {{packageFields?: boolean}} [options]
@@ -309,15 +330,28 @@ export function buildRecordXml(record, app, { packageFields = true } = {}) {
   const lines = [
     '<?xml version="1.0"?>',
     `<record_update table="${escapeXmlAttribute(table)}">`,
-    `  <${table} action="INSERT_OR_UPDATE" apply_defaults="true">`,
+    ...recordElementLines(record, app, fields),
   ];
+  for (const child of record.children ?? []) {
+    if (childPlacement(record.table, child.table) === 'nested') {
+      lines.push(...recordElementLines(child, app));
+    }
+  }
+  lines.push('</record_update>', '');
+  return lines.join('\n');
+}
+
+/** The record element and its fields, in the fixed verification order. */
+function recordElementLines(record, app, fields = recordVerificationFields(record, app)) {
+  const table = record.table;
+  const lines = [`  <${table} action="INSERT_OR_UPDATE" apply_defaults="true">`];
   for (const field of fields) {
     lines.push(field.name === 'sys_scope'
       ? `    <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(field.value)}</sys_scope>`
       : `    <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
   }
-  lines.push(`  </${table}>`, '</record_update>', '');
-  return lines.join('\n');
+  lines.push(`  </${table}>`);
+  return lines;
 }
 
 function sha256(bytes) {
@@ -463,11 +497,15 @@ export function orderRecordsByReferences(records) {
 /** sys_ids this record's fields point at, ordered by the record's position. */
 function dependenciesOf(record, position) {
   const found = [];
-  for (const [name, value] of Object.entries(record.fields ?? {})) {
-    if (name === 'sys_id') continue;
-    const target = String(value);
-    if (target === record.sys_id) continue; // a self reference needs nothing
-    if (position.has(target) && !found.includes(target)) found.push(target);
+  // A nested child installs with its parent, so a reference the child carries
+  // is still a reference of this install unit and must be ordered the same way.
+  for (const source of [record, ...(record.children ?? [])]) {
+    for (const [name, value] of Object.entries(source.fields ?? {})) {
+      if (name === 'sys_id') continue;
+      const target = String(value);
+      if (target === source.sys_id) continue; // a self reference needs nothing
+      if (position.has(target) && !found.includes(target)) found.push(target);
+    }
   }
   // Independent dependencies tie-break on where their record sits in the
   // project, not on the order of the fields that mention them.
@@ -520,7 +558,9 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
   const app = project.app;
   const appSysId = packageAppSysId(app);
   const deletes = packagedDeletes(project);
-  const { ordered, cycles } = orderRecordsByReferences(project.records);
+  // Every record the project carries: a grouped child is a record like any
+  // other for ordering, wrapping and verification.
+  const { ordered, cycles } = orderRecordsByReferences(projectInstallRecords(project));
 
   // Classify every record before emitting anything: a decision this build
   // cannot evidence must refuse the package as a whole, not half-emit it.

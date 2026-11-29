@@ -1034,3 +1034,217 @@ test('jsn app build --backend package reports the deletes it will ship', (t) => 
   assert.equal(archive.at(-1).name, `/update/sys_script_include_${GONE_SYS_ID}.xml`);
   assert.ok(archive.at(-1).bytes.toString('utf8').includes('<sys_script_include action="DELETE">'));
 });
+
+// ── grouped records (issue #764) ─────────────────────────────────────────
+//
+// `children` is source layout; the envelope is per table. UI policy actions
+// travel inside the policy's record_update, while ACL roles and dictionary
+// overrides are their own update entries.
+
+const POLICY_ID = 'e'.repeat(32);
+const ACTION_ID = 'f'.repeat(32);
+const ACL_ID = '1'.repeat(32);
+const ACL_ROLE_ID = '2'.repeat(32);
+const DICT_ID = '3'.repeat(32);
+const OVERRIDE_ID = '4'.repeat(32);
+
+function groupedProject(t, records) {
+  const root = writeAppProject(t, { appYaml: PACKAGE_APP_YAML, records });
+  return readAppProject(root);
+}
+
+test('a nested UI policy action is in the policy payload, not its own entry', (t) => {
+  const project = groupedProject(t, {
+    'sys_ui_policy/policy': {
+      sys_id: POLICY_ID,
+      table: 'sys_ui_policy',
+      fields: { short_description: 'Demo policy', table: 'incident' },
+      children: [{
+        sys_id: ACTION_ID,
+        table: 'sys_ui_policy_action',
+        fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+      }],
+    },
+  });
+  const { entries, archive } = packageOf(project);
+
+  assert.deepEqual(entries.map(item => item.name), [
+    '/package_inventory.csv',
+    `/scope/sys_app_${APP_SYS_ID}.xml`,
+    `/update/sys_ui_policy_${POLICY_ID}.xml`,
+  ], 'the action is not a separate archive entry');
+
+  const expected = [
+    '<?xml version="1.0"?>',
+    '<record_update table="sys_ui_policy">',
+    '  <sys_ui_policy action="INSERT_OR_UPDATE" apply_defaults="true">',
+    `    <sys_id>${POLICY_ID}</sys_id>`,
+    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
+    `    <sys_update_name>sys_ui_policy_${POLICY_ID}</sys_update_name>`,
+    '    <short_description>Demo policy</short_description>',
+    '    <table>incident</table>',
+    '  </sys_ui_policy>',
+    '  <sys_ui_policy_action action="INSERT_OR_UPDATE" apply_defaults="true">',
+    `    <sys_id>${ACTION_ID}</sys_id>`,
+    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
+    `    <sys_update_name>sys_ui_policy_action_${ACTION_ID}</sys_update_name>`,
+    '    <field>priority</field>',
+    `    <ui_policy>${POLICY_ID}</ui_policy>`,
+    '    <visible>true</visible>',
+    '  </sys_ui_policy_action>',
+    '</record_update>',
+    '',
+  ].join('\n');
+  assert.equal(entry(archive, `/update/sys_ui_policy_${POLICY_ID}.xml`).bytes.toString('utf8'), expected);
+});
+
+test('an ACL required-role row is its own update entry', (t) => {
+  const project = groupedProject(t, {
+    'sys_security_acl/acl': {
+      sys_id: ACL_ID,
+      table: 'sys_security_acl',
+      fields: { name: 'x_demo_task', operation: 'read' },
+      children: [{
+        sys_id: ACL_ROLE_ID,
+        table: 'sys_security_acl_role',
+        fields: { sys_security_acl: ACL_ID, sys_user_role: 'x_demo.demo_role' },
+      }],
+    },
+  });
+  const { entries, archive } = packageOf(project);
+
+  assert.deepEqual(entries.map(item => item.name), [
+    '/package_inventory.csv',
+    `/scope/sys_app_${APP_SYS_ID}.xml`,
+    `/update/sys_security_acl_${ACL_ID}.xml`,
+    `/update/sys_security_acl_role_${ACL_ROLE_ID}.xml`,
+  ], 'the m2m row is a member of its own');
+
+  const acl = entry(archive, `/update/sys_security_acl_${ACL_ID}.xml`).bytes.toString('utf8');
+  assert.equal(acl.includes('<sys_security_acl_role'), false, 'the ACL payload carries only the ACL');
+  const role = entry(archive, `/update/sys_security_acl_role_${ACL_ROLE_ID}.xml`).bytes.toString('utf8');
+  assert.equal(role, [
+    '<?xml version="1.0"?>',
+    '<record_update table="sys_security_acl_role">',
+    '  <sys_security_acl_role action="INSERT_OR_UPDATE" apply_defaults="true">',
+    `    <sys_id>${ACL_ROLE_ID}</sys_id>`,
+    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
+    `    <sys_update_name>sys_security_acl_role_${ACL_ROLE_ID}</sys_update_name>`,
+    `    <sys_security_acl>${ACL_ID}</sys_security_acl>`,
+    '    <sys_user_role>x_demo.demo_role</sys_user_role>',
+    '  </sys_security_acl_role>',
+    '</record_update>',
+    '',
+  ].join('\n'));
+});
+
+test('a dictionary override is its own update entry', (t) => {
+  const project = groupedProject(t, {
+    'sys_dictionary/state': {
+      sys_id: DICT_ID,
+      table: 'sys_dictionary',
+      fields: { name: 'x_demo_task', element: 'state' },
+      children: [{
+        sys_id: OVERRIDE_ID,
+        table: 'sys_dictionary_override',
+        fields: { name: 'x_demo_task', element: 'state', base_table: 'task', mandatory_override: 'true' },
+      }],
+    },
+  });
+  const { entries, archive } = packageOf(project);
+
+  assert.deepEqual(entries.map(item => item.name), [
+    '/package_inventory.csv',
+    `/scope/sys_app_${APP_SYS_ID}.xml`,
+    `/update/sys_dictionary_${DICT_ID}.xml`,
+    `/update/sys_dictionary_override_${OVERRIDE_ID}.xml`,
+  ], 'the override is a member of its own');
+
+  const dictionary = entry(archive, `/update/sys_dictionary_${DICT_ID}.xml`).bytes.toString('utf8');
+  assert.equal(dictionary.includes('sys_dictionary_override'), false,
+    'the dictionary payload carries only the column row');
+  const override = entry(archive, `/update/sys_dictionary_override_${OVERRIDE_ID}.xml`).bytes.toString('utf8');
+  assert.equal(override, [
+    '<?xml version="1.0"?>',
+    '<record_update table="sys_dictionary_override">',
+    '  <sys_dictionary_override action="INSERT_OR_UPDATE" apply_defaults="true">',
+    `    <sys_id>${OVERRIDE_ID}</sys_id>`,
+    `    <sys_scope display_value="x_1_demo">${APP_SYS_ID}</sys_scope>`,
+    `    <sys_update_name>sys_dictionary_override_${OVERRIDE_ID}</sys_update_name>`,
+    '    <name>x_demo_task</name>',
+    '    <element>state</element>',
+    '    <base_table>task</base_table>',
+    '    <mandatory_override>true</mandatory_override>',
+    '  </sys_dictionary_override>',
+    '</record_update>',
+    '',
+  ].join('\n'));
+});
+
+test('the build refuses a file grouping a table with no install-unit decision', () => {
+  const project = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+    backend: 'package',
+    records: [{
+      file: 'records/sys_ui_policy/policy.json',
+      table: 'sys_ui_policy',
+      sys_id: POLICY_ID,
+      fields: {},
+      code: {},
+      children: [{ table: 'sys_script_include', sys_id: ACTION_ID, fields: {}, code: {} }],
+    }],
+  };
+  assert.throws(() => buildAppPackage(project, { now: NOW }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /records\/sys_ui_policy\/policy\.json: child table "sys_script_include" is not a known child of "sys_ui_policy"/);
+    return true;
+  });
+});
+
+test('a project with children rebuilds byte-identically', (t) => {
+  const project = groupedProject(t, {
+    'sys_ui_policy/policy': {
+      sys_id: POLICY_ID,
+      table: 'sys_ui_policy',
+      fields: { short_description: 'Demo policy' },
+      children: [{
+        sys_id: ACTION_ID,
+        table: 'sys_ui_policy_action',
+        fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+      }],
+    },
+  });
+  const first = packageOf(project);
+  const second = packageOf(project);
+
+  assert.ok(first.zip.equals(second.zip), 'the archives are the same bytes');
+  first.entries.forEach((item, index) => {
+    assert.ok(item.bytes.equals(second.entries[index].bytes), `${item.name}: entry bytes are stable`);
+  });
+});
+
+test('the build summary counts a nested child as a record but not as an entry', (t) => {
+  const root = writeAppProject(t, {
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{
+          sys_id: ACTION_ID,
+          table: 'sys_ui_policy_action',
+          fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+        }],
+      },
+    },
+  });
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-grouped-'));
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const out = path.join(outDir, 'demo.zip');
+
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
+    '--out', out, '--styled'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /\(2 records, 3 entries, \d+ bytes\)/);
+});

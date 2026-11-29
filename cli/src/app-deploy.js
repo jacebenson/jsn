@@ -41,6 +41,7 @@ import {
   buildPackageZip, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
+import { projectRecords } from './app-install-unit.js';
 import { checkRecordsAgainstSchema, readInstanceSchema, uncheckedRecordsError } from './app-schema.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { publishFlows } from './flow-publish.js';
@@ -454,7 +455,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
 
   let verified = 0;
   const skipped = [];
-  for (const record of project.records) {
+  for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
     const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
     const found = read.rows;
@@ -489,7 +490,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
   return {
     app_verified: appVerified,
     verified,
-    total: project.records.length,
+    total: projectRecords(project).length,
     deletes_verified: deleteChecks.verified,
     deletes_total: deleteChecks.total,
     deletes_already_absent: deleteChecks.already_absent,
