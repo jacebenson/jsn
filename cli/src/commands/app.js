@@ -18,21 +18,29 @@
 // an update set stays a manual, deliberate step on the target instance
 // (import → preview → commit).
 //
+// `remove` is the local half of shipping a deletion (issue #763): it writes a
+// committed tombstone (`records/<table>/<slug>.deleted.json`) and removes the
+// record file it replaces. It contacts no instance and deletes no row — the
+// tombstone is what makes the next build carry `action="DELETE"`, and the
+// deploy that applies it is a separate, confirmed step.
+//
 // `deploy` is the package backend's install path: it builds the same zip in
 // memory, uploads it through the platform's app upload processor, waits for the
 // install tracker, and then reads the application row and every packaged record
 // back to prove the instance holds what was uploaded. It is the only command in
-// this family that writes to an instance, and it is declared as such.
+// this family that writes to an instance, and it is declared as such. A package
+// with tombstones also deletes rows, so an unattended run must pass
+// `--allow-deletes` and an interactive one is asked about each row.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { errInvalidProject, readAppProject, validateAppProject } from '../app-project.js';
+import { errInvalidProject, readAppProject, validateAppProject, TABLE_NAME, TOMBSTONE_EXTENSION } from '../app-project.js';
 import {
   checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema, uncheckedRecordsError,
 } from '../app-schema.js';
 import { buildAppUpdateSet } from '../app-build-update-set.js';
-import { buildPackageZip, packageFileName } from '../app-build-package.js';
+import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
@@ -41,7 +49,8 @@ import {
 } from '../app-pull.js';
 import { updateSetFilename } from '../update-set-xml.js';
 import { errUsage, errUsageHint, AppError, CodeAPI } from '../errors.js';
-import { buildRerunCommand, confirmWrite, quoteShellArg } from '../helpers.js';
+import { buildRerunCommand, canPrompt, confirmWrite, quoteShellArg } from '../helpers.js';
+import { FormatAuto } from '../output.js';
 
 const SUPPORTED_BACKENDS = ['update-set', 'package'];
 
@@ -109,6 +118,10 @@ async function readBuildSchema(app, records, onFailure = 'Record fields were not
  * throws in non-interactive mode. The deploy must stop on a decline, so the answer
  * is returned to the caller instead of being awaited for its side effect.
  *
+ * A package that carries a tombstone deletes rows, so the question names the
+ * count and every row. Someone approving "install" has not thereby approved
+ * "delete"; the confirmation has to say what is about to go.
+ *
  * @param {object} argv
  * @param {object} app
  * @param {object} project
@@ -117,10 +130,91 @@ async function readBuildSchema(app, records, onFailure = 'Record fields were not
  */
 export async function confirmDeployInstall(argv, app, project, deps = {}) {
   const confirm = deps.confirm || confirmWrite;
+  const deletes = packagedDeletes(project);
+  const deleteText = deletes.length
+    ? `\nIt also DELETES ${deletes.length} record${deletes.length === 1 ? '' : 's'}:\n  - `
+      + deleteLines(project).join('\n  - ')
+      + '\nA delete removes the row on the instance and cannot be undone by this deploy.'
+    : '';
   const question = `Install app "${project.app.name}" ${project.app.version} `
-    + `(scope ${project.app.scope}, ${project.records.length} records) on ${app.getEffectiveInstance()}? `
+    + `(scope ${project.app.scope}, ${project.records.length} records) on ${app.getEffectiveInstance()}?${deleteText} `
     + 'This writes to the instance.';
   return (await confirm(argv, app, question, { rerun: deployRerun(argv) })) === true;
+}
+
+/**
+ * True when this invocation cannot ask a human anything.
+ *
+ * `--json`, `--get` and an explicit `--format` make the output machine-shaped,
+ * so a question would corrupt the answer even on a terminal; `canPrompt()`
+ * covers the pipes, agents and CI markers. The deploy's delete gate uses this
+ * to decide whether a confirmation is possible at all — a run that cannot
+ * confirm must present `--allow-deletes` instead.
+ */
+function unattendedRun(argv) {
+  if (!canPrompt()) return true;
+  if (argv.json === true || argv.get) return true;
+  return Boolean(argv.format && argv.format !== FormatAuto);
+}
+
+/**
+ * Refuse a delete-carrying deploy that cannot get a human's answer.
+ *
+ * The flag is the authorization, not the tombstone file: a tombstone is an
+ * intent committed to the project, and anybody who can land a commit could add
+ * one. An unattended run — an agent, a script, a CI job — therefore has to say
+ * `--allow-deletes` in the invocation that actually removes the rows.
+ */
+function assertDeletesAllowed(argv, project) {
+  const deletes = packagedDeletes(project);
+  if (deletes.length === 0 || !unattendedRun(argv) || argv['allow-deletes'] === true) return;
+  throw errUsageHint(
+    `This package deletes ${deletes.length} record${deletes.length === 1 ? '' : 's'} `
+    + `(${deletes.map(tombstone => `${tombstone.table}/${tombstone.sys_id}`).join(', ')}), `
+    + 'and this run cannot ask for confirmation.\n'
+    + 'A tombstone in the project is not authorization on its own: an unattended deploy must pass --allow-deletes.',
+    `Rerun with: ${buildRerunCommand(argv, { rerun: [...deployRerun(argv), '--allow-deletes'] })}`,
+  );
+}
+
+/**
+ * The rows a confirmation or a summary names for a delete-carrying package.
+ * One line per tombstone, with the display name the tombstone kept.
+ */
+export function deleteLines(project) {
+  return packagedDeletes(project).map(tombstone => `${tombstone.table}/${tombstone.sys_id}`
+    + `${tombstone.name ? ` (${tombstone.name})` : ''}`);
+}
+
+/**
+ * Parse `TABLE/SLUG` for `app remove`.
+ *
+ * Exactly two non-empty segments: a slug is a filename stem, so a third segment
+ * or a trailing slash cannot name a record file, and `.`/`..`/a backslash would
+ * step outside `records/<table>/` if it ever reached a path join. A trailing
+ * `.deleted` is refused too — that names the tombstone, not a record, and
+ * accepting it would suggest a remove that removes a removal.
+ *
+ * @param {string} target
+ * @returns {{table: string, slug: string}}
+ */
+export function parseRemoveTarget(target) {
+  const text = String(target ?? '').trim();
+  const parts = text.split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw errUsageHint(`jsn app remove needs exactly one TABLE/SLUG (got "${text}").`,
+      'Example: jsn app remove sys_script_include/laptop-utils --dir .');
+  }
+  const [table, slug] = parts;
+  if (!TABLE_NAME.test(table)) {
+    throw errUsage(`"${table}" is not a valid table name `
+      + '(a table name starts with a letter and holds only lowercase letters, digits and "_").');
+  }
+  if (slug === '.' || slug === '..' || slug.includes('\\') || slug.endsWith('.deleted')) {
+    throw errUsage(`"${slug}" is not a record slug: a slug is the filename stem of `
+      + 'records/<table>/<slug>.json or .js.');
+  }
+  return { table, slug };
 }
 
 function writeArtifact(file, contents) {
@@ -158,8 +252,12 @@ function buildPackageArtifact(project, { out, dir = '.' } = {}) {
   const now = new Date();
   const built = buildPackageZip(project, { now });
   const written = writeArtifact(out === undefined ? packageFileName(project.app) : out, built.zip);
+  // A delete-carrying package cannot be installed unattended without the
+  // explicit flag, so the hint carries it: a hint that is guaranteed to be
+  // refused is worse than no hint.
+  const deleteFlag = built.deletes.length ? ' --allow-deletes' : '';
   const deployHint = `Install ${path.basename(written)} on the target instance with `
-    + `jsn app deploy --dir ${quoteShellArg(dir)} --yes `
+    + `jsn app deploy --dir ${quoteShellArg(dir)}${deleteFlag} --yes `
     + '(or Application Manager → Install from file). '
     + 'Nothing was written to any instance by this build.';
   return { built, zip: built.zip, written, deployHint };
@@ -167,10 +265,18 @@ function buildPackageArtifact(project, { out, dir = '.' } = {}) {
 
 /**
  * The `--yes` rerun a deploy hint must offer: the same directory, the same demo
- * choice, and the profile the caller selected (buildRerunCommand re-pins it).
+ * choice, the same delete authorization, and the profile the caller selected
+ * (buildRerunCommand re-pins it).
+ *
+ * `deletes` lets a caller whose package carries DELETE members offer the flag
+ * the install will require even though this invocation never passed it — a
+ * hint that is guaranteed to be refused is worse than no hint.
  */
-function deployRerun(argv) {
-  return ['app', 'deploy', '--dir', path.resolve(argv.dir ?? '.'), ...(argv['demo-data'] ? ['--demo-data'] : []), '--yes'];
+function deployRerun(argv, { deletes = false } = {}) {
+  return ['app', 'deploy', '--dir', path.resolve(argv.dir ?? '.'),
+    ...(argv['demo-data'] ? ['--demo-data'] : []),
+    ...(argv['allow-deletes'] || deletes ? ['--allow-deletes'] : []),
+    '--yes'];
 }
 
 /**
@@ -485,13 +591,15 @@ export function appCmd(wrap) {
 
             const { built, zip, written, deployHint } = buildPackageArtifact(project,
               { out: argv.out, dir: argv.dir });
-            const deployCommand = buildRerunCommand(argv, { rerun: deployRerun(argv) });
+            const deployCommand = buildRerunCommand(argv,
+              { rerun: deployRerun(argv, { deletes: built.deletes.length > 0 }) });
             app.ok({
               app: project.app.name,
               scope: project.app.scope,
               version: project.app.version,
               backend,
               records: project.records.length,
+              deletes: built.deletes.length,
               entries: built.entries.length,
               bytes: zip.length,
               // A record cycle cannot be ordered; name it so the build can say
@@ -507,9 +615,15 @@ export function appCmd(wrap) {
               deploy_hint: deployHint,
             }, {
               summary: `Packaged app "${project.app.name}" ${project.app.version} `
-                + `(${project.records.length} records, ${built.entries.length} entries, ${zip.length} bytes)\n`
+                + `(${project.records.length} records, ${built.deletes.length} deletes, `
+                + `${built.entries.length} entries, ${zip.length} bytes)\n`
                 + schemaLine
                 + `  ${written}\n`
+                + (built.deletes.length
+                  ? '  deletes, applied last: '
+                    + built.deletes.map(tombstone => `${tombstone.table}/${tombstone.sys_id}`).join(', ')
+                    + '\n'
+                  : '')
                 + (built.cycles.length
                   ? `  reference cycle(s), kept in source order: ${built.cycles.map(c => c.join(' -> ')).join('; ')}\n`
                   : '')
@@ -531,11 +645,14 @@ export function appCmd(wrap) {
 
           const { xml, inspection } = buildAppUpdateSet(project);
           const bytes = Buffer.byteLength(xml, 'utf8');
+          const deletes = project.tombstones.length;
+          const deleteNote = deletes ? `, ${deletes} deletes` : '';
           const data = {
             app: project.app.name,
             scope: project.app.scope,
             backend,
             updates: inspection.count,
+            deletes,
             bytes,
             checks,
             update_set: {
@@ -552,7 +669,7 @@ export function appCmd(wrap) {
             // swallow --get.
             if (jsonMode || argv.get) {
               app.ok({ ...data, out: null, xml }, {
-                summary: `Built update set "${inspection.name}" (${inspection.count} updates) on stdout; nothing was written to any instance\n`
+                summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}) on stdout; nothing was written to any instance\n`
                   + schemaLine.replace(/\n$/, ''),
               });
               return;
@@ -565,7 +682,7 @@ export function appCmd(wrap) {
           const out = writeArtifact(argv.out === undefined ? updateSetFilename(project.app.name) : argv.out, xml);
           const commands = nextCommands(out, inspection.name);
           app.ok({ ...data, out, next_commands: commands }, {
-            summary: `Built update set "${inspection.name}" (${inspection.count} updates) for app "${project.app.name}"\n`
+            summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}) for app "${project.app.name}"\n`
               + schemaLine
               + `  ${out}\n`
               + 'Nothing was written to any instance. To promote it:\n'
@@ -633,12 +750,104 @@ export function appCmd(wrap) {
         }),
       })
       .command({
+        command: 'remove <target>',
+        describe: 'Tombstone one record (TABLE/SLUG) so the next build ships its deletion — local only, contacts no instance',
+        builder: b => b
+          .positional('target', { type: 'string', describe: 'Record to remove, as records/<table>/<slug>: e.g. sys_script_include/laptop-utils' })
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .epilogue('Local only: reads the project, writes records/<table>/<slug>.deleted.json, and deletes the record\n'
+            + 'file it replaces. Nothing is sent to an instance and no row is removed here; the tombstone makes\n'
+            + 'the next build carry action="DELETE" for that sys_id, and deploying it stays a separate,\n'
+            + 'confirmed step. The tombstone keeps the sys_id (and the record name, when it had one) so the\n'
+            + 'identity stays readable in a diff and a later record with the same name cannot reuse it.\n'
+            + 'Example: jsn app remove sys_script_include/laptop-utils --dir .'),
+        handler: wrap(async (argv, app) => {
+          const { table, slug } = parseRemoveTarget(argv.target);
+          let project;
+          try {
+            project = readAppProject(argv.dir);
+          } catch (error) {
+            if (error.code !== 'invalid_project') throw error;
+            // `remove` is argument-shaped: it names one record. A project that
+            // cannot be read has no record to remove, so the refusal is a usage
+            // error (exit 2) with the reader's own list, not build's aggregated
+            // project failure (exit 1). Either way nothing is written.
+            throw errUsageHint(error.message,
+              'Fix the project first; nothing was removed and nothing was written.');
+          }
+
+          const record = project.records.find(entry => entry.table === table && entry.slug === slug);
+          if (!record) {
+            const tombstone = project.tombstones.find(entry => entry.table === table && entry.slug === slug);
+            if (tombstone) {
+              throw errUsageHint(`${tombstone.file}: ${table}/${slug} is already tombstoned.`,
+                'Nothing was written. A tombstone already carries this deletion; build it instead of removing it twice.');
+            }
+            throw errUsageHint(`No record records/${table}/${slug}.json or .js in this project.`,
+              'Nothing was written. Check the table and slug against the project\'s records/ directory.');
+          }
+
+          const relativeTombstone = `records/${table}/${slug}${TOMBSTONE_EXTENSION}`;
+          const tombstonePath = path.join(project.root, relativeTombstone);
+          const name = typeof record.fields.name === 'string' && record.fields.name.trim() ? record.fields.name : '';
+          const tombstone = {
+            sys_id: record.sys_id,
+            table,
+            deleted: true,
+            ...(name ? { name } : {}),
+          };
+          try {
+            // `wx` never overwrites: an existing file under this name is either
+            // a tombstone the reader would have caught above or something the
+            // user put there, and replacing it silently could lose an older id.
+            fs.writeFileSync(tombstonePath, `${JSON.stringify(tombstone, null, 2)}\n`, { flag: 'wx' });
+          } catch (error) {
+            throw new AppError('write_error',
+              `Cannot write ${relativeTombstone}: ${error.message}`,
+              'Nothing was removed; the record file is untouched.');
+          }
+          try {
+            fs.rmSync(path.join(project.root, record.file));
+          } catch (error) {
+            // Identity first, record second. If the unlink fails, put the
+            // project back the way it was — the record still carries the
+            // sys_id — instead of leaving two files for one slug.
+            fs.rmSync(tombstonePath, { force: true });
+            throw new AppError('write_error',
+              `Cannot remove ${record.file}: ${error.message}`,
+              `The tombstone was rolled back; ${record.file} is untouched and nothing was sent to an instance.`);
+          }
+
+          const data = {
+            app: project.app.name,
+            table,
+            slug,
+            sys_id: record.sys_id,
+            ...(name ? { name } : {}),
+            file: record.file,
+            tombstone: relativeTombstone,
+            written_to_instance: false,
+          };
+          app.ok(data, {
+            summary: `Tombstoned ${table}/${slug}\n`
+              + `  table      ${table}\n`
+              + `  sys_id     ${record.sys_id}\n`
+              + (name ? `  name       ${name}\n` : '')
+              + `  removed    ${record.file}\n`
+              + `  tombstone  ${relativeTombstone}\n`
+              + 'Nothing was sent to any instance. The next build carries action="DELETE" for this sys_id.',
+
+          });
+        }),
+      })
+      .command({
         command: 'deploy',
         describe: 'Install this package-backend app on the selected instance, verify every record, then publish its flows and actions (writes to the instance); --plan previews without writing',
         builder: b => b
           .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
           .option('plan', { type: 'boolean', describe: 'Read-only preview: add, change, delete and unmanaged records. Writes nothing, so a read-only profile can run it' })
           .option('demo-data', { type: 'boolean', describe: 'Install the app with its demo data (load_demo=true)' })
+          .option('allow-deletes', { type: 'boolean', describe: 'Authorize the DELETE members a tombstoned project carries; required when this run cannot ask for confirmation' })
           .option('yes', { type: 'boolean', describe: 'Confirm installing this package on the selected target' })
           .option('schema', { type: 'string', describe: 'Validate record fields against a versioned offline table-dictionary cache (JSON) instead of reading sys_dictionary from the instance' })
           .epilogue('Writes to the instance: builds the package in memory, validates every record field against the\n'
@@ -647,6 +856,10 @@ export function appCmd(wrap) {
             + 'row and every packaged record back. A field the table does not have rejects the deploy before the\n'
             + 'upload request, so a typo never looks like a successful install. A readback disagreement is a\n'
             + 'failed deploy, never a warning.\n'
+            + 'A project with a tombstone (records/<table>/<slug>.deleted.json) ships DELETE members. Those\n'
+            + 'run last; the install is then read back by absence, and a row that is still there fails the\n'
+            + 'deploy. The confirmation names every delete. A run that cannot ask (no terminal, --json, --get)\n'
+            + 'must pass --allow-deletes: a tombstone in a file is not authorization by itself.\n'
             + 'After a verified install, packaged flows (sys_hub_flow) and custom actions\n'
             + '(sys_hub_action_type_definition) are published through the instance activate_flows endpoint,\n'
             + 'and every item is reported as published, stayed draft or failed with its reason. A partial\n'
@@ -701,6 +914,12 @@ export function appCmd(wrap) {
           // must fail with nothing uploaded and nothing to confirm.
           const built = buildPackageZip(project, { now: new Date() });
 
+          // A delete needs an approval that names it. An invocation that cannot
+          // ask a human — no terminal, --json, --get — has to present the
+          // explicit flag before the first request; the refusal writes nothing,
+          // and the local build above has already proved the project packages.
+          assertDeletesAllowed(argv, project);
+
           const rerunCommand = buildRerunCommand(argv, { rerun: deployRerun(argv) });
           // A declined install must upload nothing at all.
           if (!await confirmDeployInstall(argv, app, project)) return;
@@ -735,6 +954,11 @@ export function appCmd(wrap) {
               + `tracker ${report.tracker.label}${report.tracker.percent_complete ? ` (${report.tracker.percent_complete}%)` : ''}\n`
               + `  records verified ${report.records.verified}/${report.records.total}\n`
               + `  ${formatSchemaCheck(report.schema)}\n`
+              + (report.deletes?.total
+                ? `  deletes verified ${report.deletes.verified}/${report.deletes.total}: `
+                  + `${deleteLines(project).join(', ')}\n`
+                : '')
+
               + (unverified.length
                 ? `  fields the instance does not expose (${unverified.length}):\n`
                   + unverified.map(line => `    ${line}`).join('\n') + '\n'

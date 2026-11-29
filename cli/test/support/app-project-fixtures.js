@@ -113,6 +113,21 @@ export function happyProjectSpec(overrides = {}) {
 }
 
 /**
+ * A tombstone object in the documented key order (issue #763).
+ *
+ * `name` is omitted unless asked for, because it is optional in the format and
+ * a fixture should exercise the shape it claims.
+ */
+export function tombstoneMetadata({ sys_id = SYS_ID_B, table = 'sys_script_include', name } = {}) {
+  return {
+    sys_id,
+    table,
+    deleted: true,
+    ...(name === undefined ? {} : { name }),
+  };
+}
+
+/**
  * Write a project directory.
  *
  * @param {object} t — node:test context (registers cleanup)
@@ -120,6 +135,8 @@ export function happyProjectSpec(overrides = {}) {
  * @param {string|null} [spec.appYaml] — null omits app.yaml
  * @param {Record<string, string|Buffer>} [spec.code] — relative path → bytes
  * @param {Record<string, object>} [spec.records] — `<table>/<slug>` → JSON object
+ * @param {Record<string, object>} [spec.tombstones] — `<table>/<slug>` → tombstone object,
+ *   written as `<slug>.deleted.json`
  * @param {Record<string, string>} [spec.raw] — relative path → raw file contents
  * @param {boolean} [spec.recordsDir] — false omits the records/ directory
  * @returns {string} project root
@@ -128,6 +145,7 @@ export function writeAppProject(t, {
   appYaml = DEFAULT_APP_YAML,
   code = {},
   records = {},
+  tombstones = {},
   raw = {},
   recordsDir = true,
 } = {}) {
@@ -147,6 +165,14 @@ export function writeAppProject(t, {
     const file = path.join(root, 'records', table, `${slug}.json`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  }
+  for (const [key, tombstone] of Object.entries(tombstones)) {
+    const separator = key.indexOf('/');
+    const table = key.slice(0, separator);
+    const slug = key.slice(separator + 1);
+    const file = path.join(root, 'records', table, `${slug}.deleted.json`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(tombstone, null, 2)}\n`);
   }
   return root;
 }

@@ -10,14 +10,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { readAppProject, validateAppProject } from '../src/app-project.js';
 import {
   SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_YAML, TRICKY_SCRIPT, SIMPLE_INCLUDE,
   happyProjectSpec, writeAppProject, cliEnv, singleFileRecord, singleFileMetadata, sym, serializeMetadata,
+  tombstoneMetadata,
 } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const JS_RULE = 'records/sys_script/rule.js';
+const SYS_ID_C = 'c'.repeat(32);
 
 /** A project holding one single-file record and nothing else. */
 function jsProject(body, metadata) {
@@ -459,6 +462,107 @@ const REJECTIONS = [
     spec: jsProject('var DemoRule = 1;', singleFileMetadata({ script: 7 })),
     error: /records\/sys_script\/rule\.js: script must name a declaration in this file, or be a \.js path relative to the project root/,
   },
+  // ── committed tombstones (#763) ────────────────────────────────────────
+  {
+    label: 'a tombstone with deleted: false',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: {
+        'sys_script/gone': { ...tombstoneMetadata({ table: 'sys_script', sys_id: SYS_ID_B }), deleted: false },
+      },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: deleted must be the literal JSON true/,
+  },
+  {
+    // A half-edited file must not read as "no delete": only the literal counts.
+    label: 'a tombstone with deleted: "true"',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: {
+        'sys_script/gone': { ...tombstoneMetadata({ table: 'sys_script', sys_id: SYS_ID_B }), deleted: 'true' },
+      },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: deleted must be the literal JSON true/,
+  },
+  {
+    label: 'a tombstone with no deleted key',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: { 'sys_script/gone': { sys_id: SYS_ID_B, table: 'sys_script' } },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: deleted must be the literal JSON true/,
+  },
+  {
+    // The tombstone key set is closed exactly like a record's: `fields` here
+    // would be a record's payload smuggled into a delete.
+    label: 'a tombstone carrying record fields',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: {
+        'sys_script/gone': { ...tombstoneMetadata({ table: 'sys_script', sys_id: SYS_ID_B }), fields: { name: 'Gone' } },
+      },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: unknown key "fields"/,
+  },
+  {
+    label: 'a tombstone whose table does not match its directory',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: { 'sys_script/gone': tombstoneMetadata({ sys_id: SYS_ID_B }) },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: table "sys_script_include" does not match its directory records\/sys_script/,
+  },
+  {
+    // One identity, one file: the tombstone may not claim a live record's id.
+    label: 'a tombstone reusing a live record sys_id',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: {
+        'sys_script/gone': tombstoneMetadata({ table: 'sys_script', sys_id: SYS_ID_A }),
+      },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: duplicate sys_id a{32} \(already used by records\/sys_script\/rule\.json\)/,
+  },
+  {
+    // And it may not sit beside the record it replaced: that would ship an
+    // INSERT_OR_UPDATE and a DELETE for one identity.
+    label: 'a tombstone sharing a live record slug',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: { 'sys_script/rule': tombstoneMetadata({ table: 'sys_script', sys_id: SYS_ID_B }) },
+    },
+    error: /records\/sys_script\/rule\.deleted\.json: slug "rule" is still a live record \(records\/sys_script\/rule\.json\)/,
+  },
+  {
+    label: 'a tombstone with an invalid sys_id',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: { 'sys_script/gone': tombstoneMetadata({ table: 'sys_script', sys_id: 'nope' }) },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: sys_id must be 32 lowercase hexadecimal characters/,
+  },
+  {
+    label: 'a tombstone with an empty name',
+    spec: {
+      code: baseCode,
+      records: oneRecord(),
+      tombstones: { 'sys_script/gone': tombstoneMetadata({ table: 'sys_script', sys_id: SYS_ID_B, name: '  ' }) },
+    },
+    error: /records\/sys_script\/gone\.deleted\.json: name must be a non-empty string when present/,
+  },
+  {
+    label: 'a tombstone that is not a JSON object',
+    spec: { code: baseCode, records: oneRecord(), raw: { 'records/sys_script/gone.deleted.json': '[]' } },
+    error: /records\/sys_script\/gone\.deleted\.json: expected a JSON object/,
+  },
 ];
 
 for (const rejection of REJECTIONS) {
@@ -876,3 +980,188 @@ test('app.sys_id must be a string, not a one-element list that stringifies to on
   });
   expectInvalid(root, /app\.sys_id must be 32 lowercase hexadecimal characters/);
 });
+
+// ── committed tombstones: reading and `jsn app remove` (#763) ────────────
+//
+// Removal is two files in sequence, never an inference: the tombstone file
+// carries the identity, the record file goes away. These cases are real
+// directories and spawned CLI runs, and the local-only ones install a network
+// guard so "contacts no instance" is proven rather than claimed.
+
+test('a tombstone reads as a committed deletion beside the live records', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: SYS_ID_C, name: 'LaptopUtils' }),
+    },
+  }));
+  const project = readAppProject(root);
+
+  assert.deepEqual(project.records.map(record => `${record.table}/${record.slug}`),
+    ['sys_script/before-query', 'sys_script_include/demo-helper']);
+  assert.deepEqual(project.tombstones, [{
+    table: 'sys_script_include',
+    slug: 'laptop-utils',
+    file: 'records/sys_script_include/laptop-utils.deleted.json',
+    sys_id: SYS_ID_C,
+    name: 'LaptopUtils',
+  }]);
+});
+
+test('the name on a tombstone is optional', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({
+    tombstones: { 'sys_script_include/gone': tombstoneMetadata({ sys_id: SYS_ID_C }) },
+  }));
+  const [tombstone] = readAppProject(root).tombstones;
+  assert.equal(Object.hasOwn(tombstone, 'name'), false);
+});
+
+const NETWORK_GUARD = `
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+const marker = process.env.JSN_NET_GUARD_FILE;
+fs.writeFileSync(marker, 'installed\\n');
+const deny = () => {
+  fs.appendFileSync(marker, 'network\\n');
+  throw new Error('network access is not allowed in this local-only proof');
+};
+http.request = deny;
+http.get = deny;
+https.request = deny;
+https.get = deny;
+globalThis.fetch = deny;
+`;
+
+/** Environment whose child aborts on any transport attempt, and reports whether one happened. */
+function guardedEnv(t, root) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-remove-guard-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const guard = path.join(scratch, 'network-guard.mjs');
+  fs.writeFileSync(guard, NETWORK_GUARD);
+  const marker = path.join(scratch, 'network-guard.log');
+  return {
+    marker,
+    env: cliEnv(root, {
+      NODE_OPTIONS: `--import ${pathToFileURL(guard).href}`,
+      JSN_NET_GUARD_FILE: marker,
+      SERVICENOW_INSTANCE_URL: 'http://127.0.0.1:1',
+    }),
+  };
+}
+
+/** Every file under records/, relative and sorted: a refusal must change none of them. */
+function recordsSnapshot(root) {
+  const records = path.join(root, 'records');
+  const walk = (directory, prefix = '') => fs.readdirSync(directory, { withFileTypes: true })
+    .flatMap(entry => (entry.isDirectory()
+      ? walk(path.join(directory, entry.name), `${prefix}${entry.name}/`)
+      : [`${prefix}${entry.name}`]))
+    .sort();
+  return walk(records);
+}
+
+test('jsn app remove writes a tombstone, removes the record file, and contacts no instance', (t) => {
+  const root = writeAppProject(t, happyProjectSpec());
+  const { marker, env } = guardedEnv(t, root);
+
+  const run = spawnSync(process.execPath, [CLI, 'app', 'remove', 'sys_script_include/demo-helper',
+    '--dir', root, '--json'], { encoding: 'utf8', timeout: 30000, env });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'installed\n', 'the guard loaded and no transport was attempted');
+
+  const envelope = JSON.parse(run.stdout);
+  assert.deepEqual(envelope.data, {
+    app: 'Demo App',
+    table: 'sys_script_include',
+    slug: 'demo-helper',
+    sys_id: SYS_ID_B,
+    name: 'DemoHelper',
+    file: 'records/sys_script_include/demo-helper.json',
+    tombstone: 'records/sys_script_include/demo-helper.deleted.json',
+    written_to_instance: false,
+  });
+
+  // The record file is gone and the tombstone is exactly the documented shape.
+  assert.equal(fs.existsSync(path.join(root, 'records/sys_script_include/demo-helper.json')), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(
+    path.join(root, 'records/sys_script_include/demo-helper.deleted.json'), 'utf8')),
+  { sys_id: SYS_ID_B, table: 'sys_script_include', deleted: true, name: 'DemoHelper' });
+
+  // The project it leaves behind still validates, with one live record and one
+  // committed delete.
+  const project = readAppProject(root);
+  assert.deepEqual(project.records.map(record => record.slug), ['before-query']);
+  assert.deepEqual(project.tombstones.map(tombstone => tombstone.sys_id), [SYS_ID_B]);
+});
+
+test('the human summary of app remove names the table, id, name, both paths and the local-only fact', (t) => {
+  const root = writeAppProject(t, happyProjectSpec());
+  const run = spawnSync(process.execPath, [CLI, 'app', 'remove', 'sys_script_include/demo-helper',
+    '--dir', root, '--styled'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  assert.equal(run.status, 0, run.stderr);
+  const text = `${run.stdout}${run.stderr}`;
+  assert.match(text, /Tombstoned sys_script_include\/demo-helper/);
+  assert.match(text, new RegExp(`sys_id\\s+${SYS_ID_B}`));
+  assert.match(text, /name\s+DemoHelper/);
+  assert.match(text, /records\/sys_script_include\/demo-helper\.json/);
+  assert.match(text, /records\/sys_script_include\/demo-helper\.deleted\.json/);
+  assert.match(text, /Nothing was sent to any instance/);
+});
+
+test('jsn app remove turns a .js record into a tombstone too', (t) => {
+  const root = writeAppProject(t, jsProject('var DemoRule = 1;', singleFileMetadata()));
+  const run = spawnSync(process.execPath, [CLI, 'app', 'remove', 'sys_script/rule', '--dir', root, '--json'],
+    { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  assert.equal(run.status, 0, run.stderr);
+
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.data.file, 'records/sys_script/rule.js');
+  assert.equal(fs.existsSync(path.join(root, 'records/sys_script/rule.js')), false);
+  const project = readAppProject(root);
+  assert.deepEqual(project.records, []);
+  assert.deepEqual(project.tombstones.map(tombstone => tombstone.sys_id), [SYS_ID_A]);
+});
+
+test('jsn app remove refuses an unknown record, an existing tombstone or a malformed target with exit 2', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: SYS_ID_C, name: 'LaptopUtils' }),
+    },
+  }));
+  const before = recordsSnapshot(root);
+  const cases = [
+    { target: 'sys_script_include/nope', error: /No record records\/sys_script_include\/nope\.json or \.js in this project/ },
+    { target: 'sys_script_include/laptop-utils', error: /sys_script_include\/laptop-utils is already tombstoned/ },
+    { target: 'sys_script', error: /needs exactly one TABLE\/SLUG/ },
+    { target: 'sys_script/../evil', error: /needs exactly one TABLE\/SLUG/ },
+    { target: 'sys_script/rule.deleted', error: /is not a record slug/ },
+  ];
+  for (const { target, error } of cases) {
+    const run = spawnSync(process.execPath, [CLI, 'app', 'remove', target, '--dir', root, '--json'],
+      { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+    assert.equal(run.status, 2, `${target}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
+    const envelope = JSON.parse(run.stdout);
+    assert.equal(envelope.ok, false, target);
+    assert.equal(envelope.code, 'usage_error', target);
+    assert.match(`${envelope.error} ${envelope.hint || ''}`, error, target);
+    assert.deepEqual(recordsSnapshot(root), before, `${target}: a refusal writes nothing`);
+  }
+});
+
+test('jsn app remove refuses a project it cannot read, and still writes nothing', (t) => {
+  const root = writeAppProject(t, happyProjectSpec());
+  // A second, broken record file makes the whole project unreadable.
+  fs.writeFileSync(path.join(root, 'records/sys_script/broken.json'), '{ nope');
+  const before = recordsSnapshot(root);
+
+  const run = spawnSync(process.execPath, [CLI, 'app', 'remove', 'sys_script_include/demo-helper',
+    '--dir', root, '--json'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  // `remove` is argument-shaped: a project it cannot read has no record to
+  // remove, so the refusal is a usage error (exit 2), not build's exit 1.
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.code, 'usage_error');
+  assert.match(`${envelope.error} ${envelope.hint}`, /Invalid app project.*broken\.json/s);
+  assert.deepEqual(recordsSnapshot(root), before, 'the live record and its directory are untouched');
+});
+
