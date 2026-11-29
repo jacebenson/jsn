@@ -62,7 +62,7 @@ export function withFixScriptRun(command, wrap) {
       process.once('SIGTERM', interrupt);
       let result;
       try {
-        result = await app.sdk.runBackgroundScript(script, scope, { rollback: plan.record_for_rollback, quotaManagedTransaction: true, sandbox: false, scriptlet: false, timeout: argv.timeout * 1000, signal: controller.signal });
+        result = await app.sdk.runBackgroundScript(script, scope, { rollback: plan.record_for_rollback, quotaManagedTransaction: true, sandbox: false, scriptlet: false, timeout: argv.timeout * 1000, timeoutFlag: '--timeout <seconds>', signal: controller.signal });
       } finally {
         process.removeListener('SIGINT', interrupt);
         process.removeListener('SIGTERM', interrupt);

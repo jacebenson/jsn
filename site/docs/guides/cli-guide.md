@@ -365,6 +365,11 @@ jsn eval --file fix.js --timeout 600      # wait up to 10 minutes (default 30 s)
 # through cancel_my_transaction.do in the same session, as the UI's cancel link
 # does, and says whether the platform confirmed it. Writes made before the
 # cancel stay.
+# import transform, records undelete, records revert, flows publish and
+# events reprocess run a background script too, so they accept --timeout as
+# well. Their default is 300 s: the platform's 60 s REST quota governs Table,
+# Aggregate, Import Set and Attachment API transactions, not /sys.scripts.do,
+# where only the four-hour runaway cancellation bounds a script.
 
 # Interactive background-script mode for trying successive scripts.
 # Each .exec is its own server request: variables do not persist between

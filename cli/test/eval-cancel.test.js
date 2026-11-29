@@ -156,7 +156,7 @@ describe('eval cancels its background script when it stops waiting', () => {
     assertOneCancelInSession(calls);
   });
 
-  it('a caller that passes neither timeout nor signal still cancels with the client timeout', async () => {
+  it('a caller that passes no signal still cancels at its own timeout', async () => {
     // The transport fails on its own if no cancel arrives, as it did before the fix.
     let end;
     const { client, calls } = scriptClient({
@@ -166,13 +166,13 @@ describe('eval cancels its background script when it stops waiting', () => {
       }),
       cancel: () => { setImmediate(() => end(CANCELLED)); return CANCELING; },
     });
-    await assert.rejects(client.executeScript('FlowDesignerUtils.publishAll()', ''), (error) => {
+    await assert.rejects(client.executeScript('FlowDesignerUtils.publishAll()', '', { timeout: 20 }), (error) => {
       assert.match(error.message, /still running after \d+s; it was cancelled on the instance/);
       assert.strictEqual(error.cancel.status, 'cancelled');
       return true;
     });
     assertOneCancelInSession(calls);
-    // The request outlives the client's default wait so it can carry the cancel's answer.
+    // The request outlives the deadline so it can carry the cancel's answer.
     assert.ok(calls.posts[0].opts.timeout > 20);
   });
 

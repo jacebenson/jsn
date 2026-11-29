@@ -15,6 +15,7 @@ import { previewCascade } from '../delete-cascade.js';
 import { recordPipeline, formatRecordPipeline } from '../record-pipeline.js';
 import { JOURNAL_ELEMENTS } from '../records/journal.js';
 import { FormatAuto, FormatStyled } from '../output.js';
+import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 
 const tableDefaultColumns = {
   incident: ['number', 'short_description', 'priority', 'state', 'assigned_to'],
@@ -559,10 +560,13 @@ export function recordsCmd(wrap) {
             .option('sys-id', { type: 'string', demandOption: true, describe: "The deleted record's sys_id" })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
             .option('with-related', { type: 'boolean', default: false, describe: 'Also restore what the delete cascaded to and the references it cleared, from its delete recovery; preview by default' })
+            .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --with-related: run it' })
             .epilogue('Restores the newest deleted copy with its sys_id and created date, as the Undelete Record action does. Attachments and records its delete cascaded to stay deleted, and references other records held to it may stay cleared. The restore is an insert, so business rules run. Needs admin and background script access.\nWith --with-related, does what the Undelete With Related action does: without --yes, counts by table what the delete recovery would bring back, without writes; with --yes, starts the platform worker (AJAXRollbackWorker), waits up to two minutes, and succeeds only when the record reads back and no recorded operation is left unrecovered. A delete recovery exists only when server-side script deleted the record, as a background script or business rule does, and the docs give seven days to use it. Needs admin.'),
           handler: wrap(async (argv, app) => {
             if (argv.yes && !argv['with-related']) throw errUsage('--yes goes with --with-related. To restore the record alone, confirm when asked or pass --force.');
+            const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
+            if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was restored.');
             const entry = await findDeletedRecord(app, argv.table, argv['sys-id']);
             const display = entry.display_value || entry.documentkey;
             if (argv['with-related']) {
@@ -581,7 +585,7 @@ export function recordsCmd(wrap) {
             }
             await confirmDelete(app, argv, `Restore ${argv.table} ${display} (${entry.documentkey}), deleted ${entry.sys_created_on} by ${entry.sys_created_by}; its attachments and cascaded records stay deleted`,
               { rerun: ['records', 'undelete', '--table', argv.table, '--sys-id', entry.documentkey] });
-            await restoreDeletedRecord(app.sdk, entry);
+            await restoreDeletedRecord(app.sdk, entry, { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
             invalidateAfterMutation(app, argv.table);
             app.ok({ restored: true, table: argv.table, sys_id: entry.documentkey, display_value: entry.display_value, audit_delete: entry.sys_id,
               deleted_on: entry.sys_created_on, deleted_by: entry.sys_created_by }, {
@@ -923,15 +927,18 @@ export function recordsCmd(wrap) {
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. name' })
             .option('version', { type: 'string', describe: 'sys_update_version sys_id to revert to (default: the newest base system version)' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
             .epilogue('Runs the platform\'s Revert to this version (GlideappUpdateVersion.revert) in a background script; it adds a new current version and writes the record. Only the newest base system version can be reverted to, and records created on the instance have none. Needs admin and background script access.\nExample: jsn records revert sys_script_include MyUtil --identifier-field name'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
+            const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
+            if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was reverted.');
             const { planRevert, revertQuestion, applyRevert, formatRevert } = await import('../records/revert.js');
             const plan = await planRevert(app.sdk, { table: argv.table, identifier: argv.identifier, identifierField: argv.identifierField, version: argv.version });
             await assertMutationRecordScope(app, plan.table, plan.sys_id);
             await confirmAction(app, argv, revertQuestion(plan), { destructive: false, rerun: ['records', 'revert', plan.table, plan.sys_id, '--version', plan.to_version] });
             let data;
-            try { data = await applyRevert(app.sdk, plan); } finally { invalidateAfterMutation(app, plan.table); }
+            try { data = await applyRevert(app.sdk, plan, { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' }); } finally { invalidateAfterMutation(app, plan.table); }
             Object.defineProperty(data, '_formatted', { value: formatRevert(data), enumerable: false });
             app.ok(data, {
               summary: `Reverted ${data.update_name} to ${data.base ? 'its base system version' : `version ${data.to_version}`}`,

@@ -25,6 +25,14 @@ import {
 // Attachment API transactions run for 60s. Stopping earlier aborts a read that
 // would have answered, while the instance keeps working.
 const DEFAULT_TIMEOUT = 60000;
+// A background script is not a REST transaction: it runs through /sys.scripts.do
+// and the platform ends a runaway one only at its four-hour cancellation. The
+// 60s quota rule above does not apply to it, so using the REST default here
+// would cancel legitimate loads (an import transform, a flow publish) that the
+// instance would have finished. Callers that know better pass --timeout.
+const BACKGROUND_SCRIPT_TIMEOUT = 300000;
+/** The same limit in whole seconds, for commands that offer --timeout. */
+export const BACKGROUND_SCRIPT_TIMEOUT_SECONDS = BACKGROUND_SCRIPT_TIMEOUT / 1000;
 // A 429 is retried once for a GET, but never for a write and never after a
 // delay longer than this: waiting minutes inside a CLI invocation is worse than
 // telling the caller when to retry.
@@ -147,10 +155,13 @@ function stopReason(run, ms, signal) {
   ]).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); });
 }
 
-function scriptStoppedError(stop, timeout, cancel) {
+function scriptStoppedError(stop, timeout, cancel, timeoutFlag) {
   const what = stop === 'timeout' ? `The background script was still running after ${Math.round(timeout / 1000)}s` : 'Interrupted while the background script was running';
+  // The advice names a flag only when the caller's command accepts one: telling
+  // a caller to pass --timeout on a command that has no such option is a dead end.
+  const longer = timeoutFlag ? ` Re-run with ${timeoutFlag} if it needs longer.` : ' Re-run with a longer wait if it needs longer.';
   const outcome = {
-    cancelled: `; it was cancelled on the instance (${cancel.output}).${stop === 'timeout' ? ' Re-run with --timeout <seconds> if it needs longer.' : ''}`,
+    cancelled: `; it was cancelled on the instance (${cancel.output}).${stop === 'timeout' ? longer : ''}`,
     not_confirmed: `; jsn asked the instance to cancel it, but the cancel was not confirmed (instance answered: ${cancel.message}). It may still be running until its transaction quota ends it.`,
     failed: `; the cancel request failed (${cancel.message}), so it may still be running until its transaction quota ends it.`,
   }[cancel.status];
@@ -1278,12 +1289,15 @@ export class SDKClient {
    *   - quotaManagedTransaction (default true) → quota_managed_transaction
    *   - sandbox (default false) → sandbox (KittyScript, single expression)
    *   - scriptlet (default false) → scriptlet
-   *   - timeout (ms) and signal (AbortSignal): when either stops the wait, the
-   *     script is cancelled on the instance through cancel_my_transaction.do in
-   *     the same session, and the error says whether the platform confirmed it
-   *     (error.cancel.status). A caller that passes neither uses the client
-   *     timeout; the script is cancelled the same way. The platform itself only
-   *     ends a runaway script after four hours, so every caller gets the cancel.
+   *   - timeout (ms), timeoutFlag (the caller's flag, for the error's advice)
+   *     and signal (AbortSignal): when either stops the wait, the script is
+   *     cancelled on the instance through cancel_my_transaction.do in the same
+   *     session, and the error says whether the platform confirmed it
+   *     (error.cancel.status). A caller that passes no timeout waits
+   *     BACKGROUND_SCRIPT_TIMEOUT (300s), not the REST client timeout: the 60s
+   *     quota rule governs REST transactions, while the platform only ends a
+   *     runaway /sys.scripts.do script after four hours, so the REST default
+   *     would cancel legitimate loads. Every caller gets the cancel.
    *   - finished (RegExp): what the script prints when it completes. When the
    *     output matches, errors the platform logged on the way do not throw;
    *     the caller reports them.
@@ -1318,7 +1332,9 @@ export class SDKClient {
     // Every background script goes through the cancellable path. The platform
     // only cancels a runaway script after four hours, so leaving one running
     // while jsn reports a timeout lets a rerun apply the same work twice.
-    const timeout = opts.timeout || this.timeout;
+    // Background scripts get their own default: the 60s REST quota does not
+    // bound /sys.scripts.do, so using it here would cancel work that would finish.
+    const timeout = opts.timeout || BACKGROUND_SCRIPT_TIMEOUT;
     if (opts.signal?.aborted) throw new AppError('interrupted', 'Interrupted before the background script was sent; nothing ran on the instance.');
     // A cancellable request outlives the deadline so it can carry the platform's answer to a cancel.
     const run = this.rawRequest(endpoint, {
@@ -1331,7 +1347,7 @@ export class SDKClient {
       timeout: timeout + SCRIPT_CANCEL_WAIT,
     });
     const stop = await stopReason(run, timeout, opts.signal);
-    if (stop) throw scriptStoppedError(stop, timeout, await this._cancelScript(cookies, run));
+    if (stop) throw scriptStoppedError(stop, timeout, await this._cancelScript(cookies, run), opts.timeoutFlag);
 
     // The response body is needed twice: for the output and for the execution id.
     const html = await run;

@@ -13,6 +13,7 @@ import { publishFlows, publishFlowLifecycle, publishDoctor, flowStatus } from '.
 import { flowWhy, formatFlowWhy } from '../flow-why.js';
 import { parseRecordArgument } from '../why-checks.js';
 import { FormatAuto, FormatStyled } from '../output.js';
+import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { createFlowFromManifest, updateFlowFromManifest, readCurrentUpdateSet, readCatalogItemVariables } from '../flow-create.js';
 import { alignUpdateSetCapture } from '../context.js';
@@ -329,9 +330,12 @@ Documentation: ${docLink('flows')}`),
           describe: 'Publish (activate) a flow so it can actually run',
           builder: (y) => y
             .option('action', { type: 'boolean', default: false, describe: 'Treat the identifier as a custom action rather than a flow' })
-            .option('force', { type: 'boolean', default: false, describe: 'Confirm publication and activation' }),
+            .option('force', { type: 'boolean', default: false, describe: 'Confirm publication and activation' })
+            .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
+            const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
+            if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was published.');
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const sysID = unwrapSysId(await resolveRecord(app.sdk, {
@@ -350,7 +354,7 @@ Documentation: ${docLink('flows')}`),
                 breadcrumbs: [{ action: 'status', cmd: `jsn flows status ${sysID}`, description: 'Verify the flow will run' }],
               });
             }
-            const result = await publishFlows(app.sdk, [], [sysID]);
+            const result = await publishFlows(app.sdk, [], [sysID], { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
 
             const { summary, results, via } = result;
             const lines = results.map(r => `  ${r.status === 'success' ? '✅' : '❌'} ${r.flow_name ?? r.sys_id}: ${r.message ?? r.status}${r.errorMessage ? ` — ${r.errorMessage}` : ''}`);

@@ -84,7 +84,7 @@ export function revertQuestion(plan) {
   return `Revert ${plan.table} ${plan.update_name} to ${to}; changes ${plan.changed_fields.join(', ') || 'no fields of the record itself'}${others ? ` and ${others} other record(s) in the update` : ''}`;
 }
 
-export async function applyRevert(sdk, plan) {
+export async function applyRevert(sdk, plan, { timeout, timeoutFlag } = {}) {
   const { table, sys_id: sysId, update_name: name, from_version: from, to_version: to } = plan;
   for (const [key, value, pattern] of [['table', table, NAME], ['sys_id', sysId, ID], ['update name', name, NAME], ['current version', from, ID], ['target version', to, ID]]) {
     if (!pattern.test(String(value ?? ''))) throw errUsage(`Invalid ${key} in the revert plan; jsn will not put it into a script.`);
@@ -100,7 +100,7 @@ export async function applyRevert(sdk, plan) {
   if (current.getRowCount() !== 1 || !current.next() || current.getUniqueValue() !== '${from}') throw new Error('The current version of ${name} changed since the preview');
   if (!GlideappUpdateVersion.canWriteRecordInVersion('${to}')) throw new Error('Not allowed to write the record in version ${to}');
   gs.print('JSN_REVERT:' + new GlideappUpdateVersion().revert('${to}'));
-})();`, 'global');
+})();`, 'global', { timeout, timeoutFlag });
   const said = String(output ?? '');
   if (said.includes('JSN_REVERT:false')) throw new Error(`The platform did not revert ${name} to version ${to}. Only the newest base system version can be reverted to, and the revert needs the upgrade_admin or delegated_developer role.`);
   if (!said.includes('JSN_REVERT:true')) throw new Error(`Revert outcome is unknown; inspect ${table} ${sysId} with jsn records versions before retrying. Script output: ${said || '(none)'}`);

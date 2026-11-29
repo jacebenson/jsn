@@ -33,7 +33,7 @@ export async function findDeletedRecord(app, table, id) {
   return entry;
 }
 
-export async function restoreDeletedRecord(sdk, entry) {
+export async function restoreDeletedRecord(sdk, entry, { timeout, timeoutFlag } = {}) {
   const { sys_id: auditId, tablename: table, documentkey: id } = entry;
   checkIds(table, id);
   if (!SYS_ID.test(auditId || '')) throw errUsage('The sys_audit_delete entry has no valid sys_id. Nothing was restored.');
@@ -45,7 +45,7 @@ export async function restoreDeletedRecord(sdk, entry) {
   if (record.get('${id}')) throw new Error('Record already exists');
   new GlideAuditDelete().undelete('${auditId}');
   gs.print('JSN_UNDELETE:dispatched');
-})();`, 'global');
+})();`, 'global', { timeout, timeoutFlag });
   if (!String(output).includes('JSN_UNDELETE:dispatched')) throw new Error(`Undelete outcome is unknown; inspect ${table} ${id} before retrying. Script output: ${output || '(none)'}`);
   if (!await readRecord(sdk, table, id)) throw new Error(`${table} ${id} is not readable after the undelete; inspect it and sys_audit_delete ${auditId} before retrying.`);
 }

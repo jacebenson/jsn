@@ -1,6 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { confirmAction, getStringField, interactiveList, canUsePicker, quoteShellArg } from '../helpers.js';
 import { errUsage } from '../errors.js';
+import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 import {
   BACKLOG_DEFAULT_SINCE, EVENT_TABLE,
   describeEvent, formatBacklog, formatEventDetail, formatEventList, getBacklog, listEvents,
@@ -123,6 +124,7 @@ export function eventsCmd(wrap) {
           .option('query', { type: 'string', describe: 'Encoded query selecting events; the batch is capped by --limit' })
           .option('limit', { alias: 'l', type: 'number', default: REPROCESS_LIMIT_DEFAULT, describe: `Maximum events per batch (1-${REPROCESS_LIMIT_MAX})` })
           .option('dry-run', { type: 'boolean', default: false, describe: 'Print the exact events and consumers; write nothing' })
+          .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
           .epilogue([
             'Runs the instance\'s own Reprocess Event UI action script per selected event through the background-script path.',
             'The original event is not modified: the action inserts a copy, and jsn reads every new copy back.',
@@ -135,6 +137,8 @@ export function eventsCmd(wrap) {
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
+          const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
+          if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was reprocessed.');
           const plan = await planReprocess(app.sdk, argv);
           const previewBase = {
             selection: plan.selection,
@@ -169,7 +173,7 @@ export function eventsCmd(wrap) {
                 : ['events', 'reprocess', plan.selection.events[0].sys_id],
             });
 
-          const result = await executeReprocess(app.sdk, plan);
+          const result = await executeReprocess(app.sdk, plan, { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
           const data = {
             ...previewBase,
             dry_run: false,
