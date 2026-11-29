@@ -174,8 +174,18 @@ function looksLikePath(value) {
 /**
  * Read a project and collect every validation error, in a stable order.
  *
+ * `project` stays null when anything is invalid, exactly as before. Two
+ * additive fields let a caller that has more checks to run (the schema
+ * validation of #767) work from a rejected project without changing any
+ * existing message:
+ *
+ *   records   the records that passed their own metadata checks, in reader
+ *             order — the same list `project.records` holds on success
+ *   rejected  one `{ sys_id, file, reason }` per rejected record file
+ *             (`sys_id` is '' when the file's identity itself was unreadable)
+ *
  * @param {string} [dir] — project directory (default '.')
- * @returns {{ project: object|null, errors: string[] }}
+ * @returns {{ project: object|null, errors: string[], records: object[], rejected: Array<{sys_id: string, file: string, reason: string}> }}
  */
 export function validateAppProject(dir = '.') {
   const root = path.resolve(dir);
@@ -265,6 +275,8 @@ export function validateAppProject(dir = '.') {
   }
 
   const seenSysIds = new Map();
+  const rejected = [];
+  const accepted = [];
   // app.yaml names an application row, and that row has an id like any other: a
   // record reusing it would ship two definitions of the same sys_id.
   if (project.app.sys_id) seenSysIds.set(project.app.sys_id, 'app.yaml');
@@ -280,12 +292,21 @@ export function validateAppProject(dir = '.') {
       continue;
     }
     for (const file of files) {
+      const before = errors.length;
       const record = validateRecord({ root, table, tableDir, file, errors, seenSysIds });
       if (record) project.records.push(record);
+      // A record file that produced any diagnostic is rejected: the build cannot
+      // ship it, and the schema check (#767) must be able to name it when
+      // another record points at its sys_id.
+      if (errors.length > before) {
+        rejected.push({ sys_id: record?.sys_id || '', file: `records/${table}/${file}`, reason: errors[before] });
+      } else if (record) {
+        accepted.push(record);
+      }
     }
   }
 
-  return { project: errors.length ? null : project, errors };
+  return { project: errors.length ? null : project, errors, records: accepted, rejected };
 }
 
 function validateRecord(context) {

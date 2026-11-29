@@ -437,8 +437,12 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'backend', 'bytes', 'out', 'scope', 'update_set', 'updates', 'written_to_instance', 'xml',
+    'app', 'backend', 'bytes', 'checks', 'out', 'scope', 'update_set', 'updates', 'written_to_instance', 'xml',
   ]);
+  // The default build is local-only and says the fields were not checked.
+  assert.deepEqual(envelope.data.checks, {
+    schema: { checked: false, reason: 'fully offline build: record fields were not validated' },
+  });
   assert.equal(envelope.data.app, 'Demo App');
   assert.equal(envelope.data.scope, 'x_1_demo');
   assert.equal(envelope.data.backend, 'update-set');

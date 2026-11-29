@@ -599,9 +599,14 @@ test('jsn app build --backend package writes an installable zip and never takes 
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'backend', 'bytes', 'deploy_hint', 'entries', 'out', 'records', 'scope',
+    'app', 'backend', 'bytes', 'checks', 'deploy_hint', 'entries', 'out', 'records', 'scope',
     'version', 'written_to_instance',
   ]);
+  // No schema flag: the build is fully offline and says the fields were not
+  // validated, rather than implying they were (#767).
+  assert.deepEqual(envelope.data.checks, {
+    schema: { checked: false, reason: 'fully offline build: record fields were not validated' },
+  });
   assert.equal(envelope.data.app, 'Demo App');
   assert.equal(envelope.data.scope, 'x_1_demo');
   assert.equal(envelope.data.version, '1.0.0');

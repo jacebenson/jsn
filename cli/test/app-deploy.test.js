@@ -54,6 +54,13 @@ const FORM_HTML = '<html><form action="/sys_upload.do" method="post">'
   + '<input name="sysparm_ck" type="hidden" value="tok-abc">'
   + '<input type="file" name="attachFile"></form></html>';
 
+// The columns the fixture project's records use. `jsn app deploy` validates
+// every field against this dictionary before it uploads anything (#767).
+const DICTIONARY = {
+  sys_script: { name: 'string', active: 'boolean', order: 'integer', condition: 'string', script: 'script' },
+  sys_script_include: { name: 'string', api_name: 'string', script: 'script' },
+};
+
 function projectFor(t, overrides = {}) {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML, ...overrides }));
   return readAppProject(root);
@@ -128,6 +135,25 @@ function fakeTransport({
     const match = query.match(/^sys_id=([0-9a-f]{32})$/);
     const found = instance.records?.[`${table}/${match?.[1]}`];
     return found ? [found] : [];
+  };
+
+  // The read-only dictionary read the deploy performs before any upload
+  // request. Recorded as SCHEMA, not READ: the readback assertions below count
+  // only the reads that verify the install.
+  sdk.listStrict = async (table, params) => {
+    calls.push({ method: 'SCHEMA', table });
+    if (table === 'sys_db_object') {
+      const name = String(params?.get('sysparm_query') || '').replace(/^name=/, '');
+      return DICTIONARY[name] ? [{ name, sys_id: 'f'.repeat(32) }] : [];
+    }
+    if (table === 'sys_dictionary') {
+      const query = String(params?.get('sysparm_query') || '');
+      const match = query.match(/^nameIN([^^]+)/);
+      const names = match ? match[1].split(',') : [];
+      return names.flatMap(name => Object.entries(DICTIONARY[name] || {})
+        .map(([element, internalType]) => ({ name, element, internal_type: internalType, reference: '' })));
+    }
+    return [];
   };
   return { sdk, calls };
 }
