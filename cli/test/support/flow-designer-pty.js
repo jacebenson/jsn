@@ -184,6 +184,12 @@ sdk.list = async (table, params) => {
   if (table === 'sys_update_set') return [{ sys_id: CAPTURE, name: 'PTY Feature', state: 'in progress', application: SCOPE }];
   if (table === 'sys_user_preference') return [{ value: query.includes('apps.current_app') ? SCOPE : CAPTURE }];
   if (table === 'sys_hub_flow_version') return version ? [version] : [];
+  if (table === 'sys_update_xml') return version ? [{
+    sys_id: 'xml-pty',
+    name: `sys_hub_flow_${FLOW_ID}`,
+    update_set: CAPTURE,
+    payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${FLOW_ID}</sys_id><version_record>${version.sys_id}</version_record></sys_hub_flow></record_update>`,
+  }] : [];
   if (table === 'sys_hub_flow') return [{ sys_id: FLOW_ID, name: 'Disposable flow', scope: SCOPE, active: false, status: 'draft' }];
   if (table === 'sys_db_object') {
     if (query.includes('name=incident')) return [{ name: disp('incident'), label: disp('Incident'), super_class: disp('') }];

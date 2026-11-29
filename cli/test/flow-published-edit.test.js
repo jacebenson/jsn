@@ -114,7 +114,7 @@ function makePublishedSdk(overrides = {}) {
       if (table === 'sys_hub_action_type_definition') return [{ sys_id: { value: 'action-type-123' }, name: { value: 'Log' }, active: { value: 'true' } }];
       if (table === 'sys_db_object') return [{ name: { value: 'ticket' }, label: { value: 'Ticket' }, super_class: { value: '' } }];
       if (table === 'sys_dictionary') return [];
-      if (table === 'sys_update_xml') return [{ sys_id: 'xml-1', payload: FLOW_ID }];
+      if (table === 'sys_update_xml') return [{ sys_id: 'xml-1', name: `sys_hub_flow_${FLOW_ID}`, payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${FLOW_ID}</sys_id><version_record>${AUTOSAVE_ID}</version_record></sys_hub_flow></record_update>` }];
       return [];
     },
     async request(endpoint, options = {}) {

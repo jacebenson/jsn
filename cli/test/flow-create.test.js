@@ -75,7 +75,7 @@ function makeSdk(overrides = {}) {
       calls.push({ kind: 'list', table, params: String(params) });
       if (table === 'sys_hub_flow') return [];
       if (table === 'sys_hub_flow_version') return state.versionReads++ === 0 ? [] : [{ sys_id: 'version-1', flow: FLOW_ID, type: 'Autosave', payload: JSON.stringify({ flowId: FLOW_ID }) }];
-      if (table === 'sys_update_xml') return [{ sys_id: 'xml-1', payload: FLOW_ID }];
+      if (table === 'sys_update_xml') return [{ sys_id: 'xml-1', name: `sys_hub_flow_${FLOW_ID}`, payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${FLOW_ID}</sys_id><version_record>version-1</version_record></sys_hub_flow></record_update>` }];
       return tables[table] || [];
     },
     async request(endpoint, options = {}) {
@@ -419,7 +419,7 @@ describe('flow update request shapes', () => {
         if (table === 'sys_hub_flow') return [{ sys_id: flowId, name: 'Draft update flow', scope: 'scope-1', active: 'false', status: 'draft' }];
         if (table === 'sys_hub_action_type_definition') return [{ sys_id: 'action-type-123', name: 'Log', active: 'true' }];
         if (table === 'sys_hub_flow_version') return versionReads++ === 0 ? [] : [{ sys_id: 'version-update-1', type: 'Autosave', flow: flowId }];
-        if (table === 'sys_update_xml') return [{ sys_id: 'xml-update-1', payload: flowId }];
+        if (table === 'sys_update_xml') return [{ sys_id: 'xml-update-1', name: `sys_hub_flow_${flowId}`, payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${flowId}</sys_id><version_record>version-update-1</version_record></sys_hub_flow></record_update>` }];
         if (table === 'sys_db_object') return [{ name: { value: 'ticket' }, label: { value: 'Ticket' }, super_class: { value: '' } }];
         if (table === 'sys_dictionary') return [];
         if (table === 'stage_set_table') return extra.stageSetId ? [{ set: { value: extra.stageSetId } }] : [];
@@ -689,7 +689,7 @@ describe('flow update request shapes', () => {
     sdk.list = async (table, params) => {
       if (table !== 'sys_update_xml') return list(table, params);
       const query = params.get('sysparm_query');
-      if (query === 'update_set=update-set-1') return [];
+      if (query.startsWith('update_set=update-set-1')) return [];
       if (query === `nameLIKE${flowId}`) {
         return [{
           sys_id: 'xml-old',
@@ -703,13 +703,187 @@ describe('flow update request shapes', () => {
     };
     const result = await updateFlowFromManifest(sdk, 'https://example.service-now.com', flowId, {
       actions: [{ order: 1, type: 'Log', inputs: { log_message: 'new message' } }],
-    }, { readUpdateSet: async () => ({ name: 'Feature', sys_id: 'update-set-1' }) });
+    }, { readUpdateSet: async () => ({ name: 'Feature', sys_id: 'update-set-1' }), capturePolls: 1, capturePollDelayMs: 0 });
     assert.equal(result.update_set_capture.status, 'missing');
     assert.deepEqual(result.update_set_capture.elsewhere.update_sets.map(set => set.sys_id), ['previous-set']);
     assert.match(result.update_set_capture.diagnosis, /historical captures/);
     assert.match(result.update_set_capture.diagnosis, /do not prove this save was routed elsewhere/);
     assert.match(result.update_set_capture.diagnosis, /asynchronous; re-check the intended set/);
     assert.match(result.update_set_capture.diagnosis, /Previous Feature/);
+  });
+
+  it('rejects stale XML in the intended set and reports misrouted capture when the new version lands elsewhere', async () => {
+    const { updateFlowFromManifest } = await import('../src/flow-create.js');
+    const after = structuredClone(baseDefinition);
+    after.actionInstances[0].inputs[1].value = wrapped('new message');
+    const sdk = updateSdk(after);
+    const list = sdk.list;
+    const xmlRow = (sysId, setId, setName, versionId) => ({
+      sys_id: sysId,
+      name: { value: `sys_hub_flow_${flowId}`, display_value: `sys_hub_flow_${flowId}` },
+      action: 'INSERT_OR_UPDATE',
+      update_set: { value: setId, display_value: setName },
+      payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${flowId}</sys_id><version_record>${versionId}</version_record></sys_hub_flow></record_update>`,
+    });
+    sdk.list = async (table, params) => {
+      if (table !== 'sys_update_xml') return list(table, params);
+      const query = params.get('sysparm_query');
+      if (query.startsWith('update_set=update-set-1')) {
+        return [xmlRow('xml-stale', 'update-set-1', 'Feature', 'version-old')];
+      }
+      if (query === `nameLIKE${flowId}`) {
+        return [
+          xmlRow('xml-stale', 'update-set-1', 'Feature', 'version-old'),
+          xmlRow('xml-other', 'previous-set', 'Previous Feature', 'version-update-1'),
+        ];
+      }
+      return [];
+    };
+    const result = await updateFlowFromManifest(sdk, 'https://example.service-now.com', flowId, {
+      actions: [{ order: 1, type: 'Log', inputs: { log_message: 'new message' } }],
+    }, { readUpdateSet: async () => ({ name: 'Feature', sys_id: 'update-set-1' }), capturePolls: 4, capturePollDelayMs: 0 });
+    assert.equal(result.flow.id, flowId);
+    assert.equal(result.version.sys_id, 'version-update-1');
+    assert.equal(result.update_set_capture.status, 'misrouted');
+    assert.equal(result.update_set_capture.verified_version, false);
+    assert.equal(result.update_set_capture.attempts, 1, 'stops polling once the saved version is proven elsewhere');
+    assert.equal(result.update_set_capture.count, 0);
+    assert.equal(result.update_set_capture.stale_records.length, 1);
+    assert.equal(result.update_set_capture.stale_records[0].observed_version_record, 'version-old');
+    assert.equal(result.update_set_capture.elsewhere.update_sets[0].sys_id, 'previous-set');
+    assert.equal(result.update_set_capture.elsewhere.update_sets[0].matches_saved_version, true);
+    assert.match(result.update_set_capture.diagnosis, /Previous Feature \(previous-set\)/);
+    assert.match(result.update_set_capture.diagnosis, /version-old/);
+    assert.match(result.update_set_capture.diagnosis, /No save was replayed/);
+  });
+
+  it('reports stale capture rather than captured when the intended set never advances past an older version', async () => {
+    const { updateFlowFromManifest } = await import('../src/flow-create.js');
+    const after = structuredClone(baseDefinition);
+    after.actionInstances[0].inputs[1].value = wrapped('new message');
+    const sdk = updateSdk(after);
+    const list = sdk.list;
+    sdk.list = async (table, params) => {
+      if (table !== 'sys_update_xml') return list(table, params);
+      const query = params.get('sysparm_query');
+      if (query.startsWith('update_set=update-set-1')) {
+        return [{
+          sys_id: 'xml-stale',
+          name: `sys_hub_flow_${flowId}`,
+          payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${flowId}</sys_id><version_record>version-old</version_record></sys_hub_flow></record_update>`,
+        }];
+      }
+      return [];
+    };
+    const result = await updateFlowFromManifest(sdk, 'https://example.service-now.com', flowId, {
+      actions: [{ order: 1, type: 'Log', inputs: { log_message: 'new message' } }],
+    }, { readUpdateSet: async () => ({ name: 'Feature', sys_id: 'update-set-1' }), capturePolls: 2, capturePollDelayMs: 0 });
+    assert.equal(result.update_set_capture.status, 'stale');
+    assert.equal(result.update_set_capture.verified_version, false);
+    assert.equal(result.update_set_capture.attempts, 2);
+    assert.equal(result.update_set_capture.stale_records[0].observed_version_record, 'version-old');
+    assert.match(result.update_set_capture.diagnosis, /stale update XML/);
+    assert.match(result.update_set_capture.diagnosis, /version-old/);
+  });
+
+  it('polls until deferred capture lands the exact saved version in the intended set', async () => {
+    const { updateFlowFromManifest } = await import('../src/flow-create.js');
+    const after = structuredClone(baseDefinition);
+    after.actionInstances[0].inputs[1].value = wrapped('new message');
+    const sdk = updateSdk(after);
+    const list = sdk.list;
+    let finalChecks = 0;
+    sdk.list = async (table, params) => {
+      if (table !== 'sys_update_xml') return list(table, params);
+      const query = params.get('sysparm_query');
+      if (query === `update_set=update-set-1^name=sys_hub_flow_${flowId}`) {
+        finalChecks += 1;
+        if (finalChecks === 1) return [];
+        if (finalChecks === 2) {
+          return [{
+            sys_id: 'xml-stale',
+            name: `sys_hub_flow_${flowId}`,
+            payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${flowId}</sys_id><version_record>version-old</version_record></sys_hub_flow></record_update>`,
+          }];
+        }
+        return [{
+          sys_id: 'xml-fresh',
+          name: `sys_hub_flow_${flowId}`,
+          payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${flowId}</sys_id><version_record>version-update-1</version_record></sys_hub_flow></record_update>`,
+        }];
+      }
+      return [];
+    };
+    const result = await updateFlowFromManifest(sdk, 'https://example.service-now.com', flowId, {
+      actions: [{ order: 1, type: 'Log', inputs: { log_message: 'new message' } }],
+    }, { readUpdateSet: async () => ({ name: 'Feature', sys_id: 'update-set-1' }), capturePolls: 5, capturePollDelayMs: 0 });
+    assert.equal(result.update_set_capture.status, 'captured');
+    assert.equal(result.update_set_capture.verified_version, true);
+    assert.equal(result.update_set_capture.expected_version_id, 'version-update-1');
+    assert.equal(result.update_set_capture.attempts, 3);
+    assert.equal(result.update_set_capture.records[0].sys_id, 'xml-fresh');
+  });
+
+  it('parses single-predicate conditions without greedily matching operator text inside the value', async () => {
+    const { parseSimpleCondition, updateFlowFromManifest } = await import('../src/flow-create.js');
+    const crossInvocation = 'short_descriptionSTARTSWITHjsn295pubcanneverseetag_CROSS_INVOCATION_295_1794845080410';
+    assert.deepEqual(parseSimpleCondition(crossInvocation), {
+      field: 'short_description',
+      operator: 'STARTSWITH',
+      term: 'jsn295pubcanneverseetag_CROSS_INVOCATION_295_1794845080410',
+    });
+    assert.deepEqual(parseSimpleCondition('short_descriptionSTARTSWITHfoo=barLIKEbaz'), {
+      field: 'short_description',
+      operator: 'STARTSWITH',
+      term: 'foo=barLIKEbaz',
+    });
+    assert.deepEqual(parseSimpleCondition('short_descriptionNOT LIKEtest_IN_val'), {
+      field: 'short_description',
+      operator: 'NOT LIKE',
+      term: 'test_IN_val',
+    });
+    assert.deepEqual(parseSimpleCondition('short_description!=valSTARTSWITHx'), {
+      field: 'short_description',
+      operator: '!=',
+      term: 'valSTARTSWITHx',
+    });
+    assert.deepEqual(parseSimpleCondition('short_descriptionISNOTEMPTY'), {
+      field: 'short_description',
+      operator: 'ISNOTEMPTY',
+      term: '',
+    });
+    const afterDefinition = structuredClone(baseDefinition);
+    afterDefinition.triggerInstances[0].metadata = JSON.stringify({
+      ...JSON.parse(baseDefinition.triggerInstances[0].metadata),
+      query_parse: {
+        order_by: ['short_description'],
+        group_by: [],
+        has_rlq_conditions: false,
+        custom: 'preserve',
+        predicates: [{
+          compound_type: 'or',
+          subpredicates: [{
+            field: 'short_description',
+            operator: 'STARTSWITH',
+            value: 'jsn295pubcanneverseetag_CROSS_INVOCATION_295_1794845080410',
+            term: crossInvocation,
+            type: 'comparison',
+          }],
+        }],
+      },
+    });
+    afterDefinition.triggerInstances[0].inputs[1] = {
+      ...afterDefinition.triggerInstances[0].inputs[1],
+      displayField: 'short_description',
+      displayValue: wrapped(crossInvocation),
+      value: wrapped(crossInvocation),
+    };
+    const sdk = updateSdk(afterDefinition);
+    const result = await updateFlowFromManifest(sdk, 'https://example.service-now.com', flowId, {
+      trigger: { condition: crossInvocation },
+    }, { readUpdateSet: async () => ({ name: 'Feature', sys_id: 'update-set-1' }) });
+    assert.equal(result.version.sys_id, 'version-update-1');
+    assert.equal(result.update_set_capture.status, 'captured');
   });
 
   it('updates only requested trigger/action values, preserves omitted fields, versions, and captures', async () => {

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { flowSafeEditRequest, withFlowSafeEdit } from './flow-safe-edit.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { createVerifiedFlowVersion } from './flow-versioning.js';
+import { extractFlowCaptureMeta } from './flow-clone-capture.js';
 import {
   RECORD_TRIGGER_FAMILY,
   SUPPORTED_TRIGGER_TYPES,
@@ -26,6 +27,18 @@ const PROTECTED_FLOW_NAME = 'jace-test-flow';
 // unchanged by an edit, but every save necessarily adds one Autosave row.
 const AUTOSAVE_VERSION_TYPE = 'Autosave';
 const FLOW_RECORD_FIELDS = 'sys_id,name,sys_scope,scope,active,status,type,sys_updated_on,master_snapshot,latest_snapshot,version_record,version';
+
+// Flow Designer Save-As-You-Go GraphQL patches defer sys_update_xml generation
+// to a 10-second Run Once sys_trigger job that resolves the user's current
+// update set when the job executes. Polling past that window verifies exact
+// version capture and prevents a caller from switching update sets mid-flight.
+const DEFAULT_CAPTURE_POLLS = 14;
+const DEFAULT_CAPTURE_POLL_DELAY_MS = 1500;
+const SAFE_EXACT_TOKEN_RE = /^[0-9a-zA-Z_-]{1,64}$/;
+// Non-greedy field group with longest-first operators so operator substrings
+// inside condition values (e.g., "..._CROSS_INVOCATION_..." containing "IN")
+// are never misparsed as the predicate operator.
+const SIMPLE_CONDITION_RE = /^([A-Za-z_][A-Za-z0-9_.]*?)(STARTSWITH|ENDSWITH|NOT LIKE|LIKE|ISNOTEMPTY|ISEMPTY|!=|=|IN)([^,^]*)$/;
 
 // Everything this partial-update contract still cannot do, whatever the
 // lifecycle state. Published edits reuse the same component rules.
@@ -169,7 +182,7 @@ export function validateFlowManifest(manifest) {
   if (!SUPPORTED_TRIGGER_TYPES.has(String(trigger.type))) throw new Error(`Unsupported trigger.type "${trigger.type}"; supported families are ${[...SUPPORTED_TRIGGER_TYPES].join(', ')}`);
   if (trigger.table !== undefined && !String(trigger.table).trim()) throw new Error('Trigger table must not be empty');
   if (trigger.condition !== undefined && typeof trigger.condition !== 'string') throw new Error('Record trigger condition must be a string');
-  if (trigger.condition && !/^[A-Za-z_][A-Za-z0-9_.]*(?:STARTSWITH|ENDSWITH|LIKE|NOT LIKE|=|!=|IN|ISEMPTY|ISNOTEMPTY)[^,^]*$/.test(trigger.condition)) {
+  if (trigger.condition && !SIMPLE_CONDITION_RE.test(trigger.condition)) {
     throw new Error('Record trigger condition uses an unsupported encoded-query condition subset');
   }
   if (trigger.inputs !== undefined && (!trigger.inputs || typeof trigger.inputs !== 'object' || Array.isArray(trigger.inputs))) throw new Error('Trigger inputs must be an object');
@@ -696,9 +709,9 @@ export function actionInputParameter(field) {
   return parameter;
 }
 
-function parseSimpleCondition(condition) {
+export function parseSimpleCondition(condition) {
   if (!condition) return null;
-  const match = condition.match(/^([A-Za-z_][A-Za-z0-9_.]*)(STARTSWITH|ENDSWITH|LIKE|NOT LIKE|=|!=|IN|ISEMPTY|ISNOTEMPTY)([^,^]*)$/);
+  const match = condition.match(SIMPLE_CONDITION_RE);
   if (!match) throw new Error('Record trigger condition cannot be encoded as a single supported predicate');
   return { field: match[1], operator: match[2], term: match[3] };
 }
@@ -985,7 +998,7 @@ export function validateFlowUpdateManifest(manifest) {
     if (manifest.trigger.table !== undefined && !String(manifest.trigger.table).trim()) throw new Error('Flow update trigger table must not be empty');
     if (manifest.trigger.condition !== undefined && typeof manifest.trigger.condition !== 'string') throw new Error('Flow update trigger condition must be a string');
     if (manifest.trigger.table === undefined && manifest.trigger.condition === undefined) throw new Error('Flow update trigger must specify table and/or condition');
-    if (manifest.trigger.condition && !/^[A-Za-z_][A-Za-z0-9_.]*(?:STARTSWITH|ENDSWITH|LIKE|NOT LIKE|=|!=|IN|ISEMPTY|ISNOTEMPTY)[^,^]*$/.test(manifest.trigger.condition)) throw new Error('Flow update trigger condition uses an unsupported encoded-query condition subset');
+    if (manifest.trigger.condition && !SIMPLE_CONDITION_RE.test(manifest.trigger.condition)) throw new Error('Flow update trigger condition uses an unsupported encoded-query condition subset');
   }
   if (manifest.actions !== undefined) {
     if (!Array.isArray(manifest.actions)) throw new Error('Flow update actions must be an array');
@@ -1251,54 +1264,160 @@ async function addPostMutationCapture(snapshot, sdk, readUpdateSet, flowId) {
   snapshot.capture_after = await readUpdateSetCapture(sdk, updateSet, flowId);
 }
 
-export async function readUpdateSetCapture(sdk, updateSet, flowId, { locateElsewhere = false } = {}) {
+function capturePayloadText(row) {
+  const raw = row?.payload ?? row?.xml;
+  if (raw && typeof raw === 'object') return String(raw.value ?? raw.display_value ?? '');
+  return raw == null ? '' : String(raw);
+}
+
+function classifyCaptureRows(rows, flowId, expectedVersionId) {
+  if (!expectedVersionId) {
+    return { matched: rows.filter(row => JSON.stringify(row).includes(flowId)), stale: [] };
+  }
+  const matched = [];
+  const stale = [];
+  const expectedName = `sys_hub_flow_${flowId}`;
+  for (const row of rows) {
+    const meta = extractFlowCaptureMeta(capturePayloadText(row));
+    if (meta && meta.sysId === flowId && meta.versionRecord === expectedVersionId) {
+      matched.push(row);
+    } else if ((meta && meta.sysId === flowId) || stringValue(row?.name) === expectedName || JSON.stringify(row).includes(flowId)) {
+      stale.push({ ...row, observed_version_record: meta?.versionRecord || null });
+    }
+  }
+  return { matched, stale };
+}
+
+function formatDestinationSets(sets) {
+  return sets.map(set => `${set.name || set.sys_id} (${set.sys_id})`).join(', ');
+}
+
+function buildCaptureDiagnosis({ status, updateSet, updateSetId, flowId, expectedVersionId, stale, elsewhere }) {
+  const targetLabel = updateSet?.name || updateSetId;
+  const destinations = elsewhere?.update_sets || [];
+  if (status === 'misrouted') {
+    const confirmed = destinations.filter(set => set.matches_saved_version);
+    const staleVersions = [...new Set(stale.map(row => row.observed_version_record).filter(Boolean))];
+    const staleNote = stale.length
+      ? ` The intended set still holds a stale row pointing at version ${staleVersions.join(', ') || 'unknown'}.`
+      : '';
+    return `Content was saved (version ${expectedVersionId}), but its update XML was captured in `
+      + `${formatDestinationSets(confirmed)} instead of ${targetLabel}.${staleNote} `
+      + 'No save was replayed and no XML was moved or rolled back; inspect the destination set and update-set selection before exporting.';
+  }
+  if (status === 'stale') {
+    const staleVersions = [...new Set(stale.map(row => row.observed_version_record).filter(Boolean))];
+    const elsewhereNote = destinations.length
+      ? ` ${destinations.reduce((sum, set) => sum + set.count, 0)} historical matching record(s) exist in ${formatDestinationSets(destinations)}; these do not prove this save was routed elsewhere.`
+      : '';
+    return `Content was saved (version ${expectedVersionId}), but ${targetLabel} still only contains stale update XML `
+      + `pointing at version ${staleVersions.join(', ') || 'unknown'}.${elsewhereNote} `
+      + 'Capture can be asynchronous; re-check the intended set before completing or exporting it. No save was replayed and no XML was moved or rolled back.';
+  }
+  return destinations.length
+    ? `Content was saved, but no update XML for this flow${expectedVersionId ? ` (version ${expectedVersionId})` : ''} is in ${targetLabel}. `
+      + `${destinations.reduce((sum, set) => sum + set.count, 0)} matching record(s) are in `
+      + `${formatDestinationSets(destinations)}. `
+      + 'These may be historical captures and do not prove this save was routed elsewhere. '
+      + 'Capture can be asynchronous; re-check the intended set before completing or exporting it.'
+    : `Content was saved, but no update XML naming this flow${expectedVersionId ? ` (version ${expectedVersionId})` : ''} was found in ${targetLabel} `
+      + `or by nameLIKE${flowId}. Capture may be absent or recorded under a different name; `
+      + 'inspect sys_update_xml for the flow sys_id before completing the set.';
+}
+
+export async function readUpdateSetCapture(sdk, updateSet, flowId, {
+  locateElsewhere = false,
+  versionId = '',
+  capturePolls = 1,
+  capturePollDelayMs = 0,
+} = {}) {
   const updateSetId = idValue(updateSet?.sys_id || updateSet?.sysId);
   if (!updateSetId) return unavailableCapture('current update set has no selected sys_id (likely Default)');
-  const rows = await sdk.list('sys_update_xml', new URLSearchParams({
-    sysparm_query: `update_set=${updateSetId}`,
-    sysparm_limit: '200',
-    sysparm_display_value: 'all',
-    sysparm_fields: 'sys_id,name,type,action,target_name,update_set,payload,xml',
-  }));
-  const matches = rows.filter(row => JSON.stringify(row).includes(flowId));
-  const capture = {
-    available: true,
-    status: matches.length ? 'captured' : 'missing',
-    update_set: updateSet,
-    count: matches.length,
-    records: matches,
-  };
-  if (!matches.length && locateElsewhere) {
-    capture.elsewhere = await findCaptureElsewhere(sdk, flowId, updateSetId);
-    const destinations = capture.elsewhere.update_sets || [];
-    capture.diagnosis = destinations.length
-      ? `Content was saved, but no update XML for this flow is in ${updateSet?.name || updateSetId}. `
-        + `${destinations.reduce((sum, set) => sum + set.count, 0)} matching record(s) are in `
-        + `${destinations.map(set => `${set.name || set.sys_id} (${set.sys_id})`).join(', ')}. `
-        + 'These may be historical captures and do not prove this save was routed elsewhere. '
-        + 'Capture can be asynchronous; re-check the intended set before completing or exporting it.'
-      : `Content was saved, but no update XML naming this flow was found in ${updateSet?.name || updateSetId} `
-        + `or by nameLIKE${flowId}. Capture may be absent or recorded under a different name; `
-        + 'inspect sys_update_xml for the flow sys_id before completing the set.';
+  const expectedVersionId = idValue(versionId);
+  const exactFlowId = idValue(flowId);
+  const maxAttempts = Math.max(1, Number(capturePolls) || 1);
+  const delayMs = Math.max(0, Number(capturePollDelayMs) || 0);
+  const useExactArtifactQuery = Boolean(expectedVersionId && SAFE_EXACT_TOKEN_RE.test(exactFlowId));
+  const query = useExactArtifactQuery ? `update_set=${updateSetId}^name=sys_hub_flow_${exactFlowId}` : `update_set=${updateSetId}`;
+  const limit = useExactArtifactQuery ? '10' : '200';
+  let stale = [];
+  let elsewhere;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const rows = await sdk.list('sys_update_xml', new URLSearchParams({
+      sysparm_query: query,
+      sysparm_limit: limit,
+      sysparm_display_value: 'all',
+      sysparm_fields: 'sys_id,name,type,action,target_name,update_set,update_guid,sys_updated_on,payload,xml',
+    }));
+    const classified = classifyCaptureRows(rows, flowId, expectedVersionId);
+    stale = classified.stale;
+    if (classified.matched.length) {
+      return {
+        available: true,
+        status: 'captured',
+        update_set: updateSet,
+        ...(expectedVersionId ? { expected_version_id: expectedVersionId, verified_version: true, attempts: attempt + 1 } : {}),
+        count: classified.matched.length,
+        records: classified.matched,
+      };
+    }
+    const shouldCheckElsewhere = locateElsewhere && (attempt === maxAttempts - 1 || attempt % 2 === 0);
+    if (shouldCheckElsewhere) {
+      elsewhere = await findCaptureElsewhere(sdk, flowId, updateSetId, { versionId: expectedVersionId });
+      if (expectedVersionId && (elsewhere.update_sets || []).some(set => set.matches_saved_version)) {
+        return {
+          available: true,
+          status: 'misrouted',
+          update_set: updateSet,
+          expected_version_id: expectedVersionId,
+          verified_version: false,
+          attempts: attempt + 1,
+          count: 0,
+          records: [],
+          ...(stale.length ? { stale_records: stale } : {}),
+          elsewhere,
+          diagnosis: buildCaptureDiagnosis({ status: 'misrouted', updateSet, updateSetId, flowId, expectedVersionId, stale, elsewhere }),
+        };
+      }
+    }
+    if (attempt + 1 < maxAttempts && delayMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
   }
-  return capture;
+
+  const status = stale.length ? 'stale' : 'missing';
+  return {
+    available: true,
+    status,
+    update_set: updateSet,
+    ...(expectedVersionId ? { expected_version_id: expectedVersionId, verified_version: false, attempts: maxAttempts } : {}),
+    count: 0,
+    records: [],
+    ...(stale.length ? { stale_records: stale } : {}),
+    ...(elsewhere ? { elsewhere } : {}),
+    ...(locateElsewhere || status === 'stale' ? {
+      diagnosis: buildCaptureDiagnosis({ status, updateSet, updateSetId, flowId, expectedVersionId, stale, elsewhere }),
+    } : {}),
+  };
 }
 
 // The flow's own update XML is named `<table>_<sys_id>`, so the flow sys_id is
 // searchable across every set. This locates candidate captures without moving
-// records; a historical match alone cannot establish where this save landed.
-async function findCaptureElsewhere(sdk, flowId, intendedSetId) {
+// records; only an exact saved-version XML pointer establishes routing.
+async function findCaptureElsewhere(sdk, flowId, intendedSetId, { versionId = '' } = {}) {
   const id = idValue(flowId);
   // Only a single opaque token may reach the encoded query; never allow query
   // operators such as ^ or = to be injected through a caller-supplied id.
-  if (!/^[0-9a-zA-Z_-]{1,64}$/.test(id)) {
+  if (!SAFE_EXACT_TOKEN_RE.test(id)) {
     return { checked: false, reason: 'flow identifier is not a safe exact token', update_sets: [] };
   }
+  const expectedVersionId = idValue(versionId);
   const params = new URLSearchParams({
     sysparm_query: `nameLIKE${id}`,
     sysparm_limit: '50',
     sysparm_display_value: 'all',
-    sysparm_fields: 'sys_id,name,type,action,target_name,update_set,sys_created_on',
+    sysparm_fields: 'sys_id,name,type,action,target_name,update_set,update_guid,sys_created_on,sys_updated_on,payload,xml',
   });
   let rows;
   try {
@@ -1311,13 +1430,18 @@ async function findCaptureElsewhere(sdk, flowId, intendedSetId) {
     const raw = row.update_set;
     const setId = idValue(raw);
     if (!setId || setId === intendedSetId) continue;
-    const entry = bySet.get(setId) || { sys_id: setId, name: raw?.display_value || '', count: 0, records: [] };
+    const meta = extractFlowCaptureMeta(capturePayloadText(row));
+    const matchesSavedVersion = Boolean(expectedVersionId && meta && meta.sysId === id && meta.versionRecord === expectedVersionId);
+    const entry = bySet.get(setId) || { sys_id: setId, name: raw?.display_value || '', count: 0, matches_saved_version: false, records: [] };
     entry.count += 1;
+    if (matchesSavedVersion) entry.matches_saved_version = true;
     entry.records.push({
       sys_id: idValue(row.sys_id),
       name: row.name?.display_value || row.name || '',
       action: row.action?.display_value || row.action || '',
       sys_created_on: row.sys_created_on?.display_value || row.sys_created_on || '',
+      ...(meta?.versionRecord ? { version_record: meta.versionRecord } : {}),
+      ...(expectedVersionId ? { matches_saved_version: matchesSavedVersion } : {}),
     });
     bySet.set(setId, entry);
   }
@@ -2022,7 +2146,12 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
       instance, flowId, scope, type: 'Autosave', annotation: 'JSN flow create',
     }), updateSet => readUpdateSetCapture(sdk, updateSet, flowId));
     const selectedUpdateSet = await readUpdateSet();
-    const updateSetCapture = await readUpdateSetCapture(sdk, selectedUpdateSet, flowId, { locateElsewhere: true });
+    const updateSetCapture = await readUpdateSetCapture(sdk, selectedUpdateSet, flowId, {
+      locateElsewhere: true,
+      versionId: idValue(version?.sys_id || version?.sysId),
+      capturePolls: options.capturePolls ?? DEFAULT_CAPTURE_POLLS,
+      capturePollDelayMs: options.capturePollDelayMs ?? DEFAULT_CAPTURE_POLL_DELAY_MS,
+    });
 
     const triggerReadback = findArray(processflow, 'triggerInstances')[0] || {};
     return {
@@ -2601,7 +2730,12 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
         completedStage = 'runtime_verified';
       }
       const selectedUpdateSet = await readUpdateSet();
-      const updateSetCapture = await readUpdateSetCapture(sdk, selectedUpdateSet, flowId, { locateElsewhere: true });
+      const updateSetCapture = await readUpdateSetCapture(sdk, selectedUpdateSet, flowId, {
+        locateElsewhere: true,
+        versionId: idValue(version?.sys_id || version?.sysId),
+        capturePolls: options.capturePolls ?? DEFAULT_CAPTURE_POLLS,
+        capturePollDelayMs: options.capturePollDelayMs ?? DEFAULT_CAPTURE_POLL_DELAY_MS,
+      });
       // Report what the record says after the save, not the pre-edit label: a
       // published flow that now has a draft working copy must not look published
       // in the result. `active` and the snapshot pointers are the runtime gates.

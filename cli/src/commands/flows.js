@@ -522,8 +522,11 @@ export function flowsCmd(wrap) {
               readUpdateSet: () => readCurrentUpdateSet(app.sdk),
               ensureCapture: intended => alignUpdateSetCapture(app.sdk, intended),
             });
+            const captureNote = result.update_set_capture?.available && result.update_set_capture.status !== 'captured'
+              ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
+              : '';
             app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
-              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation`,
+              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft flow' }],
             });
           }),
@@ -579,8 +582,11 @@ export function flowsCmd(wrap) {
             const preservation = result.lifecycle?.published && !result.preview
               ? `; published snapshot ${result.runtime_preservation?.before?.published_definition?.snapshot_id ?? ''} unchanged`
               : '';
+            const captureNote = !result.preview && result.update_set_capture?.available && result.update_set_capture.status !== 'captured'
+              ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
+              : '';
             return app.ok({ ...result, _formatted: diff }, {
-              summary: `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation`,
+              summary: `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation${captureNote}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the updated flow' }],
             });
           }),

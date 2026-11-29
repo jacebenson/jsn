@@ -10,7 +10,7 @@ function fixture(mutate = d=>d, before = {flowId:'flow-review',scope:'scope-1',u
   if(table==='sys_hub_flow') return [{sys_id:'flow-review',name:'Review',scope:'scope-1',status:'draft',active:'false'}];
   if(table==='sys_hub_action_type_definition') return [{sys_id:'action-log',name:'Log',active:'true'}];
   if(table==='sys_hub_flow_version') return versions++ ? [{sys_id:'version-review',flow:'flow-review',type:'Autosave'}] : [];
-  if(table==='sys_update_xml') return [{sys_id:'xml-review',payload:'flow-review'}];
+  if(table==='sys_update_xml') return [{sys_id:'xml-review',name:'sys_hub_flow_flow-review',payload:'<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>flow-review</sys_id><version_record>version-review</version_record></sys_hub_flow></record_update>'}];
   throw new Error(`Unhandled list ${table}`);
  },
  async request(url, opts={}) {
