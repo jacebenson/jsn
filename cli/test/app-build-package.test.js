@@ -741,3 +741,109 @@ test('refuses surrounding whitespace in the identity it writes', () => {
   assert.match(errors, /app\.scope must not have leading or trailing whitespace/);
   assert.match(errors, /app\.version must not have leading or trailing whitespace/);
 });
+
+// ── reference ordering ───────────────────────────────────────────────────
+//
+// The installer applies update documents in archive order, so a record whose
+// field points at another packaged record must be written after its target.
+// Only in-package targets can be ordered; a cycle cannot and is reported.
+
+const TARGET_ID = '11111111111111111111111111111111';
+const REFERRER_ID = '22222222222222222222222222222222';
+const EXTERNAL_USER = '33333333333333333333333333333333';
+
+test('a record is installed after the record its field points at', (t) => {
+  // "a-referrer" sorts before "z-target": source order is the wrong order.
+  const { project } = packageProject(t, {
+    records: {
+      'sys_script/a-referrer': {
+        sys_id: REFERRER_ID,
+        table: 'sys_script',
+        fields: { name: 'Referrer', target_script: TARGET_ID },
+      },
+      'sys_script/z-target': {
+        sys_id: TARGET_ID,
+        table: 'sys_script',
+        fields: { name: 'Target' },
+      },
+    },
+  });
+  const { entries, cycles } = packageOf(project);
+
+  const ours = entries.map(item => item.name).filter(name => name.includes(TARGET_ID) || name.includes(REFERRER_ID));
+  assert.deepEqual(ours, [
+    `/update/sys_script_${TARGET_ID}.xml`,
+    `/update/sys_script_${REFERRER_ID}.xml`,
+  ], 'the target is installed before the record that points at it');
+  assert.deepEqual(cycles, [], 'ordering a dependency is not a cycle');
+});
+
+test('a reference to a record outside the package does not reorder anything', (t) => {
+  const { project } = packageProject(t, {
+    records: {
+      'sys_script/a-owner': {
+        sys_id: REFERRER_ID,
+        table: 'sys_script',
+        fields: { name: 'Owner', assigned_to: EXTERNAL_USER },
+      },
+      'sys_script/z-other': {
+        sys_id: TARGET_ID,
+        table: 'sys_script',
+        fields: { name: 'Other' },
+      },
+    },
+  });
+  const { entries, cycles } = packageOf(project);
+
+  // Source order is kept: EXTERNAL_USER is not in this package, so nothing can
+  // be said about it.
+  const ours = entries.map(item => item.name).filter(name => name.includes(TARGET_ID) || name.includes(REFERRER_ID));
+  assert.deepEqual(ours, [
+    `/update/sys_script_${REFERRER_ID}.xml`,
+    `/update/sys_script_${TARGET_ID}.xml`,
+  ]);
+  assert.deepEqual(cycles, []);
+});
+
+test('a reference cycle is reported and both records still ship', (t) => {
+  const { project } = packageProject(t, {
+    records: {
+      'sys_script/a-one': {
+        sys_id: REFERRER_ID,
+        table: 'sys_script',
+        fields: { name: 'One', target_script: TARGET_ID },
+      },
+      'sys_script/z-two': {
+        sys_id: TARGET_ID,
+        table: 'sys_script',
+        fields: { name: 'Two', target_script: REFERRER_ID },
+      },
+    },
+  });
+  const { entries, cycles } = packageOf(project);
+
+  assert.equal(cycles.length, 1, 'the cycle is reported once');
+  // The report closes the loop: first record, back to the first record.
+  assert.deepEqual(cycles[0], [REFERRER_ID, TARGET_ID, REFERRER_ID],
+    'the cycle names both members and where it closes');
+  const shipped = entries.map(item => item.name)
+    .filter(name => name.includes(TARGET_ID) || name.includes(REFERRER_ID));
+  assert.deepEqual(shipped.slice().sort(), [
+    `/update/sys_script_${TARGET_ID}.xml`,
+    `/update/sys_script_${REFERRER_ID}.xml`,
+  ].sort(), 'nothing is dropped: the installer resolves the cycle');
+});
+
+test('a self reference needs no ordering and is not a cycle', (t) => {
+  const { project } = packageProject(t, {
+    records: {
+      'sys_script/self': {
+        sys_id: REFERRER_ID,
+        table: 'sys_script',
+        fields: { name: 'Self', parent: REFERRER_ID },
+      },
+    },
+  });
+  const { cycles } = packageOf(project);
+  assert.deepEqual(cycles, []);
+});

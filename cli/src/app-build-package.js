@@ -303,16 +303,85 @@ export function buildInventory({ app, files }) {
 }
 
 /**
+ * Order records so a reference target is installed before the record holding it.
+ *
+ * The installer applies update documents in archive order. A field whose value
+ * is another packaged record's sys_id therefore points at a record that may not
+ * exist yet, and the platform resolves that differently depending on version and
+ * on whether the row already exists — a reference to a record written later can
+ * come back empty. Ordering the dependency first removes that reliance.
+ *
+ * Only values that are the sys_id of another record in *this* package count.
+ * References to records outside the package (sys_user, a platform table) cannot
+ * be ordered and are left alone.
+ *
+ * A cycle cannot be ordered. Its members keep their source order and are
+ * reported, so the build can say so instead of shipping a silent surprise; the
+ * installer resolves an in-package cycle on a clean install, but that is its
+ * behaviour to guarantee, not something a package should depend on.
+ *
+ * @param {Array<object>} records — from readAppProject(), in the reader's order
+ * @returns {{ordered: Array<object>, cycles: string[][]}}
+ */
+export function orderRecordsByReferences(records) {
+  const byId = new Map(records.map(record => [record.sys_id, record]));
+  const dependencies = new Map(records.map(record => [record.sys_id,
+    dependenciesOf(record, byId)]));
+
+  const ordered = [];
+  const state = new Map(); // sys_id -> 'visiting' | 'done'
+  const cycles = [];
+
+  const visit = (record, path) => {
+    const mark = state.get(record.sys_id);
+    if (mark === 'done') return;
+    if (mark === 'visiting') {
+      // Back edge: close the cycle at the first record it re-enters.
+      const start = path.indexOf(record.sys_id);
+      const members = path.slice(start === -1 ? 0 : start).concat(record.sys_id);
+      const key = members.slice().sort().join(',');
+      if (!cycles.some(cycle => cycle.slice(0, -1).sort().join(',') === key.slice(0, -1))) {
+        cycles.push(members);
+      }
+      return;
+    }
+    state.set(record.sys_id, 'visiting');
+    path.push(record.sys_id);
+    for (const dependencyId of dependencies.get(record.sys_id)) {
+      visit(byId.get(dependencyId), path);
+    }
+    path.pop();
+    state.set(record.sys_id, 'done');
+    ordered.push(record);
+  };
+
+  for (const record of records) visit(record, []);
+  return { ordered, cycles };
+}
+
+/** sys_ids this record's fields point at, in the order they were authored. */
+function dependenciesOf(record, byId) {
+  const found = [];
+  for (const [name, value] of Object.entries(record.fields ?? {})) {
+    if (name === 'sys_id') continue;
+    const target = String(value);
+    if (target === record.sys_id) continue; // a self reference needs nothing
+    if (byId.has(target) && !found.includes(target)) found.push(target);
+  }
+  return found;
+}
+
+/**
  * Build the package: the archive entries, and the inventory text they carry.
  *
  * Entries are ordered inventory-first, then the scope record, then one update
- * document per project record in the reader's stable order (tables and files
- * sorted). The clock does not reach an entry, so an unchanged project always
- * produces the same entry bytes.
+ * document per project record — dependency first, and otherwise in the reader's
+ * stable order (tables and files sorted). The clock does not reach an entry, so
+ * an unchanged project always produces the same entry bytes.
  *
  * @param {object} project — from readAppProject()
  * @param {{now?: Date}} [options]
- * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string}}
+ * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string, cycles: string[][]}}
  */
 export function buildAppPackage(project, { now = new Date() } = {}) {
   const errors = validatePackageTarget(project);
@@ -326,9 +395,10 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
   }
 
   const app = project.app;
+  const { ordered, cycles } = orderRecordsByReferences(project.records);
   const files = [
     { name: scopeXmlPath(app), bytes: Buffer.from(buildScopeXml(project), 'utf8') },
-    ...project.records.map(record => ({
+    ...ordered.map(record => ({
       name: recordXmlPath(record),
       bytes: Buffer.from(buildRecordXml(record, app), 'utf8'),
     })),
@@ -340,7 +410,7 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
     { name: `/${INVENTORY_PATH}`, bytes: Buffer.from(inventory, 'utf8') },
     ...files.map(file => ({ name: `/${file.name}`, bytes: file.bytes })),
   ];
-  return { entries, inventory };
+  return { entries, inventory, cycles };
 }
 
 /**
