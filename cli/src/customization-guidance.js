@@ -1,5 +1,22 @@
 // Shared interpretation for CLI help, saved-report views and comparisons.
 // Keep this independent of capture/storage so older captures remain readable.
+
+/**
+ * The intent-flag sentence printed on the help page of every command whose
+ * writes need capture context.
+ *
+ * The guard message was the only place that named --expect-scope and
+ * --expect-update-set, so an operator (or an agent) met the requirement as a
+ * failed write. Help is where that requirement belongs: named on the command
+ * that needs it, before the write is attempted.
+ */
+export const MUTATION_CONTEXT_HELP = [
+  'Customization writes require an intended scope and update set.',
+  'In a non-interactive run, pass --expect-scope and --expect-update-set naming that selection;',
+  'select them first with jsn scopes set and jsn updatesets set.',
+  '--force never overrides missing or mismatched intent.',
+].join('\n');
+
 export function customizationGuidance() {
   return {
     capture: 'Capture uses bounded GET-only table reads and saves reports locally. Authentication may refresh OAuth credentials locally or bootstrap a session/GCK with authentication POSTs. Saved list/show/compare/html operations are offline.',
