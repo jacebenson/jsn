@@ -1,11 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { buildCLI } from '../src/cli.js';
 import { discoverCommands, rankedDiscoveries } from '../src/commands/discover.js';
 import { buildDevCmd } from '../src/commands/_generic.js';
 import { buildRecordProfile } from '../src/record-profiles.js';
+
+// A developer's saved profiles change what discovery answers, so this file runs against an
+// empty config home: loadConfig() reads $XDG_CONFIG_HOME or ~/.config/servicenow/config.json.
+// The spawned CLIs inherit it, and so does the in-process registry, which reads it at call time.
+const configHome = mkdtempSync(path.join(os.tmpdir(), 'jsn-discovery-'));
+const priorHome = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME };
+Object.assign(process.env, { HOME: configHome, XDG_CONFIG_HOME: configHome, XDG_CACHE_HOME: configHome });
+process.on('exit', () => {
+  for (const [name, value] of Object.entries(priorHome)) {
+    if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
+  rmSync(configHome, { recursive: true, force: true });
+});
 
 const env = { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1' };
 function run(...args) {
