@@ -12,7 +12,7 @@ feature references named by `site/data/showcase-data.json` on their feature page
 - [Workflow preferences](guides/preferences.md)
 - [Flows](guides/flows.md), [records](guides/records.md),
   [update sets](guides/updatesets.md), [MID Server](guides/midservers.md),
-  [Store applications](guides/store.md)
+  [Store applications](guides/store.md), [app packages](guides/app-packages.md)
 
 ## Feature references
 
