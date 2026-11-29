@@ -31,7 +31,10 @@ import {
 } from '../src/app-deploy.js';
 import { planAppPackage, planSummary } from '../src/app-plan.js';
 import { SDKClient } from '../src/sdk.js';
-import { writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, TRICKY_SCRIPT, SIMPLE_INCLUDE } from './support/app-project-fixtures.js';
+import {
+  writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, TRICKY_SCRIPT, SIMPLE_INCLUDE,
+  tombstoneMetadata,
+} from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const SCOPE = 'x_1_demo';
@@ -1113,3 +1116,164 @@ test('a read-only profile runs the plan against a real scope, twice, with GET-on
   assert.equal(install.json.code, 'read_only');
   assert.equal(fixtureInstance.requests.some(call => call.path === '/sn_appclient_upload_processor.do'), false);
 });
+
+// ── committed tombstones (#763) ──────────────────────────────────────────
+//
+// A tombstone is the only source of a delete. The plan reports it with whether
+// the row is still there; a deploy verifies it by absence; and an unattended
+// deploy refuses without --allow-deletes, before any request is sent.
+
+const GONE_SYS_ID = 'c'.repeat(32);
+
+/** The happy-path package project plus one tombstone, read from a real directory. */
+function projectWithDelete(t, overrides = {}) {
+  const root = writeAppProject(t, happyProjectSpec({
+    appYaml: PACKAGE_APP_YAML,
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+    },
+    ...overrides,
+  }));
+  return readAppProject(root);
+}
+
+/** Run `body` with prompts disabled, restoring the environment afterwards. */
+async function unattended(t, body) {
+  const previous = process.env.JSN_NO_PROMPTS;
+  process.env.JSN_NO_PROMPTS = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.JSN_NO_PROMPTS;
+    else process.env.JSN_NO_PROMPTS = previous;
+  });
+  return body();
+}
+
+test('a plan lists a tombstone as a delete with whether the row is there, never as unmanaged', async t => {
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  // The row is still in scope AND still readable by id: the deploy will delete
+  // it. The unmanaged scan sees the same id and must not report it.
+  instance.scope = { sys_script_include: [{ sys_id: GONE_SYS_ID, sys_scope: APP_SYS_ID }] };
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID, sys_scope: APP_SYS_ID };
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.deepEqual(report.deletes, [{
+    table: 'sys_script_include',
+    sys_id: GONE_SYS_ID,
+    file: 'records/sys_script_include/laptop-utils.deleted.json',
+    name: 'LaptopUtils',
+    present: true,
+  }]);
+  assert.deepEqual(report.unmanaged, [], 'the tombstoned row is managed, not unmanaged');
+  assert.deepEqual(report.adds, []);
+  assert.deepEqual(report.changes, []);
+  assert.equal(report.counts.deletes, 1);
+  assert.equal(report.requires_allow_deletes, true, 'the deploy gate can read this flag');
+  const summary = planSummary(report, INSTANCE);
+  assert.match(summary, new RegExp(`delete\\s+sys_script_include/${GONE_SYS_ID}`));
+  assert.match(summary, /present: the deploy will delete it/);
+  assert.ok(transport.calls.every(call => call.method === 'READ'), 'a plan still writes nothing');
+});
+
+test('a tombstone whose row is already gone is reported absent, and is still not unmanaged', async t => {
+  const project = projectWithDelete(t);
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const report = await plan(project, transport);
+
+  assert.equal(report.deletes.length, 1);
+  assert.equal(report.deletes[0].present, false);
+  assert.equal(report.counts.deletes, 1);
+  assert.deepEqual(report.unmanaged, []);
+  assert.match(planSummary(report, INSTANCE), /already absent: the delete is a no-op/);
+});
+
+test('a deploy verifies a delete by the row being absent', async t => {
+  const project = projectWithDelete(t);
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const report = await deploy(project, transport);
+
+  assert.deepEqual(report.deletes, { verified: 1, total: 1 });
+  assert.equal(report.records.verified, project.records.length);
+  // The tombstoned id was read back by identity, like any packaged record.
+  assert.ok(transport.calls.some(call => call.method === 'READ' && call.query === `sys_id=${GONE_SYS_ID}`));
+});
+
+test('a delete the instance did not apply fails the deploy and names the row', async t => {
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  // The DELETE member landed, but the row is still there: the deploy must not
+  // report the removal as done.
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  const transport = fakeTransport({ instance });
+
+  await assert.rejects(deploy(project, transport), error => {
+    assert.equal(error.code, 'api_error');
+    assert.match(error.message, new RegExp(`sys_script_include/${GONE_SYS_ID}: the package deletes this row`));
+    assert.match(error.message, /the instance still holds it/);
+    assert.match(error.message, /0 of 1 deletes verified/);
+    assert.equal(error.report.deletes_total, 1);
+    assert.equal(error.report.deletes_verified, 0);
+    return true;
+  });
+});
+
+test('an unattended deploy of a tombstoned package refuses without --allow-deletes, before any request', async t => {
+  await unattended(t, async () => {
+    for (const extra of [['--yes'], []]) {
+      const project = projectWithDelete(t);
+      const transport = fakeTransport({ instance: installedInstance(project) });
+      await assert.rejects(
+        runDeploy(['deploy', '--dir', project.root, '--json', ...extra], commandApp(transport)),
+        error => {
+          assert.equal(error.code, 'usage_error');
+          assert.match(error.message, /deletes 1 record/);
+          assert.match(error.message, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
+          assert.match(error.message, /A tombstone in the project is not authorization/);
+          assert.match(error.hint, /--allow-deletes/);
+          return true;
+        },
+      );
+      assert.deepEqual(transport.calls, [], 'a refused delete approval sends nothing at all');
+    }
+  });
+});
+
+test('--allow-deletes authorizes the unattended deploy, which reports the delete', async t => {
+  await unattended(t, async () => {
+    const project = projectWithDelete(t);
+    const transport = fakeTransport({ instance: installedInstance(project) });
+    const app = commandApp(transport);
+    let reported = null;
+    app.ok = (data, opts) => { reported = { data, opts }; };
+
+    await runDeploy(['deploy', '--dir', project.root, '--yes', '--allow-deletes', '--json'], app);
+    assert.deepEqual(reported.data.deletes, { verified: 1, total: 1 });
+    assert.match(reported.opts.summary, /deletes verified 1\/1/);
+    assert.match(reported.opts.summary, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
+  });
+});
+
+test('the deploy confirmation names the delete count and every row', async t => {
+  const { confirmDeployInstall } = await import('../src/commands/app.js');
+  const project = projectWithDelete(t);
+  let asked = '';
+  const proceed = await confirmDeployInstall({ dir: '.', yes: false },
+    { getEffectiveInstance: () => INSTANCE }, project, {
+      confirm: async (argv, app, question) => { asked = question; return true; },
+    });
+
+  assert.equal(proceed, true);
+  assert.match(asked, /DELETES 1 record:/);
+  assert.match(asked, new RegExp(`sys_script_include/${GONE_SYS_ID} \\(LaptopUtils\\)`));
+  assert.match(asked, /This writes to the instance/);
+
+  // A project with no tombstone asks nothing about deletes.
+  let plainAsked = '';
+  await confirmDeployInstall({ dir: '.', yes: false },
+    { getEffectiveInstance: () => INSTANCE }, projectFor(t), {
+      confirm: async (argv, app, question) => { plainAsked = question; return true; },
+    });
+  assert.equal(plainAsked.includes('DELETES'), false);
+});
+

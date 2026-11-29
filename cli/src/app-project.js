@@ -2,10 +2,29 @@
 //
 // A project is a plain directory:
 //
-//   <project>/app.yaml                     project identity + deployment backend
-//   <project>/records/<table>/<slug>.json  one record per file
-//   <project>/records/<table>/<slug>.js    one record per file, script inline
-//   <project>/code/<file>.js               lifted script bodies
+//   <project>/app.yaml                          project identity + deployment backend
+//   <project>/records/<table>/<slug>.json       one record per file
+//   <project>/records/<table>/<slug>.js         one record per file, script inline
+//   <project>/records/<table>/<slug>.deleted.json  one committed deletion per file
+//   <project>/code/<file>.js                    lifted script bodies
+//
+// A tombstone (issue #763) is the project's record of a deletion: a commit that
+// records intent, not an inference from a missing file. A record that is simply
+// absent stays live on every instance, so nothing in this reader ever treats a
+// gap as a delete — only a `.deleted.json` file asks for one. Its shape is the
+// record it replaced, closed the same way:
+//
+//   { "sys_id": "<32 hex>", "table": "<directory name>", "deleted": true,
+//     "name": "LaptopUtils" }
+//
+// `sys_id` and `table` are required, `table` must equal the directory, and
+// `deleted` must be the literal JSON `true` — `false`, `"true"` and a missing
+// key are all refused so a half-edited tombstone cannot ship nothing quietly.
+// `name` is optional: the record's display name at removal, kept so the
+// identity stays readable in a diff. `fields`, `code` and `script` do not exist
+// here (unknown keys are refused), and a tombstone may not share its sys_id or
+// slug with a live record: the file that names the row and the file that
+// deletes it are one identity in two states, never two copies at once.
 //
 // A `.js` record keeps the script and the metadata in one file:
 //
@@ -72,6 +91,10 @@ export const APP_KEYS = Object.freeze(['name', 'scope', 'sys_id', 'version']);
 export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script']);
 // A `.js` record file is metadata only when it ends with one of these.
 export const RECORD_EXTENSIONS = Object.freeze(['.json', '.js']);
+// A tombstone is a `.json` file whose name ends this way; it is the only thing
+// in a project that asks for a delete.
+export const TOMBSTONE_EXTENSION = '.deleted.json';
+export const TOMBSTONE_KEYS = Object.freeze(['sys_id', 'table', 'deleted', 'name']);
 
 // Validation failures are a local input problem, not a usage mistake in the
 // command line: `jsn app build` exits 1 (not the usage class's exit 2) and
@@ -79,7 +102,7 @@ export const RECORD_EXTENSIONS = Object.freeze(['.json', '.js']);
 export const PROJECT_ERROR_CODE = 'invalid_project';
 
 const SYS_ID = /^[a-f0-9]{32}$/;
-const TABLE_NAME = /^[a-z][a-z0-9_]*$/;
+export const TABLE_NAME = /^[a-z][a-z0-9_]*$/;
 // Field and code keys become XML element names in the payload. ServiceNow
 // columns always satisfy this; a name that does not is a project mistake the
 // writer would otherwise only discover from the importer contract.
@@ -180,7 +203,7 @@ function looksLikePath(value) {
 export function validateAppProject(dir = '.') {
   const root = path.resolve(dir);
   const errors = [];
-  const project = { root, app: {}, backend: '', description: '', records: [] };
+  const project = { root, app: {}, backend: '', description: '', records: [], tombstones: [] };
 
   const appYamlFile = path.join(root, 'app.yaml');
   let doc;
@@ -273,19 +296,37 @@ export function validateAppProject(dir = '.') {
     let files;
     try {
       files = fs.readdirSync(tableDir)
-        .filter(name => RECORD_EXTENSIONS.some(extension => name.endsWith(extension)))
+        .filter(name => isTombstoneFile(name) || RECORD_EXTENSIONS.some(extension => name.endsWith(extension)))
         .sort();
     } catch (error) {
       errors.push(`records/${table}: directory is unreadable (${error.code || oneLine(error.message)})`);
       continue;
     }
-    for (const file of files) {
+    // Live records are validated before this table's tombstones, and the order
+    // is part of the diagnostics: when a sys_id or slug is claimed twice the
+    // message names the live file as the owner, which is the file an author
+    // edits. The build itself is order-independent — a project with both files
+    // is invalid either way.
+    const liveSlugs = new Map();
+    for (const file of files.filter(name => !isTombstoneFile(name))) {
       const record = validateRecord({ root, table, tableDir, file, errors, seenSysIds });
-      if (record) project.records.push(record);
+      if (record) {
+        project.records.push(record);
+        liveSlugs.set(record.slug, record.file);
+      }
+    }
+    for (const file of files.filter(isTombstoneFile)) {
+      const tombstone = validateTombstone({ root, table, tableDir, file, errors, seenSysIds, liveSlugs });
+      if (tombstone) project.tombstones.push(tombstone);
     }
   }
 
   return { project: errors.length ? null : project, errors };
+}
+
+/** True for `records/<table>/<slug>.deleted.json` — the one file that asks for a delete. */
+export function isTombstoneFile(name) {
+  return name.endsWith(TOMBSTONE_EXTENSION);
 }
 
 function validateRecord(context) {
@@ -335,6 +376,92 @@ function validateSingleFileRecord({ root, table, tableDir, file, errors, seenSys
   return assembleRecord({
     root, table, file, display, raw: extracted.metadata, errors, seenSysIds, body: extracted.body,
   });
+}
+
+/**
+ * Validate one committed deletion: `records/<table>/<slug>.deleted.json`.
+ *
+ * The key set is closed exactly like a record's, and `deleted` must be the
+ * literal JSON `true`. Both rules exist so a half-edited file fails loudly: a
+ * typo (`delete: true`, `deleted: "true"`) would otherwise sit in the project
+ * looking authoritative while the package shipped no delete at all — the one
+ * failure mode a tombstone cannot afford, because its only job is to remove a
+ * row that every other mechanism leaves alone.
+ *
+ * `name` is metadata for a human reading the diff. It never reaches the
+ * payload (a DELETE carries the identity and nothing else), so it is not
+ * XML-checked.
+ */
+function validateTombstone({ root, table, tableDir, file, errors, seenSysIds, liveSlugs }) {
+  const display = `records/${table}/${file}`;
+  const slug = file.slice(0, -TOMBSTONE_EXTENSION.length);
+  let raw;
+  try {
+    const text = readProjectFile(root, path.join(tableDir, file));
+    try {
+      raw = JSON.parse(text);
+    } catch (error) {
+      errors.push(`${display}: invalid JSON (${oneLine(error.message)})`);
+      return null;
+    }
+  } catch (error) {
+    errors.push(`${display}: cannot read file (${error.code || oneLine(error.message)})`);
+    return null;
+  }
+  if (!isPlainObject(raw)) {
+    errors.push(`${display}: expected a JSON object`);
+    return null;
+  }
+
+  for (const key of Object.keys(raw)) {
+    if (!TOMBSTONE_KEYS.includes(key)) errors.push(`${display}: unknown key "${key}"`);
+  }
+
+  // One identity, one file. A record and its tombstone in the same directory
+  // describe the same row in two states; keeping both would leave the build
+  // shipping an INSERT_OR_UPDATE and a DELETE for one sys_id, and the winner
+  // would depend on archive order.
+  if (liveSlugs.has(slug)) {
+    errors.push(`${display}: slug "${slug}" is still a live record (${liveSlugs.get(slug)}); `
+      + 'a tombstone replaces that file, it never accompanies it');
+  }
+
+  const sysId = raw.sys_id;
+  if (typeof sysId !== 'string' || !SYS_ID.test(sysId)) {
+    errors.push(`${display}: sys_id must be 32 lowercase hexadecimal characters`);
+  } else if (seenSysIds.has(sysId)) {
+    errors.push(`${display}: duplicate sys_id ${sysId} (already used by ${seenSysIds.get(sysId)})`);
+  } else {
+    seenSysIds.set(sysId, display);
+  }
+
+  if (typeof raw.table !== 'string' || !raw.table) {
+    errors.push(`${display}: table is required`);
+  } else if (raw.table !== table) {
+    errors.push(`${display}: table "${raw.table}" does not match its directory records/${table}`);
+  } else if (!TABLE_NAME.test(table)) {
+    errors.push(`${display}: table "${table}" is not a valid table name`);
+  }
+
+  // `!== true` on purpose: "true", 1, {} and a missing key are all refusals,
+  // never coerced. A tombstone is an explicit act, so anything short of the
+  // literal is a project error rather than a lenient reading.
+  if (raw.deleted !== true) {
+    errors.push(`${display}: deleted must be the literal JSON true `
+      + '(a tombstone is a deletion someone committed, not an inference)');
+  }
+
+  if (raw.name !== undefined && (typeof raw.name !== 'string' || raw.name.trim() === '')) {
+    errors.push(`${display}: name must be a non-empty string when present`);
+  }
+
+  return {
+    table,
+    slug,
+    file: display,
+    sys_id: typeof sysId === 'string' ? sysId : '',
+    ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name } : {}),
+  };
 }
 
 /**

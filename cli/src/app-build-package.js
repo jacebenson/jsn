@@ -8,6 +8,8 @@
 //                                          `<path>;<sha256>` line per file
 //   /scope/sys_app_<sys_id>.xml            the application record
 //   /update/<table>_<sys_id>.xml           one record_update document per record
+//                                          (INSERT_OR_UPDATE) or tombstone
+//                                          (DELETE) — issue #763
 //
 // Entry names carry a leading slash — that is what the reference archive
 // contains, and zip-writer writes names verbatim. The inventory lists the same
@@ -70,6 +72,21 @@ export function scopeXmlPath(app) {
 /** `update/<table>_<sys_id>.xml` — the inventory's path, no leading slash. */
 export function recordXmlPath(record) {
   return `${UPDATE_DIR}/${record.table}_${record.sys_id}.xml`;
+}
+
+/**
+ * The tombstones a package carries, in the reader's stable order.
+ *
+ * One accessor so the build, the plan and the deploy gate all answer "does
+ * this package delete anything?" from the same place: a flag derived separately
+ * in three modules could drift, and the deploy gate is the wrong place to be
+ * wrong about a delete.
+ *
+ * @param {object} project — from readAppProject()
+ * @returns {Array<object>}
+ */
+export function packagedDeletes(project) {
+  return Array.isArray(project?.tombstones) ? project.tombstones : [];
 }
 
 /** Replace anything a filename cannot carry, so a default name stays in `cwd`. */
@@ -281,6 +298,37 @@ function sha256(bytes) {
 }
 
 /**
+ * The `<record_update>` document that deletes one tombstoned row.
+ *
+ * The shape is the platform's DELETE convention, which `record-xml.js` already
+ * accepts on import (`ACTIONS` there is INSERT_OR_UPDATE and DELETE, and its
+ * verifier treats a DELETE row as landed when the row is gone):
+ *
+ *   <record_update table="t"><t action="DELETE"><sys_id>…</sys_id></t></record_update>
+ *
+ * Exactly one `sys_id` element and nothing else: a DELETE names the row, it
+ * does not restate the fields — the instance's row is being removed, so any
+ * other element would describe state that will not exist. For the same reason
+ * there is no `apply_defaults`.
+ *
+ * @param {{table: string, sys_id: string}} tombstone — from readAppProject()
+ * @returns {string}
+ */
+export function buildDeleteXml(tombstone) {
+  const table = tombstone.table;
+  const lines = [
+    '<?xml version="1.0"?>',
+    `<record_update table="${escapeXmlAttribute(table)}">`,
+    `  <${table} action="DELETE">`,
+    `    <sys_id>${escapeXmlText(tombstone.sys_id)}</sys_id>`,
+    `  </${table}>`,
+    '</record_update>',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+/**
  * The manifest. Header order and spelling are the reference artifact's; the
  * checksums are over the exact bytes stored in the archive, so a consumer can
  * verify an entry without trusting the writer.
@@ -404,12 +452,21 @@ function dependenciesOf(record, position) {
  *
  * Entries are ordered inventory-first, then the scope record, then one update
  * document per project record — dependency first, and otherwise in the reader's
- * stable order (tables and files sorted). The clock does not reach an entry, so
- * an unchanged project always produces the same entry bytes.
+ * stable order (tables and files sorted) — and the tombstones last. The clock
+ * does not reach an entry, so an unchanged project always produces the same
+ * entry bytes.
+ *
+ * Deletes last is deliberate. The installer applies update documents in archive
+ * order, so a DELETE that ran before the live records would remove a row a
+ * later INSERT_OR_UPDATE still references, and a delete that ran before a
+ * re-add would be undone by it. Putting every delete after every add/update
+ * also means an install that dies halfway has added or changed records and not
+ * yet removed any — the recoverable direction.
  *
  * @param {object} project — from readAppProject()
  * @param {{now?: Date}} [options]
- * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string, cycles: string[][]}}
+ * @returns {{entries: Array<{name: string, bytes: Buffer}>, inventory: string,
+ *   cycles: string[][], deletes: Array<object>}}
  */
 export function buildAppPackage(project, { now = new Date() } = {}) {
   const errors = validatePackageTarget(project);
@@ -423,12 +480,17 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
   }
 
   const app = project.app;
+  const deletes = packagedDeletes(project);
   const { ordered, cycles } = orderRecordsByReferences(project.records);
   const files = [
     { name: scopeXmlPath(app), bytes: Buffer.from(buildScopeXml(project), 'utf8') },
     ...ordered.map(record => ({
       name: recordXmlPath(record),
       bytes: Buffer.from(buildRecordXml(record, app), 'utf8'),
+    })),
+    ...deletes.map(tombstone => ({
+      name: recordXmlPath(tombstone),
+      bytes: Buffer.from(buildDeleteXml(tombstone), 'utf8'),
     })),
   ];
 
@@ -438,7 +500,7 @@ export function buildAppPackage(project, { now = new Date() } = {}) {
     { name: `/${INVENTORY_PATH}`, bytes: Buffer.from(inventory, 'utf8') },
     ...files.map(file => ({ name: `/${file.name}`, bytes: file.bytes })),
   ];
-  return { entries, inventory, cycles };
+  return { entries, inventory, cycles, deletes };
 }
 
 /**

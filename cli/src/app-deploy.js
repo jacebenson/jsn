@@ -38,7 +38,7 @@
 
 import { AppError, CodeAPI, CodeUsage } from './errors.js';
 import {
-  buildPackageZip, packageAppSysId, recordVerificationFields, scopeVerificationFields,
+  buildPackageZip, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields,
 } from './app-build-package.js';
 import { isSuccessfulProgress, waitForCicdProgress } from './update-set-apply.js';
 import { parseUploadFormCSRF } from './sdk.js';
@@ -333,8 +333,15 @@ export async function readRow(sdk, table, sysId, fieldNames) {
  * fixing a project needs the whole list, and a deploy that reports "1 of 7
  * verified" without saying which six failed is not actionable.
  *
+ * Tombstones (#763) are proved the only way a delete can be: by the row being
+ * gone. A DELETE member the instance accepted but did not apply — a scope or
+ * ACL refusal, a row another update set recreated — leaves the record exactly
+ * where it was, so a readback that skipped it would report a successful delete
+ * that never happened.
+ *
  * @param {{sdk: object, project: object}} input
- * @returns {Promise<{app_verified: boolean, verified: number, total: number, mismatches: string[]}>}
+ * @returns {Promise<{app_verified: boolean, verified: number, total: number,
+ *   deletes_verified: number, deletes_total: number, mismatches: string[]}>}
  */
 export async function verifyInstall({ sdk, project }) {
   const app = project.app;
@@ -391,7 +398,29 @@ export async function verifyInstall({ sdk, project }) {
     else verified += 1;
   }
 
-  return { app_verified: appVerified, verified, total: project.records.length, mismatches, skipped };
+  // A delete is verified by absence. `readRow` asks for sys_id only: the row's
+  // fields are irrelevant once it must not exist.
+  let deletesVerified = 0;
+  for (const tombstone of packagedDeletes(project)) {
+    const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+    if (read.rows.length === 0) {
+      deletesVerified += 1;
+      continue;
+    }
+    mismatches.push(`${tombstone.table}/${tombstone.sys_id}: the package deletes this row `
+      + `(records/${tombstone.table}/${tombstone.slug}.deleted.json), but the instance still holds `
+      + `${read.rows.length === 1 ? 'it' : `${read.rows.length} rows for it`}`);
+  }
+
+  return {
+    app_verified: appVerified,
+    verified,
+    total: project.records.length,
+    deletes_verified: deletesVerified,
+    deletes_total: packagedDeletes(project).length,
+    mismatches,
+    skipped,
+  };
 }
 
 /**
@@ -420,10 +449,13 @@ export async function deployAppPackage({
   const verification = await verifyInstall({ sdk, project });
   if (verification.mismatches.length) {
     const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
+    const deleteCount = verification.deletes_total
+      ? `, ${verification.deletes_verified} of ${verification.deletes_total} deletes verified`
+      : '';
     const error = new AppError(
       CodeAPI,
       `The app installed, but the instance does not hold what was uploaded: `
-      + `${verification.verified} of ${verification.total} records verified, `
+      + `${verification.verified} of ${verification.total} records verified${deleteCount}, `
       + `${verification.mismatches.length} disagreement(s).\n${listed}\n`
       + 'This deploy failed: jsn never reports a mismatched install as deployed.',
       `Inspect the installed app (sys_app ${appSysId}, scope ${app.scope}) and re-run: ${options.rerun || 'jsn app deploy --dir <project> --yes'}`,
@@ -452,6 +484,10 @@ export async function deployAppPackage({
     },
     app_verified: verification.app_verified,
     records: { verified: verification.verified, total: verification.total },
+    // A delete the instance did not apply is a failed deploy above; this is the
+    // count a successful one reports, so a removal is visible in the result and
+    // not only in the absence of a failure.
+    deletes: { verified: verification.deletes_verified, total: verification.deletes_total },
     // Fields the target tables do not expose: carried in the payload, not
     // readable back. Reported so a green deploy never hides them.
     unverified_fields: verification.skipped,
