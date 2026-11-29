@@ -549,6 +549,37 @@ test('--yes runs the deploy and reports the verified counts', async t => {
   assert.match(reported.opts.summary, /app sys_id/);
 });
 
+test('the human summary names every unverified field and drops the exact-match claim', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  // The tables carry no sys_scope column, so the deploy verifies every record but
+  // cannot compare that field. The summary must say so instead of claiming an
+  // exact match.
+  for (const key of Object.keys(instance.records)) {
+    delete instance.records[key].sys_scope;
+  }
+  const transport = fakeTransport({ instance });
+  const app = commandApp(transport);
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
+
+  const summary = reported.opts.summary;
+  assert.equal(reported.data.records.verified, project.records.length);
+  assert.doesNotMatch(summary, /exactly what was uploaded/);
+  assert.match(summary, /fields the instance does not expose \(2\):/);
+  // Each entry names the table, the record and the field.
+  for (const record of project.records) {
+    assert.match(summary, new RegExp(`${record.table}/${record.sys_id} sys_scope: not a column`));
+  }
+  assert.match(summary, /could not be compared/);
+  // The JSON report is unchanged: the same data is available structurally.
+  assert.deepEqual(reported.data.unverified_fields, [
+    `${project.records[0].table}/${project.records[0].sys_id} sys_scope: not a column on this table`,
+    `${project.records[1].table}/${project.records[1].sys_id} sys_scope: not a column on this table`,
+  ]);
+});
+
 test('a read-only profile blocks app deploy before the handler runs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-deploy-readonly-'));
   try {
