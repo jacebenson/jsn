@@ -89,9 +89,55 @@ export async function requireCurrentUserSysId(sdk) {
   return getStringField(user[0], 'sys_id');
 }
 
+/**
+ * Persist one capture-context preference for the signed-in user.
+ *
+ * The picker PUT changes the warmed session's selection; it does not save the
+ * preference behind every picker. The application picker is the one that does
+ * not: a later invocation opens a new session, reads the saved preference, and
+ * comes up in the previous scope — so the write guard then rejects the very
+ * command the selection was made for ("Intended scope does not match fresh
+ * selected scope"). Saving the same value after a verified picker selection
+ * keeps the two sources agreeing, without ever writing a selection the picker
+ * refused.
+ *
+ * `absentMeans` names the value the platform represents by having no row at
+ * all (Global). For that value an existing row is kept in sync, but no row is
+ * invented: #561 relies on absence staying absent.
+ */
+async function persistPreference(sdk, userSysID, name, value, { absentMeans } = {}) {
+  const params = () => new URLSearchParams({
+    sysparm_query: `user=${userSysID}^name=${name}`,
+    sysparm_limit: '2',
+    sysparm_fields: 'sys_id,value',
+  });
+  const rows = await sdk.list('sys_user_preference', params());
+  if (rows.length > 1) {
+    throw new Error(`${rows.length} "${name}" preferences exist for this user, so the saved selection is ambiguous. Resolve the duplicates, then select again.`);
+  }
+  if (!rows.length && absentMeans !== undefined && value === absentMeans) {
+    // Nothing stored is how the platform says "Global". Confirm the absence is
+    // still the state rather than claiming a save that never happened.
+    if ((await sdk.list('sys_user_preference', params())).length) {
+      throw new Error(`The selection could not be saved: a "${name}" row appeared while the session was being switched. Re-run the selection.`);
+    }
+    return;
+  }
+  if (rows.length && getStringField(rows[0], 'value') !== value) {
+    await sdk.update('sys_user_preference', getStringField(rows[0], 'sys_id'), { value });
+  } else if (!rows.length) {
+    await sdk.create('sys_user_preference', { user: userSysID, name, value });
+  }
+  const saved = await sdk.list('sys_user_preference', params());
+  if (saved.length !== 1 || getStringField(saved[0], 'value') !== value) {
+    throw new Error(`The selection was applied to this session but could not be saved for the user, so the next command would start in the previous selection. Nothing else was changed; retry before authoring.`);
+  }
+}
+
 /** Select application scope in the authenticated session and verify it. */
-export async function setCurrentApplication(sdk, _userSysID, scopeSysID) {
+export async function setCurrentApplication(sdk, userSysID, scopeSysID) {
   await selectContext(sdk, 'application', { app_id: scopeSysID }, scopeSysID);
+  if (userSysID) await persistPreference(sdk, userSysID, 'apps.current_app', scopeSysID, { absentMeans: 'global' });
 }
 
 /** Select the capture update set in the authenticated session and verify it. */

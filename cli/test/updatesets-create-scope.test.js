@@ -6,6 +6,7 @@ import { updateSetsCmd } from '../src/commands/updatesets.js';
 function fixture({ missing = false, denied = false, ineffective = false, selectionDenied = false } = {}) {
   const calls = [];
   let currentScope = 'global';
+  let appPreference = '';
   let output;
   const app = {
     sdk: {
@@ -13,6 +14,7 @@ function fixture({ missing = false, denied = false, ineffective = false, selecti
       async list(table, params) {
         calls.push({ table, query: params.get('sysparm_query') });
         if (table === 'sys_user') return [{ sys_id: 'user' }];
+        if (table === 'sys_user_preference') return appPreference ? [{ sys_id: 'app-preference', value: appPreference }] : [];
         if (table === 'sys_scope' && !missing) {
           return [{ sys_id: { value: 'scope-id', display_value: 'Workspace' }, scope: 'sn_sow' }];
         }
@@ -31,7 +33,13 @@ function fixture({ missing = false, denied = false, ineffective = false, selecti
       },
       async create(table, data) {
         calls.push({ create: table, data });
+        if (table === 'sys_user_preference') { appPreference = data.value; return { sys_id: 'app-preference', ...data }; }
         return { sys_id: 'created-set', ...data };
+      },
+      async update(table, id, data) {
+        calls.push({ update: table, id, data });
+        if (table === 'sys_user_preference') appPreference = data.value;
+        return { sys_id: id, ...data };
       },
     },
     ok(data, options) { output = { data, ...options }; },
@@ -57,6 +65,9 @@ it('resolves and verifies scope before creating, then selects the new set', asyn
   assert.deepEqual(operations, [
     { picker: 'application', method: 'PUT', body: { app_id: 'scope-id' } },
     { picker: 'application', method: 'GET', body: undefined },
+    // The selection is saved for the next invocation too, so the set is
+    // created in the app the platform resolves from the persisted scope.
+    { create: 'sys_user_preference', data: { user: 'user', name: 'apps.current_app', value: 'scope-id' } },
     { create: 'sys_update_set', data: { name: 'Feature', description: 'Feature', state: 'in progress', application: 'scope-id' } },
     { picker: 'updateset', method: 'PUT', body: { sysId: 'created-set' } },
     { picker: 'updateset', method: 'GET', body: undefined },
