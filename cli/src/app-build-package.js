@@ -324,51 +324,79 @@ export function buildInventory({ app, files }) {
  * @returns {{ordered: Array<object>, cycles: string[][]}}
  */
 export function orderRecordsByReferences(records) {
-  const byId = new Map(records.map(record => [record.sys_id, record]));
+  const position = new Map(records.map((record, index) => [record.sys_id, index]));
   const dependencies = new Map(records.map(record => [record.sys_id,
-    dependenciesOf(record, byId)]));
+    dependenciesOf(record, position)]));
 
-  const ordered = [];
-  const state = new Map(); // sys_id -> 'visiting' | 'done'
-  const cycles = [];
+  // Strongly connected components (Tarjan). Edges point from a record to the
+  // records it references, so a component completes only after every component
+  // it depends on: emitting components in completion order installs
+  // dependencies first.
+  const index = new Map();
+  const low = new Map();
+  const stack = [];
+  const onStack = new Set();
+  const components = [];
+  let counter = 0;
 
-  const visit = (record, path) => {
-    const mark = state.get(record.sys_id);
-    if (mark === 'done') return;
-    if (mark === 'visiting') {
-      // Back edge: close the cycle at the first record it re-enters.
-      const start = path.indexOf(record.sys_id);
-      const members = path.slice(start === -1 ? 0 : start).concat(record.sys_id);
-      const key = members.slice().sort().join(',');
-      if (!cycles.some(cycle => cycle.slice(0, -1).sort().join(',') === key.slice(0, -1))) {
-        cycles.push(members);
+  const connect = (sysId) => {
+    index.set(sysId, counter);
+    low.set(sysId, counter);
+    counter += 1;
+    stack.push(sysId);
+    onStack.add(sysId);
+    for (const dependencyId of dependencies.get(sysId)) {
+      if (!index.has(dependencyId)) {
+        connect(dependencyId);
+        low.set(sysId, Math.min(low.get(sysId), low.get(dependencyId)));
+      } else if (onStack.has(dependencyId)) {
+        low.set(sysId, Math.min(low.get(sysId), index.get(dependencyId)));
       }
-      return;
     }
-    state.set(record.sys_id, 'visiting');
-    path.push(record.sys_id);
-    for (const dependencyId of dependencies.get(record.sys_id)) {
-      visit(byId.get(dependencyId), path);
+    if (low.get(sysId) === index.get(sysId)) {
+      const members = [];
+      let popped;
+      do {
+        popped = stack.pop();
+        onStack.delete(popped);
+        members.push(popped);
+      } while (popped !== sysId);
+      components.push(members);
     }
-    path.pop();
-    state.set(record.sys_id, 'done');
-    ordered.push(record);
   };
 
-  for (const record of records) visit(record, []);
+  for (const record of records) {
+    if (!index.has(record.sys_id)) connect(record.sys_id);
+  }
+
+  const bySource = (left, right) => position.get(left) - position.get(right);
+  const ordered = [];
+  const cycles = [];
+  for (const members of components) {
+    // A component is either a single record with no self reference, or a
+    // reference cycle. A cycle has no internal order the installer can honour,
+    // so its members keep the project's own order; components still appear
+    // dependency first.
+    const sorted = members.slice().sort(bySource);
+    for (const sysId of sorted) ordered.push(records[position.get(sysId)]);
+    if (members.length > 1) cycles.push([...sorted, sorted[0]]);
+  }
+
   return { ordered, cycles };
 }
 
-/** sys_ids this record's fields point at, in the order they were authored. */
-function dependenciesOf(record, byId) {
+/** sys_ids this record's fields point at, ordered by the record's position. */
+function dependenciesOf(record, position) {
   const found = [];
   for (const [name, value] of Object.entries(record.fields ?? {})) {
     if (name === 'sys_id') continue;
     const target = String(value);
     if (target === record.sys_id) continue; // a self reference needs nothing
-    if (byId.has(target) && !found.includes(target)) found.push(target);
+    if (position.has(target) && !found.includes(target)) found.push(target);
   }
-  return found;
+  // Independent dependencies tie-break on where their record sits in the
+  // project, not on the order of the fields that mention them.
+  return found.sort((left, right) => position.get(left) - position.get(right));
 }
 
 /**
