@@ -161,23 +161,60 @@ function unattendedRun(argv) {
 }
 
 /**
- * Refuse a delete-carrying deploy that cannot get a human's answer.
+ * Whether an invocation still has to pass `--allow-deletes`.
  *
  * The flag is the authorization, not the tombstone file: a tombstone is an
  * intent committed to the project, and anybody who can land a commit could add
- * one. An unattended run — an agent, a script, a CI job — therefore has to say
- * `--allow-deletes` in the invocation that actually removes the rows.
+ * one. `--yes` is not authorization either — it answers "on this target?" and
+ * never shows the question, so a person who typed it has not seen which rows
+ * would go. An unattended run (an agent, a script, a CI job) and a `--yes` run
+ * therefore both have to say `--allow-deletes` in the invocation that removes
+ * the rows. Only an interactive confirmation, which names every row, approves a
+ * delete on its own.
+ *
+ * Split out from the command so the decision is testable without a terminal.
  */
+export function deleteApprovalRequired({ hasDeletes, unattended, yes, allowDeletes }) {
+  if (!hasDeletes || allowDeletes === true) return false;
+  return unattended === true || yes === true;
+}
+
+/** Refuse a delete-carrying deploy that has not been authorized for deletes. */
 function assertDeletesAllowed(argv, project) {
   const deletes = packagedDeletes(project);
-  if (deletes.length === 0 || !unattendedRun(argv) || argv['allow-deletes'] === true) return;
+  const unattended = unattendedRun(argv);
+  if (!deleteApprovalRequired({
+    hasDeletes: deletes.length > 0,
+    unattended,
+    yes: argv.yes === true,
+    allowDeletes: argv['allow-deletes'] === true,
+  })) return;
+  const why = argv.yes === true && !unattended
+    ? '--yes confirms the target and never shows which rows would be removed.'
+    : 'This run cannot ask for confirmation.';
   throw errUsageHint(
     `This package deletes ${deletes.length} record${deletes.length === 1 ? '' : 's'} `
     + `(${deletes.map(tombstone => `${tombstone.table}/${tombstone.sys_id}`).join(', ')}), `
-    + 'and this run cannot ask for confirmation.\n'
-    + 'A tombstone in the project is not authorization on its own: an unattended deploy must pass --allow-deletes.',
+    + `and ${why[0].toLowerCase()}${why.slice(1)}\n`
+    + 'A tombstone in the project is not authorization on its own: a delete needs --allow-deletes.',
     `Rerun with: ${buildRerunCommand(argv, { rerun: [...deployRerun(argv), '--allow-deletes'] })}`,
   );
+}
+
+/**
+ * The delete lines of a deploy summary.
+ *
+ * A green deploy may have proved nothing about a delete: the row can have been
+ * already gone before the install, or unreadable at that point. Both are said
+ * out loud here, under the count, so "deployed" never quietly means "we assume
+ * the row went".
+ */
+function deleteSummaryLines(deletes, project) {
+  if (!deletes || !deletes.total) return '';
+  const lines = [`  deletes verified ${deletes.verified}/${deletes.total}: ${deleteLines(project).join(', ')}`];
+  for (const line of deletes.already_absent ?? []) lines.push(`    ${line}`);
+  for (const line of deletes.unverified ?? []) lines.push(`    ${line}`);
+  return `${lines.join('\n')}\n`;
 }
 
 /**
@@ -218,6 +255,48 @@ export function parseRemoveTarget(target) {
       + 'records/<table>/<slug>.json or .js.');
   }
   return { table, slug };
+}
+
+/**
+ * Write a tombstone, and own the file if the write fails.
+ *
+ * Node can leave a zero-length or partial file behind when the write itself
+ * fails after an exclusive create (ENOSPC, EIO): the create succeeds, the data
+ * never lands, and the leftover tombstone makes the next project read fail —
+ * which blocks both build and remove until a human deletes it. So the file is
+ * opened exclusively, written through that descriptor, and removed again only
+ * when *this* call created it. A file that already existed (a tombstone, or
+ * anything the user put there) is never touched, because replacing it could
+ * lose an older id.
+ *
+ * @param {string} file — absolute path
+ * @param {string} contents
+ * @param {{open?: Function, write?: Function, close?: Function, remove?: Function}} [deps] — test seam
+ * @returns {string} the path written
+ */
+export function writeTombstoneFile(file, contents, deps = {}) {
+  const open = deps.open || fs.openSync;
+  const write = deps.write || fs.writeFileSync;
+  const close = deps.close || fs.closeSync;
+  const remove = deps.remove || fs.rmSync;
+
+  let fd;
+  try {
+    fd = open(file, 'wx');
+  } catch (error) {
+    // Exclusive creation refused: nothing exists with our name, so nothing to
+    // clean up. `created` tells the caller which message to give.
+    throw Object.assign(new Error(error.message), { code: error.code, created: false });
+  }
+  try {
+    write(fd, contents);
+  } catch (error) {
+    try { close(fd); } catch { /* the descriptor is irrelevant once the file goes */ }
+    remove(file, { force: true });
+    throw Object.assign(new Error(error.message), { code: error.code, created: true });
+  }
+  close(fd);
+  return file;
 }
 
 function writeArtifact(file, contents) {
@@ -831,14 +910,13 @@ export function appCmd(wrap) {
             ...(name ? { name } : {}),
           };
           try {
-            // `wx` never overwrites: an existing file under this name is either
-            // a tombstone the reader would have caught above or something the
-            // user put there, and replacing it silently could lose an older id.
-            fs.writeFileSync(tombstonePath, `${JSON.stringify(tombstone, null, 2)}\n`, { flag: 'wx' });
+            writeTombstoneFile(tombstonePath, `${JSON.stringify(tombstone, null, 2)}\n`);
           } catch (error) {
             throw new AppError('write_error',
               `Cannot write ${relativeTombstone}: ${error.message}`,
-              'Nothing was removed; the record file is untouched.');
+              error.created
+                ? 'Nothing was removed; the half-written tombstone was deleted and the record file is untouched.'
+                : 'Nothing was removed; the record file is untouched and the file already at that name was left alone.');
           }
           try {
             fs.rmSync(path.join(project.root, record.file));
@@ -989,11 +1067,7 @@ export function appCmd(wrap) {
               + `tracker ${report.tracker.label}${report.tracker.percent_complete ? ` (${report.tracker.percent_complete}%)` : ''}\n`
               + `  records verified ${report.records.verified}/${report.records.total}\n`
               + `  ${formatSchemaCheck(report.schema)}\n`
-              + (report.deletes?.total
-                ? `  deletes verified ${report.deletes.verified}/${report.deletes.total}: `
-                  + `${deleteLines(project).join(', ')}\n`
-                : '')
-
+              + deleteSummaryLines(report.deletes, project)
               + (unverified.length
                 ? `  fields the instance does not expose (${unverified.length}):\n`
                   + unverified.map(line => `    ${line}`).join('\n') + '\n'

@@ -87,6 +87,9 @@ function fakeTransport({
   scopeExists = false,
   instance = null,
   scopeHTML = FORM_HTML,
+  // Runs after a successful upload POST, so a test can simulate what the
+  // platform does to the instance without a second fake transport.
+  afterUpload = null,
 } = {}) {
   const calls = [];
   const queue = [...progress];
@@ -111,6 +114,7 @@ function fakeTransport({
       error.cause = new Error('unexpected redirect');
       throw error;
     }
+    if (typeof afterUpload === 'function') afterUpload(instance);
     return upload.body;
   };
 
@@ -1315,15 +1319,56 @@ test('a tombstone whose row is already gone is reported absent, and is still not
   assert.match(planSummary(report, INSTANCE), /already absent: the delete is a no-op/);
 });
 
-test('a deploy verifies a delete by the row being absent', async t => {
+test('a deploy proves a delete the row was there for, and reports one that was already gone', async t => {
+  // The row is there when the deploy starts and gone when it finishes: that is
+  // the only shape that proves this install removed it.
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  const transport = fakeTransport({
+    instance,
+    afterUpload: (target) => { delete target.records[`sys_script_include/${GONE_SYS_ID}`]; },
+  });
+  const report = await deploy(project, transport);
+
+  assert.deepEqual(report.deletes, { verified: 1, total: 1, already_absent: [], unverified: [] });
+  assert.equal(report.records.verified, project.records.length);
+  // The tombstoned id was read back by identity, like any packaged record.
+  assert.ok(transport.calls.some(call => call.method === 'READ' && call.query === `sys_id=${GONE_SYS_ID}`));
+});
+
+test('a delete that was already gone before the install is not counted as a delete', async t => {
+  // An absent row afterwards only proves the install deleted it when the row
+  // was there before. Otherwise the deploy says so instead of taking credit.
   const project = projectWithDelete(t);
   const transport = fakeTransport({ instance: installedInstance(project) });
   const report = await deploy(project, transport);
 
-  assert.deepEqual(report.deletes, { verified: 1, total: 1 });
-  assert.equal(report.records.verified, project.records.length);
-  // The tombstoned id was read back by identity, like any packaged record.
-  assert.ok(transport.calls.some(call => call.method === 'READ' && call.query === `sys_id=${GONE_SYS_ID}`));
+  assert.equal(report.deletes.verified, 0);
+  assert.equal(report.deletes.total, 1);
+  assert.equal(report.deletes.already_absent.length, 1);
+  assert.match(report.deletes.already_absent[0], /already absent before this deploy/);
+});
+
+test('an unreadable pre-install row makes the delete unverified, never verified', async t => {
+  const project = projectWithDelete(t);
+  // The id read fails before the upload: the account cannot tell absent from
+  // invisible, so the deploy must not claim the removal.
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const inner = transport.sdk.list;
+  let failed = false;
+  transport.sdk.list = async (table, params) => {
+    if (!failed && table === 'sys_script_include' && String(params?.get('sysparm_query')) === `sys_id=${GONE_SYS_ID}`) {
+      failed = true;
+      throw Object.assign(new Error('403 Forbidden'), { status: 403 });
+    }
+    return inner(table, params);
+  };
+  const report = await deploy(project, transport);
+
+  assert.equal(report.deletes.verified, 0);
+  assert.equal(report.deletes.unverified.length, 1);
+  assert.match(report.deletes.unverified[0], /presence before the install was not observable/);
 });
 
 test('a delete the instance did not apply fails the deploy and names the row', async t => {
@@ -1369,16 +1414,56 @@ test('an unattended deploy of a tombstoned package refuses without --allow-delet
 test('--allow-deletes authorizes the unattended deploy, which reports the delete', async t => {
   await unattended(t, async () => {
     const project = projectWithDelete(t);
-    const transport = fakeTransport({ instance: installedInstance(project) });
+    // The row is there when the deploy starts and gone when it finishes, so the
+    // report has a delete to prove.
+    const instance = installedInstance(project);
+    instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+    const transport = fakeTransport({
+      instance,
+      afterUpload: (target) => { delete target.records[`sys_script_include/${GONE_SYS_ID}`]; },
+    });
     const app = commandApp(transport);
     let reported = null;
     app.ok = (data, opts) => { reported = { data, opts }; };
 
     await runDeploy(['deploy', '--dir', project.root, '--yes', '--allow-deletes', '--json'], app);
-    assert.deepEqual(reported.data.deletes, { verified: 1, total: 1 });
+    assert.deepEqual(reported.data.deletes, { verified: 1, total: 1, already_absent: [], unverified: [] });
     assert.match(reported.opts.summary, /deletes verified 1\/1/);
     assert.match(reported.opts.summary, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
   });
+});
+
+test('--yes alone does not authorize a delete; --allow-deletes does', async () => {
+  const { deleteApprovalRequired } = await import('../src/commands/app.js');
+  const base = { hasDeletes: true, unattended: false, yes: true, allowDeletes: false };
+  assert.equal(deleteApprovalRequired(base), true,
+    '--yes answers "on this target?" and never shows which rows would go');
+  assert.equal(deleteApprovalRequired({ ...base, yes: false }), false,
+    'an interactive confirmation names every row, so it approves the delete');
+  assert.equal(deleteApprovalRequired({ ...base, unattended: true }), true,
+    'a script or agent has to say --allow-deletes');
+  assert.equal(deleteApprovalRequired({ ...base, allowDeletes: true }), false);
+  assert.equal(deleteApprovalRequired({ ...base, hasDeletes: false }), false,
+    'a package with no tombstones keeps the ordinary --yes flow');
+});
+
+test('a failed tombstone write leaves no partial tombstone behind', async (t) => {
+  const { writeTombstoneFile } = await import('../src/commands/app.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-tombstone-write-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'laptop-utils.deleted.json');
+
+  // The exclusive create succeeds and the data write fails: a leftover empty
+  // file would make every later project read reject the project.
+  assert.throws(() => writeTombstoneFile(file, '{}\n', {
+    write: () => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); },
+  }), /no space left/);
+  assert.equal(fs.existsSync(file), false, 'the file this call created is removed');
+
+  // A file somebody else put there is never removed by a failed attempt.
+  fs.writeFileSync(file, '{"sys_id":"kept"}\n');
+  assert.throws(() => writeTombstoneFile(file, '{}\n'), error => error.created === false);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"sys_id":"kept"}\n', 'the existing file is untouched');
 });
 
 test('the deploy confirmation names the delete count and every row', async t => {
@@ -1403,4 +1488,3 @@ test('the deploy confirmation names the delete count and every row', async t => 
     });
   assert.equal(plainAsked.includes('DELETES'), false);
 });
-
