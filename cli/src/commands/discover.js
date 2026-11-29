@@ -143,11 +143,11 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
 
 export function discoverCmd(wrap, getRegistry) {
   return {
-    command: 'discover [query]',
+    command: 'discover [query..]',
     describe: 'Find commands by words in their names, aliases, descriptions, or configured table',
     summary: 'Find commands by task word or table',
     builder: y => y
-      .positional('query', { type: 'string', describe: 'Search words (quote multiple words)' })
+      .positional('query', { type: 'string', describe: 'Search words' })
       .option('table', { type: 'string', describe: 'Find specialized commands configured for this exact table' })
       .epilogue([
         'Choose by intent:',
@@ -164,7 +164,7 @@ export function discoverCmd(wrap, getRegistry) {
       ].join('\n')),
     handler: wrap(async (argv, app) => {
       const registry = getRegistry(argv);
-      const search = { query: argv.query, table: argv.table };
+      const search = { query: Array.isArray(argv.query) ? argv.query.join(' ') : argv.query, table: argv.table };
       const commands = discoverCommands(registry, search);
       const results = rankedDiscoveries(registry, search);
       const lines = results.flatMap(result => [

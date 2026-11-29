@@ -300,6 +300,20 @@ test('audience filtering applies equally to ranked entries without changing the 
   assert.ok(rankedDiscoveries(visibleCommandRegistry(registry, config, { allCommands: true }), { query: 'inherited business rules' }).length);
 });
 
+test('words typed without quotes are all searched, as the quoted phrase is', () => {
+  const search = (...args) => JSON.parse(run('discover', ...args, '--json')).data;
+  for (const [phrase, invocation] of [['incident deleted', 'jsn records deleted --table <table>'], ['restricted caller access', 'jsn privileges requests --json']]) {
+    const quoted = search(phrase);
+    assert.equal(quoted.results[0].invocation, invocation);
+    assert.deepEqual(search(...phrase.split(' ')), quoted);
+  }
+  const table = search('incident create', '--table', 'incident');
+  assert.equal(table.results[0].invocation, 'jsn incidents create');
+  assert.deepEqual(search('incident', '--table', 'incident', 'create'), table);
+  assert.deepEqual(search('incident', 'nosuchword').results, []);
+  assert.match(run('discover', '--help'), /^Usage: jsn discover \[query\.\.\]/);
+});
+
 test('discovery is offline and read-only, with additive JSON extraction and concise human output', async () => {
   const before = readdirSync(home, { recursive: true });
   const results = JSON.parse(run('discover', 'capture context', '--json', '--get', 'data.results'));
