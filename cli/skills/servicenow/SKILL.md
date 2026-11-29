@@ -23,7 +23,7 @@ Discover commands with `jsn --help`, `jsn discover "search words"`, and
 
 | You want | Use |
 | --- | --- |
-| A choice field's values | `jsn columns show <table>.<column>` |
+| A choice field's values | `jsn choices list <table> <field>` |
 | A REST endpoint, or its spec | `jsn scrapi search <words>`, `jsn scrapi spec "<API>"` |
 | Why a user holds a role | `jsn users roles <user> --why --role <name>` |
 | What the platform logged as slow | `jsn perf slow`, `jsn perf slow show <sys_id>` |
