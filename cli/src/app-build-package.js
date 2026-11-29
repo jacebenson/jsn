@@ -225,6 +225,19 @@ export function validatePackageTarget(project) {
  * @param {object} project
  * @returns {Array<{name: string, value: string}>}
  */
+/**
+ * The vendor a custom application declares in `sys_app`.
+ *
+ * ServiceNow names scopes `x_<vendor>_<app>`; the vendor is that middle
+ * segment. A `global` or unprefixed scope has no vendor to claim, so it stays
+ * empty rather than inventing one.
+ */
+export function vendorFor(app) {
+  const scope = String(app?.scope ?? '').trim();
+  const match = /^x_([a-z0-9]+)_/i.exec(scope);
+  return match ? match[1].toLowerCase() : '';
+}
+
 export function scopeVerificationFields(project) {
   const app = project.app;
   const sysId = packageAppSysId(app);
@@ -239,6 +252,14 @@ export function scopeVerificationFields(project) {
     { name: 'active', value: 'true' },
     { name: 'js_level', value: 'es_latest' },
     { name: 'licensable', value: 'true' },
+    // `vendor_prefix` is what tells the installer this row is a custom
+    // application rather than a third-party package: ServiceNow drops a
+    // `vendor` element on the floor (the column is read-only) and leaves
+    // `vendor_prefix` empty, and the installer then refuses the upload with
+    // "Unable to install third party application". A scoped project's prefix is
+    // the scope's vendor segment (x_acme_thing -> acme); a global project has
+    // none, so it stays blank.
+    { name: 'vendor_prefix', value: vendorFor(app), verify: false },
     { name: 'name', value: String(app.name ?? '') },
     { name: 'private', value: 'false' },
     { name: 'scope', value: String(app.scope) },
@@ -404,8 +425,16 @@ export function buildDeleteXml(tombstone) {
  */
 export function buildInventory({ app, files }) {
   const type = app.scope === 'global' ? 'global' : 'scoped';
+  // `#build` is the application's sys_id for a scoped app, not its scope name:
+  // the installer resolves the upload against that identity, and a scope name
+  // there makes it treat the package as an unresolvable third-party app
+  // ("Unable to install third party application '<scope>'"). Global has no
+  // application row, so it keeps the scope word. The SDK's own packer writes
+  // the same value (`generatePackageInventoryFromDirectory`: scopeId unless the
+  // scope is global).
+  const build = type === 'global' ? app.scope : packageAppSysId(app);
   const lines = [
-    `#build=${app.scope}`,
+    `#build=${build}`,
     `#appVersion=${app.version}`,
     `#type=${type}`,
     `#version=${PACKAGE_FORMAT_VERSION}`,

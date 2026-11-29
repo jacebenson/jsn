@@ -178,7 +178,8 @@ test('the inventory names the build, the app version, the type and one hash per 
 
   const lines = inventory.trimEnd().split('\n');
   assert.deepEqual(lines.slice(0, 4), [
-    '#build=x_1_demo',
+    // `#build` is the application sys_id for a scoped app, not the scope name.
+    `#build=${APP_SYS_ID}`,
     '#appVersion=1.0.0',
     '#type=scoped',
     `#version=${PACKAGE_FORMAT_VERSION}`,
@@ -219,6 +220,9 @@ test('the scope document is the reference sys_app record, byte for byte', (t) =>
     '    <active>true</active>',
     '    <js_level>es_latest</js_level>',
     '    <licensable>true</licensable>',
+    // The platform drops `vendor` (read-only column) and keeps `vendor_prefix`;
+    // an empty one makes the installer treat the package as third-party.
+    '    <vendor_prefix>1</vendor_prefix>',
     '    <name>Demo App</name>',
     '    <private>false</private>',
     '    <scope>x_1_demo</scope>',
@@ -546,7 +550,7 @@ test('the helpers agree with the entry list they are used to build', (t) => {
   assert.equal(buildScopeXml(project).split('\n')[1], '<record_update table="sys_app">');
   assert.ok(buildRecordXml(project.records[0], project.app).startsWith('<?xml version="1.0"?>\n<record_update table="sys_script">'));
   const inventory = buildInventory({ app: project.app, files: [{ name: 'a.xml', bytes: Buffer.from('x') }] });
-  assert.match(inventory, /^#build=x_1_demo\n#appVersion=1\.0\.0\n#type=scoped\n#version=1\.0\.0\na\.xml;[a-f0-9]{64}\n$/);
+  assert.match(inventory, new RegExp(`^#build=${APP_SYS_ID}\\n#appVersion=1\\.0\\.0\\n#type=scoped\\n#version=1\\.0\\.0\\na\\.xml;[a-f0-9]{64}\\n$`));
 });
 
 // ── CLI ──────────────────────────────────────────────────────────────────
