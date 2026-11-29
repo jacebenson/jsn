@@ -54,22 +54,28 @@ describe('local CLI adapter', () => {
     const run = async (args, setup = cli => cli.strictOptions()) => {
       const seen = [], failures = [];
       await setup(yargs(args).option('json', { type: 'boolean' })).command({
-        command: 'groups', builder: (y) => y.option('scope', { type: 'string' }).option('limit', { type: 'number', global: false })
-          .command({ command: 'list', builder: (y) => y.option('columns', { type: 'string', alias: 'c' }).option('old', { type: 'string', hidden: true }), handler: (argv) => seen.push(argv) })
-          .command({ command: 'sync', builder: (y) => y.strict(), handler: (argv) => seen.push(argv) }),
+        command: 'groups [subcommand]', builder: (y) => y.option('scope', { type: 'string' }).option('limit', { type: 'number', global: false })
+          .command({ command: 'list [name]', builder: (y) => y.option('columns', { type: 'string', alias: 'c' }).option('old', { type: 'string', hidden: true }), handler: (argv) => seen.push(argv) })
+          .command({ command: 'sync', builder: (y) => y.strict(), handler: (argv) => seen.push(argv) })
+          .command({ command: 'legacy', hidden: true, handler: (argv) => seen.push(argv) }),
         handler: (argv) => seen.push(argv),
+      }).command({
+        command: 'audit <table>', defaultPositionals: true, handler: (argv) => seen.push(argv),
+        builder: (y) => y.option('field', { type: 'string' }).command({ command: 'enable <table>', handler: (argv) => seen.push(argv) }),
       }).command({ command: 'version', handler: (argv) => seen.push(argv) }).fail((msg) => failures.push(msg)).parse();
       return { seen, failures };
     };
 
-    it('refuses an undeclared option as typed, names the command\'s own options, and runs nothing', async () => {
+    it('refuses an undeclared option as typed, names what the command itself takes, and runs nothing', async () => {
       for (const [args, failure] of [
-        [['groups', 'list', '--group', 'x'], 'Unknown option: --group. This command takes --scope, --columns.'],
-        [['groups', 'list', '--group=x', '--json'], 'Unknown option: --group. This command takes --scope, --columns.'],
-        [['groups', 'list', '-z'], 'Unknown option: -z. This command takes --scope, --columns.'],
-        [['groups', 'list', '--no-group'], 'Unknown option: --no-group. This command takes --scope, --columns.'],
-        [['groups', '--group', 'x'], 'Unknown option: --group. This command takes --scope, --limit.'],
+        [['groups', 'list', '--group', 'x'], 'Unknown option: --group. This command takes [name], --columns.'],
+        [['groups', 'list', '--group=x', '--json'], 'Unknown option: --group. This command takes [name], --columns.'],
+        [['groups', 'list', '-z'], 'Unknown option: -z. This command takes [name], --columns.'],
+        [['groups', 'list', '--no-group'], 'Unknown option: --no-group. This command takes [name], --columns.'],
+        [['groups', '--group', 'x'], 'Unknown option: --group. This command takes list, sync, --scope, --limit.'],
+        [['audit', 'x', '--group', 'x'], 'Unknown option: --group. This command takes <table>, --field.'],
         [['version', '--group', 'x'], 'Unknown option: --group'],
+        [['--group', 'x'], 'Unknown option: --group. This command takes groups, audit, version, --json.'],
         [['version', '-q', 'x'], 'Option -q (--query) is not supported by this command.'],
       ]) assert.deepEqual(await run(args), { seen: [], failures: [failure] }, args.join(' '));
     });
@@ -79,7 +85,7 @@ describe('local CLI adapter', () => {
         const { seen, failures } = await run(args);
         assert.deepEqual([seen.length, failures], [1, []], args.join(' '));
       }
-      assert.deepEqual(await run(['groups', 'sync', '--yes']), { seen: [], failures: ['Unknown option: --yes. This command takes --scope.'] });
+      assert.deepEqual(await run(['groups', 'sync', '--yes']), { seen: [], failures: ['Unknown option: --yes'] });
     });
 
     it('stays off until asked for, and never fails the tolerant global parse', async () => {

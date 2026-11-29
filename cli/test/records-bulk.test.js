@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { yargs } from '../src/cli-adapter.js';
 import { recordsCmd } from '../src/commands/records.js';
 import { queryMetadataFixture } from './support/query-metadata-fixture.js';
 import { makeApp } from './support/app-test-helpers.js';
@@ -169,4 +173,20 @@ test('bulk read-back reports a field the instance ignored and exits nonzero', as
     [['0'.repeat(32), 'state', '2', '1'], ['0'.repeat(31) + '1', 'state', '2', '1']]);
   assert.equal(f.data.verified, false);
   assert.match(f.summary, /read-back of 2 found 2 field\(s\) not persisted or unreadable/);
+});
+
+test('bulk takes the payload options its own error names', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-bulk-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'payload.json');
+  fs.writeFileSync(file, '{"state":"2"}');
+  const f = fixture();
+  const failures = [];
+  const parse = (args, wrap) => yargs(['records', 'bulk', '--table', 'incident', '--query', 'priority=1', ...args]).strictOptions()
+    .command(recordsCmd(wrap)).fail(message => failures.push(message)).parse();
+  await parse(['--data-file', file], handler => argv => handler(argv, f.app));
+  assert.deepEqual([failures, f.data.set, f.data.dry_run, f.writes], [[], { state: '2' }, true, []]);
+  let stdin;
+  await parse(['--data-stdin'], () => argv => { stdin = argv['data-stdin']; });
+  assert.deepEqual([failures, stdin], [[], true]);
 });

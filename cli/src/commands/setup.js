@@ -33,7 +33,7 @@ const setupHelp = () => [
   '  Refresh OAuth: jsn auth refresh --profile <name>',
   '  Renew captured browser headers: jsn auth refresh --profile <name> --headers-file <session-file>',
   '',
-  'New-profile preferences: --read-only, --confirm-deletes, --include-counts and --make-default.',
+  'New-profile preferences for jsn auth login: --read-only, --confirm-deletes, --include-counts and --make-default.',
   'Use --no-read-only, --no-confirm-deletes, --no-include-counts or --no-make-default for the opposite value.',
   'Use --json for structured output. Explicit flags avoid implicit pickers; ambiguous targets return an error.',
   'Discover all options with jsn auth <command> --help.',

@@ -20,7 +20,7 @@ function buildHints(name, singular, readOnly) {
   if (!readOnly) {
     crumbs.push({
       action: 'create',
-      cmd: `jsn ${name} create --name ... --label "..."`,
+      cmd: `jsn ${name} create -f name=value`,
       description: `Create ${vowelArticle(singular)} ${singular}`,
     });
   }

@@ -699,6 +699,8 @@ export function recordsCmd(wrap) {
             .option('query', { type: 'string', demandOption: true, describe: 'Encoded query selecting the records to update (e.g. "priority=1^state=1")' })
             .option('refresh-metadata', { type: 'boolean', default: false, describe: 'Refresh table metadata before validating the filter (five-minute cache)' })
             .option('set', { type: 'string', describe: 'JSON object of fields to set' })
+            .option('data-file', { type: 'string', describe: 'Read the fields to set from a JSON file' })
+            .option('data-stdin', { type: 'boolean', describe: 'Read the fields to set as JSON from stdin' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
             .option('dry-run', { type: 'boolean', default: true, describe: 'Preview the count + a sample without mutating (default)' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })

@@ -39,21 +39,25 @@ test('public executable refuses an undeclared option with zero requests', async 
     return { ...result, requests: [...requests] };
   };
 
-  for (const [args, message] of [
-    [['incidents', 'delete', 'INC0000001', '--force', '--dry-run'], /^Unknown option: --dry-run\b/],
-    [['incidents', 'create', '--description', 'x', '--dry-run'], /^Unknown option: --dry-run\. This command takes .*--description/],
-    [['groupmembers', 'list', '--group', 'x'], /^Unknown option: --group\. This command takes --query, --columns, --limit\.$/],
-    [['columns', '--table', 'incident'], /^Unknown option: --table$/],
+  for (const [command, args, option, takes] of [
+    ['incidents delete', 'INC0000001 --force --dry-run', '--dry-run', '<number>, --identifier-field, --force'],
+    ['incidents create', '--description x --dry-run', '--dry-run', '--identifier-field, --description, --priority, --data, --data-file, --data-stdin, --field'],
+    ['incidents update', '-f state=2 --number INC0000001', '--number', '<number>, --identifier-field, --data, --data-file, --data-stdin, --field'],
+    ['tables audit disable', 'x_case --yes --field state', '--field', '<table>, --yes'],
+    ['groupmembers list', '--group x', '--group', '--query, --columns, --limit'],
+    ['columns', '--table incident', '--table', 'list, show, create, update, delete, why'],
   ]) {
-    const result = await run(args);
-    assert.deepEqual([result.code, result.requests], [2, []], args.join(' '));
+    const result = await run(`${command} ${args}`.split(' '));
+    assert.deepEqual([result.code, result.requests], [2, []], `${command} ${args}`);
     const output = JSON.parse(result.stdout);
-    assert.equal(output.code, 'usage_error');
-    assert.match(output.error, message);
-    assert.equal(output.hint, `Run "jsn ${args[0]}${args[0] === 'columns' ? '' : ` ${args[1]}`} --help" for usage.`);
+    assert.deepEqual([output.code, output.error, output.hint],
+      ['usage_error', `Unknown option: ${option}. This command takes ${takes}.`, `Run "jsn ${command} --help" for usage.`]);
   }
 
   const list = await run(['groupmembers', 'list', '--limit', '1']);
   assert.equal(list.code, 0);
   assert.ok(list.requests.some(request => request.startsWith('GET /api/now/table/sys_user_grmember')), 'the same fixture serves the command without the option');
+
+  const hint = JSON.parse((await run(['properties', 'list', '--limit', '1', '--verbose'])).stdout).breadcrumbs.find(crumb => crumb.action === 'create').cmd;
+  assert.doesNotMatch(JSON.parse((await run(hint.split(' ').slice(1))).stdout).error, /^Unknown option/, hint);
 });
