@@ -175,18 +175,40 @@ test('bulk read-back reports a field the instance ignored and exits nonzero', as
   assert.match(f.summary, /read-back of 2 found 2 field\(s\) not persisted or unreadable/);
 });
 
-test('bulk takes the payload options its own error names', async t => {
+test('bulk takes the payload options its own error names, one at a time', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-bulk-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const file = path.join(directory, 'payload.json');
-  fs.writeFileSync(file, '{"state":"2"}');
-  const f = fixture();
-  const failures = [];
-  const parse = (args, wrap) => yargs(['records', 'bulk', '--table', 'incident', '--query', 'priority=1', ...args]).strictOptions()
-    .command(recordsCmd(wrap)).fail(message => failures.push(message)).parse();
-  await parse(['--data-file', file], handler => argv => handler(argv, f.app));
-  assert.deepEqual([failures, f.data.set, f.data.dry_run, f.writes], [[], { state: '2' }, true, []]);
-  let stdin;
-  await parse(['--data-stdin'], () => argv => { stdin = argv['data-stdin']; });
-  assert.deepEqual([failures, stdin], [[], true]);
+  const good = path.join(directory, 'good.json'), broken = path.join(directory, 'broken.json');
+  fs.writeFileSync(good, '{"state":"2"}');
+  fs.writeFileSync(broken, '{"state":');
+  const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+  t.after(() => Object.defineProperty(process, 'stdin', stdin));
+  const bulk = async (...args) => {
+    const f = fixture(), failures = [], fd = fs.openSync(good);
+    Object.defineProperty(process, 'stdin', { value: { fd }, configurable: true });
+    await yargs(['records', 'bulk', '--table', 'incident', '--query', 'priority=1', ...args]).strictOptions()
+      .command(recordsCmd(handler => argv => handler(argv, f.app))).fail(message => failures.push(message)).parse().catch(error => failures.push(error.message));
+    fs.closeSync(fd);
+    return { failures, data: f.data, writes: f.writes, reads: f.reads };
+  };
+  const { message } = await fixture().run({ field: undefined }).catch(error => error);
+  assert.deepEqual(message.match(/--[a-z-]+/g), ['--set', '--data-file', '--data-stdin']);
+  for (const args of [['--set', '{"state":"2"}'], ['--data-file', good], ['--data-stdin']]) {
+    const preview = await bulk(...args);
+    assert.deepEqual([preview.failures, preview.data.set, preview.data.dry_run, preview.writes], [[], { state: '2' }, true, []], args.join(' '));
+    const write = await bulk(...args, '--execute', '--force');
+    assert.deepEqual([write.failures, write.data.updated, write.writes.length], [[], 2, 2], args.join(' '));
+  }
+  const one = 'Supply only one of --set, --data-file or --data-stdin. No records updated.';
+  for (const [args, failure] of [
+    [['--data-file', broken], /^Invalid JSON/],
+    [['--data-file', path.join(directory, 'missing.json')], /ENOENT/],
+    [['--set', '{"priority":"1"}', '--data-file', good], one],
+    [['--set', '{"priority":"1"}', '--data-stdin'], one],
+    [['--data-file', good, '--data-stdin'], one],
+  ]) {
+    const refused = await bulk(...args, '--execute', '--force');
+    assert.deepEqual([refused.failures.length, refused.writes, refused.reads], [1, [], []], args.join(' '));
+    if (failure === one) assert.equal(refused.failures[0], one); else assert.match(refused.failures[0], failure);
+  }
 });

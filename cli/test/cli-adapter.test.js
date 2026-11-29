@@ -57,7 +57,8 @@ describe('local CLI adapter', () => {
         command: 'groups [subcommand]', builder: (y) => y.option('scope', { type: 'string' }).option('limit', { type: 'number', global: false })
           .command({ command: 'list [name]', builder: (y) => y.option('columns', { type: 'string', alias: 'c' }).option('old', { type: 'string', hidden: true }), handler: (argv) => seen.push(argv) })
           .command({ command: 'sync', builder: (y) => y.strict(), handler: (argv) => seen.push(argv) })
-          .command({ command: 'legacy', hidden: true, handler: (argv) => seen.push(argv) }),
+          .command({ command: 'legacy', hidden: true, handler: (argv) => seen.push(argv) })
+          .command({ command: '<name> logs', handler: (argv) => seen.push(argv) }),
         handler: (argv) => seen.push(argv),
       }).command({
         command: 'audit <table>', defaultPositionals: true, handler: (argv) => seen.push(argv),
@@ -73,7 +74,7 @@ describe('local CLI adapter', () => {
         [['groups', 'list', '-z'], 'Unknown option: -z. This command takes [name], --columns.'],
         [['groups', 'list', '--no-group'], 'Unknown option: --no-group. This command takes [name], --columns.'],
         [['groups', '--group', 'x'], 'Unknown option: --group. This command takes list, sync, --scope, --limit.'],
-        [['audit', 'x', '--group', 'x'], 'Unknown option: --group. This command takes <table>, --field.'],
+        [['audit', 'x', '--group', 'x'], 'Unknown option: --group. This command takes <table>, enable, --field.'],
         [['version', '--group', 'x'], 'Unknown option: --group'],
         [['--group', 'x'], 'Unknown option: --group. This command takes groups, audit, version, --json.'],
         [['version', '-q', 'x'], 'Option -q (--query) is not supported by this command.'],

@@ -21,7 +21,7 @@ echo ""
 echo "1. Creating deployment change request..."
 CHANGE=$(jsn changes create \
   --description "Production deployment v${VERSION:-1.0.0}" \
-  -f risk=medium \
+  -f risk=3 \
   --json)
 
 CHANGE_NUMBER=$(echo "$CHANGE" | jq -r '.number')

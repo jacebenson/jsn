@@ -286,8 +286,8 @@ export class LocalCLI {
       if (opts.validate !== false && !Object.hasOwn(defs, key) && (path.some(node => node.strict) || this.strictOpts && !UNDECLARED_OK.has(key))) {
         const typed = parsed.tokens.find(token => token.name === key).rawName;
         const { definition, children, options: own } = path.at(-1) || this.root;
-        const subcommands = definition.defaultPositionals ? [] : children.filter(child => !child.definition.hidden).map(child => child.name);
-        const takes = [...(subcommands.length ? subcommands : definition.command.trim().split(/\s+/).slice(1)), ...[...own.values()].filter(spec => !spec.hidden).map(spec => `--${spec.name}`)];
+        const subcommands = children.filter(child => !child.definition.hidden && !positionSpec(child.name).length).map(child => child.name);
+        const takes = [...(subcommands.length && !definition.defaultPositionals ? [] : definition.command.trim().split(/\s+/).slice(1)), ...subcommands, ...[...own.values()].filter(spec => !spec.hidden).map(spec => `--${spec.name}`)];
         this._fail(`Unknown option: ${typed}${takes.length ? `. This command takes ${takes.join(', ')}.` : ''}`);
         return null;
       }

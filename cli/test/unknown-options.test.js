@@ -18,11 +18,13 @@ test('public executable refuses an undeclared option with zero requests', async 
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-unknown-options-')));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const requests = [];
-  const server = http.createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
-    const row = { sys_id: '1'.repeat(32), number: 'INC0000001', name: 'fixture', user_name: 'fixture' };
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push(`${req.method} ${req.url}${body && ` ${body}`}`);
+    const row = { sys_id: '1'.repeat(32), number: 'INC0000001', name: 'fixture', user_name: 'fixture', super_class: '' };
     res.setHeader('Content-Type', 'application/json');
-    req.resume().on('end', () => res.end(JSON.stringify({ result: req.method === 'GET' ? [row] : row })));
+    res.end(JSON.stringify({ result: req.method === 'GET' ? [row] : row }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -59,5 +61,6 @@ test('public executable refuses an undeclared option with zero requests', async 
   assert.ok(list.requests.some(request => request.startsWith('GET /api/now/table/sys_user_grmember')), 'the same fixture serves the command without the option');
 
   const hint = JSON.parse((await run(['properties', 'list', '--limit', '1', '--verbose'])).stdout).breadcrumbs.find(crumb => crumb.action === 'create').cmd;
-  assert.doesNotMatch(JSON.parse((await run(hint.split(' ').slice(1))).stdout).error, /^Unknown option/, hint);
+  const create = await run(hint.split(' ').slice(1));
+  assert.ok(create.requests.includes('POST /api/now/table/sys_properties {"name":"value"}'), `${hint} sent ${create.requests}`);
 });
