@@ -40,6 +40,7 @@
 
 import fs from 'node:fs';
 import { AppError, errUsage } from './errors.js';
+import { projectRecords } from './app-install-unit.js';
 import { PROJECT_ERROR_CODE } from './app-project.js';
 import { loadHierarchy } from './table-behavior.js';
 
@@ -315,7 +316,12 @@ function unknownField(record, label, name, table, columns) {
  */
 export function checkRecordsAgainstSchema(project, schema, { rejected = [] } = {}) {
   const errors = [];
-  const records = Array.isArray(project?.records) ? project.records : [];
+  // A grouped child is a record the package installs, so its fields are checked
+  // exactly like a top-level record's. Iterating only project.records let a
+  // child field typo (fields.visibile) reach the package: the installer ignores
+  // an element that is not a column, so the deploy looked successful and the
+  // value was silently dropped.
+  const records = projectRecords(project);
   const instanceTables = isPlainObject(schema?.tables) ? schema.tables : {};
   const { tables, packageTables } = mergePackageTables(instanceTables, packageTablesFor(records));
   const hierarchy = isPlainObject(schema?.hierarchy) ? schema.hierarchy : {};

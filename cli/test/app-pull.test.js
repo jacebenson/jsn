@@ -870,6 +870,107 @@ test('a file that claims a child which cannot be grouped keeps it in its own fil
   assert.equal(Object.hasOwn(JSON.parse(plan.files.get('records/sys_ui_policy/policy.json')), 'children'), false);
 });
 
+// ── destination reservation (#763, #764) ────────────────────────────────
+//
+// A pull writes files into a project that already has intent on disk. Two
+// destinations must never be taken by a derived name: a tombstone's
+// `<slug>.deleted.json`, and a code path another record already authored.
+
+test('a live record named like a tombstone does not take the tombstone path', async (t) => {
+  const dir = tempDir(t, 'tombstone-name');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  const tombstoneFile = path.join(dir, 'records', 'sys_script_include', 'DemoUtils.deleted.json');
+  fs.mkdirSync(path.dirname(tombstoneFile), { recursive: true });
+  fs.writeFileSync(tombstoneFile, `${JSON.stringify({
+    sys_id: INCLUDE, table: 'sys_script_include', deleted: true, name: 'DemoUtils',
+  }, null, 2)}\n`);
+
+  // The instance still holds a live record whose name derives exactly the
+  // tombstone's file stem. Writing it back unchanged would replace the committed
+  // delete with a record, so the live record is the one that moves.
+  const model = await pullApplication(instanceOf([
+    { table: 'sys_script_include', sys_id: SECOND, fields: { name: 'DemoUtils.deleted' } },
+  ]), 'x_1_demo');
+  const tombstones = readProjectTombstones(dir);
+  const grouping = readProjectGrouping(dir);
+  const plan = planProjectFiles(model, { backend: 'package', tombstones, grouping });
+
+  assert.equal(plan.files.has('records/sys_script_include/DemoUtils.deleted.json'), false,
+    'the tombstone path is never a plan destination');
+  const live = [...plan.files.keys()].filter(location => location.startsWith('records/sys_script_include/'));
+  assert.equal(live.length, 1, JSON.stringify(live));
+  assert.match(live[0], /^records\/sys_script_include\/DemoUtils\.deleted-[0-9a-f]{8}\.json$/);
+
+  applyProjectPlan(dir, plan, { force: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(tombstoneFile, 'utf8')), {
+    sys_id: INCLUDE, table: 'sys_script_include', deleted: true, name: 'DemoUtils',
+  }, 'the delete intent is still on disk');
+});
+
+test('a generated code path never overwrites an authored one', async (t) => {
+  const dir = tempDir(t, 'code-reservation');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  const authored = 'code/sys_script_include/DemoUtils.script.js';
+  fs.mkdirSync(path.join(dir, 'code', 'sys_script_include'), { recursive: true });
+  fs.writeFileSync(path.join(dir, authored), '// authored by the helper record\n');
+  writeRecord(dir, 'sys_script_include', 'helper', {
+    sys_id: INCLUDE,
+    table: 'sys_script_include',
+    fields: { name: 'Helper' },
+    code: { script: authored },
+  });
+
+  // This record's derived name is also DemoUtils, so its generated code path is
+  // the authored one. The reservation makes the generated file move instead of
+  // replacing the helper's script.
+  const model = await pullApplication(instanceOf([
+    { table: 'sys_script_include', sys_id: SECOND, fields: { name: 'DemoUtils', script: '// generated' } },
+  ]), 'x_1_demo');
+  const grouping = readProjectGrouping(dir);
+  const plan = planProjectFiles(model, { backend: 'package', grouping });
+
+  assert.equal(plan.files.has(authored), false, 'the authored path is not rewritten');
+  assert.equal(fs.readFileSync(path.join(dir, authored), 'utf8'), '// authored by the helper record\n');
+  const generated = [...plan.files.keys()].filter(location => location.startsWith('code/sys_script_include/'));
+  assert.deepEqual(generated, [`code/sys_script_include/DemoUtils-${SECOND.slice(0, 8)}.script.js`]);
+  assert.equal(plan.files.get(generated[0]), '// generated');
+});
+
+test('a .js parent keeps its children through pull', async (t) => {
+  const dir = tempDir(t, 'single-file-group');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  const file = path.join(dir, 'records', 'sys_ui_policy', 'policy.js');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    'export default {',
+    `  sys_id: '${POLICY}',`,
+    "  table: 'sys_ui_policy',",
+    "  fields: { short_description: 'Demo policy', table: 'incident' },",
+    '  children: [',
+    '    {',
+    `      sys_id: '${ACTION_A}',`,
+    "      table: 'sys_ui_policy_action',",
+    "      fields: { field: 'priority', ui_policy: '" + POLICY + "', visible: 'true' },",
+    '    },',
+    '  ],',
+    '};',
+    '',
+  ].join('\n'));
+
+  const { plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'true')]);
+  assert.deepEqual([...plan.files.keys()], ['records/sys_ui_policy/policy.js'],
+    'the parent stays a single-file record; the child is written into it');
+  assert.deepEqual(plan.grouping.grouped, [
+    { file: 'records/sys_ui_policy/policy.js', table: 'sys_ui_policy', sys_id: POLICY, children: 1 },
+  ]);
+
+  applyProjectPlan(dir, plan, { force: true });
+  const project = readAppProject(dir);
+  assert.equal(project.records.length, 1);
+  assert.deepEqual(project.records[0].children.map(child => child.sys_id), [ACTION_A]);
+  assert.equal(project.records[0].file, 'records/sys_ui_policy/policy.js');
+});
+
 // ── the command ─────────────────────────────────────────────────────────
 
 async function runPull(args, app) {

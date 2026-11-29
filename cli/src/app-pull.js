@@ -64,6 +64,7 @@ import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError, errAPI, errUsage } from './errors.js';
 import { APP_PROJECT_VERSION, isTombstoneFile, readAppProject, tombstoneKey } from './app-project.js';
+import { extractRecordSource } from './app-record-js.js';
 import { childPlacement } from './app-install-unit.js';
 import { appYamlText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
@@ -578,6 +579,24 @@ export function planProjectFiles(model, {
     taken.add(parent.stem.toLowerCase());
   }
 
+  // A tombstone's file name is a destination of its own:
+  // records/<table>/<slug>.deleted.json. A live record whose derived slug is
+  // exactly that stem (a record genuinely named "DemoUtils.deleted") would
+  // write over the tombstone and silently erase the delete intent, so every
+  // tombstone stem is reserved before any live slug is allocated and the live
+  // record is the one that takes a different name.
+  for (const tombstone of tombstones.values()) {
+    const taken = used.get(tombstone.table) ?? new Set();
+    used.set(tombstone.table, taken);
+    taken.add(tombstoneStem(tombstone).toLowerCase());
+  }
+
+  // Authored code paths are layout owned by the record that names them. Every
+  // one in the project is reserved before a generated path is allocated, so a
+  // generated `code/<table>/<slug>.<field>.js` can never replace a script
+  // another record already points at (the later write would win, silently).
+  const authoredPaths = grouping?.codePaths instanceof Map ? grouping.codePaths : new Map();
+
   for (const record of ordered) {
     const identity = recordIdentity(record);
     // A grouped child is written into its parent's file below, never as a file
@@ -590,11 +609,22 @@ export function planProjectFiles(model, {
 
     const code = {};
     const authoredCode = authoredCodePaths(parent);
+    // A `.js` parent's body is layout too: when the field it names still holds
+    // exactly that text, the pull writes the field back as the same inline
+    // declaration, so the file stays a single-file record instead of growing a
+    // lifted copy of its own body.
+    const claim = parent?.extension === '.js' ? bodyClaim(parent.document) : null;
+    // An empty body cannot satisfy an identifier claim (the reader refuses that
+    // file), so a claim only keeps the body when there is one.
+    const keepsBody = claim !== null && parent.body !== ''
+      && typeof record.code[claim.field] === 'string'
+      && record.code[claim.field] === parent.body;
     for (const element of Object.keys(record.code).sort()) {
+      if (keepsBody && element === claim.field) continue;
       // A code path the project already names is layout too: keeping it is what
       // makes a grouped parent's file byte-identical after a pull.
       const authored = authoredCode[element];
-      const location = authored ?? `code/${record.table}/${slug}.${element}.js`;
+      const location = authored ?? allocateCodePath(record, slug, element, files, authoredPaths);
       files.set(location, record.code[element]);
       code[element] = location;
     }
@@ -611,11 +641,14 @@ export function planProjectFiles(model, {
       sys_id: record.sys_id,
       table: record.table,
       fields: sortedObject(record.fields),
+      ...(keepsBody ? { [claim.field]: claim.name } : {}),
       ...(Object.keys(code).length ? { code: sortedObject(code) } : {}),
       ...(children.length ? { children } : {}),
     };
     const location = parent ? parent.file : `records/${record.table}/${slug}.json`;
-    files.set(location, `${JSON.stringify(document, null, 2)}\n`);
+    files.set(location, parent?.extension === '.js'
+      ? singleFileRecordText(parent, document, keepsBody ? claim : null)
+      : `${JSON.stringify(document, null, 2)}\n`);
   }
 
   const manifest = {
@@ -678,6 +711,94 @@ function authoredCodePaths(parent) {
   return paths;
 }
 
+/** The `<slug>.deleted` stem a tombstone's file name reserves in its table. */
+function tombstoneStem(tombstone) {
+  const name = path.basename(String(tombstone?.file ?? ''));
+  return name.endsWith('.json') ? name.slice(0, -'.json'.length) : name;
+}
+
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/**
+ * The code field a `.js` record's body is attributed to, from its metadata.
+ *
+ * A single-file record ships its body through `script: Ident` or
+ * `code.<field>: Ident` — a bare declaration name. A path is not a claim: it
+ * names a file the pull may keep pointing at, never the body above `export
+ * default`.
+ *
+ * @returns {{field: string, name: string}|null}
+ */
+function bodyClaim(document) {
+  if (typeof document?.script === 'string' && IDENTIFIER.test(document.script)) {
+    return { field: 'script', name: document.script };
+  }
+  const code = document?.code;
+  if (!code || typeof code !== 'object' || Array.isArray(code)) return null;
+  for (const [field, value] of Object.entries(code)) {
+    if (typeof value === 'string' && IDENTIFIER.test(value)) return { field, name: value };
+  }
+  return null;
+}
+
+/**
+ * A generated code path no other record owns.
+ *
+ * `code/<table>/<slug>.<field>.js` is also a name an authored record may
+ * already use. The reservation map holds every authored path, so a generated
+ * one moves to `<slug>-<sys_id8>` (then the full id) instead of replacing a
+ * script the pull does not own.
+ */
+function allocateCodePath(record, slug, element, files, authoredPaths) {
+  const identity = recordIdentity(record);
+  for (const base of [slug, `${slug}-${record.sys_id.slice(0, 8)}`, `${slug}-${record.sys_id}`]) {
+    const candidate = `code/${record.table}/${base}.${element}.js`;
+    const owner = authoredPaths.get(candidate.toLowerCase());
+    // `files` catches a path an earlier record already wrote this plan; the
+    // reservation catches one a record later in the order authored.
+    if (!files.has(candidate) && (!owner || owner === identity)) return candidate;
+  }
+  throw new AppError('duplicate_slug',
+    `Two records in ${record.table} resolve to the same code file `
+    + `(code/${record.table}/${slug}.${element}.js) and the same identity. Nothing was written.`);
+}
+
+/** A JS literal for record metadata, indented to sit inside the default export. */
+function jsValue(value, indent) {
+  const pad = ' '.repeat(indent);
+  if (Array.isArray(value)) {
+    if (!value.length) return '[]';
+    return `[\n${value.map(item => `${pad}  ${jsValue(item, indent + 2)},`).join('\n')}\n${pad}]`;
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value);
+    if (!entries.length) return '{}';
+    return `{\n${entries.map(([key, item]) => (
+      `${pad}  ${JSON.stringify(key)}: ${jsValue(item, indent + 2)},`
+    )).join('\n')}\n${pad}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * A single-file `.js` record: the authored body, then the metadata.
+ *
+ * The body is kept byte for byte (extraction removed exactly one line ending
+ * before `export default`, so the same ending is restored). When `claim` is
+ * given, that field is written as the bare declaration name again, which is
+ * what makes the file a record the reader attributes its body to.
+ */
+function singleFileRecordText(parent, document, claim) {
+  const separator = String(parent.body ?? '').endsWith('\r\n') ? '\r\n' : '\n';
+  const body = parent.body ? `${parent.body}${separator}` : '';
+  const entries = Object.entries(document).map(([key, value]) => (
+    claim && key === claim.field && value === claim.name
+      ? `  ${JSON.stringify(key)}: ${claim.name},`
+      : `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`
+  ));
+  return `${body}export default {\n${entries.join('\n')}\n};\n`;
+}
+
 /** A record file whose `children` array is source layout, as the project states it. */
 function groupedFile(document) {
   const table = text(document.table).trim();
@@ -697,39 +818,102 @@ function groupedFile(document) {
 }
 
 /**
+ * One record file on disk, in the shape it was authored.
+ *
+ * A `.json` record parses as JSON; a `.js` record goes through the same
+ * parser the project reader uses (app-record-js.js), which keeps the script
+ * body and the metadata apart. A file that does not parse is skipped: this is
+ * pre-pull discovery, and `jsn app build` is where a broken file is reported.
+ *
+ * @returns {{document: object, extension: string, body: string|null}|null}
+ */
+function readRecordDocument(root, file) {
+  if (!file.startsWith('records/')) return null;
+  const extension = path.extname(file);
+  if (extension !== '.json' && extension !== '.js') return null;
+  let source;
+  try {
+    source = fs.readFileSync(path.join(root, file), 'utf8');
+  } catch {
+    return null;
+  }
+  if (extension === '.json') {
+    let document;
+    try {
+      document = JSON.parse(source);
+    } catch {
+      return null;
+    }
+    if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
+    return { document, extension, body: null };
+  }
+  const extracted = extractRecordSource(source);
+  if (!extracted.ok) return null;
+  return { document: extracted.metadata, extension, body: extracted.body };
+}
+
+/**
  * The grouping the project on disk already expresses: parent file → the
- * (table, sys_id) pairs it carries in `children`.
+ * (table, sys_id) pairs it carries in `children`, plus every authored code
+ * path.
  *
  * Best effort by design. This runs before the pull writes anything, and a
  * record file that does not parse is a local problem `jsn app build` reports in
- * full — not a reason to refuse a pull that would fix it. Only `.json` record
- * files are read: a `.js` record's body is not something the pull reproduces,
- * so its layout is left to the author.
+ * full — not a reason to refuse a pull that would fix it.
  *
- * @returns {{parents: Map<string, object>, children: Map<string, string>}}
+ * Both record shapes take part: a `.js` parent carries its `children` in the
+ * same default-export metadata as a `.json` one (the reader keeps the file's
+ * shape), so skipping it would flatten a grouped `.js` project into one file
+ * per record. The parser returns the metadata without executing the body.
+ *
+ * `codePaths` is a reservation map (`code/...` path, lowercased → owning
+ * `table/sys_id`) built from every record file, not only the parents: a
+ * generated code file must never replace a path another record already owns.
+ *
+ * @returns {{parents: Map<string, object>, children: Map<string, string>,
+ *   codePaths: Map<string, string>}}
  *   `parents` is keyed by project-relative file path, `children` by
  *   `table/sys_id` and pointing at the file that claims it.
  */
 export function readProjectGrouping(root) {
   const parents = new Map();
   const children = new Map();
+  const codePaths = new Map();
   for (const file of listProjectFiles(root)) {
-    if (!file.endsWith('.json')) continue;
-    let document;
-    try {
-      document = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
-    } catch {
-      continue;
+    const parsed = readRecordDocument(root, file);
+    if (!parsed) continue;
+    const table = text(parsed.document.table).trim();
+    const sysId = text(parsed.document.sys_id).trim();
+    if (table && sysId) {
+      const identity = `${table}/${sysId}`;
+      // `code.<field>` and the `script` sugar can both name a path. Only a
+      // project-relative `code/…` path can collide with a generated one.
+      const authored = [
+        ...Object.values(parsed.document.code ?? {}),
+        ...(typeof parsed.document.script === 'string' ? [parsed.document.script] : []),
+      ];
+      for (const value of authored) {
+        if (typeof value !== 'string' || !value.startsWith('code/')) continue;
+        // Two records naming one path is an invalid project; the project's own
+        // listing order decides the owner, so the reservation is never random.
+        if (!codePaths.has(value.toLowerCase())) codePaths.set(value.toLowerCase(), identity);
+      }
     }
-    if (!document || typeof document !== 'object' || Array.isArray(document)) continue;
-    const grouped = groupedFile(document);
+    const grouped = groupedFile(parsed.document);
     if (!grouped || !grouped.children.length) continue;
     // A grouping only reproduces its own file when the file is the record's own
     // slot in the project. A file under another table's directory is an invalid
     // project the reader refuses; the pull does not build on it.
-    const stem = path.basename(file).slice(0, -'.json'.length);
-    if (file !== `records/${grouped.table}/${stem}.json`) continue;
-    parents.set(file, { file, stem, document, ...grouped });
+    const stem = path.basename(file).slice(0, -parsed.extension.length);
+    if (file !== `records/${grouped.table}/${stem}${parsed.extension}`) continue;
+    parents.set(file, {
+      file,
+      stem,
+      extension: parsed.extension,
+      document: parsed.document,
+      body: parsed.body,
+      ...grouped,
+    });
     for (const child of grouped.children) {
       const identity = `${child.table}/${child.sys_id}`;
       // Two files claiming one child is an invalid project; the project's own
@@ -737,7 +921,7 @@ export function readProjectGrouping(root) {
       if (!children.has(identity)) children.set(identity, file);
     }
   }
-  return { parents, children };
+  return { parents, children, codePaths };
 }
 
 /**
@@ -775,7 +959,15 @@ function resolveGrouping(grouping, byIdentity) {
     // The instance no longer has the parent: its file is removed like any other
     // record the application no longer has, and the children are not grouped.
     if (!record) continue;
-    const planned = { file: parent.file, stem: parent.stem, document: parent.document, record, children: [] };
+    const planned = {
+      file: parent.file,
+      stem: parent.stem,
+      extension: parent.extension,
+      document: parent.document,
+      body: parent.body,
+      record,
+      children: [],
+    };
     for (const child of parent.children) {
       const identity = `${child.table}/${child.sys_id}`;
       // One child belongs to one file. Two files claiming it is an invalid

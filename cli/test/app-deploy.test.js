@@ -160,6 +160,11 @@ function fakeTransport({
   // request. Recorded as SCHEMA, not READ: the readback assertions below count
   // only the reads that verify the install.
   sdk.listStrict = async (table, params) => {
+    if (table !== 'sys_db_object' && table !== 'sys_dictionary') {
+      // A strict identity read (tombstone presence) goes through the same
+      // instance model as the lenient ones, and is recorded as a READ.
+      return sdk.list(table, params);
+    }
     calls.push({ method: 'SCHEMA', table });
     if (table === 'sys_db_object') {
       const name = String(params?.get('sysparm_query') || '').replace(/^name=/, '');
@@ -1385,6 +1390,77 @@ test('an unreadable pre-install row makes the delete unverified, never verified'
   assert.match(report.deletes.unverified[0], /presence before the install was not observable/);
 });
 
+test('a malformed post-install tombstone read is unverified, never a verified delete', async t => {
+  // The row was there before the install and the delete member was accepted.
+  // The readback then answers with a 200 body that carries no result array — an
+  // HTML page, an error envelope, anything but a Table API answer. The lenient
+  // seam turns that into "no rows", which would let a malformed read prove a
+  // delete: only a well-formed empty result may.
+  const project = projectWithDelete(t);
+  const instance = installedInstance(project);
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  let uploaded = false;
+  const transport = fakeTransport({
+    instance,
+    afterUpload: (target) => {
+      uploaded = true;
+      delete target.records[`sys_script_include/${GONE_SYS_ID}`];
+    },
+  });
+  const inner = transport.sdk.listStrict;
+  transport.sdk.listStrict = async (table, params) => {
+    if (uploaded && table === 'sys_script_include') return { result: [] };
+    return inner(table, params);
+  };
+
+  const report = await deploy(project, transport);
+  assert.equal(report.deletes.verified, 0, 'a malformed answer must not count as a proved delete');
+  assert.equal(report.deletes.total, 1);
+  assert.equal(report.deletes.unverified.length, 1);
+  assert.match(report.deletes.unverified[0], /could not be read back after the install/);
+  assert.match(report.deletes.unverified[0], /Malformed table response/);
+});
+
+test('a 403 on one tombstone read still reports the other delete and the install', async t => {
+  const OTHER_SYS_ID = 'e'.repeat(32);
+  const project = projectWithDelete(t, {
+    tombstones: {
+      'sys_script_include/laptop-utils': tombstoneMetadata({ sys_id: GONE_SYS_ID, name: 'LaptopUtils' }),
+      'sys_script_include/other-helper': tombstoneMetadata({ sys_id: OTHER_SYS_ID, name: 'OtherHelper' }),
+    },
+  });
+  const instance = installedInstance(project);
+  instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID };
+  instance.records[`sys_script_include/${OTHER_SYS_ID}`] = { sys_id: OTHER_SYS_ID };
+  let uploaded = false;
+  const transport = fakeTransport({
+    instance,
+    // The install applies both deletes; only the readback of one is refused.
+    afterUpload: (target) => {
+      uploaded = true;
+      delete target.records[`sys_script_include/${GONE_SYS_ID}`];
+      delete target.records[`sys_script_include/${OTHER_SYS_ID}`];
+    },
+  });
+  const inner = transport.sdk.listStrict;
+  transport.sdk.listStrict = async (table, params) => {
+    if (uploaded && String(params?.get('sysparm_query')) === `sys_id=${GONE_SYS_ID}`) {
+      throw Object.assign(new Error('403 Forbidden'), { status: 403 });
+    }
+    return inner(table, params);
+  };
+
+  // One unreadable tombstone is that tombstone's problem: the deploy keeps the
+  // other verdict and the install report instead of throwing out of the loop.
+  const report = await deploy(project, transport);
+  assert.equal(report.records.verified, report.records.total, 'the install report survives');
+  assert.equal(report.deletes.verified, 1, 'the readable tombstone is still proved');
+  assert.equal(report.deletes.total, 2);
+  assert.equal(report.deletes.unverified.length, 1);
+  assert.match(report.deletes.unverified[0], new RegExp(GONE_SYS_ID));
+  assert.match(report.deletes.unverified[0], /403 Forbidden/);
+});
+
 test('a delete the instance did not apply fails the deploy and names the row', async t => {
   const project = projectWithDelete(t);
   const instance = installedInstance(project);
@@ -1567,4 +1643,37 @@ test('a plan and a deploy count a grouped child as a record', async t => {
   assert.equal(deployed.records.total, total);
   assert.equal(deployed.records.verified, total);
 
+});
+
+test('a grouped child field missing from the dictionary is refused before upload', async t => {
+  const POLICY_ID = 'e'.repeat(32);
+  const ACTION_ID = 'f'.repeat(32);
+  // `visibile` is the typo the installer ignores: a child carried inside the
+  // parent's payload is still a record, so its fields are checked against
+  // sys_dictionary exactly like a top-level record's.
+  const project = projectFor(t, {
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{
+          sys_id: ACTION_ID,
+          table: 'sys_ui_policy_action',
+          fields: { field: 'priority', ui_policy: POLICY_ID, visibile: 'true' },
+        }],
+      },
+    },
+  });
+
+  const transport = fakeTransport({});
+  await assert.rejects(deploy(project, transport), error => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /fields\.visibile is not a column on sys_ui_policy_action/);
+    assert.match(error.message, /did you mean "visible"\?/);
+    assert.match(error.message, /records\/sys_ui_policy\/policy\.json/);
+    return true;
+  });
+  assert.equal(transport.calls.some(call => call.method === 'POST'), false,
+    'a refused field check never reaches the upload processor');
 });

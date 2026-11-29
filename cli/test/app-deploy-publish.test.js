@@ -373,6 +373,46 @@ test('a flow that stays a draft and a failed action report partial, exit non-zer
   assert.match(summary, new RegExp(`stayed draft sys_hub_action_type_definition/${ACTION_A} Send Email — Action has no published version`));
 });
 
+test('a publisher failure stays on a row the readback still calls published', async t => {
+  const project = designerProject(t);
+  const instance = installedInstance(project);
+  // The action was published by an earlier deploy, so it kept its
+  // master_snapshot; the endpoint reports this activation failed for it. The
+  // readback is the verdict, but it does not acquit the publisher: the reason
+  // must still name the failure instead of vanishing behind "published".
+  markPublished(instance, 'sys_hub_action_type_definition', ACTION_A);
+  const transport = fakeTransport({
+    instance,
+    activation: {
+      status: 207,
+      body: activationBody([
+        { sys_id: FLOW_A, status: 'success', message: 'Published successfully' },
+        { sys_id: FLOW_B, status: 'success', message: 'Published successfully' },
+        { sys_id: ACTION_A, status: 'error', errorMessage: 'Action could not compile' },
+      ]),
+    },
+  });
+
+  let reported = null;
+  const app = commandApp(transport);
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  const previous = process.exitCode;
+  try {
+    process.exitCode = undefined;
+    await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
+  } finally {
+    process.exitCode = previous;
+  }
+
+  const activation = reported.data.activation;
+  const byId = Object.fromEntries(activation.outcomes.map(item => [item.sys_id, item]));
+  assert.equal(byId[ACTION_A].outcome, 'published', 'the readback still decides the outcome');
+  assert.match(byId[ACTION_A].reason, /Action could not compile/,
+    'the publisher failure is not dropped because an older snapshot exists');
+  assert.match(byId[ACTION_A].reason, /still carries a published definition/);
+  assert.equal(activation.published, 1, 'only the row with an old snapshot reads as published');
+});
+
 test('an activation endpoint failure is its own verdict, not an install failure', async t => {
   const project = designerProject(t);
   const instance = installedInstance(project);

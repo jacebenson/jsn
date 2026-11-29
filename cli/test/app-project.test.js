@@ -1122,6 +1122,42 @@ test('jsn app remove turns a .js record into a tombstone too', (t) => {
   assert.deepEqual(project.tombstones.map(tombstone => tombstone.sys_id), [SYS_ID_A]);
 });
 
+test('jsn app remove refuses a grouped parent, names its children and writes nothing', (t) => {
+  const POLICY_ID = 'f'.repeat(32);
+  const ACTION_ID = 'e'.repeat(32);
+  const root = writeAppProject(t, happyProjectSpec({
+    records: {
+      'sys_ui_policy/policy': {
+        sys_id: POLICY_ID,
+        table: 'sys_ui_policy',
+        fields: { short_description: 'Demo policy' },
+        children: [{
+          sys_id: ACTION_ID,
+          table: 'sys_ui_policy_action',
+          fields: { field: 'priority', ui_policy: POLICY_ID, visible: 'true' },
+        }],
+      },
+    },
+  }));
+  const before = recordsSnapshot(root);
+
+  const run = spawnSync(process.execPath, [CLI, 'app', 'remove', 'sys_ui_policy/policy', '--dir', root, '--json'],
+    { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  assert.equal(run.status, 2, `stdout: ${run.stdout}\nstderr: ${run.stderr}`);
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.ok, false);
+  assert.equal(envelope.code, 'usage_error');
+  // Removing the parent file would discard the child's identity: the next build
+  // would omit it without deleting its row, so the removal is refused instead.
+  assert.match(envelope.error, /sys_ui_policy\/policy groups 1 child record/);
+  assert.match(envelope.error, new RegExp(`sys_ui_policy_action/${ACTION_ID}`));
+  assert.match(envelope.hint, /Remove or ungroup the children first/);
+  assert.match(envelope.hint, /Nothing was written/);
+  assert.deepEqual(recordsSnapshot(root), before, 'a refused remove writes nothing');
+  assert.equal(fs.existsSync(path.join(root, 'records', 'sys_ui_policy', 'policy.deleted.json')), false,
+    'no tombstone is invented');
+});
+
 test('jsn app remove refuses an unknown record, an existing tombstone or a malformed target with exit 2', (t) => {
   const root = writeAppProject(t, happyProjectSpec({
     tombstones: {

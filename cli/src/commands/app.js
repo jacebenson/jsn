@@ -99,7 +99,12 @@ function schemaChecks(outcome, { source, file } = {}) {
  * @returns {Promise<object>} a versioned schema document
  */
 async function readBuildSchema(app, records, onFailure = 'Record fields were not validated, so nothing was built.') {
-  const tables = [...new Set(records.map(record => record.table))].sort();
+  // A grouped child installs too: its table is part of the dictionary read, or
+  // the field check would refuse the child as a table the schema never loaded.
+  const tables = [...new Set(records.flatMap(record => [
+    record.table,
+    ...(record.children ?? []).map(child => child.table),
+  ]))].sort();
   try {
     return await readInstanceSchema(app.sdk, tables);
   } catch (error) {
@@ -922,6 +927,26 @@ export function appCmd(wrap) {
           }
 
           const relativeTombstone = `records/${table}/${slug}${TOMBSTONE_EXTENSION}`;
+          // A parent record file is the only place its grouped children exist
+          // in the project. Unlinking it and writing a tombstone for the parent
+          // alone would silently drop those identities: the next build would
+          // omit them without deleting their rows, so they would survive as
+          // unmanaged records nobody asked for. Refuse instead of inventing a
+          // tombstone per child — a delete is a decision, not a side effect.
+          const children = Array.isArray(record.children) ? record.children : [];
+          if (children.length) {
+            const named = children.map(child => {
+              const childName = typeof child.fields?.name === 'string' ? child.fields.name.trim() : '';
+              return `${child.table}/${child.sys_id}${childName ? ` (${childName})` : ''}`;
+            }).join(', ');
+            throw errUsageHint(
+              `${table}/${slug} groups ${children.length} child record(s): ${named}. `
+              + 'Removing the parent would tombstone only the parent and silently drop the children '
+              + 'from the next build, leaving their rows on the instance.',
+              'Remove or ungroup the children first (edit the record file), then remove the parent. '
+              + 'Nothing was written.');
+          }
+
           const tombstonePath = path.join(project.root, relativeTombstone);
           const name = typeof record.fields.name === 'string' && record.fields.name.trim() ? record.fields.name : '';
           const tombstone = {

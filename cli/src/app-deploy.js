@@ -311,23 +311,54 @@ function compareField({ table, sysId, field, actual }) {
     + `instance has ${JSON.stringify(difference.instance_value)}`;
 }
 
-/**
- * Fetch one row by sys_id with raw (not display) values, and the set of columns
- * the table actually returned (a column that does not exist is absent, not empty).
- */
-export async function readRow(sdk, table, sysId, fieldNames) {
-  const found = await sdk.list(table, new URLSearchParams({
+/** The query one identity read sends, shared by the lenient and strict reads. */
+function rowQuery(sysId, fieldNames) {
+  return new URLSearchParams({
     sysparm_query: `sys_id=${sysId}`,
     sysparm_fields: fieldNames.join(','),
     sysparm_limit: '1',
     sysparm_display_value: 'false',
-  }));
+  });
+}
+
+/**
+ * Fetch one row by sys_id with raw (not display) values, and the set of columns
+ * the table actually returned (a column that does not exist is absent, not empty).
+ *
+ * The lenient seam is deliberate for the record readback: there a short answer
+ * is compared against the record count and reported as a disagreement. A
+ * tombstone is different — "no rows" *is* the evidence — so it reads through
+ * readRowStrict instead.
+ */
+export async function readRow(sdk, table, sysId, fieldNames) {
+  const found = await sdk.list(table, rowQuery(sysId, fieldNames));
   const rows = Array.isArray(found) ? found : [];
   // A table that does not carry a column omits it from the row, so the payload's
   // value was never stored anywhere to read back. Report what came back and let
   // the comparison skip the rest instead of demanding an impossible match.
   const present = new Set(rows.length ? Object.keys(rows[0]) : []);
   return { rows, present };
+}
+
+/**
+ * Fetch one row by sys_id and fail closed on a malformed answer.
+ *
+ * The lenient `list` seam turns any body without a `result` array into `[]`,
+ * which is indistinguishable from "the row is gone". For a tombstone that
+ * leniency would let a 200-with-HTML page or an error envelope prove a delete
+ * that never happened: only a well-formed empty result may prove absence. The
+ * strict seam throws on a malformed envelope, and the Array check covers a
+ * seam (a fake, an older client) that hands back the wrong shape instead.
+ */
+export async function readRowStrict(sdk, table, sysId, fieldNames) {
+  const found = await sdk.listStrict(table, rowQuery(sysId, fieldNames));
+  if (!Array.isArray(found)) {
+    const error = new Error(`Malformed table response for ${table}: expected a result array`);
+    error.code = 'malformed_response';
+    throw error;
+  }
+  const present = new Set(found.length ? Object.keys(found[0]) : []);
+  return { rows: found, present };
 }
 
 /**
@@ -353,9 +384,11 @@ export async function readDeletePresence(sdk, project) {
   for (const tombstone of packagedDeletes(project)) {
     const key = `${tombstone.table}/${tombstone.sys_id}`;
     try {
-      const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+      const read = await readRowStrict(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
       presence.set(key, read.rows.length === 0 ? 'absent' : 'present');
     } catch {
+      // A failed or malformed read is not an absence: the row may be there and
+      // invisible. `checkDeletes` refuses to count those as a delete.
       presence.set(key, 'unknown');
     }
   }
@@ -378,9 +411,20 @@ async function checkDeletes({ sdk, project, before }) {
 
   for (const tombstone of tombstones) {
     const label = `${tombstone.table}/${tombstone.sys_id}`;
-    // `readRow` asks for sys_id only: the row's fields are irrelevant once it
-    // must not exist.
-    const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+    // `readRowStrict` asks for sys_id only (the row's fields are irrelevant
+    // once it must not exist), and fails closed on a malformed answer. One
+    // tombstone the account cannot read is that tombstone's problem: the loop
+    // records it as unverified and keeps judging the rest, so a single 403
+    // cannot discard the other results or the install report around them.
+    let read;
+    try {
+      read = await readRowStrict(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+    } catch (error) {
+      const detail = String(error?.message || error).split('\n')[0].trim();
+      unverified.push(`${label}: the row could not be read back after the install (${detail}), `
+        + 'so this deploy cannot claim the deletion');
+      continue;
+    }
     if (read.rows.length > 0) {
       mismatches.push(`${label}: the package deletes this row `
         + `(records/${tombstone.table}/${tombstone.slug}.deleted.json), but the instance still holds `
@@ -680,6 +724,18 @@ export async function activatePackagedDesignerRecords(sdk, project, options = {}
       else if (!succeeded) {
         reason = `${reportedReason || `the publisher reported "${reported || 'no status'}"`}; ${reason}`;
       }
+    } else if (callError) {
+      // A row can already carry a snapshot from an earlier deploy (an upgraded
+      // action keeps its old master_snapshot). The readback is still the
+      // verdict, but it does not acquit this call: the failure that stopped the
+      // publisher belongs on the item, or a published-looking row would hide it.
+      reason = `activation call failed: ${callError}; the row still carries a published definition`;
+    } else if (result && !succeeded) {
+      // Same rule for a per-item complaint: the publisher said it did not
+      // publish this one, and the readback showing an older snapshot does not
+      // make that answer disappear.
+      reason = `${reportedReason || `the publisher reported "${reported || 'no status'}"`}; `
+        + 'the row still carries a published definition';
     }
 
     outcomes.push({
@@ -729,7 +785,10 @@ export async function activatePackagedDesignerRecords(sdk, project, options = {}
  */
 async function loadDeploySchema({ sdk, project, schema }) {
   if (schema) return schema;
-  const tables = [...new Set(project.records.map(record => record.table))].sort();
+  // Children install too, so their tables must be in the dictionary read: a
+  // child table missing here would fail the check as "not in the schema"
+  // rather than validating the columns it actually has.
+  const tables = [...new Set(projectRecords(project).map(record => record.table))].sort();
   try {
     return await readInstanceSchema(sdk, tables);
   } catch (error) {
