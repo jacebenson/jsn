@@ -9,6 +9,7 @@
 <% @x_metrics.each do |key, label| %>
   <button type="button" role="tab" class="snbench-tab" data-chart-tab="<%= key %>" aria-controls="snbench-panel-<%= key %>" aria-selected="<%= key == @x_metric %>"><%= label.sub(' per task', '') %></button>
 <% end %>
+  <button type="button" class="snbench-label-toggle" data-label-toggle aria-pressed="false" title="Show or hide model names on the chart">Names</button>
 </div>
 <% @x_metrics.each do |key, label| %>
 <section class="snbench-chart" id="snbench-panel-<%= key %>" data-chart-panel="<%= key %>" <%= 'hidden' unless key == @x_metric %>>
@@ -31,7 +32,8 @@
 <h2>Ranked agent configurations</h2>
 <div class="results-table-wrap"><table class="results-table snbench-ranked"><thead><tr><th>MODEL / CONFIG</th><th>ACCURACY (pass rate)</th><th>SPEED (s/task)</th><th>TOKENS (out/task)</th><th>COST (USD/task)</th><th>STEPS</th></tr></thead><tbody>
 <% agents.each_with_index do |entry, index| %><tr><td><span class="snbench-swatch" style="background:<%= snbench_tool_color(entry.key[1], tool_colors) %>"></span> <%= entry.label %> <span class="badge">agent</span><br><small>tasks <%= entry.key[5] %> · <%= entry.summary.attempted %>/34 tasks covered</small><% entry.runs.each do |run| %><p><%= link_to run.run_id, "/snbench/#{run.run_id}" %></p><% end %></td><td><%= number_to_percentage(entry.score, precision: 1) %> (n=<%= entry.summary.attempted %>)<br><%= entry.runs.sum { |r| r.snbench_attempts.size } %> attempts</td><td><%= entry.per_task_total(:seconds)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:output)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:cost_usd)&.round(6) || 'unavailable' %></td><td><%= entry.per_task_total(:turns)&.round(1) || 'unavailable' %></td></tr><% end %>
-</tbody></table></div><p class="small">ACCURACY is the task-weighted attempt pass rate (PASS@1). SPEED is mean seconds, TOKENS mean output tokens, COST mean USD, and STEPS mean agent turns, all per task. Pick the matching tab above to chart any of them. No confidence interval is claimed. Oracle and nop controls appear below, never in this ranking.</p>
+</tbody></table></div>
+<details class="snbench-note"><summary>How the ranked table is counted</summary><p>ACCURACY is the task-weighted attempt pass rate (PASS@1). SPEED is mean seconds, TOKENS mean output tokens, COST mean USD, and STEPS mean agent turns, all per task. Pick the matching tab above to chart any of them. No confidence interval is claimed. Oracle and nop controls appear below, never in this ranking.</p></details>
 <script>
 (() => {
   const tabs = Array.from(document.querySelectorAll('[data-chart-tab]'));
@@ -45,5 +47,14 @@
     window.history.replaceState(null, '', url);
   };
   tabs.forEach(tab => tab.addEventListener('click', () => show(tab.dataset.chartTab)));
+
+  // Names are opt-in: with a handful of configurations the pills cover more
+  // chart than they explain, and the markers already carry the logo.
+  const toggle = document.querySelector('[data-label-toggle]');
+  toggle?.addEventListener('click', () => {
+    const on = toggle.getAttribute('aria-pressed') !== 'true';
+    toggle.setAttribute('aria-pressed', String(on));
+    document.querySelectorAll('.snbench-marker-labels').forEach(group => { group.style.display = on ? 'inline' : 'none'; });
+  });
 })();
 </script>

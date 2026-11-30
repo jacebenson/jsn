@@ -132,7 +132,8 @@ class SnbenchTest < Minitest::Test
     assert_equal 4, doc.css('[data-chart-panel]').size, 'one panel per dimension'
     assert_equal ['cost_usd'], doc.css('[data-chart-panel]:not([hidden])').map { |panel| panel['data-chart-panel'] }
     assert_equal 'true', doc.at_css('[data-chart-tab="cost_usd"]')['aria-selected']
-    assert_includes last_response.body, 'cost per task · further right is better'
+    assert_includes last_response.body, 'cost/task'
+    assert_includes last_response.body, '→ cheaper'
     get '/snbench', metric: 'turns'
     doc = Nokogiri::HTML(last_response.body)
     assert_equal ['turns'], doc.css('[data-chart-panel]:not([hidden])').map { |panel| panel['data-chart-panel'] }
@@ -184,7 +185,7 @@ class SnbenchTest < Minitest::Test
     get '/snbench'
     doc = Nokogiri::HTML(last_response.body)
     logos = doc.css('[data-chart-panel="cost_usd"] image').map { |image| image['href'] }
-    assert_includes logos, '/assets/logos/deepseek.svg', 'a known vendor must use its logo'
+    assert_includes logos, '/assets/logos/deepseek.svg?v=1', 'a known vendor must use its logo'
     badges = doc.css('[data-chart-panel="cost_usd"] [data-marker] text').map(&:text)
     assert_includes badges, 'MY', 'a model without a logo must keep its badge'
   end
@@ -193,5 +194,38 @@ class SnbenchTest < Minitest::Test
     SnbenchHelper::SNBENCH_VENDOR_LOGOS.each_value do |file|
       assert File.exist?(Rails.root.join("static/assets/logos/#{file}.svg")), "missing static/assets/logos/#{file}.svg"
     end
+  end
+
+  # Production showed two harnesses landing on the same coordinate and drawing
+  # as a single dot.
+  def test_markers_that_share_a_coordinate_are_separated
+    base = fixtures.find { |payload| payload['run_id'] == '2026-11-23-aamb' }.deep_dup
+    ingest(base.merge('run_id' => 'same-a', 'tool' => 'sn'))
+    ingest(base.merge('run_id' => 'same-b', 'tool' => 'ServiceNow'))
+    get '/snbench'
+    doc = Nokogiri::HTML(last_response.body)
+    rings = doc.css('[data-chart-panel="cost_usd"] [data-marker] circle').select { |circle| circle['r'].to_f.between?(11, 13) }
+    assert_equal 2, rings.size
+    coords = rings.map { |circle| [circle['cx'], circle['cy']] }
+    refute_equal coords[0], coords[1], 'markers sharing a coordinate must be separated'
+  end
+
+  def test_models_can_be_excluded_one_at_a_time
+    base = fixtures.find { |payload| payload['run_id'] == '2026-11-23-aamb' }.deep_dup
+    ingest(base.merge('run_id' => 'pick-a', 'model' => 'deepseek/deepseek-flash'))
+    ingest(base.merge('run_id' => 'pick-b', 'model' => 'openrouter/openai/gpt-6-luna'))
+    get '/snbench'
+    doc = Nokogiri::HTML(last_response.body)
+    chips = doc.css('.snbench-models .snbench-chip')
+    assert_equal 2, chips.size, 'each model gets a chip'
+    assert_equal %w[deepseek-flash gpt-6-luna], chips.map { |chip| chip.at_css('span').text.strip }.sort
+
+    get '/snbench', models: ['openrouter/openai/gpt-6-luna']
+    doc = Nokogiri::HTML(last_response.body)
+    assert_equal ['openrouter/openai/gpt-6-luna'], doc.css('.snbench-ranked tbody tr').map { |row| row.at_css('td').text[/openrouter[^ ]*/] }.compact.uniq
+    assert_equal 1, doc.css('[data-chart-panel="cost_usd"] [data-marker]').size
+
+    get '/snbench', model_filter: '1'
+    assert_includes last_response.body, 'No benchmark runs match these filters.'
   end
 end

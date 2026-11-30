@@ -49,7 +49,16 @@ module SnbenchHelper
   def snbench_vendor_logo(model)
     key = model.to_s.downcase
     slug = SNBENCH_VENDOR_PATTERNS.find { |pattern, _| key.match?(pattern) }&.last
-    slug && "/assets/logos/#{SNBENCH_VENDOR_LOGOS[slug]}.svg"
+    slug && "/assets/logos/#{SNBENCH_VENDOR_LOGOS[slug]}.svg?v=1"
+  end
+
+  # Chart labels carry the model only: the harness is already the colour.
+  # "openrouter/openai/gpt-6-luna" reads as "gpt-6-luna", trimmed to fit.
+  def snbench_model_label(model)
+    name = model.to_s.split('/').reject(&:empty?).last.to_s
+    name = name.split(':').first.to_s if name.include?(':')
+    name = model.to_s if name.empty?
+    name.length > 20 ? "#{name[0, 19]}…" : name
   end
 
   # Two letters of the model family stand in for its logo when none exists.

@@ -4,6 +4,14 @@ class SnbenchController < BrowserController
     scope = (admin_viewer? ? SnbenchRun.all : SnbenchRun.published).includes(:snbench_attempts)
     @filters = %w[tool model track].to_h { |key| [key, scope.distinct.order(key).pluck(key).compact] }
     @filters.each_key { |key| scope = scope.where(key => params[key]) if params[key].present? }
+    # Models can be excluded one at a time, the way deepswe lets you pick the
+    # field. An empty selection means "every model".
+    @selected_models = Array(params[:models]).reject(&:blank?).uniq
+    if @selected_models.present?
+      scope = scope.where(model: @selected_models)
+    elsif params[:model_filter].present?
+      scope = scope.none
+    end
     @runs = scope.order(date: :desc, run_id: :asc).to_a
     # Keep controls and incompatible tasksets/builds separate, even when filters are absent.
     @groups = @runs.group_by { |run| run.attributes.values_at('track', 'tool', 'model', 'agent_runner', 'benchmark', 'tasks_digest', 'instance_build') }
