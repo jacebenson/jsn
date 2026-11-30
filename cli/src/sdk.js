@@ -352,6 +352,8 @@ export class SDKClient {
           preferOAuthSession: !skipOAuthSession && process.env.JSN_ALWAYS_WARM_SESSION !== '0',
           oauthHeaderOnly: !skipOAuthSession && skipSession && process.env.JSN_ALWAYS_WARM_SESSION === '0',
         });
+        // Node frees a finished socket in a setImmediate; without this turn the request opens a second connection.
+        await new Promise(setImmediate);
         timer = setTimeout(() => controller.abort(), timeout);
         const response = await fetch(req);
         // A supplied token reaches a ws_access=false table only through the UI
