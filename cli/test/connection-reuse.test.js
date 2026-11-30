@@ -47,3 +47,27 @@ test('requests started together still run in parallel', async t => {
   await Promise.all([1, 2, 3].map(() => client.list('incident')));
   assert.equal(held.length, 3);
 });
+
+test('a 500 error page is retried after 200 ms; a gateway status keeps the 1 second wait', async t => {
+  const wait = globalThis.setTimeout;
+  const html = '<!doctype html><html><body>error</body></html>';
+  for (const [status, expected] of [[500, 200], [502, 1000], [503, 1000], [504, 1000]]) {
+    let calls = 0;
+    const host = await instance(t, (req, res) => {
+      calls += 1;
+      if (calls > 1) return rows(res);
+      res.writeHead(status, { 'Content-Type': 'text/html' });
+      res.end(html);
+    });
+    const client = new SDKClient(host.base, { getCredentials: async () => ({ auth_method: 'gck', access_token: 'fixture', cookies: 'JSESSIONID=fixture' }) }, { timeout: 5000 });
+    const waits = [];
+    const timers = t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+      if (ms === 200 || ms === 1000) waits.push(ms);
+      return wait(fn, ms === 200 || ms === 1000 ? 0 : ms, ...args);
+    });
+    await client.list('incident');
+    timers.mock.restore();
+    assert.deepEqual(waits, [expected], `HTTP ${status}`);
+    assert.equal(calls, 2);
+  }
+});
