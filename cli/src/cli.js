@@ -15,6 +15,7 @@ import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from 
 import { maybeShowHome } from './welcome.js';
 import { isLocalPreview, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
 import { resolveRuntimePreferences } from './preferences.js';
+import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, AppError, CodeUsage, errUsageHint } from './errors.js';
 import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
@@ -167,6 +168,7 @@ export function buildCLI() {
         alias: 'S',
       },
       verbose: { type: 'boolean', description: 'Keep machine-output coaching and pretty-print JSON' },
+      out: { type: 'string', description: 'Save the result to this new file and print a short summary; "-" prints it all' },
       raw: { type: 'boolean', description: 'Print extracted strings without JSON quotes' },
       'include-reference-links': { type: 'boolean', description: 'Include Table API reference links on reads' },
       impersonate: { type: 'string', description: 'Run this command as another user (user_name or sys_id) on a private session' },
@@ -199,6 +201,16 @@ export function buildCLI() {
             argv.format = 'json';
           }
         }
+        // A command with its own --out keeps its meaning.
+        if (argv.out === undefined || argv.out === '-' || cliInstance._findPath(hideBin(process.argv)).path.some(node => node.options.has('out'))) return;
+        const refusal = outFileRefusal(argv);
+        if (refusal) guardExit(argv, { code: 'usage', message: refusal, hint: 'Nothing was sent. Name a new file in an existing directory, for example: --out rows.json' });
+        app.output.setOutFile(argv.out);
+        process.once('exit', code => {
+          if (code || app.output.outSaved) return;
+          process.stderr.write(`Error: nothing was saved to ${argv.out}; this command printed no result that --out can save.\n`);
+          process.exitCode = 1;
+        });
       },
       // --profile / --instance resolve through the SESSION (src/session.js).
       // resolveSession is pure; applySession is the ONLY place cfg.activeProfile

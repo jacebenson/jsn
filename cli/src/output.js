@@ -1,7 +1,9 @@
 // Output formatting: JSON, Markdown, Styled, Quiet
 
 import process from 'node:process';
+import fs from 'node:fs';
 import { errExtractionNotFound } from './errors.js';
+import { summarizeResult } from './out-file.js';
 
 export const FormatAuto = 'auto';
 export const FormatJSON = 'json';
@@ -98,6 +100,8 @@ export class OutputWriter {
     this.jqFilter = opts.jqFilter || '';
     this.verbose = opts.verbose === true;
     this.raw = opts.raw === true;
+    this.outFile = '';
+    this.outSaved = false;
   }
 
   getFormat() {
@@ -119,6 +123,13 @@ export class OutputWriter {
     return this;
   }
 
+  // Leaving auto also keeps the interactive pickers closed.
+  setOutFile(path) {
+    this.outFile = path;
+    if (this.format === FormatAuto) this.format = FormatJSON;
+    return this;
+  }
+
   effectiveFormat() {
     if (this.format === FormatAuto) {
       return isTTY(this.writer) ? FormatStyled : FormatJSON;
@@ -137,6 +148,45 @@ export class OutputWriter {
   }
 
   ok(data, opts = {}) {
+    if (!this.outFile) return this.writeResult(data, opts);
+    const { writer } = this;
+    let text = '';
+    this.writer = { write: chunk => { text += chunk; } };
+    try { this.writeResult(data, opts); } finally { this.writer = writer; }
+    this.save(text, this.jqFilter ? this.validateExtraction(data, opts) : data, opts);
+  }
+
+  // A command whose result is a document rather than an envelope.
+  writeDocument(text, data) {
+    if (this.outFile) this.save(text, data);
+    else this.writer.write(text);
+  }
+
+  // The command has already run, so a result that cannot be saved is printed whole.
+  save(text, data, opts = {}) {
+    const out = this.outFile, first = !this.outSaved;
+    this.outSaved = true;
+    try {
+      fs.writeFileSync(out, text, { flag: first ? 'wx' : 'a', mode: 0o600 });
+    } catch (error) {
+      if (first && error.code !== 'EEXIST') fs.rmSync(out, { force: true });
+      this.writer.write(text);
+      this.errorWriter.write(`Error: the result was not saved to ${out} (${error.message}); it is printed in full above.\n`);
+      process.exitCode = 1;
+      return;
+    }
+    const saved = { out, bytes: Buffer.byteLength(text), ...(this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: opts.summary } : {}), ...summarizeResult(data) };
+    if (isTTY(this.writer)) {
+      this.writer.write(`Saved ${saved.bytes} bytes${saved.rows === undefined ? '' : `, ${saved.rows} row(s),`} to ${out}\n`);
+      for (const row of saved.sample || []) this.writer.write(`  ${JSON.stringify(row)}\n`);
+      for (const warning of saved.warnings || []) this.errorWriter.write(`Warning: ${warning}\n`);
+      return;
+    }
+    const { notice, context, meta } = opts;
+    this.writer.write(JSON.stringify({ ok: true, data: saved, ...(notice ? { notice } : {}), ...(context ? { context } : {}), ...(meta ? { meta } : {}) }) + '\n');
+  }
+
+  writeResult(data, opts = {}) {
     if (!['json', 'quiet'].includes(this.effectiveFormat()) && !this.jqFilter) {
       for (const warning of (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] ) this.errorWriter.write(`Warning: ${warning}\n`);
     }
