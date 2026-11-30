@@ -37,6 +37,10 @@ export const BACKGROUND_SCRIPT_TIMEOUT_SECONDS = BACKGROUND_SCRIPT_TIMEOUT / 100
 // delay longer than this: waiting minutes inside a CLI invocation is worse than
 // telling the caller when to retry.
 const MAX_RATE_LIMIT_WAIT = 60;
+// A transient 5xx from the instance or its gateway is also retried once for a
+// read-only GET after a brief pause; writes and stateful GETs are never retried.
+const DEFAULT_TRANSIENT_RETRY_DELAY_MS = 1000;
+const RETRYABLE_GATEWAY_STATUSES = new Set([500, 502, 503, 504]);
 
 /**
  * Node reports every network-layer problem as "fetch failed" and hides the
@@ -196,6 +200,7 @@ export class SDKClient {
     this.authProvider = authProvider;
     this.recovery = opts.recovery;
     this.timeout = opts.timeout || DEFAULT_TIMEOUT;
+    this.transientRetryDelayMs = opts.transientRetryDelayMs ?? DEFAULT_TRANSIENT_RETRY_DELAY_MS;
     this.domain = opts.domain || '';
     this.includeReferenceLinks = opts.includeReferenceLinks === true;
     // Expected identity, used only to reject a recovery that lands on a
@@ -534,18 +539,28 @@ export class SDKClient {
     return context;
   }
 
-  // One retry for a rate-limited GET after the instance's Retry-After. Writes
-  // are never replayed: a 429 does not prove the write did not run. A wait
-  // longer than MAX_RATE_LIMIT_WAIT is reported instead of slept through.
-  async _retryRateLimited(method, run) {
+  // One retry for a rate-limited or transient gateway 5xx read-only GET
+  // (HTML 500/502/503/504 error pages, plus 502/504 gateway statuses).
+  // Application-level JSON 500/503 errors, writes, and stateful GETs are
+  // never replayed. A 429 wait longer than MAX_RATE_LIMIT_WAIT is reported.
+  async _retryRateLimited(method, run, { stateful = false } = {}) {
     try {
       return await run();
     } catch (error) {
-      const retryable = error.code === CodeRateLimit
-        && String(method || 'GET').toUpperCase() === 'GET'
-        && error.retryAfter <= MAX_RATE_LIMIT_WAIT;
-      if (!retryable) throw error;
-      await new Promise(resolve => setTimeout(resolve, error.retryAfter * 1000));
+      const isRead = String(method || 'GET').toUpperCase() === 'GET' && !stateful;
+      if (!isRead) throw error;
+      let delayMs = null;
+      if (error.code === CodeRateLimit && error.retryAfter <= MAX_RATE_LIMIT_WAIT) {
+        delayMs = error.retryAfter * 1000;
+      } else if (
+        error.code === CodeAPI
+        && RETRYABLE_GATEWAY_STATUSES.has(error.status)
+        && (error.gatewayHtml === true || error.status === 502 || error.status === 504)
+      ) {
+        delayMs = this.transientRetryDelayMs;
+      }
+      if (delayMs === null) throw error;
+      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
       return run();
     }
   }
@@ -586,7 +601,7 @@ export class SDKClient {
         }
       } catch { /* non-fatal */ }
       return JSON.parse(body);
-    }));
+    }), { stateful });
   }
 
   // Authentication bootstrap bypasses session warming to avoid recursion.
@@ -601,9 +616,9 @@ export class SDKClient {
   }
 
   async rawRequest(endpoint, opts = {}) {
-    const { timeout = this.timeout, ...requestOptions } = opts;
+    const { timeout = this.timeout, stateful = false, ...requestOptions } = opts;
     return this._retryRateLimited(requestOptions.method, () => this._withAuthenticatedRequest(endpoint, requestOptions, {
-      timeout, normalizeErrors: true,
+      timeout, stateful, normalizeErrors: true,
       prepare: (req) => {
         if (opts.body && typeof opts.body === 'string') {
           req.headers.set('Content-Type', opts.headers?.['Content-Type'] || 'application/x-www-form-urlencoded');
@@ -613,7 +628,7 @@ export class SDKClient {
       const body = await resp.text();
       if (!resp.ok) throw errAPI(resp.status, body || resp.statusText, this._responseContext(resp, opts));
       return body;
-    }));
+    }), { stateful });
   }
 
   // Explicit opt-in; ordinary SDK methods remain unbatched.

@@ -558,6 +558,9 @@ export class LocalCLI {
     const parsed = this._parseOptions(commandArgs, path);
     if (!parsed) return;
     const argv = parsed.values;
+    // Preserve raw CLI tokens non-enumerably so confirmation hints can reconstruct
+    // the exact invocation without losing flags or positional arguments.
+    Object.defineProperty(argv, '_rawArgs', { value: [...this.args], enumerable: false, configurable: true });
     // A parent command's own children are registry-derived, so a default
     // handler can list exactly what is registered instead of repeating a
     // hand-written list that drifts (see the records parent, which advertised
@@ -574,6 +577,10 @@ export class LocalCLI {
         if (values.length) argv[position.name] = values;
         positionalIndex = parsed.positionals.length;
       } else if (parsed.positionals[positionalIndex] !== undefined) argv[position.name] = parsed.positionals[positionalIndex++];
+    }
+    const extraPositionals = parsed.positionals.slice(positionalIndex);
+    if (extraPositionals.length) {
+      Object.defineProperty(argv, '_extraPositionals', { value: extraPositionals, enumerable: false, configurable: true });
     }
     for (const spec of specs) if (spec.demandOption && argv[spec.name] === undefined) return this._fail(`Missing required argument: --${spec.name}`);
     for (const pos of positions) if (pos.required && argv[pos.name] === undefined) return this._fail(`Missing required argument: ${pos.name}`);

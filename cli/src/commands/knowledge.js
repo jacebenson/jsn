@@ -1,9 +1,10 @@
 import TurndownService from 'turndown';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCommandList, quoteShellArg } from '../helpers.js';
-import { errAPI, errUsage } from '../errors.js';
+import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
+const MISSING_KNOWLEDGE_API_RE = /requested uri does not represent any resource/i;
 const markdown = new TurndownService();
 const sysId = /^[a-f0-9]{32}$/i;
 const articleId = value => typeof value === 'string' && (sysId.test(value) || /^KB\d+$/i.test(value));
@@ -15,7 +16,21 @@ function emit(app, argv, data, summary, breadcrumbs = []) {
 }
 
 async function read(sdk, path, params) {
-  const response = await sdk.request(`${sdk.baseURL}${API}${path}?${params}`, { method: 'GET' });
+  let response;
+  try {
+    response = await sdk.request(`${sdk.baseURL}${API}${path}?${params}`, { method: 'GET' });
+  } catch (error) {
+    if (error?.status === 400 && MISSING_KNOWLEDGE_API_RE.test(error.message || '')) {
+      throw new AppError(
+        CodeAPI,
+        'The Knowledge API (sn_km_api) is not installed or enabled on this instance.',
+        'Read articles directly with: jsn records list --table kb_knowledge',
+        400,
+        error
+      );
+    }
+    throw error;
+  }
   const result = response?.result;
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw errAPI(200, 'Malformed Knowledge API response.');
   const code = result.meta?.status?.code;

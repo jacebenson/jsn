@@ -1,10 +1,11 @@
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord } from '../records-engine.js';
-import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
-import { errAPI, errUsage } from '../errors.js';
+import { errAPI, errUsage, errUsageHint } from '../errors.js';
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
@@ -77,10 +78,73 @@ function getDefaultColumns(table) {
   return tableDefaultColumns[table] || ['sys_id'];
 }
 
-function recordLookup(argv) {
+const KNOWN_IDENTIFIER_FIELDS = {
+  incident: 'number',
+  task: 'number',
+  change_request: 'number',
+  change_task: 'number',
+  problem: 'number',
+  sc_request: 'number',
+  sc_req_item: 'number',
+  sc_task: 'number',
+  kb_knowledge: 'number',
+  sn_customerservice_case: 'number',
+  sn_hr_core_case: 'number',
+  dmn_demand: 'number',
+  rm_story: 'number',
+  rm_epic: 'number',
+  sys_user: 'user_name',
+  sys_user_group: 'name',
+  cmdb_ci: 'name',
+  cmdb_ci_server: 'name',
+  sys_script_include: 'name',
+  sys_script: 'name',
+  sys_hub_flow: 'name',
+  sys_properties: 'name',
+  sys_user_role: 'name',
+};
+
+async function inferPositionalMatchField(sdk, table) {
+  if (Object.hasOwn(KNOWN_IDENTIFIER_FIELDS, table)) return KNOWN_IDENTIFIER_FIELDS[table];
+  if (typeof sdk?.listStrict === 'function') {
+    try {
+      const catalog = await loadFieldCatalog(sdk, table);
+      if (catalog.fields.has('number')) return 'number';
+      if (catalog.fields.has('name')) return 'name';
+    } catch {
+      // Non-admin callers may not be able to read sys_dictionary; fall back to sys_id.
+    }
+  }
+  return 'sys_id';
+}
+
+function recordLookup(argv, { allowPositional = false } = {}) {
   const sysId = argv['sys-id'];
-  if ((sysId === undefined) === (argv.identifier === undefined)) throw errUsage('Supply exactly one of --sys-id or --identifier.');
+  const positional = allowPositional ? argv.record : undefined;
+  if (allowPositional) {
+    const supplied = [positional !== undefined, sysId !== undefined, argv.identifier !== undefined].filter(Boolean).length;
+    if (supplied === 0) {
+      throw errUsageHint('Supply a positional record identifier, --sys-id, or --identifier.', 'Example: jsn records show INC0010001 --table incident');
+    }
+    if (supplied > 1) {
+      throw errUsage('Supply only one of a positional record identifier, --sys-id, or --identifier.');
+    }
+  } else if ((sysId === undefined) === (argv.identifier === undefined)) {
+    throw errUsage('Supply exactly one of --sys-id or --identifier.');
+  }
   if (sysId !== undefined && argv.identifierField && argv.identifierField !== 'sys_id') throw errUsage('--sys-id cannot be combined with a different --identifier-field.');
+  if (positional !== undefined) {
+    const lookup = {
+      table: argv.table,
+      identifier: positional,
+      displayValues: argv.displayValues,
+      resource: 'Record',
+    };
+    if (argv.identifierField) lookup.identifierField = argv.identifierField;
+    else if (isSysId(positional)) lookup.identifierField = 'sys_id';
+    else lookup.inferMatch = true;
+    return lookup;
+  }
   return { table: argv.table, identifier: sysId ?? argv.identifier,
     identifierField: sysId !== undefined ? 'sys_id' : (argv.identifierField || 'sys_id'),
     displayValues: argv.displayValues, resource: 'Record' };
@@ -352,19 +416,26 @@ export function recordsCmd(wrap) {
           }),
         })
         .command({
-          command: 'get',
-          describe: 'Get one record by sys_id or an explicit identifier field',
+          command: 'get [record]',
+          aliases: ['show'],
+          describe: 'Get one record by positional identifier, sys_id, or an explicit identifier field',
           builder: (y) => y
+            .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
             .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
             .option('display-values', { type: 'string', choices: ['raw', 'display', 'both'], describe: 'Reference values: raw, display or both' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "number,short_description")' })
             .option('attachments', { type: 'boolean', default: false, describe: 'Also list the record\'s attachments' })
-            .epilogue('Exact lookup precedes sys_id prefix, then suffix. Ambiguous matches fail.\nExample: jsn records get --table incident --sys-id <sys_id> --json\nExample: jsn records get --table incident --identifier INC0010001 --identifier-field number --json'),
+            .epilogue('Exact lookup precedes sys_id prefix, then suffix. Ambiguous matches fail.\nExample: jsn records show INC0010001 --table incident --json\nExample: jsn records get --table incident --sys-id <sys_id> --json\nExample: jsn records get --table incident --identifier INC0010001 --identifier-field number --json'),
           handler: wrap(async (argv, app) => {
-            const lookup = recordLookup(argv);
+            const lookup = recordLookup(argv, { allowPositional: true });
+            if (lookup.inferMatch) {
+              assertSafeExactMatch(lookup.identifier);
+              lookup.matchField = await inferPositionalMatchField(app.sdk, argv.table);
+              delete lookup.inferMatch;
+            }
             const fields = argv.columns && argv.columns !== '*' ? argv.columns.split(',') : undefined;
             const record = await getRecord(app.sdk, { ...lookup, fields, displayValue: 'true' });
             if (argv.attachments) {

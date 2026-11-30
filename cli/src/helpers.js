@@ -87,15 +87,36 @@ export function quoteShellArg(value) {
   return `'${s.split("'").join("'\\''")}'`;
 }
 
+function stripForceFlags(rawArgs) {
+  const result = [];
+  let afterSeparator = false;
+  for (const token of rawArgs) {
+    const str = String(token);
+    if (afterSeparator) {
+      result.push(str);
+      continue;
+    }
+    if (str === '--') {
+      afterSeparator = true;
+      result.push(str);
+      continue;
+    }
+    if (str === '--force' || str === '--no-force' || str.startsWith('--force=')) continue;
+    result.push(str);
+  }
+  return result;
+}
+
 /**
  * Build the exact, safely-quoted rerun command for a confirmation hint.
  *
  * `argv._` holds command PATH NAMES only — the local adapter stores
- * positionals and flags in named fields — so a hint built from `argv._`
- * alone loses the target (`jsn incidents delete` with no number). Callers
- * therefore pass the complete target tokens.
+ * positionals and flags in named fields — so when a caller does not pass an
+ * explicit `{ rerun }` token list, we fall back to the original CLI tokens
+ * attached as `argv._rawArgs` (stripping any `--force` flags) before falling
+ * back to `argv._`.
  *
- * @param {object} argv — parsed args (reads `_`, `profile`, `instance`)
+ * @param {object} argv — parsed args (reads `_rawArgs`, `_`, `profile`, `instance`)
  * @param {object} [opts]
  * @param {string|string[]} [opts.rerun] — complete rerun command: a token
  *   array (quoted here) or a full command string (used verbatim)
@@ -103,7 +124,7 @@ export function quoteShellArg(value) {
  */
 export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
   let parts;
-  let tokens = null;   // the argv tokens, when the caller supplied them
+  let tokens = null;   // the argv tokens, when available
   let text = null;     // a complete command string, used verbatim
   if (Array.isArray(rerun) && rerun.length > 0) {
     tokens = [...rerun];
@@ -111,22 +132,35 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
   } else if (typeof rerun === 'string' && rerun.trim()) {
     text = rerun.trim();
     parts = [text];
+  } else if (Array.isArray(argv?._rawArgs) && argv._rawArgs.length > 0) {
+    tokens = stripForceFlags(argv._rawArgs);
+    parts = ['jsn', ...tokens].map(quoteShellArg);
   } else {
     tokens = [...(argv?._ || [])];
     parts = ['jsn', ...tokens].map(quoteShellArg);
   }
   if (parts.length === 1 && text === null) return ''; // no path known — nothing worth repeating
-  // A selector is present only as its own token (`--profile x`, `--profile=x`).
+  // A selector is present only as its own token (`--profile x`, `--profile=x`, `-p x`).
   // Matching the joined command would let a directory or query that merely
   // contains "--profile" suppress the pin, and the hint would then retarget
   // the default profile or instance.
-  const selects = name => (text === null
-    ? tokens.some(token => String(token) === name || String(token).startsWith(`${name}=`))
-    : new RegExp(`(^|\\s)${name}(=|\\s|$)`).test(text));
+  const selects = (long, short) => {
+    const names = short ? [long, short] : [long];
+    if (text === null) {
+      let afterSeparator = false;
+      return tokens.some(token => {
+        const str = String(token);
+        if (afterSeparator) return false;
+        if (str === '--') { afterSeparator = true; return false; }
+        return names.some(name => str === name || str.startsWith(`${name}=`));
+      });
+    }
+    return names.some(name => new RegExp(`(^|\\s)${name}(=|\\s|$)`).test(text));
+  };
   // Re-pin the profile/instance the caller was operating on, so following
   // the hint cannot silently retarget a different instance or profile.
-  if (argv?.profile && !selects('--profile')) parts.push('--profile', quoteShellArg(argv.profile));
-  if (argv?.instance && !selects('--instance')) parts.push('--instance', quoteShellArg(argv.instance));
+  if (argv?.profile && !selects('--profile', '-p')) parts.push('--profile', quoteShellArg(argv.profile));
+  if (argv?.instance && !selects('--instance', '-i')) parts.push('--instance', quoteShellArg(argv.instance));
   return parts.join(' ');
 }
 
@@ -212,7 +246,7 @@ export async function confirmDelete(app, argv, question, options = {}) {
  * a publish) but removes nothing, so its refusal says so.
  */
 export async function confirmAction(app, argv, question, options = {}) {
-  return requestConfirmation(app, argv, question, options);
+  return requestConfirmation(app, argv, question, { destructive: false, ...options });
 }
 
 
