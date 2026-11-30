@@ -150,4 +150,21 @@ class SnbenchTest < Minitest::Test
     assert_includes last_response.body, 'No configuration reports Cost per task (USD)'
     assert_includes last_response.body, 'showing Output tokens per task instead'
   end
+
+  def test_each_configuration_keeps_one_colour_across_charts_and_legend
+    base = fixtures.find { |p| p['run_id'] == '2026-11-23-aamb' }.deep_dup
+    [{ 'run_id' => 'colour-a', 'model' => 'free-a' }, { 'run_id' => 'colour-b', 'model' => 'free-b' }].each do |change|
+      ingest(base.merge(change))
+    end
+    get '/snbench'
+    doc = Nokogiri::HTML(last_response.body)
+    legend = doc.css('.snbench-legend .snbench-swatch').map { |swatch| swatch['style'][/#\h{6}/] }
+    assert_equal 2, legend.size
+    assert_equal legend.uniq.size, legend.size, 'two configurations must not share a colour'
+    %w[cost_usd output turns seconds].each do |metric|
+      circles = doc.css("[data-chart-panel=\"#{metric}\"] svg circle").map { |circle| circle['fill'] }
+      assert_equal legend, circles.first(2), "#{metric} chart must reuse the legend colours"
+    end
+    assert_equal legend.first, doc.css('.snbench-ranked tbody tr .snbench-swatch').first['style'][/#\h{6}/]
+  end
 end

@@ -1,7 +1,6 @@
 <div class="result-stats" aria-label="Benchmark sample">
   <% [[SnbenchCatalog.tasks.size, 'tasks in inventory'], [@runs.reject { |run| run.run_id == 'fixture-nop' }.map(&:tool).compact.uniq.size, 'measured tools shown'], [@runs.map(&:model).compact.uniq.size, 'models shown'], [@runs.size, 'runs ingested (filtered)']].each do |value, label| %><div class="stat"><span class="stat-num"><%= value %></span><span class="stat-label"><%= label %></span></div><% end %>
 </div>
-<p>On narrow screens, scroll the chart and tables sideways to see every configuration.</p>
 <h2>Score and resource use</h2>
 <% agents = @entries.select { |entry| entry.key[0] == 'agent' } %>
 <% efficient = agents.select { |entry| cost = entry.per_task_total(:cost_usd); cost && cost.positive? && entry.score.positive? }.min_by { |entry| entry.per_task_total(:cost_usd) / entry.score } %>
@@ -16,12 +15,22 @@
 </section>
 <% end %>
 <% if @x_fallback %><p class="notice">No configuration reports <%= @x_metrics[@x_fallback] %>; showing <%= @x_metrics[@x_metric] %> instead.</p><% end %>
-<p>Most efficient means lowest reported USD per score point among shown agent entries with known cost. Zero reported cost is not a verified market price. <% if efficient %>Most efficient: <%= efficient.label %>.<% end %></p>
-<p>Agent configurations only. Points separate task digests and instance builds. No lines imply a learning trajectory. The current measured sample has one attempt per task per run; n is distinct tasks, not a confidence interval. Repeated attempts use task-weighted pass rate, not a best-of-k score. Resource totals sum attempts within task, then average tasks. Partial coverage is not directly comparable.</p>
+<% if agents.any? %>
+<ul class="snbench-legend">
+<% agents.each_with_index do |entry, index| %>
+  <li><span class="snbench-swatch" style="background:<%= snbench_color(index) %>"></span><span><strong><%= index + 1 %></strong> <%= entry.label %> <span class="small">n=<%= entry.summary.attempted %><%= ' · most efficient' if entry == efficient %></span></span></li>
+<% end %>
+</ul>
+<% end %>
+<details class="snbench-method">
+  <summary>How to read these charts</summary>
+  <p>Each configuration keeps its colour and number across all four charts, so marker 2 on the cost chart is the same configuration as marker 2 on the steps chart. A dark ring marks the most efficient configuration: lowest reported USD per score point among entries with known cost. Zero reported cost is not a verified market price.</p>
+  <p>Agent configurations only. Points separate task digests and instance builds. No lines imply a learning trajectory. The current measured sample has one attempt per task per run; n is distinct tasks, not a confidence interval. Repeated attempts use task-weighted pass rate, not a best-of-k score. Resource totals sum attempts within task, then average tasks. Partial coverage is not directly comparable. On narrow screens, scroll the charts and tables sideways.</p>
+</details>
 <h2>Ranked agent configurations</h2>
 <div class="results-table-wrap"><table class="results-table snbench-ranked"><thead><tr><th>MODEL / CONFIG</th><th>ACCURACY (pass rate)</th><th>SPEED (s/task)</th><th>TOKENS (out/task)</th><th>COST (USD/task)</th><th>STEPS</th></tr></thead><tbody>
-<% agents.each do |entry| %><tr><td><%= entry.label %> <span class="badge">agent</span><br><small>tasks <%= entry.key[5] %> · <%= entry.summary.attempted %>/34 tasks covered</small><% entry.runs.each do |run| %><p><%= link_to run.run_id, "/snbench/#{run.run_id}" %></p><% end %></td><td><%= number_to_percentage(entry.score, precision: 1) %> (n=<%= entry.summary.attempted %>)<br><%= entry.runs.sum { |r| r.snbench_attempts.size } %> attempts</td><td><%= entry.per_task_total(:seconds)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:output)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:cost_usd)&.round(6) || 'unavailable' %></td><td><%= entry.per_task_total(:turns)&.round(1) || 'unavailable' %></td></tr><% end %>
-</tbody></table></div><p>ACCURACY is the task-weighted attempt pass rate (PASS@1). SPEED is mean seconds, TOKENS mean output tokens, COST mean USD, and STEPS mean agent turns, all per task. Pick the matching tab above to chart any of them. No confidence interval is claimed. Oracle and nop controls appear below, never in this ranking.</p>
+<% agents.each_with_index do |entry, index| %><tr><td><span class="snbench-swatch" style="background:<%= snbench_color(index) %>"></span> <%= entry.label %> <span class="badge">agent</span><br><small>tasks <%= entry.key[5] %> · <%= entry.summary.attempted %>/34 tasks covered</small><% entry.runs.each do |run| %><p><%= link_to run.run_id, "/snbench/#{run.run_id}" %></p><% end %></td><td><%= number_to_percentage(entry.score, precision: 1) %> (n=<%= entry.summary.attempted %>)<br><%= entry.runs.sum { |r| r.snbench_attempts.size } %> attempts</td><td><%= entry.per_task_total(:seconds)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:output)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:cost_usd)&.round(6) || 'unavailable' %></td><td><%= entry.per_task_total(:turns)&.round(1) || 'unavailable' %></td></tr><% end %>
+</tbody></table></div><p class="small">ACCURACY is the task-weighted attempt pass rate (PASS@1). SPEED is mean seconds, TOKENS mean output tokens, COST mean USD, and STEPS mean agent turns, all per task. Pick the matching tab above to chart any of them. No confidence interval is claimed. Oracle and nop controls appear below, never in this ranking.</p>
 <script>
 (() => {
   const tabs = Array.from(document.querySelectorAll('[data-chart-tab]'));
