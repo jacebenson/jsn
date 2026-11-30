@@ -176,4 +176,22 @@ class SnbenchTest < Minitest::Test
     ranked = doc.css('.snbench-ranked tbody tr .snbench-swatch').map { |swatch| swatch['style'][/#\h{6}/] }
     assert_equal chips.values.sort, ranked.uniq.sort, 'the ranked table must use the harness palette'
   end
+
+  def test_markers_use_vendor_logos_and_fall_back_to_a_badge
+    base = fixtures.find { |payload| payload['run_id'] == '2026-11-23-aamb' }.deep_dup
+    ingest(base.merge('run_id' => 'logo-known', 'model' => 'deepseek-v4.1-flash'))
+    ingest(base.merge('run_id' => 'logo-unknown', 'model' => 'mystery-model-9'))
+    get '/snbench'
+    doc = Nokogiri::HTML(last_response.body)
+    logos = doc.css('[data-chart-panel="cost_usd"] image').map { |image| image['href'] }
+    assert_includes logos, '/assets/logos/deepseek.svg', 'a known vendor must use its logo'
+    badges = doc.css('[data-chart-panel="cost_usd"] [data-marker] text').map(&:text)
+    assert_includes badges, 'MY', 'a model without a logo must keep its badge'
+  end
+
+  def test_every_vendor_logo_referenced_by_the_helper_exists
+    SnbenchHelper::SNBENCH_VENDOR_LOGOS.each_value do |file|
+      assert File.exist?(Rails.root.join("static/assets/logos/#{file}.svg")), "missing static/assets/logos/#{file}.svg"
+    end
+  end
 end
