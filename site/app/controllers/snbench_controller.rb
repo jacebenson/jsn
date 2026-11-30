@@ -1,7 +1,8 @@
 class SnbenchController < BrowserController
   def index
-    scope = SnbenchRun.includes(:snbench_attempts)
-    @filters = %w[tool model track].to_h { |key| [key, SnbenchRun.distinct.order(key).pluck(key).compact] }
+    # Drafts are visible to a signed-in admin only; everyone else sees approved runs.
+    scope = (admin_viewer? ? SnbenchRun.all : SnbenchRun.published).includes(:snbench_attempts)
+    @filters = %w[tool model track].to_h { |key| [key, scope.distinct.order(key).pluck(key).compact] }
     @filters.each_key { |key| scope = scope.where(key => params[key]) if params[key].present? }
     @runs = scope.order(date: :desc, run_id: :asc).to_a
     # Keep controls and incompatible tasksets/builds separate, even when filters are absent.
@@ -13,8 +14,15 @@ class SnbenchController < BrowserController
   end
 
   def show
-    @run = SnbenchRun.includes(:snbench_attempts).find_by(run_id: params[:run_key])
+    scope = admin_viewer? ? SnbenchRun.all : SnbenchRun.published
+    @run = scope.includes(:snbench_attempts).find_by(run_id: params[:run_key])
     return render plain: 'snbench run not found.', status: :not_found unless @run
     @summary = SnbenchSummary.new(@run.snbench_attempts.to_a)
+  end
+
+  private
+
+  def admin_viewer?
+    current_user&.admin? || false
   end
 end

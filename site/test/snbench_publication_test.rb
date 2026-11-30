@@ -1,0 +1,135 @@
+ENV['RAILS_ENV'] = 'test'
+require_relative '../config/environment'
+require 'minitest/autorun'
+require 'rack/test'
+
+# Ingest is machine-only and every run lands private; approval is an admin act.
+class SnbenchPublicationTest < Minitest::Test
+  include Rack::Test::Methods
+  def app = Rails.application
+
+  INGEST_TOKEN = 'snbench-fixture-token'
+
+  def setup
+    SnbenchAttempt.delete_all
+    SnbenchRun.delete_all
+    LoginSession.delete_all
+    User.delete_all
+    clear_cookies
+    header 'Host', 'www.example.com'
+    ENV['SNBENCH_INGEST_TOKEN'] = INGEST_TOKEN
+  end
+
+  def teardown
+    ENV.delete('SNBENCH_INGEST_TOKEN')
+  end
+
+  def payload
+    @payload ||= JSON.parse(File.read(Rails.root.join('test/fixtures/snbench/2026-11-23-aamb-jsn-agent-deepseek%2Fdeepseek-flash.json')))
+  end
+
+  def post_json(body, token: INGEST_TOKEN)
+    header 'Authorization', "Bearer #{token}"
+    header 'Content-Type', 'application/json'
+    post '/api/snbench/runs', JSON.generate(body)
+  ensure
+    header 'Authorization', nil
+    header 'Content-Type', nil
+  end
+
+  def sign_up_admin
+    User.create!(email: 'owner@example.test', password: 'a long test password', admin: true)
+    post '/login', email: 'owner@example.test', password: 'a long test password'
+    assert_equal 302, last_response.status
+  end
+
+  def test_ingest_is_unavailable_without_a_configured_token
+    ENV.delete('SNBENCH_INGEST_TOKEN')
+    ENV.delete('ACCEPTANCE_INGEST_TOKEN')
+    post_json(payload)
+    assert_equal 503, last_response.status
+    assert_equal 0, SnbenchRun.count
+  end
+
+  def test_ingest_rejects_a_wrong_token
+    post_json(payload, token: 'not-the-token')
+    assert_equal 401, last_response.status
+    assert_equal 0, SnbenchRun.count
+  end
+
+  def test_an_ingested_run_is_private_until_approved
+    post_json(payload)
+    assert_equal 201, last_response.status
+    assert_equal 'accepted', JSON.parse(last_response.body)['status']
+    run = SnbenchRun.find_by!(run_id: payload['run_id'])
+    refute run.published, 'an ingest must not publish itself'
+
+    get '/snbench'
+    assert_equal 200, last_response.status
+    refute_includes last_response.body, payload['run_id']
+    get "/snbench/#{payload['run_id']}"
+    assert_equal 404, last_response.status
+  end
+
+  def test_replaying_the_same_snapshot_is_a_duplicate_and_a_changed_one_conflicts
+    post_json(payload)
+    assert_equal 201, last_response.status
+    post_json(payload)
+    assert_equal 200, last_response.status
+    assert_equal 'duplicate', JSON.parse(last_response.body)['status']
+    post_json(payload.merge('tool_version' => 'changed'))
+    assert_equal 409, last_response.status
+    assert_equal 1, SnbenchRun.count
+  end
+
+  def test_invalid_payloads_are_refused_without_writing
+    post_json({ 'run_id' => payload['run_id'] })
+    assert_equal 422, last_response.status
+    post_json(payload.merge('attempts' => []))
+    assert_equal 422, last_response.status
+    header 'Authorization', "Bearer #{INGEST_TOKEN}"
+    header 'Content-Type', 'application/json'
+    post '/api/snbench/runs', 'not json'
+    header 'Content-Type', nil
+    header 'Authorization', nil
+    assert_equal 422, last_response.status
+    assert_equal 0, SnbenchRun.count
+    assert_equal 0, SnbenchAttempt.count
+  end
+
+  def test_admin_sees_the_draft_and_approval_publishes_it
+    post_json(payload)
+    run = SnbenchRun.find_by!(run_id: payload['run_id'])
+    sign_up_admin
+
+    get '/snbench'
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, payload['run_id']
+    get '/admin'
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, payload['run_id']
+    assert_includes last_response.body, 'pending'
+
+    patch "/admin/snbench/#{run.run_id}"
+    assert_equal 302, last_response.status
+    assert run.reload.published
+
+    post '/logout', _method: 'delete'
+    clear_cookies
+    get "/snbench/#{payload['run_id']}"
+    assert_equal 200, last_response.status
+    get '/snbench'
+    assert_includes last_response.body, payload['run_id']
+  end
+
+  def test_a_non_admin_cannot_approve
+    post_json(payload)
+    run = SnbenchRun.find_by!(run_id: payload['run_id'])
+    User.create!(email: 'reader@example.test', password: 'a long test password', admin: false)
+    post '/login', email: 'reader@example.test', password: 'a long test password'
+    assert_equal 302, last_response.status
+    patch "/admin/snbench/#{run.run_id}"
+    assert_equal 403, last_response.status
+    refute run.reload.published
+  end
+end

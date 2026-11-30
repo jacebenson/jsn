@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_23_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_11_29_000000) do
   create_table "acceptance_checks", force: :cascade do |t|
     t.integer "acceptance_run_id", null: false
     t.string "check_id", null: false
@@ -114,6 +114,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_23_000000) do
     t.string "payload_digest", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "published", default: false, null: false
+    t.index ["published"], name: "index_snbench_runs_on_published"
     t.index ["run_id"], name: "index_snbench_runs_on_run_id", unique: true
   end
 
