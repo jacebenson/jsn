@@ -10,7 +10,12 @@ class SnbenchPublicationTest < Minitest::Test
 
   INGEST_TOKEN = 'snbench-fixture-token'
 
+  # The login rate limiter is per client IP and lives in process memory, so a
+  # suite that signs in repeatedly must not share one bucket.
+  @@client_ip = 0
   def setup
+    @@client_ip += 1
+    env 'REMOTE_ADDR', "10.77.#{@@client_ip / 250}.#{@@client_ip % 250}"
     SnbenchAttempt.delete_all
     SnbenchRun.delete_all
     LoginSession.delete_all
@@ -156,5 +161,18 @@ class SnbenchPublicationTest < Minitest::Test
     assert_equal 'pending', body['status']
     assert_equal 'Approve', body['action']
     refute run.reload.published
+  end
+
+  # The browser posts the form with _method=patch; this proves that exact wire
+  # format answers JSON, which is what makes the queue update without a reload.
+  def test_the_browser_form_post_reaches_the_json_toggle
+    post_json(payload)
+    run = SnbenchRun.find_by!(run_id: payload['run_id'])
+    sign_up_admin
+    post "/admin/snbench/#{run.run_id}", { _method: 'patch' }, { 'HTTP_ACCEPT' => 'application/json' }
+    assert_equal 200, last_response.status
+    assert_equal 'application/json', last_response.media_type
+    assert_equal true, JSON.parse(last_response.body)['published']
+    assert run.reload.published
   end
 end
