@@ -5,7 +5,7 @@ import { inheritedTableQuery, loadHierarchy, tableName } from './table-behavior.
 // `list --table <table>` for the families whose records a table inherits from the tables it extends.
 export function inheritedTableList(family, table, target) {
   return {
-    help: [
+    listHelp: [
       `Records on one table, with those it inherits from the tables it extends: jsn ${family} list --table incident --query active=true --json`,
       `--query "${target}=incident" matches that exact table and leaves the inherited records out.`,
       'Records on the global table are in neither: jsn tables behavior incident --json inventories them where they apply.',

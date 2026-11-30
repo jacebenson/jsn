@@ -135,7 +135,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "nameLIKEincident" or "active=true^priority=1")' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "name,label,super_class")' })
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' });
-          const help = [opts.help, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
+          const help = [opts.help, opts.listHelp, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
           return help ? command.epilogue(help) : command;
         },
         handler: wrap(async (argv, app) => {

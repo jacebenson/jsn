@@ -28,7 +28,6 @@ Discover commands with `jsn --help`, `jsn discover "search words"`, and
 | Why a user holds a role | `jsn users roles <user> --why --role <name>` |
 | What the platform logged as slow | `jsn perf slow`, `jsn perf slow show <sys_id>` |
 | A decision table's outcome | `jsn decisiontables evaluate <name> --input k=v` |
-| What is configured on a table, inherited included | `jsn rules list --table <t>`; also `clientscripts`, `uiactions`, `uipolicies` |
 | Delete by filter | `jsn records delete-many` (needs the previewed `--expect-count`) |
 | Stop auditing a field or deletes | `jsn tables audit exclude <table> <field>`, `audit deletes <table> off` |
 | Undo a delete | `jsn records deleted`, then `records undelete` |
