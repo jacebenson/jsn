@@ -107,7 +107,7 @@ describe('columns show choices', () => {
   it('names a choice table instead of reading sys_choice for the column itself', async () => {
     const { calls, data } = await show(USED_FOR, {});
     assert.deepEqual(data._choices, { table: 'task', element: 'used_for', choice_table: 'cmdb_ci_service', choice_field: 'used_for' });
-    assert.ok(!calls.some((c) => c.table === 'sys_choice' || c.table === 'sys_db_object'));
+    assert.ok(!calls.some((c) => c.table === 'sys_choice'));
     assert.match(styled(data), /─ Choices ─\n {2}Defined by the choice table cmdb_ci_service\.used_for: jsn columns show cmdb_ci_service\.used_for\n/);
   });
 
@@ -120,10 +120,10 @@ describe('columns show choices', () => {
     assert.match(malformed.data._choices.error, /Malformed sys_choice rows for task\.state/);
   });
 
-  it('leaves a non-choice column untouched with no extra reads', async () => {
+  it('reads no choices for a non-choice column', async () => {
     const { calls, data } = await show(NUMBER, {});
-    assert.deepEqual(calls.map((c) => c.table), ['sys_dictionary']);
-    assert.deepEqual(Object.keys(data).filter((key) => key.startsWith('_')), ['_context']);
+    assert.ok(!calls.some((c) => c.table === 'sys_choice'));
+    assert.deepEqual(Object.keys(data).filter((key) => key.startsWith('_')).sort(), ['_audit', '_context']);
     assert.doesNotMatch(styled(data), /Choices/);
   });
 
@@ -138,6 +138,6 @@ describe('columns show choices', () => {
   it('resolves a mixed-case table.column and says so in the show help', async () => {
     const { data } = await show('Incident.Priority', {});
     assert.equal(data.sys_id.value, PRIORITY);
-    assert.equal(commands().find((c) => c.command === 'show <identifier>').describe, 'Show a column by <table>.<column> or sys_id, with a choice field\'s choices');
+    assert.equal(commands().find((c) => c.command === 'show <identifier>').describe, 'Show a column by <table>.<column> or sys_id, with whether it is audited and a choice field\'s choices');
   });
 });

@@ -120,24 +120,26 @@ export function withTableAudit(command, wrap) {
       usageText: 'Usage: jsn tables audit <table> [options]',
       describe: 'Audit status: table on or off, whitelist mode, excluded and encrypted fields, inserts, deletes, and why one field is or is not audited',
       discoveryTasks: [{
-        phrases: ['is this table audited', 'table auditing', 'field not audited', 'no_audit', 'audit history missing', 'are deletes audited'],
+        phrases: ['is this table audited', 'table auditing', 'field not audited', 'no_audit', 'audit history missing', 'audit history missing field', 'field not in sys_audit', 'why is a field not in the audit history', 'are deletes audited'],
         args: ['--json'],
         description: 'Show whether the table and its fields are audited, and why',
       }],
       builder: (y) => {
         let builder = y.strict()
           .positional('table', { type: 'string', describe: 'Table name (e.g. incident)' })
-          .option('field', { type: 'string', global: false, describe: 'Column to give a verdict for, with its reason' })
+          .option('field', { type: 'string', global: false, describe: 'Columns to give a verdict for, each with its reason (comma-separated or repeatable)' })
           .epilogue(READ_EPILOGUE);
         for (const sw of SWITCHES) builder = builder.command(switchCommand(sw, wrap));
         return builder;
       },
       handler: wrap(async (argv, app) => {
         app.requireInstance();
-        const data = await readTableAudit(app.sdk, argv.table, { field: argv.field });
+        const fields = argv.field === undefined ? [] : [argv.field].flat().flatMap(value => String(value).split(',').map(name => name.trim()));
+        const data = await readTableAudit(app.sdk, argv.table, { fields });
         const human = [FormatAuto, FormatStyled].includes(app.output.getFormat());
         const summary = data.field
           ? `Field ${data.table}.${data.field.name}: ${data.field.audited ? 'audited' : 'not audited'}`
+          : data.fields ? `Fields on ${data.table}: ${data.fields.filter(item => item.audited).length} audited, ${data.fields.filter(item => !item.audited).length} not audited`
           : `Table audit: ${data.table} ${data.audited ? 'on' : 'off'}, ${data.excluded_fields.length} excluded field(s), deletes ${data.deletes.recorded ? 'recorded' : 'not recorded'}`;
         app.ok(human ? { ...data, _formatted: formatTableAudit(data) } : data, {
           summary,
@@ -151,7 +153,7 @@ export function withTableAudit(command, wrap) {
     return chain;
   };
   if (Array.isArray(command.discovery?.benefits)) {
-    command.discovery.benefits.push('Table audit status: jsn tables audit <table> [--field <name>]; change it with jsn tables audit enable|disable <table>, audit exclude|include <table> <field>, or audit deletes <table> on|off (preview unless --yes)');
+    command.discovery.benefits.push('Table audit status: jsn tables audit <table> [--field <name,name>]; change it with jsn tables audit enable|disable <table>, audit exclude|include <table> <field>, or audit deletes <table> on|off (preview unless --yes)');
   }
   return command;
 }

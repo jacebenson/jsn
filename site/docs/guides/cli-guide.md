@@ -317,7 +317,7 @@ jsn flows create --data-file flow.manifest.json # Create a draft record-triggere
 jsn workflows list --table incident             # Legacy Workflow Editor, read-only (wf_* tables)
 jsn workflows show "Incident approval"          # Versions, activities, transitions, conditions, scripts
 jsn rules list --query "collection=incident"
-jsn tables audit incident --field work_notes   # Audited or not, and why (read-only)
+jsn tables audit incident --field work_notes,priority # Audited or not, and why, for each (read-only)
 jsn tables audit exclude x_case priority       # Preview; --yes writes no_audit and re-reads the status
 jsn restmessage logs "Payroll API" --status 5xx  # Recent outbound calls, newest first; credentials redacted
 jsn scheduledjobs health                       # Overdue, erroring and stuck triggers (read-only)
@@ -335,7 +335,7 @@ jsn records get --table incident --sys-id 8a1234abcd5678 --attachments        # 
 jsn records export --table incident --query "priority=1" --out p1.xml         # unload XML, sys_ids kept
 jsn records import p1.xml                                                     # preview; --yes loads it and re-reads each record
 jsn records list --table incident --limit 10 --csv                            # output CSV
-jsn columns show incident.priority                                            # dictionary entry + choices; names the table they come from
+jsn columns show incident.priority                                            # dictionary entry, audited or not and why, + choices; names the table they come from
 jsn choices list incident priority                                            # every choice set, owned or inherited, with its sys_choice update name
 jsn choices update incident priority 5 --set task --label Planning --yes      # a write previews without --yes and reads the row back
 

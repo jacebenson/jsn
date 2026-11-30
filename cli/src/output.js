@@ -375,7 +375,7 @@ export class OutputWriter {
     // logic belongs in the command that owns the domain — output.js stays
     // generic. Other underscore-prefixed side-channel keys commands may
     // attach: `_context` ({instance_url, table} consumed by the record
-    // renderer), `_attachments`, `_variables`, `_choices`, `_variable_sets` (record card sections), plus
+    // renderer), `_attachments`, `_variables`, `_choices`, `_audit`, `_variable_sets` (record card sections), plus
     // `records`/`columns`/`table`/`relationships` for the generic table and
     // record views below.
     const hasFormatted = data && typeof data === 'object' && data._formatted;
@@ -615,6 +615,15 @@ export class OutputWriter {
         this.writer.write(`  value: ${row.value} | label: ${row.label} | sequence: ${row.sequence}${row.dependent_value ? ` | dependent_value: ${row.dependent_value}` : ''}${row.inactive ? ' | inactive: true' : ''}\n`);
       }
       if (c.truncated) this.writer.write(`  All: jsn records list --table sys_choice --query "name=${c.source}^element=${c.element}^language=en" --limit 1000\n`);
+      this.writer.write('\n');
+    }
+
+    // Audit verdict (columns show): whether changes to the column reach sys_audit.
+    if (data._audit && typeof data._audit === 'object') {
+      const a = data._audit;
+      this.writer.write('─ Audit ─\n');
+      this.writer.write(a.error ? `  Unavailable: ${a.error}\n` : `  ${a.table}.${a.field}: ${a.audited ? 'audited' : 'not audited'}. ${a.reason}\n`);
+      for (const item of a.attribute_disagreements || []) this.writer.write(`  Disagreement: ${item.attribute}: attributes string ${item.attributes_string ?? 'absent'}, sys_schema_attribute_m2m ${item.attribute_row ?? 'absent'}\n`);
       this.writer.write('\n');
     }
 

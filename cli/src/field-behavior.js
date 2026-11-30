@@ -6,6 +6,7 @@ export const fieldBehaviorHelp = [
   'Dictionary entry, found on a parent table when inherited, with its choices: jsn columns show incident.caller_id --json',
   'Inherited dictionary overrides: jsn records list --table sys_dictionary_override --query "name=incident^element=caller_id" --json',
   'Inspect base_table and inherited tables as needed; the dictionary entry is separate from its overrides.',
+  'Audit history, each field recorded in sys_audit or not and why: jsn tables audit incident --field caller_id,priority --json',
   'Access controls: jsn acls list --query "nameINincident,incident.*,incident.caller_id,*.caller_id,*,*.*" --json',
   'Also inspect inherited-table and wildcard ACLs. Exact name=incident alone omits field/wildcard rules.',
   'ACL rows are evidence, not proof of effective access: operation, roles, conditions and scripts matter.',

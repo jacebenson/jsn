@@ -29,6 +29,7 @@ Discover commands with `jsn --help`, `jsn discover "search words"`, and
 | What the platform logged as slow | `jsn perf slow`, `jsn perf slow show <sys_id>` |
 | A decision table's outcome | `jsn decisiontables evaluate <name> --input k=v` |
 | Delete by filter | `jsn records delete-many` (needs the previewed `--expect-count`) |
+| Why fields are or are not in the audit history | `jsn tables audit <table> --field a,b` |
 | Stop auditing a field or deletes | `jsn tables audit exclude <table> <field>`, `audit deletes <table> off` |
 | Undo a delete | `jsn records deleted`, then `records undelete` |
 | Undo a background script | `jsn eval rollback <execution>` |
