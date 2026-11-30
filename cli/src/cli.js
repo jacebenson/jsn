@@ -106,6 +106,18 @@ function wrap(handler) {
   return wrapped;
 }
 
+function applyOut(app, argv) {
+  if (argv.out === undefined || argv.out === '-') return;
+  const refusal = outFileRefusal(argv);
+  if (refusal) guardExit(argv, { code: 'usage', message: refusal, hint: 'Nothing was sent. Name a new file in an existing directory, for example: --out rows.json' });
+  app.output.setOutFile(argv.out);
+  process.once('exit', code => {
+    if (code || app.output.outSaved) return;
+    process.stderr.write(`Error: nothing was saved to ${argv.out}; this command printed no result that --out can save.\n`);
+    process.exitCode = 1;
+  });
+}
+
 export function buildCLI() {
   const cfg = loadConfig();
   const app = new App(cfg);
@@ -202,15 +214,7 @@ export function buildCLI() {
           }
         }
         // A command with its own --out keeps its meaning.
-        if (argv.out === undefined || argv.out === '-' || cliInstance._findPath(hideBin(process.argv)).path.some(node => node.options.has('out'))) return;
-        const refusal = outFileRefusal(argv);
-        if (refusal) guardExit(argv, { code: 'usage', message: refusal, hint: 'Nothing was sent. Name a new file in an existing directory, for example: --out rows.json' });
-        app.output.setOutFile(argv.out);
-        process.once('exit', code => {
-          if (code || app.output.outSaved) return;
-          process.stderr.write(`Error: nothing was saved to ${argv.out}; this command printed no result that --out can save.\n`);
-          process.exitCode = 1;
-        });
+        if (!cliInstance._findPath(hideBin(process.argv)).path.some(node => node.options.has('out'))) applyOut(app, argv);
       },
       // --profile / --instance resolve through the SESSION (src/session.js).
       // resolveSession is pure; applySession is the ONLY place cfg.activeProfile
@@ -550,6 +554,7 @@ export function buildCLI() {
           if (typeof formatArgv?.get === 'string' && formatArgv.get) {
             app.output.setJqFilter(formatArgv.get);
           }
+          applyOut(app, formatArgv);
           const { commands } = visibleCommandRegistry(cliInstance.commandRegistry(), loadConfig(formatArgv), formatArgv);
           try {
             app.ok({ commands }, {

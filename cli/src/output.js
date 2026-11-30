@@ -3,7 +3,7 @@
 import process from 'node:process';
 import fs from 'node:fs';
 import { errExtractionNotFound } from './errors.js';
-import { summarizeResult } from './out-file.js';
+import { clip, summarizeResult } from './out-file.js';
 
 export const FormatAuto = 'auto';
 export const FormatJSON = 'json';
@@ -126,7 +126,7 @@ export class OutputWriter {
   // Leaving auto also keeps the interactive pickers closed.
   setOutFile(path) {
     this.outFile = path;
-    if (this.format === FormatAuto) this.format = FormatJSON;
+    if (this.format === FormatAuto && isTTY(this.writer)) this.format = FormatJSON;
     return this;
   }
 
@@ -175,11 +175,14 @@ export class OutputWriter {
       process.exitCode = 1;
       return;
     }
-    const saved = { out, bytes: Buffer.byteLength(text), ...(this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: opts.summary } : {}), ...summarizeResult(data) };
+    const saved = { out, bytes: Buffer.byteLength(text), ...(this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: clip(opts.summary.split('\n')[0], 200) } : {}), ...summarizeResult(data) };
     if (isTTY(this.writer)) {
       this.writer.write(`Saved ${saved.bytes} bytes${saved.rows === undefined ? '' : `, ${saved.rows} row(s),`} to ${out}\n`);
-      for (const row of saved.sample || []) this.writer.write(`  ${JSON.stringify(row)}\n`);
-      for (const warning of saved.warnings || []) this.errorWriter.write(`Warning: ${warning}\n`);
+      if (saved.summary) this.writer.write(`${saved.summary}\n`);
+      for (const row of saved.sample || (saved.fields ? [saved.fields] : [])) this.writer.write(`  ${JSON.stringify(row)}\n`);
+      const human = !['json', 'quiet'].includes(this.effectiveFormat()) && !this.jqFilter;
+      const shown = human ? (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] : [];
+      for (const warning of new Set([...(saved.warnings || []), ...(opts.meta?.warnings || [])])) if (!shown.includes(warning)) this.errorWriter.write(`Warning: ${warning?.message ?? (typeof warning === 'string' ? warning : JSON.stringify(warning))}\n`);
       return;
     }
     const { notice, context, meta } = opts;

@@ -784,7 +784,7 @@ the summary is a line and the sample. The file is new and private to you (mode
 command is refused before anything is sent. A failed command prints its error on
 stdout as usual and leaves no file. When the result of a finished command cannot
 be saved, it prints in full and the exit code is 1. `--out -` prints as if
-`--out` were absent. Commands that already had `--out` (`records export`,
+`--out` were absent. `--help` and `--version` are never saved. Commands that already had `--out` (`records export`,
 `updatesets export`, `attachments download`, `customizations html`, `app build`
 and `app schema`) keep their own meaning.
 
