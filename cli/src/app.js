@@ -81,7 +81,7 @@ export class App {
   /** Build a profile-scoped SDK without leaking auth construction to commands. */
   getSDKForProfile(instance, options = {}) {
     const profile = options.profile || {};
-    const providerOptions = { ...options, profileName: options.profileName ?? profile.name ?? null };
+    const providerOptions = { ...options, profileName: options.profileName ?? null };
     return new SDKClient(instance, this.auth.createProfileProvider(instance, providerOptions), {
       domain: options.domain ?? profile.domain ?? '',
       username: options.username || '',

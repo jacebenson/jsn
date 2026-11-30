@@ -232,6 +232,10 @@ export class SDKClient {
     // Session state is versioned so concurrent requests can tell "my headers
     // are from the session that was just replaced" apart from "this rejection
     // is new". One recovery is in flight per client at a time.
+    // True only when the current cookies/token came from the cross-process
+    // cache. Such a session is recoverable by a fresh sign-in with the same
+    // stored credentials when the server has since ended it.
+    this._sessionFromCache = false;
     this._sessionGeneration = 0;
     this._recoveryPromise = null;
   }
@@ -409,6 +413,7 @@ export class SDKClient {
     this.oauthCookies = null;
     this.sessionUserToken = '';
     this._sessionAuthenticated = false;
+    this._sessionFromCache = false;
     this._tokenSession = false;
     this._tokenSessionTried = false;
     this._sessionPromise = null;
@@ -451,8 +456,20 @@ export class SDKClient {
    */
   async _recoverSession(rejection, generation) {
     if (generation !== this._sessionGeneration) return true;
+    const fromCache = this._sessionFromCache;
     if (!this._recoveryPromise) {
       this._recoveryPromise = (async () => {
+        if (fromCache) {
+          // A cached session can be dead because the server ended it. A safe
+          // operation may sign in again with the same stored credentials once.
+          this._invalidateSession();
+          const cookies = await this._initializeSession();
+          if (!cookies || !this.sessionUserToken) {
+            throw this._recoveryFailure('the cached session could not be replaced');
+          }
+          await this._verifyRecoveredSession();
+          return;
+        }
         const recovered = await this.recovery.recover(rejection);
         if (!recovered) throw this._authFailure(rejection);
         this._invalidateSession();
@@ -1654,6 +1671,7 @@ export class SDKClient {
         this.oauthCookies = cached.cookies;
         this.sessionUserToken = cached.userToken;
         this._sessionAuthenticated = true;
+        this._sessionFromCache = true;
         return cached.cookies;
       }
     }
@@ -1714,6 +1732,7 @@ export class SDKClient {
 
   async _initializeSession() {
     assertCredentialTransport(this.baseURL);
+    this._sessionFromCache = false;
     let challenged = false;
     try {
       const creds = await this.authProvider.getCredentials();

@@ -90,8 +90,11 @@ test('plaintext mode uses private modes before deletion and keyring wins when av
     assert.equal(output, 'saved');
     const dir = path.join(root, 'servicenow/sessions');
     const file = path.join(dir, fs.readdirSync(dir)[0]);
-    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    }
+    assert.ok(fs.statSync(file).isFile());
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

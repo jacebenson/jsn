@@ -115,7 +115,9 @@ for (const mode of ['keyring', 'plaintext']) {
         assert.equal(fs.existsSync(dir), true);
         const files = fs.readdirSync(dir);
         assert.equal(files.length, 1);
-        assert.equal(fs.statSync(path.join(dir, files[0])).mode & 0o777, 0o600);
+        if (process.platform !== 'win32') {
+          assert.equal(fs.statSync(path.join(dir, files[0])).mode & 0o777, 0o600);
+        }
       }
 
       await runCLI(root, ['auth', 'logout', '--profile', 'fixture', '--force', '--json'], env);

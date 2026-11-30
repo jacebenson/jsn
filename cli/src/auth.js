@@ -5,6 +5,7 @@
 // same instance have separate credential slots.
 
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { password as passwordPrompt } from './prompts.js';
 import { normalizeInstanceURL, isTrustedCredentialDestination } from './config.js';
 import { assertCredentialTransport } from './auth/transport.js';
@@ -717,14 +718,49 @@ export class AuthManager {
    * same promise. The entry is removed on settle, so a failure is retried by
    * the next caller instead of being cached.
    */
+  /** Resolve the credential owner exactly as _refreshToken does. */
+  _refreshTargetUsername(creds, targetUsername) {
+    return targetUsername !== undefined
+      ? (targetUsername || creds.username || null)
+      : (creds.username || this._activeUsername());
+  }
+
+  /**
+   * Two profiles can point at the same stored credential (same instance,
+   * username and OAuth material). Concurrent refreshes of that credential must
+   * share one token request, while every participating profile's session cache
+   * is invalidated once the credential is replaced.
+   */
+  _refreshFlightKey(instance, username, creds) {
+    const material = crypto.createHash('sha256')
+      .update(JSON.stringify([creds.auth_method || '', creds.access_token || '', creds.refresh_token || '']))
+      .digest('hex');
+    return `${instance}|${username ?? ''}|${creds.auth_method || ''}|${material}`;
+  }
+
   refreshToken(instance, creds, targetUsername = undefined, targetProfileName = undefined) {
-    const key = `${this._identityKey(instance, targetUsername === undefined ? 'active' : targetUsername)}|${targetProfileName ?? ''}`;
-    const inFlight = this._refreshesInFlight.get(key);
-    if (inFlight) return inFlight;
-    const run = this._refreshToken(instance, creds, targetUsername, targetProfileName)
+    const username = this._refreshTargetUsername(creds, targetUsername);
+    const key = this._refreshFlightKey(instance, username, creds);
+    const profileName = targetProfileName === undefined ? this._activeProfileName() : targetProfileName;
+    let flight = this._refreshesInFlight.get(key);
+    if (flight) {
+      flight.profiles.add(profileName);
+      return flight.promise;
+    }
+    const profiles = new Set([profileName]);
+    flight = { profiles, promise: null };
+    flight.promise = this._refreshToken(instance, creds, targetUsername, targetProfileName)
+      .then(result => {
+        // Every profile that joined the shared refresh now points at the
+        // replaced credential, so retire each one's session (all methods).
+        for (const profile of profiles) {
+          try { this.credentialStore.deleteSession?.(instance, username, profile); } catch { /* best effort */ }
+        }
+        return result;
+      })
       .finally(() => { this._refreshesInFlight.delete(key); });
-    this._refreshesInFlight.set(key, run);
-    return run;
+    this._refreshesInFlight.set(key, flight);
+    return flight.promise;
   }
 
   async _refreshToken(instance, creds, targetUsername = undefined, targetProfileName = undefined) {

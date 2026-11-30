@@ -163,7 +163,7 @@ test('a stale cached session is cleared, one fresh sign-in is made, and the read
   assert.deepEqual(await client.request(`${base}/api/now/graphql`, { method: 'POST', body: '{}' }), { result: { ok: true } });
   assert.equal(staleUses, 1);
   assert.equal(signIns, 1, 'exactly one fresh sign-in');
-  assert.equal(recovery.calls, 1);
+  assert.equal(recovery.calls, 0, 'a dead cached session re-signs in directly, without a credential recovery');
   const replays = requests.filter(request => request.path === '/api/now/graphql');
   assert.equal(replays.length, 2, 'one stale attempt and one retry');
   assert.equal(replays[1].cookie, 'JSESSIONID=fresh');

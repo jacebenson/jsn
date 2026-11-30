@@ -267,12 +267,14 @@ refresh) deletes every method record for that exact profile; the target profile
 is threaded through a non-active profile-scoped SDK's refresh, so an active
 profile's cache is untouched. `deleteCredentials`/`logout` delete every method
 record for that exact profile; other profiles keep theirs. Any classified auth
-rejection deletes the affected record before bounded recovery runs.
-`--impersonate` constructs its own SDK without the cache provider, and its
-root-session logout invalidates the real SDK session/cache on success, command
-failure, cleanup failure, or SIGINT before exit, so no dead record remains.
-Session restoration only supplies headers; it never skips the existing MFA
-challenge or changes replay eligibility.
+rejection deletes the affected record before bounded recovery runs. A rejected
+record that came from the cache is replaced by one fresh sign-in with the same
+stored credentials, then the safe read is retried once; replay eligibility for
+writes is unchanged. `--impersonate` constructs its own SDK without the cache
+provider, and its root-session logout invalidates the real SDK session/cache on
+success, command failure, cleanup failure, or SIGINT before exit, so no dead
+record remains. Session restoration only supplies headers; it never skips the
+existing MFA challenge or changes replay eligibility.
 
 Session reuse currently covers OS-keyring and explicitly opted-in plaintext
 storage only. A `bitwarden` credential profile continues to sign in per

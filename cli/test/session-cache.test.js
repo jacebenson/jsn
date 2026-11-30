@@ -203,6 +203,47 @@ test('non-active OAuth refresh invalidates the target profile, not the active on
   assert.equal(sessions.records.size, 1, 'only the active profile record remains');
 });
 
+test('concurrent refresh of one shared credential across profiles is one request', async t => {
+  const { AuthManager } = await import('../src/auth.js');
+  const deletes = [];
+  let saves = 0;
+  const creds = {
+    auth_method: 'oauth', username: 'bob', access_token: 'old', refresh_token: 'shared-refresh',
+    expires_at: Math.floor(Date.now() / 1000) - 1,
+  };
+  const auth = new AuthManager({
+    getUsername: () => 'alice',
+    getEffectiveInstance: () => instance,
+    getAuthMethod: () => 'oauth',
+    getProfileName: () => 'active',
+  }, {
+    credentialStore: {
+      load: () => ({ ...creds }),
+      save: () => { saves += 1; },
+      delete: () => {},
+      deleteSession: (_instance, _user, profile) => deletes.push(profile),
+    },
+  });
+  let tokenCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    tokenCalls += 1;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return new Response(JSON.stringify({ access_token: 'new', refresh_token: 'rotated', expires_in: 3600 }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  });
+  const [a, b] = await Promise.all([
+    auth.refreshToken(instance, creds, 'bob', 'profile-a'),
+    auth.refreshToken(instance, creds, 'bob', 'profile-b'),
+  ]);
+  assert.equal(tokenCalls, 1, 'two profiles sharing one credential share one token request');
+  assert.equal(a.access_token, 'new');
+  assert.equal(b.access_token, 'new');
+  assert.equal(saves, 1, 'the credential is saved once');
+  assert.deepEqual(new Set(deletes), new Set(['profile-a', 'profile-b']),
+    'every profile that joined the refresh has its session cache retired');
+});
+
 test('getSDKForProfile threads the target profile name into the auth provider', () => {
   let captured;
   const app = {
@@ -221,7 +262,7 @@ test('getSDKForProfile threads the target profile name into the auth provider', 
   App.prototype.getSDKForProfile.call(app, instance, {
     username: 'bob', authMethod: 'oauth', profile: { name: 'from-profile' },
   });
-  assert.equal(captured.profileName, 'from-profile', 'a named profile object is also preserved');
+  assert.equal(captured.profileName, null, 'a profile object has no name field; callers must pass profileName');
 });
 
 test('a method-changing credential save clears every session method for that profile', async () => {
