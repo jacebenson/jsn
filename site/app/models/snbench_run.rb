@@ -4,9 +4,12 @@ class SnbenchRun < ApplicationRecord
   validates :track, inclusion: { in: %w[agent oracle nop] }
   validates :date, presence: true
 
+  # Visitors only ever see approved snapshots; an ingest lands unpublished.
+  scope :published, -> { where(published: true) }
+
   # Immutable snapshots: retries are no-ops, conflicting identities fail closed.
   def self.ingest(payload)
-    digest = Digest::SHA256.hexdigest(JSON.generate(canonical(payload)))
+    digest = payload_digest(payload)
     transaction do
       existing = find_by(run_id: payload.fetch('run_id'))
       if existing
@@ -24,6 +27,12 @@ class SnbenchRun < ApplicationRecord
       raise ArgumentError, 'run must contain attempts' if run.snbench_attempts.empty?
       run
     end
+  end
+
+  # Identity of a snapshot, stable across key order so a replayed upload is a
+  # duplicate rather than a conflict.
+  def self.payload_digest(payload)
+    Digest::SHA256.hexdigest(JSON.generate(canonical(payload)))
   end
 
   def self.canonical(value)

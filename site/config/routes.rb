@@ -23,6 +23,7 @@ Rails.application.routes.draw do
   end
   get '/snbench', to: 'snbench#index'
   get '/snbench/:run_key', to: 'snbench#show'
+  post '/api/snbench/runs', to: 'snbench_ingest#create'
   get '/results', to: 'acceptance_results#index'
   get '/results/:run_key', to: 'acceptance_results#show'
   post '/api/acceptance/runs', to: 'acceptance_ingest#create'
@@ -47,6 +48,7 @@ Rails.application.routes.draw do
   delete '/logout', to: 'accounts#destroy'
   get '/admin', to: 'admin#index'
   patch '/admin/videos/:slug', to: 'admin#update', as: :admin_video
+  patch '/admin/snbench/:run_key', to: 'admin#toggle_snbench', as: :admin_snbench
   get '/up', to: 'rails/health#show', as: :rails_health_check
   get '/docs-index/manifest.json', to: 'snapshots#show'
   get '/docs-index/download', to: 'snapshots#download'
