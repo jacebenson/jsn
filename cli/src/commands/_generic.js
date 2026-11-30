@@ -202,6 +202,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             count: records.length,
             columns,
             ...filter.data,
+            ...(truncated ? { pagination: { limit, hasMore: true } } : {}),
             ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
             records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(r, presentColumns)),
             context: { instance_url: app.getEffectiveInstance() },

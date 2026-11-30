@@ -14,15 +14,16 @@ export function inheritedTableList(family, table, target) {
       .option('table', { type: 'string', describe: 'Records on this table and the tables it extends, leaving out records whose inherit flag is off' })
       .option('direct-only', { type: 'boolean', default: false, describe: 'With --table: records on this exact table, none inherited' }),
     listFilter: async (argv, app) => {
+      const query = String(argv.query || '');
+      const pinned = new RegExp(`(?:^|\\^)${target}=([A-Za-z][A-Za-z0-9_]*)(?=\\^|$)`).exec(query)?.[1];
       if (argv.table === undefined) {
         if (argv.directOnly) throw errUsage('--direct-only needs --table.');
-        const query = String(argv.query || '');
-        const pinned = new RegExp(`(?:^|\\^)${target}=([A-Za-z][A-Za-z0-9_]*)(?=\\^|$)`).exec(query)?.[1];
         if (!pinned || pinned === 'global' || /\^(?:OR(?!DERBY)|NQ)/.test(query)) return '';
-        return { warnings: [`Only records on ${pinned} itself are listed, not those it inherits from tables it extends. Include them with: jsn ${family} list --table ${pinned}`] };
+        return { warnings: [`Only records on ${pinned} itself are listed. If it extends another table, include the records it inherits with jsn ${family} list --table ${pinned}, leaving ${target}=${pinned} out of --query.`] };
       }
       const requested = tableName(argv.table);
       if (!requested) throw errUsage('--table takes a table name, for example incident.');
+      if (pinned === requested && !argv.directOnly) throw errUsage(`${target}=${pinned} in --query would drop the records ${pinned} inherits. Leave it out, or pass --direct-only.`);
       constrainQuery(argv.query, `${target}=${requested}`);
       const hierarchy = requested === 'global' ? [requested] : (await loadHierarchy(app.sdk, requested)).map(node => node.name);
       const tables = argv.directOnly ? hierarchy.slice(0, 1) : hierarchy;

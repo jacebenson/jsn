@@ -4,6 +4,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { rulesCmd, clientScriptsCmd, uiActionsCmd } from '../src/commands/_simple.js';
+import { App } from '../src/app.js';
+import { OutputWriter } from '../src/output.js';
 import { uipoliciesCmd } from '../src/commands/uipolicies.js';
 
 const FAMILIES = [
@@ -86,13 +88,16 @@ for (const family of FAMILIES) {
       const direct = await run(family, { table: 'incident', directOnly: true });
       assert.equal(direct.listed.query, `${family.target}=incident^ORDERBYDESCsys_updated_on`);
       assert.deepEqual(direct.out.data.tables, ['incident']);
+      const pinned = await run(family, { table: 'incident', directOnly: true, query: `${family.target}=incident` });
+      assert.equal(pinned.listed.query, `${family.target}=incident^${family.target}=incident^ORDERBYDESCsys_updated_on`);
       const base = await run(family, { table: 'task' });
       assert.equal(base.listed.query, `${family.target}=task^ORDERBYDESCsys_updated_on`);
     });
 
     it('refuses bad input before any request', async () => {
       for (const argv of [{ table: 'incident^ORname=x' }, { table: '' }, { table: ['incident', 'task'] }, { directOnly: true },
-        { table: 'incident', query: `active=true^NQ${family.target}=problem` }, { table: 'incident', query: 'active=true^ORactive=false' }]) {
+        { table: 'incident', query: `active=true^NQ${family.target}=problem` }, { table: 'incident', query: 'active=true^ORactive=false' },
+        { table: 'incident', query: `active=true^${family.target}=incident` }]) {
         assert.deepEqual(await rejects(family, argv, { code: 'usage_error' }), [], JSON.stringify(argv));
       }
     });
@@ -110,6 +115,10 @@ for (const family of FAMILIES) {
       assert.equal(cut.out.data.count, 2);
       assert.equal(cut.out.data.records.length, 2);
       assert.match(cut.out.data.warnings.join(' '), /first 2.*--limit/);
+      assert.deepEqual(cut.out.data.pagination, { limit: 2, hasMore: true });
+      let stderr = '';
+      new OutputWriter({ format: 'csv', writer: { write: () => {} }, errorWriter: { write: text => { stderr += text; } } }).ok(cut.out.data, cut.out.meta);
+      assert.match(stderr, /more available/);
       const whole = await run(family, { table: 'incident', limit: 3 }, { rows });
       assert.equal(whole.out.data.count, 3);
       assert.equal((whole.out.data.warnings || []).some(warning => /--limit/.test(warning)), false);
@@ -117,7 +126,7 @@ for (const family of FAMILIES) {
 
     it('notes that a query pinned to one table leaves parents out, and nothing else', async () => {
       const warned = async query => ((await run(family, { query })).out.data.warnings || []).filter(warning => /--table/.test(warning));
-      assert.match((await warned(`active=true^${family.target}=incident`)).join(), /not.*extends.*--table incident/);
+      assert.match((await warned(`active=true^${family.target}=incident`)).join(), /incident itself.*extends another table.*--table incident, leaving/);
       const both = (await run(family, { query: `${family.target}=incident` })).out.data;
       assert.ok(both.query_validation && both.warnings.some(warning => warning.startsWith('Query validation')), 'the unverified-query warning stays');
       for (const query of ['active=true', `${family.target}INincident,task`, `${family.target}=global`, `${family.target}=incident^NQ${family.target}=task`]) {
@@ -138,5 +147,15 @@ describe('jsn rules list --table global', () => {
   it('lists the global records, which have no sys_db_object row', async () => {
     const { listed } = await run(FAMILIES[0], { table: 'global' });
     assert.equal(listed.query, 'collection=global^ORDERBYDESCsys_updated_on');
+  });
+});
+
+describe('list warnings with an unverified query', () => {
+  it('keeps the list\'s own warnings when the app adds query validation to them', async () => {
+    const { out } = await run(FAMILIES[0], { table: 'incident', query: 'active=true', limit: 1 }, { rows: [{ sys_id: CHILD, name: 'a' }, { sys_id: PARENT, name: 'b' }] });
+    const verdict = { state: 'incomplete', diagnostics: [{ code: 'x', severity: 'warning', term: 'active', message: 'metadata unavailable' }] };
+    App.prototype.ok.call({ queryValidation: verdict, output: { ok() {} } }, out.data);
+    assert.ok(out.data.warnings.some(warning => /first 1 .*--limit/.test(warning)));
+    assert.equal(out.data.warnings.filter(warning => /metadata unavailable/.test(warning)).length, 1);
   });
 });
