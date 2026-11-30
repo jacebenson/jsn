@@ -37,10 +37,12 @@
       const status = row?.querySelector('[data-snbench-status]');
       if (button) button.disabled = true;
       try {
+        // FormData carries the hidden _method=patch and authenticity_token the
+        // browser would have sent, so this is the same request without the trip.
         const response = await fetch(form.action, {
           method: 'POST',
-          headers: { 'X-CSRF-Token': token, 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'utf8=✓'
+          headers: { 'X-CSRF-Token': token, 'Accept': 'application/json' },
+          body: new FormData(form)
         });
         if (!response.ok) throw new Error(String(response.status));
         const data = await response.json();
