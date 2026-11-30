@@ -108,7 +108,7 @@ class SnbenchTest < Minitest::Test
       get '/snbench', metric: metric
       assert_equal 200, last_response.status
       doc = Nokogiri::HTML(last_response.body)
-      assert_equal 1, doc.css('[data-chart-panel]:not([hidden]) svg circle').size
+      assert_equal 1, doc.css('[data-chart-panel]:not([hidden]) [data-marker]').size
       assert_equal ['MODEL / CONFIG', 'ACCURACY (pass rate)', 'SPEED (s/task)', 'TOKENS (out/task)', 'COST (USD/task)', 'STEPS'], doc.css('.snbench-ranked th').map(&:text)
       assert_includes doc.at_css('.snbench-ranked').text, '(n=1)'
     end
@@ -132,7 +132,7 @@ class SnbenchTest < Minitest::Test
     assert_equal 4, doc.css('[data-chart-panel]').size, 'one panel per dimension'
     assert_equal ['cost_usd'], doc.css('[data-chart-panel]:not([hidden])').map { |panel| panel['data-chart-panel'] }
     assert_equal 'true', doc.at_css('[data-chart-tab="cost_usd"]')['aria-selected']
-    assert_includes last_response.body, 'Cost per task (USD) (log scale)'
+    assert_includes last_response.body, 'cost per task · further right is better'
     get '/snbench', metric: 'turns'
     doc = Nokogiri::HTML(last_response.body)
     assert_equal ['turns'], doc.css('[data-chart-panel]:not([hidden])').map { |panel| panel['data-chart-panel'] }
@@ -146,25 +146,34 @@ class SnbenchTest < Minitest::Test
     ingest(payload)
     get '/snbench'
     assert_equal 200, last_response.status
-    assert_equal 1, Nokogiri::HTML(last_response.body).css('[data-chart-panel]:not([hidden]) svg circle').size, 'the visible chart must still plot a point'
+    assert_equal 1, Nokogiri::HTML(last_response.body).css('[data-chart-panel]:not([hidden]) [data-marker]').size, 'the visible chart must still plot a point'
     assert_includes last_response.body, 'No configuration reports Cost per task (USD)'
     assert_includes last_response.body, 'showing Output tokens per task instead'
   end
 
-  def test_each_configuration_keeps_one_colour_across_charts_and_legend
+  # Colour belongs to the harness, not the configuration: two models run through
+  # the same CLI share a colour, a different CLI does not.
+  def test_colour_marks_the_harness_across_charts_and_legend
     base = fixtures.find { |p| p['run_id'] == '2026-11-23-aamb' }.deep_dup
-    [{ 'run_id' => 'colour-a', 'model' => 'free-a' }, { 'run_id' => 'colour-b', 'model' => 'free-b' }].each do |change|
-      ingest(base.merge(change))
-    end
+    [
+      { 'run_id' => 'colour-a', 'tool' => 'jsn', 'model' => 'model-a' },
+      { 'run_id' => 'colour-b', 'tool' => 'jsn', 'model' => 'model-b' },
+      { 'run_id' => 'colour-c', 'tool' => 'curl', 'model' => 'model-a' }
+    ].each { |change| ingest(base.merge(change)) }
     get '/snbench'
     doc = Nokogiri::HTML(last_response.body)
-    legend = doc.css('.snbench-legend .snbench-swatch').map { |swatch| swatch['style'][/#\h{6}/] }
-    assert_equal 2, legend.size
-    assert_equal legend.uniq.size, legend.size, 'two configurations must not share a colour'
-    %w[cost_usd output turns seconds].each do |metric|
-      circles = doc.css("[data-chart-panel=\"#{metric}\"] svg circle").map { |circle| circle['fill'] }
-      assert_equal legend, circles.first(2), "#{metric} chart must reuse the legend colours"
+    chips = doc.css('.snbench-legend li').to_h do |chip|
+      [chip.text.strip.split.first, chip.at_css('.snbench-swatch')['style'][/#\h{6}/]]
     end
-    assert_equal legend.first, doc.css('.snbench-ranked tbody tr .snbench-swatch').first['style'][/#\h{6}/]
+    assert_equal %w[curl jsn], chips.keys.sort
+    refute_equal chips['jsn'], chips['curl'], 'different harnesses must not share a colour'
+    %w[cost_usd output turns seconds].each do |metric|
+      colors = doc.css("[data-chart-panel=\"#{metric}\"] [data-marker]").map { |m| [m['data-tool'], m['data-color']] }
+      assert_equal 3, colors.size, "#{metric} chart must plot every configuration"
+      colors.each { |tool, color| assert_equal chips[tool], color, "#{metric} marker colour must match its harness chip" }
+      assert_equal 2, colors.map(&:last).uniq.size, "#{metric} chart must show one colour per harness"
+    end
+    ranked = doc.css('.snbench-ranked tbody tr .snbench-swatch').map { |swatch| swatch['style'][/#\h{6}/] }
+    assert_equal chips.values.sort, ranked.uniq.sort, 'the ranked table must use the harness palette'
   end
 end
