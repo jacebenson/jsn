@@ -623,7 +623,7 @@ export class OutputWriter {
       const a = data._audit;
       this.writer.write('─ Audit ─\n');
       this.writer.write(a.error ? `  Unavailable: ${a.error}\n` : `  ${a.table}.${a.field}: ${a.audited ? 'audited' : 'not audited'}. ${a.reason}\n`);
-      for (const item of a.attribute_disagreements || []) this.writer.write(`  Disagreement: ${item.attribute}: attributes string ${item.attributes_string ?? 'absent'}, sys_schema_attribute_m2m ${item.attribute_row ?? 'absent'}\n`);
+      for (const item of a.attribute_disagreements || []) this.writer.write(`  Disagreement: ${item.table}.${item.field} ${item.attribute}: attributes string ${item.attributes_string ?? 'absent'}, sys_schema_attribute_m2m ${item.attribute_row ?? 'absent'}\n`);
       this.writer.write('\n');
     }
 

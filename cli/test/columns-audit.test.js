@@ -73,7 +73,7 @@ describe('columns show audit verdict', () => {
     const { data } = await show('incident.priority', { sys_schema_attribute_m2m: () => [{ sys_id: '9'.repeat(32), schema: PRIORITY, attribute: NO_AUDIT, value: 'true' }] });
     assert.equal(data._audit.audited, true);
     assert.deepEqual(data._audit.attribute_disagreements.map(item => [item.field, item.attribute_row]), [['priority', 'true']]);
-    assert.match(styled(data), /Disagreement: no_audit: attributes string absent, sys_schema_attribute_m2m true\n/);
+    assert.match(styled(data), /Disagreement: task\.priority no_audit: attributes string absent, sys_schema_attribute_m2m true\n/);
   });
 
   it('judges a row named by sys_id on its own table, and skips a collection row', async () => {

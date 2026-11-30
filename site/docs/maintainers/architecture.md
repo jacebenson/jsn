@@ -816,7 +816,7 @@ opens a session for a supplied token in the same single request.
 
 ### Table audit status extends `tables` (2026-11-25)
 
-`jsn tables audit <table> [--field <name>]` is a subcommand of `tables`,
+`jsn tables audit <table> [--field <name,name>]` is a subcommand of `tables`,
 like `tables behavior`, so it adds no root command and inherits the family's
 capabilities. It answers "is this audited, and why not" from the dictionary and
 three properties rather than from `sys_audit` rows, because missing history
@@ -830,7 +830,7 @@ in the chain. See [Table audit status](domain-model.md#table-audit-status).
 
 ### Audit verbs are subcommands, not options (2026-11-25)
 
-`jsn tables audit <table> [--field <name>]` reads, and every change is its own
+`jsn tables audit <table> [--field <name,name>]` reads, and every change is its own
 verb under it: `audit enable|disable <table>`, `audit exclude|include <table>
 <field>` and `audit deletes <table> on|off`. Capabilities declare the five as
 two-token mutation paths (`mutationSubcommands: ['audit enable', ...]`), which

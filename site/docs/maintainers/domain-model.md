@@ -812,12 +812,15 @@ table-scoped join for them; no text match over flow definitions is guessed.
 ## Table audit status
 
 `src/table-audit.js` is the layer behind
-`jsn tables audit <table> [--field <name>]`. It reports what the platform writes
+`jsn tables audit <table> [--field <name,name>]`. It reports what the platform writes
 to `sys_audit` and `sys_audit_delete` for one table, from bounded GET reads: the
 `sys_db_object` chain, the `sys_schema_attribute` ids of `no_audit`, `audit`,
 `audit_type` and `no_audit_delete`, their `sys_schema_attribute_m2m` rows for the
 chain, every `sys_dictionary` row of the table and its ancestors, and three
 `sys_properties`. A read returning more than 2000 rows is refused, not half used.
+One field's verdict is `data.field`; several are `data.fields`. `jsn columns show`
+reuses the read for its `_audit` block, which carries an `error` instead of a
+verdict when the read fails.
 
 - **Table audit** is the Audit tick on the table's own collection row. It does
   not inherit; an audited ancestor is named so the gap is visible.
@@ -850,7 +853,7 @@ whitelist mode.
 
 ### Audit switches
 
-The read is `jsn tables audit <table> [--field <name>]`. Each change is its own
+The read is `jsn tables audit <table> [--field <name,name>]`. Each change is its own
 verb under it, so the read stays a read and the mutation guard sees a real path:
 `audit enable|disable <table>` set the collection row's `audit`, `audit deletes
 <table> on|off` adds or removes `no_audit_delete`, and `audit exclude|include
