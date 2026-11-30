@@ -26,6 +26,9 @@
       </div>
     <% end %>
   </form>
+  <% if @drafts_preview %>
+    <p class="snbench-preview small">Draft preview: unpublished runs are included. <a href="/snbench">See the public page →</a></p>
+  <% end %>
   <% if @runs.any? { |run| run.run_id == 'fixture-nop' } %><p>Development sample includes one synthetic nop test fixture, not a measured control run. No measured nop results were available in the source snapshot.</p><% end %>
   <%= render 'scoreboard' %>
   <%= render 'matrix' %>

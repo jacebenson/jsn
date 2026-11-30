@@ -107,9 +107,20 @@ class SnbenchPublicationTest < Minitest::Test
     run = SnbenchRun.find_by!(run_id: payload['run_id'])
     sign_up_admin
 
+    # Being signed in is not permission to see drafts on the public page: that is
+    # exactly how an admin unapproves a run, reloads, sees it still there, and
+    # approves it again by mistake.
     get '/snbench'
     assert_equal 200, last_response.status
+    refute_includes last_response.body, payload['run_id'], 'the public page must not show a draft'
+    get '/snbench?drafts=1'
     assert_includes last_response.body, payload['run_id']
+    assert_includes last_response.body, 'Draft preview'
+    get "/snbench/#{payload['run_id']}"
+    assert_equal 404, last_response.status, 'a draft detail page is private'
+    get "/snbench/#{payload['run_id']}?drafts=1"
+    assert_equal 200, last_response.status
+
     get '/admin'
     assert_equal 200, last_response.status
     assert_includes last_response.body, payload['run_id']

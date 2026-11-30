@@ -1,7 +1,10 @@
 class SnbenchController < BrowserController
   def index
-    # Drafts are visible to a signed-in admin only; everyone else sees approved runs.
-    scope = (admin_viewer? ? SnbenchRun.all : SnbenchRun.published).includes(:snbench_attempts)
+    # Approving and unpublishing only makes sense if the page you check afterwards
+    # is the page the public sees. Drafts therefore need an explicit request, even
+    # for an admin, or the person doing the approving cannot tell what they did.
+    @drafts_preview = admin_viewer? && params[:drafts] == '1'
+    scope = (@drafts_preview ? SnbenchRun.all : SnbenchRun.published).includes(:snbench_attempts)
     @filters = %w[tool model track].to_h { |key| [key, scope.distinct.order(key).pluck(key).compact] }
     @filters.each_key { |key| scope = scope.where(key => params[key]) if params[key].present? }
     # Models can be excluded one at a time, the way deepswe lets you pick the
@@ -41,7 +44,7 @@ class SnbenchController < BrowserController
   end
 
   def show
-    scope = admin_viewer? ? SnbenchRun.all : SnbenchRun.published
+    scope = (admin_viewer? && params[:drafts] == '1') ? SnbenchRun.all : SnbenchRun.published
     @run = scope.includes(:snbench_attempts).find_by(run_id: params[:run_key])
     return render plain: 'snbench run not found.', status: :not_found unless @run
     @summary = SnbenchSummary.new(@run.snbench_attempts.to_a)
