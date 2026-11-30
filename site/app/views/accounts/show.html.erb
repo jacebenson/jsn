@@ -1,1 +1,13 @@
-<section class="shell detail"><p class="eyebrow">YOUR ACCOUNT</p><h1>You’re all set.</h1><p class="lead"><%= current_user.email %></p><div class="actions"><a class="button" href="/#features">Explore the features →</a><% if current_user.admin? %><a href="/admin">Manage feature videos →</a><% end %></div><%= button_to 'Log out', logout_path, method: :delete, class: 'logout' %></section>
+<section class="shell detail"><p class="eyebrow">YOUR ACCOUNT</p><h1>You’re all set.</h1><p class="lead"><%= current_user.email %></p>
+<% if current_user.admin? %>
+  <div class="admin-panel">
+    <h2>Admin</h2>
+    <p class="small">Two jobs, two places.</p>
+    <ul class="admin-links">
+      <li><a href="/admin">Publishing desk</a> <span class="small">feature videos and the documentation service</span></li>
+      <li><a href="/admin#snbench">SNBench approval queue</a> <span class="small">ingested runs stay private until you approve them</span></li>
+      <li><a href="/snbench">SNBench results</a> <span class="small">what visitors see, plus any draft you open by URL</span></li>
+    </ul>
+  </div>
+<% end %>
+<div class="actions"><a class="button" href="/#features">Explore the features →</a></div><%= button_to 'Log out', logout_path, method: :delete, class: 'logout' %></section>
