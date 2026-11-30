@@ -4,6 +4,7 @@
 <p>On narrow screens, scroll the chart and tables sideways to see every configuration.</p>
 <h2>Score and resource use</h2>
 <form method="get" action="/snbench"><% %w[tool model track].each do |key| %><input type="hidden" name="<%= key %>" value="<%= params[key] %>"><% end %><label>X axis <select name="metric"><% @x_metrics.each do |key, label| %><option value="<%= key %>" <%= 'selected' if key == @x_metric %>><%= label %></option><% end %></select></label> <button type="submit">Update chart</button></form>
+<% if @x_fallback %><p class="notice">No configuration reports <%= @x_metrics[@x_fallback] %>; the chart shows <%= @x_metrics[@x_metric] %> instead.</p><% end %>
 <p>Agent configurations only. Points separate task digests and instance builds. No lines imply a learning trajectory. The current measured sample has one attempt per task per run; n is distinct tasks, not a confidence interval. Repeated attempts use task-weighted pass rate, not a best-of-k score. Resource totals sum attempts within task, then average tasks. Partial coverage is not directly comparable.</p>
 <% agents = @entries.select { |e| e.key[0] == 'agent' }; points = agents.select { |e| e.per_task_total(@x_metric.to_sym) } %>
 <% values = points.map { |e| e.per_task_total(@x_metric.to_sym).to_f }.select(&:positive?) %>
@@ -29,7 +30,7 @@
 <text x="<%= x + 10 %>" y="<%= y - 10 - index * 15 %>" fill="currentColor"><%= index + 1 %>. <%= entry.key[1] %>/<%= entry.key[2].to_s.split('/').last %></text>
 <text x="65" y="<%= 420 + index * 24 %>" fill="currentColor"><%= index + 1 %>. <%= entry.label %> · n=<%= entry.summary.attempted %><%= ' · most efficient' if entry == efficient %></text>
 <% end %></svg></div>
-<% else %><p>No agent entries have measurements for this axis.</p><% end %>
+<% else %><p>No agent entries have measurements for this axis. Pick another dimension above.</p><% end %>
 <h2>Ranked agent configurations</h2>
 <div class="results-table-wrap"><table class="results-table snbench-ranked"><thead><tr><th>MODEL / CONFIG</th><th>ACCURACY (pass rate)</th><th>SPEED (s/task)</th><th>TOKENS (out/task)</th><th>COST (USD/task)</th><th>STEPS</th></tr></thead><tbody>
 <% agents.each do |entry| %><tr><td><%= entry.label %> <span class="badge">agent</span><br><small>tasks <%= entry.key[5] %> · <%= entry.summary.attempted %>/34 tasks covered</small><% entry.runs.each do |run| %><p><%= link_to run.run_id, "/snbench/#{run.run_id}" %></p><% end %></td><td><%= number_to_percentage(entry.score, precision: 1) %> (n=<%= entry.summary.attempted %>)<br><%= entry.runs.sum { |r| r.snbench_attempts.size } %> attempts</td><td><%= entry.per_task_total(:seconds)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:output)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:cost_usd)&.round(6) || 'unavailable' %></td><td><%= entry.per_task_total(:turns)&.round(1) || 'unavailable' %></td></tr><% end %>
