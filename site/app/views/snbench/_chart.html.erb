@@ -1,0 +1,37 @@
+<% points = entries.select { |entry| entry.per_task_total(metric.to_sym) } %>
+<% if points.any? %>
+<% values = points.map { |entry| entry.per_task_total(metric.to_sym).to_f }.select(&:positive?) %>
+<% log_axis = %w[cost_usd output].include?(metric.to_s) && values.size == points.size && values.size > 1 %>
+<% axis_min = log_axis ? Math.log10(values.min) : 0.0 %>
+<% axis_max = log_axis ? Math.log10(values.max) : points.map { |entry| entry.per_task_total(metric.to_sym).to_f }.max.to_f %>
+<% axis_max = axis_min + 1 if axis_max <= axis_min %>
+<% x_for = ->(value) { position = log_axis ? Math.log10([value.to_f, 1e-9].max) : value.to_f; 65 + (position - axis_min) / (axis_max - axis_min) * 695 } %>
+<% tick_at = ->(fraction) { log_axis ? 10**(axis_min + (axis_max - axis_min) * fraction) : axis_max * fraction } %>
+<% format_tick = ->(value) { digits = value.abs >= 100 ? 0 : value.abs >= 1 ? 2 : 5; value.round(digits).to_s } %>
+<% raw_x = points.map { |entry| entry.per_task_total(metric.to_sym).to_f } %>
+<% flat_axis = raw_x.uniq.size == 1 %>
+<% spread = flat_axis ? points.each_index.map { |index| 65 + 695.0 / (points.size + 1) * (index + 1) } : points.map { |entry| x_for.call(entry.per_task_total(metric.to_sym)) } %>
+<svg viewBox="0 0 1000 400" role="img" aria-labelledby="snbench-chart-<%= metric %>" style="min-width:640px;width:100%;font:14px sans-serif">
+<title id="snbench-chart-<%= metric %>">snbench score versus <%= label %></title>
+<% [0,25,50,75,100].each do |score| %><% y = 340 - score * 2.8 %><line x1="65" x2="760" y1="<%= y %>" y2="<%= y %>" stroke="#e2e7dd"/><text x="15" y="<%= y + 5 %>" fill="#7d897f"><%= score %>%</text><% end %>
+<% if flat_axis %>
+<text x="410" y="362" text-anchor="middle" fill="#7d897f">every configuration reports <%= format_tick.call(raw_x.first) %> — points spaced evenly</text>
+<% else %>
+<% [0.0, 0.5, 1.0].each do |fraction| %><text x="<%= (65 + fraction * 695).round %>" y="362" text-anchor="middle" fill="#7d897f"><%= format_tick.call(tick_at.call(fraction)) %></text><% end %>
+<% end %>
+<text x="410" y="390" text-anchor="middle" fill="#55655a"><%= label %><%= ' (log scale)' if log_axis %></text>
+<% occupied = Hash.new(0) %>
+<% points.each_with_index do |entry, index| %>
+<% base_x = spread[index].round; base_y = (340 - entry.score * 2.8).round %>
+<% overlap = occupied[[base_x, base_y]]; occupied[[base_x, base_y]] += 1 %>
+<% x = base_x + overlap * 14; y = base_y + overlap * 14 %>
+<% ring = entry == efficient ? ' stroke="#203c31" stroke-width="3"' : '' %>
+<g><title><%= entry.label %>: <%= entry.score.round(1) %>%, <%= entry.per_task_total(metric.to_sym).round(6) %></title>
+<circle cx="<%= x %>" cy="<%= y %>" r="11" fill="<%= snbench_color(index) %>"<%= ring %>/>
+<text x="<%= x %>" y="<%= y + 4 %>" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff"><%= index + 1 %></text>
+</g>
+<% end %>
+</svg>
+<% else %>
+<p class="small">No configuration reports <%= label %>. Pick another tab.</p>
+<% end %>

@@ -14,10 +14,10 @@
             <td><%= run.tool.presence || run.track %></td>
             <td><code><%= run.model.presence || ',' %></code></td>
             <td><%= run.date %></td>
-            <td><span class="badge <%= run.published ? 'pass' : 'partial' %>"><%= run.published ? 'public' : 'pending' %></span></td>
+            <td><span class="badge <%= run.published ? 'pass' : 'partial' %>" data-snbench-status><%= run.published ? 'public' : 'pending' %></span></td>
             <td>
-              <%= form_with url: admin_snbench_path(run.run_id), method: :patch do |form| %>
-                <%= form.submit(run.published ? 'Unpublish' : 'Approve', class: 'button') %>
+              <%= form_with url: admin_snbench_path(run.run_id), method: :patch, class: 'snbench-toggle' do |form| %>
+                <%= form.submit(run.published ? 'Unpublish' : 'Approve', class: 'button', data: { snbench_action: true }) %>
               <% end %>
             </td>
           </tr>
@@ -26,4 +26,36 @@
     </table>
   </div>
 <% end %>
+<script>
+(() => {
+  const token = document.querySelector('meta[name="csrf-token"]')?.content;
+  document.querySelectorAll('form.snbench-toggle').forEach(form => {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = form.querySelector('[data-snbench-action]');
+      const row = form.closest('tr');
+      const status = row?.querySelector('[data-snbench-status]');
+      if (button) button.disabled = true;
+      try {
+        const response = await fetch(form.action, {
+          method: 'POST',
+          headers: { 'X-CSRF-Token': token, 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'utf8=✓'
+        });
+        if (!response.ok) throw new Error(String(response.status));
+        const data = await response.json();
+        if (status) {
+          status.textContent = data.status;
+          status.className = `badge ${data.published ? 'pass' : 'partial'}`;
+        }
+        if (button) button.value = data.action;
+      } catch (error) {
+        form.submit();
+      } finally {
+        if (button) button.disabled = false;
+      }
+    });
+  });
+})();
+</script>
 </section>

@@ -9,7 +9,18 @@ class AdminController < BrowserController
   def toggle_snbench
     run = SnbenchRun.find_by!(run_id: params[:run_key])
     run.update!(published: !run.published)
-    redirect_to admin_path, notice: "snbench run #{run.run_id} #{run.published ? 'approved (public)' : 'unpublished'}."
+    respond_to do |format|
+      format.html { redirect_to admin_path, notice: "snbench run #{run.run_id} #{run.published ? 'approved (public)' : 'unpublished'}." }
+      # The queue updates in place; no page reload.
+      format.json do
+        render json: {
+          run_id: run.run_id,
+          published: run.published,
+          status: run.published ? 'public' : 'pending',
+          action: run.published ? 'Unpublish' : 'Approve'
+        }
+      end
+    end
   end
   def update
     Feature.find(params[:slug]) unless params[:slug] == 'introduction'
