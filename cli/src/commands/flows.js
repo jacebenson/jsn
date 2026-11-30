@@ -403,7 +403,7 @@ export function flowsCmd(wrap) {
           builder: (y) => y
             .option('record', {
               type: 'string', array: true,
-              describe: 'Record to explain as "<table>:<number|sys_id>" (or repeat --record <table> --record <id>)',
+              describe: 'Record to explain as "<table>:<number|sys_id>" (or --record <table> <id>)',
             })
             .epilogue([
               'Read-only. Combines the flow runnability checks, the trigger table/condition and sys_flow_context executions for the record.',
@@ -413,10 +413,17 @@ export function flowsCmd(wrap) {
             ].join('\n')),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            if (!argv.record) throw errUsage('--record is required: pass "--record <table>:<number|sys_id>".');
+            if (!argv.record) throw errUsage('--record is required: pass --record <table>:<number|sys_id> (or --record "<table> <number|sys_id>").');
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
-            const record = parseRecordArgument(argv.record);
+            const rawRecord = Array.isArray(argv.record) ? argv.record : [argv.record];
+            const recordInput = rawRecord.length === 1
+              && typeof rawRecord[0] === 'string'
+              && !/[:\s]/.test(rawRecord[0])
+              && argv._extraPositionals?.length === 1
+              ? [rawRecord[0], argv._extraPositionals[0]]
+              : argv.record;
+            const record = parseRecordArgument(recordInput);
             const data = await flowWhy(app.sdk, {
               flowIdentifier: identifier,
               recordTable: record.table,

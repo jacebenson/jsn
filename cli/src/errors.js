@@ -181,6 +181,8 @@ function platformReason(msg, limit = 300) {
   }
 }
 
+const HTML_ERROR_PAGE_RE = /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b|<title\b)/i;
+
 export function errAPI(status, msg, context = {}) {
   // A rate limit is a wait, not an API fault: keep the delay the instance sent.
   if (status === 429) return errRateLimit(context.retryAfter);
@@ -203,6 +205,19 @@ export function errAPI(status, msg, context = {}) {
     return new AppError(CodeForbidden,
       reason ? `Access forbidden (HTTP 403): ${reason}` : 'Access forbidden (HTTP 403).',
       elevation ? `${base} ${elevation}` : base, 403);
+  }
+  if (status >= 500 && typeof msg === 'string' && HTML_ERROR_PAGE_RE.test(msg)) {
+    const hint5xx = context.mutation
+      ? 'The ServiceNow instance or its gateway returned an HTML error page instead of JSON (may be experiencing issues). Confirm whether the write applied before retrying.'
+      : 'The ServiceNow instance or its gateway returned an HTML error page instead of JSON (may be experiencing issues). The request can be retried.';
+    const error = new AppError(
+      CodeAPI,
+      `Instance or gateway returned HTTP ${status} (HTML error page instead of JSON).`,
+      hint5xx,
+      status
+    );
+    error.gatewayHtml = true;
+    return error;
   }
   let hint = 'Check the API documentation for this endpoint.';
   if (status >= 500) {

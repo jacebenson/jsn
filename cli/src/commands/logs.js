@@ -1,10 +1,50 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 
-import { formatRecordForDisplay, interactiveList, getStringField } from '../helpers.js';
+import { formatRecordForDisplay, interactiveList, getStringField, quoteShellArg } from '../helpers.js';
+import { CodeNetwork, errUsage } from '../errors.js';
 import { createLogFollower } from '../log-follow.js';
 
 // syslog.level stores these numbers; the names are its choice labels.
 const LOG_LEVELS = { trace: -2, debug: -1, information: 0, warning: 1, error: 2, fatal: 3 };
+const SINCE_UNITS = { m: 'minute', h: 'hour', d: 'day' };
+const ABSOLUTE_SINCE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/;
+
+export function logSinceClause(since) {
+  if (since === undefined || since === null) return '';
+  const raw = String(since).trim();
+  if (!raw) throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
+  const relative = /^(\d+)([mhd])$/i.exec(raw);
+  if (relative) {
+    const amount = Number(relative[1]);
+    if (!Number.isSafeInteger(amount) || amount < 1) {
+      throw errUsage('--since relative windows must be a positive integer followed by m, h, or d (e.g. 30m, 2h, 7d).');
+    }
+    const unit = SINCE_UNITS[relative[2].toLowerCase()];
+    return `sys_created_onRELATIVEGE@${unit}@ago@${amount}`;
+  }
+  if (ABSOLUTE_SINCE_RE.test(raw)) {
+    return `sys_created_on>=${raw.replace('T', ' ')}`;
+  }
+  throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
+}
+
+export function buildLogsQuery({ since, query } = {}) {
+  const clause = logSinceClause(since);
+  const trimmed = String(query || '').trim();
+  if (!clause) return trimmed;
+  if (!trimmed) return clause;
+  // Place the sys_created_on filter before user predicates in each ^NQ branch
+  // so ServiceNow narrows syslog by time before scanning unindexed columns.
+  return trimmed.split('^NQ').map(branch => `${clause}^${branch}`).join('^NQ');
+}
+
+function addTimeoutSinceHint(error, argv) {
+  if (!argv.since && error?.code === CodeNetwork && /did not answer within|timed out/i.test(error.message || '')) {
+    const queryFlag = argv.query ? ` --query ${quoteShellArg(argv.query)}` : '';
+    error.hint = `syslog is large; narrow the time window with --since (for example: jsn logs list --since 30m${queryFlag}).`;
+  }
+  return error;
+}
 
 function logIcon(level) {
   level = (level || '').toLowerCase();
@@ -24,23 +64,34 @@ export function logsCmd(wrap) {
           aliases: ['ls'],
           describe: 'List system logs',
           builder: (y) => y
+            .option('since', { type: 'string', describe: 'Only include logs since a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "level=2" for errors, or "sourceLIKEscript")' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns' })
-            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' }),
+            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' })
+            .epilogue([
+              'syslog is often very large; combine --since with --query so ServiceNow filters on sys_created_on first.',
+              'Example: jsn logs list --since 30m --query "source=my-script" --limit 20 --json',
+              'Example: jsn logs list --since 2h --query "level=2" --json',
+            ].join('\n')),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const columns = argv.columns ? argv.columns.split(',') : ['level', 'message', 'source', 'sys_created_on', 'sys_id', 'context_map'];
-            const query = argv.query || '';
+            const query = buildLogsQuery({ since: argv.since, query: argv.query });
 
-            const picked = await interactiveList({
-              app, table: 'syslog', singular: 'log entry', columns, limit: argv.limit, query, labelField: 'message',
-              formatLabel: r => {
-                const level = getStringField(r, 'level') || '';
-                const msg = (getStringField(r, 'message') || '').substring(0, 80);
-                const src = getStringField(r, 'source') || '';
-                return `${logIcon(level)} ${msg}${src ? `  [${src}]` : ''}`;
-              },
-            });
+            let picked;
+            try {
+              picked = await interactiveList({
+                app, table: 'syslog', singular: 'log entry', columns, limit: argv.limit, query, labelField: 'message',
+                formatLabel: r => {
+                  const level = getStringField(r, 'level') || '';
+                  const msg = (getStringField(r, 'message') || '').substring(0, 80);
+                  const src = getStringField(r, 'source') || '';
+                  return `${logIcon(level)} ${msg}${src ? `  [${src}]` : ''}`;
+                },
+              });
+            } catch (error) {
+              throw addTimeoutSinceHint(error, argv);
+            }
             if (picked === undefined) return;
             if (picked) {
               const sysID = getStringField(picked, 'sys_id') || '';
@@ -74,7 +125,12 @@ export function logsCmd(wrap) {
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = query ? query + '^ORDERBYDESCsys_created_on' : 'ORDERBYDESCsys_created_on';
             params.set('sysparm_query', q);
-            const records = await app.sdk.list('syslog', params);
+            let records;
+            try {
+              records = await app.sdk.list('syslog', params);
+            } catch (error) {
+              throw addTimeoutSinceHint(error, argv);
+            }
             app.ok({
               table: 'syslog',
               count: records.length,

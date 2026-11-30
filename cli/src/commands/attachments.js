@@ -1,7 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { confirmDelete, getStringField } from '../helpers.js';
+import { confirmAction, getStringField } from '../helpers.js';
 import { errUsage } from '../errors.js';
 
 const identifier = value => {
@@ -75,7 +75,7 @@ export const attachmentsCmd = wrap => ({
         const id = identifier(argv['sys-id']);
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(argv.table)) throw errUsage('Supply a valid parent table name.');
         app.requireInstance();
-        await confirmDelete(app, argv, `Upload "${argv.file}" as an attachment on ${argv.table} ${id}?`);
+        await confirmAction(app, argv, `Upload "${argv.file}" as an attachment on ${argv.table} ${id}?`, { destructive: false });
         const content = await fs.readFile(argv.file);
         const fileName = argv.name || path.basename(argv.file);
         const created = await app.sdk.addAttachment(argv.table, id, content, fileName);

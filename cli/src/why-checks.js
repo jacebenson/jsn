@@ -266,10 +266,10 @@ export function referenceComparisonFlags(catalog, condition) {
   return flags;
 }
 
-/** Parse `--record <table> <number|sys_id>` (or `table:identifier`). */
+/** Parse `--record <table>:<number|sys_id>` (or `<table> <number|sys_id>`). */
 export function parseRecordArgument(values) {
   const list = (Array.isArray(values) ? values : [values]).flatMap(value => String(value ?? '').split(/\s+/)).filter(Boolean);
-  if (list.length === 0) throw errUsage('--record is required: pass "<table> <number|sys_id>".');
+  if (list.length === 0) throw errUsage('--record is required: pass --record <table>:<number|sys_id> (or --record "<table> <number|sys_id>").');
   if (list.length === 1 && list[0].includes(':')) {
     const index = list[0].indexOf(':');
     const table = list[0].slice(0, index);
@@ -277,7 +277,7 @@ export function parseRecordArgument(values) {
     if (table && identifier) return { table: assertTableName(table), identifier };
   }
   if (list.length === 2) return { table: assertTableName(list[0]), identifier: list[1] };
-  throw errUsage('--record expects a table and one identifier, e.g. --record incident INC0010001.');
+  throw errUsage('--record expects a table and one identifier, e.g. --record incident:INC0010001 (or --record "incident INC0010001").');
 }
 
 export { parseInteger, parseBoolean };

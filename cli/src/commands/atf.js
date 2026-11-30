@@ -18,12 +18,12 @@
 // fetch result.links.results.id for enrichment (test_status / counts).
 //
 // Run is a mutation (it schedules tests that act on records), so it's gated
-// by confirmDelete + registered in MUTATION_COMMANDS for read-only profiles.
+// by confirmAction + registered in MUTATION_COMMANDS for read-only profiles.
 
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList,
-  resolveFieldsParam, assertSafeExactMatch, confirmDelete,
+  resolveFieldsParam, assertSafeExactMatch, confirmAction,
 } from '../helpers.js';
 import { AppError, CodeForbidden, errUsage, errNotFound } from '../errors.js';
 import { assertResultId, readAtfResultDetail, formatAtfResult } from '../atf-results.js';
@@ -595,7 +595,7 @@ export function atfCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            await confirmDelete(app, argv, `Run ATF test "${argv.test}"?`);
+            await confirmAction(app, argv, `Run ATF test "${argv.test}"?`, { destructive: false });
             const test = await resolveAtf(app, 'sys_atf_test', argv.test, 'ATF test');
             const scheduled = await scheduleTestRun(app, getStringField(test, 'sys_id'));
             await handleRun(app, argv, { entity: 'test', label: getStringField(test, 'name'), scheduled });
@@ -611,7 +611,7 @@ export function atfCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            await confirmDelete(app, argv, `Run ATF suite "${argv.suite}"?`);
+            await confirmAction(app, argv, `Run ATF suite "${argv.suite}"?`, { destructive: false });
             const suite = await resolveAtf(app, 'sys_atf_test_suite', argv.suite, 'ATF suite');
             const scheduled = await scheduleSuiteRun(app, getStringField(suite, 'sys_id'));
             await handleRun(app, argv, { entity: 'suite', label: getStringField(suite, 'name'), scheduled });
