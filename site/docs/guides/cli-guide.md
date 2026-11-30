@@ -779,14 +779,14 @@ are unchanged. Extraction accepts both `data.records[0].number` and
 you chose, and prints a summary in its place: the path, the byte count, the row
 count and columns, up to three shortened sample rows, and the other fields of
 the result (`data.fields`), such as pagination and completeness. On a terminal
-the summary is a line and the sample. The file is new and private to you (mode
-0600 outside Windows): an existing file, a missing directory or a streaming
-command is refused before anything is sent. A failed command prints its error on
-stdout as usual and leaves no file. When the result of a finished command cannot
-be saved, it prints in full and the exit code is 1. `--out -` prints as if
-`--out` were absent. `--help` and `--version` are never saved. Commands that already had `--out` (`records export`,
-`updatesets export`, `attachments download`, `customizations html`, `app build`
-and `app schema`) keep their own meaning.
+the summary is short text. The file is new and private to you (mode 0600 outside
+Windows): an existing file, a missing directory or a streaming command is
+refused before anything is sent. A failed command prints its error on stdout as
+usual and leaves no file. When the result of a finished command cannot be saved,
+it prints in full and the exit code is 1. `--out -` prints as if `--out` were
+absent. Help and `--version` are never saved. Commands that already had `--out`
+(`records export`, `updatesets export`, `attachments download`, `customizations
+html`, `app build` and `app schema`) keep their own meaning.
 
 ```bash
 jsn records list --table incident --query 'active=true' --limit 500 --out incidents.json

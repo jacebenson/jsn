@@ -8,6 +8,7 @@ const SAMPLE_ROWS = 3, CELLS = 12, FIELDS = 20, COLUMNS = 100, WARNINGS = 10, CE
 export function outFileRefusal(argv) {
   const out = argv.out;
   if (typeof out !== 'string' || !out.trim()) return '--out needs a file path, or "-" for stdout.';
+  if (out.endsWith('/') || out.endsWith(path.sep)) return `--out ${out} names a directory, not a file.`;
   if (argv.follow || argv.watch || argv.repl || argv._?.some(name => name === 'watch' || name === 'follow')) return `"jsn ${argv._.join(' ')}" streams its output, so --out cannot save it.`;
   const directory = path.dirname(path.resolve(out));
   try {
@@ -45,6 +46,7 @@ export function summarizeResult(data) {
   }
   if (Array.isArray(data)) return summary;
   const rest = { ...data }, warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  delete rest._formatted;
   if (rows) delete rest.records;
   if (Array.isArray(data.warnings)) delete rest.warnings;
   const count = Object.keys(rest).length;

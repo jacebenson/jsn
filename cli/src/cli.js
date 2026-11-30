@@ -554,7 +554,7 @@ export function buildCLI() {
           if (typeof formatArgv?.get === 'string' && formatArgv.get) {
             app.output.setJqFilter(formatArgv.get);
           }
-          applyOut(app, formatArgv);
+          applyOut(app, { ...formatArgv, app });
           const { commands } = visibleCommandRegistry(cliInstance.commandRegistry(), loadConfig(formatArgv), formatArgv);
           try {
             app.ok({ commands }, {
@@ -563,7 +563,7 @@ export function buildCLI() {
           } catch (discoveryError) {
             exitWithError(discoveryError, { app });
           }
-          process.exit(0);
+          process.exit(process.exitCode ?? 0);
         }
         // Human terminals always get the compact local home. Machine and
         // non-interactive discovery retain their existing reference output.

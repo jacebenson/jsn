@@ -88,7 +88,7 @@ test('the summary gives rows, pagination, columns and a short sample', async t =
 test('an unusable --out is refused before any request, for a read and for a write', async t => {
   const f = await fixture(t);
   fs.writeFileSync(f.file('taken'), 'keep me');
-  for (const command of [list, create]) for (const args of [['--out', 'taken'], ['--out', ''], ['--out'], ['--out', 'missing/rows.json'], ['--out', f.directory], ['--out', 'taken/rows.json'], ['--out', 'x'.repeat(300)]]) {
+  for (const command of [list, create]) for (const args of [['--out', 'taken'], ['--out', ''], ['--out'], ['--out', 'missing/rows.json'], ['--out', f.directory], ['--out', 'taken/rows.json'], ['--out', 'newdir/'], ['--out', 'x'.repeat(300)]]) {
     const result = await f.run(...command, '--json', ...args);
     assert.equal(result.code, 2, `${args}: ${result.stdout}${result.stderr}`);
     assert.match(JSON.parse(result.stdout).error, /--out/);
@@ -234,7 +234,7 @@ test('a wide result keeps its summary short and its completeness flags visible',
   assert.deepEqual(summarizeResult({ matched: 40, failed: [{ id: 1 }], warnings: [{ code: 'x', message: 'y' }] }), { fields: { matched: 40, failed: [{ id: 1 }] }, warnings: [{ code: 'x', message: 'y' }] });
   const coverage = summarizeResult({ coverage: { scope: 'x'.repeat(300), list: [{ a: 'x'.repeat(300) }], complete: false }, matches: Array(9).fill({ text: 'x'.repeat(300) }) }).fields;
   assert.deepEqual([coverage.coverage.complete, coverage.coverage.list, coverage.matches.count, coverage.matches.sample.length], [false, { count: 1 }, 9, 1]);
-  assert.deepEqual([summarizeResult({ records: 'none', warnings: 3 }).fields], [{ records: 'none', warnings: 3 }]);
+  assert.deepEqual([summarizeResult({ records: 'none', warnings: 3, _formatted: 'text' }).fields], [{ records: 'none', warnings: 3 }]);
   const scalars = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`s${i}`, i]));
   const late = summarizeResult([{ ...scalars, sys_id: 'id', number: 'N' }]).sample[0];
   assert.deepEqual([late.sys_id, late.number], ['id', 'N']);
@@ -260,4 +260,9 @@ test('--out saves what the piped command prints, for a payload that differs in e
   assert.ok(JSON.parse(fs.readFileSync(f.file('commands.json'), 'utf8')).data.commands.length > 50);
   const taken = await f.run('--json', '--out', 'commands.json');
   assert.equal(taken.code, 2);
+  assert.match(JSON.parse(taken.stdout).error, /already exists/);
+  f.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent("import fs from 'node:fs'; fs.writeFileSync = () => { throw new Error('disk full'); };")}`;
+  const full = await f.run('--json', '--out', 'full.json');
+  assert.equal(full.code, 1);
+  assert.match(full.stderr, /not saved to full\.json \(disk full\)/);
 });
