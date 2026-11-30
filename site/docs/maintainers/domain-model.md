@@ -241,6 +241,50 @@ their rejection is reported with `recapture_required` and an explicit
 `jsn auth refresh <profile> --browser` step. Uncertain mutation outcomes never
 replay.
 
+### Reused UI session
+
+`src/auth/session-cache.js` keeps a sign-in's cookies and `X-UserToken` for
+`SESSION_CACHE_TTL_SECONDS` (600 seconds) so a later command can skip
+`/angular.do`. The record is keyed by a digest of the resolved instance,
+profile, username and auth method and carries a SHA-256 fingerprint of the
+current credential material; any difference or an expired record is deleted,
+never reused. Distinct profiles for one instance/username have distinct keys,
+so a save, load or clear for one never clobbers another. Storage is the same
+backend as the credentials through optional
+`loadSession`/`saveSession`/`deleteSession` methods on the credential store.
+The keyring uses the separate `servicenow-cli-session` service and a key
+namespace containing `:` (which sanitized credential keys cannot contain; on
+Windows the vault target therefore also differs). Plaintext session records
+live only in the private `sessions/` directory and only when
+`JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE=1` is explicitly set. There is no
+automatic plaintext fallback, and the keyring remains preferred when both are
+available. Environment-supplied credentials, supplied tokens and GCK
+credentials never write a cache record; a session opened by answering an MFA
+challenge is not persisted. OAuth persistence additionally requires a
+current-user probe proving the bootstrap produced an authenticated non-guest
+session. `AuthManager.saveCredentials` (login, method-changing save, and OAuth
+refresh) deletes every method record for that exact profile; the target profile
+is threaded through a non-active profile-scoped SDK's refresh, so an active
+profile's cache is untouched. `deleteCredentials`/`logout` delete every method
+record for that exact profile; other profiles keep theirs. Any classified auth
+rejection deletes the affected record before bounded recovery runs.
+`--impersonate` constructs its own SDK without the cache provider, and its
+root-session logout invalidates the real SDK session/cache on success, command
+failure, cleanup failure, or SIGINT before exit, so no dead record remains.
+Session restoration only supplies headers; it never skips the existing MFA
+challenge or changes replay eligibility.
+
+Session reuse currently covers OS-keyring and explicitly opted-in plaintext
+storage only. A `bitwarden` credential profile continues to sign in per
+command; no vault session item is written.
+
+OAuth refreshes an access token within five minutes of `expires_at` when a
+refresh token exists. A rotated refresh token is saved; a refresh response that
+omits one keeps the existing token, and a response with no access token or a
+rejected refresh is a clear `auth_error` with no credential overwrite. The
+provider's own refresh-token lifetime is outside JSN's control: when the IdP
+rejects an otherwise valid stored refresh token, the recovery is a fresh login.
+
 Browser profiles persist `reauth: auto | confirm | never`; missing means
 `confirm`. Both `auto` and `confirm` require a prompt-capable invocation through
 `canUsePicker`. The interactive `confirm` prompt defaults to Yes; explicitly

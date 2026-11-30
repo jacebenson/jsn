@@ -50,6 +50,18 @@ export async function findUser(sdk, query, shown) {
   return row;
 }
 
+// SIGINT must log the impersonated session out first, then retire the real
+// session's cache before exiting. process.exit skips ordinary finally blocks,
+// so the cleanup lives in this handler's own finally.
+export function impersonationInterrupt({ end, retire, exit = code => process.exit(code) }) {
+  return () => end()
+    .catch(error => process.stderr.write(`Warning: ${error.message}\n`))
+    .finally(() => {
+      try { retire(); } catch { /* cache cleanup is best effort */ }
+      exit(130);
+    });
+}
+
 export async function runImpersonated(app, name, command) {
   const creds = await app.sdk.authProvider.getCredentials();
   if (creds?.auth_method === 'gck') throw errUsageHint('--impersonate cannot use a browser-session profile: its cookies are your browser\'s own session.', 'Use a basic or OAuth profile: jsn --profile <name> ... --impersonate <user>');
@@ -80,7 +92,8 @@ export async function runImpersonated(app, name, command) {
     throw new AppError(CodeAPI, `Could not end the impersonated session: it is still "${still}".`, 'Only this process held its cookies; it lapses at the instance idle timeout.');
   };
   const end = () => (ending ??= doEnd());
-  const onSigint = () => end().catch(error => process.stderr.write(`Warning: ${error.message}\n`)).finally(() => process.exit(130));
+  const retire = () => { try { real?._invalidateSession?.(); } catch { /* cache cleanup is best effort */ } };
+  const onSigint = impersonationInterrupt({ end, retire });
   process.once('SIGINT', onSigint);
   open = true;
   try {
@@ -105,6 +118,10 @@ export async function runImpersonated(app, name, command) {
     }
     await end();
   } finally {
+    // end() logs out the real UI session even when the command failed. The
+    // persistent record describes that now-dead session, so retire it on every
+    // path (success, command failure, or cleanup failure).
+    retire();
     open = false;
     process.removeListener('SIGINT', onSigint);
   }

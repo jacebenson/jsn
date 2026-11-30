@@ -566,7 +566,7 @@ export async function removeProfile(app, name) {
   // Delete only this profile's credential identity. Other profiles may share
   // the instance URL but must retain their separate credentials.
   if (instance && (profile.username || otherBareProfiles === 0)) {
-    app.auth.logout(instance, profile.username || null);
+    app.auth.logout(instance, profile.username || null, name);
   }
 
   app.ok({ removed: name }, { summary: `Removed profile: ${name}` });
@@ -912,7 +912,7 @@ Examples:
       return;
     }
   }
-  const cleared = app.auth.logout(instanceURL, username) === true;
+  const cleared = app.auth.logout(instanceURL, username, target.name ?? null) === true;
   const nextActions = cleared ? [
     { action: 'Authenticate again', cmd: `jsn auth login ${selector}`, description: 'Restore locally stored authentication' },
     ...(target.name ? [{ action: 'Remove retained profile', cmd: `jsn auth remove ${quoteShellArg(target.name)}`, description: 'Remove this connection if no longer needed' }] : []),
@@ -1158,13 +1158,14 @@ Examples:
   const targetAuthOptions = {
     authMethod: targetProfile ? targetProfile.auth_method : 'oauth',
     username: targetProfile?.username,
+    profileName: target.name ?? null,
   };
   const creds = await app.auth.getCredentialsFor(
     instanceURL,
     targetProfile?.username,
     { ...targetAuthOptions, refresh: false }
   );
-  const refreshed = await app.auth.refreshToken(instanceURL, creds, targetProfile?.username ?? null);
+  const refreshed = await app.auth.refreshToken(instanceURL, creds, targetProfile?.username ?? null, target.name ?? null);
 
   // Re-probe domain separation on refresh so the capability flag
   // stays in sync if the plugin was installed/removed since setup.

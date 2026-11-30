@@ -36,6 +36,13 @@ export function credKey(instance, username) {
 
 // Keychain constants — same as Go version (internal/auth/store.go)
 const KEYRING_SERVICE = 'servicenow-cli';
+// Sessions are a different secret class from credentials. A distinct keyring
+// service (Linux/macOS) plus a key namespace containing ':' — which sanitized
+// credential keys can never contain — keeps the two namespaces disjoint on
+// every backend, including Windows, whose vault target is
+// `servicenow-cli:<key>`.
+const SESSION_KEYRING_SERVICE = 'servicenow-cli-session';
+const SESSION_KEY_PREFIX = 'jsn-session:v2:';
 const KEYRING_ATTR_SERVICE = 'service';
 const KEYRING_ATTR_USERNAME = 'username';
 
@@ -134,7 +141,7 @@ export function privateStateDirectories(dir, pathAPI = path) {
   });
 }
 function privateStatePath(kind, key, create = false) {
-  if (!['credentials', 'pkce'].includes(kind) || !/^[a-zA-Z0-9._@-]+$/.test(key) || key === '.' || key === '..') {
+  if (!['credentials', 'pkce', 'sessions'].includes(kind) || !/^[a-zA-Z0-9._@-]+$/.test(key) || key === '.' || key === '..') {
     throw storageError('Invalid credential/PKCE storage key.', 'invalid_storage_key');
   }
   // Resolve once so traversal, leaf comparison and IO share the same path,
@@ -319,7 +326,7 @@ function windowsLookup(key, legacyKey) {
     ?? (legacyKey && legacyKey !== key ? windowsCredentialOperation('read', legacyKey) : null);
 }
 
-function keyringLookup(key, legacyKey) {
+function keyringLookup(key, legacyKey, service = KEYRING_SERVICE) {
   let result;
   try {
     // execFileSync with an arg array — no shell, so `key` can never
@@ -327,10 +334,10 @@ function keyringLookup(key, legacyKey) {
     result = process.platform === 'win32'
       ? windowsLookup(key, legacyKey)
       : process.platform === 'darwin'
-        ? keychainRead(key)
+        ? keychainRead(key, service)
         : execFileSync(
         'secret-tool',
-        ['lookup', KEYRING_ATTR_SERVICE, KEYRING_SERVICE, KEYRING_ATTR_USERNAME, key],
+        ['lookup', KEYRING_ATTR_SERVICE, service, KEYRING_ATTR_USERNAME, key],
         { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf-8' }
       );
   } catch (error) {
@@ -389,10 +396,10 @@ export function primeCredentialReads(identities = [], run) {
   } catch { /* reported by the next real read */ }
 }
 
-function keyringStore(key, creds) {
+function keyringStore(key, creds, service = KEYRING_SERVICE) {
   if (process.platform === 'darwin') {
     try {
-      keychainStore(key, JSON.stringify(creds));
+      keychainStore(key, JSON.stringify(creds), service);
       return true;
     } catch {
       return false;
@@ -401,8 +408,8 @@ function keyringStore(key, creds) {
   try {
     execFileSync(
       'secret-tool',
-      ['store', `--label=Password for '${key}' on '${KEYRING_SERVICE}'`,
-        KEYRING_ATTR_SERVICE, KEYRING_SERVICE, KEYRING_ATTR_USERNAME, key],
+      ['store', `--label=Password for '${key}' on '${service}'`,
+        KEYRING_ATTR_SERVICE, service, KEYRING_ATTR_USERNAME, key],
       { stdio: ['pipe', 'ignore', 'ignore'], input: JSON.stringify(creds) }
     );
     return true;
@@ -413,7 +420,7 @@ function keyringStore(key, creds) {
 
 // Returns 'ok', 'readback_failed' (backend accepted the write but the exact
 // value did not come back) or 'unavailable' (no secure write happened).
-function storeVerified(key, creds) {
+function storeVerified(key, creds, service = KEYRING_SERVICE) {
   if (process.platform === 'win32') {
     const value = JSON.stringify(creds);
     windowsCredentialOperation('write', key, value);
@@ -431,37 +438,37 @@ function storeVerified(key, creds) {
   }
   if (process.platform === 'darwin') {
     const value = JSON.stringify(creds);
-    if (!keyringStore(key, creds)) return 'unavailable';
+    if (!keyringStore(key, creds, service)) return 'unavailable';
     let readback;
-    try { readback = keychainRead(key); } catch { throw refusal(); }
+    try { readback = keychainRead(key, service); } catch { throw refusal(); }
     try {
       return readback && isDeepStrictEqual(JSON.parse(readback), JSON.parse(value)) ? 'ok' : 'readback_failed';
     } catch { return 'readback_failed'; }
   }
-  if (!keyringStore(key, creds)) return 'unavailable';
+  if (!keyringStore(key, creds, service)) return 'unavailable';
   try {
     const value = execFileSync('secret-tool',
-      ['lookup', KEYRING_ATTR_SERVICE, KEYRING_SERVICE, KEYRING_ATTR_USERNAME, key],
+      ['lookup', KEYRING_ATTR_SERVICE, service, KEYRING_ATTR_USERNAME, key],
       { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' });
     return isDeepStrictEqual(JSON.parse(value), JSON.parse(JSON.stringify(creds))) ? 'ok' : 'readback_failed';
   } catch { return 'readback_failed'; }
 }
 
-function keyringDelete(key) {
+function keyringDelete(key, service = KEYRING_SERVICE) {
   if (process.platform === 'win32') {
     windowsCredentialOperation('delete', key);
     if (windowsCredentialOperation('read', key) !== null) throw refusal();
     return;
   }
   if (process.platform === 'darwin') {
-    keychainDelete(key);
-    if (keychainRead(key) !== null) throw refusal();
+    keychainDelete(key, service);
+    if (keychainRead(key, service) !== null) throw refusal();
     return;
   }
   try {
     execFileSync(
       'secret-tool',
-      ['clear', KEYRING_ATTR_SERVICE, KEYRING_SERVICE, KEYRING_ATTR_USERNAME, key],
+      ['clear', KEYRING_ATTR_SERVICE, service, KEYRING_ATTR_USERNAME, key],
       { stdio: 'ignore' }
     );
   } catch {
@@ -551,10 +558,82 @@ export function deleteCredentials(instance, username, injectedStore) {
   removePrivateState('credentials', key);
 }
 
+/**
+ * Short-lived UI session records. A session is live authentication material
+ * (cookies plus X-UserToken), so it follows the same backend decision as the
+ * credentials it belongs to: keyring by default, or the explicitly opted-in
+ * private plaintext file. It is a separate record from the credential so a
+ * refresh or logout can retire the session without touching the credential.
+ *
+ * The key is a digest of the complete identity scope (instance, username,
+ * profile, method). The keyring key contains a `:` and lives under the
+ * `servicenow-cli-session` service; sanitized credential keys cannot contain
+ * either, so a username such as `session-alice` can never alias a session.
+ * Plaintext records stay in the separate `sessions/` directory.
+ */
+function sessionScope(instance, username, profileName, authMethod) {
+  return JSON.stringify([instance || '', username || '', profileName || '', authMethod || '']);
+}
+
+export function sessionKey(instance, username, profileName = null, authMethod = null) {
+  const digest = crypto.createHash('sha256').update(sessionScope(instance, username, profileName, authMethod)).digest('hex');
+  return `${SESSION_KEY_PREFIX}${digest}`;
+}
+
+function sessionFileKey(instance, username, profileName = null, authMethod = null) {
+  const digest = crypto.createHash('sha256').update(sessionScope(instance, username, profileName, authMethod)).digest('hex');
+  return `jsn-session-v2-${digest}`;
+}
+
+export function loadSessionRecord(instance, username, profileName = null, authMethod = null) {
+  const key = sessionKey(instance, username, profileName, authMethod);
+  let secure = null;
+  try { secure = keyringLookup(key, undefined, SESSION_KEYRING_SERVICE) || null; } catch { /* unavailable; try file */ }
+  if (secure) return secure;
+  const fileKey = sessionFileKey(instance, username, profileName, authMethod);
+  const file = privateStatePath('sessions', fileKey);
+  if (!fs.existsSync(file)) return null;
+  // A cache is an optimization, never a reason to block a command. Without the
+  // explicit opt-in an existing plaintext session is left untouched and unused.
+  if (!plaintextAllowed()) return null;
+  try { return readPrivateState('sessions', fileKey); } catch { return null; }
+}
+
+export function saveSessionRecord(instance, username, profileName, authMethod, value) {
+  const key = sessionKey(instance, username, profileName, authMethod);
+  let status = 'unavailable';
+  try { status = storeVerified(key, value, SESSION_KEYRING_SERVICE); } catch { /* secure store unavailable */ }
+  const fileKey = sessionFileKey(instance, username, profileName, authMethod);
+  if (status === 'ok') {
+    removePrivateState('sessions', fileKey);
+    return 'secure';
+  }
+  if (!plaintextAllowed()) return null;
+  writePrivateState('sessions', fileKey, value);
+  return 'plaintext';
+}
+
+/**
+ * Remove one profile's session(s). An omitted authMethod removes every method
+ * for that exact profile; a known method removes only that record. Other
+ * profiles for the same instance/username keep their own keys and records.
+ */
+export function deleteSessionRecord(instance, username, profileName = null, authMethod = undefined) {
+  const methods = authMethod === undefined ? ['basic', 'oauth', ''] : [authMethod ?? ''];
+  for (const method of methods) {
+    const key = sessionKey(instance, username, profileName, method);
+    try { keyringDelete(key, SESSION_KEYRING_SERVICE); } catch { /* cache cleanup must never block logout */ }
+    try { removePrivateState('sessions', sessionFileKey(instance, username, profileName, method)); } catch { /* absent or already unsafe */ }
+  }
+}
+
 export const defaultCredentialStore = {
   load: loadCredentials,
   save: saveCredentials,
   delete: deleteCredentials,
   prime: primeCredentialReads,
+  loadSession: loadSessionRecord,
+  saveSession: saveSessionRecord,
+  deleteSession: deleteSessionRecord,
 };
 

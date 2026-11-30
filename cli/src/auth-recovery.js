@@ -74,7 +74,7 @@ export function createAuthRecovery({ app, session, argv = () => app._authArgv ||
     provider.error = failure(method, kind);
     if (method === 'oauth' && creds.refresh_token) {
       try {
-        await app.auth.refreshToken(instance, creds, username ?? null);
+        await app.auth.refreshToken(instance, creds, username ?? null, profileName);
         return true;
       } catch { throw provider.error; }
     }

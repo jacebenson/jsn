@@ -30,15 +30,15 @@ const ITEM_NOT_FOUND = 44;
  * (`security -i` command lines on stdin) has its own quoting hazards, so the
  * documented form is used and the exposure is stated here rather than hidden.
  */
-export function keychainStore(key, value) {
-  execFileSync(securityBinary(), ['add-generic-password', '-U', '-s', KEYCHAIN_SERVICE, '-a', key, '-w', value],
+export function keychainStore(key, value, service = KEYCHAIN_SERVICE) {
+  execFileSync(securityBinary(), ['add-generic-password', '-U', '-s', service, '-a', key, '-w', value],
     { stdio: ['ignore', 'ignore', 'pipe'], timeout: TIMEOUT_MS });
 }
 
 /** Read one credential item, or null when it does not exist. */
-export function keychainRead(key) {
+export function keychainRead(key, service = KEYCHAIN_SERVICE) {
   try {
-    return execFileSync(securityBinary(), ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', key, '-w'],
+    return execFileSync(securityBinary(), ['find-generic-password', '-s', service, '-a', key, '-w'],
       { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: TIMEOUT_MS }).trim();
   } catch (error) {
     if (error?.status === ITEM_NOT_FOUND) return null;
@@ -47,9 +47,9 @@ export function keychainRead(key) {
 }
 
 /** Delete one credential item. Returns false when there was nothing to delete. */
-export function keychainDelete(key) {
+export function keychainDelete(key, service = KEYCHAIN_SERVICE) {
   try {
-    execFileSync(securityBinary(), ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', key],
+    execFileSync(securityBinary(), ['delete-generic-password', '-s', service, '-a', key],
       { stdio: 'ignore', timeout: TIMEOUT_MS });
     return true;
   } catch (error) {

@@ -9,6 +9,7 @@
 
 import { AuthManager, credentialStoreFor } from './auth.js';
 import { createAuthRecovery } from './auth-recovery.js';
+import { createSessionCache } from './auth/session-cache.js';
 import { SDKClient } from './sdk.js';
 import { OutputWriter, FormatAuto, FormatJSON, FormatMarkdown, FormatQuiet, FormatStyled } from './output.js';
 import { saveConfig, isTrustedCredentialDestination } from './config.js';
@@ -41,6 +42,7 @@ export class App {
       getUsername: () => this.session?.username || null,
       getEffectiveInstance: () => this.session?.instance || '',
       getAuthMethod: () => this.session?.profile?.auth_method || null,
+      getProfileName: () => this.session?.profileName || null,
       isTrustedCredentialDestination: instance => isTrustedCredentialDestination(this.config, instance,
         this._authArgv?.instance || this._sessionArgv?.instance || (this.session?.profileExplicit ? '' : this.session?.override),
         this.session?.profileExplicit ? this.session.profileName : ''),
@@ -58,11 +60,19 @@ export class App {
   _buildSdk(instance, session = this.session) {
     this.sdk = new SDKClient(instance, this.auth.createProfileProvider(instance, {
       username: session?.username, authMethod: session?.profile?.auth_method,
+      profileName: session?.profileName || null,
     }), {
       domain: session?.domain || '',
       includeReferenceLinks: this._authArgv?.includeReferenceLinks === true,
       username: session?.username || '',
       recovery: createAuthRecovery({ app: this, session }),
+      sessionCache: process.env.JSN_NO_SESSION_CACHE === '1' ? null : createSessionCache({
+        store: this.auth.credentialStore,
+        instance,
+        username: session?.username,
+        profileName: session?.profileName,
+        authMethod: session?.profile?.auth_method,
+      }),
       canInteract: () => canUsePicker(this, this._authArgv || {}),
     });
     this.sdk.afterMetadataMutation = table => invalidateAfterMutation(this, table);
@@ -71,7 +81,8 @@ export class App {
   /** Build a profile-scoped SDK without leaking auth construction to commands. */
   getSDKForProfile(instance, options = {}) {
     const profile = options.profile || {};
-    return new SDKClient(instance, this.auth.createProfileProvider(instance, options), {
+    const providerOptions = { ...options, profileName: options.profileName ?? profile.name ?? null };
+    return new SDKClient(instance, this.auth.createProfileProvider(instance, providerOptions), {
       domain: options.domain ?? profile.domain ?? '',
       username: options.username || '',
       canInteract: () => canUsePicker(this, this._authArgv || {}),
