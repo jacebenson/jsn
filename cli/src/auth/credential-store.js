@@ -553,8 +553,15 @@ function materialChanged(key, creds) {
 export function deleteCredentials(instance, username, injectedStore) {
   if (injectedStore) return injectedStore.delete(instance, username);
   const key = username ? credKey(instance, username) : credKey(instance);
-  keyringDelete(key);
-  if (process.platform === 'win32' && !username) keyringDelete(legacyWindowsKey(instance));
+  const targets = process.platform === 'win32' && !username ? [key, legacyWindowsKey(instance)] : [key];
+  for (const target of targets) {
+    try { keyringDelete(target); } catch (error) {
+      // An explicit plaintext opt-in means an unavailable secure store is not a
+      // reason to refuse deleting the private file credential. Without it the
+      // secure-store failure remains authoritative.
+      if (!plaintextAllowed()) throw error;
+    }
+  }
   removePrivateState('credentials', key);
 }
 

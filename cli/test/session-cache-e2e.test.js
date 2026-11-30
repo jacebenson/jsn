@@ -13,6 +13,7 @@ import { fakeKeyringEnv } from './helpers/fake-keyring.js';
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 const credentialStore = new URL('../src/auth/credential-store.js', import.meta.url).href;
+const portableKeyring = Object.freeze(['--import', new URL('./helpers/portable-keyring.js', import.meta.url).href]);
 
 function rootDir() {
   return fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'jsn-session-e2e-'));
@@ -37,13 +38,13 @@ function saveCredential(root, instance, credential, env) {
     import { saveCredentials } from ${JSON.stringify(credentialStore)};
     saveCredentials(${JSON.stringify(instance)}, ${JSON.stringify(credential)}, ${JSON.stringify(credential.username)});
   `;
-  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+  execFileSync(process.execPath, [...portableKeyring, '--input-type=module', '-e', script], {
     cwd: root, env: { ...baseEnv(), HOME: root, XDG_CONFIG_HOME: root, ...env }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000,
   });
 }
 
 async function runCLI(root, args, env) {
-  const { stdout } = await execute(process.execPath, [cli, ...args], {
+  const { stdout } = await execute(process.execPath, [...portableKeyring, cli, ...args], {
     cwd: root,
     env: {
       ...baseEnv(), HOME: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: path.join(root, 'cache'),
@@ -194,9 +195,10 @@ test('spawned CLI: OAuth refresh rotates once across processes and the second pr
     await runCLI(root, ['records', 'list', '--table', 'incident', '--limit', '1', '--json'], keyring);
     assert.equal(tokenCalls, 1, 'the expired access token refreshes once');
     assert.equal(signIns, 1, 'the refreshed credential opens one session');
-    const key = Object.keys(JSON.parse(fs.readFileSync(keyring.JSN_TEST_KEYRING_FILE, 'utf8')))
-      .find(name => name.startsWith('alice@'));
-    const stored = JSON.parse(fs.readFileSync(keyring.JSN_TEST_KEYRING_FILE, 'utf8'))[key];
+    const stored = JSON.parse(execFileSync(process.execPath,
+      [...portableKeyring, '--input-type=module', '-e',
+        `import { loadCredentials } from ${JSON.stringify(credentialStore)}; process.stdout.write(JSON.stringify(loadCredentials(${JSON.stringify(url)}, 'alice')));`],
+      { cwd: root, env: { ...baseEnv(), HOME: root, XDG_CONFIG_HOME: root, ...keyring }, encoding: 'utf8' }));
     assert.equal(stored.refresh_token, 'refresh-2', 'the rotated refresh token is persisted for later processes');
     assert.equal(stored.access_token, 'access-2');
 
