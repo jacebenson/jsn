@@ -1,37 +1,143 @@
+<%# Colour identifies the harness and the badge inside the ring identifies the
+    model, the way rubyonrails.org/ai puts a vendor logo inside its markers. The
+    resource axis is inverted so further right is always better, the score axis
+    fits the data, and only labels move when they would collide. %>
 <% points = entries.select { |entry| entry.per_task_total(metric.to_sym) } %>
-<% if points.any? %>
-<% values = points.map { |entry| entry.per_task_total(metric.to_sym).to_f }.select(&:positive?) %>
-<% log_axis = %w[cost_usd output].include?(metric.to_s) && values.size == points.size && values.size > 1 %>
-<% axis_min = log_axis ? Math.log10(values.min) : 0.0 %>
-<% axis_max = log_axis ? Math.log10(values.max) : points.map { |entry| entry.per_task_total(metric.to_sym).to_f }.max.to_f %>
-<% axis_max = axis_min + 1 if axis_max <= axis_min %>
-<% x_for = ->(value) { position = log_axis ? Math.log10([value.to_f, 1e-9].max) : value.to_f; 65 + (position - axis_min) / (axis_max - axis_min) * 695 } %>
-<% tick_at = ->(fraction) { log_axis ? 10**(axis_min + (axis_max - axis_min) * fraction) : axis_max * fraction } %>
-<% format_tick = ->(value) { digits = value.abs >= 100 ? 0 : value.abs >= 1 ? 2 : 5; value.round(digits).to_s } %>
-<% raw_x = points.map { |entry| entry.per_task_total(metric.to_sym).to_f } %>
-<% flat_axis = raw_x.uniq.size == 1 %>
-<% spread = flat_axis ? points.each_index.map { |index| 65 + 695.0 / (points.size + 1) * (index + 1) } : points.map { |entry| x_for.call(entry.per_task_total(metric.to_sym)) } %>
-<svg viewBox="0 0 1000 400" role="img" aria-labelledby="snbench-chart-<%= metric %>" style="min-width:640px;width:100%;font:14px sans-serif">
-<title id="snbench-chart-<%= metric %>">snbench score versus <%= label %></title>
-<% [0,25,50,75,100].each do |score| %><% y = 340 - score * 2.8 %><line x1="65" x2="760" y1="<%= y %>" y2="<%= y %>" stroke="#e2e7dd"/><text x="15" y="<%= y + 5 %>" fill="#7d897f"><%= score %>%</text><% end %>
-<% if flat_axis %>
-<text x="410" y="362" text-anchor="middle" fill="#7d897f">every configuration reports <%= format_tick.call(raw_x.first) %> — points spaced evenly</text>
+<% if points.empty? %>
+<p class="small">No configuration reports <%= label %>. Pick another tab.</p>
 <% else %>
-<% [0.0, 0.5, 1.0].each do |fraction| %><text x="<%= (65 + fraction * 695).round %>" y="362" text-anchor="middle" fill="#7d897f"><%= format_tick.call(tick_at.call(fraction)) %></text><% end %>
+<% views = {
+     'cost_usd' => { 'title' => 'Accuracy vs cost', 'unit' => 'cost per task', 'format' => :cost },
+     'output' => { 'title' => 'Accuracy vs output tokens', 'unit' => 'output tokens per task', 'format' => :tokens },
+     'turns' => { 'title' => 'Accuracy vs agent steps', 'unit' => 'agent steps per task', 'format' => :turns },
+     'seconds' => { 'title' => 'Accuracy vs time', 'unit' => 'seconds per task', 'format' => :seconds }
+   }[metric.to_s] || { 'title' => "Accuracy vs #{label}", 'unit' => label.downcase, 'format' => :turns } %>
+<% formatter = lambda do |value|
+     case views['format']
+     when :cost then value.to_f < 0.0001 ? 'free' : "$#{format('%.4f', value.to_f)}"
+     when :tokens
+       if value.to_f >= 1_000_000 then "#{(value.to_f / 1_000_000).round(1)}m"
+       elsif value.to_f >= 1000 then "#{(value.to_f / 1000).round(1)}k"
+       else value.to_f.round.to_s
+       end
+     when :seconds then "#{value.to_f.round(1)}s"
+     else value.to_f.round(1).to_s
+     end
+   end %>
+<% raw = points.map { |entry| entry.per_task_total(metric.to_sym).to_f } %>
+<% using_log = %w[cost_usd output].include?(metric.to_s) && raw.all?(&:positive?) && raw.uniq.size > 1 %>
+<% transform = ->(value) { using_log ? Math.log10(value.to_f) : value.to_f } %>
+<% x_lo = raw.min.to_f %>
+<% x_hi = raw.max.to_f %>
+<% if x_hi == x_lo %>
+  <% x_lo = x_lo.zero? ? 0.0 : x_lo * 0.9 %>
+  <% x_hi = x_hi.zero? ? 1.0 : x_hi * 1.1 %>
+<% elsif using_log %>
+  <% x_lo *= 0.75 %><% x_hi *= 1.25 %>
+<% else %>
+  <% x_lo *= 0.9 %><% x_hi = x_hi.zero? ? 1.0 : x_hi * 1.1 %>
 <% end %>
-<text x="410" y="390" text-anchor="middle" fill="#55655a"><%= label %><%= ' (log scale)' if log_axis %></text>
-<% occupied = Hash.new(0) %>
-<% points.each_with_index do |entry, index| %>
-<% base_x = spread[index].round; base_y = (340 - entry.score * 2.8).round %>
-<% overlap = occupied[[base_x, base_y]]; occupied[[base_x, base_y]] += 1 %>
-<% x = base_x + overlap * 14; y = base_y + overlap * 14 %>
-<% ring = entry == efficient ? ' stroke="#203c31" stroke-width="3"' : '' %>
-<g><title><%= entry.label %>: <%= entry.score.round(1) %>%, <%= entry.per_task_total(metric.to_sym).round(6) %></title>
-<circle cx="<%= x %>" cy="<%= y %>" r="11" fill="<%= snbench_color(index) %>"<%= ring %>/>
-<text x="<%= x %>" y="<%= y + 4 %>" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff"><%= index + 1 %></text>
-</g>
+<% t_lo = transform.call(x_lo) %>
+<% t_hi = transform.call(x_hi) %>
+<% t_hi = t_lo + 1 if t_hi <= t_lo %>
+<% scores = points.map(&:score) %>
+<% y_lo = [[((scores.min - 4) / 4.0).floor * 4, 0].max, 0].max %>
+<% y_hi = [[((scores.max + 4) / 4.0).ceil * 4, 100].min, 100].min %>
+<% if y_hi - y_lo < 16 %>
+  <% y_lo = [[scores.min.floor - 6, 0].max, 0].max %>
+  <% y_hi = [scores.max.ceil + 6, 100].min %>
+  <% y_hi = [y_lo + 16, 100].min %>
+  <% y_lo = [y_hi - 16, 0].max %>
+<% end %>
+<% left = 96.0; right = 740.0; top = 46.0; bottom = 268.0 %>
+<% plot_w = right - left; plot_h = bottom - top %>
+<% x_for = lambda do |value|
+     fraction = (transform.call(value) - t_lo) / (t_hi - t_lo)
+     # Inverted on purpose: the lowest resource use sits furthest right.
+     right - fraction * plot_w
+   end %>
+<% y_for = ->(score) { bottom - (score - y_lo) / (y_hi - y_lo).to_f * plot_h } %>
+<% markers = points.each_with_index.map do |entry, index|
+     { entry: entry, index: index, tool: entry.key[1], model: entry.key[2],
+       x: x_for.call(entry.per_task_total(metric.to_sym).to_f),
+       y: y_for.call(entry.score),
+       value: entry.per_task_total(metric.to_sym).to_f }
+   end %>
+<%# Only labels move. Score candidate angles and gaps, keep the one that covers
+    no other label and no other marker. %>
+<% placed_labels = [] %>
+<% markers.each do |marker| %>
+  <% text = "#{snbench_tool_short(marker[:tool])} #{marker[:model]}" %>
+  <% box_w = text.length * 5.9 + 12 %>
+  <% box_h = 19.0 %>
+  <% best = nil %>
+  <% best_cost = Float::INFINITY %>
+  <% [16, 30, 46].each_with_index do |gap, level| %>
+    <% 16.times do |step| %>
+      <% angle = step / 16.0 * 2 * Math::PI %>
+      <% cx = marker[:x] + Math.cos(angle) * (12 + gap + box_w / 2.0) %>
+      <% cy = marker[:y] + Math.sin(angle) * (12 + gap + box_h / 2.0) %>
+      <% box = { left: cx - box_w / 2.0, right: cx + box_w / 2.0, top: cy - box_h / 2.0, bottom: cy + box_h / 2.0 } %>
+      <% clipped = box[:left] < left - 24 || box[:right] > right + 40 || box[:top] < top - 16 || box[:bottom] > bottom - 2 %>
+      <% overlap = placed_labels.sum do |other|
+           x_overlap = [box[:right], other[:right]].min - [box[:left], other[:left]].max
+           y_overlap = [box[:bottom], other[:bottom]].min - [box[:top], other[:top]].max
+           x_overlap.positive? && y_overlap.positive? ? x_overlap * y_overlap : 0
+         end %>
+      <% marker_hit = markers.count do |other|
+           next false if other.equal?(marker)
+           nearest_x = [[other[:x], box[:left]].max, box[:right]].min
+           nearest_y = [[other[:y], box[:top]].max, box[:bottom]].min
+           Math.hypot(other[:x] - nearest_x, other[:y] - nearest_y) < 13
+         end %>
+      <% cost = level * 40 + overlap * 3 + marker_hit * 400 + (clipped ? 6_000 : 0) + 0.1 * Math.hypot(cx - marker[:x], cy - marker[:y]) %>
+      <% if cost < best_cost %><% best_cost = cost %><% best = box %><% end %>
+    <% end %>
+  <% end %>
+  <% placed_labels << best %>
+  <% marker[:label] = {
+       text: text,
+       box: best,
+       displaced: Math.hypot((best[:left] + best[:right]) / 2.0 - marker[:x], (best[:top] + best[:bottom]) / 2.0 - marker[:y]) > 34
+     } %>
+<% end %>
+<div class="snbench-chart-head">
+  <h3><%= views['title'] %></h3>
+</div>
+<svg viewBox="0 0 860 322" role="img" aria-labelledby="snbench-chart-<%= metric %>" style="min-width:640px;width:100%;font:12px sans-serif">
+<title id="snbench-chart-<%= metric %>"><%= views['title'] %>: accuracy against <%= views['unit'] %>, further right is better</title>
+<text x="<%= left.round %>" y="18" fill="#3b4a40" font-size="11" letter-spacing="0.8">ACCURACY</text>
+<text x="<%= left.round %>" y="32" fill="#9aa79c" font-size="10">higher is better</text>
+<% [0, 1, 2, 3, 4].each do |row| %>
+  <% fraction = row / 4.0 %>
+  <% y = bottom - fraction * plot_h %>
+  <% tick = y_lo + (y_hi - y_lo) * fraction %>
+  <line x1="<%= left.round %>" x2="<%= right.round %>" y1="<%= y.round(1) %>" y2="<%= y.round(1) %>" stroke="#eef1ea"/>
+  <text x="<%= (left - 12).round %>" y="<%= (y + 4).round(1) %>" text-anchor="end" fill="#8b978d"><%= tick.round %>%</text>
+<% end %>
+<% [0, 1, 2, 3, 4].each do |column| %>
+  <% fraction = column / 4.0 %>
+  <% x = right - fraction * plot_w %>
+  <% tick = using_log ? 10**(t_lo + (t_hi - t_lo) * fraction) : x_lo + (x_hi - x_lo) * fraction %>
+  <text x="<%= x.round(1) %>" y="<%= (bottom + 18).round %>" text-anchor="middle" fill="#8b978d"><%= formatter.call(tick) %></text>
+<% end %>
+<text x="<%= right.round %>" y="<%= (bottom + 34).round %>" text-anchor="end" fill="#9aa79c" font-size="10"><%= views['unit'] %> · further right is better</text>
+<% markers.each do |marker| %>
+  <% box = marker[:label][:box] %>
+  <% if marker[:label][:displaced] %>
+    <line x1="<%= marker[:x].round(1) %>" y1="<%= marker[:y].round(1) %>" x2="<%= ((box[:left] + box[:right]) / 2.0).round(1) %>" y2="<%= ((box[:top] + box[:bottom]) / 2.0).round(1) %>" stroke="#cbd4c9" stroke-dasharray="2 3"/>
+  <% end %>
+<% end %>
+<% markers.each do |marker| %>
+  <% color = snbench_tool_color(marker[:tool], tool_colors) %>
+  <% box = marker[:label][:box] %>
+  <g data-marker="<%= marker[:index] %>" data-tool="<%= marker[:tool] %>" data-color="<%= color %>"><title><%= marker[:tool] %> with <%= marker[:model] %>: <%= marker[:entry].score.round(1) %>%, <%= formatter.call(marker[:value]) %></title>
+    <rect x="<%= box[:left].round(1) %>" y="<%= box[:top].round(1) %>" width="<%= (box[:right] - box[:left]).round(1) %>" height="<%= (box[:bottom] - box[:top]).round(1) %>" rx="4" fill="#ffffff" fill-opacity="0.92"/>
+    <text x="<%= ((box[:left] + box[:right]) / 2.0).round(1) %>" y="<%= (((box[:top] + box[:bottom]) / 2.0) + 4).round(1) %>" text-anchor="middle" fill="#43524a" font-size="11"><%= marker[:label][:text] %></text>
+    <circle cx="<%= marker[:x].round(1) %>" cy="<%= marker[:y].round(1) %>" r="<%= marker[:entry] == efficient ? 12.5 : 11.5 %>" fill="#ffffff" stroke="<%= color %>" stroke-width="<%= marker[:entry] == efficient ? 3.4 : 2.2 %>"/>
+    <text x="<%= marker[:x].round(1) %>" y="<%= (marker[:y] + 3).round(1) %>" text-anchor="middle" font-size="8.5" font-weight="700" fill="<%= color %>"><%= snbench_model_badge(marker[:model]) %></text>
+  </g>
 <% end %>
 </svg>
-<% else %>
-<p class="small">No configuration reports <%= label %>. Pick another tab.</p>
+<p class="small snbench-chart-cues">↑ higher is more accurate &nbsp;·&nbsp; → further right uses less <%= views['unit'] %><%= ' · log scale' if using_log %></p>
 <% end %>

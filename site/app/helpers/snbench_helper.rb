@@ -1,11 +1,31 @@
 module SnbenchHelper
-  # One stable colour per configuration, in the order the page already numbers
-  # them, so a marker and its legend chip always match across every chart.
+  # Colours are allocated per CLI, so every model measured through the same
+  # tool reads as one family across every chart.
   SNBENCH_COLORS = %w[
     #174e38 #a34c13 #2f5d8a #7a4b8f #8a6a1f #1f7a6b #8c3b4a #4c5d2a
   ].freeze
 
   def snbench_color(index)
     SNBENCH_COLORS[index.to_i % SNBENCH_COLORS.size]
+  end
+
+  def snbench_tool_colors(tools)
+    tools.compact.uniq.sort.each_with_index.to_h { |tool, index| [tool, snbench_color(index)] }
+  end
+
+  def snbench_tool_color(tool, colors)
+    colors[tool] || SNBENCH_COLORS.first
+  end
+
+  # Short harness name for labels: "sn (service-now)" reads as "sn".
+  def snbench_tool_short(tool)
+    tool.to_s.split(/[ (]/, 2).first.to_s
+  end
+
+  # Two letters of the model family stand in for its logo.
+  def snbench_model_badge(model)
+    family = model.to_s.split(%r{[-_/ .]}).reject(&:empty?).first.to_s
+    family = model.to_s[0, 2] if family.empty?
+    family[0, 2].to_s.upcase
   end
 end
