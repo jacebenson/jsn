@@ -105,4 +105,20 @@ class AccountsTest < Minitest::Test
   ensure
     ActionController::Base.allow_forgery_protection = previous
   end
+
+  def test_an_admin_gets_links_to_the_admin_pages_and_a_reader_does_not
+    signup
+    get '/account'
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/admin"'
+    assert_includes last_response.body, 'href="/admin#snbench"', 'the approval queue must be one click from the account page'
+    assert_includes last_response.body, 'SNBench approval queue'
+    post '/logout', _method: 'delete'
+    clear_cookies
+    signup('reader@example.test')
+    get '/account'
+    assert_equal 200, last_response.status
+    refute_includes last_response.body, 'href="/admin"'
+    refute_includes last_response.body, 'SNBench approval queue'
+  end
 end
