@@ -19,13 +19,13 @@
 <% if agents.any? %>
 <ul class="snbench-legend">
 <% agents.group_by { |entry| entry.key[1] }.sort_by { |tool, _| tool.to_s }.each do |tool, entries_for_tool| %>
-  <li><span class="snbench-swatch" style="background:<%= snbench_tool_color(tool, tool_colors) %>"></span><span><strong><%= tool %></strong> <span class="small"><%= entries_for_tool.map { |entry| snbench_model_badge(entry.key[2]) }.uniq.join(' · ') %><%= ' · ringed = most efficient' if entries_for_tool.include?(efficient) %></span></span></li>
+  <li><span class="snbench-swatch" style="background:<%= snbench_tool_color(tool, tool_colors) %>"></span><span><strong><%= tool %></strong> <span class="small"><%= entries_for_tool.map { |entry| snbench_model_badge(entry.key[2]) }.uniq.join(' · ') %><%= ' · double ring = most efficient' if entries_for_tool.include?(efficient) %></span></span></li>
 <% end %>
 </ul>
 <% end %>
 <details class="snbench-method">
   <summary>How to read these charts</summary>
-  <p>Colour marks the harness and the two letters inside each marker mark the model. Every chart puts accuracy up and resource use to the right, so the best configuration is always the one nearest the top right corner. The resource axis is reversed for that reason: further right uses less. A configuration keeps its colour and name across all four charts. The ringed marker is the most efficient configuration: lowest reported USD per score point among entries with known cost. Zero reported cost is not a verified market price.</p>
+  <p>Colour marks the harness and the logo inside each marker marks the model. Every chart puts accuracy up and resource use to the right, so the best configuration is always the one nearest the top right corner. The resource axis is reversed for that reason: further right uses less. A configuration keeps its colour and name across all four charts. The double-ringed marker is the most efficient configuration: lowest reported USD per score point among entries with known cost. Zero reported cost is not a verified market price.</p>
   <p>Agent configurations only. Points separate task digests and instance builds. No lines imply a learning trajectory. The current measured sample has one attempt per task per run; n is distinct tasks, not a confidence interval. Repeated attempts use task-weighted pass rate, not a best-of-k score. Resource totals sum attempts within task, then average tasks. Partial coverage is not directly comparable. On narrow screens, scroll the charts and tables sideways.</p>
 </details>
 <h2>Ranked agent configurations</h2>

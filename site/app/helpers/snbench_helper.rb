@@ -22,7 +22,37 @@ module SnbenchHelper
     tool.to_s.split(/[ (]/, 2).first.to_s
   end
 
-  # Two letters of the model family stand in for its logo.
+  # Vendor marks live in site/static/assets/logos and are served from
+  # /assets/logos at runtime. Models without a mark fall back to a two-letter
+  # badge rather than inventing one.
+  SNBENCH_VENDOR_LOGOS = {
+    'openai' => 'openai', 'claude' => 'claude', 'gemini' => 'googlegemini',
+    'deepseek' => 'deepseek', 'grok' => 'x', 'meta' => 'meta', 'kimi' => 'kimi',
+    'qwen' => 'qwen', 'mistral' => 'mistralai', 'ollama' => 'ollama',
+    'perplexity' => 'perplexity'
+  }.freeze
+
+  SNBENCH_VENDOR_PATTERNS = [
+    [/(gpt|openai|chatgpt)/, 'openai'],
+    [/(claude|anthropic|sonnet|opus|haiku)/, 'claude'],
+    [/(gemini|gemma|google|palm)/, 'gemini'],
+    [/(deepseek)/, 'deepseek'],
+    [/(grok|xai)/, 'grok'],
+    [/(llama|meta)/, 'meta'],
+    [/(kimi|moonshot)/, 'kimi'],
+    [/(qwen)/, 'qwen'],
+    [/(mistral|mixtral|codestral)/, 'mistral'],
+    [/(ollama)/, 'ollama'],
+    [/(perplexity|sonar)/, 'perplexity']
+  ].freeze
+
+  def snbench_vendor_logo(model)
+    key = model.to_s.downcase
+    slug = SNBENCH_VENDOR_PATTERNS.find { |pattern, _| key.match?(pattern) }&.last
+    slug && "/assets/logos/#{SNBENCH_VENDOR_LOGOS[slug]}.svg"
+  end
+
+  # Two letters of the model family stand in for its logo when none exists.
   def snbench_model_badge(model)
     family = model.to_s.split(%r{[-_/ .]}).reject(&:empty?).first.to_s
     family = model.to_s[0, 2] if family.empty?
