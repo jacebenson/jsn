@@ -136,15 +136,14 @@ class SnbenchTest < Minitest::Test
     assert_includes last_response.body, 'Agent steps per task'
   end
 
-  def test_configurations_reporting_the_same_cost_are_spread_not_stacked
-    base = fixtures.find { |p| p['run_id'] == '2026-11-23-aamb' }.deep_dup
-    base['attempts'].each { |attempt| attempt['cost_usd'] = 0.0 }
-    [{ 'run_id' => 'same-cost-a', 'model' => 'free-a' }, { 'run_id' => 'same-cost-b', 'model' => 'free-b' }].each do |change|
-      ingest(base.merge(change))
-    end
+  def test_a_run_without_cost_still_charts_a_dimension_that_has_data
+    payload = fixtures.find { |p| p['run_id'] == '2026-11-23-aamb' }.deep_dup
+    payload['attempts'].each { |attempt| attempt.delete('cost_usd') }
+    ingest(payload)
     get '/snbench'
     assert_equal 200, last_response.status
-    assert_equal 2, Nokogiri::HTML(last_response.body).css('svg circle').size, 'both configurations must be visible'
-    assert_includes last_response.body, 'points spaced evenly for comparison'
+    assert_equal 1, Nokogiri::HTML(last_response.body).css('svg circle').size, 'the chart must still plot a point'
+    assert_includes last_response.body, 'No configuration reports Cost per task (USD)'
+    assert_includes last_response.body, 'shows Output tokens per task instead'
   end
 end

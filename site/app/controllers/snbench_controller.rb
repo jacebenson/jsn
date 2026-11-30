@@ -16,6 +16,20 @@ class SnbenchController < BrowserController
       'seconds' => 'Seconds per task'
     }
     @x_metric = @x_metrics.key?(params[:metric]) ? params[:metric] : 'cost_usd'
+    # A run that reports no cost (a free model, say) leaves the default axis with
+    # nothing to plot. Show a dimension that has data instead of an empty chart,
+    # and say which one was requested.
+    agent_entries = @entries.select { |entry| entry.key[0] == 'agent' }
+    @x_fallback = nil
+    unless agent_entries.any? { |entry| entry.per_task_total(@x_metric.to_sym) }
+      available = @x_metrics.keys.find do |metric|
+        metric != @x_metric && agent_entries.any? { |entry| entry.per_task_total(metric.to_sym) }
+      end
+      if available
+        @x_fallback = @x_metric
+        @x_metric = available
+      end
+    end
   end
 
   def show
