@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { input, password as passwordPrompt, select, confirm } from '../prompts.js';
-import { confirmDelete, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch } from '../helpers.js';
+import { confirmDelete, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch, parseFieldPairs } from '../helpers.js';
 import { AppError, CodeConfirmationRequired } from '../errors.js';
 import { prepareRemoteMidServer, installRemoteMidServer, startRemoteMidServer, stopRemoteMidServer, logsRemoteMidServer, followRemoteMidServer, removeRemoteMidServer } from '../midserver-remote.js';
 import { prepareWindowsRemoteMidServer, installWindowsRemoteMidServer, startWindowsRemoteMidServer, stopWindowsRemoteMidServer, logsWindowsRemoteMidServer, removeWindowsRemoteMidServer } from '../midserver-windows-remote.js';
@@ -41,11 +41,14 @@ function escapeXml(value) {
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll("'", '&apos;');
+    .replaceAll("'", '&apos;')
+    // A literal line break in an attribute reaches the MID Server as a space.
+    .replace(/[\t\n\r]/g, char => `&#${char.charCodeAt(0)};`);
 }
 
-export function buildCommandPayload(command) {
-  return `<parameters><parameter name="name" value="${escapeXml(command)}"/></parameters>`;
+export function buildCommandPayload(command, parameters = {}) {
+  const entries = Object.entries({ ...(command && { name: command }), ...parameters });
+  return `<parameters>${entries.map(([name, value]) => `<parameter name="${escapeXml(name)}" value="${escapeXml(value)}"/>`).join('')}</parameters>`;
 }
 
 function decodeXml(value) {
@@ -54,6 +57,7 @@ function decodeXml(value) {
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
     .replaceAll('&apos;', "'")
+    .replace(/&#(?:x([\da-f]{1,5})|(\d{1,6}));/gi, (_, hex, digits) => String.fromCodePoint(hex ? parseInt(hex, 16) : Number(digits)))
     .replaceAll('&amp;', '&');
 }
 
@@ -65,6 +69,18 @@ export function parseCommandResult(payload) {
   return { stdout: decodeXml(stdout), stderr: decodeXml(stderr) };
 }
 
+// The row's error_string and state also record that the instance failed to process a good answer, such as "No sensors defined".
+function probeOutcome(response) {
+  const payload = queueValue(response.payload).trim();
+  const processing = queueValue(response.error_string) || (queueValue(response.state) === 'error' ? 'ECC Queue state is error' : '');
+  const attribute = decodeXml(payload.match(/<results?\b[^>]*\serror="([^"]+)"/i)?.[1]);
+  const answered = payload.match(/<result\b[^>]*>([\s\S]*?)<\/result>/i)?.[1].trim();
+  const attached = /<see_attachment\s*\/>/i.test(payload);
+  const failure = attribute || (answered || attached ? '' : processing);
+  const unread = !payload ? 'its answer has no payload' : attached ? 'its result is in an attachment on the ECC input, which JSN does not read' : '';
+  return { failure, unread, processing };
+}
+
 async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
   const started = Date.now();
   while (Date.now() - started <= timeoutMs) {
@@ -72,7 +88,7 @@ async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
       sysparm_query: `response_to=${outputSysId}^queue=input`,
       sysparm_limit: '1',
       sysparm_display_value: 'all',
-      sysparm_fields: 'sys_id,state,error,payload,name,topic,queue,agent,created_on,processed',
+      sysparm_fields: 'sys_id,state,error_string,payload,name,topic,queue,agent,created_on,processed',
     });
     const records = await sdk.list(QUEUE_TABLE, params);
     if (records.length > 0) return records[0];
@@ -963,12 +979,20 @@ export function midserversCmd(wrap) {
       })
       .command({
         command: 'execute [identifier]',
-        describe: 'Execute a shell command through a MID Server',
+        describe: 'Execute a shell command, or a named ECC probe, through a MID Server',
         builder: (b) => b
-          .option('command', { alias: 'c', type: 'string', describe: 'Command line to execute on the MID Server host' })
+          .option('command', { alias: 'c', type: 'string', describe: 'Command line to execute on the MID Server host; with --topic, the ECC Queue name' })
+          .option('topic', { type: 'string', default: 'Command', describe: 'Probe to run (ECC Queue topic), such as Powershell, SSHCommand or JavascriptProbe' })
+          .option('source', { type: 'string', describe: 'Probe target (ECC Queue source), usually an IP address' })
+          .option('param', { type: 'string', array: true, describe: 'Probe parameter as name=value, or name=@file (@@ for a literal @); repeatable' })
+          .option('skip-sensor', { type: 'boolean', default: false, describe: 'Test the probe without its sensors: send skip_sensor=true so they do not process the result' })
           .option('timeout', { type: 'number', default: DEFAULT_TIMEOUT, describe: 'Response timeout in milliseconds' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' }),
         handler: wrap(async (argv, app) => {
+          if ([argv.topic, argv.source].some(value => value !== undefined && !value.trim())) throw errUsage('--topic and --source need a value');
+          const topic = argv.topic || 'Command';
+          const parameters = { ...parseFieldPairs({ field: argv.param }, '--param', 'name'), ...(argv.skipSensor && { skip_sensor: 'true' }) };
+          if ((argv.command || topic === 'Command') && 'name' in parameters) throw errUsage('--command sends the name parameter; use it instead of --param name=');
           let record;
           if (argv.identifier) {
             record = await resolveMidServer(app.sdk, argv.identifier);
@@ -992,36 +1016,48 @@ export function midserversCmd(wrap) {
             });
             if (!record) return;
           }
-          const command = argv.command || await input({
+          const command = argv.command || (topic !== 'Command' ? '' : await input({
             message: 'Command to execute:',
             validate: value => value.trim() ? true : 'Command is required',
-          });
+          }));
           assertMidServerReady(record);
           const agent = agentName(record);
           const output = await app.sdk.create(QUEUE_TABLE, {
             agent,
-            topic: 'Command',
+            topic,
             queue: 'output',
             name: command,
-            payload: buildCommandPayload(command),
+            ...(argv.source && { source: argv.source }),
+            payload: buildCommandPayload(command, parameters),
           });
           const outputSysId = unwrapSysId(output);
           if (!outputSysId) throw new Error('ServiceNow did not return the ECC Queue sys_id for the command');
           const response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval));
-          const responseError = getStringField(response, 'error');
-          if (responseError) throw new Error(`MID Server command failed: ${responseError}`);
-          const result = parseCommandResult(queueValue(response.payload));
+          const payload = queueValue(response.payload);
+          const result = parseCommandResult(payload);
           const responseSysId = unwrapSysId(response);
           const responseURL = responseSysId
             ? new URL(`/ecc_queue.do?sys_id=${encodeURIComponent(responseSysId)}`, app.getEffectiveInstance()).href
             : '';
-          const summary = `Executed command on MID Server '${getStringField(record, 'name')}'`;
-          const lines = [summary, '', result.stdout || '(no stdout)'];
+          const { failure, unread, processing } = probeOutcome(response);
+          if (failure) {
+            throw new AppError('midserver_probe_failed', [`MID Server ${topic} probe failed: ${failure}`, result.stdout, result.stderr].filter(Boolean).join('\n'),
+              responseURL && `ECC input: ${responseURL}`);
+          }
+          if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
+          const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${getStringField(record, 'name')}'`;
+          const lines = [summary, '', result.stdout || (topic === 'Command' ? '(no stdout)' : payload)];
+          if (processing) lines.push('', `Instance could not process the result: ${processing}${argv.skipSensor ? '' : ' (--skip-sensor keeps sensors off it)'}`);
+          if (argv.skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
           if (result.stderr) lines.push('', 'stderr:', result.stderr);
           if (responseURL) lines.push('', `ECC input: ${responseURL}`);
           app.ok({
             mid_server: getStringField(record, 'name'),
             command,
+            topic,
+            source: argv.source || '',
+            skip_sensor: argv.skipSensor === true,
+            processing_error: processing,
             output: { sys_id: outputSysId, ...output },
             response: { ...response, ...result, url: responseURL },
             _formatted: `${lines.join('\n')}\n`,
@@ -1039,7 +1075,7 @@ export function midserversCmd(wrap) {
       console.log('  show <name_or_sys_id>        Show a MID Server');
       console.log('  add --name <name>             Install a MID Server (Docker or direct ZIP)');
       console.log('  remove <name_or_sys_id>       Remove a MID Server record');
-      console.log('  execute <name_or_sys_id>      Execute a shell command');
+      console.log('  execute <name_or_sys_id>      Execute a shell command or ECC probe');
       console.log('');
       console.log('Run "jsn midservers <command> --help" for details.');
     },

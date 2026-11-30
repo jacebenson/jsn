@@ -710,17 +710,17 @@ export function parseDataArg(argv) {
  * Parse repeatable -f/--field name=value options.
  * Values remain strings, including empty values and values containing '='.
  */
-export function parseFieldPairs(argv = {}) {
+export function parseFieldPairs(argv = {}, flag = '-f', label = 'field') {
   const raw = argv.field == null ? [] : (Array.isArray(argv.field) ? argv.field : [argv.field]);
   const result = {};
   for (const token of raw) {
     const text = String(token);
     const equals = text.indexOf('=');
-    if (equals < 0) throw new Error(`-f expects field=value, got "${text}"`);
+    if (equals < 0) throw new Error(`${flag} expects ${label}=value, got "${text}"`);
     const name = text.slice(0, equals);
     let value = text.slice(equals + 1);
     if (!name || /\\s/.test(name) || !/^[A-Za-z0-9_.]+$/.test(name)) {
-      throw new Error(`-f expects a valid field name, got "${name}"`);
+      throw new Error(`${flag} expects a valid ${label === 'field' ? 'field name' : label}, got "${name}"`);
     }
     if (value.startsWith('@@')) {
       value = value.slice(1);
