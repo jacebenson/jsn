@@ -1,0 +1,142 @@
+// `<family> list --table incident` has to include what incident inherits from
+// task, the records a `--query "collection=incident"` filter leaves out (#806).
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { rulesCmd, clientScriptsCmd, uiActionsCmd } from '../src/commands/_simple.js';
+import { uipoliciesCmd } from '../src/commands/uipolicies.js';
+
+const FAMILIES = [
+  { name: 'rules', build: rulesCmd, table: 'sys_script', target: 'collection', inherited: 'collectionINincident,task' },
+  { name: 'uiactions', build: uiActionsCmd, table: 'sys_ui_action', target: 'table', inherited: 'tableINincident,task' },
+  { name: 'clientscripts', build: clientScriptsCmd, table: 'sys_script_client', target: 'table', inherited: 'tableINincident,task^table=incident^ORapplies_extended=true' },
+  { name: 'uipolicies', build: uipoliciesCmd, table: 'sys_ui_policy', target: 'table', inherited: 'tableINincident,task^table=incident^ORinherit=true' },
+];
+
+const CHILD = 'a'.repeat(32);
+const PARENT = 'b'.repeat(32);
+const HIERARCHY = {
+  'name=incident': [{ sys_id: CHILD, name: 'incident', super_class: { value: PARENT } }],
+  [`sys_id=${PARENT}`]: [{ sys_id: PARENT, name: 'task', super_class: '' }],
+  'name=task': [{ sys_id: PARENT, name: 'task', super_class: '' }],
+};
+
+function listCommand(build) {
+  const commands = [];
+  const y = { options: [], option(name) { y.options.push(name); return y; }, positional: () => y, epilogue: () => y,
+    command(definition) { commands.push(definition); return y; } };
+  build(handler => handler).builder(y);
+  const list = commands.find(command => command.command === 'list');
+  list.builder(y);
+  return { handler: list.handler, options: y.options };
+}
+
+function appWith({ rows = [], hierarchy = HIERARCHY } = {}) {
+  const calls = [];
+  const out = {};
+  return { calls, out,
+    sdk: {
+      list: async (table, params) => {
+        calls.push({ table, query: params.get('sysparm_query'), limit: params.get('sysparm_limit') });
+        return rows.slice(0, Number(params.get('sysparm_limit')));
+      },
+      listStrict: async (table, params) => {
+        calls.push({ table, query: params.get('sysparm_query') });
+        if (table !== 'sys_db_object') throw new Error('fixture: no metadata');
+        if (hierarchy instanceof Error) throw hierarchy;
+        return hierarchy[params.get('sysparm_query')] || [];
+      },
+      get: async () => null,
+    },
+    output: { getFormat: () => 'json' },
+    getEffectiveInstance: () => 'https://fixture.invalid',
+    ok: (data, meta) => Object.assign(out, { data, meta }),
+  };
+}
+
+const run = async (family, argv, options) => {
+  const app = appWith(options);
+  await listCommand(family.build).handler({ limit: 50, _: [family.name, 'list'], ...argv }, app);
+  return { ...app, listed: app.calls.find(call => call.table === family.table) };
+};
+const rejects = async (family, argv, expected, options) => {
+  const app = appWith(options);
+  await assert.rejects(listCommand(family.build).handler({ limit: 50, _: [family.name, 'list'], ...argv }, app), expected);
+  return app.calls;
+};
+
+for (const family of FAMILIES) {
+  describe(`jsn ${family.name} list --table`, () => {
+    it('includes the tables it extends and honours the inherit flag', async () => {
+      const { options } = listCommand(family.build);
+      assert.ok(options.includes('table') && options.includes('direct-only'));
+      const { listed, out } = await run(family, { table: 'incident' });
+      assert.equal(listed.query, `${family.inherited}^ORDERBYDESCsys_updated_on`);
+      assert.deepEqual(out.data.tables, ['incident', 'task']);
+      assert.equal(out.data.warnings, undefined);
+      assert.ok(out.data.columns.includes(family.target), 'each row names the table it is on');
+    });
+
+    it('keeps literal user filters after the fixed constraint', async () => {
+      const { listed } = await run(family, { table: 'incident', query: 'active=true' });
+      assert.equal(listed.query, `${family.inherited}^active=true^ORDERBYDESCsys_updated_on`);
+    });
+
+    it('takes --direct-only and a table with no parent as one exact table', async () => {
+      const direct = await run(family, { table: 'incident', directOnly: true });
+      assert.equal(direct.listed.query, `${family.target}=incident^ORDERBYDESCsys_updated_on`);
+      assert.deepEqual(direct.out.data.tables, ['incident']);
+      const base = await run(family, { table: 'task' });
+      assert.equal(base.listed.query, `${family.target}=task^ORDERBYDESCsys_updated_on`);
+    });
+
+    it('refuses bad input before any request', async () => {
+      for (const argv of [{ table: 'incident^ORname=x' }, { table: '' }, { table: ['incident', 'task'] }, { directOnly: true },
+        { table: 'incident', query: `active=true^NQ${family.target}=problem` }, { table: 'incident', query: 'active=true^ORactive=false' }]) {
+        assert.deepEqual(await rejects(family, argv, { code: 'usage_error' }), [], JSON.stringify(argv));
+      }
+    });
+
+    it('never lists when the hierarchy cannot be read', async () => {
+      for (const options of [{ hierarchy: {} }, { hierarchy: new Error('denied') }, { hierarchy: { 'name=incident': HIERARCHY['name=incident'] } }]) {
+        const calls = await rejects(family, { table: 'incident' }, /not found or not accessible|denied/, options);
+        assert.equal(calls.some(call => call.table === family.table), false);
+      }
+    });
+
+    it('says when the limit cut the list short', async () => {
+      const rows = Array.from({ length: 3 }, (_, index) => ({ sys_id: String(index).repeat(32), name: `r${index}`, short_description: `r${index}` }));
+      const cut = await run(family, { table: 'incident', limit: 2 }, { rows });
+      assert.equal(cut.out.data.count, 2);
+      assert.equal(cut.out.data.records.length, 2);
+      assert.match(cut.out.data.warnings.join(' '), /first 2.*--limit/);
+      const whole = await run(family, { table: 'incident', limit: 3 }, { rows });
+      assert.equal(whole.out.data.count, 3);
+      assert.equal((whole.out.data.warnings || []).some(warning => /--limit/.test(warning)), false);
+    });
+
+    it('notes that a query pinned to one table leaves parents out, and nothing else', async () => {
+      const warned = async query => ((await run(family, { query })).out.data.warnings || []).filter(warning => /--table/.test(warning));
+      assert.match((await warned(`active=true^${family.target}=incident`)).join(), /not.*extends.*--table incident/);
+      const both = (await run(family, { query: `${family.target}=incident` })).out.data;
+      assert.ok(both.query_validation && both.warnings.some(warning => warning.startsWith('Query validation')), 'the unverified-query warning stays');
+      for (const query of ['active=true', `${family.target}INincident,task`, `${family.target}=global`, `${family.target}=incident^NQ${family.target}=task`]) {
+        assert.deepEqual(await warned(query), [], query);
+      }
+    });
+
+    it('leaves a list without --table unchanged', async () => {
+      const { calls, out } = await run(family, {});
+      assert.deepEqual(calls, [{ table: family.table, query: 'ORDERBYDESCsys_updated_on', limit: '50' }]);
+      assert.equal('tables' in out.data, false);
+      assert.equal('warnings' in out.data, false);
+    });
+  });
+}
+
+describe('jsn rules list --table global', () => {
+  it('lists the global records, which have no sys_db_object row', async () => {
+    const { listed } = await run(FAMILIES[0], { table: 'global' });
+    assert.equal(listed.query, 'collection=global^ORDERBYDESCsys_updated_on');
+  });
+});

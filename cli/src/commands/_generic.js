@@ -142,7 +142,9 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           const query = argv.query || '';
           // A command-declared table filter is a fixed literal constraint, like
           // extraQuery: it is applied before user clauses and never bypassed.
-          const listFilter = opts.listFilter ? opts.listFilter(argv) : '';
+          const declared = opts.listFilter ? await opts.listFilter(argv, app) : '';
+          const filter = typeof declared === 'string' ? { query: declared } : declared;
+          const listFilter = filter.query || '';
           const constrainedQuery = constrainQuery(query, [extraQuery, listFilter].filter(Boolean).join('^'));
           const verdict = await validateReadQuery(app, { table, query, refresh: argv['refresh-metadata'] });
           const columns = argv.columns ? argv.columns.split(',') : defaultColumns;
@@ -182,23 +184,29 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit, fields: ['sys_id', ...columns], query: q });
-          const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
+          const params = recordListParams({ limit: filter.lookahead ? limit + 1 : limit, fields: ['sys_id', ...columns], query: q });
+          const rows = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
+          const truncated = Boolean(filter.lookahead) && rows.length > limit;
+          const records = truncated ? rows.slice(0, limit) : rows;
           const missingColumns = findOmittedColumns(records, columns);
           const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
+          const diagnostics = queryDiagnostics(verdict);
+          const warnings = [
+            ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
+            ...(filter.warnings || []),
+            ...(truncated ? [`Only the first ${limit} records are listed; raise --limit for the rest.`] : []),
+            ...(diagnostics.warnings || []),
+          ];
           app.ok({
             table,
             count: records.length,
             columns,
-            ...(missingColumns.length ? {
-              missing_columns: missingColumns,
-              warnings: [
-                `Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`,
-              ],
-            } : {}),
+            ...filter.data,
+            ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
             records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(r, presentColumns)),
             context: { instance_url: app.getEffectiveInstance() },
-            ...queryDiagnostics(verdict),
+            ...diagnostics,
+            ...(warnings.length ? { warnings } : {}),
           }, {
             summary: `${records.length} ${name}(s)`,
             breadcrumbs: buildHints(name, singular, readOnly),
