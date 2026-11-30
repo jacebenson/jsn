@@ -23,11 +23,22 @@
 <title id="snbench-chart-title">snbench score versus <%= @x_metrics[@x_metric] %></title>
 <% [0,25,50,75,100].each do |score| %><% y = 340 - score * 2.8 %><line x1="65" x2="760" y1="<%= y %>" y2="<%= y %>" stroke="#a6b5ae"/><text x="15" y="<%= y + 5 %>" fill="currentColor"><%= score %>%</text><% end %>
 <text x="65" y="25" fill="currentColor">snbench score</text>
+<% raw_x = points.map { |entry| entry.per_task_total(@x_metric.to_sym).to_f } %>
+<% flat_axis = raw_x.uniq.size == 1 %>
+<% spread = flat_axis ? points.each_index.map { |index| 65 + 695.0 / (points.size + 1) * (index + 1) } : points.map { |entry| x_for.call(entry.per_task_total(@x_metric.to_sym)) } %>
+<% if flat_axis %>
+<text x="410" y="362" text-anchor="middle" fill="currentColor">every configuration reports <%= format_tick.call(raw_x.first) %> — points spaced evenly for comparison</text>
+<% else %>
 <% [0.0, 0.5, 1.0].each do |fraction| %><text x="<%= (65 + fraction * 695).round %>" y="362" text-anchor="middle" fill="currentColor"><%= format_tick.call(tick_at.call(fraction)) %></text><% end %>
+<% end %>
 <text x="410" y="390" text-anchor="middle" fill="currentColor"><%= @x_metrics[@x_metric] %><%= ' (log scale)' if log_axis %></text>
-<% points.each_with_index do |entry, index| %><% x = x_for.call(entry.per_task_total(@x_metric.to_sym)); y = 340 - entry.score * 2.8 %>
-<circle cx="<%= x %>" cy="<%= y %>" r="<%= entry == efficient ? 8 : 5 %>" fill="<%= entry == efficient ? '#a34c13' : '#174e38' %>"><title><%= entry.label %>: <%= entry.score.round(1) %>%, <%= entry.per_task_total(@x_metric.to_sym).round(6) %></title></circle>
-<text x="<%= x + 10 %>" y="<%= y - 10 - index * 15 %>" fill="currentColor"><%= index + 1 %>. <%= entry.key[1] %>/<%= entry.key[2].to_s.split('/').last %></text>
+<% occupied = Hash.new(0) %>
+<% points.each_with_index do |entry, index| %>
+<% base_x = spread[index].round; base_y = (340 - entry.score * 2.8).round %>
+<% overlap = occupied[[base_x, base_y]]; occupied[[base_x, base_y]] += 1 %>
+<% x = base_x + overlap * 14; y = base_y + overlap * 14 %>
+<circle cx="<%= x %>" cy="<%= y %>" r="10" fill="<%= entry == efficient ? '#a34c13' : '#174e38' %>"><title><%= entry.label %>: <%= entry.score.round(1) %>%, <%= entry.per_task_total(@x_metric.to_sym).round(6) %></title></circle>
+<text x="<%= x %>" y="<%= y + 4 %>" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff"><%= index + 1 %></text>
 <text x="65" y="<%= 420 + index * 24 %>" fill="currentColor"><%= index + 1 %>. <%= entry.label %> · n=<%= entry.summary.attempted %><%= ' · most efficient' if entry == efficient %></text>
 <% end %></svg></div>
 <% else %><p>No agent entries have measurements for this axis. Pick another dimension above.</p><% end %>
