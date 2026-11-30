@@ -132,4 +132,29 @@ class SnbenchPublicationTest < Minitest::Test
     assert_equal 403, last_response.status
     refute run.reload.published
   end
+
+  def test_approval_toggles_over_json_so_the_queue_updates_in_place
+    post_json(payload)
+    run = SnbenchRun.find_by!(run_id: payload['run_id'])
+    sign_up_admin
+    get '/admin'
+    assert_includes last_response.body, 'class="snbench-toggle"', 'the form must be wired for in-place updates'
+    assert_includes last_response.body, 'data-snbench-status'
+
+    patch "/admin/snbench/#{run.run_id}", {}, { 'HTTP_ACCEPT' => 'application/json' }
+    assert_equal 200, last_response.status
+    assert_equal 'application/json', last_response.media_type
+    body = JSON.parse(last_response.body)
+    assert_equal true, body['published']
+    assert_equal 'public', body['status']
+    assert_equal 'Unpublish', body['action']
+    assert run.reload.published
+
+    patch "/admin/snbench/#{run.run_id}", {}, { 'HTTP_ACCEPT' => 'application/json' }
+    body = JSON.parse(last_response.body)
+    assert_equal false, body['published']
+    assert_equal 'pending', body['status']
+    assert_equal 'Approve', body['action']
+    refute run.reload.published
+  end
 end

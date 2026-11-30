@@ -108,7 +108,7 @@ class SnbenchTest < Minitest::Test
       get '/snbench', metric: metric
       assert_equal 200, last_response.status
       doc = Nokogiri::HTML(last_response.body)
-      assert_equal 1, doc.css('svg circle').size
+      assert_equal 1, doc.css('[data-chart-panel]:not([hidden]) svg circle').size
       assert_equal ['MODEL / CONFIG', 'ACCURACY (pass rate)', 'SPEED (s/task)', 'TOKENS (out/task)', 'COST (USD/task)', 'STEPS'], doc.css('.snbench-ranked th').map(&:text)
       assert_includes doc.at_css('.snbench-ranked').text, '(n=1)'
     end
@@ -128,12 +128,16 @@ class SnbenchTest < Minitest::Test
     ingest(fixtures.find { |p| p['run_id'] == '2026-11-23-cpsd' })
     get '/snbench'
     doc = Nokogiri::HTML(last_response.body)
-    assert_equal ['Cost per task (USD)', 'Output tokens per task', 'Agent steps per task', 'Seconds per task'],
-      doc.css('select[name="metric"] option').map(&:text)
+    assert_equal ['Cost (USD)', 'Output tokens', 'Agent steps', 'Seconds'], doc.css('[data-chart-tab]').map(&:text)
+    assert_equal 4, doc.css('[data-chart-panel]').size, 'one panel per dimension'
+    assert_equal ['cost_usd'], doc.css('[data-chart-panel]:not([hidden])').map { |panel| panel['data-chart-panel'] }
+    assert_equal 'true', doc.at_css('[data-chart-tab="cost_usd"]')['aria-selected']
     assert_includes last_response.body, 'Cost per task (USD) (log scale)'
     get '/snbench', metric: 'turns'
-    refute_includes last_response.body, '(log scale)'
-    assert_includes last_response.body, 'Agent steps per task'
+    doc = Nokogiri::HTML(last_response.body)
+    assert_equal ['turns'], doc.css('[data-chart-panel]:not([hidden])').map { |panel| panel['data-chart-panel'] }
+    assert_equal 'true', doc.at_css('[data-chart-tab="turns"]')['aria-selected']
+    assert_equal 'false', doc.at_css('[data-chart-tab="cost_usd"]')['aria-selected']
   end
 
   def test_a_run_without_cost_still_charts_a_dimension_that_has_data
@@ -142,8 +146,8 @@ class SnbenchTest < Minitest::Test
     ingest(payload)
     get '/snbench'
     assert_equal 200, last_response.status
-    assert_equal 1, Nokogiri::HTML(last_response.body).css('svg circle').size, 'the chart must still plot a point'
+    assert_equal 1, Nokogiri::HTML(last_response.body).css('[data-chart-panel]:not([hidden]) svg circle').size, 'the visible chart must still plot a point'
     assert_includes last_response.body, 'No configuration reports Cost per task (USD)'
-    assert_includes last_response.body, 'shows Output tokens per task instead'
+    assert_includes last_response.body, 'showing Output tokens per task instead'
   end
 end
