@@ -149,16 +149,16 @@ it('auth status passes each profile instance and identity to every auth path', a
     assert.deepStrictEqual(calls.filter(([kind]) => kind !== 'probe'), [
       ['authenticated', 'https://first.example.com', { username: 'alice', authMethod: 'oauth' }],
       ['last_seen', 'https://first.example.com', { username: 'alice', authMethod: 'oauth' }],
-      ['state', 'https://first.example.com', { authMethod: 'oauth', username: 'alice' }],
+      ['state', 'https://first.example.com', { authMethod: 'oauth', username: 'alice', profileName: 'first' }],
       ['legacy', 'https://first.example.com', { username: 'alice', authMethod: 'oauth' }],
       ['authenticated', 'https://second.example.com', { username: 'bob', authMethod: 'basic' }],
       ['last_seen', 'https://second.example.com', { username: 'bob', authMethod: 'basic' }],
-      ['state', 'https://second.example.com', { authMethod: 'basic', username: 'bob' }],
+      ['state', 'https://second.example.com', { authMethod: 'basic', username: 'bob', profileName: 'second' }],
       ['legacy', 'https://second.example.com', { username: 'bob', authMethod: 'basic' }],
     ]);
     assert.deepStrictEqual(calls.filter(([kind]) => kind === 'probe').map(([, instance, , options]) => [instance, options]), [
-      ['https://first.example.com', { authMethod: 'oauth', username: 'alice' }],
-      ['https://second.example.com', { authMethod: 'basic', username: 'bob' }],
+      ['https://first.example.com', { authMethod: 'oauth', username: 'alice', profileName: 'first' }],
+      ['https://second.example.com', { authMethod: 'basic', username: 'bob', profileName: 'second' }],
     ]);
   });
 

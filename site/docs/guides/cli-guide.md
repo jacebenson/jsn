@@ -865,6 +865,37 @@ Persisted credentials require the OS keyring (`secret-tool`/libsecret). If a sav
 or its exact readback fails, JSN refuses rather than silently writing plaintext.
 Environment-only authentication does not require credential persistence.
 
+A successful sign-in also leaves a short-lived UI session (its cookies and
+`X-UserToken`) for later commands. It is kept for ten minutes through the
+credential backend, keyed by a digest of instance, profile, username and auth
+method, and is accepted only while a fingerprint of the current credential
+material still matches. Distinct profiles for the same instance and username
+keep separate records; loading or clearing one does not remove another. A
+rejected session is deleted, one fresh sign-in is made, and only a read is
+retried; a write whose outcome is uncertain is never replayed. Credential
+changes, token refresh, logout, profile/instance changes and an interactive MFA
+sign-in do not leave a reusable session behind. Environment-supplied
+credentials (`SERVICENOW_OAUTH_TOKEN`, `SN_USERNAME`/`SN_PASSWORD`) never write
+a session, and an OAuth bootstrap whose user token only yields guest cookies is
+proved to be authenticated before it can be cached. `--impersonate` keeps using
+its own private, non-persistent session and clears the real profile's cache when
+its logout ends.
+
+The session is a live credential. With the default keyring it is stored in the
+OS keyring under a separate namespace (`servicenow-cli-session` on Linux and
+macOS; a colon-bearing vault target on Windows, which no sanitized credential
+key can produce). Only when `JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE=1` is
+explicitly set for the process may the session be written beside the private
+plaintext credentials, under `${XDG_CONFIG_HOME:-~/.config}/servicenow/sessions/`
+with `0600` files and `0700` directories. There is no automatic plaintext
+fallback: without that opt-in an unavailable keyring simply leaves the session
+uncached for that command. If the keyring works, it remains the preferred
+backend even when plaintext storage is allowed.
+
+Session reuse currently supports OS-keyring and explicitly opted-in plaintext
+storage. A `bitwarden` credential profile continues to sign in per command;
+this change does not add a session item to the vault.
+
 For an explicitly accepted headless plaintext fallback, set
 `JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE=1` on the individual JSN process (for
 example, prefix your `jsn auth login` command). Only the exact value `1` enables

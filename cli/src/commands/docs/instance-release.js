@@ -61,7 +61,7 @@ async function instanceFamily(app, now) {
   // Kept per profile, so an account that cannot read glide.war is not asked again all day.
   const family = await daily(`instance ${instance} ${username || ''}`, now, async () => {
     // No auth recovery, no prompt (sign-in or MFA code), and 5 s for each step including a login.
-    const sdk = Object.assign(app.getSDKForProfile(instance, { username, authMethod: profile?.auth_method, profile }), { canInteract: () => false, timeout: 5000 });
+    const sdk = Object.assign(app.getSDKForProfile(instance, { username, profileName: app.session?.profileName || null, authMethod: profile?.auth_method, profile }), { canInteract: () => false, timeout: 5000 });
     const rows = await sdk.listStrict('sys_properties', { sysparm_query: 'name=glide.war', sysparm_fields: 'value', sysparm_limit: '1' })
       // A 403 is the instance's answer; a sign-in, credential or connection failure is asked again.
       .catch(error => error?.code === CodeForbidden ? [] : null);

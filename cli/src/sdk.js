@@ -221,6 +221,9 @@ export class SDKClient {
     this._tokenSession = false;
     this._tokenSessionPromise = null;
     this._tokenSessionTried = false;
+    // Optional cross-process short-lived UI session store. Production wires the
+    // selected credential backend; tests and internal clients omit it.
+    this.sessionCache = opts.sessionCache || null;
     this.canInteract = opts.canInteract || canPrompt;
     this.promptMfaCode = opts.promptMfaCode || (async config => {
       const { mfaCode } = await import('./prompts.js');
@@ -229,6 +232,10 @@ export class SDKClient {
     // Session state is versioned so concurrent requests can tell "my headers
     // are from the session that was just replaced" apart from "this rejection
     // is new". One recovery is in flight per client at a time.
+    // True only when the current cookies/token came from the cross-process
+    // cache. Such a session is recoverable by a fresh sign-in with the same
+    // stored credentials when the server has since ended it.
+    this._sessionFromCache = false;
     this._sessionGeneration = 0;
     this._recoveryPromise = null;
   }
@@ -368,6 +375,9 @@ export class SDKClient {
           });
         }
         if (!rejection) return await consume(response);
+        // A rejected session must not be offered to a later command, whether or
+        // not this request is safe to replay.
+        try { this.sessionCache?.clear(); } catch { /* cache cleanup is best effort */ }
         await response.body?.cancel?.();
       } catch (err) {
         if (normalizeErrors) {
@@ -403,10 +413,12 @@ export class SDKClient {
     this.oauthCookies = null;
     this.sessionUserToken = '';
     this._sessionAuthenticated = false;
+    this._sessionFromCache = false;
     this._tokenSession = false;
     this._tokenSessionTried = false;
     this._sessionPromise = null;
     this._sessionGeneration += 1;
+    try { this.sessionCache?.clear(); } catch { /* cache cleanup is best effort */ }
   }
 
   /**
@@ -444,8 +456,20 @@ export class SDKClient {
    */
   async _recoverSession(rejection, generation) {
     if (generation !== this._sessionGeneration) return true;
+    const fromCache = this._sessionFromCache;
     if (!this._recoveryPromise) {
       this._recoveryPromise = (async () => {
+        if (fromCache) {
+          // A cached session can be dead because the server ended it. A safe
+          // operation may sign in again with the same stored credentials once.
+          this._invalidateSession();
+          const cookies = await this._initializeSession();
+          if (!cookies || !this.sessionUserToken) {
+            throw this._recoveryFailure('the cached session could not be replaced');
+          }
+          await this._verifyRecoveredSession();
+          return;
+        }
         const recovered = await this.recovery.recover(rejection);
         if (!recovered) throw this._authFailure(rejection);
         this._invalidateSession();
@@ -1621,7 +1645,7 @@ export class SDKClient {
     if (this._sessionFailure) throw this._sessionFailure;
     if (this.oauthCookies) return this.oauthCookies;
     if (!this._sessionPromise) {
-      this._sessionPromise = this._initializeSession().catch(error => {
+      this._sessionPromise = this._restoreOrInitializeSession().catch(error => {
         if (isTerminalAuthError(error)) this._sessionFailure = error;
         throw error;
       }).finally(() => {
@@ -1631,8 +1655,84 @@ export class SDKClient {
     return this._sessionPromise;
   }
 
+  /**
+   * Reuse a short-lived session from a previous command when the selected
+   * credential backend has one for this exact identity and credential material.
+   * A miss or an unreadable cache falls through to a normal sign-in.
+   */
+  async _restoreOrInitializeSession() {
+    if (!this.sessionCache) return this._initializeSession();
+    let creds;
+    try { creds = await this.authProvider.getCredentials(); } catch { return this._initializeSession(); }
+    if (creds) {
+      let cached = null;
+      try { cached = this.sessionCache.load(creds) || null; } catch { /* miss */ }
+      if (cached) {
+        this.oauthCookies = cached.cookies;
+        this.sessionUserToken = cached.userToken;
+        this._sessionAuthenticated = true;
+        this._sessionFromCache = true;
+        return cached.cookies;
+      }
+    }
+    return this._initializeSession();
+  }
+
+  /** Persist a proven session through the selected credential backend. */
+  _persistSession(creds, cookies) {
+    // A session opened by answering an MFA challenge is deliberately not kept
+    // across processes: the next command must not silently inherit it.
+    if (!this.sessionCache || !creds || this._mfaRecognized) return null;
+    try {
+      return this.sessionCache.save(creds, { cookies, userToken: this.sessionUserToken });
+    } catch { return null; }
+  }
+
+  /**
+   * Prove the OAuth-bootstrapped cookies and user token belong to an
+   * authenticated user before writing them to a cross-process cache. A token
+   * the instance does not accept can still mint guest cookies and a token
+   * header; saving those would make a later command anonymously reuse them.
+   * This probe only gates persistence; it does not change the in-process
+   * session policy.
+   */
+  async _oauthSessionIsAuthenticated() {
+    if (!this.sessionCache || !this.oauthCookies || !this.sessionUserToken) return false;
+    const params = new URLSearchParams({
+      sysparm_query: 'user_name=javascript:gs.getUserName()',
+      sysparm_fields: 'user_name', sysparm_limit: '1', sysparm_display_value: 'false',
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeout);
+    try {
+      const response = await fetch(new Request(`${this.baseURL}/api/now/table/sys_user?${params}`, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          Cookie: this.oauthCookies,
+          'X-UserToken': this.sessionUserToken,
+        },
+      }));
+      if (!response.ok) return false;
+      const payload = await response.json().catch(() => null);
+      const record = Array.isArray(payload?.result) ? payload.result[0] : null;
+      const field = record?.user_name;
+      const verified = field && typeof field === 'object' ? (field.value ?? field.display_value) : field;
+      if (!verified || String(verified).toLowerCase() === 'guest') return false;
+      if (this.username && String(verified) !== String(this.username)) return false;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async _initializeSession() {
     assertCredentialTransport(this.baseURL);
+    this._sessionFromCache = false;
     let challenged = false;
     try {
       const creds = await this.authProvider.getCredentials();
@@ -1667,6 +1767,9 @@ export class SDKClient {
         }
         const cookies = serializeCookies(cookieJar);
         this.oauthCookies = cookies;
+        if (cookies && this.sessionUserToken && await this._oauthSessionIsAuthenticated()) {
+          this._persistSession(creds, cookies);
+        }
         return cookies;
       }
       const endpoint = `${this.baseURL}/angular.do`;
@@ -1704,6 +1807,7 @@ export class SDKClient {
         this.sessionUserToken = sessionToken;
         this._sessionAuthenticated = true;
         this.oauthCookies = loginCookies;
+        this._persistSession(creds, loginCookies);
         return this.oauthCookies;
       }
       const refreshResp = await this._fetchWithAuth(`${endpoint}?sysparm_type=get_user`, {
@@ -1714,6 +1818,9 @@ export class SDKClient {
       this.sessionUserToken = refreshResp.headers.get('x-usertoken-response') || '';
       const cookies = serializeCookies(cookieJar);
       this.oauthCookies = cookies;
+      // Only a login response that proved success is safe to reuse; a guest
+      // bootstrap is not a session for this identity.
+      if (this._sessionAuthenticated && cookies && this.sessionUserToken) this._persistSession(creds, cookies);
       return cookies;
     } catch (error) {
       if (challenged || this._mfaRecognized) throw isTerminalAuthError(error) ? error : errMfaRejected();

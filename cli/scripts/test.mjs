@@ -22,7 +22,7 @@ try {
     // no unlocked keyring and in CI with none at all, so it declares the
     // documented plaintext opt-in once here; storage-specific suites override
     // this with their own injected stores and isolated environments.
-  ], { cwd: root, stdio: 'inherit', env: { ...process.env, JSN_DATA_HOME: path.join(dataHome, '.jsn'), JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE: '1' } });
+  ], { cwd: root, stdio: 'inherit', env: { ...process.env, JSN_DATA_HOME: path.join(dataHome, '.jsn'), JSN_NO_SESSION_CACHE: '1', JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE: '1' } });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
 } finally {

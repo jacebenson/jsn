@@ -464,7 +464,7 @@ export async function modifyProfile(app, argv = {}) {
     }
     const { isDomainSeparationInstalled } = await import('./domains.js');
     const sdk = app.getSDKForProfile
-      ? app.getSDKForProfile(profile.instance_url, { profile, authMethod: profile.auth_method, username: profile.username })
+      ? app.getSDKForProfile(profile.instance_url, { profileName: name, profile, authMethod: profile.auth_method, username: profile.username })
       : app.sdk;
     if (!(await isDomainSeparationInstalled({ sdk }))) {
       throw new Error(`Domain separation is not installed on ${profile.instance_url}`);
@@ -493,7 +493,7 @@ export async function modifyProfile(app, argv = {}) {
       });
     }
     const sdk = app.getSDKForProfile
-      ? app.getSDKForProfile(profile.instance_url, { profile, authMethod: profile.auth_method, username: profile.username })
+      ? app.getSDKForProfile(profile.instance_url, { profileName: name, profile, authMethod: profile.auth_method, username: profile.username })
       : app.sdk;
     flag = await select({
       message: `Modify ${name} (${profile.instance_url})`,
@@ -566,7 +566,7 @@ export async function removeProfile(app, name) {
   // Delete only this profile's credential identity. Other profiles may share
   // the instance URL but must retain their separate credentials.
   if (instance && (profile.username || otherBareProfiles === 0)) {
-    app.auth.logout(instance, profile.username || null);
+    app.auth.logout(instance, profile.username || null, name);
   }
 
   app.ok({ removed: name }, { summary: `Removed profile: ${name}` });
@@ -757,6 +757,7 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
         ? app.getSDKForProfile(instanceURL, {
           authMethod: targetMethod,
           username: targetUsername,
+          profileName: target.name ?? null,
           profile: targetProfile,
         })
         : app.sdk;
@@ -811,7 +812,7 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
       const domains = await import('./domains.js');
       const profile = app.config.profiles[profileName];
       const sdk = app.getSDKForProfile
-        ? app.getSDKForProfile(instanceURL, { profile, authMethod: profile.auth_method, username: profile.username }) : app.sdk;
+        ? app.getSDKForProfile(instanceURL, { profileName, profile, authMethod: profile.auth_method, username: profile.username }) : app.sdk;
       profile.domain_separation = await domains.isDomainSeparationInstalled({ sdk });
       if (profile.domain_separation) {
         const { confirm } = await import('../prompts.js');
@@ -912,7 +913,7 @@ Examples:
       return;
     }
   }
-  const cleared = app.auth.logout(instanceURL, username) === true;
+  const cleared = app.auth.logout(instanceURL, username, target.name ?? null) === true;
   const nextActions = cleared ? [
     { action: 'Authenticate again', cmd: `jsn auth login ${selector}`, description: 'Restore locally stored authentication' },
     ...(target.name ? [{ action: 'Remove retained profile', cmd: `jsn auth remove ${quoteShellArg(target.name)}`, description: 'Remove this connection if no longer needed' }] : []),
@@ -948,7 +949,7 @@ export async function showAuthStatus(argv, app) {
   })));
   for (const [name, profile] of selectedProfiles) {
     const instance = profile.instance_url;
-    const authOptions = { authMethod: profile.auth_method, username: profile.username };
+    const authOptions = { authMethod: profile.auth_method, username: profile.username, profileName: name };
     const identityOptions = { username: profile.username, authMethod: profile.auth_method };
     // One profile's storage refusal must not abort the report for the others.
     // Catch exactly credential_storage_error; anything else is still a bug.
@@ -1158,13 +1159,14 @@ Examples:
   const targetAuthOptions = {
     authMethod: targetProfile ? targetProfile.auth_method : 'oauth',
     username: targetProfile?.username,
+    profileName: target.name ?? null,
   };
   const creds = await app.auth.getCredentialsFor(
     instanceURL,
     targetProfile?.username,
     { ...targetAuthOptions, refresh: false }
   );
-  const refreshed = await app.auth.refreshToken(instanceURL, creds, targetProfile?.username ?? null);
+  const refreshed = await app.auth.refreshToken(instanceURL, creds, targetProfile?.username ?? null, target.name ?? null);
 
   // Re-probe domain separation on refresh so the capability flag
   // stays in sync if the plugin was installed/removed since setup.
@@ -1173,6 +1175,7 @@ Examples:
     const sdk = app.getSDKForProfile
       ? app.getSDKForProfile(instanceURL, {
         ...targetAuthOptions,
+        profileName: target.name ?? null,
         profile: targetProfile,
       })
       : app.sdk;
@@ -1191,7 +1194,7 @@ Examples:
   const audienceProfile = app.config.profiles?.[audienceName];
   if (audienceProfile?.instance_url === instanceURL) {
     const sdk = app.getSDKForProfile
-      ? app.getSDKForProfile(instanceURL, { ...targetAuthOptions, profile: audienceProfile }) : app.sdk;
+      ? app.getSDKForProfile(instanceURL, { ...targetAuthOptions, profileName: audienceName, profile: audienceProfile }) : app.sdk;
     audienceProfile.command_audience = await detectCommandAudience(sdk, audienceProfile.username, instanceURL);
     await saveConfig(app.config);
   }

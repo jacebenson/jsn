@@ -5,6 +5,7 @@
 // same instance have separate credential slots.
 
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { password as passwordPrompt } from './prompts.js';
 import { normalizeInstanceURL, isTrustedCredentialDestination } from './config.js';
 import { assertCredentialTransport } from './auth/transport.js';
@@ -134,6 +135,10 @@ export class AuthManager {
           const name = cfg.activeProfile || cfg.defaultProfile;
           return cfg.profiles?.[name]?.auth_method || null;
         },
+        getProfileName: () => {
+          const cfg = provider.config;
+          return cfg.activeProfile || cfg.defaultProfile || null;
+        },
       };
     } else {
       this.identity = identity;
@@ -149,6 +154,11 @@ export class AuthManager {
    */
   _activeUsername() {
     return typeof this.identity.getUsername === 'function' ? this.identity.getUsername() || null : null;
+  }
+
+  /** The active profile name, used to scope a session record exactly. */
+  _activeProfileName() {
+    return typeof this.identity.getProfileName === 'function' ? this.identity.getProfileName() || null : null;
   }
 
   // An options object with a username property is an explicit identity,
@@ -171,11 +181,17 @@ export class AuthManager {
     this.credentialStore.prime?.(identities);
   }
 
-  saveCredentials(instance, credentials, username) {
+  saveCredentials(instance, credentials, username, profileName = this._activeProfileName()) {
+    // Any credential material replacement invalidates every session method for
+    // this exact profile: a method change (basic/oauth -> gck or back) must not
+    // leave an old-method record reusable. Omitting authMethod deletes all
+    // methods for this profile only; other profiles keep their own sessions.
+    this.credentialStore.deleteSession?.(instance, username, profileName);
     return this.credentialStore.save(instance, credentials, username);
   }
 
-  deleteCredentials(instance, username) {
+  deleteCredentials(instance, username, profileName = this._activeProfileName(), authMethod = undefined) {
+    this.credentialStore.deleteSession?.(instance, username, profileName, authMethod);
     return this.credentialStore.delete(instance, username);
   }
 
@@ -420,6 +436,7 @@ export class AuthManager {
   getCredentialsFor(instance, username, options = {}) {
     assertCredentialTransport(instance);
     const method = this._selectedMethod(options);
+    const targetProfileName = Object.hasOwn(options, 'profileName') ? options.profileName : this._activeProfileName();
     const assertAmbientTrust = () => {
       if (this.identity.isTrustedCredentialDestination?.(instance) === false) {
         throw errAuth('Project configuration cannot authorize an ambient credential destination. Select --instance explicitly or save the origin in global configuration.');
@@ -449,7 +466,7 @@ export class AuthManager {
     if (method === 'oauth' && !resolved.access_token) throw errAuth('Invalid OAuth credentials');
     // Check expiry — refresh if less than 5 minutes remaining
     if (options.refresh !== false && resolved.expires_at && Date.now() >= (resolved.expires_at - 300) * 1000) {
-      if (resolved.refresh_token) return this.refreshToken(instance, resolved, credentialUsername);
+      if (resolved.refresh_token) return this.refreshToken(instance, resolved, credentialUsername, targetProfileName);
       throw errAuth('Token expired, please login again');
     }
     return resolved;
@@ -701,23 +718,61 @@ export class AuthManager {
    * same promise. The entry is removed on settle, so a failure is retried by
    * the next caller instead of being cached.
    */
-  refreshToken(instance, creds, targetUsername = undefined) {
-    const key = this._identityKey(instance, targetUsername === undefined ? 'active' : targetUsername);
-    const inFlight = this._refreshesInFlight.get(key);
-    if (inFlight) return inFlight;
-    const run = this._refreshToken(instance, creds, targetUsername)
-      .finally(() => { this._refreshesInFlight.delete(key); });
-    this._refreshesInFlight.set(key, run);
-    return run;
+  /** Resolve the credential owner exactly as _refreshToken does. */
+  _refreshTargetUsername(creds, targetUsername) {
+    return targetUsername !== undefined
+      ? (targetUsername || creds.username || null)
+      : (creds.username || this._activeUsername());
   }
 
-  async _refreshToken(instance, creds, targetUsername = undefined) {
+  /**
+   * Two profiles can point at the same stored credential (same instance,
+   * username and OAuth material). Concurrent refreshes of that credential must
+   * share one token request, while every participating profile's session cache
+   * is invalidated once the credential is replaced.
+   */
+  _refreshFlightKey(instance, username, creds) {
+    const material = crypto.createHash('sha256')
+      .update(JSON.stringify([creds.auth_method || '', creds.access_token || '', creds.refresh_token || '']))
+      .digest('hex');
+    return `${instance}|${username ?? ''}|${creds.auth_method || ''}|${material}`;
+  }
+
+  refreshToken(instance, creds, targetUsername = undefined, targetProfileName = undefined) {
+    const username = this._refreshTargetUsername(creds, targetUsername);
+    const key = this._refreshFlightKey(instance, username, creds);
+    const profileName = targetProfileName === undefined ? this._activeProfileName() : targetProfileName;
+    let flight = this._refreshesInFlight.get(key);
+    if (flight) {
+      flight.profiles.add(profileName);
+      return flight.promise;
+    }
+    const profiles = new Set([profileName]);
+    flight = { profiles, promise: null };
+    flight.promise = this._refreshToken(instance, creds, targetUsername, targetProfileName)
+      .then(result => {
+        // Every profile that joined the shared refresh now points at the
+        // replaced credential, so retire each one's session (all methods).
+        for (const profile of profiles) {
+          try { this.credentialStore.deleteSession?.(instance, username, profile); } catch { /* best effort */ }
+        }
+        return result;
+      })
+      .finally(() => { this._refreshesInFlight.delete(key); });
+    this._refreshesInFlight.set(key, flight);
+    return flight.promise;
+  }
+
+  async _refreshToken(instance, creds, targetUsername = undefined, targetProfileName = undefined) {
     assertCredentialTransport(instance);
     if (creds.auth_method !== 'oauth') {
       throw errAuth(`Cannot refresh ${creds.auth_method || 'unconfigured'} credentials; only OAuth credentials support refresh`);
     }
     const tokenURL = `${instance.replace(/\/$/, '')}/oauth_token.do`;
     const clientID = getOAuthClientID();
+    if (!creds.refresh_token) {
+      throw errAuth('Token refresh failed: no refresh token is stored. Run: jsn auth login');
+    }
     const body = new URLSearchParams();
     body.set('grant_type', 'refresh_token');
     body.set('client_id', clientID);
@@ -730,12 +785,27 @@ export class AuthManager {
       body: body.toString(),
     });
 
+    const responseText = typeof resp.text === 'function'
+      ? await resp.text()
+      : JSON.stringify(await resp.json());
     if (!resp.ok) {
-      await resp.text();
-      throw errAuth(`Token refresh failed (status ${resp.status})`);
+      // The OAuth error code is stable and useful (for example invalid_grant);
+      // the provider's description is not echoed.
+      let providerCode = '';
+      try {
+        const parsed = JSON.parse(responseText);
+        if (typeof parsed?.error === 'string' && /^[a-z_]+$/i.test(parsed.error)) providerCode = ` (${parsed.error})`;
+      } catch { /* not a JSON error body */ }
+      throw errAuth(`Token refresh failed (status ${resp.status}${providerCode}). Run: jsn auth login`);
     }
 
-    const tokenResp = await resp.json();
+    let tokenResp;
+    try { tokenResp = JSON.parse(responseText); } catch {
+      throw errAuth('Token refresh failed: the instance returned an unreadable token response. Run: jsn auth login');
+    }
+    if (!tokenResp || typeof tokenResp.access_token !== 'string' || !tokenResp.access_token) {
+      throw errAuth('Token refresh failed: the instance returned no access token. Run: jsn auth login');
+    }
     // An explicitly supplied target (including null for a username-less
     // non-active target) must not fall back to the active identity. Preserve
     // the legacy fallback only for callers that omit the third argument.
@@ -745,23 +815,28 @@ export class AuthManager {
     const newCreds = {
       auth_method: 'oauth',
       access_token: tokenResp.access_token,
-      refresh_token: tokenResp.refresh_token,
+      // A provider may rotate the refresh token or omit it on refresh. Keep the
+      // existing one in the latter case rather than stranding the profile.
+      refresh_token: typeof tokenResp.refresh_token === 'string' && tokenResp.refresh_token
+        ? tokenResp.refresh_token
+        : creds.refresh_token,
       created_at: Math.floor(Date.now() / 1000),
       auth_source: 'oauth',
     };
-    if (tokenResp.expires_in) {
-      newCreds.expires_at = Math.floor(Date.now() / 1000) + tokenResp.expires_in;
+    const expiresIn = Number(tokenResp.expires_in);
+    if (Number.isFinite(expiresIn) && expiresIn > 0) {
+      newCreds.expires_at = Math.floor(Date.now() / 1000) + expiresIn;
     }
-    this.credentialStore.save(instance, newCreds, username);
+    this.saveCredentials(instance, newCreds, username, targetProfileName);
     return newCreds;
   }
 
-  logout(instance, username = this._activeUsername()) {
+  logout(instance, username = this._activeUsername(), profileName = this._activeProfileName()) {
     if (!instance) {
       throw errAuth('No instance specified');
     }
     const existed = !!this.credentialStore.load(instance, username);
-    this.credentialStore.delete(instance, username);
+    this.deleteCredentials(instance, username, profileName);
     // Both caches describe an identity that no longer has credentials.
     const key = this._identityKey(instance, username);
     this._lastSeenPersisted.delete(key);

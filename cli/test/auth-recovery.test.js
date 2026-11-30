@@ -53,6 +53,7 @@ function fixture(t, method = 'oauth', { reauth, interactive, accept, refreshToke
   app.sdk.recovery = createAuthRecovery(recoveryOptions);
   // These tests isolate the real-command retry from the existing bootstrap.
   // The separate bootstrap test below exercises session reconstruction.
+  app.sdk.sessionCache = null;
   t.mock.method(app.sdk, '_warmSession', async () => 'JSESSIONID=warmed');
   app.sdk.sessionUserToken = 'warmed-token';
   function respond(statuses = [401, 200], { refreshStatus = 200, fail, verifiedUser = 'selected-user' } = {}) {
