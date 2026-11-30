@@ -9,7 +9,12 @@ class SnbenchController < BrowserController
     @groups = @runs.group_by { |run| run.attributes.values_at('track', 'tool', 'model', 'agent_runner', 'benchmark', 'tasks_digest', 'instance_build') }
     @attempt_count = @runs.sum { |run| run.snbench_attempts.size }
     @entries = @groups.map { |key, runs| SnbenchEntry.new(key, runs) }.sort_by { |entry| [-entry.score, entry.label] }
-    @x_metrics = { 'cost_usd' => 'Avg cost per task (USD)', 'output' => 'Output tokens per task', 'agent_seconds' => 'Agent seconds per task' }
+    @x_metrics = {
+      'cost_usd' => 'Cost per task (USD)',
+      'output' => 'Output tokens per task',
+      'turns' => 'Agent steps per task',
+      'seconds' => 'Seconds per task'
+    }
     @x_metric = @x_metrics.key?(params[:metric]) ? params[:metric] : 'cost_usd'
   end
 

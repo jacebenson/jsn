@@ -104,12 +104,12 @@ class SnbenchTest < Minitest::Test
     entry = SnbenchEntry.new(['agent', 'jsn'], [run])
     assert_in_delta original['cost_usd'] * 2, entry.per_task_total(:cost_usd)
     assert_in_delta original['tokens']['output'] * 2, entry.per_task_total(:output)
-    %w[cost_usd output agent_seconds invalid].each do |metric|
+    %w[cost_usd output turns seconds invalid].each do |metric|
       get '/snbench', metric: metric
       assert_equal 200, last_response.status
       doc = Nokogiri::HTML(last_response.body)
       assert_equal 1, doc.css('svg circle').size
-      assert_equal ['MODEL / CONFIG', 'PASS@1', 'AVG COST (per task)', 'OUT TOK', 'STEPS'], doc.css('.snbench-ranked th').map(&:text)
+      assert_equal ['MODEL / CONFIG', 'ACCURACY (pass rate)', 'SPEED (s/task)', 'TOKENS (out/task)', 'COST (USD/task)', 'STEPS'], doc.css('.snbench-ranked th').map(&:text)
       assert_includes doc.at_css('.snbench-ranked').text, '(n=1)'
     end
   end
@@ -120,5 +120,19 @@ class SnbenchTest < Minitest::Test
     assert_raises(ArgumentError) { ingest(payload) }
     assert_equal 0, SnbenchRun.count
     assert_equal 0, SnbenchAttempt.count
+  end
+
+  def test_chart_offers_every_dimension_and_scales_cost_logarithmically
+    # Two priced configurations so the cost axis has a real range to spread.
+    ingest(fixtures.find { |p| p['run_id'] == '2026-11-23-aamb' })
+    ingest(fixtures.find { |p| p['run_id'] == '2026-11-23-cpsd' })
+    get '/snbench'
+    doc = Nokogiri::HTML(last_response.body)
+    assert_equal ['Cost per task (USD)', 'Output tokens per task', 'Agent steps per task', 'Seconds per task'],
+      doc.css('select[name="metric"] option').map(&:text)
+    assert_includes last_response.body, 'Cost per task (USD) (log scale)'
+    get '/snbench', metric: 'turns'
+    refute_includes last_response.body, '(log scale)'
+    assert_includes last_response.body, 'Agent steps per task'
   end
 end
