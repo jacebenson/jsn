@@ -38,7 +38,7 @@ export function matchingRows(record, table, fields, term) {
         if (!context) context = line.trim().slice(0, 240);
       }
     }
-    if (matches) rows.push({ table, name: String(value(record.name) ?? value(record.short_description) ?? value(record.sys_id)),
+    if (matches) rows.push({ table, name: String(value(record.name) ?? value(record.label) ?? value(record.short_description) ?? value(record.sys_id)),
       field, lines: lines.join(','), matches, context, sys_id: value(record.sys_id) });
   }
   return rows;

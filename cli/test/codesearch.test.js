@@ -48,6 +48,7 @@ test('literal matches count occurrences, not surrounding context or just lines',
   const rows = matchingRows(row(1), 'sys_script_include', ['script'], 'needle');
   assert.deepEqual(rows, [{ table: 'sys_script_include', name: 'Fixture', field: 'script', lines: '1,3', matches: 3, context: 'needle needle', sys_id: id(1) }]);
   assert.equal(matchingRows(row(1), 't', ['script'], '.*').length, 0);
+  assert.equal(matchingRows({ sys_id: { value: id(1) }, label: { value: 'Open needle' } }, 't', ['label'], 'needle')[0].name, 'Open needle');
   assert.throws(() => matchingRows(row(1), 't', ['script'], ''));
 });
 
@@ -115,6 +116,7 @@ test('a record with an unreadable field is counted and the rest of the table is 
   assert.equal(data.coverage[0].status, 'partial');
   assert.equal(data.status, 'partial');
   assert.match(renderCodeSearch(data), /sys_script_include: partial \(1 record\(s\) with a field that could not be read: script\)/);
+  assert.equal(renderCodeSearch(data).match(/could not be read/g).length, 1);
   const limited = await search(fixture({ 0: [locked, row(3)] }).app, { limit: 1 });
   assert.match(limited.coverage[0].reason, /record limit/);
   assert.equal(limited.coverage[0].unreadable, 1);
