@@ -167,15 +167,14 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const record = picked;
             const recordName = getStringField(record, labelField) || getStringField(record, 'sys_id');
             record._context = { instance_url: app.getEffectiveInstance(), table };
-            if (opts.onShow) {
-              await opts.onShow(record, app, argv);
-            }
+            const details = await opts.onShow?.(record, app, argv);
             app.ok(record, {
               summary: `${singular.charAt(0).toUpperCase() + singular.slice(1)}: ${recordName}`,
               breadcrumbs: [
                 ...(readOnly ? [] : [{ action: 'update', cmd: `jsn ${name} update ${recordName} -f name=value`, description: `Update this ${singular}` }]),
                 { action: 'list', cmd: `jsn ${name} list`, description: `Back to all ${name}` },
               ],
+              ...(details ? { details } : {}),
             });
             return;
           }
@@ -228,15 +227,12 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             table,
           };
 
-          if (opts.onShow) {
-            await opts.onShow(record, app, argv);
-          }
-
+          const details = await opts.onShow?.(record, app, argv);
           await enrichRelatedLists(record, { table, argv, app });
           const summary = typeof showSummary === 'function' ? showSummary(record, id) : showSummary;
           const breadcrumbs = typeof showBreadcrumbs === 'function' ? showBreadcrumbs(record, id) : showBreadcrumbs;
 
-          app.ok(record, { summary, breadcrumbs });
+          app.ok(record, { summary, breadcrumbs, ...(details ? { details } : {}) });
         }),
       });
 
