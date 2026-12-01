@@ -172,6 +172,14 @@ describe('jsn columns list --table', () => {
     }
   });
 
+  it('lists a variable model, which has no sys_db_object row', async () => {
+    const { calls, out } = await run({ table: 'var__m_x_1' }, { rows: [column('var__m_x_1', 'amount')] });
+    assert.equal(calls.some(call => call.table === 'sys_db_object'), false);
+    assert.equal(calls.find(call => call.table === 'sys_dictionary').query, 'name=var__m_x_1^elementISNOTEMPTY^ORDERBYDESCsys_updated_on');
+    assert.equal(out.data.count, 1);
+    assert.equal((await run({ table: 'global_x' })).error.code, 'usage_error');
+  });
+
   it('points a query pinned to one table at --table', async () => {
     const { out } = await run({ query: 'name=incident' });
     assert.ok(out.data.warnings.some(warning => /incident itself.*jsn columns list --table incident/.test(warning)));

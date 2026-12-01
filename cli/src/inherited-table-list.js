@@ -25,7 +25,8 @@ export function inheritedTableList(family, table, target) {
       if (!requested) throw errUsage('--table takes a table name, for example incident.');
       if (pinned === requested && !argv.directOnly) throw errUsage(`${target}=${pinned} in --query would drop the records ${pinned} inherits. Leave it out, or pass --direct-only.`);
       constrainQuery(argv.query, `${target}=${requested}`);
-      const hierarchy = requested === 'global' ? [requested] : (await loadHierarchy(app.sdk, requested)).map(node => node.name);
+      // Neither global nor a variable model has a sys_db_object row, so neither extends anything.
+      const hierarchy = /^(?:global$|var__m_)/.test(requested) ? [requested] : (await loadHierarchy(app.sdk, requested)).map(node => node.name);
       const tables = argv.directOnly ? hierarchy.slice(0, 1) : hierarchy;
       return { query: inheritedTableQuery(table, tables), data: { tables } };
     },
