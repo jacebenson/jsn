@@ -10,6 +10,8 @@ export function outFileRefusal(argv) {
   if (typeof out !== 'string' || !out.trim()) return '--out needs a file path, or "-" for stdout.';
   if (out.endsWith('/') || out.endsWith(path.sep)) return `--out ${out} names a directory, not a file.`;
   if (argv.follow || argv.watch || argv.repl || argv._?.some(name => name === 'watch' || name === 'follow')) return `"jsn ${argv._.join(' ')}" streams its output, so --out cannot save it.`;
+  // Windows answers a stat of a name this long with "no such file", and only refuses to create it.
+  if (path.basename(out).length > 255) return `--out ${clip(out)} cannot be created (its file name is over 255 characters).`;
   const directory = path.dirname(path.resolve(out));
   try {
     if (fs.lstatSync(out, { throwIfNoEntry: false })) return `--out ${out} already exists; --out never overwrites a file.`;
