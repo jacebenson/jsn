@@ -28,7 +28,7 @@ function fixture({ preferenceUser = { value: USER }, answers = {} } = {}) {
       const query = params.get('sysparm_query');
       if (table === 'sys_user') return reply('user', [{ sys_id: USER, user_name: 'fixture' }]);
       if (table === 'sys_user_preference') return reply(`preference ${query}`, preference(params));
-      return reply(`intended ${table}`, [table === 'sys_scope' ? scope : set]);
+      return reply(`intended ${table}`, [table === 'sys_scope' ? { ...scope, sys_id: query.includes('x_other') ? OTHER : SCOPE } : set]);
     },
     get: table => reply(`selected ${table}`, table === 'sys_scope' ? scope : set),
     request: endpoint => reply(`picker ${endpoint.split('/').pop()}`, { result: { current: endpoint.endsWith('/application') ? SCOPE : { sysId: SET } } }),
@@ -79,6 +79,10 @@ test('reads sent together are still checked in order', async () => {
   ]) {
     await assert.rejects(guardMutationContext(fixture({ answers }).app, { ...argv, force: true }), message);
   }
+});
+
+test('a transaction scope other than the selected one is refused', async () => {
+  await assert.rejects(guardMutationContext(fixture().app, { ...argv, scope: 'x_other', force: true }), /Command transaction scope differs/);
 });
 
 test('a missing intent or an unsupported domain is refused before any read', async () => {
