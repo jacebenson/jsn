@@ -213,6 +213,16 @@ test('record, page and request budgets explicitly preserve partial results', asy
   }
 });
 
+test('a table with more matching fields than one call can take as arguments is reported whole', async () => {
+  const { app } = fixture((query, offset) => response(offset < 70000 ? Array.from({ length: 1000 }, (_, n) => hit('sys_script_include', offset + n + 1)) : []));
+  const data = await search(app, { limit: 100000, pageSize: 1000, maxPages: 100 });
+  const fields = CODESEARCH_CATALOG.sys_script_include.length;
+  assert.equal(data.recordCount, 70000);
+  assert.equal(data.records.length, 70000 * fields);
+  assert.equal(data.status, 'complete');
+  assert.deepEqual([data.records[0].sys_id, data.records.at(-1).sys_id], [id(1), id(70000)]);
+});
+
 test('duplicates, reversed IDs, missing identities and missing fields never claim complete', async () => {
   for (const bad of [row(1), row(0), { ...row(2), sys_id: undefined }, { ...row(2), description: undefined }]) {
     const broken = JSON.parse(JSON.stringify(bad));
