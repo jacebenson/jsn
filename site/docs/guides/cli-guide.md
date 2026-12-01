@@ -316,7 +316,7 @@ jsn flows settings <flow> --reporting FULL     # Preview one flow's reporting le
 jsn flows create --data-file flow.manifest.json # Create a draft record-triggered flow
 jsn workflows list --table incident             # Legacy Workflow Editor, read-only (wf_* tables)
 jsn workflows show "Incident approval"          # Versions, activities, transitions, conditions, scripts
-jsn rules list --query "collection=incident"
+jsn rules list --table incident                # Rules on incident and the tables it extends; --direct-only for incident alone
 jsn tables audit incident --field work_notes   # Audited or not, and why (read-only)
 jsn tables audit exclude x_case priority       # Preview; --yes writes no_audit and re-reads the status
 jsn restmessage logs "Payroll API" --status 5xx  # Recent outbound calls, newest first; credentials redacted

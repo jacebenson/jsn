@@ -1,4 +1,5 @@
 import { buildProfileCommand } from '../record-profiles.js';
+import { inheritedTableList } from '../inherited-table-list.js';
 import { getStringField } from '../helpers.js';
 import { currentTestingGuidance } from '../preferences.js';
 import { withTableBehavior } from './table-behavior.js';
@@ -77,11 +78,11 @@ export const includesCmd = (wrap) => buildProfileCommand('includes', wrap, {
   },
 });
 
-export const rulesCmd = (wrap) => buildProfileCommand('rules', wrap);
+export const rulesCmd = (wrap) => buildProfileCommand('rules', wrap, inheritedTableList('rules', 'sys_script', 'collection'));
 
-export const clientScriptsCmd = (wrap) => buildProfileCommand('clientscripts', wrap);
+export const clientScriptsCmd = (wrap) => buildProfileCommand('clientscripts', wrap, inheritedTableList('clientscripts', 'sys_script_client', 'table'));
 
-export const uiActionsCmd = (wrap) => buildProfileCommand('uiactions', wrap);
+export const uiActionsCmd = (wrap) => buildProfileCommand('uiactions', wrap, inheritedTableList('uiactions', 'sys_ui_action', 'table'));
 
 // NOTE: uipolicies has exactly ONE definition — the rich one in
 // ./uipolicies.js (re-exported below at the bottom of this file). A plain
