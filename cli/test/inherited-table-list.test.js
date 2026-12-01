@@ -43,7 +43,7 @@ function appWith({ rows = [], hierarchy = HIERARCHY, inherited = [] } = {}) {
         return rows.slice(0, Number(params.get('sysparm_limit')));
       },
       listStrict: async (table, params) => {
-        calls.push({ table, query: params.get('sysparm_query') });
+        calls.push({ table, query: params.get('sysparm_query'), ...(params.get('sysparm_query').includes('!=') ? { limit: params.get('sysparm_limit') } : {}) });
         if (inherited && params.get('sysparm_query').includes('!=')) {
           if (inherited instanceof Error) throw inherited;
           return inherited.map(name => ({ sys_id: CHILD, collection: name, table: name }));
@@ -135,12 +135,15 @@ for (const family of FAMILIES) {
       };
       const pinned = { query: `active=true^${family.target}=incident` };
       const two = await left(pinned, { inherited: ['task', 'task'] });
-      assert.deepEqual(two.said, [`Left out: 2 on task. Records on task apply to incident records too, because incident extends task. List both with jsn ${family.name} list --table incident, leaving ${family.target}=incident out of --query.`]);
+      assert.deepEqual(two.said, [`Left out: 2 on task. incident inherits them because it extends task: an active one applies to incident records too, unless incident overrides it. List both with jsn ${family.name} list --table incident, leaving ${family.target}=incident out of --query.`]);
       assert.equal(two.counted.query, `${family.target}!=incident^${family.inherited}^active=true`, 'counted under the same filter');
       const direct = await left({ table: 'incident', directOnly: true }, { inherited: ['task'] });
       assert.match(direct.said.join(), /^Left out: 1 on task\..*without --direct-only\.$/);
+      assert.match((await left({ table: 'incident', directOnly: true, query: `${family.target}=incident` }, { inherited: ['task'] })).said.join(), new RegExp(`without --direct-only and ${family.target}=incident in --query\\.$`));
+      assert.match((await left({ query: `${family.target}=incident^sys_updated_on>=javascript:gs.daysAgoStart(7)` }, { inherited: ['task'] })).said.join(), /leaving \w+=incident and clauses that are not field, operator and literal value out of --query\.$/);
+      assert.equal(two.counted.limit, '100');
       assert.equal(direct.calls.filter(call => call.query === 'name=incident').length, 1, 'the hierarchy is read once');
-      assert.match((await left(pinned, { inherited: Array(100).fill('task') })).said.join(), /^Left out: 100 or more on task/);
+      assert.match((await left(pinned, { inherited: Array(100).fill('task'), hierarchy: { ...HIERARCHY, [`sys_id=${PARENT}`]: [{ sys_id: PARENT, name: 'task', super_class: 'c'.repeat(32) }], [`sys_id=${'c'.repeat(32)}`]: [{ sys_id: 'c'.repeat(32), name: 'base', super_class: '' }] } })).said.join(), /^Left out: 100 or more on task, base\./, 'a full page need not reach every table');
       assert.deepEqual((await left(pinned)).said, []);
       const base = await left({ query: `${family.target}=task` }, { inherited: ['task'] });
       assert.deepEqual([base.said, base.counted], [[], undefined]);
@@ -155,7 +158,7 @@ for (const family of FAMILIES) {
     });
 
     it('says that the inherited records it lists apply to the table', async () => {
-      assert.equal((await run(family, { table: 'incident' })).out.data.note, 'Every record listed applies to incident records, including those on task, which incident extends.');
+      assert.equal((await run(family, { table: 'incident' })).out.data.note, 'Records on task are listed too. incident inherits them because it extends task: an active one applies to incident records too, unless incident overrides it.');
       assert.equal('note' in (await run(family, { table: 'task' })).out.data, false);
       assert.equal('note' in (await run(family, { table: 'incident', directOnly: true })).out.data, false);
     });
