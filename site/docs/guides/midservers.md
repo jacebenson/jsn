@@ -143,7 +143,8 @@ as those for log collection, attachments and LDAP. Check the rules for the
 topic before testing one that writes.
 
 A probe failed when its results carry an `error`, or when the row does and no
-result came back. JSN then exits 1 and names the failure. It also exits 1 when the
+result came back. A topic the MID cannot run fails the output row itself, with no
+answer. JSN then exits 1 and names the failure. It also exits 1 when the
 answer has no payload or is in an attachment, which it does not read. When a result came
 back but the instance could not process it, for example `No sensors defined`, the
 command succeeds, shows the result and adds that error (`processing_error` in
@@ -152,7 +153,10 @@ Parameters are stored in clear in `ecc_queue` and can be echoed in that payload,
 so never pass a secret. Stored `discovery_probes`
 definitions are not read; give their topic and parameters yourself.
 
-This was verified against a local test server, not a live MID Server.
+`Command` and `JavascriptProbe`, with and without `--skip-sensor`, and a topic
+the MID cannot run were checked on a live Windows MID Server (Australia). That
+instance had no Discovery sensor rule, so a skipped sensor has not been seen. The
+other failures above were checked against a local test server.
 
 ## ECC queue backlog
 

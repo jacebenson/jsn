@@ -85,13 +85,17 @@ async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
   const started = Date.now();
   while (Date.now() - started <= timeoutMs) {
     const params = new URLSearchParams({
-      sysparm_query: `response_to=${outputSysId}^queue=input`,
-      sysparm_limit: '1',
+      sysparm_query: `sys_id=${outputSysId}^NQresponse_to=${outputSysId}^queue=input`,
+      sysparm_limit: '2',
       sysparm_display_value: 'all',
       sysparm_fields: 'sys_id,state,error_string,payload,name,topic,queue,agent,created_on,processed',
     });
     const records = await sdk.list(QUEUE_TABLE, params);
-    if (records.length > 0) return records[0];
+    const answer = records.find(record => unwrapSysId(record) !== outputSysId);
+    if (answer) return answer;
+    // A MID that cannot run the topic marks the output row and sends no answer.
+    const refused = records.find(record => queueValue(record.state) === 'error');
+    if (refused) return refused;
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
   const error = new Error(`Timed out waiting for MID Server response to ECC Queue record ${outputSysId}`);
@@ -1042,7 +1046,7 @@ export function midserversCmd(wrap) {
           const { failure, unread, processing } = probeOutcome(response);
           if (failure) {
             throw new AppError('midserver_probe_failed', [`MID Server ${topic} probe failed: ${failure}`, result.stdout, result.stderr].filter(Boolean).join('\n'),
-              responseURL && `ECC input: ${responseURL}`);
+              responseURL && `ECC ${responseSysId === outputSysId ? 'output' : 'input'}: ${responseURL}`);
           }
           if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
           const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${getStringField(record, 'name')}'`;

@@ -22,7 +22,7 @@ test('execute sends a probe, a script parameter from a file and skip_sensor thro
       if (url.pathname === '/api/now/table/ecc_agent') result = [{ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }];
       if (url.pathname === '/api/now/table/ecc_queue') {
         if (req.method === 'POST') { created.push(JSON.parse(body)); result = { sys_id: 'b'.repeat(32) }; }
-        else result = url.searchParams.get('sysparm_query') === `response_to=${'b'.repeat(32)}^queue=input` ? [response] : [];
+        else result = url.searchParams.get('sysparm_query') === `sys_id=${'b'.repeat(32)}^NQresponse_to=${'b'.repeat(32)}^queue=input` ? [{ sys_id: 'b'.repeat(32), state: 'error', error_string: 'output row' }, response] : [];
       }
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ result }));

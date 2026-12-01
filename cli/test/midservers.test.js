@@ -226,11 +226,27 @@ describe('midservers command', () => {
       const { error, data, calls } = await executeProbe({ topic: 'SSHCommand', command: 'uname' }, input);
       assert.match(error?.message ?? '', message);
       assert.equal(error.code, 'midserver_probe_failed');
-      assert.match(error.hint, /ecc_queue\.do\?sys_id=input-id/);
+      assert.match(error.hint, /^ECC input: .*ecc_queue\.do\?sys_id=input-id/);
       assert.equal(data, undefined);
       assert.ok(calls.reads.at(-1).params.get('sysparm_fields').split(',').includes('error_string'));
     }
     assert.equal((await executeProbe({ command: 'pwd' }, { payload: '<results error=""><result error=""><stdout>ok</stdout></result></results>' })).error, null);
+  });
+
+  it('reports an output row the MID could not run, without waiting for an answer', async () => {
+    const refused = { sys_id: { value: 'output-id', display_value: 'x' }, state: { value: 'error', display_value: 'Error' }, error_string: 'The MID Server code is unable to run this ECC Queue output topic.', payload: '<parameters><parameter name="sys_id" value="1"/></parameters>' };
+    const { calls, error, data } = await executeProbe({ topic: 'NoSuchProbe', timeout: 5000 }, refused);
+    assert.equal(error?.code, 'midserver_probe_failed');
+    assert.match(error.message, /NoSuchProbe probe failed: The MID Server code is unable to run this ECC Queue output topic\.$/);
+    assert.equal(error.hint, 'ECC output: https://example.service-now.com/ecc_queue.do?sys_id=output-id');
+    assert.equal(data, undefined);
+    const polls = calls.reads.filter(read => read.table === 'ecc_queue');
+    assert.equal(polls.length, 1);
+    assert.equal(polls[0].params.get('sysparm_query'), 'sys_id=output-id^NQresponse_to=output-id^queue=input');
+    assert.equal(polls[0].params.get('sysparm_limit'), '2');
+
+    const waiting = await executeProbe({ command: 'pwd' }, { ...refused, state: 'processed', error_string: '' });
+    assert.equal(waiting.error.code, 'midserver_timeout', 'the output row itself is never the answer');
   });
 
   it('shows the raw payload when a probe returns no stdout', async () => {
