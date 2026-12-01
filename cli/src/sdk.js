@@ -40,6 +40,7 @@ const MAX_RATE_LIMIT_WAIT = 60;
 // A transient 5xx from the instance or its gateway is also retried once for a
 // read-only GET after a brief pause; writes and stateful GETs are never retried.
 const DEFAULT_TRANSIENT_RETRY_DELAY_MS = 1000;
+const SERVER_ERROR_RETRY_DELAY_MS = 200;
 const RETRYABLE_GATEWAY_STATUSES = new Set([500, 502, 503, 504]);
 
 /**
@@ -360,6 +361,8 @@ export class SDKClient {
           preferOAuthSession: !skipOAuthSession && process.env.JSN_ALWAYS_WARM_SESSION !== '0',
           oauthHeaderOnly: !skipOAuthSession && skipSession && process.env.JSN_ALWAYS_WARM_SESSION === '0',
         });
+        // Node frees a finished socket in a setImmediate; without this turn the request opens a second connection.
+        await new Promise(setImmediate);
         timer = setTimeout(() => controller.abort(), timeout);
         const response = await fetch(req);
         // A supplied token reaches a ws_access=false table only through the UI
@@ -573,6 +576,7 @@ export class SDKClient {
 
   // One retry for a rate-limited or transient gateway 5xx read-only GET
   // (HTML 500/502/503/504 error pages, plus 502/504 gateway statuses).
+  // A 500 is retried sooner than a gateway status, which may be a restart.
   // Application-level JSON 500/503 errors, writes, and stateful GETs are
   // never replayed. A 429 wait longer than MAX_RATE_LIMIT_WAIT is reported.
   async _retryRateLimited(method, run, { stateful = false } = {}) {
@@ -589,7 +593,7 @@ export class SDKClient {
         && RETRYABLE_GATEWAY_STATUSES.has(error.status)
         && (error.gatewayHtml === true || error.status === 502 || error.status === 504)
       ) {
-        delayMs = this.transientRetryDelayMs;
+        delayMs = error.status === 500 ? Math.min(SERVER_ERROR_RETRY_DELAY_MS, this.transientRetryDelayMs) : this.transientRetryDelayMs;
       }
       if (delayMs === null) throw error;
       if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
