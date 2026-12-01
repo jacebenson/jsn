@@ -328,7 +328,7 @@ export function scrapiCmd(wrap) {
             if (typeof body !== 'string' || (format === 'json' ? typeof spec?.openapi !== 'string' : !/^openapi:/m.test(body))) throw malformed(`The instance did not return an OpenAPI document for ${ns}/${api}.`);
             if (argv.format === 'json') return app.ok({ namespace: ns, api, format, spec }, { summary: `OpenAPI document for ${ns}/${api}` });
             // The document itself, as updatesets export does, so it pipes to a file.
-            app.output.writer.write(body.endsWith('\n') ? body : `${body}\n`);
+            app.output.writeDocument(body.endsWith('\n') ? body : `${body}\n`, { namespace: ns, api, format });
           }),
         })
         // ── create (one-shot API + operations) ──

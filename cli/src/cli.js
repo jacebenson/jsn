@@ -15,6 +15,7 @@ import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from 
 import { maybeShowHome } from './welcome.js';
 import { isLocalPreview, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
 import { resolveRuntimePreferences } from './preferences.js';
+import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, AppError, CodeUsage, errUsageHint } from './errors.js';
 import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
@@ -105,6 +106,18 @@ function wrap(handler) {
   return wrapped;
 }
 
+function applyOut(app, argv) {
+  if (argv.out === undefined || argv.out === '-') return;
+  const refusal = outFileRefusal(argv);
+  if (refusal) guardExit(argv, { code: 'usage', message: refusal, hint: 'Nothing was sent. Name a new file in an existing directory, for example: --out rows.json' });
+  app.output.setOutFile(argv.out);
+  process.once('exit', code => {
+    if (code || app.output.outSaved) return;
+    process.stderr.write(`Error: nothing was saved to ${argv.out}; this command printed no result that --out can save.\n`);
+    process.exitCode = 1;
+  });
+}
+
 export function buildCLI() {
   const cfg = loadConfig();
   const app = new App(cfg);
@@ -167,6 +180,7 @@ export function buildCLI() {
         alias: 'S',
       },
       verbose: { type: 'boolean', description: 'Keep machine-output coaching and pretty-print JSON' },
+      out: { type: 'string', description: 'Save the result to this new file and print a short summary; "-" prints it all' },
       raw: { type: 'boolean', description: 'Print extracted strings without JSON quotes' },
       'include-reference-links': { type: 'boolean', description: 'Include Table API reference links on reads' },
       impersonate: { type: 'string', description: 'Run this command as another user (user_name or sys_id) on a private session' },
@@ -199,6 +213,8 @@ export function buildCLI() {
             argv.format = 'json';
           }
         }
+        // A command with its own --out keeps its meaning.
+        if (!cliInstance._findPath(hideBin(process.argv)).path.some(node => node.options.has('out'))) applyOut(app, argv);
       },
       // --profile / --instance resolve through the SESSION (src/session.js).
       // resolveSession is pure; applySession is the ONLY place cfg.activeProfile
@@ -538,6 +554,7 @@ export function buildCLI() {
           if (typeof formatArgv?.get === 'string' && formatArgv.get) {
             app.output.setJqFilter(formatArgv.get);
           }
+          applyOut(app, { ...formatArgv, app });
           const { commands } = visibleCommandRegistry(cliInstance.commandRegistry(), loadConfig(formatArgv), formatArgv);
           try {
             app.ok({ commands }, {
@@ -546,7 +563,7 @@ export function buildCLI() {
           } catch (discoveryError) {
             exitWithError(discoveryError, { app });
           }
-          process.exit(0);
+          process.exit(process.exitCode ?? 0);
         }
         // Human terminals always get the compact local home. Machine and
         // non-interactive discovery retain their existing reference output.

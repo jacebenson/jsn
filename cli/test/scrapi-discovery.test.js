@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { OutputWriter } from '../src/output.js';
 import { scrapiCmd } from '../src/commands/scrapi.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { errAPI } from '../src/errors.js';
@@ -39,7 +40,7 @@ function fixture({ services, spec, namespaces } = {}) {
   const app = {
     getEffectiveInstance: () => 'https://fixture.invalid',
     requireInstance() {},
-    output: { writer: { write: (s) => { out += s; } } },
+    output: new OutputWriter({ writer: { write: (s) => { out += s; } } }),
     ok(value, opts) { data = value; meta = opts; },
     sdk: {
       request: async (url, opts) => {
