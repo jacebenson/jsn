@@ -1,4 +1,4 @@
-import { CodeAuth, CodeNetwork, errUsage } from '../errors.js';
+import { CodeAuth, errUsage } from '../errors.js';
 import { quoteShellArg } from '../helpers.js';
 import { parseCount } from '../related-lists.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
@@ -245,7 +245,7 @@ export async function findReferences(sdk, { table, identifier, identifierField, 
       try { return await run(); } catch (error) { if (!session || error.code !== CodeAuth || interrupted()) throw error; session = false; data.scan_session = 'refused'; return await run(); }
     } catch (error) {
       if (interrupted()) throw error;
-      const timedOut = error.code === CodeNetwork && /timed out/i.test(error.message);
+      const { timedOut } = error;
       // A rate-limit refusal (429) means the instance wants fewer requests, so it counts as slow.
       if (timedOut || error.status === 429 || /maximum execution time|transaction cancel/i.test(error.message || '')) slow++;
       // The instance keeps running a query jsn stops waiting for, so cancel it there.

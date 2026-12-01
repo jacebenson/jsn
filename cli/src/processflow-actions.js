@@ -218,11 +218,18 @@ async function save(sdk, id, scope, definition, inherited) {
     returned = await request(sdk, id, scope, '', 'PUT', definition);
   } catch (error) {
     // A timeout is ambiguous: reconcile once via reads, NEVER retry the PUT.
-    if (!/timed?\s*out|timeout/i.test(error.message)) throw error;
+    if (!error.timedOut && !/timed?\s*out|timeout/i.test(error.message)) throw error;
     writeError = error;
   }
-  const persisted = await getAction(sdk, id, scope);
-  verify(definition, persisted, inherited);
+  let persisted;
+  try {
+    persisted = await getAction(sdk, id, scope);
+    verify(definition, persisted, inherited);
+  } catch (error) {
+    // The PUT may still land, so a readback that differs or fails must not read as a rejected write.
+    if (writeError) error.message = `${writeError.message} Readback: ${error.message}`;
+    throw error;
+  }
   if (returned?.id !== undefined && returned.id !== id) throw failure('action_identity_mismatch', 'PUT returned a different action ID');
   if (returned?.scope !== undefined && returned.scope !== scope) throw failure('action_identity_mismatch', 'PUT returned a different action scope');
   if (Array.isArray(returned?.inputs) && Array.isArray(returned?.outputs) && Array.isArray(returned?.steps)) verify(definition, returned, inherited);

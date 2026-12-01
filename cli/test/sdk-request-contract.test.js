@@ -54,7 +54,7 @@ test('JSON and text timeouts include consuming the body, raw-response timers end
     };
   });
   for (const method of ['request', 'rawRequest']) {
-    await assert.rejects(sdk[method]('https://example.invalid'), /did not answer within 20ms/);
+    await assert.rejects(sdk[method]('https://example.invalid'), error => error.timedOut === true && /did not answer within 20ms/.test(error.message));
   }
   await sdk.fetchResponse('https://example.invalid');
   await new Promise((resolve) => setTimeout(resolve, 40));

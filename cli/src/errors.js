@@ -118,11 +118,14 @@ export function errNetwork(cause) {
  * blaming the caller's connection.
  */
 export function errTimeout(ms) {
-  return new AppError(
+  const error = new AppError(
     CodeNetwork,
     `The instance did not answer within ${formatTimeout(ms)}.`,
     'It may still be working on the instance. Check the result before re-running a write.'
   );
+  // Callers that cancel, stop or reconcile after a timeout test this, not the wording.
+  error.timedOut = true;
+  return error;
 }
 
 export function formatTimeout(ms) {
