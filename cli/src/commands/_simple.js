@@ -1,6 +1,7 @@
 import { buildProfileCommand } from '../record-profiles.js';
 import { inheritedTableList } from '../inherited-table-list.js';
 import { getStringField } from '../helpers.js';
+import { businessRuleWarnings } from '../business-rule-warnings.js';
 import { currentTestingGuidance } from '../preferences.js';
 import { withTableBehavior } from './table-behavior.js';
 import { withTableAudit } from './table-audit.js';
@@ -78,7 +79,10 @@ export const includesCmd = (wrap) => buildProfileCommand('includes', wrap, {
   },
 });
 
-export const rulesCmd = (wrap) => buildProfileCommand('rules', wrap, inheritedTableList('rules', 'sys_script', 'collection'));
+export const rulesCmd = (wrap) => buildProfileCommand('rules', wrap, {
+  ...inheritedTableList('rules', 'sys_script', 'collection'),
+  writeWarnings: businessRuleWarnings,
+});
 
 export const clientScriptsCmd = (wrap) => buildProfileCommand('clientscripts', wrap, inheritedTableList('clientscripts', 'sys_script_client', 'table'));
 
