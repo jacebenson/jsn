@@ -13,8 +13,8 @@ test('sys_audit and sys_dictionary audit reads name tables audit, with the table
   for (const [table, query, columns, expected] of [
     ['sys_audit', 'tablename=incident^fieldname=state', null, /jsn tables audit incident --field state$/],
     ['sys_audit', 'fieldname=state', null, /jsn tables audit <table> --field state$/],
-    ['sys_audit', 'tablename=a-b', null, /jsn tables audit <table> --field <field>$/],
-    ['sys_audit', 'tablenameINincident,task', null, /jsn tables audit <table> --field <field>$/],
+    ['sys_audit', 'tablename=a-b^fieldname=state', null, /jsn tables audit <table> --field state$/],
+    ['sys_audit', 'tablenameINincident,task^fieldnameINstate,number', null, /jsn tables audit <table> --field <field>$/],
     ['sys_dictionary', 'name=incident^element=state', ['element', 'audit'], /jsn tables audit incident --field state$/],
     ['sys_dictionary', 'name=incident^elementINstate,number', ['audit'], /jsn tables audit incident --field <field>$/],
     ['sys_dictionary', 'name=incident^audit=true', null, /jsn tables audit incident --field <field>$/],
@@ -24,7 +24,9 @@ test('sys_audit and sys_dictionary audit reads name tables audit, with the table
     assert.match(hints[0], expected, query);
   }
   for (const [table, query, columns] of [
-    ['sys_audit', `documentkey=${ID}^fieldname=state`, null], ['sys_audit', '', null], ['sys_audit', undefined, undefined],
+    ['sys_audit', `documentkey=${ID}^fieldname=state`, null], ['sys_audit', '', null], ['sys_audit', 'tablename=incident^fieldname=DELETED', null],
+    ['sys_audit', 'user=admin^tablename=incident', null], ['sys_dictionary', 'name=incident^internal_type=collection', ['name', 'audit']],
+    ['sys_dictionary', 'internal_type=collection^audit=true', null], ['sys_dictionary', 'name=incident^elementISEMPTY', ['audit']], ['sys_audit', undefined, undefined],
     ['sys_dictionary', 'name=incident^element=state', null], ['sys_dictionary', 'name=incident', ['element', 'no_audit']],
     ['incident', 'tablename=x', ['audit']],
   ]) assert.deepEqual(auditHint(table, query, columns), [], `${table} ${query}`);
@@ -43,10 +45,10 @@ async function list(argv, rows) {
 
 test('records list carries the hint beside its other warnings', async () => {
   const rows = [{ sys_id: ID, fieldname: 'state' }];
-  const both = await list({ table: 'sys_audit', query: 'tablename=incident', columns: 'fieldname,nope' }, rows);
+  const both = await list({ table: 'sys_audit', query: 'tablename=incident^fieldname=state', columns: 'fieldname,nope' }, rows);
   assert.deepEqual(both.missing_columns, ['nope']);
   assert.match(both.warnings[0], /nope/);
-  assert.match(both.warnings[1], /jsn tables audit incident --field <field>$/);
+  assert.match(both.warnings[1], /jsn tables audit incident --field state$/);
   assert.ok(both.query_validation && both.warnings.some(warning => warning.startsWith('Query validation')));
   assert.equal('warnings' in await list({ table: 'sys_audit', columns: 'fieldname' }, rows), false);
 });

@@ -242,10 +242,11 @@ export function formatTableAudit(data) {
 export function auditHint(table, query = '', columns = []) {
   const condition = field => new RegExp(`(?:^|\\^)${field}=(\\w+)(?=\\^|$)`).exec(query)?.[1];
   const command = (name = '<table>', field = '<field>') => `jsn tables audit ${name} --field ${field}`;
-  if (table === 'sys_audit' && /(?:^|\^)(?:tablename|fieldname)/.test(query) && !/(?:^|\^)documentkey/.test(query)) {
+  if (table === 'sys_audit' && /(?:^|\^)fieldname(?!=DELETED)/.test(query) && !/(?:^|\^)documentkey/.test(query)) {
     return [`sys_audit holds changes already made, so a field with no rows here may still be audited. For whether it is audited now: ${command(condition('tablename'), condition('fieldname'))}`];
   }
-  if (table === 'sys_dictionary' && (columns?.includes('audit') || /(?:^|\^)audit[=!]/.test(query))) {
+  // On a collection row the audit column is the table's own tick, so it does answer the question.
+  if (table === 'sys_dictionary' && !/(?:^|\^)(?:internal_type=collection|elementISEMPTY)(?=\^|$)/.test(query) && (columns?.includes('audit') || /(?:^|\^)audit[=!]/.test(query))) {
     return [`The audit column alone does not say whether a field is audited: the table's own tick, its whitelist mode and the field's attributes decide. For the verdict: ${command(condition('name'), condition('element'))}`];
   }
   return [];

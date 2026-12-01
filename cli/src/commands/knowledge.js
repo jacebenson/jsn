@@ -24,7 +24,7 @@ async function read(sdk, path, params) {
       throw new AppError(
         CodeAPI,
         'The Knowledge API (sn_km_api) is not installed or enabled on this instance.',
-        'Read articles directly with: jsn records list --table kb_knowledge. For ServiceNow product documentation: jsn docs "<search terms>"',
+        'Read articles directly with: jsn records list --table kb_knowledge; for ServiceNow product documentation: jsn docs "<search terms>"',
         400,
         error
       );
