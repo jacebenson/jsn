@@ -330,7 +330,7 @@ describe('#796 knowledge missing sn_km_api error', () => {
         (err) => err.code === CodeAPI
           && err.status === 400
           && /Knowledge API \(sn_km_api\)/i.test(err.message)
-          && /jsn records list --table kb_knowledge/.test(err.hint)
+          && /jsn records list --table kb_knowledge\. .*jsn docs "<search terms>"$/.test(err.hint)
       );
       assert.equal(calls.length, 1, 'must not make a fallback table request');
     }

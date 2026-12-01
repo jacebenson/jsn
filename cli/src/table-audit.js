@@ -237,3 +237,16 @@ export function formatTableAudit(data) {
   if (data.field) lines.push('', `Field ${data.field.name}: ${data.field.audited ? 'audited' : 'not audited'}`, `  ${data.field.reason}`);
   return lines.join('\n');
 }
+
+/** Reads of the audit tables that look like the question "is this field audited", which neither table answers. */
+export function auditHint(table, query = '', columns = []) {
+  const condition = field => new RegExp(`(?:^|\\^)${field}=(\\w+)(?=\\^|$)`).exec(query)?.[1];
+  const command = (name = '<table>', field = '<field>') => `jsn tables audit ${name} --field ${field}`;
+  if (table === 'sys_audit' && /(?:^|\^)(?:tablename|fieldname)/.test(query) && !/(?:^|\^)documentkey/.test(query)) {
+    return [`sys_audit holds changes already made, so a field with no rows here may still be audited. For whether it is audited now: ${command(condition('tablename'), condition('fieldname'))}`];
+  }
+  if (table === 'sys_dictionary' && (columns?.includes('audit') || /(?:^|\^)audit[=!]/.test(query))) {
+    return [`The audit column alone does not say whether a field is audited: the table's own tick, its whitelist mode and the field's attributes decide. For the verdict: ${command(condition('name'), condition('element'))}`];
+  }
+  return [];
+}

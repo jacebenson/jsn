@@ -1,5 +1,5 @@
 import { buildProfileCommand } from '../record-profiles.js';
-import { getStringField } from '../helpers.js';
+import { getStringField, quoteShellArg } from '../helpers.js';
 import { currentTestingGuidance } from '../preferences.js';
 import { withTableBehavior } from './table-behavior.js';
 import { withTableAudit } from './table-audit.js';
@@ -121,7 +121,9 @@ export const rolesCmd = (wrap) => buildProfileCommand('roles', wrap);
 export const usercriteriaCmd = (wrap) => withUserCriteriaCheck(buildProfileCommand('usercriteria', wrap, {
   extraSubcommands: [{ name: 'check', description: 'Whether a user can see a catalog item, and which criteria matched' }],
 }), wrap);
-export const propertiesCmd = (wrap) => buildProfileCommand('properties', wrap);
+export const propertiesCmd = (wrap) => buildProfileCommand('properties', wrap, {
+  notFoundHint: name => `A property can have a default with no sys_properties record; ServiceNow documents it: jsn docs ${quoteShellArg(name)}`,
+});
 
 // New commands for scoped-app tables
 export const relationshipsCmd = (wrap) => buildProfileCommand('relationships', wrap);
