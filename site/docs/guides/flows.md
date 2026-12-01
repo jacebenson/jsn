@@ -36,6 +36,11 @@ application ID before a scope picker and validates the selected ID. Existing
 target scope checks remain unchanged. No credential, ACL, role or instance
 setting changes are made by these wizards.
 
+### Flow manifest inputs and data pills
+
+- **`template_value` action inputs** (such as Update Record `values` / "Fields"): supply either a ServiceNow encoded-query string (`"work_notes=Note^description=Text"`) or a flat key-value JSON object (`{"work_notes": "Note", "description": "Text"}`). Object maps are encoded into the `field=value^...` format (escaping literal `^` as `^^`) before any flow record is created; invalid shapes (arrays, nested objects, empty objects, or non-string/non-object primitives) are rejected before any write.
+- **Record-trigger data pills**: reference trigger outputs using `{{<TriggerName>_1.<output>}}` (for example `{{Created or Updated_1.current}}` and `{{Created or Updated_1.table_name}}`), not `{{trigger.current}}`.
+
 ## Coverage matrix
 
 `action` aliases `actions`; `flow` aliases `flows`. The rows below cover every

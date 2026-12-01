@@ -516,7 +516,11 @@ export function flowsCmd(wrap) {
             .option('data-file', { type: 'string', describe: 'Read the flow manifest from a JSON file' })
             .option('scope', { type: 'string', describe: 'Transaction scope sys_id or global for the guided picker' })
             .epilogue('Manifest structure is code-owned. Use `jsn flows schemas` for trigger and input schemas, and\n'
-              + '`jsn actions action-type-schema --id <actionTypeId> --scope <scopeId>` for provider action inputs.'),
+              + '`jsn actions action-type-schema --id <actionTypeId> --scope <scopeId>` for provider action inputs.\n'
+              + 'For template_value inputs (e.g. Update Record `values` / "Fields"), supply either a ServiceNow\n'
+              + 'encoded-query string ("work_notes=Note^description=Text") or a flat key-value object\n'
+              + '({"work_notes": "Note", "description": "Text"}). Record-trigger data pills use\n'
+              + '`{{<TriggerName>_1.<output>}}` (for example `{{Created or Updated_1.current}}`).'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const dataFile = argv.dataFile ?? argv['data-file'];

@@ -655,6 +655,39 @@ export async function readActionDefinition(sdk, instance, actionTypeId, scope, {
   return { definition, schema };
 }
 
+export function encodeTemplateValue(rawValue, actionType, fieldName) {
+  if (rawValue === null || rawValue === undefined) return rawValue;
+  if (typeof rawValue === 'string') return rawValue;
+  if (typeof rawValue === 'object' && !Array.isArray(rawValue)) {
+    const entries = Object.entries(rawValue);
+    if (entries.length === 0) {
+      throw new Error(`Action ${actionType} input "${fieldName}" (template_value) object must contain at least one field; supply an encoded-query string (e.g. "field=value^other=value") or a non-empty flat key-value object`);
+    }
+    return entries.map(([key, val]) => {
+      if (!key || key.includes('=') || key.includes('^')) {
+        throw new Error(`Action ${actionType} input "${fieldName}" (template_value) has invalid field name "${key}"`);
+      }
+      if (val !== null && val !== undefined && typeof val === 'object') {
+        throw new Error(`Action ${actionType} input "${fieldName}" (template_value) field "${key}" must be a scalar value, got ${Array.isArray(val) ? 'array' : typeof val}`);
+      }
+      const encoded = val === null || val === undefined ? '' : String(val).replace(/\^/g, '^^');
+      return `${key}=${encoded}`;
+    }).join('^');
+  }
+  throw new Error(`Action ${actionType} input "${fieldName}" (template_value) must be an encoded-query string (e.g. "field=value^other=value") or a flat key-value object; got ${Array.isArray(rawValue) ? 'array' : typeof rawValue}`);
+}
+
+function normalizeActionInputValue(suppliedValue, field, actionType) {
+  const fieldType = stringValue(field?.parameter?.type || field?.type).toLowerCase();
+  if (fieldType === 'template_value') {
+    return encodeTemplateValue(suppliedValue, actionType, field.name);
+  }
+  if (suppliedValue !== null && suppliedValue !== undefined && typeof suppliedValue === 'object') {
+    throw new Error(`Action ${actionType} input "${field.name}" must be a scalar value, got ${Array.isArray(suppliedValue) ? 'array' : 'object'}`);
+  }
+  return suppliedValue;
+}
+
 export function buildTypedInputs(action, schema) {
   const supplied = action.inputs || {};
   const allowed = new Set(schema.map(field => field?.name).filter(Boolean));
@@ -669,7 +702,8 @@ export function buildTypedInputs(action, schema) {
     if (field.parameter !== undefined && (typeof field.parameter !== 'object' || field.parameter === null || Array.isArray(field.parameter))) {
       throw new Error(`Action ${action.type} input "${field.name}" has a malformed parameter block; refusing to change it`);
     }
-    const suppliedValue = Object.prototype.hasOwnProperty.call(supplied, field.name) ? supplied[field.name] : field.default;
+    const rawSuppliedValue = Object.prototype.hasOwnProperty.call(supplied, field.name) ? supplied[field.name] : field.default;
+    const suppliedValue = normalizeActionInputValue(rawSuppliedValue, field, action.type);
     const parameter = field.parameter || {};
     if ((suppliedValue === undefined || suppliedValue === null)
       && (field.mandatory === true || field.required === true || parameter.mandatory === true || parameter.required === true)) {
@@ -932,16 +966,19 @@ function maskInputValue(input) {
 }
 
 function buildActionUpdate(existing, requested, index) {
-  const existingInputs = new Set(inputList(existing).map(input => stringValue(input?.name)));
+  const existingByName = new Map(inputList(existing).map(input => [stringValue(input?.name), input]));
   for (const name of Object.keys(requested.inputs)) {
-    if (!existingInputs.has(name)) throw new Error(`Update action ${index + 1} input "${name}" is not present in the saved flow; refusing to add an input`);
+    if (!existingByName.has(name)) throw new Error(`Update action ${index + 1} input "${name}" is not present in the saved flow; refusing to add an input`);
   }
   const uiUniqueIdentifier = stringValue(existing.uiUniqueIdentifier || existing.ui_unique_identifier);
   if (!uiUniqueIdentifier) throw new Error(`Update action ${index + 1} has no saved uiUniqueIdentifier`);
   return {
     uiUniqueIdentifier,
     type: 'action',
-    inputs: Object.entries(requested.inputs).map(([name, value]) => ({ name, value: wrappedValue(value) })),
+    inputs: Object.entries(requested.inputs).map(([name, value]) => {
+      const normalized = normalizeActionInputValue(value, existingByName.get(name), requested.type || `action ${index + 1}`);
+      return { name, value: wrappedValue(normalized) };
+    }),
   };
 }
 
@@ -2040,8 +2077,10 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
         inputs: insertInputs,
       });
       changedActionInputs.set(uiUniqueIdentifier, new Set(Object.keys(requested.inputs || {})));
+      const insertInputByName = new Map(insertInputs.map(i => [i.name, i.value?.value]));
       for (const [input, after] of Object.entries(requested.inputs || {})) {
-        const resolvedAfter = typeof after === 'string' ? resolveStepPill(after) : after;
+        const normalizedAfter = insertInputByName.has(input) ? insertInputByName.get(input) : after;
+        const resolvedAfter = typeof normalizedAfter === 'string' ? resolveStepPill(normalizedAfter) : normalizedAfter;
         changes.push({ component: 'action', order: requested.order, type: requested.type, input, before: null, after: resolvedAfter });
         collectPills(resolvedAfter, uiUniqueIdentifier, input);
       }

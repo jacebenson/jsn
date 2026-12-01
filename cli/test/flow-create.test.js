@@ -1733,3 +1733,131 @@ describe('error handling create persistence', () => {
     }
   });
 });
+
+describe('template_value action inputs (#850)', () => {
+  const UPDATE_RECORD_ACTION_ID = 'f9d01dd2c31332002841b63b12d3aea1';
+
+  function makeUpdateRecordSdk(savedValuesString) {
+    const base = makeSdk();
+    const calls = base.calls;
+    const origList = base.list.bind(base);
+    const origRequest = base.request.bind(base);
+    base.list = async (table, params) => {
+      if (table === 'sys_hub_action_type_definition') {
+        calls.push({ kind: 'list', table, params: String(params) });
+        return [{ sys_id: { value: UPDATE_RECORD_ACTION_ID }, name: { value: 'Update Record', display_value: 'Update Record' }, active: { value: 'true' } }];
+      }
+      return origList(table, params);
+    };
+    base.request = async (endpoint, opts = {}) => {
+      if (opts.method === 'GET' && endpoint.includes(`/action_types/${UPDATE_RECORD_ACTION_ID}`)) {
+        calls.push({ kind: 'request', endpoint, options: opts });
+        return {
+          result: {
+            inputs: [
+              { id: 'u1', name: 'record', type: 'document_id', mandatory: true },
+              { id: 'u2', name: 'table_name', type: 'table_name', mandatory: true },
+              { id: 'u3', name: 'values', label: 'Fields', type: 'template_value', mandatory: false },
+            ],
+          },
+        };
+      }
+      if (opts.method === 'GET' && endpoint.includes(`/api/now/processflow/flow/${FLOW_ID}?`)) {
+        calls.push({ kind: 'request', endpoint, options: opts });
+        const def = createdDefinition();
+        def.labelCacheAsJsonString = JSON.stringify([
+          { name: 'Created or Updated_1.current', label: 'Trigger - Created or Updated➛ticket Record', type: 'document_id', base_type: 'document_id' },
+          { name: 'Created or Updated_1.table_name', label: 'Trigger - Created or Updated➛Table Name', type: 'table_name', base_type: 'table_name' },
+        ]);
+        def.actionInstances = [{
+          id: 'action-123',
+          uiUniqueIdentifier: 'generated-1',
+          actionTypeSysId: UPDATE_RECORD_ACTION_ID,
+          order: '1',
+          inputs: [
+            { id: 'u1', name: 'record', children: [], displayField: '', scriptActive: false, parameter: { id: 'u1', name: 'record', type: 'document_id', mandatory: true, attributes: '' }, value: wrapped('{{Created or Updated_1.current}}'), displayValue: wrapped('{{Created or Updated_1.current}}') },
+            { id: 'u2', name: 'table_name', children: [], displayField: '', scriptActive: false, parameter: { id: 'u2', name: 'table_name', type: 'table_name', mandatory: true, attributes: '' }, value: wrapped('{{Created or Updated_1.table_name}}'), displayValue: wrapped('{{Created or Updated_1.table_name}}') },
+            { id: 'u3', name: 'values', children: [], displayField: '', scriptActive: false, parameter: { id: 'u3', name: 'values', label: 'Fields', type: 'template_value', mandatory: false, attributes: '' }, value: wrapped(savedValuesString), displayValue: wrapped(savedValuesString) },
+          ],
+        }];
+        return { result: def };
+      }
+      return origRequest(endpoint, opts);
+    };
+    return base;
+  }
+
+  it('encodes object-valued template_value inputs into encoded-query strings during create', async () => {
+    const { createFlowFromManifest } = await import('../src/flow-create.js');
+    const expected = 'work_notes=Test P1 Incident Flow fired^description=test^^text';
+    const sdk = makeUpdateRecordSdk(expected);
+    let n = 0;
+    const result = await createFlowFromManifest(sdk, 'https://example.service-now.com', {
+      ...manifest,
+      actions: [{
+        type: 'Update Record',
+        inputs: {
+          record: '{{Created or Updated_1.current}}',
+          table_name: '{{Created or Updated_1.table_name}}',
+          values: { work_notes: 'Test P1 Incident Flow fired', description: 'test^text' },
+        },
+      }],
+    }, { ...options, idFactory: () => `generated-${++n}` });
+
+    const patchCall = sdk.calls.find(c => c.kind === 'request' && c.endpoint.includes('/api/now/graphql'));
+    assert.ok(patchCall, 'expected GraphQL patch call');
+    assert.match(patchCall.options.body, /work_notes=Test P1 Incident Flow fired\^description=test\^\^text/);
+    assert.equal(result.processflow.actionInstances[0].inputs[2].value.value, expected);
+  });
+
+  it('accepts string-valued template_value inputs unchanged during create', async () => {
+    const { createFlowFromManifest } = await import('../src/flow-create.js');
+    const encoded = 'work_notes=Test P1 Incident Flow fired^description=test text';
+    const sdk = makeUpdateRecordSdk(encoded);
+    let n = 0;
+    const result = await createFlowFromManifest(sdk, 'https://example.service-now.com', {
+      ...manifest,
+      actions: [{
+        type: 'Update Record',
+        inputs: {
+          record: '{{Created or Updated_1.current}}',
+          table_name: '{{Created or Updated_1.table_name}}',
+          values: encoded,
+        },
+      }],
+    }, { ...options, idFactory: () => `generated-${++n}` });
+
+    assert.equal(result.processflow.actionInstances[0].inputs[2].value.value, encoded);
+  });
+
+  it('rejects invalid template_value inputs before any parent flow write (zero-write rejection)', async () => {
+    const { createFlowFromManifest } = await import('../src/flow-create.js');
+    const invalidValues = [
+      ['work_notes=foo'],
+      { work_notes: { nested: true } },
+      {},
+      123,
+    ];
+    for (const bad of invalidValues) {
+      const sdk = makeUpdateRecordSdk('');
+      let n = 0;
+      await assert.rejects(createFlowFromManifest(sdk, 'https://example.service-now.com', {
+        ...manifest,
+        actions: [{
+          type: 'Update Record',
+          inputs: {
+            record: 'inc-1',
+            table_name: 'incident',
+            values: bad,
+          },
+        }],
+      }, { ...options, idFactory: () => `generated-${++n}` }), error => {
+        assert.match(error.message, /template_value/);
+        assert.doesNotMatch(error.message, /orphan/i);
+        return true;
+      });
+      const writes = sdk.calls.filter(c => c.kind === 'request' && c.options?.method === 'POST');
+      assert.equal(writes.length, 0, `expected zero POST writes for invalid values ${JSON.stringify(bad)}`);
+    }
+  });
+});
