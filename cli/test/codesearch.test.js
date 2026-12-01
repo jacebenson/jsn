@@ -114,10 +114,11 @@ test('a record with an unreadable field is counted and the rest of the table is 
   assert.equal(data.coverage[0].unreadable, 1);
   assert.equal(data.coverage[0].status, 'partial');
   assert.equal(data.status, 'partial');
-  assert.match(renderCodeSearch(data), /sys_script_include: partial \(1 record\(s\) with a field that could not be read\)/);
+  assert.match(renderCodeSearch(data), /sys_script_include: partial \(1 record\(s\) with a field that could not be read: script\)/);
   const limited = await search(fixture({ 0: [locked, row(3)] }).app, { limit: 1 });
   assert.match(limited.coverage[0].reason, /record limit/);
   assert.equal(limited.coverage[0].unreadable, 1);
+  assert.match(renderCodeSearch(limited), /partial \(record limit\)\n {4}1 record\(s\) with a field that could not be read: script\n/);
 });
 
 test('a null scope never lets an unscoped record into a scoped search', async () => {

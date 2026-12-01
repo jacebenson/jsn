@@ -130,7 +130,7 @@ export async function searchGraphQL(app, options) {
         status.pages++;
         if (!rows.length) {
           const gaps = [status.unsupportedFields?.length && `Unsupported fields: ${status.unsupportedFields.join(', ')}`,
-            status.unreadable && `${status.unreadable} record(s) with a field that could not be read`].filter(Boolean);
+            status.unreadable && `${status.unreadable} record(s) with a field that could not be read: ${status.unreadableFields.join(', ')}`].filter(Boolean);
           status.status = gaps.length ? 'partial' : 'complete';
           if (gaps.length) status.reason = gaps.join('; ');
           else delete status.reason;
@@ -141,7 +141,11 @@ export async function searchGraphQL(app, options) {
           if (!id || seen.has(id) || (previous && id <= previous)) throw fail('Unstable pagination: missing, duplicate or unordered sys_id');
           if ([...fields, ...(scope ? ['sys_scope'] : [])].some((field) => !Object.hasOwn(row, field)) || (scope && row.sys_scope == null)) throw fail('GraphQL omitted a requested field (schema or access restriction)');
           // A protected script reads as null: one unreadable record, not the end of the table.
-          if (fields.some((field) => row[field] == null)) status.unreadable = (status.unreadable || 0) + 1;
+          const unread = fields.filter((field) => row[field] == null);
+          if (unread.length) {
+            status.unreadable = (status.unreadable || 0) + 1;
+            status.unreadableFields = [...new Set([...(status.unreadableFields || []), ...unread])];
+          }
           previous = id;
           seen.add(id);
           status.fetched++;

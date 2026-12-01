@@ -1,5 +1,5 @@
 // Historical baseline: Jace Benson, https://github.com/arnoudkooi/SN-Utils/issues/91.
-// Candidates, not assumed schema: each field is validated by GraphQL before use.
+// Candidates, not assumed schema: a field that is not a column reads as null on every row.
 // No active-only filters: inactive artifacts are useful search results too.
 export const CODESEARCH_CATALOG = Object.fromEntries(Object.entries({
   bsm_action: 'name script',

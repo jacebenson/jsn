@@ -42,17 +42,19 @@ widgets include CSS. Historical active-only filters are deliberately not copied:
 inactive source can still be relevant. There is no universal table-schema claim;
 plugins, releases and permissions vary.
 
-Every selected field is validated by GraphQL itself, even for empty results.
-An explicit `Cannot query field` validation error permits searching the remaining
+Fields are checked as they are read. An explicit `Cannot query field` validation
+error permits searching the remaining
 fields, but records the original requested fields and `unsupportedFields` and
 keeps that table/report **partial**. Unknown tables are **unsupported**. A field
 object missing from a row stops that table. A null field object (a protected
 script, or a field that is not a column) is never an empty searchable field: the
-record's other fields are searched, `coverage.unreadable` counts the record, the
+record's other fields are searched, `unreadable` and `unreadableFields` in the
+table's `data.coverage` entry count the records and name the fields, the
 table stays **partial**, and the search goes on to the next record.
 An ordinary present `{value: null}` is an empty value. Access denials abort the
-command instead of being misrepresented as absent schema. This runtime validation
-avoids a guessed static dictionary/ancestry model.
+command instead of being misrepresented as absent schema. A field
+that is not a column is seen only when the table returns rows. No static
+dictionary/ancestry model is guessed.
 
 The command also reads `sn_codesearch_table` for the selected
 `search_group.name`, layering its `search_fields` and `additional_filter` over
