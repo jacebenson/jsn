@@ -259,10 +259,12 @@ const deferredFamilies = {
   "cmdb": {
     definition: {
       command: "cmdb [subcommand]",
-      describe: "Query the Configuration Management Database (CMDB) — CIs and relationship traversal (read-only)",
+      describe: "Query and reconcile the Configuration Management Database (CMDB) — CIs, relationships, and IRE",
     },
     capabilities: {
       queryTable: "cmdb_ci",
+      mutationContext: "operational",
+      mutationSubcommands: ["reconcile"],
     },
     module: "./commands/cmdb.js", exportName: "cmdbCmd",
   },
