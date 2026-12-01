@@ -439,6 +439,21 @@ export function resolveFieldsParam(columns) {
   return ['sys_id', ...columns].join(',');
 }
 
+/** The sysparm_limit that shows whether --limit cuts a list: one row past it. */
+export function lookaheadLimit(limit) {
+  return limit > 0 ? limit + 1 : limit;
+}
+
+/** The rows to list from a lookahead read, with the envelope fields and summary suffix that say --limit cut them. */
+export function cutList(rows, limit) {
+  if (!(limit > 0 && rows.length > limit)) return { records: rows, cut: {}, more: '' };
+  return {
+    records: rows.slice(0, limit),
+    cut: { pagination: { limit, hasMore: true }, warnings: [`Only the first ${limit} records are listed; raise --limit for the rest.`] },
+    more: '; more exist',
+  };
+}
+
 // ServiceNow encoded-query metacharacters. In sysparm_query, `^` is the
 // AND-separator (^OR starts an OR clause), `= < > ~ !` are operators,
 // and `,` is used by IN lists. An identifier containing any of these

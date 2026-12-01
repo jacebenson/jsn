@@ -46,7 +46,7 @@ describe('Users command', () => {
       const app = makeApp({ sdk: { list: async (table, params) => { calls.push([table, Object.fromEntries(params)]); return rows; } } });
       await handler('list')({ app, query, columns, limit: 20 });
       assert.deepEqual(calls, [['sys_user', {
-        sysparm_limit: '20', sysparm_display_value: 'all',
+        sysparm_limit: '21', sysparm_display_value: 'all',
         ...(fields ? { sysparm_fields: fields } : {}),
         ...(query ? { sysparm_query: query } : {}),
       }]]);

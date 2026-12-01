@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, resolveFieldsParam, buildRerunCommand } from '../helpers.js';
+import { formatRecordForDisplay, resolveFieldsParam, buildRerunCommand, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
 import { addGroupMembers, removeGroupMembers, formatGroupMembers, groupMembersSummary } from '../group-memberships.js';
@@ -40,19 +40,20 @@ export function groupMembersCmd(wrap) {
           handler: wrap(async (argv, app) => {
             const columns = argv.columns ? argv.columns.split(',') : ['user.name', 'group.name'];
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', argv.query);
-            const records = await app.sdk.list('sys_user_grmember', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_user_grmember', params), argv.limit);
             app.ok({
               table: 'sys_user_grmember',
               count: records.length,
               columns,
+              ...cut,
               records: fields ? records.map(r => formatRecordForDisplay(r, columns)) : records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} group member(s)` });
+            }, { summary: `${records.length} group member(s)${more}` });
           }),
         })
         .command({

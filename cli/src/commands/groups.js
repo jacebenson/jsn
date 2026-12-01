@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList } from '../helpers.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { detailCount } from './_detail-count.js';
 import { deferredFamilyDefinition } from '../command-families.js';
@@ -50,19 +50,20 @@ export function groupsCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', argv.query);
-            const records = await app.sdk.list('sys_user_group', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_user_group', params), argv.limit);
             app.ok({
               table: 'sys_user_group',
               count: records.length,
               columns,
+              ...cut,
               records: fields ? records.map(r => formatRecordForDisplay(r, columns)) : records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} group(s)` });
+            }, { summary: `${records.length} group(s)${more}` });
           }),
         })
         .command({
