@@ -130,7 +130,7 @@ async function withCrossInvocationServer(scenario, operation) {
     if (url.pathname === '/api/now/table/sys_user_preference') {
       const val = query.includes('apps.current_app') ? 'global' : state.currentSetId;
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ result: [{ sys_id: 'pref-1', value: val }] }));
+      res.end(JSON.stringify({ result: [{ sys_id: 'pref-1', value: val, user: USER_ID }] }));
       return;
     }
     if (url.pathname === '/api/now/table/sys_update_set') {
