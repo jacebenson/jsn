@@ -24,6 +24,34 @@ describe('SDKClient', () => {
     assert.strictEqual(client.timeout, 60000);
   });
 
+  it('returns a stored password hash only to a caller that names the field', async () => {
+    const { SDKClient } = await import('../src/sdk.js');
+    const client = new SDKClient('https://test.service-now.com', {});
+    const row = () => ({ sys_id: 'u1', user_password: 'FAKE-HASH', name: 'Beth' });
+    const bare = { sys_id: 'u1', name: 'Beth' };
+    let body;
+    client.request = async () => body;
+    client._guardTableMutation = async () => {};
+    body = { result: [row(), row()] };
+    assert.deepStrictEqual(await client.list('sys_user', { sysparm_limit: '2' }), [bare, bare]);
+    body = { result: [row()] };
+    assert.deepStrictEqual(await client.listStrict('customer_contact', { sysparm_fields: 'sys_id,name,old_user_password' }), [bare]);
+    for (const call of [() => client.get('sys_user', 'u1'), () => client.create('sys_user', {}), () => client.update('sys_user', 'u1', {})]) {
+      body = { result: row() };
+      assert.deepStrictEqual(await call(), bare);
+      body = {};
+      assert.strictEqual(await call(), null);
+    }
+    for (const call of ['list', 'listStrict']) {
+      for (const sysparm_fields of ['user_password', 'name,user_password', 'name, user_password']) {
+        body = { result: [row()] };
+        assert.deepStrictEqual(await client[call]('sys_user', { sysparm_fields }), [row()]);
+      }
+      body = { result: [] };
+      assert.deepStrictEqual(await client[call]('sys_user'), []);
+    }
+  });
+
   it('serializes parsed multiline script fields without changing their type or contents', async () => {
     const { SDKClient } = await import('../src/sdk.js');
     const auth = { getCredentials: () => ({ auth_method: 'oauth', access_token: 'test-token' }) };
