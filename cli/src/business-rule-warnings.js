@@ -5,6 +5,9 @@ const raw = value => String(value?.value ?? value ?? '');
 const LITERALS = /(?<=[(,=:!&|]\s*)\/(?!\*)(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g;
 const SETS_CURRENT = /\bcurrent\s*(?:\.\s*\w+|\[[^\]]*\])\s*[-+*/]?=(?!=)|\bcurrent\s*\.\s*(?:\w+\s*\.\s*)?set(?:Display)?Value\s*\(/;
 const SAVES_CURRENT = /\bcurrent\s*\.\s*(?:update\w*|insert\w*)\s*\(/;
+const HANDED_ON = /\bcurrent\b(?!\s*[.[])/;
+// A template's ${...} is code, so one that may save current counts as handing it on.
+const blank = text => /^\/[/*]/.test(text) ? ' ' : text[0] === '`' && text.includes('${') && (SAVES_CURRENT.test(text) || HANDED_ON.test(text)) ? '(current)' : '""';
 const OWN_PARAMETERS = /(\bfunction\s*\w*|\}\s*\)?)\s*\(\s*current\s*,\s*previous\s*\)/g;
 // Called by name only when the rule's Execute function (execute_function) is on, as it is on older shipped rules.
 const CALLED_BY_PLATFORM = /^on(?:Before|After|Async|Display)$/;
@@ -28,9 +31,9 @@ function onlyDeclares(code) {
  * effect. Anything that might save `current` elsewhere gets no warning.
  */
 export function businessRuleWarnings(record) {
-  const code = raw(record?.script).replace(LITERALS, text => /^\/[/*]/.test(text) ? ' ' : '""');
+  const code = raw(record?.script).replace(LITERALS, blank);
   const warnings = [];
-  const handedOn = /\bcurrent\b(?!\s*[.[])/.test(code.replace(OWN_PARAMETERS, '$1()'));
+  const handedOn = HANDED_ON.test(code.replace(OWN_PARAMETERS, '$1()'));
   if (raw(record?.when) === 'after' && SETS_CURRENT.test(code) && !SAVES_CURRENT.test(code) && !handedOn) {
     warnings.push(`This after rule sets a field on current without calling current.update(), so the value is not saved. To change the record being saved, make it a before rule: jsn rules update ${unwrapSysId(record)} -f when=before`);
   }

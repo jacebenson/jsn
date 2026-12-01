@@ -22,6 +22,8 @@ describe('after rules that set current', () => {
     "current.description = 'call current.update() later'; // current.update();",
     "current.description = a / b; // current.update() / 2",
     "current.description = d.replace(/current.update()/, '');",
+    "current.description = 'x'; gs.info(`set on ${current.number} for ${user}`);",
+    "current.description = 'x'; gs.info(`current.update() later`);",
   ]) it(`warns: ${script.replace(/\s+/g, ' ').slice(0, 60)}`, () => {
     const warnings = businessRuleWarnings(rule(script));
     assert.equal(warnings.length, 1);
@@ -41,6 +43,9 @@ describe('after rules that set current', () => {
     'current.description = d.split(/[/"]/)[0]; current.update(); gs.info("x");',
     'current.u_rate = a / b; current.update(); gs.info(c / d);',
     "current.reopen_count = 1; gs.info(/* a/b's */ 1); current.update(); gs.info('y');",
+    "current.description = 'x'; var saved = `${current.update()}`;",
+    "current.description = 'x'; gs.info(`saved ${new Saver().save(current)}`);",
+    "gs.info(`current.description = ${current.description}`);",
   ]) it(`stays quiet: ${script.replace(/\s+/g, ' ').slice(58, 130)}`, () => assert.deepEqual(businessRuleWarnings(rule(script)), []));
 
   it('stays quiet for the other timings', () => {
