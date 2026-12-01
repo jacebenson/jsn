@@ -129,15 +129,19 @@ export async function searchGraphQL(app, options) {
         if (!Array.isArray(rows)) throw fail('GraphQL response is missing _results');
         status.pages++;
         if (!rows.length) {
-          status.status = status.unsupportedFields?.length ? 'partial' : 'complete';
-          if (status.unsupportedFields?.length) status.reason = `Unsupported fields: ${status.unsupportedFields.join(', ')}`;
+          const gaps = [status.unsupportedFields?.length && `Unsupported fields: ${status.unsupportedFields.join(', ')}`,
+            status.unreadable && `${status.unreadable} record(s) with a field that could not be read`].filter(Boolean);
+          status.status = gaps.length ? 'partial' : 'complete';
+          if (gaps.length) status.reason = gaps.join('; ');
           else delete status.reason;
           break;
         }
         for (const row of rows) {
           const id = value(row.sys_id);
           if (!id || seen.has(id) || (previous && id <= previous)) throw fail('Unstable pagination: missing, duplicate or unordered sys_id');
-          if ([...fields, ...(scope ? ['sys_scope'] : [])].some((field) => !Object.hasOwn(row, field) || row[field] == null)) throw fail('GraphQL omitted a requested field (schema or access restriction)');
+          if ([...fields, ...(scope ? ['sys_scope'] : [])].some((field) => !Object.hasOwn(row, field)) || (scope && row.sys_scope == null)) throw fail('GraphQL omitted a requested field (schema or access restriction)');
+          // A protected script reads as null: one unreadable record, not the end of the table.
+          if (fields.some((field) => row[field] == null)) status.unreadable = (status.unreadable || 0) + 1;
           previous = id;
           seen.add(id);
           status.fetched++;

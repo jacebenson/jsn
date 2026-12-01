@@ -45,8 +45,11 @@ plugins, releases and permissions vary.
 Every selected field is validated by GraphQL itself, even for empty results.
 An explicit `Cannot query field` validation error permits searching the remaining
 fields, but records the original requested fields and `unsupportedFields` and
-keeps that table/report **partial**. Unknown tables are **unsupported**. Omitted
-or null field objects are a coverage failure, never an empty searchable field.
+keeps that table/report **partial**. Unknown tables are **unsupported**. A field
+object missing from a row stops that table. A null field object (a protected
+script, or a field that is not a column) is never an empty searchable field: the
+record's other fields are searched, `coverage.unreadable` counts the record, the
+table stays **partial**, and the search goes on to the next record.
 An ordinary present `{value: null}` is an empty value. Access denials abort the
 command instead of being misrepresented as absent schema. This runtime validation
 avoids a guessed static dictionary/ancestry model.
