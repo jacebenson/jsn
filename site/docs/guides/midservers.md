@@ -153,10 +153,10 @@ Parameters are stored in clear in `ecc_queue` and can be echoed in that payload,
 so never pass a secret. Stored `discovery_probes`
 definitions are not read; give their topic and parameters yourself.
 
-`Command` and `JavascriptProbe`, with and without `--skip-sensor`, and a topic
-the MID cannot run were checked on a live Windows MID Server (Australia). That
-instance had no Discovery sensor rule, so a skipped sensor has not been seen. The
-other failures above were checked against a local test server.
+`Command`, `JavascriptProbe` and `Powershell` (against the MID's own host) and a
+topic the MID cannot run were checked on a live Windows MID Server (Australia).
+That instance has no Discovery, so a skipped sensor has not been seen. The other
+failures above were checked against a local test server.
 
 ## ECC queue backlog
 
