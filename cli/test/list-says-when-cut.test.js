@@ -3,6 +3,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { recordProfiles, buildProfileCommand } from '../src/record-profiles.js';
 import { columnsCmd } from '../src/commands/columns.js';
 import { aliasesCmd } from '../src/commands/aliases.js';
@@ -26,6 +29,7 @@ import { logsCmd } from '../src/commands/logs.js';
 import { midserversCmd } from '../src/commands/midservers.js';
 import { scopesCmd } from '../src/commands/scopes.js';
 import { scrapiCmd } from '../src/commands/scrapi.js';
+import { snippetsCmd } from '../src/commands/snippets.js';
 import { updateSetsCmd } from '../src/commands/updatesets.js';
 import { OutputWriter } from '../src/output.js';
 
@@ -55,6 +59,7 @@ const FAMILIES = [
   ['scopes', scopesCmd, 'sys_scope', 'scope(s)'],
   ['scrapi', scrapiCmd, 'sys_ws_operation', 'operation(s)'],
   ['updatesets', updateSetsCmd, 'sys_update_set', 'update set(s)'],
+  ['updatesets sources', updateSetsCmd, 'sys_update_set_source', 'update set source(s)'],
   // notifications list has its own paging.
   ...recordProfiles().filter(profile => (profile.kind || 'dev') === 'dev' && profile.name !== 'notifications')
     .map(profile => [profile.name, wrap => buildProfileCommand(profile.name, wrap), profile.table]),
@@ -72,10 +77,13 @@ async function list(build, argv, available, subcommand = 'list') {
       list: async (table, params) => {
         out.tables.push(table);
         out.limits.push(params.get('sysparm_limit'));
-        return rows(available).slice(0, Number(params.get('sysparm_limit')));
+        // midservers events and issues first resolve one MID Server.
+        return rows(table === 'ecc_agent' && subcommand !== 'list' ? 1 : available).slice(0, Number(params.get('sysparm_limit')));
       },
       listStrict: async () => { throw new Error('fixture: no metadata'); },
       get: async () => null,
+      aggregateCount: async () => available,
+      aggregate: async () => null,
     },
     requireInstance: () => {},
     output: { getFormat: () => 'json' },
@@ -120,6 +128,75 @@ describe('a list cut by --limit', () => {
     assert.deepEqual(cut.limits, ['1', '500', '3'], 'the suite, its members, then the tests');
     assert.deepEqual([cut.data.count, cut.data.suite, cut.data.pagination], [2, 'r0', { limit: 2, hasMore: true }]);
     assert.equal(cut.meta.summary, '2 record(s); more exist');
+  });
+
+  it('is said for flow executions, and not for the sample --summary reads', async () => {
+    const cut = await list(flowsCmd, { limit: 2 }, 3, 'executions');
+    assert.deepEqual(cut.limits, ['100', '3'], 'the field discovery, then one extra row');
+    assert.deepEqual(cut.data.executions.map(execution => execution.flow), ['r0', 'r1']);
+    assert.deepEqual([cut.data.count, cut.data.sample_count, cut.data.summary.count, cut.data.pagination], [2, 2, 2, { limit: 2, hasMore: true }]);
+    assert.deepEqual(cut.data.warnings, ['Only the first 2 executions were read; raise --limit for the rest.']);
+    assert.equal(cut.meta.summary, '2 flow execution(s); more exist');
+    for (const format of ['json', 'quiet', 'styled']) assert.match(written(format, cut).stdout, /first 2 executions were read/, format);
+    assert.match(written('markdown', cut).stdout, /; more exist/);
+
+    const whole = await list(flowsCmd, { limit: 2 }, 2, 'executions');
+    assert.deepEqual([whole.data.executions.length, 'pagination' in whole.data, 'warnings' in whole.data, whole.meta.summary], [2, false, false, '2 flow execution(s)']);
+    const columns = result => written('csv', result).stdout.split('\n')[0];
+    assert.equal(columns(cut), `${columns(whole)},pagination,warnings`);
+
+    const summary = await list(flowsCmd, { limit: 2, summary: true }, 3, 'executions');
+    assert.deepEqual([summary.limits, summary.data.sample_count, 'pagination' in summary.data, 'warnings' in summary.data], [['100', '2'], 2, false, false]);
+    assert.equal(summary.meta.summary, '3 matching flow execution(s), 2 sampled');
+  });
+
+  // midservers issues shares the reader of midservers events.
+  for (const [subcommand, table, label] of [['events', 'mid_server_event', 'lifecycle events'], ['issues', 'ecc_agent_issue', 'unresolved issues']]) {
+    it(`is said for MID Server ${subcommand}, with the next offset, in every output format`, async () => {
+      const read = (available, offset) => list(midserversCmd, { identifier: 'r0', limit: 2, offset }, available, subcommand);
+      const cut = await read(3, 4);
+      assert.deepEqual([cut.tables.at(-1), cut.limits.at(-1), cut.data.count], [table, '3', 2]);
+      assert.deepEqual(cut.data.records.map(record => record.name), ['r0', 'r1']);
+      assert.deepEqual(cut.data.pagination, { limit: 2, offset: 4, hasMore: true });
+      assert.deepEqual(cut.data.warnings, [`More ${label} exist; use --offset 6 for the next page.`]);
+      assert.equal(cut.meta.summary, `Showing 2 ${label} for MID Server 'r0' (offset 4); more exist`);
+      for (const format of ['json', 'quiet']) assert.match(written(format, cut).stdout, /--offset 6/, format);
+      assert.match(written('markdown', cut).stdout, /; more exist/);
+      const { stdout } = written('styled', cut);
+      assert.match(stdout, /^Showing 2 .* \(offset 4\); more exist\n/);
+      assert.ok(stdout.includes(`\n${cut.data.warnings[0]}\n`), stdout);
+      assert.match(written('csv', cut).stderr, /more available; next offset 6/);
+
+      const whole = await read(2, 4);
+      assert.deepEqual(whole.data.pagination, { limit: 2, offset: 4 });
+      assert.equal('warnings' in whole.data, false);
+      assert.equal(whole.meta.summary, `Showing 2 ${label} for MID Server 'r0' (offset 4)`);
+      assert.doesNotMatch(whole.data._formatted, /[Mm]ore/);
+    });
+  }
+
+  it('is said for a saved snippet, by the limit that applied', async t => {
+    const saved = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-cut-'));
+    t.after(() => {
+      fs.rmSync(process.env.XDG_CONFIG_HOME, { recursive: true, force: true });
+      if (saved === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = saved;
+    });
+    const save = limit => list(snippetsCmd, { name: 'mine', table: 'incident', limit, columns: undefined }, 0, 'save');
+    const run = (limit, available) => list(snippetsCmd, { name: 'mine', limit }, available, 'run');
+    for (const [stored, given, limit] of [[2, undefined, 2], [2, 3, 3], [undefined, undefined, 20]]) {
+      await save(stored);
+      const cut = await run(given, limit + 1);
+      assert.deepEqual([cut.limits, cut.tables], [[String(limit + 1)], ['incident']]);
+      assert.deepEqual([cut.data.count, cut.data.records], [limit, rows(limit)]);
+      assert.deepEqual(cut.data.pagination, { limit, hasMore: true });
+      assert.match(cut.data.warnings.join(' '), new RegExp(`first ${limit} records.*--limit`));
+      assert.equal(cut.meta.summary, `${limit} record(s) from incident (snippet "mine"); more exist`);
+
+      const whole = await run(given, limit);
+      assert.deepEqual([whole.data.count, 'pagination' in whole.data, 'warnings' in whole.data, whole.meta.summary], [limit, false, false, `${limit} record(s) from incident (snippet "mine")`]);
+    }
   });
 
   it('is named in every output format', async () => {

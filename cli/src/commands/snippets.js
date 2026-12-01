@@ -6,7 +6,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { globalConfigDir } from '../config.js';
-import { resolveFieldsParam } from '../helpers.js';
+import { resolveFieldsParam, lookaheadLimit, cutList } from '../helpers.js';
 import { validateReadQuery } from '../query-validate.js';
 
 function snippetsPath() {
@@ -77,22 +77,23 @@ export function snippetsCmd(wrap) {
             const query = argv.query || snip.query || '';
             const limit = argv.limit || snip.limit || 20;
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(limit));
+            params.set('sysparm_limit', String(lookaheadLimit(limit)));
             params.set('sysparm_offset', '0');
             params.set('sysparm_display_value', 'all');
             const fields = columns.length ? resolveFieldsParam(columns) : undefined;
             if (fields) params.set('sysparm_fields', fields);
             if (query) params.set('sysparm_query', query);
             if (argv.query) app.queryValidation = await validateReadQuery(app, { table: snip.table, query, refresh: argv['refresh-metadata'] });
-            const records = await app.sdk.list(snip.table, params);
+            const { records, cut, more } = cutList(await app.sdk.list(snip.table, params), limit);
             app.ok({
               table: snip.table,
               query,
               columns,
               count: records.length,
+              ...cut,
               records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} record(s) from ${snip.table} (snippet "${argv.name}")` });
+            }, { summary: `${records.length} record(s) from ${snip.table} (snippet "${argv.name}")${more}` });
           }),
         })
         .command({
