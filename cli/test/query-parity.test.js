@@ -87,9 +87,42 @@ test('CLI -q filters records and generic commands, -S/quiet stay data-only', t =
     assert.equal(Object.hasOwn(result, 'ok'), false);
     assert.equal(Object.hasOwn(result, 'data'), false);
   }
-  const urls = f.requests().filter(r => new URL(r.url).pathname.startsWith('/api/now/table/'));
+  const urls = f.requests().filter(r => new URL(r.url).pathname.startsWith('/api/now/table/')
+    && !/\/sys_(?:db_object|dictionary|user)$/.test(new URL(r.url).pathname));
   assert.ok(urls.length >= 5);
   assert.ok(urls.every(r => new URL(r.url).searchParams.get('sysparm_query').split('^').includes('active=true')));
+});
+
+test('CLI -q is checked against the table the subcommand reads', t => {
+  const f = fixture(t);
+  f.run(['snippets', 'save', 'mine', '--table', 'incident', '--query', 'number=INC0001', '--json']);
+  for (const [table, ...command] of [
+    ['sys_flow_context', 'flows', 'executions'],
+    ['sys_update_set', 'updatesets', 'list'],
+    ['sys_update_set_source', 'updatesets', 'sources'],
+    ['sys_update_set_source', 'updatesets', 'source-list'],
+    ['sys_hub_action_type_definition', 'actions', 'list'],
+    ['scan_check', 'scan', 'checks', 'list'],
+    ['scan_linter_check', 'scan', 'checks', 'list', '--type', 'linter'],
+    ['scan_check_suite', 'scan', 'suites', 'list'],
+    ['syslog_transaction', 'perf', 'transactions', 'top'],
+    ['syslog_transaction', 'perf', 'transactions', 'top', '--table', 'incident'],
+    ['sn_customerservice_case', 'cases', 'list'],
+    ['sn_hr_core_case', 'cases', 'list', '--hr'],
+    ['sn_customerservice_case', 'cases', 'search', 'printer'],
+    ['incident', 'snippets', 'run', 'mine'],
+  ]) {
+    const { data } = JSON.parse(f.run([...command, '-q', 'active=true', '--json']));
+    // The empty fixture record makes actions list warn about unreturned columns too.
+    if (command[0] === 'actions') assert.match(data.warnings.shift(), /^Column\(s\) not returned/);
+    // The fixture proves no metadata, so each term's warning names the table whose metadata was asked for.
+    assert.equal(data.warnings.length, command[1] === 'search' ? 3 : 1, command.join(' '));
+    for (const warning of data.warnings) assert.match(warning, new RegExp(`Table metadata for ${table} `), command.join(' '));
+    assert.ok(f.requests().some(r => new URL(r.url).pathname.endsWith('/sys_db_object') && new URL(r.url).searchParams.get('sysparm_query').includes(`name=${table}`)), command.join(' '));
+  }
+  const before = f.requests().length;
+  f.run(['snippets', 'run', 'mine', '--json']);
+  assert.deepEqual(f.requests().slice(before).map(r => new URL(r.url).pathname), ['/api/now/table/incident']);
 });
 
 test('CLI -q without query support fails clearly instead of silently ignoring it', () => {

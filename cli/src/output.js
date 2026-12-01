@@ -1,7 +1,9 @@
 // Output formatting: JSON, Markdown, Styled, Quiet
 
 import process from 'node:process';
+import fs from 'node:fs';
 import { errExtractionNotFound } from './errors.js';
+import { clip, summarizeResult } from './out-file.js';
 
 export const FormatAuto = 'auto';
 export const FormatJSON = 'json';
@@ -98,6 +100,8 @@ export class OutputWriter {
     this.jqFilter = opts.jqFilter || '';
     this.verbose = opts.verbose === true;
     this.raw = opts.raw === true;
+    this.outFile = '';
+    this.outSaved = false;
   }
 
   getFormat() {
@@ -119,6 +123,13 @@ export class OutputWriter {
     return this;
   }
 
+  // Leaving auto also keeps the interactive pickers closed.
+  setOutFile(path) {
+    this.outFile = path;
+    if (this.format === FormatAuto && isTTY(this.writer)) this.format = FormatJSON;
+    return this;
+  }
+
   effectiveFormat() {
     if (this.format === FormatAuto) {
       return isTTY(this.writer) ? FormatStyled : FormatJSON;
@@ -126,7 +137,65 @@ export class OutputWriter {
     return this.format;
   }
 
+  // Export callers can preflight exactly the extraction that ok() will emit,
+  // before creating a local file or performing another irreversible side effect.
+  validateExtraction(data, opts = {}) {
+    if (!this.jqFilter) return undefined;
+    const envelope = { ok: true, data, summary: opts.summary || '', breadcrumbs: opts.breadcrumbs || [], ...(opts.context ? { context: opts.context } : {}) };
+    const value = resolvePath(envelope, this.jqFilter);
+    if (value === undefined) throw errExtractionNotFound(this.jqFilter);
+    return value;
+  }
+
   ok(data, opts = {}) {
+    if (!this.outFile) return this.writeResult(data, opts);
+    const { writer } = this;
+    let text = '';
+    this.writer = { write: chunk => { text += chunk; } };
+    try { this.writeResult(data, opts); } finally { this.writer = writer; }
+    this.save(text, this.jqFilter ? this.validateExtraction(data, opts) : data, opts);
+  }
+
+  // A command whose result is a document rather than an envelope.
+  writeDocument(text, data) {
+    if (this.outFile) this.save(text, data, { document: true });
+    else this.writer.write(text);
+  }
+
+  // The command has already run, so a result that cannot be saved is printed whole.
+  save(text, data, opts = {}) {
+    const out = this.outFile, first = !this.outSaved;
+    this.outSaved = true;
+    try {
+      fs.writeFileSync(out, text, { flag: first ? 'wx' : 'a', mode: 0o600 });
+    } catch (error) {
+      let partial = '';
+      if (first && error.code !== 'EEXIST') {
+        try { fs.rmSync(out, { force: true }); } catch (cleanup) { partial = ` A partial file may remain (${cleanup.message}).`; }
+      }
+      this.writer.write(text);
+      this.errorWriter.write(`Error: the result was not saved to ${out} (${error.message}); it is printed in full above.${partial}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    const saved = { out, bytes: Buffer.byteLength(text), ...(opts.document ? {} : this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: clip(opts.summary.split('\n')[0], 200) } : {}), ...summarizeResult(data) };
+    if (isTTY(this.writer)) {
+      this.writer.write(`Saved ${saved.bytes} bytes${saved.rows === undefined ? '' : `, ${saved.rows} row(s),`} to ${out}\n`);
+      if (saved.summary) this.writer.write(`${saved.summary}\n`);
+      for (const row of saved.sample || (saved.fields ? [saved.fields] : [])) this.writer.write(`  ${JSON.stringify(row)}\n`);
+      const human = !['json', 'quiet'].includes(this.effectiveFormat()) && !this.jqFilter;
+      const shown = human ? (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] : [];
+      for (const warning of new Set([...(saved.warnings || []), ...(opts.meta?.warnings || [])])) if (!shown.includes(warning)) this.errorWriter.write(`Warning: ${warning?.message ?? (typeof warning === 'string' ? warning : JSON.stringify(warning))}\n`);
+      return;
+    }
+    const { notice, context, meta } = opts;
+    this.writer.write(JSON.stringify({ ok: true, data: saved, ...(notice ? { notice } : {}), ...(context ? { context } : {}), ...(meta ? { meta } : {}) }) + '\n');
+  }
+
+  writeResult(data, opts = {}) {
+    if (!['json', 'quiet'].includes(this.effectiveFormat()) && !this.jqFilter) {
+      for (const warning of (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] ) this.errorWriter.write(`Warning: ${warning}\n`);
+    }
     // --get extractor: resolve against the JSON envelope and print just that
     // value as JSON. Takes precedence over styling/table formats — a path
     // extract is inherently scriptable, not presentational.
@@ -136,9 +205,7 @@ export class OutputWriter {
     // typo looked like a successful empty result until the next tool in the
     // pipeline failed to parse it. Present null/false/0/"" still print as-is.
     if (this.jqFilter) {
-      const envelope = { ok: true, data, summary: opts.summary || '', breadcrumbs: opts.breadcrumbs || [], ...(opts.context ? { context: opts.context } : {}) };
-      const value = resolvePath(envelope, this.jqFilter);
-      if (value === undefined) throw errExtractionNotFound(this.jqFilter);
+      const value = this.validateExtraction(data, opts);
       const indent = this.verbose && !this.raw ? 2 : undefined;
       const text = this.raw && typeof value === 'string' ? value : JSON.stringify(value, null, indent);
       this.writer.write(text + '\n');
@@ -168,6 +235,7 @@ export class OutputWriter {
     const format = this.effectiveFormat();
     const e = error.code ? error : { code: 'unknown', message: String(error), hint: '' };
     const resp = { ok: false, error: e.message, code: e.code, hint: e.hint || '' };
+    if (e.query_validation) resp.query_validation = e.query_validation;
     if (e.resolution) resp.resolution = e.resolution;
     if (e.context) resp.context = e.context;
     if (e.status === 401 || e.status === 403) resp.status = e.status;
@@ -363,10 +431,14 @@ export class OutputWriter {
     // logic belongs in the command that owns the domain — output.js stays
     // generic. Other underscore-prefixed side-channel keys commands may
     // attach: `_context` ({instance_url, table} consumed by the record
-    // renderer), `_attachments`, `_variables` (record card sections), plus
+    // renderer), `_attachments`, `_variables`, `_choices`, `_audit`, `_variable_sets` (record card sections), plus
     // `records`/`columns`/`table`/`relationships` for the generic table and
     // record views below.
+    // `_methods`, `_functions`, `_connections` and `_import_rows` are read by scripts; the card skips them.
     const hasFormatted = data && typeof data === 'object' && data._formatted;
+
+    // Lines an onShow hook returned (restmessage, soapmessages, aliases, import show).
+    if (opts.details) this.writer.write(opts.details.join('\n') + '\n');
 
     if (opts.summary && !hasFormatted) {
       this.writer.write(opts.summary + '\n\n');
@@ -584,6 +656,37 @@ export class OutputWriter {
       this.writer.write('\n');
     }
 
+    // Column choices (columns show): which table's sys_choice list applies.
+    if (data._choices && typeof data._choices === 'object') {
+      const c = data._choices;
+      const own = c.source === c.table;
+      const count = c.truncated ? `first ${c.choices.length}` : c.choices?.length;
+      const others = (c.searched || []).filter(name => name !== c.source).join(', ');
+      const title = c.error || c.choice_table ? '' : !c.source ? ` (none active found on ${others})`
+        : own ? ` (${count} on ${c.source})` : ` (${count} inherited from ${c.source}; none active on ${others})`;
+      this.writer.write(`─ Choices${title} ─\n`);
+      if (c.error) this.writer.write(`  Unavailable: ${c.error}\n`);
+      if (!c.error && !c.choice_table && !c.source) this.writer.write('  Row ACLs can hide sys_choice rows, so this does not prove the field has none.\n');
+      if (c.choice_table) {
+        const from = [c.choice_table, c.choice_field].filter(Boolean).join('.');
+        this.writer.write(`  Defined by the choice table ${from}${c.choice_field ? `: jsn columns show ${from}` : ''}\n`);
+      }
+      for (const row of c.choices || []) {
+        this.writer.write(`  value: ${row.value} | label: ${row.label} | sequence: ${row.sequence}${row.dependent_value ? ` | dependent_value: ${row.dependent_value}` : ''}${row.inactive ? ' | inactive: true' : ''}\n`);
+      }
+      if (c.truncated) this.writer.write(`  All: jsn records list --table sys_choice --query "name=${c.source}^element=${c.element}^language=en" --limit 1000\n`);
+      this.writer.write('\n');
+    }
+
+    // Audit verdict (columns show): whether changes to the column reach sys_audit.
+    if (data._audit && typeof data._audit === 'object') {
+      const a = data._audit;
+      this.writer.write('─ Audit ─\n');
+      this.writer.write(a.error ? `  Unavailable: ${a.error}\n` : `  ${a.table}.${a.field}: ${a.audited ? 'audited' : 'not audited'}. ${a.reason}\n`);
+      for (const item of a.attribute_disagreements || []) this.writer.write(`  Disagreement: ${item.table}.${item.field} ${item.attribute}: attributes string ${item.attributes_string ?? 'absent'}, sys_schema_attribute_m2m ${item.attribute_row ?? 'absent'}\n`);
+      this.writer.write('\n');
+    }
+
     if (data._essential && typeof data._essential === 'object') {
       for (const [name, related] of Object.entries(data._essential)) {
         this.writer.write(`─ Essential: ${name} (${related.loaded} loaded${related.has_more ? ', more available' : ''}) ─\n`);
@@ -622,20 +725,29 @@ export class OutputWriter {
     }
 
     // ── Catalog Variables ──
+    const writeVariable = (v, indent) => {
+      const q = v.question || '';
+      const val = v.value || '';
+      if (val.includes('\n')) {
+        this.writer.write(`${indent}${q}:\n`);
+        for (const line of val.split('\n')) {
+          this.writer.write(`${indent}  ${line}\n`);
+        }
+      } else {
+        this.writer.write(`${indent}${q}:  ${val}\n`);
+      }
+    };
     if (data._variables && Array.isArray(data._variables) && data._variables.length > 0) {
       this.writer.write('─ Catalog Variables ─\n');
-      for (const v of data._variables) {
-        const q = v.question || '';
-        const val = v.value || '';
-        if (val.includes('\n')) {
-          this.writer.write(`  ${q}:\n`);
-          for (const line of val.split('\n')) {
-            this.writer.write(`    ${line}\n`);
-          }
-        } else {
-          this.writer.write(`  ${q}:  ${val}\n`);
-        }
-      }
+      for (const v of data._variables) writeVariable(v, '  ');
+      this.writer.write('\n');
+    }
+    for (const variableSet of Array.isArray(data._variable_sets) ? data._variable_sets : []) {
+      this.writer.write(`─ Variable set: ${variableSet.set} ─\n`);
+      variableSet.rows.forEach((row, index) => {
+        this.writer.write(`  Row ${index + 1}\n`);
+        for (const v of row) writeVariable(v, '    ');
+      });
       this.writer.write('\n');
     }
 

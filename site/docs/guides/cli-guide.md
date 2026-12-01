@@ -48,6 +48,76 @@ npm install -g @jacebenson/jsn
 
 Requires Node.js 24 or newer. SQLite is built into Node.js, so npm and git installs do not need Python, make, or a C++ compiler. Local docs indexing/search requires FTS5 in the installed Node build and checks this at runtime. Use a current official Node.js 24 LTS or newer build if FTS5 is unavailable. Hosted docs search does not load SQLite.
 
+## Document instance configuration
+
+Generate an offline Markdown report with restrained Mermaid diagrams from the
+explicitly selected profile. Read-only profiles work. This workflow reads metadata,
+not business records, and does not modify provider data. Normal authentication may
+bootstrap a session or refresh local OAuth credentials.
+
+```sh
+jsn document instance --profile development --output instance-configuration.md
+jsn document instance --profile development --json
+jsn document instance --profile development --get data.sources
+jsn document instance --profile development --format markdown
+```
+
+`--output` creates a new file with owner-only mode `0600` on POSIX. On Windows,
+the file inherits directory ACLs; choose a private directory with appropriate
+access restrictions. Node does not implement POSIX owner/group/other permission
+distinctions on Windows. Existing files, directories and symlinks are refused
+without overwriting. The parent directory must already exist.
+Invalid budgets and existing destinations are rejected before instance reads.
+JSON includes the projected evidence and Markdown. `--get data.markdown --raw`
+extracts the rendered report. Identical saved evidence renders identically offline;
+new collection timestamps naturally differ between runs. No AI or remote assets
+are required. A Markdown viewer must support Mermaid to draw the optional diagrams.
+
+| Budget | Default | Accepted range |
+| --- | --- | --- |
+| `--page-size` | 25 | 1–100 rows per request |
+| `--discovery-pages` | 2 | 1–5 application discovery pages |
+| `--applications` | 3 | 1–6 selected applications |
+| `--detail-pages` | 1 | 1–3 pages per detail source |
+| `--max-requests` | 96 | 1–200 Table API requests, including dictionary reads |
+
+Discovery uses application records and exact scope/package references, never an
+application-name or namespace-prefix filter. Distinct apps sharing a namespace
+remain separate. A representative Global application and scoped application are
+selected first, then remaining identities in stable order within the budget.
+Store/vendor class is not evidence of customer authorship. Missing, conflicting or
+unknown ownership remains unresolved rather than being merged into Global.
+Unassigned Global `u_` tables are separate development leads, not proof of shipped
+baseline changes. At most two returned Global leads receive detail.
+
+Selected sections cover table/field definitions, direct rules, client scripts, UI
+policies/actions, Script Includes, flow metadata, portal pages/widgets, REST/SOAP
+message names/active flags and scheduled-script names/active/run-type metadata.
+Exact target matches are configured applicability, not executed behavior. Portal
+page-to-widget diagrams require dictionary-verified references through container,
+row, column and instance records. Ordinary layout children stay in supporting
+tables. At most 20 collapsed page/widget relations per app are drawn.
+
+Every source receipt retains its actual query, selected fields, observation time,
+page bounds, returned count, continuation and reasons. All inventories remain
+incomplete with unknown completeness because no provider count is collected.
+Short or empty pages do not prove exhaustion. ACL denial, unavailable/malformed
+sources, missing fields, duplicate records and budget truncation remain explicit;
+one source gap does not erase the others. Partial evidence exits successfully,
+with `data.status` equal to `incomplete`. Authentication, server and transport
+failures exit nonzero instead of manufacturing empty evidence.
+
+Scripts, conditions, defaults, endpoints/URLs, secrets, payload bodies and business
+records are not requested or retained. Provider over-return is projected through
+an allowlist again locally. Release/build identity and customization evidence are
+explicitly unknown/not collected. Inherited behavior, flow internals, nested portal
+rows, inbound integration contracts, catalog configuration, effective access,
+execution history and unsupported standalone/OOTB changes remain gaps.
+
+The regression fixture in `cli/test/support/document-fixture.js` is entirely
+synthetic and runs the real CLI against an isolated loopback provider. It is not a
+live instance capture. No private evidence is included in the package.
+
 ## Direct MID installation
 
 ```sh
@@ -158,6 +228,42 @@ explains that the `Skipped` disposition preserves customizations. Other skip
 reasons are not treated as equivalent evidence. This command cannot establish a
 trusted baseline from that history alone.
 
+### Reverting an application's customised files
+
+```sh
+jsn customizations revert --scope sn_hr_core --expect-scope global --expect-update-set "<set>"
+jsn customizations revert --scope sn_hr_core --expect-scope global --expect-update-set "<set>" --confirm <token>
+```
+
+`revert` is the one customizations subcommand that writes. It puts the
+customised files of an application installed from the Store or a repository
+back to their newest base system versions, one file at a time through
+[`jsn records revert`](records.md#reverting-a-record), with the same script and
+readback per file.
+
+- A customised file is one whose `sys_update_xml` has `replace_on_upgrade=false`,
+  the platform's mark for a file an upgrade skips. Each update name is resolved
+  through `sys_metadata` and must name exactly one record, still in the
+  application's scope.
+- A run takes the first 100 files by update name. When more remain, the preview
+  prints the last name of the batch; `--after <update name>` starts the next run
+  there. Files a run leaves alone keep their mark, so a run without `--after`
+  starts at the top again.
+- Files added on the instance have no base version. They are listed and never
+  deleted. Files already at their base are listed too.
+- Applications built on the instance (`sys_app`) and `global` are refused.
+- It previews by default and writes nothing. The SHA-256 token covers the
+  instance, the application and each file's current and target version, so a
+  file that changes after the preview rejects the old token. A terminal asks
+  one default-No confirmation instead. `--force` does not waive either.
+- It is a mutation: read-only profiles refuse it, and noninteractive runs,
+  previews included, need `--expect-scope` and `--expect-update-set` naming the
+  current selection. That selection must be Global: each revert runs as a
+  global background script, which the platform captures in the selected update
+  set, so the application itself is not selected.
+- A file that fails is reported with its error and the rest carry on; any
+  failure exits nonzero, never with a success summary.
+
 The verified provider join is `sys_upgrade_history_log.file_name` to
 `sys_metadata.sys_update_name`, not the log's nonexistent `name` field. Capture
 uses raw values from `sysparm_display_value=all`: disposition `4` or `104`
@@ -200,15 +306,23 @@ jsn incidents create --description "Server down" --priority 1
 jsn flows list                                # Interactive picker with pagination
 jsn flows show "Assign Task"                  # Full flow detail
 jsn flows executions                          # All states, newest first
-jsn flows executions --active                  # Only waiting/running/queued
+jsn flows executions --active                  # Only unfinished: queued, in progress, waiting, paused
 jsn flows executions --since "2026-08-25 00:00:00" --until "2026-08-26 00:00:00"
 jsn flows executions --summary                 # Server totals + sampled duration metrics by flow
 jsn flows executions --limit 100               # Inspect more rows from the matching population
 jsn flows executions --record <sys_id>        # Executions for one source record
+jsn flows executions show <context>           # One run: version, reporting level, failed step
+jsn flows settings <flow> --reporting FULL     # Preview one flow's reporting level; --yes writes it
 jsn flows create --data-file flow.manifest.json # Create a draft record-triggered flow
 jsn workflows list --table incident             # Legacy Workflow Editor, read-only (wf_* tables)
 jsn workflows show "Incident approval"          # Versions, activities, transitions, conditions, scripts
-jsn rules list --query "collection=incident"
+jsn rules list --table incident                # Rules on incident and the tables it extends; --direct-only for incident alone
+jsn rules create --data-file rule.json         # Warns when an after rule never saves current or a script only declares functions
+jsn tables audit incident --field work_notes,priority # Audited or not, and why, for each (read-only)
+jsn tables audit exclude x_case priority       # Preview; --yes writes no_audit and re-reads the status
+jsn restmessage logs "Payroll API" --status 5xx  # Recent outbound calls, newest first; credentials redacted
+jsn scheduledjobs health                       # Overdue, erroring and stuck triggers (read-only)
+jsn scheduledjobs why "Nightly sync"           # Why one job did not run (read-only)
 jsn updatesets set "My Feature"
 
 # Generic table access
@@ -219,7 +333,20 @@ jsn records list --table incident --query "active=true"                       # 
 jsn records list --table incident --limit 10 --no-count                       # opt out of the total query
 jsn records bulk --table incident --query "priority=1" --set '{"state":"3"}'  # dry-run by default
 jsn records get --table incident --sys-id 8a1234abcd5678 --attachments        # record + its files
+jsn records export --table incident --query "priority=1" --out p1.xml         # unload XML, sys_ids kept
+jsn records import p1.xml                                                     # preview; --yes loads it and re-reads each record
 jsn records list --table incident --limit 10 --csv                            # output CSV
+jsn columns list --table incident                                             # every column, inherited included, and the table each references; --direct-only for incident alone
+jsn columns show incident.priority                                            # dictionary entry, audited or not and why, + choices; names the table they come from
+jsn choices list incident priority                                            # every choice set, owned or inherited, with its sys_choice update name
+jsn choices update incident priority 5 --set task --label Planning --yes      # a write previews without --yes and reads the row back
+
+# Import sets: load rows into a staging table; each row is transformed as it loads
+jsn import load u_staging --file rows.csv                                   # preview: checks columns and transform maps, sends nothing
+jsn import load u_staging --file rows.csv --yes                             # one row per request; prints inserted/updated/ignored/skipped/error
+jsn import transform ISET0010001 --yes                                      # rerun the maps on a set; reports each row as read back
+jsn import runs ISET0010001                                                 # transform history, newest first, and the newest run's error rows (read-only)
+jsn import maps u_staging                                                   # its transform maps, field maps, coalesce fields and scripts by when they fire (read-only)
 
 # Attachment transfers (standalone, also discoverable via jsn attachments --help)
 jsn attachments list --sys-id <record-id> --json
@@ -232,15 +359,45 @@ jsn attachments upload ./report.pdf --table incident --sys-id <record-id>
 jsn diff record --table incident --sys-id <sys_id> --profile-a dev --profile-b prod
 jsn diff record --table incident --sys-id <sys_id> --profile-a dev --profile-b prod --ignore state
 jsn diff record --table incident --sys-id <sys_id> --profile-a dev --profile-b prod --no-ignore
+# Exits 1 when either side errors, is denied or fails auth. A side with no readable record (absent, or hidden by an ACL) is reported as missing and exits 0.
 
 # Script execution
 jsn eval "gs.info('Hello World')"
 cat script.js | jsn eval --stdin          # pipe a script in (no shell escaping)
+jsn eval --file fix.js --timeout 600      # wait up to 10 minutes (default 30 s)
+# On Ctrl-C or when --timeout passes, jsn cancels the script on the instance
+# through cancel_my_transaction.do in the same session, as the UI's cancel link
+# does, and says whether the platform confirmed it. Writes made before the
+# cancel stay.
+# import transform, records undelete, records revert, flows publish and
+# events reprocess run a background script too, so they accept --timeout as
+# well. Their default is 300 s: the platform's 60 s REST quota governs Table,
+# Aggregate, Import Set and Attachment API transactions, not /sys.scripts.do,
+# where only the four-hour runaway cancellation bounds a script.
 
 # Interactive background-script mode for trying successive scripts.
 # Each .exec is its own server request: variables do not persist between
 # submissions, while database writes do. .clear .help .exit; Ctrl+D exits.
 jsn eval --repl --profile dev --scope x_my_app
+
+# Sandbox mode evaluates one KittyScript expression instead of running a
+# script. The platform allowlists what an expression may touch (GlideRecord
+# writes are refused), so it needs no scope, update set or capture-context
+# intent. A rejected expression is reported as a failure; a valid one still
+# records execution history, but the platform does not return its value.
+jsn eval --sandbox --script 'gs.getUserID()'
+jsn eval --sandbox --script "new GlideRecord('incident').insert()"   # refused: no writes
+
+# Undo what a background script wrote, from the rollback context the platform
+# recorded. Use the execution id jsn eval reports (kept 7 days); preview first,
+# then --yes (admin). Records changed by anything else since are left alone.
+jsn eval rollback <execution>
+jsn eval rollback <execution> --yes
+
+# Run a stored fix script now, in its own scope, through the same path: preview
+# first, then --yes. --timeout (default 240 s, stated on the preview) and Ctrl-C
+# cancel it as they do for jsn eval.
+jsn fixscripts run "Lower incident impact" --expect-scope global --expect-update-set "Data fixes"
 
 # Now GraphQL (documents may contain mutations; read-only profiles are blocked)
 jsn graphql --query '{ GlideRecord_Query { incident(pagination: {limit: 2}) { _results { number { value } } } } }'
@@ -252,6 +409,14 @@ jsn snippets run open-inc
 
 # Live log tailing (Ctrl+C to stop)
 jsn logs follow --level error --tail 10
+
+# Transactions running now on every node, oldest first (admin; your own request is left out)
+jsn transactions active --older-than 5m --type scheduler
+# Watch them, refreshing every 10 seconds until Ctrl+C
+jsn transactions active --watch --interval 10
+# Kill a runaway background job: preview it, then send the platform's Kill to the transaction it showed
+jsn transactions kill glide.scheduler.worker.3
+jsn transactions kill glide.scheduler.worker.3 --yes --expect-transaction 4ba972c9c3f0d71068353eec05013113
 ```
 
 ### Update set completion
@@ -274,6 +439,12 @@ nonempty `--notes`; they never open prompts. Separate multiple notes with real
 newlines. Success requires readback of both Description and state. If verification
 fails, inspect the set before retrying because the write may have partially succeeded.
 
+`complete` and `ignore` refuse a Default update set (`is_default`), and a set whose
+`is_default` cannot be read, before any write: ServiceNow creates a new Default set
+when one is completed or ignored, and the old set's captured changes sit in a closed
+set. `ignore` acts on the current set and reports success only after reading back
+`ignore` as its state.
+
 ### Update set transfer
 
 ```bash
@@ -283,6 +454,11 @@ jsn --profile target updatesets import transfer.xml --yes
 jsn --profile target updatesets preview "Digital Helpdesk 0.1.77" --yes
 jsn --profile target updatesets problems "Digital Helpdesk 0.1.77"
 jsn --profile target updatesets commit "Digital Helpdesk 0.1.77" --yes
+
+# Or, when a Remote Instance record already exists, retrieve directly:
+jsn --profile target updatesets sources
+jsn --profile target updatesets retrieve <source-set-sys-id> --source prod --yes
+jsn --profile target updatesets commit --ordered <set> <set> --yes
 ```
 
 Export never changes the set's state and keeps raw XML when piped. Import loads a
@@ -463,13 +639,14 @@ Creation leaves the flow in Draft and inactive, then creates and reads back an
 Autosave version. `flows publish` remains a separate lifecycle operation: it
 reads the saved ProcessFlow definition, POSTs `/snapshot`, creates an
 `Activate/Publish` version, reads version history, and verifies `active=true`.
+`flows publish --action` exits 1 when any action fails to publish.
 Do not use it in a dry-run: publishing activates the flow.
 
 `jsn flows test <identifier> --record <sys_id>` is also a mutating operation.
 It requires confirmation (or `--force`), reads the saved definition, verifies
 that the supplied record exists in the record-trigger table, and POSTs the full
 definition to the ProcessFlow test endpoint. A response with only a context ID
-is reported as accepted, not completed. Test runs execute actions and can have
+is reported as accepted, not completed; a completed test that failed exits 1. Test runs execute actions and can have
 side effects; this slice does not execute test flows during development.
 
 Flow Logic, subflows, flow-variable lifecycle, and error handling are deferred
@@ -503,11 +680,15 @@ and ambiguous selectors are rejected before mutation.
 - `ended`: `ended`, `end_time`, `ended_at`, then `completed_on`
 - `duration_seconds`: stored `duration`, `run_time`, or `execution_duration`, otherwise `ended - started`
 - `waiting_age_seconds`: current time minus `started` while the status is waiting, queued, paused, or pending
-- `execution_age_seconds`: current time minus `started` while the status is running, executing, or processing
+- `execution_age_seconds`: current time minus `started` while the status is in progress or continue sync (`IN_PROGRESS`, `CONTINUE_SYNC`)
 - `status`: `state`, then `status`, then `execution_state`
 - `error`: `error`, `error_message`, `exception`, then `message`
 
 The timestamp fields are instance-dependent. `sys_created_on` is a fallback for when the context row was created, not a claim that it is the true runtime start time.
+
+`jsn flows executions show <context>` reads one `sys_flow_context` row by sys_id and answers three questions about that run. Which version ran: the context's `snapshot` against the definition's current `latest_snapshot` (`sys_hub_flow` for flows and subflows, `sys_hub_action_type_definition` for actions). Whether step data was kept: the reporting level from the context's `attributes`, falling back to its `reporting` field; Basic keeps step states and durations, and only Full and Trace keep inputs and outputs. Which step failed: the Error rows in `sys_flow_log` (the first 20, ordered by `order`), whose `action` path names the run, then instance sys_ids from the outside in; JSN resolves the deepest `sys_hub_action_instance_v2` and `sys_hub_step_instance` in that path to their order, name and comment. The flow log is kept whatever the reporting level, so this works on runs that had reporting Off; step inputs and outputs are not, and the command says so instead of printing an empty list. When no Error row is readable it says that an empty read does not prove none were logged. JSON keeps each log message up to 16384 characters (the instance's own `com.snc.process_flow.reporting.serialized.val_size_limit` default) with `message_length` and `truncated`; the terminal shows the exception line or the first line, cut at 200 characters.
+
+`jsn flows settings <flow>` shows or sets the flow's one `sys_flow_execution_setting` row (`source` is the flow, `source_type` its table), which overrides `com.snc.process_flow.reporting.level` for that flow as Workflow Studio's Reporting settings do. `--reporting` takes OFF, BASIC, FULL or TRACE and `--logging` DEBUG, INFO, WARN or ERROR, checked before any request; `--action` targets a custom action instead. Without `--yes` it prints the current row, the change and the exact rerun, and writes nothing. With `--yes` it creates the row or updates only the fields that change, then reads the row back and prints it as read; an unconfirmed write exits 1. An empty read is reported as no readable row, since a row the session cannot see may still exist. It refuses a flow with more than one row. A subflow or action called from a flow runs at the parent flow's setting. The row is runtime data, not a customization (`sys_flow_execution_setting` does not extend `sys_metadata` and has no `update_synch` attribute), so it needs no update set and is not captured in one.
 
 ## Commands
 
@@ -519,15 +700,22 @@ Run `jsn` for the full grouped list. Commands are organized by ServiceNow domain
 
 **Upgrade review** — [`skipped-updates`](safety.md#skipped-update-review) discovers existing unresolved skips, reviews current/base field changes and known dependencies, and processes only explicitly selected actions after an exact batch preview and one confirmation.
 
-**Access** — `acls`, `roles`, `scopes`, `properties`, `privileges`
+**Access** — `acls`, `roles`, `scopes`, `properties`, `privileges`, `userroles` (list reads direct and inherited rows; add and remove change direct grants), `usercriteria`
+**Access** — `acls`, `roles`, `scopes`, `properties`, `privileges` (and `privileges requests`)
+**Access** — `acls`, `roles`, `scopes`, `properties`, `privileges` (and `privileges requests`, `privileges allow`)
 
 **User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `uiactions`
 
-**Data** — `records` (list/get/create/update/delete/count/bulk), `attachments` (list/download/upload), `diff record` (cross-profile read-only comparison), `tables`, `columns`, `includes`, `import`, `logs` (list/show/follow), `snippets` (save/run), `users`, `groups`
+**Data** — `records` (list/get/create/update/delete/count/bulk), `attachments` (list/download/upload), `diff record` (cross-profile read-only comparison), `tables`, `columns`, `includes`, `import`, `logs` (list/show/follow), `snippets` (save/run), `users` (list/show/roles/access/unlock), `groups`
+**Data** — `records` (list/get/create/update/delete/count/bulk), `attachments` (list/download/upload), `diff record` (cross-profile read-only comparison), `tables`, `columns`, `includes`, `import` (list/show/load), `logs` (list/show/follow), `snippets` (save/run), `users`, `groups`
+**Data** — `records` (list/get/create/update/delete/count/bulk), `attachments` (list/download/upload), `diff record` (cross-profile read-only comparison), `tables`, `columns`, `includes`, `import` (list/show/load/transform/runs/maps), `logs` (list/show/follow), `snippets` (save/run), `users`, `groups`
 
 **Platform** — `platform health` (cluster records) and `platform stats` (bounded, read-only `/xmlstats.do` summary; allowlisted metrics only)
 
-Every command supports `--json`, `--query`, and `--help`.
+Every command supports `--json` and `--help`. An option a command does not
+declare stops it before anything is sent: exit 2, naming the option and what the
+command takes. Some commands let an undeclared `--yes` through, where it confirms
+nothing.
 
 For multiline script fields, `--data-file` parses the file as UTF-8 JSON and
 passes the resulting values through unchanged. On Windows PowerShell, generate
@@ -581,12 +769,50 @@ jsn auth modify work --read-only --no-include-counts --confirm-deletes --json
 | `--tsv` / `--format=tsv` | Compact flat lists separated by real tabs |
 | `--get <path>` / `--select <path>` | Extract a value, e.g. `--select 'data.records[0].number'` |
 | `--raw` | Print selected strings without JSON quotes |
+| `--out <file>` | Save the result to a new file and print a short summary |
+| `show <record> --field <name>` | One field exactly as stored, byte for byte; see below for which commands |
 | `--verbose` | Restore JSON summaries, breadcrumbs and two-space indentation |
 
 JSON is compact by default and omits top-level `summary` and `breadcrumbs`.
 It retains record data, pagination, context and error details. Human formats
 are unchanged. Extraction accepts both `data.records[0].number` and
 `data.records.0.number`; non-string `--raw` results remain compact JSON.
+
+`--out <file>` writes exactly what stdout would have held, in whichever format
+you chose (on a terminal with no format chosen, JSON rather than the styled
+view), and prints a summary in its place: the path, the byte count, the row
+count and columns, up to three shortened sample rows, and the other fields of
+the result (`data.fields`), such as pagination and completeness. On a terminal
+the summary is short text. The file is new and private to you (mode 0600 outside
+Windows): an existing file, a missing directory or a streaming command is
+refused before anything is sent. A failed command prints its error on stdout as
+usual and leaves no file. When the result of a finished command cannot be saved,
+it prints in full and the exit code is 1. `--out -` prints as if `--out` were
+absent. Help and `--version` are never saved. Commands that already had `--out`
+(`records export`, `updatesets export`, `attachments download`, `customizations
+html`, `app build` and `app schema`) keep their own meaning.
+
+```bash
+jsn records list --table incident --query 'active=true' --limit 500 --out incidents.json
+jsn logs list --csv --out errors.csv
+```
+
+`--field <name>` on `records get` and on the `show` of commands that manage one
+table (such as `includes`, `rules`, `uipolicies` and `incidents`; `show --help`
+lists it) prints that field's stored value and nothing else: no envelope and no
+added newline, so tabs, trailing spaces and line endings survive. It reads only
+that field, and with `--out` it writes those bytes to the file. A field the instance did not return is
+an error and leaves no file. An empty value is zero bytes, with a warning,
+because ServiceNow also returns an empty value for a journal field. It cannot be
+combined with an output format, `--get`, `--display-values`, `--columns`,
+`--related` or `--attachments`. Commands with their own `show`, such as
+`requests`, `notifications` and `scrapi`, do not take it; use `records get` with
+their table.
+
+```bash
+jsn includes show MyUtil --field script --out MyUtil.js
+jsn records get <sys_id> --table sys_ui_script --field script --out ui.js
+```
 
 `-q` now means `--query`, not quiet. It works on commands that declare query
 support and errors on commands that do not. For example:
@@ -601,6 +827,19 @@ Table API list reads omit reference links by default. Add
 Counted list responses include `data.pagination.hasMore`; records lists omit
 that field when totals are unavailable or disabled with `--no-count`. Ticket
 lists can instead set it from page fullness, without a known total.
+
+The factory lists of configuration records, such as `jsn columns list` and
+`jsn rules list`, and the `users`, `groups`, `groupmembers`, `grouproles`,
+`approvals`, `catalogitems`, `decisiontables`, `domains`, `flows`, `forms`,
+`lists`, `logs`, `midservers`, `scopes`, `scrapi` and `updatesets` lists, with
+`atf list` and `atf suites`, read one row past `--limit`. So do `flows executions`
+(not with `--summary`), `midservers events` and `issues`, `updatesets sources` and
+`snippets run`. A cut list reports `pagination.hasMore: true`, a warning and
+`more exist` in its summary; any other has no `hasMore`, which is not proof of
+completeness where ACLs hide rows. `jsn columns list --table` lists
+up to 500 columns unless `--limit` says otherwise, and reads every copy of a
+column its tables hold. Lists with paging of their own, such as
+`jsn notifications list`, keep it.
 
 CSV stdout contains only the header and record rows, including on a terminal.
 When a records envelope explicitly reports `pagination.hasMore: true`, one
@@ -678,6 +917,53 @@ JSN supports OAuth 2.0 with PKCE, Basic Auth, and browser-session auth.
 Persisted credentials require the OS keyring (`secret-tool`/libsecret). If a save
 or its exact readback fails, JSN refuses rather than silently writing plaintext.
 Environment-only authentication does not require credential persistence.
+
+A successful sign-in also leaves a short-lived UI session (its cookies and
+`X-UserToken`) for later commands. It is kept for ten minutes through the
+credential backend, keyed by a digest of instance, profile, username and auth
+method, and is accepted only while a fingerprint of the current credential
+material still matches. Distinct profiles for the same instance and username
+keep separate records; loading or clearing one does not remove another. A
+rejected session is deleted, one fresh sign-in is made, and only a read is
+retried; a write whose outcome is uncertain is never replayed. Credential
+changes, token refresh, logout, profile/instance changes and an interactive MFA
+sign-in do not leave a reusable session behind. Environment-supplied
+credentials (`SERVICENOW_OAUTH_TOKEN`, `SN_USERNAME`/`SN_PASSWORD`) never write
+a session, and an OAuth bootstrap whose user token only yields guest cookies is
+proved to be authenticated before it can be cached. `--impersonate` keeps using
+its own private, non-persistent session and clears the real profile's cache when
+its logout ends.
+
+That kept session can hold an elevated role such as `security_admin`.
+`jsn elevate list` shows the roles the user may elevate to and which are on,
+`jsn elevate enable <role>` turns one on, and `jsn elevate disable` turns every
+one off, or only those named. `enable` asks first, or needs `--yes` elsewhere,
+because every command on the profile is then elevated, in every terminal, until
+the kept session ends. Turning a role on renews it, so that is ten minutes unless
+`disable`, a new sign-in, a token refresh or an `--impersonate` run comes first.
+JSN submits the platform's own Elevate role form and reads the session back; a
+change that did not apply is an error. A profile whose session ends with the
+command is refused, since the role would be gone before the next one:
+environment credentials, supplied tokens, `bitwarden` profiles, MFA sign-ins,
+`JSN_NO_SESSION_CACHE=1`, and OAuth with `JSN_ALWAYS_WARM_SESSION=0`. A
+browser-session (`gck`) profile elevates the browser's own session, until it is
+disabled or ends. A session JSN stops using stays elevated on the instance until
+its idle timeout, so run `disable` rather than waiting.
+
+The session is a live credential. With the default keyring it is stored in the
+OS keyring under a separate namespace (`servicenow-cli-session` on Linux and
+macOS; a colon-bearing vault target on Windows, which no sanitized credential
+key can produce). Only when `JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE=1` is
+explicitly set for the process may the session be written beside the private
+plaintext credentials, under `${XDG_CONFIG_HOME:-~/.config}/servicenow/sessions/`
+with `0600` files and `0700` directories. There is no automatic plaintext
+fallback: without that opt-in an unavailable keyring simply leaves the session
+uncached for that command. If the keyring works, it remains the preferred
+backend even when plaintext storage is allowed.
+
+Session reuse currently supports OS-keyring and explicitly opted-in plaintext
+storage. A `bitwarden` credential profile continues to sign in per command;
+this change does not add a session item to the vault.
 
 For an explicitly accepted headless plaintext fallback, set
 `JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE=1` on the individual JSN process (for
@@ -815,7 +1101,7 @@ jsn incidents list
 
 For the credential identity, auth-method, diagnostics, migration, and concurrency contract, see [`AUTH_LIFECYCLE.md`](setup.md#authentication-lifecycle-review).
 
-GraphQL uses ServiceNow's `/api/now/graphql` endpoint and sends `{query, variables}` through the authenticated SDK transport. The command preserves GraphQL `data` and `errors`; introspection and available namespaces depend on the target instance.
+GraphQL uses ServiceNow's `/api/now/graphql` endpoint and sends `{query, variables}` through the authenticated SDK transport. The command preserves GraphQL `data` and `errors`, and exits 1 when `errors` is not empty; introspection and available namespaces depend on the target instance.
 
 `jsn platform stats` uses a fixed `GET /xmlstats.do` request. It never accepts a processor path, query parameters, or request body, and it does not emit raw XML, cookies, credentials, or full node identifiers. Oversized, HTML/login, permission, unsupported, timeout, and malformed responses are reported with bounded collector statuses; missing metrics remain unavailable rather than being reported as zero.
 
@@ -850,7 +1136,7 @@ npm test
 npm run lint
 ```
 
-Releases run from the GitHub Actions workflow. Dispatch `Release production` with `patch`, `minor`, or `major`. The workflow tests and lints the repo, bumps the version, pushes the commit and tag, dispatches the npm publish workflow, and creates the GitHub release.
+Releases run from the GitHub Actions workflow. Dispatch `Release: Cut Production Release (manual)` (`release-prod.yml`) with `patch`, `minor`, or `major`. The workflow tests and lints the repo, bumps the version, pushes the commit and tag, dispatches the npm publish workflow, and creates the GitHub release.
 
 ## License
 
@@ -859,6 +1145,32 @@ MIT
 Auth and setup prompts show **Esc to cancel**, as does every other prompt. Press Esc to leave the current workflow without accepting the highlighted choice. `jsn auth status` includes hints for switching profiles, renewing OAuth/browser sessions, and changing profile settings.
 
 ## Additional command workflows
+
+### Why an artifact did not run
+
+Three read-only commands answer per-record configuration questions without
+evaluating scripts or executing flows:
+
+```bash
+jsn flows why <flow> --record incident:INC0010001 --json
+jsn records pipeline incident INC0010001 --op update --json
+jsn columns why incident.caller_id --record INC0010001 --json
+```
+
+`flows why` combines the flow runnability checks with the trigger table,
+operations, `run_on_extended` coverage, the trigger condition and any
+`sys_flow_context` rows for that record. `records pipeline` reuses `tables
+behavior` (inherited and global artifacts included) and lays business rules,
+engines, flow record triggers, notifications and async rules out in documented
+execution order. `columns why` reports dictionary and override values, UI and
+data policy field actions, write ACLs and client-script candidates.
+
+Each encoded-query condition is tested by the Table API with
+`sys_id=<id>^<condition>`, one `^NQ` group at a time. Script conditions and
+`CHANGESTO`/`CHANGESFROM`/`VALCHANGES` are reported as untested. Client scripts
+are never executed and ACL rows are configuration evidence, not proof of a
+user's effective access; `columns why --user` says so explicitly until the
+access-analyzer check is available.
 
 ### Knowledge search
 
@@ -920,6 +1232,12 @@ Search text is literal; encoded-query operators and query scripts are rejected.
 Existing `cmdb list --query` remains available for deliberate encoded queries.
 Results include show/relationship hints and preserve the selected connection.
 
+`jsn cmdb show <name-or-sys_id>` reads the CI from its class table, so class
+fields such as `os` and `os_version` appear, and reports `sys_class_name` as the
+class table name (`cmdb_ci_linux_server`, not "Linux Server"). A name that
+matches more than one CI is refused with the candidates' sys_ids and classes;
+`cmdb relationships --ci` resolves names the same way.
+
 ### Commands for the connected account
 
 Login and OAuth refresh check for the current account's `admin` role. Profiles
@@ -966,23 +1284,29 @@ The server remains the authority.
 What the API returns is what a caller can send: questions withheld by a catalog UI
 policy are absent, and a policy-applied mandatory flag is not visible here, so the
 server still decides at submission. Record producers and order guides expose their
-variables but are not orderable through `order`.
+variables but are not orderable through `order`. Submit a record producer with
+`jsn catalogitems create --name <name-or-sys_id> --variables '<json>'`, which has no
+preview and creates no catalog item. Its JSON reports the created record's sys_id as
+`requested_item`, with its `number` and `table`, each null when the instance does not
+return it.
 
 Orders use `order_now`, preserving catalog fulfillment rather than inserting an
 RITM directly. `order_now` returns the request (REQ); JSN then reads the request's
 items and reports `request_id`, `request_number` and `requested_items`
 (`sys_id`/`number`). If that follow-up read is denied, the order is still
 reported as placed with `requested_items_readable: false` — inspect requests
-rather than resubmitting. The command handles standard catalog items; record
-producers and order guides require separate workflows. Server rules validate
-dynamic variables at submission; a preview does not validate those rules.
+rather than resubmitting. The command handles standard, hardware and software
+catalog items; record producers use `create --variables`, and order guides need a
+separate workflow. Server rules validate dynamic variables at submission; a preview
+does not validate those rules.
 Preview output lists variable names and required names, not entered values.
 Previews only read, so they work on a read-only profile; submitting requires a
 write-enabled profile and no development update set. Confirmation follows the
 existing profile policy; automation can supply `--force` only for an approved
 order. Timeout or incomplete response is an uncertain outcome: inspect requests
 before retrying. JSN does not automatically submit a second order.
-`create/list/show` retain their definition-management behavior.
+`create` without `--variables`, `list` and `show` retain their
+definition-management behavior.
 
 See the [Service Catalog API reference](https://www.servicenow.com/docs/r/api-reference/rest-apis/c_ServiceCatalogAPI.html).
 

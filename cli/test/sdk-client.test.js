@@ -7,7 +7,7 @@ describe('SDKClient', () => {
     const auth = { getCredentials: () => ({ auth_method: 'oauth', access_token: 'test-token' }) };
     const client = new SDKClient('https://test.service-now.com', auth);
     assert.strictEqual(client.baseURL, 'https://test.service-now.com');
-    assert.strictEqual(client.timeout, 30000);
+    assert.strictEqual(client.timeout, 60000);
   });
 
   it('strips trailing slash from baseURL', async () => {
@@ -22,6 +22,34 @@ describe('SDKClient', () => {
     const auth = { getCredentials: () => ({ auth_method: 'oauth', access_token: 'test-token' }) };
     const client = new SDKClient('https://test.service-now.com', auth, { timeout: 60000 });
     assert.strictEqual(client.timeout, 60000);
+  });
+
+  it('returns a stored password hash only to a caller that names the field', async () => {
+    const { SDKClient } = await import('../src/sdk.js');
+    const client = new SDKClient('https://test.service-now.com', {});
+    const row = () => ({ sys_id: 'u1', user_password: 'FAKE-HASH', name: 'Beth' });
+    const bare = { sys_id: 'u1', name: 'Beth' };
+    let body;
+    client.request = async () => body;
+    client._guardTableMutation = async () => {};
+    body = { result: [row(), row()] };
+    assert.deepStrictEqual(await client.list('sys_user', { sysparm_limit: '2' }), [bare, bare]);
+    body = { result: [row()] };
+    assert.deepStrictEqual(await client.listStrict('customer_contact', { sysparm_fields: 'sys_id,name,old_user_password' }), [bare]);
+    for (const call of [() => client.get('sys_user', 'u1'), () => client.create('sys_user', {}), () => client.update('sys_user', 'u1', {})]) {
+      body = { result: row() };
+      assert.deepStrictEqual(await call(), bare);
+      body = {};
+      assert.strictEqual(await call(), null);
+    }
+    for (const call of ['list', 'listStrict']) {
+      for (const sysparm_fields of ['user_password', 'name,user_password', 'name, user_password']) {
+        body = { result: [row()] };
+        assert.deepStrictEqual(await client[call]('sys_user', { sysparm_fields }), [row()]);
+      }
+      body = { result: [] };
+      assert.deepStrictEqual(await client[call]('sys_user'), []);
+    }
   });
 
   it('serializes parsed multiline script fields without changing their type or contents', async () => {
@@ -46,6 +74,8 @@ describe('SDKClient', () => {
 
   it('replaces rotated OAuth cookies instead of sending duplicate cookie names', async () => {
     const { SDKClient } = await import('../src/sdk.js');
+    // A first call that yields no user token exercises the fallback sequence,
+    // which is where cookies rotate across more than one request.
     const responses = [
       ['JSESSIONID=old; Path=/'],
       ['JSESSIONID=new; Path=/'],
@@ -55,11 +85,13 @@ describe('SDKClient', () => {
     const previousFetch = globalThis.fetch;
     globalThis.fetch = async (request) => {
       calls.push({ url: request.url, cookie: request.headers.get('cookie') });
+      const setCookie = responses.shift();
+      const issued = calls.length === 3;
       return {
         ok: true,
         headers: {
-          getSetCookie: () => responses.shift(),
-          get: (name) => name === 'x-usertoken-response' ? 'user-token' : null,
+          getSetCookie: () => setCookie,
+          get: (name) => name === 'x-usertoken-response' && issued ? 'user-token' : null,
         },
         text: async () => '{"result":[]}',
       };
@@ -70,6 +102,7 @@ describe('SDKClient', () => {
       });
       const cookies = await client._warmSession();
       assert.strictEqual(cookies, 'JSESSIONID=new; glide_user=abc');
+      assert.strictEqual(calls.length, 3);
       assert.strictEqual(calls[1].cookie, 'JSESSIONID=old');
       assert.strictEqual(calls[2].cookie, 'JSESSIONID=new');
     } finally {
@@ -180,6 +213,8 @@ describe('SDKClient', () => {
     const html = '<pre>&lt;test&gt; &amp; &quot;quoted&quot;</pre>';
     const output = client._extractScriptOutput(html);
     assert.strictEqual(output, '<test> & "quoted"');
+    // A script that prints the text "&lt;" arrives as "&amp;lt;" and must come back as "&lt;", not "<".
+    assert.strictEqual(client._extractScriptOutput('<PRE>*** Script: &amp;lt;b&amp;gt; &amp;amp;</PRE>'), '*** Script: &lt;b&gt; &amp;');
   });
 
   it('uploads binary attachments without embedding file bytes in a background script', async () => {
@@ -265,11 +300,66 @@ describe('SDKClient', () => {
     });
     client._warmSession = async () => '';
     client._getScriptsPageCSRF = async () => 'csrf-token';
-    client.rawRequest = async () => '<PRE>*** Script: undefined is not a function.</PRE>';
-
+    // The platform's own lines, as a PDI prints a runtime error and a syntax error.
+    client.rawRequest = async () => '<PRE>Script execution error: Script Identifier: null.null.script, Error Description: undefined is not a function., Script ES Level: 0<BR/>'
+      + 'Evaluator: com.glide.script.RhinoEcmaError: undefined is not a function.<BR/>   script : Line(1) column(0)<BR/></PRE>';
     await assert.rejects(
       () => client.executeScript('gs.print("test")', ''),
-      /Background script failed: \*\*\* Script: undefined is not a function\./,
+      /^Error: Background script failed: Script execution error: Script Identifier: null\.null\.script, Error Description: undefined is not a function\., Script ES Level: 0\n/,
+    );
+    client.rawRequest = async () => '<PRE>Evaluator: com.glide.script.RhinoEcmaError: "foo" is not defined.<BR/></PRE>';
+    await assert.rejects(() => client.executeScript('foo.bar()', ''), /^Error: Background script failed: Evaluator: com\.glide\.script\.RhinoEcmaError: "foo" is not defined\.\n/);
+    client.rawRequest = async () => '<PRE>Script compilation error: Script Identifier: null.null.script, Error Description: invalid flag after regular expression (null.null.script; line 1), Script ES Level: 0, Interpreted Mode: true<BR/>'
+      + 'Javascript compiler exception: invalid flag after regular expression (null.null.script; line 1) in:<BR/></PRE>';
+    await assert.rejects(() => client.executeScript('/a/q', ''), /^Error: Background script failed: Script compilation error: Script Identifier: null\.null\.script, Error Description: invalid flag/);
+  });
+
+  it('returns a finished script whose printed text mentions an error', async () => {
+    const { SDKClient } = await import('../src/sdk.js');
+    const client = new SDKClient('https://test.service-now.com', {
+      getCredentials: async () => ({ auth_method: 'oauth', access_token: 'test-token' }),
+    });
+    client._warmSession = async () => '';
+    client._getScriptsPageCSRF = async () => 'csrf-token';
+    // gs.print(gr.message) over syslog rows: the platform prefixes every printed line with its source.
+    const printed = ['*** Script: TypeError: Cannot read property "x" from undefined', '*** Script: ReferenceError: g_form is not defined',
+      '*** Script: undefined is not a function.', '*** Script: Evaluator: com.glide.script.RhinoEcmaError: "foo" is not defined.', '*** Script: Script execution error: logged by a rule'];
+    client.rawRequest = async () => `<PRE>${printed.join('<BR/>')}<BR/></PRE>`;
+    assert.strictEqual(await client.executeScript('gs.print(gr.message)', ''), printed.join('\n'));
+  });
+
+  it('rejects a KittyScript-rejected sandbox expression with the instance reason', async () => {
+    const { SDKClient } = await import('../src/sdk.js');
+    const client = new SDKClient('https://test.service-now.com', {
+      getCredentials: async () => ({ auth_method: 'oauth', access_token: 'test-token' }),
+    });
+    client._warmSession = async () => '';
+    client._getScriptsPageCSRF = async () => 'csrf-token';
+    // Real dev366743 output: the rejection arrives as script output, not HTTP.
+    client.rawRequest = async () => '<PRE>KittyScript validation failed for null.null.script with error: Access to GlideRecord.insert is not allowed\n'
+      + "Source code:\nnew GlideRecord('sys_properties').insert(): com.snc.kittyscript.SecurityCallbackException: "
+      + 'Access to GlideRecord.insert is not allowed:\tcom.glide.script.fencing.sandbox.KittyScriptSecurityCallback.checkProperty\n'
+      + 'Background message, type:error, message: Access to GlideRecord.insert is not allowed</PRE>';
+
+    await assert.rejects(
+      () => client.executeScript("new GlideRecord('sys_properties').insert()", '', { sandbox: true }),
+      /Background script failed: KittyScript: Access to GlideRecord\.insert is not allowed\n/,
+    );
+  });
+
+  it('rejects a KittyScript syntax error instead of returning it as output', async () => {
+    const { SDKClient } = await import('../src/sdk.js');
+    const client = new SDKClient('https://test.service-now.com', {
+      getCredentials: async () => ({ auth_method: 'oauth', access_token: 'test-token' }),
+    });
+    client._warmSession = async () => '';
+    client._getScriptsPageCSRF = async () => 'csrf-token';
+    client.rawRequest = async () => '<PRE>KittyScript validation failed for null.null.script with error: Syntax error: '
+      + "Expected end of expression but found 'a' at position 4\nSource code:\nvar a=1;: com.snc.kittyscript.ParserException</PRE>";
+
+    await assert.rejects(
+      () => client.executeScript('var a=1;', '', { sandbox: true }),
+      /Background script failed: KittyScript: Syntax error: Expected end of expression but found 'a' at position 4\n/,
     );
   });
 

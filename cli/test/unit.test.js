@@ -21,7 +21,7 @@ describe('SDK', () => {
     const auth = { getCredentials: () => ({ auth_method: 'oauth', access_token: 'test-token' }) };
     const client = new SDKClient('https://test.service-now.com', auth);
     assert.strictEqual(client.baseURL, 'https://test.service-now.com');
-    assert.strictEqual(client.timeout, 30000);
+    assert.strictEqual(client.timeout, 60000);
   });
 
   it('should extract HTML script output', async () => {

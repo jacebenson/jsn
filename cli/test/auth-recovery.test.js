@@ -53,6 +53,7 @@ function fixture(t, method = 'oauth', { reauth, interactive, accept, refreshToke
   app.sdk.recovery = createAuthRecovery(recoveryOptions);
   // These tests isolate the real-command retry from the existing bootstrap.
   // The separate bootstrap test below exercises session reconstruction.
+  app.sdk.sessionCache = null;
   t.mock.method(app.sdk, '_warmSession', async () => 'JSESSIONID=warmed');
   app.sdk.sessionUserToken = 'warmed-token';
   function respond(statuses = [401, 200], { refreshStatus = 200, fail, verifiedUser = 'selected-user' } = {}) {
@@ -380,7 +381,8 @@ test('OAuth retry discards cached cookies and reconstructs the existing session'
     return new Response(commands === 1 ? '' : '{}', { status: commands === 1 ? 401 : 200 });
   });
   await f.sdk.request(`${instance}/api/work`);
-  assert.equal(commands, 2); assert.equal(bootstrap, 3); assert.equal(verification, 1); assert.equal(f.counts.refreshes, 1);
+  // One sign-in now opens the session; the seed post and sys_scope read are gone.
+  assert.equal(commands, 2); assert.equal(bootstrap, 1); assert.equal(verification, 1); assert.equal(f.counts.refreshes, 1);
 });
 
 function isolatedCLI(t) {

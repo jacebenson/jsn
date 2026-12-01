@@ -322,7 +322,7 @@ describe('profile targeting regressions', () => {
         ok() {},
       };
       await removeProfile(app, 'bob');
-      assert.deepStrictEqual(deleted, [[instance, 'bob']]);
+      assert.deepStrictEqual(deleted, [[instance, 'bob', 'bob']]);
       assert.ok(app.config.profiles.alice);
     });
 });

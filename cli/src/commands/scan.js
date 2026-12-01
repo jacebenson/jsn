@@ -1,21 +1,19 @@
-import { buildRecordPayload, confirmDelete, getStringField, quoteShellArg, verifyWriteBack } from '../helpers.js';
+import { deferredFamilyDefinition } from '../command-families.js';
+import { buildRecordPayload, confirmAction, confirmDelete, getStringField, quoteShellArg, verifyWriteBack } from '../helpers.js';
 import { createRecord, updateRecord, deleteRecord } from '../records-engine.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { getCurrentApplication, getCurrentUser } from '../context.js';
-import { declareCapabilities } from '../capabilities.js';
 import { errAPI, errUsage } from '../errors.js';
 import { CHECK_TABLES, active, raw, referenceId, boundedLimit, scanList, resolveScanRecord,
   validateScanPayload, checkKind, prepareScan, startScan, scanStatus, scanResults, cancelScan } from '../scan.js';
 
-declareCapabilities('scan', { mutationSubcommands: [
-  ...['checks', 'suites'].flatMap(group => ['create', 'update', 'delete', 'activate', 'deactivate'].map(verb => `${group} ${verb}`)),
-  'suites add-check', 'suites remove-check', 'run', 'cancel',
-] });
-
 const hint = (action, cmd, description) => ({ action, cmd, description });
-function report(app, argv, data, options) {
-  const connection = argv.profile ? ` --profile ${quoteShellArg(argv.profile)}`
+function connectionSuffix(argv) {
+  return argv.profile ? ` --profile ${quoteShellArg(argv.profile)}`
     : argv.instance ? ` --instance ${quoteShellArg(argv.instance)}` : '';
+}
+function report(app, argv, data, options) {
+  const connection = connectionSuffix(argv);
   app.ok(data, { ...options, breadcrumbs: options.breadcrumbs.map(item => ({ ...item, cmd: item.cmd + connection })) });
 }
 const rootHints = () => [hint('checks', 'jsn scan checks list', 'Browse available checks'),
@@ -31,6 +29,18 @@ const itemHints = (group, record) => {
       [hint('suites', 'jsn scan suites list', 'Choose a suite for this check')]),
     hint('delete', `jsn scan ${group} delete ${id}`, 'Delete this definition after confirmation')];
 };
+
+// Structured recovery for a dispatched scan whose progress or results cannot be
+// read. It records what was started so an operator can inspect it; resubmission
+// is never recommended because the original execution may still be running.
+function recoveryTarget(target = {}) {
+  return { kind: target.kind,
+    ...(target.sys_id ? { sys_id: target.sys_id } : {}),
+    ...(target.table ? { table: target.table } : {}),
+    ...(target.name ? { name: target.name } : {}),
+    ...(target.execution_id ? { execution_id: target.execution_id } : {}),
+    ...(target.combo_id ? { combo_id: target.combo_id } : {}) };
+}
 
 function executionHints(data) {
   const id = data.execution_id;
@@ -170,7 +180,7 @@ function definitions(group, wrap) {
 
 export function scanCmd(wrap) {
   return {
-    command: 'scan [subcommand]', describe: 'Instance Scan checks, suites, explicit targets, progress and findings',
+    ...deferredFamilyDefinition('scan'),
     builder: y => y.command(definitions('checks', wrap)).command(definitions('suites', wrap))
       .command({ command: 'run', describe: 'Start an explicit target scan (confirmation required; no implicit full scan)',
         builder: p => p.option('update-set', { type: 'string', describe: 'Update set name or sys_id; scans current records' })
@@ -181,13 +191,15 @@ export function scanCmd(wrap) {
           .option('previous', { type: 'string', describe: 'Rerun a previous execution target; full scans also require --full' })
           .option('suite', { type: 'string', describe: 'Optional active suite name or sys_id' })
           .option('wait', { type: 'boolean', default: false, describe: 'Wait for completion; timeout does not cancel the scan' })
-          .option('timeout', { type: 'number', default: 120, describe: 'Maximum wait in seconds (1–3600)' }),
+          .option('timeout', { type: 'number', default: 120, describe: 'Maximum wait in seconds (1–3600)' })
+          .epilogue('A noninteractive run also needs the intended selection and approval: --expect-scope, --expect-update-set and --force. A scan writes findings and its own execution records; it changes no business records.\nExample: jsn scan run --record <sys_id> --table incident --expect-scope global --expect-update-set "My set" --wait --force'),
         handler: wrap(async (argv, app) => {
           if (!Number.isFinite(argv.timeout) || argv.timeout < 1 || argv.timeout > 3600) throw errUsage('--timeout must be from 1 to 3600 seconds.');
           const plan = await prepareScan(app.sdk, argv);
-          await confirmDelete(app, argv, `Start scan of ${plan.target.kind} ${plan.target.name || plan.target.sys_id || plan.target.execution_id || 'the full instance'}${plan.suite_id ? ` using suite ${plan.suite_id}` : ''}?`);
+          await confirmAction(app, argv, `Start scan of ${plan.target.kind} ${plan.target.name || plan.target.sys_id || plan.target.execution_id || 'the full instance'}${plan.suite_id ? ` using suite ${plan.suite_id}` : ''}? It writes findings only.`, { destructive: false });
           const scheduled = await startScan(app.sdk, plan);
           let data = { ...scheduled, status: 'scheduled', terminal: false };
+          let phase = 'progress';
           if (argv.wait) {
             try {
               const deadline = Date.now() + argv.timeout * 1000;
@@ -199,12 +211,24 @@ export function scanCmd(wrap) {
                   // The processor can return before its execution tracker is visible.
                   data = { ...scheduled, status: 'scheduled', terminal: false };
                 }
-                if (data.terminal) { data = { ...scheduled, ...await scanResults(app.sdk, scheduled.execution_id) }; break; }
+                if (data.terminal) { phase = 'results'; data = { ...scheduled, ...await scanResults(app.sdk, scheduled.execution_id) }; break; }
                 await new Promise(resolve => setTimeout(resolve, Math.min(2000, Math.max(0, deadline - Date.now()))));
               }
               if (!data.terminal) data.wait_timed_out = true;
             } catch (error) {
-              throw errAPI(error.status || 0, `Scan ${scheduled.execution_id} was scheduled, but progress could not be read: ${error.message}. Use jsn scan status ${scheduled.execution_id}; do not resubmit automatically.`);
+              const id = scheduled.execution_id;
+              const connection = connectionSuffix(argv);
+              const statusCommand = `jsn scan status ${id}${connection}`;
+              // Provider errors may contain credentials or request payloads.
+              const wrapped = errAPI(error.status || 0, `Scan ${id} was scheduled, but ${phase} could not be read. Use ${statusCommand}; do not resubmit automatically.`);
+              // errAPI replaces the message for 401/403, so the dispatched id and
+              // the no-resubmit warning must also survive in the hint.
+              wrapped.hint = [wrapped.hint, `Scan ${id} was already dispatched; inspect it with "${statusCommand}" and do not resubmit automatically.`].filter(Boolean).join(' ');
+              wrapped.recovery = { execution_id: id, via: scheduled.via, phase,
+                target: recoveryTarget(plan.target), suite_id: scheduled.suite_id ?? null, status: 'unverified',
+                status_command: statusCommand,
+                results_command: `jsn scan results ${id}${connection}`, resubmit: 'forbidden' };
+              throw wrapped;
             }
           }
           const breadcrumbs = executionHints(data);
@@ -220,7 +244,14 @@ export function scanCmd(wrap) {
         builder: p => p.option('limit', { type: 'number', default: 50, describe: 'Maximum findings/check rows (1–200); truncation is reported' }),
         handler: wrap(async (argv, app) => {
           const data = await scanResults(app.sdk, argv.id, boundedLimit(argv.limit));
-          report(app, argv, data, { summary: `Scan ${data.status}; ${data.findings_count ?? 'unknown'} findings; ${data.checks_executed ?? 'unknown'} recorded check executions${data.incomplete ? '; incomplete data' : ''}`, breadcrumbs: executionHints(data) });
+          const findings = data.findings_state === 'unretrieved'
+            ? `findings unretrieved (${data.findings_count} reported, 0 rows returned)`
+            : data.findings_state === 'mismatch'
+              ? `findings mismatch (${data.findings_count} reported, ${data.findings_retrieved} retrieved)`
+              : data.findings_state === 'truncated'
+                ? `findings truncated (${data.findings_retrieved} retrieved; count not reconciled)`
+                : `${data.findings_count ?? 'unknown'} findings`;
+          report(app, argv, data, { summary: `Scan ${data.status}; ${findings}; ${data.checks_executed ?? 'unknown'} recorded check executions${data.incomplete ? '; incomplete data' : ''}`, breadcrumbs: executionHints(data) });
         }) })
       .command({ command: 'cancel <id>', describe: 'Request cancellation of this scan after confirmation',
         handler: wrap(async (argv, app) => {

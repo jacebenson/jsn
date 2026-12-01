@@ -1,21 +1,28 @@
+import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic command builder for CRUD operations on a ServiceNow table
 // Used by incidents, changes, requests, tasks, and most dev subcommands
 
 import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
+import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { resolveSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
 
 export function buildTicketCommands(table, displayName, alias, defaultColumns, stateMap, iconFn, wrap, opts = {}) {
   // Ticket-style CRUD: list/show are reads; create/update/delete mutate.
-  // Root-level command only.
-  declareCapabilities(displayName, { mutationContext: 'operational', mutationSubcommands: ['create', 'update', 'delete'] });
+  // Root-level command only. Registered ticket families carry their identity
+  // and capability policy from command-families.js; ad-hoc builds declare here.
+  if (!opts.definition) {
+    declareCapabilities(displayName, { queryTable: table, mutationContext: 'operational', mutationSubcommands: ['create', 'update', 'delete'] });
+  }
   return {
-    command: `${displayName} [subcommand]`,
-    aliases: [table, alias],
-    describe: `Manage ${displayName} (e.g. "${displayName} list --query priority=1")`,
+    ...(opts.definition || {
+      command: `${displayName} [subcommand]`,
+      aliases: [table, alias],
+      describe: `Manage ${displayName} (e.g. "${displayName} list --query priority=1")`,
+    }),
     discovery: { table, defaultColumns, benefits: ['Configured list columns', 'Ticket-specific create/update flags'] },
     builder: (yargs) => {
       return yargs
@@ -30,6 +37,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             .option('offset', { alias: 'o', type: 'number', default: 0, describe: 'Offset for pagination' }),
           handler: wrap(async (argv, app) => {
             const query = argv.query || '';
+            const verdict = await validateReadQuery(app, { table, query, refresh: argv['refresh-metadata'] });
             const columns = argv.columns ? argv.columns.split(',') : defaultColumns;
             const limit = argv.limit;
             const offset = argv.offset;
@@ -76,7 +84,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
               app.ok(record, {
                 summary: `${displayName.charAt(0).toUpperCase() + displayName.slice(1)} ${number}`,
                 breadcrumbs: [
-                  { action: 'update', cmd: `jsn ${alias} update ${number} -f state=2`, description: `Update this ${displayName}` },
+                  { action: 'update', cmd: `jsn ${alias} update ${number} -f state=${opts.stateHint ?? 2}`, description: `Update this ${displayName}` },
                   { action: 'list', cmd: `jsn ${alias} list`, description: `Back to all ${table}` },
                 ],
               });
@@ -119,12 +127,13 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
               ...(missingColumns.length ? {
                 missing_columns: missingColumns,
                 warnings: [
-                  `Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns --table ${table}\` to inspect valid fields.`,
+                  `Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`,
                 ],
               } : {}),
               records: displayRecords,
               pagination: { limit, offset, hasMore: records.length === limit },
               context: { instance_url: app.getEffectiveInstance() },
+              ...queryDiagnostics(verdict),
             }, {
               summary: `${records.length} ${table}(s)`,
               breadcrumbs,
@@ -136,11 +145,12 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
           aliases: ['get'],
           describe: `Show a specific ${displayName}`,
           builder: y => {
-            const command = relatedListOptions(recordOptions(y));
+            const command = relatedListOptions(fieldOption(recordOptions(y)));
             return opts.relationships?.essential?.length ? command.option('essential', { type: 'boolean', default: true, describe: 'Fetch declared essential children; use --no-essential to skip' }) : command;
           },
           handler: wrap(async (argv, app) => {
-            const number = argv.number;
+            const number = argv.number, field = fieldToShow(argv);
+            if (field) return showField(app, field, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName });
             const record = await getRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName });
             if (opts.onShow) await opts.onShow(record, app, argv);
             await enrichRelatedLists(record, { table, argv, app });
@@ -151,7 +161,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             app.ok(record, {
               summary: `${displayName.charAt(0).toUpperCase() + displayName.slice(1)} ${number}`,
               breadcrumbs: [
-                { action: 'update', cmd: `jsn ${alias} update ${number} -f state=2`, description: `Update this ${displayName}` },
+                { action: 'update', cmd: `jsn ${alias} update ${number} -f state=${opts.stateHint ?? 2}`, description: `Update this ${displayName}` },
                 { action: 'list', cmd: `jsn ${alias} list`, description: `Back to all ${table}` },
               ],
             });
@@ -175,6 +185,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
               throw new Error('short_description is required (use --description, -f short_description=..., or --data)');
             }
             const record = await createRecord(app.sdk, { table, data: recordData });
+            invalidateAfterMutation(app, table);
             app.ok(record, {
               summary: `Created ${displayName} ${getStringField(record, 'number')}`,
               breadcrumbs: [
@@ -196,6 +207,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const recordData = buildRecordPayload(argv);
             const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName });
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
+            invalidateAfterMutation(app, table);
             app.ok(updated, {
               summary: `Updated ${displayName} ${number}`,
               breadcrumbs: [
@@ -213,6 +225,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             await confirmDelete(app, argv, `Delete ${displayName} ${number}`);
             const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName });
             await deleteRecord(app.sdk, { table, record: { sys_id: sysID } });
+            invalidateAfterMutation(app, table);
             app.ok({ number, message: `${displayName.charAt(0).toUpperCase() + displayName.slice(1)} deleted` }, {
               summary: `Deleted ${displayName} ${number}`,
             });

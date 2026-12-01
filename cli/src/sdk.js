@@ -3,11 +3,11 @@
 import { batchRead } from './sdk-batch.js';
 import { tableReadParams } from './table-read-params.js';
 import { gunzipSync } from 'node:zlib';
-import { AppError, CodeAPI, CodeAuth, errAuth, errAuthHint, errAPI, errNetwork, errUsage } from './errors.js';
+import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errTimeout, errUsage } from './errors.js';
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
 import { canPrompt, getStringField } from './helpers.js';
 import { errMfaRequired, errMfaRejected, isTerminalAuthError } from './errors.js';
-import { buildMfaVerificationBody, extractMfaFormTokens, normalizeTotpCode, parseLoginStatus } from './auth/mfa.js';
+import { buildMfaVerificationBody, extractMfaFormTokens, loginSessionToken, normalizeTotpCode, parseLoginStatus } from './auth/mfa.js';
 import { getAction, getStepTypes, createAction, updateAction, testAction } from './processflow-actions.js';
 import { readSkippedBaseline, revertSkippedUpdate } from './skipped-update-provider.js';
 import {
@@ -16,10 +16,32 @@ import {
 import {
   previewUpdateSet as previewRetrievedUpdateSet,
   commitUpdateSet as commitRetrievedUpdateSet,
+  retrieveUpdateSet as retrieveRemoteUpdateSet,
+  commitUpdateSets as commitRetrievedUpdateSets,
   listPreviewProblems,
 } from './update-set-apply.js';
 
-const DEFAULT_TIMEOUT = 30000;
+// The platform's default quota rule lets Table, Aggregate, Import Set and
+// Attachment API transactions run for 60s. Stopping earlier aborts a read that
+// would have answered, while the instance keeps working.
+const DEFAULT_TIMEOUT = 60000;
+// A background script is not a REST transaction: it runs through /sys.scripts.do
+// and the platform ends a runaway one only at its four-hour cancellation. The
+// 60s quota rule above does not apply to it, so using the REST default here
+// would cancel legitimate loads (an import transform, a flow publish) that the
+// instance would have finished. Callers that know better pass --timeout.
+const BACKGROUND_SCRIPT_TIMEOUT = 300000;
+/** The same limit in whole seconds, for commands that offer --timeout. */
+export const BACKGROUND_SCRIPT_TIMEOUT_SECONDS = BACKGROUND_SCRIPT_TIMEOUT / 1000;
+// A 429 is retried once for a GET, but never for a write and never after a
+// delay longer than this: waiting minutes inside a CLI invocation is worse than
+// telling the caller when to retry.
+const MAX_RATE_LIMIT_WAIT = 60;
+// A transient 5xx from the instance or its gateway is also retried once for a
+// read-only GET after a brief pause; writes and stateful GETs are never retried.
+const DEFAULT_TRANSIENT_RETRY_DELAY_MS = 1000;
+const SERVER_ERROR_RETRY_DELAY_MS = 200;
+const RETRYABLE_GATEWAY_STATUSES = new Set([500, 502, 503, 504]);
 
 /**
  * Node reports every network-layer problem as "fetch failed" and hides the
@@ -50,6 +72,29 @@ function serializeCookies(cookieJar) {
   return [...cookieJar].map(([name, value]) => `${name}=${value}`).join('; ');
 }
 
+// The API-level gate on a ws_access=false table answers 403 with a detail
+// string of its own. A record or field ACL denial does not carry it, so the
+// gate can be told apart from an ordinary permission failure without guessing.
+const API_LEVEL_GATE = /Failed API level ACL Validation/i;
+
+async function isApiLevelGate(response) {
+  try {
+    return API_LEVEL_GATE.test(await response.clone().text());
+  } catch {
+    return false;
+  }
+}
+
+// Seconds from a Retry-After header, which is either delta-seconds or an
+// HTTP-date. Anything unreadable is left undefined: never invent a wait.
+function parseRetryAfter(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return undefined;
+  const text = String(value).trim();
+  if (/^\d+$/.test(text)) return Number(text);
+  const at = Date.parse(text);
+  return Number.isFinite(at) ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : undefined;
+}
+
 // Endpoint capability, not authentication policy: these REST surfaces can use
 // header-only auth. OAuth now prefers the existing UI session even here because
 // tables with ws_access=false reject Bearer while allowing the same user's UI
@@ -57,7 +102,7 @@ function serializeCookies(cookieJar) {
 // stateful:true, required UI endpoints and value 1 retain session precedence.
 // Basic/TOTP, supplied token and GCK policies remain unchanged. Internal OAuth
 // bootstrap must bypass warming to avoid recursion. See site/docs/guides/setup.md.
-const STATELESS_REST_PREFIXES = ['/api/now/table/', '/api/now/stats/', '/api/now/v1/batch'];
+const STATELESS_REST_PREFIXES = ['/api/now/table/', '/api/now/stats/', '/api/now/v1/batch', '/api/now/import/'];
 
 export function needsUiSession(url, { stateful = false, forceSession = false } = {}) {
   if (stateful || forceSession) return true;
@@ -87,12 +132,84 @@ export function buildScriptFormBody({ script, csrf, scope, rollback = true, quot
   return formBody;
 }
 
+/**
+ * Read the CSRF token out of a platform upload form page.
+ *
+ * `upload.do?sysparm_target=<table>` renders a form whose hidden `sysparm_ck`
+ * input is the token the multipart POST must carry; the page must also be a
+ * real upload form (it posts to `/sys_upload.do` and has an `attachFile`
+ * input), otherwise the caller is looking at a login page or an error page and
+ * has no CSRF token at all.
+ *
+ * One scrape for every upload path (record XML, update-set XML, app package):
+ * the token name and the form shape are the platform's, not each caller's.
+ *
+ * @param {string} html
+ * @returns {string} the token, or '' when this is not an upload form
+ */
+export function parseUploadFormCSRF(html) {
+  if (typeof html !== 'string') return '';
+  const csrf = html.match(/name=["']sysparm_ck["'][^>]*value=["']([^"']+)["']/i)?.[1];
+  if (!csrf || !/action=["']\/sys_upload\.do["']/i.test(html) || !/name=["']attachFile["']/i.test(html)) return '';
+  return csrf;
+}
+
+// How long the script's request stays open after jsn stops waiting, for the platform's answer to the cancel.
+const SCRIPT_CANCEL_WAIT = 15000;
+// A cancelled script's whole response is the platform's one line, even when it printed before (dev485581).
+const cancelledByPlatform = (output) => /^Transaction cancelled\b[^\n]*$/.test(output);
+
+// Resolves '' once the script's request settles, or why jsn stopped waiting first.
+function stopReason(run, ms, signal) {
+  let timer;
+  let onAbort;
+  return Promise.race([
+    run.then(() => '', () => ''),
+    new Promise(resolve => {
+      timer = setTimeout(resolve, ms, 'timeout');
+      onAbort = () => resolve('interrupt');
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }),
+  ]).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); });
+}
+
+function scriptStoppedError(stop, timeout, cancel, timeoutFlag) {
+  const what = stop === 'timeout' ? `The background script was still running after ${Math.round(timeout / 1000)}s` : 'Interrupted while the background script was running';
+  // The advice names a flag only when the caller's command accepts one: telling
+  // a caller to pass --timeout on a command that has no such option is a dead end.
+  const longer = timeoutFlag ? ` Re-run with ${timeoutFlag} if it needs longer.` : ' Re-run with a longer wait if it needs longer.';
+  const outcome = {
+    cancelled: `; it was cancelled on the instance (${cancel.output}).${stop === 'timeout' ? longer : ''}`,
+    not_confirmed: `; jsn asked the instance to cancel it, but the cancel was not confirmed (instance answered: ${cancel.message}). It may still be running until its transaction quota ends it.`,
+    failed: `; the cancel request failed (${cancel.message}), so it may still be running until its transaction quota ends it.`,
+  }[cancel.status];
+  const error = new AppError(stop === 'timeout' ? CodeNetwork : 'interrupted', what + outcome);
+  error.cancel = cancel;
+  return error;
+}
+
+// A background script is not one transaction: what it wrote before the error stays, so the failure keeps the
+// output and the execution id, and names the rollback when the script ran with a rollback context recorded.
+function scriptFailedError(message, output, execution_id, recorded) {
+  const undo = execution_id && recorded ? `\nAnything it wrote is kept; preview undoing it with jsn eval rollback ${execution_id}` : '';
+  return Object.assign(new Error(message + undo), { output, execution_id });
+}
+
+// sys_user.user_password (inherited by customer_contact and other child tables) holds the stored hash, and the platform
+// masks only its display value. Only a caller that names the field gets it.
+function withoutPasswordHash(result, query) {
+  if (/\buser_password\b/.test(query?.get('sysparm_fields') || '')) return result;
+  for (const row of [result].flat()) if (row && typeof row === 'object') delete row.user_password;
+  return result;
+}
+
 export class SDKClient {
   constructor(baseURL, authProvider, opts = {}) {
     this.baseURL = baseURL.replace(/\/$/, '');
     this.authProvider = authProvider;
     this.recovery = opts.recovery;
     this.timeout = opts.timeout || DEFAULT_TIMEOUT;
+    this.transientRetryDelayMs = opts.transientRetryDelayMs ?? DEFAULT_TRANSIENT_RETRY_DELAY_MS;
     this.domain = opts.domain || '';
     this.includeReferenceLinks = opts.includeReferenceLinks === true;
     // Expected identity, used only to reject a recovery that lands on a
@@ -103,6 +220,19 @@ export class SDKClient {
     this.sessionUserToken = '';
     this._sessionFailure = null;
     this._mfaRecognized = false;
+    // True only when the login response itself proved an authenticated
+    // non-challenged session (status "success" plus a user token). Anonymous
+    // bootstrap cookies never set it.
+    this._sessionAuthenticated = false;
+    // A supplied token can mint the same UI session on demand. It is opened
+    // only when an instance refuses a read with the API-level gate, so tables
+    // that accept Bearer keep their single-request path.
+    this._tokenSession = false;
+    this._tokenSessionPromise = null;
+    this._tokenSessionTried = false;
+    // Optional cross-process short-lived UI session store. Production wires the
+    // selected credential backend; tests and internal clients omit it.
+    this.sessionCache = opts.sessionCache || null;
     this.canInteract = opts.canInteract || canPrompt;
     this.promptMfaCode = opts.promptMfaCode || (async config => {
       const { mfaCode } = await import('./prompts.js');
@@ -111,6 +241,10 @@ export class SDKClient {
     // Session state is versioned so concurrent requests can tell "my headers
     // are from the session that was just replaced" apart from "this rejection
     // is new". One recovery is in flight per client at a time.
+    // True only when the current cookies/token came from the cross-process
+    // cache. Such a session is recoverable by a fresh sign-in with the same
+    // stored credentials when the server has since ended it.
+    this._sessionFromCache = false;
     this._sessionGeneration = 0;
     this._recoveryPromise = null;
   }
@@ -129,6 +263,9 @@ export class SDKClient {
     if (!creds) {
       throw errAuth('No valid credentials');
     }
+    // Remember the credential family so a later 403 can explain whether this
+    // session could carry a role elevation at all.
+    this._authMethod = creds.auth_method;
     switch (creds.auth_method) {
       case 'basic':
         // Basic credentials may demand a login challenge even on stateless
@@ -136,12 +273,17 @@ export class SDKClient {
         if (this._sessionFailure) throw this._sessionFailure;
         if (!skipOAuthSession || basicSession || this._mfaRecognized) {
           const cookies = await this._warmSession();
-          // Stateless REST historically uses Basic. A non-challenge UI
-          // bootstrap (even one minting guest cookies/tokens) must not replace
-          // working REST credentials. Only verified MFA overrides that policy.
-          if (cookies && (!skipOAuthSession || this._mfaRecognized)) {
+          // The sign-in POST's own token plus its cookies are the same
+          // authenticated UI session OAuth uses; such a session is preferred
+          // on every route, including ws_access=false tables that reject Basic.
+          // An unproven bootstrap (guest cookies, or get_user without a login
+          // success) keeps the historical policy: session on required UI
+          // endpoints, Basic header on stateless REST.
+          const proven = this._mfaRecognized || this._sessionAuthenticated;
+          if (cookies && this.sessionUserToken && (proven || !skipOAuthSession)) {
+            if (proven) req.headers.delete('Authorization');
             req.headers.set('Cookie', cookies);
-            if (this.sessionUserToken) req.headers.set('X-UserToken', this.sessionUserToken);
+            req.headers.set('X-UserToken', this.sessionUserToken);
             break;
           }
         }
@@ -149,6 +291,17 @@ export class SDKClient {
         req.headers.set('Authorization', 'Basic ' + Buffer.from(`${creds.username}:${creds.password}`).toString('base64'));
         break;
       case 'token':
+        // A supplied token cannot open a session eagerly (there is no password
+        // to sign in with), so it is opened lazily after the instance refuses
+        // a read with the API-level gate. Until then the Bearer header is used.
+        if (this._tokenSession && this.oauthCookies && this.sessionUserToken) {
+          req.headers.delete('Authorization');
+          req.headers.set('Cookie', this.oauthCookies);
+          req.headers.set('X-UserToken', this.sessionUserToken);
+          break;
+        }
+        req.headers.set('Authorization', `Bearer ${creds.access_token}`);
+        break;
       case 'oauth':
         if (!skipOAuthSession || creds.auth_method === 'oauth' && preferOAuthSession) {
           const cookies = await this._warmSession();
@@ -208,8 +361,23 @@ export class SDKClient {
           preferOAuthSession: !skipOAuthSession && process.env.JSN_ALWAYS_WARM_SESSION !== '0',
           oauthHeaderOnly: !skipOAuthSession && skipSession && process.env.JSN_ALWAYS_WARM_SESSION === '0',
         });
+        // Node frees a finished socket in a setImmediate; without this turn the request opens a second connection.
+        await new Promise(setImmediate);
         timer = setTimeout(() => controller.abort(), timeout);
         const response = await fetch(req);
+        // A supplied token reaches a ws_access=false table only through the UI
+        // session it can mint. Recognise that specific gate before anything
+        // else touches the body; any other 403 is returned to the caller
+        // untouched. Reads only, one attempt: a mutation is never replayed and
+        // never triggers a sign-in.
+        if (!rejection && method === 'GET' && response.status === 403
+            && this._authMethod === 'token' && !this._tokenSessionTried
+            && attempt < MAX_SESSION_REPLAYS && process.env.JSN_ALWAYS_WARM_SESSION !== '0'
+            && await isApiLevelGate(response)) {
+          this._tokenSessionTried = true;
+          if (await this._bootstrapTokenSession()) continue;
+        }
+
         if (!skipOAuthSession && this.recovery) {
           // A 401 is definitive; only then is the body sniffed for a login
           // page. Provider bodies are cancelled, never echoed.
@@ -218,10 +386,13 @@ export class SDKClient {
           });
         }
         if (!rejection) return await consume(response);
+        // A rejected session must not be offered to a later command, whether or
+        // not this request is safe to replay.
+        try { this.sessionCache?.clear(); } catch { /* cache cleanup is best effort */ }
         await response.body?.cancel?.();
       } catch (err) {
         if (normalizeErrors) {
-          if (err.name === 'AbortError') throw errNetwork(new Error('Request timed out'));
+          if (err.name === 'AbortError') throw errTimeout(timeout);
           if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || err.code === 'ETIMEDOUT') {
             throw errNetwork(err);
           }
@@ -252,8 +423,41 @@ export class SDKClient {
   _invalidateSession() {
     this.oauthCookies = null;
     this.sessionUserToken = '';
+    this._sessionAuthenticated = false;
+    this._sessionFromCache = false;
+    this._tokenSession = false;
+    this._tokenSessionTried = false;
     this._sessionPromise = null;
     this._sessionGeneration += 1;
+    try { this.sessionCache?.clear(); } catch { /* cache cleanup is best effort */ }
+  }
+
+  /**
+   * Open the UI session a supplied access token can mint, for tables that
+   * refuse Bearer. One request: get_user carrying the token answers with the
+   * session cookies and the user token together. Never persisted, and never
+   * called for a mutation.
+   */
+  async _bootstrapTokenSession() {
+    if (!this._tokenSessionPromise) {
+      this._tokenSessionPromise = (async () => {
+        const cookieJar = new Map();
+        const login = `${this.baseURL}/angular.do?sysparm_type=get_user`;
+        const response = await this._fetchWithAuth(login, { method: 'POST' });
+        collectSetCookies(cookieJar, response);
+        const token = response.headers.get('x-usertoken-response') || '';
+        await response.body?.cancel?.();
+        const cookies = serializeCookies(cookieJar);
+        if (!token || !cookies) return false;
+        this.sessionUserToken = token;
+        this.oauthCookies = cookies;
+        this._tokenSession = true;
+        return true;
+      })().catch(() => false).finally(() => {
+        this._tokenSessionPromise = null;
+      });
+    }
+    return this._tokenSessionPromise;
   }
 
   /**
@@ -263,8 +467,21 @@ export class SDKClient {
    */
   async _recoverSession(rejection, generation) {
     if (generation !== this._sessionGeneration) return true;
+    const fromCache = this._sessionFromCache;
     if (!this._recoveryPromise) {
       this._recoveryPromise = (async () => {
+        if (fromCache) {
+          // A cached session can be dead because the server ended it. A safe
+          // operation may sign in again with the same stored credentials once.
+          // Removing the dead record is best effort, so do not load it back.
+          this._invalidateSession();
+          const cookies = await this._warmSession({ fresh: true });
+          if (!cookies || !this.sessionUserToken) {
+            throw this._recoveryFailure('the cached session could not be replaced');
+          }
+          await this._verifyRecoveredSession();
+          return;
+        }
         const recovered = await this.recovery.recover(rejection);
         if (!recovered) throw this._authFailure(rejection);
         this._invalidateSession();
@@ -342,12 +559,55 @@ export class SDKClient {
     return error;
   }
 
+  // A 403 on a mutation is the only case where elevation guidance helps:
+  // reads rarely need it, and a read error should stay terse.
+  _forbiddenContext(opts = {}) {
+    return {
+      authMethod: this._authMethod || '',
+      mutation: String(opts.method || 'GET').toUpperCase() !== 'GET',
+    };
+  }
+
+  // Error context taken from the response itself: a 429 carries its wait there.
+  _responseContext(resp, opts = {}) {
+    const context = this._forbiddenContext(opts);
+    if (resp.status === 429) context.retryAfter = parseRetryAfter(resp.headers?.get?.('Retry-After'));
+    return context;
+  }
+
+  // One retry for a rate-limited or transient gateway 5xx read-only GET
+  // (HTML 500/502/503/504 error pages, plus 502/504 gateway statuses).
+  // A 500 is retried sooner than a gateway status, which may be a restart.
+  // Application-level JSON 500/503 errors, writes, and stateful GETs are
+  // never replayed. A 429 wait longer than MAX_RATE_LIMIT_WAIT is reported.
+  async _retryRateLimited(method, run, { stateful = false } = {}) {
+    try {
+      return await run();
+    } catch (error) {
+      const isRead = String(method || 'GET').toUpperCase() === 'GET' && !stateful;
+      if (!isRead) throw error;
+      let delayMs = null;
+      if (error.code === CodeRateLimit && error.retryAfter <= MAX_RATE_LIMIT_WAIT) {
+        delayMs = error.retryAfter * 1000;
+      } else if (
+        error.code === CodeAPI
+        && RETRYABLE_GATEWAY_STATUSES.has(error.status)
+        && (error.gatewayHtml === true || error.status === 502 || error.status === 504)
+      ) {
+        delayMs = error.status === 500 ? Math.min(SERVER_ERROR_RETRY_DELAY_MS, this.transientRetryDelayMs) : this.transientRetryDelayMs;
+      }
+      if (delayMs === null) throw error;
+      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+      return run();
+    }
+  }
+
   async request(endpoint, opts = {}) {
     // Some provider mutations are GET-shaped. Keep this local replay policy
     // out of fetch options rather than treating their HTTP method as read-only.
     const { timeout = this.timeout, readOnly = false, stateful = false, touchLastSeen, domain = this.domain, responseMetadata, ...requestOptions } = opts;
     if (readOnly && (requestOptions.method || 'GET').toUpperCase() !== 'GET') throw new Error('Read-only SDK requests require GET');
-    return this._withAuthenticatedRequest(endpoint, requestOptions, {
+    return this._retryRateLimited(requestOptions.method, () => this._withAuthenticatedRequest(endpoint, requestOptions, {
       timeout,
       stateful,
       normalizeErrors: true,
@@ -360,7 +620,7 @@ export class SDKClient {
       },
     }, async (resp) => {
       const body = await resp.text();
-      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText);
+      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText, this._responseContext(resp, requestOptions));
       if (responseMetadata) {
         // Invocation-local receipt, never a cache: only accept a complete safe
         // integer from this exact successful response (not an empty header).
@@ -378,7 +638,7 @@ export class SDKClient {
         }
       } catch { /* non-fatal */ }
       return JSON.parse(body);
-    });
+    }), { stateful });
   }
 
   // Authentication bootstrap bypasses session warming to avoid recursion.
@@ -393,8 +653,9 @@ export class SDKClient {
   }
 
   async rawRequest(endpoint, opts = {}) {
-    return this._withAuthenticatedRequest(endpoint, opts, {
-      normalizeErrors: true,
+    const { timeout = this.timeout, stateful = false, ...requestOptions } = opts;
+    return this._retryRateLimited(requestOptions.method, () => this._withAuthenticatedRequest(endpoint, requestOptions, {
+      timeout, stateful, normalizeErrors: true,
       prepare: (req) => {
         if (opts.body && typeof opts.body === 'string') {
           req.headers.set('Content-Type', opts.headers?.['Content-Type'] || 'application/x-www-form-urlencoded');
@@ -402,9 +663,9 @@ export class SDKClient {
       },
     }, async (resp) => {
       const body = await resp.text();
-      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText);
+      if (!resp.ok) throw errAPI(resp.status, body || resp.statusText, this._responseContext(resp, opts));
       return body;
-    });
+    }), { stateful });
   }
 
   // Explicit opt-in; ordinary SDK methods remain unbatched.
@@ -421,10 +682,14 @@ export class SDKClient {
   }
 
   async list(table, params = {}, opts = {}) {
-    const query = tableReadParams(params, this).toString();
-    const endpoint = `${this.baseURL}/api/now/table/${table}${query ? '?' + query : ''}`;
+    const query = tableReadParams(params, this);
+    // X-Total-Count is read only when the caller asks for responseMetadata;
+    // otherwise skip the platform's select count(*).
+    if (opts.responseMetadata) query.delete('sysparm_no_count');
+    const queryString = query.toString();
+    const endpoint = `${this.baseURL}/api/now/table/${table}${queryString ? '?' + queryString : ''}`;
     const result = await this.request(endpoint, { method: 'GET', ...opts });
-    return result?.result || [];
+    return withoutPasswordHash(result?.result || [], query);
   }
 
   // Strict Table API seam. `list` stays best-effort for legacy callers, but a
@@ -432,21 +697,23 @@ export class SDKClient {
   // table. Capture paths use this so an unexpected body becomes an unavailable
   // source instead of a complete-looking empty inventory.
   async listStrict(table, params = {}, opts = {}) {
-    const query = tableReadParams(params, this).toString();
-    const endpoint = `${this.baseURL}/api/now/table/${table}${query ? '?' + query : ''}`;
+    const query = tableReadParams(params, this);
+    if (opts.responseMetadata) query.delete('sysparm_no_count');
+    const queryString = query.toString();
+    const endpoint = `${this.baseURL}/api/now/table/${table}${queryString ? '?' + queryString : ''}`;
     const response = await this.request(endpoint, { method: 'GET', ...opts });
     if (!response || typeof response !== 'object' || !Array.isArray(response.result)) {
       const error = new Error(`Malformed table response for ${table}: expected a JSON envelope with a result array`);
       error.code = 'malformed_response';
       throw error;
     }
-    return response.result;
+    return withoutPasswordHash(response.result, query);
   }
 
   async get(table, sysID) {
     const endpoint = `${this.baseURL}/api/now/table/${table}/${sysID}`;
     const result = await this.request(endpoint, { method: 'GET' });
-    return result?.result || null;
+    return withoutPasswordHash(result?.result || null);
   }
 
   async _guardTableMutation(table, id, data) {
@@ -464,7 +731,8 @@ export class SDKClient {
       method: 'POST',
       body: JSON.stringify(data),
     });
-    return result?.result || null;
+    if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
+    return withoutPasswordHash(result?.result || null);
   }
 
   async update(table, sysID, data) {
@@ -474,13 +742,15 @@ export class SDKClient {
       method: 'PUT',
       body: JSON.stringify(data),
     });
-    return result?.result || null;
+    if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
+    return withoutPasswordHash(result?.result || null);
   }
 
   async delete(table, sysID) {
     await this._guardTableMutation(table, sysID);
     const endpoint = `${this.baseURL}/api/now/table/${table}/${sysID}`;
     await this.request(endpoint, { method: 'DELETE' });
+    if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
   }
 
   // Flow Designer actions use full Process Flow documents, not table CRUD.
@@ -516,7 +786,7 @@ export class SDKClient {
     const endpoint = `${this.baseURL}/api/now/attachment/${sysID}/file`;
     const resp = await this._fetchWithAuth(endpoint, { method: 'GET', headers: { Accept: 'application/octet-stream' } });
     if (!resp.ok) {
-      throw errAPI(resp.status, String(resp.statusText));
+      throw errAPI(resp.status, String(resp.statusText), this._responseContext(resp));
     }
     const buf = Buffer.from(await resp.arrayBuffer());
     return buf;
@@ -863,6 +1133,26 @@ export class SDKClient {
       ...(options.timeout ? { timeout: options.timeout } : {}),
     });
     const stats = result?.result?.stats;
+    if (options.strict === true) {
+      const invalid = () => Object.assign(new Error(`Invalid aggregate count response for ${table}`), {
+        code: 'invalid_aggregate_count',
+      });
+      let map = stats;
+      if (typeof map === 'string') {
+        try { map = JSON.parse(map); } catch { throw invalid(); }
+      }
+      if (!map || typeof map !== 'object' || Array.isArray(map)) throw invalid();
+      // Preserve the direct and nested Stats shapes the forgiving path accepts.
+      const candidates = Object.hasOwn(map, 'count')
+        ? [map.count]
+        : Object.values(map).filter(value => value && typeof value === 'object' && Object.hasOwn(value, 'count')).map(value => value.count);
+      if (candidates.length !== 1) throw invalid();
+      const value = candidates[0];
+      if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) throw invalid();
+      const count = Number(value);
+      if (!Number.isSafeInteger(count) || count < 0) throw invalid();
+      return count;
+    }
     if (!stats) return 0;
 
     let statsMap = stats;
@@ -991,8 +1281,8 @@ export class SDKClient {
     const cookies = await this._warmSession();
     const formURL = `${this.baseURL}/upload.do?sysparm_target=sys_remote_update_set`;
     const html = await this.rawRequest(formURL, { method: 'GET', headers: cookies ? { Cookie: cookies } : {} });
-    const csrf = html.match(/name=["']sysparm_ck["'][^>]*value=["']([^"']+)["']/i)?.[1];
-    if (!csrf || !/action=["']\/sys_upload\.do["']/i.test(html) || !/name=["']attachFile["']/i.test(html)) {
+    const csrf = parseUploadFormCSRF(html);
+    if (!csrf) {
       throw errUsage('The native XML upload form is unavailable; no XML was uploaded. Check admin access and session authentication.');
     }
     const form = new FormData();
@@ -1093,6 +1383,27 @@ export class SDKClient {
     return commitRetrievedUpdateSet(this, sysID, opts);
   }
 
+  /**
+   * Retrieve a completed update set from a configured remote instance through
+   * the CICD Update Set API and wait for its progress tracker. The retrieved
+   * copy is left in place (`cleanup_retrieved` false) and is not previewed.
+   * @param {{updateSetId: string, updateSourceId: string}} ids
+   * @param {{timeoutMs?: number, pollMs?: number}} [opts]
+   */
+  async retrieveUpdateSet({ updateSetId, updateSourceId }, opts = {}) {
+    return retrieveRemoteUpdateSet(this, { updateSetId, updateSourceId, ...opts });
+  }
+
+  /**
+   * Commit several retrieved update sets in one ordered CICD request and wait
+   * for its progress tracker. `force_commit` stays false.
+   * @param {string[]} sysIDs - sys_remote_update_set sys_ids in commit order
+   * @param {{timeoutMs?: number, pollMs?: number}} [opts]
+   */
+  async commitUpdateSets(sysIDs, opts = {}) {
+    return commitRetrievedUpdateSets(this, sysIDs, opts);
+  }
+
   /** Read sys_update_preview_problem rows for a retrieved update set. */
   async listUpdateSetPreviewProblems(sysID, opts = {}) {
     return listPreviewProblems(this, sysID, opts);
@@ -1113,9 +1424,26 @@ export class SDKClient {
    *   - quotaManagedTransaction (default true) → quota_managed_transaction
    *   - sandbox (default false) → sandbox (KittyScript, single expression)
    *   - scriptlet (default false) → scriptlet
+   *   - timeout (ms), timeoutFlag (the caller's flag, for the error's advice)
+   *     and signal (AbortSignal): when either stops the wait, the script is
+   *     cancelled on the instance through cancel_my_transaction.do in the same
+   *     session, and the error says whether the platform confirmed it
+   *     (error.cancel.status). A caller that passes no timeout waits
+   *     BACKGROUND_SCRIPT_TIMEOUT (300s), not the REST client timeout: the 60s
+   *     quota rule governs REST transactions, while the platform only ends a
+   *     runaway /sys.scripts.do script after four hours, so the REST default
+   *     would cancel legitimate loads. Every caller gets the cancel.
+   *   - finished (RegExp): what the script prints when it completes. When the
+   *     output matches, errors the platform logged on the way do not throw;
+   *     the caller reports them.
    * @returns {Promise<string>} The script's output text
    */
   async executeScript(script, scope, opts = {}) {
+    return (await this.runBackgroundScript(script, scope, opts)).output;
+  }
+
+  /** executeScript, also returning the sys_script_execution_history id the page links to (null when absent). */
+  async runBackgroundScript(script, scope, opts = {}) {
     // Step 1: Warm up the session by hitting any REST API — this makes
     // ServiceNow issue session cookies for subsequent UI page requests.
     // We capture cookies to forward them (Node.js fetch() has no built-in cookie jar).
@@ -1136,19 +1464,39 @@ export class SDKClient {
       scriptlet: opts.scriptlet,
     });
 
-    const html = await this.rawRequest(endpoint, {
+    // Every background script goes through the cancellable path. The platform
+    // only cancels a runaway script after four hours, so leaving one running
+    // while jsn reports a timeout lets a rerun apply the same work twice.
+    // Background scripts get their own default: the 60s REST quota does not
+    // bound /sys.scripts.do, so using it here would cancel work that would finish.
+    const timeout = opts.timeout || BACKGROUND_SCRIPT_TIMEOUT;
+    if (opts.signal?.aborted) throw new AppError('interrupted', 'Interrupted before the background script was sent; nothing ran on the instance.');
+    // A cancellable request outlives the deadline so it can carry the platform's answer to a cancel.
+    const run = this.rawRequest(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         ...(cookies ? { Cookie: cookies } : {}),
       },
       body: formBody.toString(),
+      timeout: timeout + SCRIPT_CANCEL_WAIT,
     });
+    const stop = await stopReason(run, timeout, opts.signal);
+    if (stop) throw scriptStoppedError(stop, timeout, await this._cancelScript(cookies, run), opts.timeoutFlag);
 
+    // The response body is needed twice: for the output and for the execution id.
+    const html = await run;
     const output = this._extractScriptOutput(html);
+    const execution_id = html.match(/sys_script_execution_history\.do\?sys_id=([0-9a-f]{32})/)?.[1] || null;
+    // The platform ended it (transaction quota, or an admin's kill) before it finished.
+    // A rollback context is recorded unless turned off (the form's default); a sandbox run writes nothing.
+    const recorded = opts.rollback !== false && !opts.sandbox;
+    if (cancelledByPlatform(output)) throw scriptFailedError(`Background script was cancelled on the instance before it finished: ${output}`, output, execution_id, recorded);
     const scriptError = detectScriptError(output);
-    if (scriptError) throw new Error(`Background script failed: ${scriptError}`);
-    return output;
+    // opts.finished: the script printed this when it completed, so a logged error it ran past (a user criteria script that threw) is the caller's to report.
+    // A script that did not compile never ran, so it has nothing to roll back.
+    if (scriptError && !opts.finished?.test(output)) throw scriptFailedError(`Background script failed: ${scriptError}\nScript output:\n${output}`, output, execution_id, recorded && !/^(?:Script compilation error|Javascript compiler exception):/.test(scriptError));
+    return { output, execution_id };
   }
 
   /**
@@ -1204,30 +1552,37 @@ export class SDKClient {
 
   /**
    * Fetch catalog variables for a request item (RITM).
+   * sc_item_option has no request_item column; answers link to the RITM through sc_item_option_mtom.
    * @param {string} ritmSysID - Sys ID of the request item
-   * @returns {Promise<Array<{question: string, value: string}>>}
+   * @param {number} [limit=100] - Most answers to return; one more is read to detect truncation
+   * @returns {Promise<{variables: Array<{question: string, value: string}>, truncated: boolean}>}
    */
-  async fetchCatalogVariables(ritmSysID) {
+  async fetchCatalogVariables(ritmSysID, limit = 100) {
     const params = new URLSearchParams();
     params.set('sysparm_display_value', 'all');
-    params.set('sysparm_fields', 'item_option_new,value');
-    params.set('sysparm_query', `request_item=${ritmSysID}`);
-    params.set('sysparm_limit', '100');
+    params.set('sysparm_fields', 'request_item,sc_item_option.item_option_new,sc_item_option.value,sc_item_option.item_option_new.variable_set.type');
+    params.set('sysparm_query', `request_item=${ritmSysID}^ORDERBYsc_item_option.order`);
+    params.set('sysparm_limit', String(limit + 1));
 
-    const optRecords = await this.list('sc_item_option', params);
+    const links = await this.listStrict('sc_item_option_mtom', params);
     const variables = [];
 
-    for (const opt of optRecords) {
+    for (const link of links.slice(0, limit)) {
+      if (link?.request_item?.value !== ritmSysID) throw new Error(`sc_item_option_mtom returned an answer for another requested item (${link?.request_item?.value || 'none'}), so the RITM filter was not applied`);
+      // Multi-row set columns also get an empty answer here; fetchMultiRowVariables reads their rows.
+      if (link['sc_item_option.item_option_new.variable_set.type']?.value === 'one_to_many') continue;
+      const questionField = link['sc_item_option.item_option_new'];
+      const valueField = link['sc_item_option.value'];
       let question = '';
-      if (opt.item_option_new && typeof opt.item_option_new === 'object') {
-        question = opt.item_option_new.display_value || '';
+      if (questionField && typeof questionField === 'object') {
+        question = questionField.display_value || '';
       }
 
       let value = '';
-      if (opt.value && typeof opt.value === 'object') {
-        value = opt.value.display_value || opt.value.value || '';
-      } else if (typeof opt.value === 'string') {
-        value = opt.value;
+      if (valueField && typeof valueField === 'object') {
+        value = valueField.display_value || valueField.value || '';
+      } else if (typeof valueField === 'string') {
+        value = valueField;
       }
 
       if (question) {
@@ -1235,7 +1590,33 @@ export class SDKClient {
       }
     }
 
-    return variables;
+    return { variables, truncated: links.length > limit };
+  }
+
+  /**
+   * Fetch multi-row variable set answers for a request item, grouped by set, then row.
+   * @param {string} ritmSysID - Sys ID of the request item
+   * @param {number} [limit=500] - Most answers (cells) to return; one more is read to detect truncation
+   * @returns {Promise<{sets: Array<{set: string, rows: Array<Array<{question: string, value: string}>>}>, truncated: boolean}>}
+   */
+  async fetchMultiRowVariables(ritmSysID, limit = 500) {
+    const params = new URLSearchParams();
+    params.set('sysparm_display_value', 'all');
+    params.set('sysparm_fields', 'parent_id,variable_set,row_index,item_option_new,value');
+    params.set('sysparm_query', `parent_id=${ritmSysID}^parent_table_name=sc_req_item^ORDERBYvariable_set^ORDERBYrow_index^ORDERBYitem_option_new.order`);
+    params.set('sysparm_limit', String(limit + 1));
+
+    const answers = await this.listStrict('sc_multi_row_question_answer', params);
+    const sets = new Map();
+    for (const answer of answers.slice(0, limit)) {
+      if (answer?.parent_id?.value !== ritmSysID) throw new Error(`sc_multi_row_question_answer returned an answer for another record (${answer?.parent_id?.value || 'none'}), so the RITM filter was not applied`);
+      const setID = answer.variable_set?.value || '';
+      if (!sets.has(setID)) sets.set(setID, { set: answer.variable_set?.display_value || setID, rows: new Map() });
+      const rows = sets.get(setID).rows, rowID = answer.row_index?.value ?? '';
+      if (!rows.has(rowID)) rows.set(rowID, []);
+      rows.get(rowID).push({ question: answer.item_option_new?.display_value || '', value: answer.value?.display_value || answer.value?.value || '' });
+    }
+    return { sets: [...sets.values()].map(({ set, rows }) => ({ set, rows: [...rows.values()] })), truncated: answers.length > limit };
   }
 
   /**
@@ -1273,11 +1654,11 @@ export class SDKClient {
       'Use a browser-session (gck) profile: jsn auth login --browser');
   }
 
-  async _warmSession() {
+  async _warmSession({ fresh = false } = {}) {
     if (this._sessionFailure) throw this._sessionFailure;
     if (this.oauthCookies) return this.oauthCookies;
     if (!this._sessionPromise) {
-      this._sessionPromise = this._initializeSession().catch(error => {
+      this._sessionPromise = (fresh ? this._initializeSession() : this._restoreOrInitializeSession()).catch(error => {
         if (isTerminalAuthError(error)) this._sessionFailure = error;
         throw error;
       }).finally(() => {
@@ -1287,34 +1668,126 @@ export class SDKClient {
     return this._sessionPromise;
   }
 
+  /**
+   * Reuse a short-lived session from a previous command when the selected
+   * credential backend has one for this exact identity and credential material.
+   * A miss or an unreadable cache falls through to a normal sign-in.
+   */
+  async _restoreOrInitializeSession() {
+    if (!this.sessionCache) return this._initializeSession();
+    let creds;
+    try { creds = await this.authProvider.getCredentials(); } catch { return this._initializeSession(); }
+    if (creds) {
+      let cached = null;
+      try { cached = this.sessionCache.load(creds) || null; } catch { /* miss */ }
+      if (cached) {
+        this.oauthCookies = cached.cookies;
+        this.sessionUserToken = cached.userToken;
+        this._sessionAuthenticated = true;
+        this._sessionFromCache = true;
+        return cached.cookies;
+      }
+    }
+    return this._initializeSession();
+  }
+
+  /** Persist a proven session through the selected credential backend. */
+  _persistSession(creds, cookies) {
+    // A session opened by answering an MFA challenge is deliberately not kept
+    // across processes: the next command must not silently inherit it.
+    if (!this.sessionCache || !creds || this._mfaRecognized) return null;
+    try {
+      return this.sessionCache.save(creds, { cookies, userToken: this.sessionUserToken });
+    } catch { return null; }
+  }
+
+  /**
+   * Prove the OAuth-bootstrapped cookies and user token belong to an
+   * authenticated user before writing them to a cross-process cache. A token
+   * the instance does not accept can still mint guest cookies and a token
+   * header; saving those would make a later command anonymously reuse them.
+   * This probe only gates persistence; it does not change the in-process
+   * session policy.
+   */
+  async _oauthSessionIsAuthenticated() {
+    if (!this.sessionCache || !this.oauthCookies || !this.sessionUserToken) return false;
+    const params = new URLSearchParams({
+      sysparm_query: 'user_name=javascript:gs.getUserName()',
+      sysparm_fields: 'user_name', sysparm_limit: '1', sysparm_display_value: 'false',
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeout);
+    try {
+      const response = await fetch(new Request(`${this.baseURL}/api/now/table/sys_user?${params}`, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          Cookie: this.oauthCookies,
+          'X-UserToken': this.sessionUserToken,
+        },
+      }));
+      if (!response.ok) return false;
+      const payload = await response.json().catch(() => null);
+      const record = Array.isArray(payload?.result) ? payload.result[0] : null;
+      const field = record?.user_name;
+      const verified = field && typeof field === 'object' ? (field.value ?? field.display_value) : field;
+      if (!verified || String(verified).toLowerCase() === 'guest') return false;
+      if (this.username && String(verified) !== String(this.username)) return false;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async _initializeSession() {
     assertCredentialTransport(this.baseURL);
+    this._sessionFromCache = false;
     let challenged = false;
     try {
       const creds = await this.authProvider.getCredentials();
       if (creds.auth_method === 'oauth') {
         const cookieJar = new Map();
         const login = `${this.baseURL}/angular.do?sysparm_type=get_user`;
-        collectSetCookies(cookieJar, await fetch(new Request(login, { method: 'POST', redirect: 'error' })));
-        const scopeEndpoint = `${this.baseURL}/api/now/table/sys_scope?sysparm_fields=sys_id%2Csys_class_name&sysparm_limit=1`;
-        collectSetCookies(cookieJar, await this._fetchWithAuth(scopeEndpoint, {
-          method: 'GET',
-          headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
-        }));
-        const finalLogin = await fetch(new Request(login, {
-          redirect: 'error',
-          method: 'POST',
-          headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
-        }));
-        collectSetCookies(cookieJar, finalLogin);
-        this.sessionUserToken = finalLogin.headers.get('x-usertoken-response') || '';
+        // One request opens the session: get_user carrying the access token
+        // answers with the session cookies and the user token together. The
+        // 401 status is expected on a healthy instance and the token arrives in
+        // the header regardless, so only a missing token counts as failure.
+        // The unauthenticated seed post and the sys_scope read are gone.
+        const single = await this._fetchWithAuth(login, { method: 'POST' });
+        collectSetCookies(cookieJar, single);
+        this.sessionUserToken = single.headers.get('x-usertoken-response') || '';
+        await single.body?.cancel?.();
+        if (!this.sessionUserToken) {
+          // Fallback for an instance that answers the single call without a
+          // token: sign the session in with an authenticated read, then ask
+          // for the token again. Same sequence as before, minus the seed.
+          const scopeEndpoint = `${this.baseURL}/api/now/table/sys_scope?sysparm_fields=sys_id%2Csys_class_name&sysparm_limit=1`;
+          collectSetCookies(cookieJar, await this._fetchWithAuth(scopeEndpoint, {
+            method: 'GET',
+            headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
+          }));
+          const finalLogin = await fetch(new Request(login, {
+            redirect: 'error',
+            method: 'POST',
+            headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
+          }));
+          collectSetCookies(cookieJar, finalLogin);
+          this.sessionUserToken = finalLogin.headers.get('x-usertoken-response') || '';
+        }
         const cookies = serializeCookies(cookieJar);
         this.oauthCookies = cookies;
+        if (cookies && this.sessionUserToken && await this._oauthSessionIsAuthenticated()) {
+          this._persistSession(creds, cookies);
+        }
         return cookies;
       }
       const endpoint = `${this.baseURL}/angular.do`;
       const cookieJar = new Map();
-      const loginStatus = await this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
+      const loginResult = await this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -1323,8 +1796,11 @@ export class SDKClient {
           user_name: creds.username,
           user_password: creds.password,
         }).toString(),
-      }, cookieJar, async response => parseLoginStatus(await response.text()));
-      challenged = loginStatus?.status === 'mfa_code_required';
+      }, cookieJar, async response => ({
+        ...parseLoginStatus(await response.text()),
+        headerToken: response.headers.get('x-usertoken-response') || '',
+      }));
+      challenged = loginResult?.status === 'mfa_code_required';
       if (challenged) {
         this._mfaRecognized = true;
         const token = await this._completeMfaChallenge(cookieJar, creds.username);
@@ -1334,6 +1810,19 @@ export class SDKClient {
         return this.oauthCookies;
       }
       if (this._mfaRecognized) throw errMfaRejected();
+      // The sign-in POST already returns the authenticated session token, so
+      // no get_user round trip is needed to reach a real session. Only a
+      // response that proves nothing falls back to the historical get_user
+      // probe (and then, if that yields no token, to Basic headers).
+      const sessionToken = loginSessionToken(loginResult, loginResult?.headerToken);
+      const loginCookies = serializeCookies(cookieJar);
+      if (sessionToken && loginCookies) {
+        this.sessionUserToken = sessionToken;
+        this._sessionAuthenticated = true;
+        this.oauthCookies = loginCookies;
+        this._persistSession(creds, loginCookies);
+        return this.oauthCookies;
+      }
       const refreshResp = await this._fetchWithAuth(`${endpoint}?sysparm_type=get_user`, {
         method: 'POST',
         headers: serializeCookies(cookieJar) ? { Cookie: serializeCookies(cookieJar) } : {},
@@ -1342,6 +1831,9 @@ export class SDKClient {
       this.sessionUserToken = refreshResp.headers.get('x-usertoken-response') || '';
       const cookies = serializeCookies(cookieJar);
       this.oauthCookies = cookies;
+      // Only a login response that proved success is safe to reuse; a guest
+      // bootstrap is not a session for this identity.
+      if (this._sessionAuthenticated && cookies && this.sessionUserToken) this._persistSession(creds, cookies);
       return cookies;
     } catch (error) {
       if (challenged || this._mfaRecognized) throw isTerminalAuthError(error) ? error : errMfaRejected();
@@ -1428,6 +1920,28 @@ export class SDKClient {
     throw errMfaRejected();
   }
 
+  // One cancel_my_transaction.do in the script's session, as the UI's cancel does.
+  // Only the script's own request ending with the platform's cancellation line
+  // confirms it; an acknowledgement alone is not confirmation.
+  async _cancelScript(cookies, run) {
+    let message;
+    try {
+      const xml = await this.rawRequest(`${this.baseURL}/cancel_my_transaction.do?sysparm_output=xml`, {
+        method: 'GET', headers: cookies ? { Cookie: cookies } : {},
+      });
+      message = /<message text="([^"]*)"/.exec(xml)?.[1]?.trim();
+      if (!message) throw new Error('the instance gave no cancel message');
+    } catch (error) {
+      return { status: 'failed', message: error.message };
+    }
+    // The wait for the platform's answer is bounded on its own, whatever --timeout is. It holds the process open
+    // itself: if the script's request is left pending with nothing open, Node would exit 0 with no output.
+    let timer;
+    const answer = new Promise(resolve => { timer = setTimeout(resolve, SCRIPT_CANCEL_WAIT, ''); });
+    const output = this._extractScriptOutput(await Promise.race([run.catch(() => ''), answer]).finally(() => clearTimeout(timer)));
+    return { status: cancelledByPlatform(output) ? 'cancelled' : 'not_confirmed', message, output };
+  }
+
   async _getScriptsPageCSRF(cookies) {
     const endpoint = `${this.baseURL}/sys.scripts.do`;
     const html = await this.rawRequest(endpoint, {
@@ -1476,7 +1990,8 @@ export class SDKClient {
     out = out.replace(/<[^>]+>/g, '');
 
     // Clean up: decode HTML entities, trim lines
-    out = out.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
+    // &amp; last, so a printed "&lt;" (sent as "&amp;lt;") stays "&lt;".
+    out = out.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 
     // Trim each line and remove empty lines
     const lines = out.split('\n').map(l => l.trim()).filter(l => l.length > 0);
@@ -1485,8 +2000,19 @@ export class SDKClient {
 }
 
 function detectScriptError(output) {
-  const lines = String(output || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const errorLine = lines.find(line => /(?:ReferenceError|TypeError|RhinoEcmaError|Script execution error|undefined is not a function|is not defined)/i.test(line));
+  const text = String(output || '');
+  // The KittyScript evaluator (`eval --sandbox`) reports a rejected expression
+  // in the output stream, never as an HTTP error: "KittyScript validation
+  // failed for null.null.script with error: Access to GlideRecord.insert is not
+  // allowed", followed by a Java stack trace. Returning that as success made a
+  // sandbox run that evaluated nothing look like a pass.
+  const kitty = text.match(/KittyScript validation failed[^\n]*?with error:\s*([^\n]+)/i)
+    || text.match(/Evaluator\.evaluateString\(\) problem:\s*([^\n]+)/i);
+  if (kitty) return `KittyScript: ${kitty[1].replace(/:\s*com\.[\s\S]*$/, '').trim()}`;
+  // Only the platform's own error lines start a line; everything a script prints carries its source ("*** Script: "),
+  // so a finished script that prints a syslog message mentioning TypeError is not a failure.
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const errorLine = lines.find(line => /^(?:Script (?:execution|compilation) error:|Javascript compiler exception:|Evaluator: (?:com|org)\.[\w.$]+(?:Error|Exception)\b)/.test(line));
   return errorLine || '';
 }
 
@@ -1554,6 +2080,9 @@ function extractPayloadData(inspection, payload) {
       const value = getStringField(input, 'value');
       if (name === 'table' && value) inspection.version.trigger_table = value;
       if (name === 'time' && value) inspection.version.trigger_time = value;
+      // Stored '' and '^EQ' stay as they are; a value that cannot be read leaves no field.
+      const condition = input.value?.value ?? input.value;
+      if (name === 'condition' && typeof condition === 'string') inspection.version.trigger_condition = condition;
     }
   }
 }

@@ -36,6 +36,68 @@ describe('local CLI adapter', () => {
     assert.match(failures[0], /--name/);
   });
 
+  it('keeps a parent option marked global: false out of its subcommands', async () => {
+    const seen = [], failures = [];
+    const parent = (argv) => yargs(argv).command({
+      command: 'transactions', builder: (y) => y.option('query', { type: 'string', global: false })
+        .command({ command: 'active', builder: (y) => y.strict().option('user', { type: 'string' }), handler: (argv) => seen.push(argv) }),
+      handler: (argv) => seen.push(argv),
+    }).fail((msg) => failures.push(msg));
+    await parent(['transactions', '--query', 'type=rest']).parse();
+    assert.equal(seen[0].query, 'type=rest');
+    await parent(['transactions', 'active', '--query', 'type=rest']).parse();
+    assert.equal(seen.length, 1);
+    assert.match(failures[0], /Unknown option: --query/);
+  });
+
+  describe('strictOptions', () => {
+    const run = async (args, setup = cli => cli.strictOptions()) => {
+      const seen = [], failures = [];
+      await setup(yargs(args).option('json', { type: 'boolean' })).command({
+        command: 'groups [subcommand]', builder: (y) => y.option('scope', { type: 'string' }).option('limit', { type: 'number', global: false })
+          .command({ command: 'list [name]', builder: (y) => y.option('columns', { type: 'string', alias: 'c' }).option('old', { type: 'string', hidden: true }), handler: (argv) => seen.push(argv) })
+          .command({ command: 'sync', builder: (y) => y.strict(), handler: (argv) => seen.push(argv) })
+          .command({ command: 'legacy', hidden: true, handler: (argv) => seen.push(argv) })
+          .command({ command: '<name> logs', handler: (argv) => seen.push(argv) }),
+        handler: (argv) => seen.push(argv),
+      }).command({
+        command: 'audit <table>', defaultPositionals: true, handler: (argv) => seen.push(argv),
+        builder: (y) => y.option('field', { type: 'string' }).command({ command: 'enable <table>', handler: (argv) => seen.push(argv) }),
+      }).command({ command: 'version', handler: (argv) => seen.push(argv) }).fail((msg) => failures.push(msg)).parse();
+      return { seen, failures };
+    };
+
+    it('refuses an undeclared option as typed, names what the command itself takes, and runs nothing', async () => {
+      for (const [args, failure] of [
+        [['groups', 'list', '--group', 'x'], 'Unknown option: --group. This command takes [name], --columns.'],
+        [['groups', 'list', '--group=x', '--json'], 'Unknown option: --group. This command takes [name], --columns.'],
+        [['groups', 'list', '-z'], 'Unknown option: -z. This command takes [name], --columns.'],
+        [['groups', 'list', '--no-group'], 'Unknown option: --no-group. This command takes [name], --columns.'],
+        [['groups', '--group', 'x'], 'Unknown option: --group. This command takes list, sync, --scope, --limit.'],
+        [['audit', 'x', '--group', 'x'], 'Unknown option: --group. This command takes <table>, enable, --field.'],
+        [['version', '--group', 'x'], 'Unknown option: --group'],
+        [['--group', 'x'], 'Unknown option: --group. This command takes groups, audit, version, --json.'],
+        [['version', '-q', 'x'], 'Option -q (--query) is not supported by this command.'],
+      ]) assert.deepEqual(await run(args), { seen: [], failures: [failure] }, args.join(' '));
+    });
+
+    it('accepts declared options, --yes and --no-skill-check, and keeps --yes refused where a command is strict', async () => {
+      for (const args of [['groups', 'list', '--scope', 'x', '-c', 'name', '--old', 'x', '--json'], ['groups', 'list', '--yes'], ['groups', 'list', '--no-skill-check']]) {
+        const { seen, failures } = await run(args);
+        assert.deepEqual([seen.length, failures], [1, []], args.join(' '));
+      }
+      assert.deepEqual(await run(['groups', 'sync', '--yes']), { seen: [], failures: ['Unknown option: --yes'] });
+    });
+
+    it('stays off until asked for, and never fails the tolerant global parse', async () => {
+      for (const setup of [cli => cli, cli => cli.strictOptions(false)]) {
+        assert.equal((await run(['groups', 'list', '--group', 'x'], setup)).seen.length, 1);
+      }
+      const values = yargs([]).option('json', { type: 'boolean' }).strictOptions().command({ command: 'groups' }).parseGlobalOptions(['groups', '--group', 'x', '--json']);
+      assert.equal(values.json, true);
+    });
+  });
+
   it('preserves repeated array options as a flat array', async () => {
     let seen;
     await yargs(['catalogitems', 'create', '--name', 'Laptop', '--variable', 'model:string:Model', '-v', 'serial:string:Serial'])

@@ -19,17 +19,17 @@ echo ""
 
 # 3. List active business rules on incident table
 echo "3. Active Business Rules on Incident:"
-jsn rules list --query "collection=incident^active=true" --limit 10
+jsn rules list --table incident --query "active=true" --limit 10
 echo ""
 
 # 3b. List client scripts on incident table
 echo "3b. Client Scripts on Incident:"
-jsn clientscripts list --query "table_name=incident^active=true" --limit 10
+jsn clientscripts list --table incident --query "active=true" --limit 10
 echo ""
 
 # 3c. List UI actions on incident table
 echo "3c. UI Actions on Incident:"
-jsn uiactions list --query "table=incident^active=true" --limit 10
+jsn uiactions list --table incident --query "active=true" --limit 10
 echo ""
 
 # 4. List in-progress update sets
@@ -59,12 +59,12 @@ echo ""
 
 # 8. List table columns
 echo "8. Incident Table Columns:"
-jsn columns --table incident --limit 20
+jsn columns list --table incident --limit 20
 echo ""
 
 # 9. Query system logs
 echo "9. Recent Errors:"
-jsn logs list --level error --limit 10
+jsn logs list --query level=2 --limit 10
 echo ""
 
 # 10. List ACLs for incident table

@@ -66,6 +66,7 @@ const CORE_COMMANDS = [
   { name: 'requests', alias: 'req', desc: 'Manage service catalog requests' },
   { name: 'tasks', alias: 'task', desc: 'Manage catalog tasks' },
   { name: 'tickets', desc: 'Query generic tickets' },
+  { name: 'slas', desc: 'SLA definitions and task SLAs (read-only)' },
   { name: 'approvals', desc: 'Approval requests (list, approve, reject, submit, history)' },
 ];
 
@@ -76,6 +77,7 @@ const AUTOMATION_COMMANDS = [
   { name: 'scriptactions', desc: 'Script actions' },
   { name: 'scheduledjobs', desc: 'Scheduled jobs' },
   { name: 'triggers', desc: 'Event triggers' },
+  { name: 'events', desc: 'Event log, backlog and reprocessing' },
   { name: 'asyncrules', desc: 'Asynchronous business rules' },
 
   { divider: '── In Memory ──' },
@@ -88,19 +90,24 @@ const AUTOMATION_COMMANDS = [
   { name: 'email', desc: 'Inbound email actions' },
 
   { divider: '── Outbound ──' },
+  { name: 'notifications', alias: 'notification', desc: 'Outbound email notifications: list, show, why and preview (read-only; preview simulates)' },
   { name: 'restmessage', alias: 'rm', desc: 'REST Messages (sys_rest_message)' },
   { name: 'soapmessages', desc: 'SOAP Messages' },
 ];
 
 const ACCESS_COMMANDS = [
+  { name: 'access-analyzer', desc: 'Saved access analysis evidence, or a live access check (read-only)' },
   { name: 'acls', alias: 'acl', desc: 'Access controls' },
   { name: 'b4rules', alias: 'b4r', desc: 'Before-query business rules (see also Automation)' },
   { name: 'roles', alias: 'role', desc: 'Roles' },
   { name: 'privileges', alias: 'priv', desc: 'Scope privileges' },
+  { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items)' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
+  { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
   { name: 'groupmembers', alias: 'gm', desc: 'Group memberships' },
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
+  { name: 'userroles', alias: 'ur', desc: 'Direct user roles' },
   { name: 'users', alias: 'user', desc: 'Manage users' },
 ];
 
@@ -129,6 +136,7 @@ const UX_COMMANDS = [
   { name: 'uxscripts', alias: 'ux', desc: 'UX source scripts' },
   { name: 'uxlists', desc: 'Workspace lists (sys_ux_list)' },
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
+  { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
@@ -139,6 +147,7 @@ const DATA_COMMANDS = [
   { divider: '── DB Schema ──' },
   { name: 'tables', alias: 't', desc: 'Table definitions' },
   { name: 'columns', alias: 'col', desc: 'Column definitions' },
+  { name: 'choices', desc: "A field's choices (sys_choice) and their update names" },
   { name: 'relationships', alias: 'rel', desc: 'Table relationships' },
   { name: 'cmdb', desc: 'CMDB: CI lookup and relationship traversal (read-only)' },
 
@@ -149,13 +158,15 @@ const DATA_COMMANDS = [
   { name: 'properties', alias: 'prop', desc: 'System properties' },
 
   { name: 'records', desc: 'Generic Table API (any table)' },
-  { name: 'transactions', desc: 'Client transaction timings' },
+  { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];
 
 const CONFIG_COMMANDS = [
   { name: 'setup', desc: 'Set up and manage instances (interactive: add, switch, remove, modify)' },
+  { name: 'preferences', desc: 'Workflow preferences (operations, testing guidance, update-set naming)' },
   { name: 'auth', desc: 'Authentication (login, refresh, status)' },
+  { name: 'elevate', desc: 'Elevated roles such as security_admin (list, enable, disable)' },
   { name: 'updatesets', desc: 'Update sets (set, create, export)' },
   { name: 'scopes', desc: 'Application scopes' },
   { name: 'domains', desc: 'Domains (domain separation)' },
@@ -165,14 +176,16 @@ const CONFIG_COMMANDS = [
 
 const DEVELOPER_COMMANDS = [
   { name: 'scan', desc: 'Instance Scan checks, suites, explicit targets, progress and findings' },
-  { name: 'atf', desc: 'Automated Test Framework (list, suites, run, results)' },
+  { name: 'atf', desc: 'Automated Test Framework (list, suites, run, results, steps)' },
   { name: 'eval', desc: 'Run server-side JavaScript' },
+  { name: 'fixscripts', alias: 'fixscript', desc: 'Fix scripts (sys_script_fix)' },
   { name: 'rest', desc: 'Raw REST API calls' },
   { name: 'graphql', desc: 'GraphQL queries' },
   { name: 'codesearch', desc: 'Search code across ServiceNow artifacts' },
   { name: 'docs', desc: 'Local ServiceNow documentation search' },
+  { name: 'document', desc: 'Read-only instance configuration documentation' },
   { name: 'diff', desc: 'Compare records across configured profiles' },
-  { name: 'perf', desc: 'Read-only performance capture and comparison' },
+  { name: 'perf', desc: 'Read-only performance capture, comparison and slow patterns' },
   { name: 'skill', desc: 'AI agent skill file (show, fetch, install)' },
   { name: 'version', desc: 'Version info (--check for npm updates)' },
 ];
@@ -276,7 +289,7 @@ function renderConciseHelp(config, registry, width) {
     `\nCOMMON COMMANDS\n${renderRows(common.map((command) => ({ label: command.name, description: command.desc })), { width, indent: 2 })}`,
     '',
     'ALL COMMANDS BY GROUP',
-    ...wrapText('names only; jsn --all-commands --help has descriptions and flags', { width }),
+    ...wrapText('jsn --all-commands --help for details', { width }),
     renderRows(groups, { width, indent: 2 }),
     '',
     'EXAMPLES',

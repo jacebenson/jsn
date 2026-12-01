@@ -228,7 +228,7 @@ mutation testing.
 | `test/perf-command.test.js` | Keep five output cases (lines 81–168): capture/list/show/compare/top produce different envelopes and data. The existing 1.1s wait prevents timestamp-derived fixture ID collision; changing that requires separate fixture design. |
 | `test/records-rest-help.test.js` | Keep two cases (lines 17–32): list picker examples and REST read-only policy are shipped user guidance contracts. |
 | `test/sdk-batch.test.js` | Keep request/status/auth/fallback/chunking/malformed-response/no-replay cases (lines 33–161). Looped HTTP statuses distinguish unsupported endpoints from rejection; do not collapse them into fewer tested inputs. |
-| `test/sdk-flows.test.js` | Keep decoding, hydration, public inspection, fallback, caching/depth and JSON-shape cases (lines 7–413). Retain the explicit narrow export-surface invariant (line 353; `GLOSSARY.md:313`): public inspection is the supported seam and internal formatting helpers should stay private. SDK and command tests catch different serialization boundaries. |
+| `test/sdk-flows.test.js` | Keep decoding, hydration, public inspection, fallback, caching/depth and JSON-shape cases (lines 7–413). Retain the explicit narrow export-surface invariant (line 353; `site/docs/maintainers/domain-model.md:313`): public inspection is the supported seam and internal formatting helpers should stay private. SDK and command tests catch different serialization boundaries. |
 | `test/sdk-processflow-actions.test.js` | Rewrite the host-time timeout assertion deterministically; keep full-definition, identity/scope, readback, partial-write, output/schema and protected-ID cases (lines 54–542). Repeated mismatch tables vary independent nested constraints; removal could permit a verified-success claim after data loss. |
 | `test/sdk-request-contract.test.js` | Keep four transport contracts (lines 10–69): JSON/text/raw-response shapes, headers, bootstrap policy, error normalization and response-body timeout differ intentionally. Private auth setup is fixture control; policy checks warrant preservation pending a dedicated end-to-end rewrite. |
 | `test/setup-hub.test.js` | Keep menu inventory and distinct q/Escape key paths (lines 20–42). Keyboard cancellation is behavior, not a duplicate export check. |
@@ -870,11 +870,13 @@ Tracking: #320 / #328. The skill integration is a separate change.
 
 ### Discovery contract
 
-`jsn discover [query]` matches words against live registered names, aliases,
+`jsn discover [query..]` matches words against live registered names, aliases,
 descriptions, child action descriptions, and optional command-owned metadata.
-`--table` selects an exact configured table. An unknown/custom table returns an
-explicit pointer to `jsn records list --help`; it does not imply the table is
-unsupported. Discovery runs without an instance or authentication.
+`--table` selects an exact configured table and, in `data.results` without
+search words, a table that a family declares it queries. An unknown/custom
+table returns an explicit pointer to `jsn records list --help`; it does not
+imply the table is unsupported. Discovery runs without an instance or
+authentication.
 
 The shared developer and ticket factories publish their actual table/default
 column configuration. Show extensions are marked only where a factory has an

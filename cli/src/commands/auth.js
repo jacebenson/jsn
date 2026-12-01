@@ -1,12 +1,14 @@
 import { connectionPreferences, chooseConnectionPreferences } from '../setup-preferences.js';
+import { deferredFamilyDefinition } from '../command-families.js';
 import { detectCommandAudience } from '../command-audience.js';
 import { getEffectiveInstance, normalizeInstanceURL, saveConfig, setActiveProfile } from '../config.js';
 import { errUsage, errUsageHint, errConfirmationRequired } from '../errors.js';
 import { canUsePicker, formatCommandList, quoteShellArg } from '../helpers.js';
-import { declareCapabilities } from '../capabilities.js';
 import process from 'node:process';
 import { readFile } from 'node:fs/promises';
 import { refreshSession } from '../session.js';
+import { ensureCredentialStorage } from '../auth/credential-storage-setup.js';
+import { assertCredentialTransport } from '../auth/transport.js';
 
 function syncSession(app) {
   if (typeof app._buildSdk === 'function' && typeof app.loadContext === 'function') refreshSession(app);
@@ -15,14 +17,14 @@ function syncSession(app) {
 // Auth manages local credentials/profiles — runs without a configured
 // instance. (Not in the daily-check skip-list: legacy behavior checks for
 // updates here.)
-declareCapabilities('auth', { noInstance: true, skipContextHeader: true });
 
 /** Render a compact status table; identity fields require explicit details. */
 export function renderAuthStatus(result, summary, { details = false } = {}) {
   const profiles = Array.isArray(result.profiles) ? result.profiles : [];
   if (!profiles.length) return 'No profiles configured.\nRun: jsn auth login <instance> --browser\n';
   const methods = { oauth: 'OAuth', basic: 'Basic', gck: 'Browser session' };
-  const states = { available: 'Available', missing: 'Missing', expired: 'Expired', refreshable: 'Refresh required', malformed: 'Invalid' };
+  const states = { available: 'Available', missing: 'Missing', expired: 'Expired', refreshable: 'Refresh required', malformed: 'Invalid',
+    blocked: 'Storage blocked', unavailable: 'Storage unavailable' };
   const headings = ['PROFILE', 'AUTH', 'CREDENTIALS', 'CONNECTION', 'ACCESS', 'DELETES', 'COUNTS'];
   if (details) headings.push('USER', 'INSTANCE');
   const notes = [];
@@ -32,7 +34,8 @@ export function renderAuthStatus(result, summary, { details = false } = {}) {
     const label = profile.name || `Profile ${index + 1}`;
     const connection = profile.verified === true ? 'Verified'
       : probe.code === 'account_mismatch' ? 'User mismatch'
-      : profile.verified === false ? 'Failed' : 'Not checked';
+      : profile.verified === false ? 'Failed'
+      : probe.code === 'storage_blocked' ? 'Not attempted' : 'Not checked';
     const row = [
       `${label}${profile.active ? ' *' : ''}${profile.default ? ' (default)' : ''}`,
       methods[diagnostics.auth_method] || 'Not configured',
@@ -47,7 +50,13 @@ export function renderAuthStatus(result, summary, { details = false } = {}) {
       row.push(`${user}${profile.verified_as && profile.verified_as !== user ? ` (session: ${profile.verified_as})` : ''}`, profile.instance || 'Not configured');
     }
     if (profile.verified !== true && probe.message) notes.push(`${label}: ${probe.message}`);
-    if (profile.name && profile.verified !== true) {
+    if (profile.storage) {
+      const status = profile.storage.status === 'blocked' ? 'storage blocked' : 'storage unavailable';
+      // JSON keeps the fixed `<name>` placeholder; human output shows the
+      // concrete recovery command for this profile.
+      const recovery = profile.name ? profile.storage.recovery.replaceAll('<name>', profile.name) : profile.storage.recovery;
+      notes.push(`${label}: credentials ${status} (${profile.storage.classification}). ${recovery}`);
+    } else if (profile.name && profile.verified !== true) {
       const command = `jsn auth ${diagnostics.state === 'refreshable' ? 'refresh' : 'login'} --profile ${quoteShellArg(profile.name)}`;
       const hint = ['missing', 'expired', 'refreshable', 'malformed'].includes(diagnostics.state)
         || ['unauthorized', 'invalid_browser_session', 'refresh_failed', 'account_mismatch'].includes(probe.code)
@@ -318,6 +327,10 @@ async function readBrowserSessionFile(file) {
 
 /** Collect human answers, then call the same login operation as auth login. */
 export async function loginWizard(app, argv = {}, { concise = false } = {}) {
+  // Before the first question: a host without a usable keyring used to accept
+  // every answer, complete the network login, and only then refuse to store
+  // the credential.
+  await ensureCredentialStorage(app, argv);
   const { input, select, confirm, password } = await import('../prompts.js');
   const explicitInstance = resolveWizardInstance(app, argv);
   const instance = resolveInstanceArg(explicitInstance || await input({
@@ -337,7 +350,7 @@ export async function loginWizard(app, argv = {}, { concise = false } = {}) {
       { name: 'Basic — username and password', value: 'basic' },
     ],
   });
-  const request = { ...argv, profile: undefined, instance, name: name.trim() };
+  const request = { ...argv, profile: undefined, instance, name: name.trim(), _storageChecked: true };
   if (method === 'browser') request.browser = true;
   if (method === 'oauth') request.oauth = true;
   const settings = await chooseConnectionPreferences(app.config, profileSettingValues(argv), { confirm });
@@ -451,7 +464,7 @@ export async function modifyProfile(app, argv = {}) {
     }
     const { isDomainSeparationInstalled } = await import('./domains.js');
     const sdk = app.getSDKForProfile
-      ? app.getSDKForProfile(profile.instance_url, { profile, authMethod: profile.auth_method, username: profile.username })
+      ? app.getSDKForProfile(profile.instance_url, { profileName: name, profile, authMethod: profile.auth_method, username: profile.username })
       : app.sdk;
     if (!(await isDomainSeparationInstalled({ sdk }))) {
       throw new Error(`Domain separation is not installed on ${profile.instance_url}`);
@@ -480,7 +493,7 @@ export async function modifyProfile(app, argv = {}) {
       });
     }
     const sdk = app.getSDKForProfile
-      ? app.getSDKForProfile(profile.instance_url, { profile, authMethod: profile.auth_method, username: profile.username })
+      ? app.getSDKForProfile(profile.instance_url, { profileName: name, profile, authMethod: profile.auth_method, username: profile.username })
       : app.sdk;
     flag = await select({
       message: `Modify ${name} (${profile.instance_url})`,
@@ -553,7 +566,7 @@ export async function removeProfile(app, name) {
   // Delete only this profile's credential identity. Other profiles may share
   // the instance URL but must retain their separate credentials.
   if (instance && (profile.username || otherBareProfiles === 0)) {
-    app.auth.logout(instance, profile.username || null);
+    app.auth.logout(instance, profile.username || null, name);
   }
 
   app.ok({ removed: name }, { summary: `Removed profile: ${name}` });
@@ -666,6 +679,15 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
     const { confirm } = await import('../prompts.js');
     setDefault = await confirm({ message: 'Use this profile by default?', default: !app.config.defaultProfile });
   }
+  // Non-interactive logins fail here — after cheap argument and destination
+  // validation, before any network authentication, and only when the run will
+  // actually store a credential — so the host's storage limits surface first.
+  if (!argv._storageChecked && !preliminary) {
+    // Transport policy first (process-level, no network), then storage: both
+    // must hold before a credential is sent anywhere.
+    assertCredentialTransport(instanceURL);
+    await ensureCredentialStorage(app, argv);
+  }
   // --basic (with --password as a compatibility alias): authenticate
   // with basic auth from env vars and persist it for this profile.
   if (useGck) {
@@ -735,6 +757,7 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
         ? app.getSDKForProfile(instanceURL, {
           authMethod: targetMethod,
           username: targetUsername,
+          profileName: target.name ?? null,
           profile: targetProfile,
         })
         : app.sdk;
@@ -789,7 +812,7 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
       const domains = await import('./domains.js');
       const profile = app.config.profiles[profileName];
       const sdk = app.getSDKForProfile
-        ? app.getSDKForProfile(instanceURL, { profile, authMethod: profile.auth_method, username: profile.username }) : app.sdk;
+        ? app.getSDKForProfile(instanceURL, { profileName, profile, authMethod: profile.auth_method, username: profile.username }) : app.sdk;
       profile.domain_separation = await domains.isDomainSeparationInstalled({ sdk });
       if (profile.domain_separation) {
         const { confirm } = await import('../prompts.js');
@@ -890,7 +913,7 @@ Examples:
       return;
     }
   }
-  const cleared = app.auth.logout(instanceURL, username) === true;
+  const cleared = app.auth.logout(instanceURL, username, target.name ?? null) === true;
   const nextActions = cleared ? [
     { action: 'Authenticate again', cmd: `jsn auth login ${selector}`, description: 'Restore locally stored authentication' },
     ...(target.name ? [{ action: 'Remove retained profile', cmd: `jsn auth remove ${quoteShellArg(target.name)}`, description: 'Remove this connection if no longer needed' }] : []),
@@ -918,14 +941,41 @@ export async function showAuthStatus(argv, app) {
   const selectedProfiles = argv.profile
     ? configuredProfiles.filter(([name]) => name === argv.profile)
     : configuredProfiles;
+  // Every profile below is read four or five times through local credential
+  // storage. Warm them all in one secure-store launch first: on Windows each
+  // read would otherwise be a PowerShell process (seconds, not milliseconds).
+  app.auth.primeCredentials?.(selectedProfiles.map(([, profile]) => ({
+    instance: profile.instance_url, username: profile.username,
+  })));
   for (const [name, profile] of selectedProfiles) {
     const instance = profile.instance_url;
-    const authOptions = { authMethod: profile.auth_method, username: profile.username };
+    const authOptions = { authMethod: profile.auth_method, username: profile.username, profileName: name };
     const identityOptions = { username: profile.username, authMethod: profile.auth_method };
-    const isAuth = app.auth.isAuthenticatedFor(instance, identityOptions);
-    const lastSeen = app.auth.getLastSeen(instance, identityOptions);
-    const authState = app.auth.getAuthState(instance, authOptions);
-    const legacy = !isAuth && app.auth.hasLegacyCredentials(instance, identityOptions) ? true : undefined;
+    // One profile's storage refusal must not abort the report for the others.
+    // Catch exactly credential_storage_error; anything else is still a bug.
+    let storage;
+    const recordStorage = (error) => {
+      if (error?.code !== 'credential_storage_error') throw error;
+      const classification = error.classification || 'secure_storage_unavailable';
+      const status = classification === 'plaintext_requires_recovery' ? 'blocked' : 'unavailable';
+      storage ||= {
+        status,
+        classification,
+        ...(error.storageStage ? { stage: error.storageStage } : {}),
+        recovery: error.recovery || `Run \`jsn auth login --profile ${name}\` to sign in again.`,
+      };
+      return status;
+    };
+    const attempt = (read, fallback) => {
+      try { return read(); } catch (error) { recordStorage(error); return fallback; }
+    };
+    let isAuth = attempt(() => app.auth.isAuthenticatedFor(instance, identityOptions), false) === true;
+    const lastSeen = attempt(() => app.auth.getLastSeen(instance, identityOptions), null);
+    const authState = attempt(() => app.auth.getAuthState(instance, authOptions), null)
+      || { auth_method: profile.auth_method || 'unconfigured', auth_source: 'unavailable', state: storage?.status || 'unavailable' };
+    if (authState.storage) storage ||= authState.storage;
+    if (storage) isAuth = false;
+    const legacy = !isAuth && attempt(() => app.auth.hasLegacyCredentials(instance, identityOptions), false) ? true : undefined;
     // Keep the established status field contract: unauthenticated
     // profiles omit auth_source, except legacy credentials retain
     // their historical `legacy` marker. getAuthState remains the
@@ -939,6 +989,13 @@ export async function showAuthStatus(argv, app) {
     let runtimeContext = argv.context ? { verified: false, status: 'not_attempted' } : undefined;
     if (argv.local) {
       probe = { status: 'not_attempted', code: 'not_requested', classification: 'not_checked' };
+    } else if (storage) {
+      // Blocked/unavailable storage is not a connection result, and it must
+      // not build an SDK or contact the instance.
+      probe = {
+        status: 'not_attempted', code: 'storage_blocked', classification: 'storage_blocked',
+        message: 'Credential storage is blocked; the connection probe was not attempted.',
+      };
     } else if (!instance) {
       probe = app.auth.probeUnavailable?.('missing_instance') || { status: 'not_attempted', code: 'missing_instance', classification: 'unavailable' };
     } else {
@@ -1003,6 +1060,7 @@ export async function showAuthStatus(argv, app) {
       stale: daysSinceLastSeen > 7,
       default: name === app.config.defaultProfile,
       read_only: profile.read_only || false,
+      credential_store: profile.credential_store || 'keyring',
       skip_confirmations: profile.skip_confirmations || false,
       include_counts: profile.include_counts !== false,
       diagnostics: {
@@ -1011,12 +1069,20 @@ export async function showAuthStatus(argv, app) {
         state: authState.state,
         probe,
       },
+      ...(storage ? { storage } : {}),
     });
+  }
+
+  // The global flag describes the selected profile; a storage refusal there
+  // is reported, not thrown, so the report still includes every profile.
+  let authenticated = false;
+  try { authenticated = app.auth.isAuthenticated() === true; } catch (error) {
+    if (error?.code !== 'credential_storage_error') throw error;
   }
 
   const result = {
     default_instance: defaultInstance,
-    authenticated: app.auth.isAuthenticated(),
+    authenticated,
     environment_auth: envToken ? true : undefined,
     profiles,
   };
@@ -1093,13 +1159,14 @@ Examples:
   const targetAuthOptions = {
     authMethod: targetProfile ? targetProfile.auth_method : 'oauth',
     username: targetProfile?.username,
+    profileName: target.name ?? null,
   };
   const creds = await app.auth.getCredentialsFor(
     instanceURL,
     targetProfile?.username,
     { ...targetAuthOptions, refresh: false }
   );
-  const refreshed = await app.auth.refreshToken(instanceURL, creds, targetProfile?.username ?? null);
+  const refreshed = await app.auth.refreshToken(instanceURL, creds, targetProfile?.username ?? null, target.name ?? null);
 
   // Re-probe domain separation on refresh so the capability flag
   // stays in sync if the plugin was installed/removed since setup.
@@ -1108,6 +1175,7 @@ Examples:
     const sdk = app.getSDKForProfile
       ? app.getSDKForProfile(instanceURL, {
         ...targetAuthOptions,
+        profileName: target.name ?? null,
         profile: targetProfile,
       })
       : app.sdk;
@@ -1126,7 +1194,7 @@ Examples:
   const audienceProfile = app.config.profiles?.[audienceName];
   if (audienceProfile?.instance_url === instanceURL) {
     const sdk = app.getSDKForProfile
-      ? app.getSDKForProfile(instanceURL, { ...targetAuthOptions, profile: audienceProfile }) : app.sdk;
+      ? app.getSDKForProfile(instanceURL, { ...targetAuthOptions, profileName: audienceName, profile: audienceProfile }) : app.sdk;
     audienceProfile.command_audience = await detectCommandAudience(sdk, audienceProfile.username, instanceURL);
     await saveConfig(app.config);
   }
@@ -1157,8 +1225,7 @@ export async function removeConnection(argv, app) {
 
 export function authCmd(wrap) {
   return {
-    command: 'auth [subcommand]',
-    describe: 'Manage authentication (OAuth, Basic, or browser session)',
+    ...deferredFamilyDefinition('auth'),
     builder: (yargs) => {
       return yargs
         .command({
@@ -1233,6 +1300,12 @@ export function authCmd(wrap) {
         .command({
           command: 'status',
           describe: 'Show authentication status (use --details for users and instance URLs)',
+          discoveryTasks: [{
+            phrases: ['current update set', 'selected scope', 'capture context', 'current capture context', 'current scope', 'current application scope', 'active scope', 'selected application scope', 'active update set', 'selected update set', 'capture set', 'which scope am I in'],
+            args: ['--context', '--json'],
+            description: 'Read the selected profile context, including scope and current capture update set; does not select or change them',
+          }],
+          examples: [{ args: ['--context', '--json'], description: 'Inspect the selected scope and capture update set' }],
           builder: sub => sub.option('local', {
             type: 'boolean', describe: 'Show saved credential state without contacting any instance',
           }).option('context', {

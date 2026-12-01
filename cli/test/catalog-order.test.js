@@ -14,7 +14,7 @@ const VARIABLES = [
   { name: 'agree', label: 'I agree', type: 7, friendly_type: 'check_box', mandatory: false },
   { name: 'notes', label: 'Notes', type: 2, friendly_type: 'multi_line_text', mandatory: true },
 ];
-function fixture({ variables = [], order, ritm, ritmThrows } = {}) {
+function fixture({ variables = [], order, ritm, ritmThrows, cls = 'sc_cat_item' } = {}) {
   const calls = [], output = [];
   const app = { config: {}, sdk: { baseURL: 'https://example.invalid', request: async (url, options) => {
     calls.push({url, ...options});
@@ -23,7 +23,7 @@ function fixture({ variables = [], order, ritm, ritmThrows } = {}) {
       if (ritm) return ritm;
       return { result: [{ sys_id: RITM, number: 'RITM001', cat_item: ID }] };
     }
-    if (options.method === 'GET') return { result: { sys_id: ID, name: 'Laptop', sys_class_name: 'sc_cat_item', variables } };
+    if (options.method === 'GET') return { result: { sys_id: ID, name: 'Laptop', sys_class_name: cls, variables } };
     return order || { result: { request_id: REQUEST, request_number: 'REQ001', sys_id: REQUEST, number: 'REQ001', table: 'sc_request' } };
   } }, ok: (data, options) => output.push({data, options}) };
   return { app, calls, output, run: (verb,args) => catalogOrderCommands(fn=>fn).find(c=>c.command.startsWith(verb+' ')).handler({id:ID,quantity:1,limit:20,force:true,...args},app) };
@@ -82,8 +82,20 @@ test('malformed input and unsupported item types cannot submit', async () => {
   for(const args of [{id:'../item'},{quantity:0},{quantity:1.5},{variables:'[]'},{variables:'{bad'},{requestedFor:'bad'},{variables:'{}',variablesFile:'both.json'}]) {
     const f=fixture(); await assert.rejects(f.run('order',args)); assert.equal(f.calls.length,0);
   }
-  const f=fixture(); f.app.sdk.request=async()=>({result:{sys_id:ID,sys_class_name:'sc_cat_item_producer'}});
-  await assert.rejects(f.run('order',{}),/record producers/);
+  for(const cls of ['sc_cat_item_producer','sc_cat_item_composite_producer','std_change_record_producer','sc_cat_item_guide','sc_cat_item_content']) {
+    const f=fixture({cls}); await assert.rejects(f.run('order',{profile:'work'}),e=>e.code==='usage_error'&&e.message.includes(cls)&&/record producers/.test(e.message)
+      &&e.hint===`If it is a record producer, submit it (there is no preview) with: jsn catalogitems create --name ${ID} --variables '<json>' --profile work`);
+    assert.deepEqual(f.calls.map(c=>c.method),['GET']);
+  }
+});
+
+test('hardware and software items order through order_now like standard items', async () => {
+  for(const cls of ['pc_hardware_cat_item','pc_software_cat_item']) {
+    const f=fixture({cls}); await f.run('order',{});
+    assert.equal(posts(f).length,1);
+    assert.ok(posts(f)[0].url.endsWith(`/items/${ID}/order_now`));
+    assert.equal(f.output[0].data.submitted,true);
+  }
 });
 
 test('uncertain/rejected/malformed submission outcomes never trigger a second order', async () => {
@@ -162,4 +174,11 @@ test('real CLI blocks both canonical and alias ordering for a read-only profile 
     const r=spawnSync(process.execPath,[fileURLToPath(cli),command,'order',ID,'--profile','ro','--json'],{encoding:'utf8',cwd:root,env:{...process.env,XDG_CONFIG_HOME:root,JSN_NO_VERSION_CHECK:'1',JSN_NO_SKILL_CHECK:'1'}});
     assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/read.only/i);
   }
+});
+
+test('real CLI says record producer in create --variables help, where discover finds it', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jsn-producer-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const jsn=(...args)=>spawnSync(process.execPath,[fileURLToPath(new URL('../bin/jsn.js',import.meta.url)),...args],{encoding:'utf8',cwd:root,env:{...process.env,XDG_CONFIG_HOME:root,JSN_NO_VERSION_CHECK:'1',JSN_NO_SKILL_CHECK:'1'}}).stdout;
+  assert.match(jsn('catalogitems','create','--help').replace(/\s+/g,' '),/--variables Submit the record producer in --name with these answers \(submit_producer\), as JSON: \{"key":"value"\} \[string\]/);
+  assert.equal(JSON.parse(jsn('discover','record producer','--json')).data.results[0]?.invocation,'jsn catalogitems create --variables <variables> --name <name>');
 });

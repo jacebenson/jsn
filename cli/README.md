@@ -22,21 +22,603 @@ For unreleased changes, use `npm install -g @jacebenson/jsn@dev`; see [channels 
 ```sh
 jsn records list --table incident --query "active=true" --limit 5 --json
 jsn discover --table incident
+jsn columns list --table incident     # every column, inherited ones included, and what each references
+jsn columns show incident.priority    # dictionary entry, whether it is audited and its choices, inherited from task
 jsn docs "GlideRecord" --limit 5
 jsn --help
 ```
 
-Instance reads use your selected profile; add `--profile <name>` to choose another. Documentation search needs no ServiceNow connection and uses the hosted service by default. Use `jsn <command> --help` for options or `jsn --all-commands --help` for the full reference.
+Instance reads use your selected profile; add `--profile <name>` to choose another. Documentation search uses the hosted service by default and needs no ServiceNow connection; with a profile selected and no release named, it reads the instance's release to choose the documentation family. Use `jsn <command> --help` for options or `jsn --all-commands --help` for the full reference.
+
+## Why a user holds a role
+
+```sh
+jsn users roles <user> --profile <name>
+jsn users roles <user> --why --role <role>
+jsn users roles <user> --why --json
+```
+
+`users roles` lists the user's `sys_user_has_role` rows, joined on raw sys_ids
+(`--limit` 1–1000, default 100, with `pagination.has_more`). Row ACLs can hide
+rows, so an empty list does not prove the user lacks a role. `--why` asks the
+platform's User Role Inheritance API, which needs `user_admin`, for every path
+to each role: a direct grant, a chain of contained roles, or a group. Groups
+appear by the name the platform prints; the API returns no sys_ids. A missing,
+denied or malformed reply is an error, never an empty answer.
+
+`jsn roles show <role>` also lists the roles that role directly contains, read
+from `sys_user_role_contains` on the role's raw sys_id (first 100, with
+`has_more`). Nested contains are not expanded; `--no-essential` skips the read.
+
+## Why a user cannot sign in
+
+```sh
+jsn users access <user>
+jsn users access <user> --limit 50 --json
+jsn users access <user> --get data.sign_in
+jsn users unlock <user>          # preview
+jsn users unlock <user> --yes
+```
+
+`users access` reads the user's `active`, `locked_out`, `password_needs_reset`,
+`failed_attempts`, `last_login_time`, `web_service_access_only` and
+`internal_integration_user`, says which of them block sign-in, and lists the
+newest `login.failed` events for the user name (`--limit` 1–100, default 10).
+Event rows rotate out after a few days, and a locked-out user's attempts write
+none, so an empty list proves nothing. A password reset on its own lets the UI
+ask for a new password and refuses API calls. The password, SSO, MFA and IP
+rules are not checked. Read-only.
+## Grant a role directly
+
+```sh
+jsn userroles list --query "user.user_name=abel.tuter^inherited=false"
+jsn userroles add --role itil --user abel.tuter,beth.anglin    # preview
+jsn userroles add --role itil --user abel.tuter --yes
+jsn userroles remove --role itil --user abel.tuter --expect-count 1 --yes
+```
+
+`add` creates one `sys_user_has_role` row per user and skips users who already
+hold the role directly; a user who holds it only through a group still gets a
+direct row. `remove` deletes only rows with `inherited=false`, so a role held
+through a group or a containing role stays, and `--yes` needs the
+`--expect-count` its preview printed. Both preview without `--yes`, take up to
+100 users, read the rows back, and exit nonzero unless every change is there.
+
+`users unlock` refuses a user who is not locked out. With `--yes` it sets
+`locked_out` to false and `failed_attempts` to 0, reads the user back, and exits
+nonzero unless both changed. It leaves `password_needs_reset` alone, since an
+admin may have forced it, and then says what still blocks.
+## Blocked cross-scope calls
+
+```sh
+jsn privileges requests                                  # requested, denied, invalidated
+jsn privileges requests --target-scope x_acme_core --status all
+jsn privileges requests --source-scope "Payroll Sync" --json
+jsn privileges allow <request>                           # preview; add --yes to write
+```
+
+A call that Restricted Caller Access blocks files a `sys_restricted_caller_access`
+row, which stays at Requested until the target application's admin allows it.
+`privileges requests` lists those rows newest first, with the calling scope and
+script, the target and the status (`--limit` 1–1000, default 20, with
+`pagination.has_more`). They are separate from the `sys_scope_privilege` rows
+that `privileges list` reads, so allowing a privilege leaves the request
+blocked. Scopes match by scope, name or sys_id and filter on raw sys_ids.
+ACLs can hide rows, so an empty list means no readable rows, not none.
+## Which table holds a sys_id
+
+```sh
+jsn records find <sys_id>
+jsn records find <sys_id> --get data.table
+```
+
+Tries `sys_metadata` and `task` through the Table API, then background scripts
+of up to 20 seconds each query the base tables that have a sys_id field
+(children included), skipping remote and virtual tables. `--max-tables` and `--time-limit` bound the
+search; a limit reached is reported as not found within the bound, and a miss
+exits 1. The scripts write no records of their own, but they run server-side code
+as `jsn eval` does, so read-only profiles refuse `find` and it needs a user who
+may run background scripts.
+`privileges allow` sets one request to Allowed, refuses one that already is,
+and reads it back, exiting nonzero unless the row says Allowed. With
+application administration on, only the target application's admins can allow
+it. The row is an application file, so the write needs a capture context.
+
+## A field's choices
+
+```sh
+jsn choices list incident priority
+jsn choices create incident priority --value 5 --label Planning --sequence 500   # preview
+jsn choices create incident priority --value 5 --label Planning --yes
+jsn choices update incident priority 5 --label Planning --no-inactive --yes
+jsn choices delete incident priority 5 --yes
+```
+
+`choices list` resolves the column the way `jsn columns show` does, reads
+`sys_choice` for every table in the hierarchy, and marks each set owned or
+inherited. The most specific table with an active choice supplies the effective
+list and parents are not merged, so an inherited row is not part of `incident`'s
+list once `incident` defines its own. Row ACLs can hide rows, so an empty set
+does not prove the field has none.
+
+Writes preview unless `--yes`, need a write-enabled profile and the capture
+context any customization write needs, and read the row back; a write whose
+read-back disagrees exits 1. A value defined on more than one choice set is
+refused rather than guessed, and an inherited choice is refused unless
+`--set <parent>` names where to change it, because that changes every table
+inheriting the parent. `--set` also decides a create on a field whose choices
+live on a parent: the parent (shared) or this table (its own set replaces the
+inherited list). Choice rows have no update name of their own: a change is
+captured through the set, whose update name is `sys_choice_<table>_<element>`,
+and the result names that set, its update name and the update set.
+
+## Record version history
+
+```sh
+jsn records versions sys_script_include <sys_id>
+jsn records versions sys_script_include MyUtil --identifier-field name --diff 2
+jsn records versions sys_script <sys_id> --get data.latest_update.update_set_state.value
+```
+
+Lists a record's `sys_update_version` history newest first (1 is the newest),
+and every `sys_update_xml` capture with its update set and that set's state,
+newest first and bounded by `--limit`. `--diff N` compares
+version N to the current version on raw values, line by line for scripts. Current
+means the version in state current, as the platform's Compare to Current uses; the
+live record is not read. Read-only. No versions does not mean unchanged: only
+records tracked by update sets have them.
+
+```sh
+jsn records revert sys_script_include MyUtil --identifier-field name
+jsn records revert sys_script_include <sys_id> --version <sys_update_version sys_id>
+```
+
+`records revert` puts a record back to its base system version (the newest
+upgrade or Store app version), or with `--version` to any earlier version. It
+runs the platform's Revert to this version in a background script after a
+confirmation that names the fields it changes, then reads back the new current
+version and the live record. Records created on the instance have no base.
+
+```sh
+jsn records history incident INC0010001 --identifier-field number
+jsn records history incident <sys_id> --field assigned_to --since 2026-11-01
+jsn records history incident <sys_id> --get data.changes.0.user
+```
+
+`records history` lists one record's field changes from `sys_audit`, newest
+first: when (UTC), who, field, old and new value. Each read is keyed on the
+record's raw sys_id and bounded (`--limit` 1-200). A deleted record's history
+still reads by sys_id. An empty history names the audit setting that applies
+(table or field not audited, inserts not audited) and is never reported as
+unchanged. Read-only.
+
+## Group membership
+
+```sh
+jsn groupmembers list --query "group.name=Service Desk"
+jsn groupmembers add --group "Service Desk" --user abel.tuter,beth.anglin    # preview
+jsn groupmembers add --group "Service Desk" --user abel.tuter --yes
+jsn groupmembers remove --group "Service Desk" --user abel.tuter --expect-count 1 --yes
+```
+
+`add` creates one `sys_user_grmember` row per user and skips users already in
+the group; `remove` deletes every row for the users, and `--yes` needs the
+`--expect-count` its preview printed. Both match the group and users exactly,
+preview without `--yes`, take up to 100 users, read the rows back, and exit
+nonzero unless every change is there.
+
+```sh
+jsn grouproles add --group "Service Desk" --role itil    # preview
+jsn grouproles add --group "Service Desk" --role itil --yes
+```
+
+Child groups inherit a group's roles, so `grouproles add` previews the groups
+under the group and how many visible members of that tree would get the role;
+`--yes` writes the one `sys_group_has_role` row and reads it back, exiting 1 when
+the row is not there. A name two groups share is refused.
+```sh
+jsn customizations revert --scope sn_hr_core
+jsn customizations revert --scope sn_hr_core --confirm <token>
+```
+
+`customizations revert` does the same for every customised file of a Store or
+repository application, 100 files a run, after a preview and its token. Files
+added on the instance are listed, never deleted.
+
+## Where a record is used
+
+```sh
+jsn records references sys_user_group <sys_id> --plan
+jsn records references sys_user_group "Service Desk" --identifier-field name
+jsn records references sys_user_group "Service Desk" --identifier-field name --mode system --scripts --json
+```
+
+Lists every record that holds the record's sys_id. The default, `--mode data`,
+searches reference and list fields on ordinary tables, catalog answers and
+workflow variable values. `--mode system` searches configuration: fields on
+tables that extend `sys_metadata`, conditions and encoded queries, properties,
+templates and defaults, with script fields under `--scripts`. Neither mode
+searches the record's own child items (journal, attachments, audit, approvals)
+or log tables. Counts run one at a time before any rows are read; a count with
+no answer in 20 seconds is cancelled on the instance, and three slow or
+rate-limited counts stop the run. Tables over 100,000 rows are scanned only with `--include-large`. The
+output ends with what was not searched; a run with a gap is partial and exits
+1. Flows are not searched. Read-only.
+
+## Saved Access Analyzer evidence
+
+```sh
+jsn access-analyzer list --limit 20 --profile <name>
+jsn access-analyzer show <request-id> --json
+jsn access-analyzer show <result-id> --format styled
+jsn access-analyzer show <request-id> --get data.request.user.value
+jsn access-analyzer check --user abel.tuter --table incident --record <sys_id>
+jsn access-analyzer run --user abel.tuter --table incident --record <sys_id> --operations read,write
+jsn access-analyzer run --user abel.tuter --table incident --record <sys_id> --field state --save
+```
+
+`list` and `show` read saved `sn_access_analyzer_request`,
+`sn_access_analyzer_access_result`, and `sn_access_analyzer_debug_log` records.
+They never evaluate access or save an analysis. The Access Analyzer application
+and read permissions on its tables are required; denied or unavailable table
+reads fail rather than appearing as empty evidence. ACL-filtered empty reads
+cannot prove access or absence of saved data.
+
+IDs must be exact 32-character hexadecimal sys_ids. Each command supports
+`--limit` (1–200) and `--offset` (default 0). JSON includes `pagination.has_more`
+and `next_offset` from one-row lookahead, not a total count. `show` preserves
+per-operation execution IDs; these are not shared run IDs and do not imply
+that outcomes belong to the request's last run. `show` takes either id: a request prints one line per operation, an operation result prints its checks ordered by log sequence then sys_id, and the JSON `kind` says which was found. A sys_id is unique per table, not across tables, so a request wins if an id exists in both.
+
+`check` evaluates access live and saves no analysis. It runs the Access Analyzer's
+own evaluation as a background script without a rollback context (`--operations`,
+default `read,write,delete`),
+lists the active before-query business rules on the table, its parents and
+`global` (the `b4rules` filter), and reads the record as `--user` through
+`--impersonate`'s session. "Blocked by ACL" comes from the analyzer's ACL result
+alone, since its overall decision also counts query rules; an ACL step it
+skipped or left undefined is shown as undecided, never as allowed. When ACLs allow the
+read but the read as the user returns nothing, it says a listed rule is the
+likely cause. It needs a basic or OAuth profile that can run background scripts
+and impersonate, and each run leaves an impersonation entry in the instance's logs.
+Raw reference values and display labels are retained in JSON; joins use raw IDs.
+Passed, Blocked, Skipped and Undefined remain distinct. A record-availability
+failure with Business Rule evidence is not automatically an ACL failure.
+
+`run` performs the same live evaluation but prints what the provider checked:
+one line per ACL and business rule with its path, sys_id, status and the
+provider's return code and display value, then an overall allowed/blocked
+verdict per operation. `--field` evaluates that field's ACLs and paths instead
+of the record-level ones. It sends `shouldPersistResult: false` and writes
+nothing. The script uses `CrossScopeGetDebugLogsAPI().getDebugLogs` where the
+installed release publishes it and `CrossScopeEvaluateAccessAPI().evaluateAccess`
+otherwise; if the instance has no public evaluation API, or the caller scope is
+not a registered extension point, the provider's refusal is reported as a
+failure — `run` never falls back to a weaker local check.
+
+`--save` also persists the analysis through the provider. It is a mutation: a
+read-only profile is refused, and the command asks for confirmation. After the
+evaluation it reads `sn_access_analyzer_request` for this identity and target
+and reports only a request that appeared during the run; if none appeared, the
+command fails rather than pointing at an older saved analysis. Because `run` can
+persist, the whole subcommand is declared write-class for read-only profiles.
+
+## User criteria
+
+```sh
+jsn usercriteria list --query "active=true"
+jsn usercriteria show "Any user for KB"
+jsn usercriteria create -f name="Service desk only" -f group=<group_sys_id> \
+  --expect-scope global --expect-update-set "Catalog access"
+jsn usercriteria check abel.tuter "Request a laptop"
+```
+
+Replace `<group_sys_id>` with the group's sys_id.
+
+`usercriteria` (alias `uc`) reads and writes `user_criteria`. `show` also lists
+the catalog items that name the criteria in their Available for
+(`sc_cat_item_user_criteria_mtom`) and Not available for
+(`sc_cat_item_user_criteria_no_mtom`) lists, up to 100 of each, joined on the
+criteria's raw sys_id; `--no-essential` skips both reads. A criteria record is a
+customization, so `create`, `update` and `delete` need `--expect-scope` and
+`--expect-update-set`, as other customization writes do, and `update` and
+`delete` refuse a record outside the current application scope.
+
+`check <user> <item>` says whether the user can see the catalog item and which of
+its active Available for and Not available for criteria match them; Not available
+for overrides Available for. Criteria scripts run only on the server, so it runs
+one background script that asks the evaluators the platform's User Criteria
+Diagnostics uses. The script writes nothing and records no rollback context; the
+instance logs the run, as it does every background script. When the verdict
+differs from what the criteria alone predict, it says something else decided,
+such as the admin role. Criteria scripts that read the session
+instead of `user_id` evaluate as you. Category and catalog criteria are not
+checked, and knowledge articles are not covered.
+
+## Outbound email notifications
+
+```sh
+jsn notifications list --query "collection=incident^active=true"
+jsn notifications show "Incident opened and unassigned" --format styled
+jsn notifications show <sys_id> --get data._delivery
+jsn notifications why incident INC0010007 abel.tuter
+jsn notifications preview "Incident Opened and Unassigned" incident INC0010007
+```
+
+`list`, `show` and `why` read `sysevent_email_action` and never render or send
+email. `list` shows what sends each notification, who it targets, its weight
+and the winning body; template bodies are read in one bounded batch. `show`
+adds `_delivery`: what sends the notification (a record insert or update with
+its condition, an event, or a flow) and which body is used. A template with a
+body replaces the notification's own `message_html`; an empty template body
+leaves it in play. Mail script names come from the body in use. A template
+that cannot be read is reported `unavailable`, never as the notification's own
+body, and plain-text notifications are `unsupported`.
+
+`why <table> <number|sys_id> <user>` attributes the engine's own evidence for
+one record: `notification_engine.process` events (parm1 is the notification),
+event-named rows, linked `sys_email` rows, and `syslog_email` inclusion or
+exclusion lines when that table is readable. It shows the user's active flag,
+email, notification setting, devices and subscriptions, plus the instance
+switches that decide whether an absent email means anything. When nothing was
+logged it says so and shows the recipient configuration and the record's own
+values in those fields; it never recomputes the platform's recipient rules.
+Flow-triggered notifications are counted as not covered. A 403 on
+`syslog_email` is rendered as unavailable, never as zero.
+
+`preview <notification> <table> <number|sys_id>` calls the platform's
+NotificationSimulator over `xmlhttp.do` the same way `jsn scan` calls
+ScanAjaxProcessor. It is declared as a mutation because it runs mail scripts:
+read-only profiles refuse it and it asks for confirmation (`--force` for
+automation). It sends no email, and it reports `sys_email`, `sysevent` and
+`syslog_email` counts before and after the call so a write would be visible.
+Its answer contains no recipient rows and does not explain inclusion or
+exclusion; use `why` for that.
+
+## HTTP connections and their credentials
+
+```sh
+jsn connections list --limit 50
+jsn connections show "<connection name>" --format styled
+jsn connections show <sys_id> --get data.credential.table
+```
+
+`list` reads `http_connection` with its connection alias, URL or host, active
+flag, and its credential's name, type and table. `show` gives one connection
+and, for an OAuth 2.0 credential, adds its OAuth profile, grant type and
+Application Registry entry. Every read names its fields, so passwords, keys, client secrets
+and tokens are never requested; `oauth_entity` and `oauth_credential` are never
+read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
+any read fails the command rather than giving partial results.
+
+## SLAs on a record
+
+```sh
+jsn slas list --table incident --active
+jsn slas show "Priority 1 resolution (4 hour)" --format styled
+jsn slas task INC0010001
+jsn slas task INC0010001 --get data.breached
+jsn slas why INC0010001
+jsn slas why INC0010001 "Priority 1 resolution (4 hour)" --format styled
+```
+
+`list` reads SLA definitions (`contract_sla`) with their table, type and target,
+duration or relative duration, schedule, active flag and scope; `--table` and
+`--active` filter it, and `--no-active` lists only inactive ones. `show` takes a
+name or sys_id and adds the start, pause, resume, stop, reset and cancel
+conditions with their readable text, the time zone source, retroactive start,
+condition class and the flow or workflow the definition runs.
+
+`task <number|sys_id>` lists every `task_sla` on one record with its definition,
+stage, breach flag, start, planned end (breach) and stop times in UTC, business
+elapsed and percentage, business time left and active flag. The record is found
+through `task`, so a number of any task table works, and a number two tables
+share is refused with each one's table and sys_id. Task SLAs are joined by the
+record's sys_id; it returns the first 100 by start time and says when more
+exist. An unreadable breach flag is reported as unknown, and an empty result
+says ACLs can hide rows. All three are reads and work on read-only profiles.
+
+`why <number|sys_id> [definition]` tests each active definition on the record's
+own table (the SLA engine matches the table exactly), or the one named, and says
+whether it is attached or why it would not attach: inactive, another table, no
+start condition, the start condition not matching, or the stop or cancel
+condition matching too. One background script loads the record and each
+definition and tests the start, pause and stop conditions (and resume or cancel
+when they are set to a condition) with the call the engine's `SLAConditionBase`
+makes, honouring `com.snc.sla.condition.case_sensitive`; it writes nothing and
+records no rollback context. Conditions are tested against the record as saved,
+so a changes operator reads as no match. A definition with its own condition
+class is decided by that class, so only its condition strings are tested, and
+contract and service offering rules are not tested. It needs a profile that can
+run background scripts and tests at most 100 definitions.
+
+## Find a REST API
+
+```sh
+jsn scrapi search attachment upload --method POST
+jsn scrapi search change --namespace sn_chg_rest --json
+jsn scrapi spec "Table API" > table-api.json
+jsn scrapi spec "Attachment API" --yaml > attachment-api.yaml
+```
+
+`search` reads the catalogue the instance's REST API Explorer uses, out-of-the-box and scripted
+APIs alike; every word must appear, in any case, in the API name, route or descriptions. Each row's
+`route` is the path `jsn rest` takes. `--namespace` reads only that namespace, and an unknown one
+is an error naming the nearest. `spec` prints the API's OpenAPI 3 document as the instance gives
+it (`--json` wraps it in the envelope); a name several APIs match is refused with the candidates
+and their namespaces. Both are reads and work on read-only profiles.
+
+## Fix scripts
+
+```sh
+jsn fixscripts list --query "nameLIKEimpact"
+jsn fixscripts create -f name="Lower incident impact" -f script=@fix.js \
+  --expect-scope global --expect-update-set "Data fixes"
+jsn fixscripts show "Lower incident impact" --field script --out fix-stored.js
+jsn fixscripts run "Lower incident impact" \
+  --expect-scope global --expect-update-set "Data fixes" --yes
+```
+
+A fix script (`sys_script_fix`) is a customization record, so `create`, `update`
+and `delete` need `--expect-scope` and `--expect-update-set` from the task, as
+other customization writes do, and the platform captures the record in that
+update set. `-f script=@fix.js` reads the body from a file. Creating a fix
+script does not run it; the platform runs one on its own only when an
+application that holds it is installed or upgraded.
+
+`run` previews unless `--yes`, then runs the stored script unchanged as a
+background script in the fix script's own scope, which must be the intended
+scope, with a rollback context when Record for rollback is ticked. It is the
+`jsn eval` path: `--timeout` (default 240 seconds, inside the five minutes
+after which ServiceNow's load balancer drops the request) and Ctrl-C cancel it
+on the instance, and the preview states the timeout. After a run with a
+rollback context `jsn eval rollback <execution>` undoes it. It does
+not start the platform's Run Fix Script worker, so no progress worker or fix
+script log is written, and it ignores the record's Unloadable setting:
+customizations the script writes are captured in the intended update set.
+## Outbound REST calls
+
+```sh
+jsn restmessage logs "Payroll API"
+jsn restmessage logs "Payroll API" --status 5xx --limit 50
+jsn restmessage logs <sys_id> --endpoint /employees --json
+```
+
+`logs` reads `sys_outbound_http_log`, newest first. A log row names the script that made the call,
+not the REST message, so calls are matched by URL: it starts with the host of one of the endpoints
+of the message and its methods, and contains the directory of one of them, the path up to its last
+`/` before any `${variable}`. A call that `setEndpoint()` sent to another host or directory is not
+found, and an endpoint whose host is a variable is listed as not matched. Basic logging, the
+default, records no headers. Credential headers and query values are redacted and bodies are never
+read. It is a read and works on read-only profiles.
+
+## Plugins and their dependencies
+
+```sh
+jsn plugins show com.glide.ui.ng.amb
+jsn plugins show com.snc.pa.premium --get data.inactive
+jsn plugins show com.snc.pa.premium --json
+jsn plugins compare com.snc.pa.premium --source pdi --target vendor
+jsn plugins install com.snc.pa.premium
+jsn plugins install com.glide.web_service_aggregate --yes
+jsn plugins plans
+jsn plugins plans auto-upgrade-1795233217607 --get data.failed
+```
+
+`show` reads `v_plugin` by plugin id (never its `sys_id`, which differs on some rows) and walks
+`requires` one level per query until every dependency is read, up to 50 levels and 2000 plugins;
+a tree cut short says so and is marked incomplete. A plugin required more than once is read once,
+and a cycle (including a plugin that requires itself) is named, not followed. `inactive` lists
+the dependencies that are not active. A required id `v_plugin` does not list is reported as not
+listed, with its state unknown, never as missing or not installed; the plugin id you name must be
+listed, or `show` fails with not found. `compare <id>` narrows `jsn plugins compare` to the plugin
+and the tree read on `--source`. Both are reads and work on read-only profiles.
+
+`install` is a mutation. Without `--yes` it reads each tree and lists the inactive plugins
+activation would pull in, required plugins first, and sends nothing. Several ids preview one
+merged plan. `--yes` activates one plugin through `POST /api/sn_cicd/plugin/<id>/activate`
+(admin or `sn_cicd.sys_ci_automation`), waits on its tracker (`--timeout`, `--poll-interval`),
+and reads every plugin it listed back from `v_plugin`; only all of them active is success. An
+active plugin, a blocked or unreadable install block, an incomplete tree, or more than one id is refused before
+anything is sent. A wait that ends first keeps the tracker and exits 1; nothing is resent. A
+request that times out, drops or gets a 5xx is reported as possibly started, never as rejected.
+
+`plans` lists the batch install plans the platform records in `sys_batch_install_plan`, newest
+first (`--limit`, default 20). `plans <name or sys_id>` shows one plan with its items from
+`sys_batch_install_item`, joined on the plan's raw `sys_id`: each item's type, version, state and
+the reason it failed. `failed` lists the failed and invalid items. Up to 1000 items are read; a
+longer plan is marked incomplete. It is a read and works on read-only profiles.
 
 ## Choose output
 
 Use the default terminal view for people, `--csv` or `--tsv` for flat rows, and `--json` when scripts need pagination, context, or errors. CSV/TSV do not fetch more pages or preserve both reference IDs and labels. Pagination notices go to stderr only when more results are explicitly known; silence does not prove completeness. JSON retains reference objects only if the command has not already flattened them. See [output details](https://jsn.jace.pro/docs/output/).
+
+## Slow patterns
+
+```sh
+jsn perf slow --limit 10
+jsn perf slow --type scripts --order-by count --since 2026-11-01
+jsn perf slow show <sys_id> --json
+```
+
+`perf slow` reads the platform's Slow Pattern logs (`sys_pattern` and its
+subclasses for queries, scripts, transactions, events, mutexes and cache
+builds), ranked by total time, run count or average time. `show` finds the
+record's class itself and prints the full SQL and the stack trace that issued
+it. Both are read-only Table API reads and need read access to those tables,
+usually admin. `average` is in milliseconds and `total` is a duration; first
+and last seen times are UTC, and `--since` compares with them in UTC.
+`executable_sql` and `url` can hold literal values from live requests. An empty
+or ACL-filtered list does not prove nothing is slow. `--limit` (1–200) and
+`--offset` page the list; JSON has `pagination.has_more` from one-row lookahead.
+
+```sh
+jsn perf explain <sys_id> --force
+jsn perf suggest-index <sys_id> --force
+```
+
+`perf explain` runs the platform's Explain Plan UI action
+(`GlideAQueryExplanation.explainPlan`) through a background script, then reads
+the plan rows back from `plan_execution` and its engine subclasses. It is a
+write — it creates plan rows — so a read-only profile refuses it and it asks for
+confirmation (or `--force`). `perf suggest-index` does the same through
+`SNC.IndexSuggestionAPI` and reads the `sys_index_suggestion` record back; it
+creates a suggestion, never an index, and the API is MySQL-only. A status that
+asks for fresh statistics, an engine that is not enabled, and a run that wrote
+no readable rows are all failures carrying the platform's message. Both commands
+are implemented from the platform's UI actions but have not been verified
+against a live instance yet.
+
+## ATF results
+
+```sh
+jsn atf results <result_sys_id>
+jsn atf results <suite_result_sys_id> --json
+jsn atf results <result_sys_id> --logs
+jsn atf steps "<test name>" --full
+```
+
+`atf run` and `run-suite` wait for the result by default and exit 1 when the
+run failed, errored or was canceled. A 403 from the CICD API stops before
+anything runs and names the role it needs: admin or
+`sn_cicd.sys_ci_automation`.
+
+`atf results` takes the id `atf run` or `run-suite` printed, or a
+`sys_atf_test_result` or `sys_atf_test_suite_result` sys_id. A test result
+lists every step from `sys_atf_test_result_step` in order with its status and,
+under each failed step, the assertion and error lines from its output. A suite
+result lists its failed and errored tests with only their failed steps, and
+the sys_ids of failed child suites to pass to `atf results` in turn.
+`--logs` adds the run's log lines (`sys_atf_test_result_item`). A failed
+step's output is kept whole in JSON; other text is cut at 16 KB with
+`output_length` and `truncated`. Reads stop at 200 steps, 50 failed tests, 50 failed child suites
+and 200 log lines, and say when more exist. All reads are read-only and joined on
+raw sys_ids.
+
+`atf steps` lists what a test does: its `sys_atf_step` rows in order, each with
+the inputs set on it from `sys_variable_value`, named by the input's element.
+A script input shows its first 20 lines; `--full` shows it whole. A name must
+match one test exactly; a shared name is refused with each sys_id.
 
 ## Work safely
 
 Use `jsn auth modify <profile> --read-only` to block instance writes. ServiceNow roles and ACLs still decide what you can access. Help and discovery may show a compact command list for the connected account; this is not an access grant or an exhaustive capability check.
 
 Writes are not universally dry-run operations or confirmation prompts. Inspect each command's help, target profile, scope, and update set before changing anything. Use `--force` only for an approved operation. See [safety guidance](https://jsn.jace.pro/docs/safety/).
+
+To run a command as another user, add `--impersonate <user_name or sys_id>`: `jsn records list --table incident --impersonate abel.tuter` shows what that user sees. It needs the admin or impersonator role and runs on a private session that is switched back and logged out afterwards. A record write as that user asks first in a terminal; elsewhere it runs only with `--impersonate-writes`, once your user has approved it, and the usual write guards still apply. Customization writes, `eval` and `rest` writes are refused under `--impersonate`.
+
+## Elevated roles
+
+ServiceNow holds `security_admin` and similar roles back until you elevate in your session. JSN reuses one session across commands, so it can do that too:
+
+```bash
+jsn elevate list                      # the roles you can elevate to, and which are on
+jsn elevate enable security_admin     # asks first; --yes after your user approves
+jsn elevate disable                   # turn every elevated role off
+```
+
+Every command on the profile is elevated, in any terminal, until `disable` or until the kept session lapses, at most ten minutes after `enable`. A browser-session (gck) profile shares its browser's elevation, until `disable` or that session ends. A profile whose session ends with each command (environment credentials, a supplied token, Bitwarden, an MFA sign-in) is refused. Elevation does not skip JSN's write guards.
 
 ## AI agents
 

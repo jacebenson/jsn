@@ -45,7 +45,7 @@ describe('MID diagnostics', () => {
   it('filters unresolved issues by the raw MID sys_id and supports Down MIDs', async () => {
     const f = fixture([]);
     await command('issues').handler({ identifier: 'oct12', limit: 25, offset: 0 }, f.app);
-    assert.deepEqual(f.queries[1], { table: 'ecc_agent_issue', query: 'mid_server=agent-id^state!=resolved^ORDERBYDESClast_detected', limit: '25', offset: '0' });
+    assert.deepEqual(f.queries[1], { table: 'ecc_agent_issue', query: 'mid_server=agent-id^state!=resolved^ORDERBYDESClast_detected', limit: '26', offset: '0' });
     const data = JSON.parse(f.text()).data;
     assert.equal(data.count, 0);
     assert.equal(data.mid_server, 'oct12');

@@ -16,6 +16,7 @@ import path from 'node:path';
 
 import { buildCLI } from '../src/cli.js';
 import { renderHelp } from '../src/help.js';
+import { DATA_RECORDS_NOTE } from '../src/commands/updatesets.js';
 
 const CLI = path.resolve('bin/jsn.js');
 
@@ -57,9 +58,11 @@ const fullRegistry = () => new Map(buildCLI([]).commandRegistry().commands.map((
 describe('ordinary root help is a concise task directory', () => {
   it('stays short and lists common commands without repeating jsn on every row', () => {
     const stdout = output(run(['--help']));
-    const lines = stdout.split('\n').filter(Boolean);
-    assert.ok(lines.length <= 65, `root help is ${lines.length} lines`);
-    assert.ok(Buffer.byteLength(stdout) <= 1976 + 900, `root help is ${Buffer.byteLength(stdout)} bytes`);
+    // The group rows grow with each visible command, and the index test checks their names and width; cap the rest of the page.
+    const page = stdout.replace(stdout.split(/\nALL COMMANDS BY GROUP\n.*\n/)[1].split('\nEXAMPLES\n')[0], '');
+    const lines = page.split('\n').filter(Boolean);
+    assert.ok(lines.length <= 37, `root help without its group rows is ${lines.length} lines`);
+    assert.ok(Buffer.byteLength(page) <= 1729, `root help without its group rows is ${Buffer.byteLength(page)} bytes`);
     assert.match(stdout, /^Usage: jsn <command> \[options\]$/m);
     assert.match(stdout, /^COMMON COMMANDS$/m);
     assert.match(stdout, /^EXAMPLES$/m);
@@ -93,10 +96,9 @@ describe('ordinary root help is a concise task directory', () => {
     }
   });
 
-  it('indexes every visible registered name within the byte and column budgets', () => {
+  it('indexes every visible registered name within the column budget', () => {
     const registry = buildCLI([]).commandRegistry({ summaries: true });
     const stdout = output(run(['--help']));
-    assert.ok(Buffer.byteLength(stdout) <= 1976 + 900);
     for (const line of stdout.split('\n')) assert.ok(line.length <= 80, line);
     for (const enabled of [false, true]) {
       const help = renderHelp({ activeProfile: 'p', profiles: { p: { domain_separation: enabled } } }, registry);
@@ -191,6 +193,13 @@ describe('help cleanup leaves targeted help and machine output unchanged', () =>
     const updatesets = output(run(['updatesets', '--help']));
     assert.match(updatesets, /Global \+ Default mutations require approval/);
     assert.match(updatesets, /--force/);
+    const unwrapped = updatesets.replace(/\s+/g, ' ');
+    assert.ok(unwrapped.includes(DATA_RECORDS_NOTE));
+    assert.doesNotMatch(output(run(['updatesets', 'move', '--help'])).replace(/\s+/g, ' '), /captures configuration, not data records/);
+  });
+
+  it('does not say record changes are captured on the bare updatesets page', () => {
+    assert.match(output(run(['updatesets'])), /Auto-set as current, then configuration changes are captured \(data records are not\)\./);
   });
 
   it('keeps the machine command-discovery schema exactly as it was', () => {

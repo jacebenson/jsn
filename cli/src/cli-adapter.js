@@ -2,9 +2,29 @@ import { parseArgs } from 'node:util';
 import process from 'node:process';
 import { renderSubcommandHelp } from './help.js';
 import { resolveDocLink } from './docs-links.js';
+import { collectCapabilities } from './capabilities.js';
+import { isMutationCommand } from './mutations.js';
+import { MUTATION_CONTEXT_HELP } from './customization-guidance.js';
 
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const names = (x) => typeof x === 'string' ? [x] : (x || []);
+
+/**
+ * Whether this exact command path can require capture context.
+ *
+ * Mirrors needsMutationContext() without a parsed argv: help is rendered for
+ * the resolved command path, before a flag like `--method GET` is known, so the
+ * page states the requirement for writes rather than deciding per invocation.
+ */
+function requiresMutationContext(path) {
+  if (!path.length) return false;
+  const caps = collectCapabilities().get(path[0]) || {};
+  // Operational writes are not customizations and never ask for a capture set.
+  if (caps.mutationContext === 'operational') return false;
+  if (!isMutationCommand({ _: path })) return false;
+  const exempt = caps.mutationContextExemptSubcommands || [];
+  return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
+}
 // Query shorthand belongs only to commands that declare the query option.
 const optionSpec = (name, config = {}) => ({ ...config, name,
   ...(name === 'query' ? { alias: [...new Set([...names(config.alias), 'q'])] } : {}),
@@ -17,6 +37,8 @@ const optionSpec = (name, config = {}) => ({ ...config, name,
  * silently kept the LAST value of `-f a=1 -f b=2` and dropped the rest.
  */
 const isArrayOption = (spec) => spec?.type === 'array' || spec?.array === true;
+// Accepted undeclared: the write guards answer --yes by asking for --force, and cli.js reads --no-skill-check.
+const UNDECLARED_OK = new Set(['yes', 'no-skill-check']);
 const commandName = (command) => command.trim().split(/\s+/)[0];
 const positionSpec = (command) => [...command.matchAll(/([<[])([^>\]]+)[>\]]/g)].map((m) => ({ name: m[2].replace(/\.\.$/, ''), array: m[2].endsWith('..'), required: m[1] === '<' }));
 
@@ -105,7 +127,7 @@ class CommandNode {
       positional(name, config = {}) { node.positionals.set(name, { ...config, name }); return this; },
       demandCommand(count, message) { node.demand = { count, message }; return this; },
       middleware(fn) { node.middlewares.push(...(Array.isArray(fn) ? fn : [fn])); return this; },
-      strict() { return this; },
+      strict() { node.strict = true; return this; },
       check() { return this; },
       usage(value) { node.usageText = value; return this; },
       epilogue(value) { node.epilogueText = value; return this; },
@@ -159,7 +181,7 @@ export class LocalCLI {
     return this;
   }
   strictCommands() { this.strictCmd = true; return this; }
-  strictOptions() { return this; }
+  strictOptions(value = true) { this.strictOpts = value; return this; }
   fail(fn) { this.failHandler = fn; return this; }
   getInternalMethods() {
     const all = this.root.children;
@@ -170,10 +192,11 @@ export class LocalCLI {
   }
   _lookup(list, value) { return list.find((n) => n.name === value || n.aliases.includes(value)); }
   _knownOptions(nodes) {
-    const map = new Map();
-    for (const node of [this.root, ...nodes]) for (const [name, spec] of node.options) {
+    const map = new Map(), chain = [this.root, ...nodes];
+    chain.forEach((node, index) => { for (const [name, spec] of node.options) {
+      if (spec.global === false && index < chain.length - 1) continue; // yargs: not passed down to subcommands
       map.set(name, spec); for (const alias of names(spec.alias)) map.set(alias, spec);
-    }
+    } });
     return map;
   }
   _findPath(args) {
@@ -260,6 +283,14 @@ export class LocalCLI {
         this._fail('Option -q (--query) is not supported by this command.');
         return null;
       }
+      if (opts.validate !== false && !Object.hasOwn(defs, key) && (path.some(node => node.strict) || this.strictOpts && !UNDECLARED_OK.has(key))) {
+        const typed = parsed.tokens.find(token => token.name === key).rawName;
+        const { definition, children, options: own } = path.at(-1) || this.root;
+        const subcommands = children.filter(child => !child.definition.hidden && !positionSpec(child.name).length).map(child => child.name);
+        const takes = [...(subcommands.length && !definition.defaultPositionals ? [] : definition.command.trim().split(/\s+/).slice(1)), ...subcommands, ...[...own.values()].filter(spec => !spec.hidden).map(spec => `--${spec.name}`)];
+        this._fail(`Unknown option: ${typed}${takes.length ? `. This command takes ${takes.join(', ')}.` : ''}`);
+        return null;
+      }
       const spec = this._specFor(options, key, value);
       if (this._assign(argv, key, value, spec, opts) === false) return null;
     }
@@ -312,7 +343,7 @@ export class LocalCLI {
    * help page. Machine discovery leaves it out, so the JSON schema and bytes
    * stay unchanged.
    */
-  commandRegistry({ summaries = false, shallow = false } = {}) {
+  commandRegistry({ summaries = false, shallow = false, details = false } = {}) {
     const visible = (node) => !node.definition.hidden;
     const serialize = (node) => {
       if (!shallow) node.build();
@@ -333,7 +364,7 @@ export class LocalCLI {
       if (summaries) entry.summary = node.definition.summary || '';
       return entry;
     };
-    return {
+    const registry = {
       commands: this.root.children.filter(visible).map(serialize),
       options: [...this.root.options.values()].map((spec) => ({
         name: spec.name,
@@ -343,6 +374,52 @@ export class LocalCLI {
         type: spec.type || 'boolean',
       })),
     };
+    // Opt-in action detail leaves the legacy command/group projection intact.
+    // Build every visible descendant, using dispatch's signatures and option
+    // inheritance less a self-running parent's options (below), so every
+    // advertised invocation still dispatches. Hidden subtrees are never indexed.
+    if (details) {
+      registry.entries = [];
+      const visit = (node, ancestors = [], aliases = []) => {
+        if (!visible(node)) return;
+        // Dispatch resolves names as literal tokens, not positional patterns.
+        // A positional-headed declaration cannot yield a fixed canonical path
+        // after placeholder substitution. Keep it only in the legacy projection.
+        if (positionSpec(node.name).length) return;
+        node.build();
+        const nodes = [...ancestors, node];
+        const path = nodes.map(value => value.name);
+        // A node that takes its own positionals (eval, docs) runs itself: it is an action, and
+        // its options are its own job's, so its children do not advertise them.
+        const bindings = this._optionConfig(nodes.filter(value => value === node || !value.definition.defaultPositionals));
+        const allOptions = [...new Set(bindings.values())];
+        const options = allOptions.filter(spec => !spec.hidden).map(spec => {
+          // An inherited alias can now belong to a different, hidden option.
+          // Advertise only tokens that still resolve to this visible spec.
+          const tokens = [...bindings].filter(([_name, bound]) => bound === spec).map(([name]) => name);
+          return { ...spec, token: tokens.includes(spec.name) ? spec.name : tokens[0],
+            alias: tokens.filter(name => name !== spec.name) };
+        });
+        const positions = positionSpec(node.definition.command || '').map(position => ({
+          ...position, ...node.positionals.get(position.name), name: position.name,
+        }));
+        registry.entries.push({
+          path, names: [node.name, ...node.aliases], aliases: [...aliases, ...node.aliases],
+          description: node.definition.describe || '',
+          group: nodes[0].definition.describe || '',
+          table: nodes[0].definition.discovery?.table || '',
+          help: `jsn ${path.join(' ')} --help`,
+          parent: !node.definition.defaultPositionals && node.children.some(visible),
+          options, positions,
+          hiddenRequired: allOptions.some(spec => spec.hidden && spec.demandOption),
+          tasks: node.definition.discoveryTasks || [],
+          examples: node.definition.examples || [],
+        });
+        for (const child of node.children) visit(child, nodes, [...aliases, ...node.aliases]);
+      };
+      for (const node of this.root.children) visit(node);
+    }
+    return registry;
   }
 
   /** Structured child signatures for a parent node, built on demand. */
@@ -431,7 +508,13 @@ export class LocalCLI {
    * it, and a family with no migrated guide gains no invented URL.
    */
   _docsEpilogue(node, path) {
-    const base = node.epilogueText;
+    let base = typeof node.epilogueText === 'function'
+      ? node.epilogueText(this.parseGlobalOptions(this.args) || {}) : node.epilogueText;
+    // The intent flags are global, so they never appear in a command's own
+    // Options list. A command whose write needs them says so on its page.
+    if (requiresMutationContext(path)) {
+      base = base ? `${base}\n\n${MUTATION_CONTEXT_HELP}` : MUTATION_CONTEXT_HELP;
+    }
     const link = path.length ? resolveDocLink(path[0]) : null;
     if (!link || (base && base.includes(link))) return base;
     const line = `Documentation: ${link}`;
@@ -475,6 +558,9 @@ export class LocalCLI {
     const parsed = this._parseOptions(commandArgs, path);
     if (!parsed) return;
     const argv = parsed.values;
+    // Preserve raw CLI tokens non-enumerably so confirmation hints can reconstruct
+    // the exact invocation without losing flags or positional arguments.
+    Object.defineProperty(argv, '_rawArgs', { value: [...this.args], enumerable: false, configurable: true });
     // A parent command's own children are registry-derived, so a default
     // handler can list exactly what is registered instead of repeating a
     // hand-written list that drifts (see the records parent, which advertised
@@ -492,8 +578,15 @@ export class LocalCLI {
         positionalIndex = parsed.positionals.length;
       } else if (parsed.positionals[positionalIndex] !== undefined) argv[position.name] = parsed.positionals[positionalIndex++];
     }
+    const extraPositionals = parsed.positionals.slice(positionalIndex);
+    if (extraPositionals.length) {
+      Object.defineProperty(argv, '_extraPositionals', { value: extraPositionals, enumerable: false, configurable: true });
+    }
     for (const spec of specs) if (spec.demandOption && argv[spec.name] === undefined) return this._fail(`Missing required argument: --${spec.name}`);
     for (const pos of positions) if (pos.required && argv[pos.name] === undefined) return this._fail(`Missing required argument: ${pos.name}`);
+    if (path.some(commandNode => commandNode.strict) && positionalIndex < parsed.positionals.length) {
+      return this._fail(`Unexpected argument: ${parsed.positionals[positionalIndex]}`);
+    }
     for (const middleware of this.middlewares) await middleware(argv);
     for (const commandNode of path) for (const middleware of commandNode.middlewares) await middleware(argv);
     if (node.definition.handler) await node.definition.handler(argv);

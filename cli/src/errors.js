@@ -1,5 +1,7 @@
 // Structured error types with code, message, and optional hint.
 
+import { elevationHint } from './security-authoring.js';
+
 export const CodeUsage = 'usage_error';
 export const CodeNotFound = 'not_found';
 export const CodeAuth = 'auth_error';
@@ -86,11 +88,18 @@ export function errForbidden(msg) {
 }
 
 export function errRateLimit(retryAfter) {
-  return new AppError(
+  const seconds = retryAfter === null || retryAfter === undefined || retryAfter === '' ? NaN : Number(retryAfter);
+  const known = Number.isFinite(seconds) && seconds >= 0;
+  const error = new AppError(
     CodeRateLimit,
-    `Rate limited. Retry after ${retryAfter} seconds.`,
-    'Wait before retrying, or use pagination for large queries.'
+    known ? `Rate limited. Retry after ${seconds} seconds.` : 'Rate limited by the instance (HTTP 429).',
+    known
+      ? 'Wait before retrying, or use pagination for large queries.'
+      : 'The instance did not send Retry-After. Wait before retrying, or use pagination for large queries.',
+    429
   );
+  if (known) error.retryAfter = seconds;
+  return error;
 }
 
 export function errNetwork(cause) {
@@ -103,7 +112,83 @@ export function errNetwork(cause) {
   );
 }
 
-export function errAPI(status, msg) {
+/**
+ * The client stopped waiting. A timed-out request is not automatically a
+ * network problem: the instance may still be working, so say that instead of
+ * blaming the caller's connection.
+ */
+export function errTimeout(ms) {
+  const error = new AppError(
+    CodeNetwork,
+    `The instance did not answer within ${formatTimeout(ms)}.`,
+    'It may still be working on the instance. Check the result before re-running a write.'
+  );
+  // Callers that cancel, stop or reconcile after a timeout test this, not the wording.
+  error.timedOut = true;
+  return error;
+}
+
+export function formatTimeout(ms) {
+  return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`;
+}
+
+// Credential-bearing bursts a 403 body can carry: an Authorization/Cookie
+// header echoed back, a token pair from a proxy, an OAuth field. The value is
+// what must never reach a log, so the key (and any scheme) is kept and the
+// value replaced; redaction runs before the text is bounded or flattened.
+const CREDENTIAL_KEY = 'authorization|proxy-authorization|cookie|set-cookie|x-usertoken|x-user-token|g_ck|jsessionid|access_token|refresh_token|id_token|token|password|passwd|pwd|secret|client_secret|api[_-]?key|apikey';
+
+// A key can be bare or quoted (`password=…`, `"password": "…"`, `'token'='…'`),
+// and a quoted value redacts whole, spaces included. The negative lookarounds
+// keep `token` from matching inside `access_token`.
+const credentialPattern = (keys, value) => new RegExp(
+  `(["']?)(?<![\\w-])(${keys})(?![\\w-])\\1(\\s*[:=]\\s*)(?:(?:Bearer|Basic)\\s+)?${value}`, 'gi');
+const CREDENTIAL_PAIR = credentialPattern(CREDENTIAL_KEY,
+  `("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;&]+)`);
+// A Cookie header carries one or more `name=value` cookies separated by `;`,
+// `,` or whitespace; one `\S+` left every cookie after the first in the log.
+// Pairs are consumed up to the first token that is not `name=value`, so a
+// following diagnostic reason ("ACL Restricted") survives untouched.
+const CREDENTIAL_COOKIE = credentialPattern('cookie|set-cookie',
+  '(?!["\'])(?:[^\\s=;,]+=[^\\s;,]*)(?:[;,]?\\s+[^\\s=;,]+=[^\\s;,]*)*');
+
+const AUTH_SCHEME = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+
+function redactCredentials(text) {
+  return text
+    .replace(CREDENTIAL_COOKIE, '$1$2$1$3[redacted]')
+    .replace(CREDENTIAL_PAIR, '$1$2$1$3[redacted]')
+    .replace(AUTH_SCHEME, '$1 [redacted]');
+}
+
+/**
+ * The platform's own reason, read from its JSON error envelope.
+ *
+ * ServiceNow puts the distinguishing fact in `error.detail`/`error.message` —
+ * "ACL Restricted", a cross-scope refusal, a field-level denial — and a bare
+ * status code throws exactly that away. Only those two fields are read, each
+ * credential-redacted, bounded and flattened: a 403 body can also be an HTML
+ * login or proxy page, and echoing that would bury the one line that matters.
+ */
+function platformReason(msg, limit = 300) {
+  if (typeof msg !== 'string' || !msg.startsWith('{')) return '';
+  try {
+    const parsed = JSON.parse(msg);
+    const errObj = parsed?.error || parsed;
+    const message = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
+    const detail = typeof errObj?.detail === 'string' ? errObj.detail.trim() : '';
+    const parts = [message, detail].filter((part, index, all) => part && part !== all[index - 1]);
+    return redactCredentials(parts.join(': ')).replace(/\s+/g, ' ').slice(0, limit);
+  } catch {
+    return '';
+  }
+}
+
+const HTML_ERROR_PAGE_RE = /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b|<title\b)/i;
+
+export function errAPI(status, msg, context = {}) {
+  // A rate limit is a wait, not an API fault: keep the delay the instance sent.
+  if (status === 429) return errRateLimit(context.retryAfter);
   // Authentication/authorization bodies can echo credentials. Never render them.
   if (status === 401) {
     const error = new AppError(CodeAuth, 'Authentication rejected for the active profile (HTTP 401).', 'Run: jsn auth login', 401);
@@ -111,8 +196,31 @@ export function errAPI(status, msg) {
     return error;
   }
   if (status === 403) {
-    return new AppError(CodeForbidden, 'Access forbidden (HTTP 403).',
-      'This is an authorization/ACL/role problem, not a login problem. Check access to this endpoint.', 403);
+    // A 403 is not one thing: an ACL/role denial, a cross-scope access policy
+    // refusal and a field-level deny all look alike by status and differ only
+    // in the reason the instance sends with them. Surface it instead of
+    // asserting the first explanation.
+    const reason = platformReason(msg);
+    const base = reason
+      ? 'An ACL/role, a cross-scope access policy and a field-level restriction can all refuse this way; the platform reason above says which one did. Nothing here says the login is wrong.'
+      : 'This is an authorization/ACL/role problem, not a login problem. Check access to this endpoint.';
+    const elevation = context.mutation ? elevationHint(context.authMethod) : '';
+    return new AppError(CodeForbidden,
+      reason ? `Access forbidden (HTTP 403): ${reason}` : 'Access forbidden (HTTP 403).',
+      elevation ? `${base} ${elevation}` : base, 403);
+  }
+  if (status >= 500 && typeof msg === 'string' && HTML_ERROR_PAGE_RE.test(msg)) {
+    const hint5xx = context.mutation
+      ? 'The ServiceNow instance or its gateway returned an HTML error page instead of JSON (may be experiencing issues). Confirm whether the write applied before retrying.'
+      : 'The ServiceNow instance or its gateway returned an HTML error page instead of JSON (may be experiencing issues). The request can be retried.';
+    const error = new AppError(
+      CodeAPI,
+      `Instance or gateway returned HTTP ${status} (HTML error page instead of JSON).`,
+      hint5xx,
+      status
+    );
+    error.gatewayHtml = true;
+    return error;
   }
   let hint = 'Check the API documentation for this endpoint.';
   if (status >= 500) {
@@ -175,25 +283,28 @@ export function errExtractionNotFound(path) {
 }
 
 /**
- * Structured error for a destructive action that requires confirmation
+ * Structured error for an action that requires confirmation
  * but no human is available to answer (non-TTY, pipes, or AI agents).
  *
  * The hint is written to be machine-parseable: an agent can read the
  * exact re-run command — target, table, pinned profile/instance — and
  * present it to its user for approval before executing. It deliberately
  * does NOT recommend permanently disabling confirmations: an approval for
- * one destructive action is not consent to disarm the guard for every
- * future action.
+ * one action is not consent to disarm the guard for every future action.
  *
  * @param {string} question — e.g. `Delete incident INC0010001?`
  * @param {string} [rerunCmd] — complete re-run command WITHOUT --force,
  *   already shell-quoted. Empty when the caller cannot reconstruct it.
+ * @param {{destructive?: boolean}} [options] — `destructive: false` for a
+ *   mutation that writes instance state without removing records, so the
+ *   refusal does not claim a delete.
  */
-export function errConfirmationRequired(question, rerunCmd = '') {
+export function errConfirmationRequired(question, rerunCmd = '', { destructive = true } = {}) {
   const cmd = String(rerunCmd || '').trim();
+  const lead = destructive ? 'This is a destructive action.' : 'This changes instance state.';
   const hint = cmd
-    ? `This is a destructive action. Ask your user to approve this exact command, then re-run:\n  ${cmd} --force`
-    : 'This is a destructive action. Ask your user to approve it, then re-run the same command with --force.';
+    ? `${lead} Ask your user to approve this exact command, then re-run:\n  ${cmd} --force`
+    : `${lead} Ask your user to approve it, then re-run the same command with --force.`;
   return new AppError(
     CodeConfirmationRequired,
     `${question} — confirmation required. Pass --force only after your user approves this operation.`,
@@ -227,7 +338,9 @@ export function isErrorCode(err, code) {
  *   system_error           → 3   stderr, "Error (system): …"
  *   confirmation_required  → 1   JSON envelope on stdout in JSON mode
  *                                (machine consumers), else stderr + hint
- *   anything else          → 1   stderr, "Error: …"
+ *   any other code         → 1   JSON envelope on stdout in JSON mode, else
+ *                                stderr "Error: …" + hint
+ *   no string code         → 1   stderr, "Error: …"
  *
  * The JSON envelope is the SAME shape for every failure that a machine
  * consumer can hit — guardError(), the mutation middleware, parse-time
@@ -331,15 +444,17 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
     return { stream: 'stderr', text, exitCode: 2 };
   }
 
-  if (code === CodeAPI && resolveJsonMode(app, argv) && app) {
-    return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
-  }
-
   if (code === 'system_error') {
     return { stream: 'stderr', text: `Error (system): ${err.message}\n`, exitCode: 3 };
   }
 
-  return { stream: 'stderr', text: `Error: ${err.message}\n`, exitCode: 1 };
+  // Only string codes are the contract: a plain Error, or a numeric code (DOMException, a child's exit), stays on stderr.
+  if (typeof err.code === 'string' && resolveJsonMode(app, argv) && app) {
+    return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
+  }
+  let text = `Error: ${err.message}\n`;
+  if (err.hint) text += `\nHint: ${err.hint}\n`;
+  return { stream: 'stderr', text, exitCode: 1 };
 }
 
 /**

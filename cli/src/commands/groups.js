@@ -1,13 +1,11 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload } from '../helpers.js';
-import { declareCapabilities } from '../capabilities.js';
-
-declareCapabilities('groups', { mutationContext: 'operational', mutationSubcommands: ['create', 'update', 'delete'] });
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList } from '../helpers.js';
+import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { detailCount } from './_detail-count.js';
+import { deferredFamilyDefinition } from '../command-families.js';
 
 export function groupsCmd(wrap) {
   return {
-    command: 'groups [subcommand]',
-    aliases: ['group'],
-    describe: 'Manage ServiceNow groups',
+    ...deferredFamilyDefinition('groups'),
     builder: (yargs) => {
       return yargs
         .command({
@@ -28,20 +26,18 @@ export function groupsCmd(wrap) {
             });
             if (picked) {
               const sysID = getStringField(picked, 'sys_id') || '';
-              // Fetch member + role counts for hints
-              let memberCount = 0, roleCount = 0;
-              try {
-                const cp = new URLSearchParams();
-                cp.set('sysparm_query', `group=${sysID}`); cp.set('sysparm_limit', '0'); cp.set('sysparm_fields', 'sys_id');
-                const members = await app.sdk.list('sys_user_grmember', cp);
-                memberCount = members.length;
-              } catch { /* non-critical */ }
-              try {
-                const rp = new URLSearchParams();
-                rp.set('sysparm_query', `group=${sysID}`); rp.set('sysparm_limit', '0'); rp.set('sysparm_fields', 'sys_id');
-                const roles = await app.sdk.list('sys_group_has_role', rp);
-                roleCount = roles.length;
-              } catch { /* non-critical */ }
+              // The fixed pair bounds independent detail counts to two requests.
+              const count = async (table) => {
+                try {
+                  return await detailCount(app.sdk, table, `group=${sysID}`);
+                } catch (error) {
+                  if (error.code === 'invalid_aggregate_count') throw error;
+                  return 0; // non-critical, as with the previous Table lookup
+                }
+              };
+              const [memberCount, roleCount] = await Promise.all([
+                count('sys_user_grmember'), count('sys_group_has_role'),
+              ]);
 
               picked._context = { instance_url: app.getEffectiveInstance(), table: 'sys_user_group' };
               return app.ok(picked, {
@@ -54,19 +50,20 @@ export function groupsCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', argv.query);
-            const records = await app.sdk.list('sys_user_group', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_user_group', params), argv.limit);
             app.ok({
               table: 'sys_user_group',
               count: records.length,
               columns,
+              ...cut,
               records: fields ? records.map(r => formatRecordForDisplay(r, columns)) : records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} group(s)` });
+            }, { summary: `${records.length} group(s)${more}` });
           }),
         })
         .command({
@@ -148,19 +145,15 @@ export function groupsCmd(wrap) {
         .command({
           command: 'delete <name>',
           describe: 'Delete a group by name or sys_id',
+          builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const id = argv.name;
-            assertSafeExactMatch(id);
-            const isSysID = id.length === 32 && /^[0-9a-fA-F]+$/.test(id);
-            const params = new URLSearchParams();
-            params.set('sysparm_query', isSysID ? `sys_id=${id}` : `name=${id}`);
-            params.set('sysparm_limit', '1');
-            params.set('sysparm_fields', 'sys_id');
-            const records = await app.sdk.list('sys_user_group', params);
-            if (records.length === 0) {
-              throw new Error(`Group not found: ${id}`);
-            }
-            const sysID = getStringField(records[0], 'sys_id');
+            // Names are unique on current instances, but older data can hold two; resolveRecord refuses that instead of deleting the first.
+            const group = await resolveRecord(app.sdk, { table: 'sys_user_group', identifier: id, matchField: 'name', resource: 'Group', fields: ['name'], partial: false });
+            const sysID = unwrapSysId(group);
+            if (!sysID) throw new Error('The matched group has no readable sys_id; nothing deleted.');
+            const name = getStringField(group, 'name') || id;
+            await confirmDelete(app, argv, `Delete group ${name}${name === id ? '' : ` (${id})`}`, { rerun: ['groups', 'delete', id] });
             await app.sdk.delete('sys_user_group', sysID);
             app.ok({ identifier: id, message: 'Group deleted' }, {
               summary: `Deleted group ${id}`,

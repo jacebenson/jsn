@@ -55,14 +55,14 @@ function styledApp() {
 test('flows root summary uses the normal output envelope without a provider call', async () => {
   const { app, envelope } = jsonApp({});
   await flowsCmd(fn => fn).handler({}, app);
-  assert.deepEqual(envelope().data.commands, ['schemas', 'catalog-variables [identifier]', 'search <term>', 'list', 'executions', 'show [identifier]', 'status [identifier]', 'publish [identifier]', 'test [identifier]', 'clone [identifier]', 'create', 'update [identifier]', 'doctor', 'unlock [identifier]', 'delete [identifier]']);
+  assert.deepEqual(envelope().data.commands, ['schemas', 'catalog-variables [identifier]', 'search <term>', 'list', 'executions', 'show [identifier]', 'status [identifier]', 'settings [identifier]', 'why <identifier>', 'publish [identifier]', 'test [identifier]', 'clone [identifier]', 'create', 'update [identifier]', 'doctor', 'unlock [identifier]', 'delete [identifier]']);
 });
 
 test('flows root renders every subcommand in a terminal, not just the summary', async () => {
   const { app, text } = styledApp();
   await flowsCmd(fn => fn).handler({}, app);
   const rendered = text();
-  for (const name of ['schemas', 'catalog-variables [identifier]', 'search <term>', 'list', 'executions', 'show [identifier]', 'status [identifier]', 'publish [identifier]', 'test [identifier]', 'clone [identifier]', 'create', 'update [identifier]', 'doctor', 'unlock [identifier]', 'delete [identifier]']) {
+  for (const name of ['schemas', 'catalog-variables [identifier]', 'search <term>', 'list', 'executions', 'show [identifier]', 'status [identifier]', 'settings [identifier]', 'why <identifier>', 'publish [identifier]', 'test [identifier]', 'clone [identifier]', 'create', 'update [identifier]', 'doctor', 'unlock [identifier]', 'delete [identifier]']) {
     assert.ok(rendered.includes(name), `terminal output is missing ${name}`);
   }
   assert.match(rendered, /Available subcommands:/);
@@ -238,6 +238,15 @@ test('flows show renders a draft whose label cache is JSON null', async () => {
   });
   assert.match(styled, /Log/);
   assert.match(styled, /nice!/);
+});
+
+test('flows executions --active asks only for the unfinished states sys_flow_context stores', async () => {
+  const queries = [];
+  const sdk = { list: async (table, params) => { if (table === 'sys_flow_context') queries.push(params.get('sysparm_query')); return []; } };
+  const { app, envelope } = jsonApp(sdk);
+  await handler('executions').handler({ active: true, limit: 50 }, app);
+  assert.deepEqual(queries, ['stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG^ORDERBYDESCsys_created_on']);
+  assert.equal(envelope().data.query, queries[0]);
 });
 
 test('flows list handler emits the normal JSON envelope for an interactive selection', async () => {
@@ -465,4 +474,128 @@ test('doctor handler uses the SDK health-check tables and emits JSON', async () 
   assert.equal(out.ok, true);
   assert.equal(out.data.ok, true);
   assert.match(out.summary, /Flow publishing/);
+});
+
+test('flows test and publish --action exit 1 when the run fails, and leave a pass alone', async () => {
+  const RECORD = '0123456789abcdef0123456789abcdef';
+  const flowSdk = (state) => ({
+    async list(table) {
+      if (table === 'sys_hub_flow') return [{ sys_id: 'f'.repeat(32), name: 'Flow', scope: 'scope-1' }];
+      if (table === 'ticket') return [{ sys_id: RECORD }];
+      return [];
+    },
+    async request(_url, options = {}) {
+      if (options.method === 'GET') return { result: { data: { triggerInstances: [{ type: 'record_create_or_update', inputs: [{ name: 'table', value: 'ticket' }] }] } } };
+      return { result: { context_id: 'context-1', state } };
+    },
+  });
+  const publishSdk = (summary) => ({
+    baseURL: 'https://example.service-now.com',
+    async list(table) { return table === 'sys_hub_action_type_definition' ? [{ sys_id: 'action-1', name: 'Named action' }] : []; },
+    async fetchResponse() {
+      return { status: summary.failed ? 422 : 200, async text() { return JSON.stringify({ result: { summary, results: [{ sys_id: 'action-1', status: summary.failed ? 'error' : 'success' }] } }); } };
+    },
+  });
+  const exitCodeOf = async (name, argv, sdk) => {
+    const { app } = jsonApp(sdk);
+    const previous = process.exitCode;
+    try { await handler(name).handler({ force: true, ...argv }, app); return process.exitCode; } finally { process.exitCode = previous; }
+  };
+  assert.equal(await exitCodeOf('test [identifier]', { identifier: 'Flow', record: RECORD }, flowSdk('failed')), 1);
+  assert.equal(await exitCodeOf('test [identifier]', { identifier: 'Flow', record: RECORD }, flowSdk('success')), undefined);
+  assert.equal(await exitCodeOf('test [identifier]', { identifier: 'Flow', record: RECORD }, flowSdk('')), undefined);
+  assert.equal(await exitCodeOf('publish [identifier]', { identifier: 'action-name', action: true }, publishSdk({ total: 1, succeeded: 0, failed: 1 })), 1);
+  assert.equal(await exitCodeOf('publish [identifier]', { identifier: 'action-name', action: true }, publishSdk({ total: 1, succeeded: 1, failed: 0 })), undefined);
+});
+
+test('flows update warns explicitly in summary when capture is misrouted while preserving saved flow details', async () => {
+  const flowId = 'a'.repeat(32);
+  const versionId = 'b'.repeat(32);
+  const oldVersionId = 'c'.repeat(32);
+  const wrapped = value => ({ schemaless: false, schemalessValue: '', value });
+  const baseDef = {
+    flowId,
+    scope: 'global',
+    updated: '2026-11-29 08:00:00',
+    triggerInstances: [],
+    actionInstances: [{
+      id: 'act-1',
+      uiUniqueIdentifier: 'ui-1',
+      actionTypeSysId: 'action-type-1',
+      order: '1',
+      inputs: [{ id: 'i1', name: 'log_message', value: wrapped('before'), displayValue: wrapped('before') }],
+    }],
+    flowLogicInstances: [],
+    subFlowInstances: [],
+    flowVariables: [],
+    flowInputs: [],
+    flowOutputs: [],
+    inputs: [],
+    outputs: [],
+    stages: [],
+  };
+  let patched = false;
+  let lease = false;
+  let versions = 0;
+  const xmlRow = (sysId, setId, setName, ver) => ({
+    sys_id: sysId,
+    name: { value: `sys_hub_flow_${flowId}`, display_value: `sys_hub_flow_${flowId}` },
+    action: 'INSERT_OR_UPDATE',
+    update_set: { value: setId, display_value: setName },
+    payload: `<record_update><sys_hub_flow action="INSERT_OR_UPDATE"><sys_id>${flowId}</sys_id><version_record>${ver}</version_record></sys_hub_flow></record_update>`,
+  });
+  const sdk = {
+    baseURL: 'https://example.service-now.com',
+    async list(table, params) {
+      const query = params?.get?.('sysparm_query') || '';
+      if (table === 'sys_user') return [{ sys_id: 'u1' }];
+      if (table === 'sys_user_preference') return [{ value: 'set-intended' }];
+      if (table === 'sys_update_set') return [{ sys_id: 'set-intended', name: 'Intended Set', state: 'in progress' }];
+      if (table === 'sys_hub_flow') return [{ sys_id: flowId, name: 'Test flow', sys_scope: 'global', scope: 'global', active: 'false', status: 'draft' }];
+      if (table === 'sys_hub_action_type_definition') return [{ sys_id: 'action-type-1', name: 'Log', active: 'true' }];
+      if (table === 'sys_hub_flow_version') return versions++ === 0 ? [] : [{ sys_id: versionId, flow: flowId, type: 'Autosave' }];
+      if (table === 'sys_update_xml') {
+        if (query.startsWith('update_set=set-intended')) return [xmlRow('xml-stale', 'set-intended', 'Intended Set', oldVersionId)];
+        if (query === `nameLIKE${flowId}`) return [xmlRow('xml-other', 'set-other', 'Other Set', versionId)];
+      }
+      return [];
+    },
+    async request(url, opts = {}) {
+      if (url.includes('/concoursepicker/updateset')) return { result: { current: { sysId: 'set-intended', name: 'Intended Set [Global]' } } };
+      if (url.includes('/action/action_types/')) return { result: { inputs: [{ id: 'i1', name: 'log_message', type: 'string', mandatory: true }] } };
+      if (url.includes(`/processflow/flow/${flowId}?`)) {
+        const def = structuredClone(baseDef);
+        if (patched) {
+          def.actionInstances[0].inputs[0].value = wrapped('after');
+          def.actionInstances[0].inputs[0].displayValue = wrapped('after');
+        }
+        return { result: { data: def } };
+      }
+      if (url.includes('/versioning/create_version?')) return { result: { sys_id: versionId, type: 'Autosave' } };
+      if (url.endsWith('/api/now/graphql')) {
+        const q = JSON.parse(opts.body).query;
+        if (q.includes('safeEdit(')) {
+          if (q.includes('upsert:')) { lease = true; return { data: { global: { snFlowDesigner: { safeEdit: { status: { canUserEdit: true, currentEditor: null, clientFlowStale: false } } } } } }; }
+          if (q.includes('delete:')) { lease = false; return { data: { global: { snFlowDesigner: { safeEdit: { deleteResult: { deleteSuccess: true, id: flowId } } } } } }; }
+          return { data: { global: { snFlowDesigner: { safeEdit: { status: { canUserEdit: lease, currentEditor: null } } } } } };
+        }
+        patched = true;
+        return { data: { global: { snFlowDesigner: { flow: { triggerInstances: { updates: [] }, actions: { updates: ['ui-1'] } } } } } };
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+  };
+  const { app, envelope } = jsonApp(sdk);
+  await handler('update [identifier]').handler({
+    identifier: flowId,
+    data: JSON.stringify({ actions: [{ order: 1, type: 'Log', inputs: { log_message: 'after' } }] }),
+    force: true,
+  }, app);
+  const out = envelope();
+  assert.equal(out.ok, true);
+  assert.equal(out.data.flow.id, flowId);
+  assert.equal(out.data.version.sys_id, versionId);
+  assert.equal(out.data.update_set_capture.status, 'misrouted');
+  assert.match(out.summary, /WARNING: update-set capture misrouted/);
+  assert.match(out.summary, /Other Set \(set-other\)/);
 });

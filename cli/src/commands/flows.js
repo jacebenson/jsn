@@ -1,13 +1,19 @@
 import { flowsCmdDefinition } from '../command-families.js';
-import { searchFlows, formatFlowSearch } from '../flow-search.js';
+import { searchFlows, formatFlowSearch, searchFlowNames, formatFlowNameSearch } from '../flow-search.js';
 import fs from 'node:fs';
 import { prepareFlowClone, cloneFlow } from '../flow-clone.js';
 import { canUsePicker } from '../helpers.js';
-import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList } from '../helpers.js';
+import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
+import { showFlowExecution, formatFlowExecution } from '../flow-execution.js';
+import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
 import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts, formatFlowContextSummary, aggregateFlowContextMappings, mergeFlowContextStats, buildFlowContextQuery } from '../flow-context.js';
 import { docLink } from '../docs-links.js';
 import { inspectFlow } from '../flow-inspection.js';
 import { publishFlows, publishFlowLifecycle, publishDoctor, flowStatus } from '../flow-publish.js';
+import { flowWhy, formatFlowWhy } from '../flow-why.js';
+import { parseRecordArgument } from '../why-checks.js';
+import { FormatAuto, FormatStyled } from '../output.js';
+import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { createFlowFromManifest, updateFlowFromManifest, readCurrentUpdateSet, readCatalogItemVariables } from '../flow-create.js';
 import { alignUpdateSetCapture } from '../context.js';
@@ -15,7 +21,7 @@ import { assertMutationScope, assertMutationRecordScope } from '../intended-cont
 import { EXCLUDED_TRIGGER_TYPES, SUPPORTED_TRIGGER_TYPES, readTriggerCatalog, readTriggerInputDefinitions } from '../flow-triggers.js';
 import { testFlow } from '../flow-test.js';
 import { releaseOwnFlowSafeEdit } from '../flow-safe-edit.js';
-import { AppError, CodeAPI, CodeForbidden, errUsage } from '../errors.js';
+import { AppError, CodeAPI, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
 import { cancelled, pickDesignerRecord, guidedFlowCreate, guidedFlowEdit, guidedFlowTestRecord, hasDefinitionData, confirmDesignerMutation } from '../flow-designer-interactive.js';
 
 const pickFlow = (argv, app, query = '') => pickDesignerRecord(argv, app, argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow', argv.action ? 'action' : 'flow', query);
@@ -41,11 +47,13 @@ function describeOwned(counts) {
 const FLOW_COMMANDS = [
   { name: 'schemas', description: 'Read live trigger catalog and input schemas' },
   { name: 'catalog-variables [identifier]', description: 'List a catalog item\'s variables for a service_catalog trigger' },
-  { name: 'search <term>', description: 'Download, decode and search a private local flow cache (--refresh to rebuild)' },
+  { name: 'search <term>', description: 'Search flow names and descriptions; --content reads every definition and searches its text' },
   { name: 'list', description: 'List flows' },
-  { name: 'executions', description: 'Show flow executions from sys_flow_context' },
+  { name: 'executions', description: 'List flow executions from sys_flow_context; executions show <context> for one run' },
   { name: 'show [identifier]', description: 'Show a flow: structure, inputs, steps and conditions' },
   { name: 'status [identifier]', description: 'Check whether a flow is actually able to run' },
+  { name: 'settings [identifier]', description: 'Show or set a flow\'s reporting and logging levels; preview by default, --yes writes' },
+  { name: 'why <identifier>', description: 'Say why a flow did not run for one record (read-only)' },
   { name: 'publish [identifier]', description: 'Publish (activate) a flow, or a custom action with --action' },
   { name: 'test [identifier]', description: 'Execute a record-triggered flow against one record' },
   { name: 'clone [identifier]', description: 'Duplicate an inactive Draft flow using native Designer copy (alias: copy)' },
@@ -93,24 +101,37 @@ export function flowsCmd(wrap) {
       return yargs
         .command({
           command: 'search <term>',
-          describe: 'Download/decode visible flows into a private cache and search literal text (first use can be slow)',
+          describe: 'Search flow names and descriptions on the instance; --content downloads every visible definition and searches its text too',
           builder: y => y
-            .positional('term', { type: 'string', describe: 'Case-insensitive literal text to find in readable definitions' })
-            .option('refresh', { type: 'boolean', default: false, describe: 'Rebuild the decoded cache; warm searches still revalidate source access' })
-            .option('concurrency', { type: 'number', default: 6, describe: 'Parallel definition downloads (1 = one at a time); instance reads still happen for every visible flow' })
-            .epilogue(`Example:
-  jsn flows search approval
-Interactive use can pick a flow; scripts pass the term.
-Documentation: ${docLink('flows')}`),
+            .positional('term', { type: 'string', describe: 'Case-insensitive literal text' })
+            .option('content', { type: 'boolean', default: false, describe: 'Also search step, action, script and variable text: downloads and decodes every visible flow definition (long on large instances)' })
+            .option('limit', { type: 'number', default: 50, describe: 'Name/description match cap; --content reports every match' })
+            .option('refresh', { type: 'boolean', describe: '(--content only) Rebuild the decoded cache; warm searches still revalidate source access' })
+            .option('concurrency', { type: 'number', describe: '(--content only) Parallel definition downloads, default 6; instance reads still happen for every visible flow' })
+            .epilogue(`Names and descriptions are searched on the instance, so nothing is downloaded. Content lives in the definitions, so --content reads every visible one.\nExamples:\n  jsn flows search approval\n  jsn flows search 'current.number' --content\n  jsn flows search approval --content --refresh\nInteractive use can pick a flow; scripts pass the term.\nDocumentation: ${docLink('flows')}`),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const session = app.session || {};
+            const progress = message => {
+              if (!argv.json && !argv.get && (!argv.format || ['auto', 'pretty', 'styled'].includes(argv.format))) process.stderr.write(`${message}\n`);
+            };
+            if (!argv.content) {
+              // Both flags exist only to tune the definition scan. Silently
+              // ignoring one would look like it had been applied.
+              const wrong = ['refresh', 'concurrency'].filter(name => argv[name] !== undefined);
+              if (wrong.length) {
+                throw errUsageHint(`--${wrong.join(' and --')} ${wrong.length > 1 ? 'apply' : 'applies'} only to --content, which reads flow definitions.`,
+                  'Drop the flag to search names and descriptions, or add --content.');
+              }
+              const result = await searchFlowNames({ sdk: app.sdk, term: argv.term, limit: argv.limit });
+              Object.defineProperty(result, '_formatted', { value: formatFlowNameSearch(result), enumerable: false });
+              app.ok(result, { summary: `${result.match_count} flow(s) match "${result.term}" in name or description; ${result.searched.rows_scanned} row(s) read, no definitions downloaded. Use --content to search step and action text.` });
+              return;
+            }
             const result = await searchFlows({
-              sdk: app.sdk, term: argv.term, refresh: argv.refresh, concurrency: argv.concurrency,
+              sdk: app.sdk, term: argv.term, refresh: argv.refresh === true, concurrency: argv.concurrency ?? 6,
               context: { profile: session.profileName, username: session.username, domain: session.domain, authMethod: session.profile?.auth_method },
-              progress: message => {
-                if (!argv.json && !argv.get && (!argv.format || ['auto', 'pretty', 'styled'].includes(argv.format))) process.stderr.write(`${message}\n`);
-              },
+              progress,
             });
             Object.defineProperty(result, '_formatted', { value: formatFlowSearch(result), enumerable: false });
             app.ok(result, { summary: `${result.match_count} matching line(s) in ${result.matching_flows} flow(s); ${result.coverage.decoded}/${result.coverage.inventoried} definitions decoded${result.coverage.complete_visible_inventory ? '' : '; PARTIAL/UNKNOWN coverage'}` });
@@ -199,19 +220,20 @@ Documentation: ${docLink('flows')}`),
 
             // Text/table fallback
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = argv.query ? argv.query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
             params.set('sysparm_query', q);
-            const records = await app.sdk.list('sys_hub_flow', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_hub_flow', params), argv.limit);
             app.ok({
               table: 'sys_hub_flow',
               count: records.length,
               columns,
+              ...cut,
               records: records.map(r => formatRecordForDisplay(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} flow(s)` });
+            }, { summary: `${records.length} flow(s)${more}` });
           }),
         })
         .command({
@@ -219,13 +241,26 @@ Documentation: ${docLink('flows')}`),
           aliases: ['runs', 'contexts'],
           describe: 'Show Flow Designer executions from sys_flow_context',
           builder: (y) => y
+            .usage('Usage: jsn flows executions [show <context>] [options]')
+            .command({
+              command: 'show <context>',
+              describe: 'Show one execution: its version, reporting level and the failed step from sys_flow_log',
+              builder: sub => sub.strict().positional('context', { type: 'string', describe: 'Execution sys_id (sys_flow_context)' }),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const data = await showFlowExecution(app.sdk, argv.context);
+                Object.defineProperty(data, '_formatted', { value: formatFlowExecution(data), enumerable: false });
+                const { values_recorded: values, reporting } = data.step_data;
+                app.ok(data, { summary: `${data.execution.name}: ${data.execution.state_label}; ${data.failed_steps.length} failed step(s) from ${data.log.count} Error row(s) in the flow log; reporting ${reporting ?? 'unknown'}, ${values ? 'inputs and outputs kept' : values === false ? 'no inputs or outputs kept' : 'inputs and outputs unknown'}` });
+              }),
+            })
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "state=WAITING" or "source_record=<sys_id>")' })
             .option('record', { type: 'string', describe: 'Only executions for this source record sys_id' })
             .option('since', { type: 'string', describe: 'Only contexts created on or after this timestamp' })
             .option('until', { type: 'string', describe: 'Only contexts created on or before this timestamp' })
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max executions' })
             .option('summary', { type: 'boolean', default: false, describe: 'Return local counts and duration metrics by flow' })
-            .option('active', { type: 'boolean', default: false, describe: 'Only waiting, running, and queued executions' })
+            .option('active', { type: 'boolean', default: false, describe: 'Only unfinished executions: queued, in progress, continue sync, waiting, paused or debugging' })
             .option('all', { type: 'boolean', default: false, describe: 'Compatibility flag; all states are now shown by default' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
@@ -234,14 +269,15 @@ Documentation: ${docLink('flows')}`),
               record: argv.record,
               since: argv.since,
               until: argv.until,
-              query: argv.query || (argv.active ? 'stateINWAITING,RUNNING,QUEUED' : ''),
+              query: argv.query || (argv.active ? 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG' : ''),
             });
             const params = new URLSearchParams();
             params.set('sysparm_query', query);
-            params.set('sysparm_limit', String(argv.limit));
+            // --summary measures a sample and says so; only the plain list can be cut.
+            params.set('sysparm_limit', String(argv.summary ? argv.limit : lookaheadLimit(argv.limit)));
             params.set('sysparm_fields', [...fields].join(','));
             params.set('sysparm_display_value', 'all');
-            const records = await app.sdk.list('sys_flow_context', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_flow_context', params), argv.limit);
             const executions = records.map(record => normalizeFlowContext(record));
             const sampledSummary = summarizeFlowContexts(executions);
             let executionSummary = sampledSummary;
@@ -264,10 +300,12 @@ Documentation: ${docLink('flows')}`),
               executions: argv.summary ? undefined : executions,
               _formatted: argv.summary ? formatFlowContextSummary(executionSummary) : undefined,
               context: { instance_url: app.getEffectiveInstance(), timezone: 'UTC' },
+              // Last, so CSV columns keep their places; a terminal lists no rows here, so the warning says read.
+              ...(more && { ...cut, warnings: [`Only the first ${argv.limit} executions were read; raise --limit for the rest.`] }),
             };
             app.ok(data, { summary: argv.summary
               ? `${executionSummary.total_count ?? executions.length} matching flow execution(s), ${executions.length} sampled`
-              : `${executions.length} flow execution(s)` });
+              : `${executions.length} flow execution(s)${more}` });
           }),
         })
         .command({
@@ -309,9 +347,12 @@ Documentation: ${docLink('flows')}`),
           describe: 'Publish (activate) a flow so it can actually run',
           builder: (y) => y
             .option('action', { type: 'boolean', default: false, describe: 'Treat the identifier as a custom action rather than a flow' })
-            .option('force', { type: 'boolean', default: false, describe: 'Confirm publication and activation' }),
+            .option('force', { type: 'boolean', default: false, describe: 'Confirm publication and activation' })
+            .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
+            const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
+            if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was published.');
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const sysID = unwrapSysId(await resolveRecord(app.sdk, {
@@ -330,15 +371,16 @@ Documentation: ${docLink('flows')}`),
                 breadcrumbs: [{ action: 'status', cmd: `jsn flows status ${sysID}`, description: 'Verify the flow will run' }],
               });
             }
-            const result = await publishFlows(app.sdk, [], [sysID]);
+            const result = await publishFlows(app.sdk, [], [sysID], { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
 
             const { summary, results, via } = result;
             const lines = results.map(r => `  ${r.status === 'success' ? '✅' : '❌'} ${r.flow_name ?? r.sys_id}: ${r.message ?? r.status}${r.errorMessage ? ` — ${r.errorMessage}` : ''}`);
 
-            return app.ok({ summary, results, via }, {
+            app.ok({ summary, results, via }, {
               summary: `Published ${summary.succeeded}/${summary.total} (via ${via})\n${lines.join('\n')}`,
               breadcrumbs: [{ action: 'status', cmd: `jsn flows status ${sysID}`, description: 'Verify the flow will run' }],
             });
+            if (summary.failed > 0) process.exitCode = 1;
           }),
         })
         .command({
@@ -360,6 +402,48 @@ Documentation: ${docLink('flows')}`),
           }),
         })
         .command({
+          command: 'why <identifier>',
+          describe: 'Say why a flow did not run for one record (read-only)',
+          builder: (y) => y
+            .option('record', {
+              type: 'string', array: true,
+              describe: 'Record to explain as "<table>:<number|sys_id>" (or --record <table> <id>)',
+            })
+            .epilogue([
+              'Read-only. Combines the flow runnability checks, the trigger table/condition and sys_flow_context executions for the record.',
+              'The trigger condition is tested by the platform query engine with sys_id=<id>^<condition>; each ^NQ group is tested separately.',
+              'Script conditions and CHANGESTO/CHANGESFROM/VALCHANGES operators describe things that cannot be proven against current state and are reported as untested.',
+              'Example: jsn flows why "Facilities incident follow-up work order" --record incident:INC0000060 --json',
+            ].join('\n')),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            if (!argv.record) throw errUsage('--record is required: pass --record <table>:<number|sys_id> (or --record "<table> <number|sys_id>").');
+            const identifier = await pickFlow(argv, app);
+            if (identifier === undefined) return;
+            const rawRecord = Array.isArray(argv.record) ? argv.record : [argv.record];
+            const recordInput = rawRecord.length === 1
+              && typeof rawRecord[0] === 'string'
+              && !/[:\s]/.test(rawRecord[0])
+              && argv._extraPositionals?.length === 1
+              ? [rawRecord[0], argv._extraPositionals[0]]
+              : argv.record;
+            const record = parseRecordArgument(recordInput);
+            const data = await flowWhy(app.sdk, {
+              flowIdentifier: identifier,
+              recordTable: record.table,
+              recordIdentifier: record.identifier,
+            });
+            const human = [FormatAuto, FormatStyled].includes(app.output.getFormat());
+            return app.ok(human ? { ...data, _formatted: formatFlowWhy(data) } : data, {
+              summary: `${data.verdict.replaceAll('_', ' ')}: ${data.flow.name || data.flow.sys_id} on ${record.table} ${data.record.label}`,
+              breadcrumbs: [
+                { action: 'status', cmd: `jsn flows status ${data.flow.sys_id}`, description: 'Check the flow runnability gates' },
+                { action: 'executions', cmd: `jsn flows executions --record ${data.record.sys_id}`, description: 'List all flow executions for this record' },
+              ],
+            });
+          }),
+        })
+        .command({
           command: 'test [identifier]',
           describe: 'Execute a record-triggered flow against one record (may cause side effects)',
           builder: (y) => y
@@ -374,11 +458,12 @@ Documentation: ${docLink('flows')}`),
             if (record === undefined) return;
             await confirmDesignerMutation(argv, app, `Execute flow test for ${identifier} against record ${record}; actions may cause side effects`);
             const result = await testFlow(app.sdk, app.getEffectiveInstance(), identifier, record);
-            return app.ok(result, {
+            app.ok(result, {
               summary: result.status === 'completed'
                 ? `Flow test completed (${result.success ? 'success' : 'failed'})`
                 : 'Flow test accepted for execution',
             });
+            if (result.success === false) process.exitCode = 1;
           }),
         })
         .command({
@@ -452,8 +537,12 @@ Documentation: ${docLink('flows')}`),
               readUpdateSet: () => readCurrentUpdateSet(app.sdk),
               ensureCapture: intended => alignUpdateSetCapture(app.sdk, intended),
             });
+            const captureNote = result.update_set_capture && result.update_set_capture.status !== 'captured'
+              && (result.update_set_capture.available || result.update_set_capture.verification_failed)
+              ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
+              : '';
             app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
-              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation`,
+              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft flow' }],
             });
           }),
@@ -509,8 +598,12 @@ Documentation: ${docLink('flows')}`),
             const preservation = result.lifecycle?.published && !result.preview
               ? `; published snapshot ${result.runtime_preservation?.before?.published_definition?.snapshot_id ?? ''} unchanged`
               : '';
+            const captureNote = !result.preview && result.update_set_capture && result.update_set_capture.status !== 'captured'
+              && (result.update_set_capture.available || result.update_set_capture.verification_failed)
+              ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
+              : '';
             return app.ok({ ...result, _formatted: diff }, {
-              summary: `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation`,
+              summary: `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation${captureNote}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the updated flow' }],
             });
           }),
@@ -542,6 +635,34 @@ Documentation: ${docLink('flows')}`),
                 ? [{ action: 'update', cmd: `jsn flows update ${sysID}`, description: 'Retry the edit' }]
                 : [{ action: 'show', cmd: `jsn flows show ${sysID}`, description: 'Inspect the flow' }],
             });
+          }),
+        })
+        .command({
+          command: 'settings [identifier]',
+          describe: 'Show or set a flow\'s reporting and logging levels (preview by default)',
+          builder: (y) => y
+            .option('reporting', { type: 'string', describe: 'Reporting level: OFF, BASIC, FULL or TRACE' })
+            .option('logging', { type: 'string', describe: 'Logging level: DEBUG, INFO, WARN or ERROR' })
+            .option('action', { type: 'boolean', default: false, describe: 'Target a custom action instead of a flow' })
+            .option('yes', { type: 'boolean', default: false, describe: 'Write the change; without it nothing is written' })
+            .epilogue('Reads and writes the flow\'s one sys_flow_execution_setting row (source = the flow), which\n'
+              + 'overrides com.snc.process_flow.reporting.level for that flow, as Workflow Studio\'s Reporting\n'
+              + 'settings do. With no level given it shows the current row. --yes creates or updates only the\n'
+              + 'fields that change, then reads the row back; an unconfirmed write exits 1. A subflow or action\n'
+              + 'called from a flow runs at the parent flow\'s setting.'),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const requested = requestedLevels(argv);
+            const identifier = await pickFlow(argv, app);
+            if (identifier === undefined) return;
+            const table = argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow';
+            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'] });
+            const flow = { sys_id: unwrapSysId(record), name: getStringField(record, 'name'), type: argv.action ? 'action' : (getStringField(record, 'type').toLowerCase() || 'flow'), table };
+            const data = await setFlowSettings(app.sdk, { flow, requested, write: argv.yes, rerunFlags: argv.action ? ['--action'] : [] });
+            Object.defineProperty(data, '_formatted', { value: formatFlowSettings(data), enumerable: false });
+            app.ok(data, { summary: flowSettingsSummary(data),
+              breadcrumbs: data.rerun ? [{ action: 'write', cmd: data.rerun, description: 'Write this change' }] : [] });
+            if (data.written && !data.verified) process.exitCode = 1;
           }),
         })
         .command({

@@ -5,6 +5,7 @@ import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert';
 import { captureSubcommands, findCommand, wrapHandler } from './support/command-test-helpers.js';
 import { makeApp } from './support/app-test-helpers.js';
+import { queryMetadataFixture } from './support/query-metadata-fixture.js';
 
 
 describe('records list totals (include_counts)', () => {
@@ -52,7 +53,7 @@ describe('records bulk (dry-run by default)', () => {
     let updates = 0;
     const sdk = {
       aggregateCount: async () => 12,
-      list: async () => [],
+      list: async (table, params, opts) => queryMetadataFixture(table, params, opts) ?? [],
       update: async () => { updates += 1; },
     };
     const app = makeApp({ sdk });
@@ -71,10 +72,12 @@ describe('records bulk (dry-run by default)', () => {
     const bulk = findCommand(captureSubcommands(cmd), 'bulk');
 
     const updated = [];
+    const rows = [{ sys_id: 'aaa' }, { sys_id: 'bbb' }];
     const sdk = {
       aggregateCount: async () => 2,
-      list: async () => [{ sys_id: 'aaa' }, { sys_id: 'bbb' }],
-      update: async (t, id) => { updated.push(id); },
+      list: async (table, params, opts) => queryMetadataFixture(table, params, opts)
+        ?? rows.filter(r => !params.get('sysparm_query').startsWith('sys_id=') || params.get('sysparm_query') === `sys_id=${r.sys_id}`),
+      update: async (t, id, body) => { updated.push(id); Object.assign(rows.find(r => r.sys_id === id), body); },
     };
     // --force bypasses the interactive confirmation
     const app = makeApp({ sdk });
@@ -84,6 +87,7 @@ describe('records bulk (dry-run by default)', () => {
     );
     assert.strictEqual(app.lastOk.data.updated, 2);
     assert.deepStrictEqual(updated, ['aaa', 'bbb']);
+    assert.strictEqual(app.lastOk.data.verified, true);
   });
 });
 

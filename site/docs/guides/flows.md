@@ -60,14 +60,35 @@ existing subcommand, including retained aliases.
 | `flows` | Output-controller command summary | JSON envelope instead of raw console output; no default mutation | Root output-envelope test and help checks |
 | `flows list`, `ls` | Existing flow picker and inspection | Existing query/fields/depth and JSON behavior retained | Existing command/output tests |
 | `flows executions`, `runs`, `contexts` | Existing executions report | Existing filtering/aggregation behavior unchanged; read-only | Existing execution/context tests |
+| `flows executions show <context>` | One run's version, reporting level and failed step from `sys_flow_log` | Exact sys_id only, rejected before any request; read-only, bounded reads joined on raw sys_ids | `flow-execution-show.test.js` unit and loopback CLI tests |
 | `flows show`, `get` | Omitted identifier picks a flow | Explicit name/ID inspection unchanged | Handler cancellation, binary usage and existing inspection tests |
 | `flows status` | Pick flow and read readiness | Explicit identifier and diagnostic contract retained | Handler cancellation; existing status tests |
+| `flows why` | Pick flow; requires `--record <table>:<number\|sys_id>` | Read-only state/trigger/table-coverage/condition/context evidence; script and change-operator conditions reported untested | Unit fixtures and sanitized live read-only capture |
 | `flows publish`, `activate` | Pick flow, or action with `--action`; explicitly confirm activation | Requires explicit force or existing profile skip-confirmations when prompts unavailable; lifecycle unchanged | PTY refusal; existing lifecycle/version readback tests with force |
 | `flows test` | Pick flow, derive actual record-trigger table and provider display field, pick a record, confirm | Explicit identifier/record supported; no guessed table; read-only and execution confirmation retained | PTY record picker and refusal; trigger-table picker unit test; existing exact test-envelope tests |
+| `flows settings` | Pick flow, or action with `--action`; show its execution setting and preview a reporting or logging change | Preview by default; `--yes` writes only changed fields and reads the row back; levels checked before any request; read-only profile refuses it | `flow-settings.test.js` handler tests |
 | `flows doctor` | Existing read-only health report | No mandatory arguments added | Existing health-check tests |
 | `flows create` | Name, scope, then trigger CATEGORY and trigger, then that trigger's declared inputs, then published action schemas and inputs, final confirmation | Every declared trigger input is written from the instance's own `sys_hub_trigger_input` rows; the trigger is INSERTED by the same patch as the actions; inactive Draft, Autosave and readback only | Real PTY category-then-trigger picker for the record and scheduled families, trigger/action/value readback and version; unit tests for catalog grouping, declared-input assembly, unsupported-family exclusion and cancellation |
 | `flows update`, `edit` | Pick a flow (draft, or published/active with `security.can_write=true`), load saved definition; change trigger condition or an existing action input, confirm | Existing trigger/table/action-input update manifest retained; domain protects `jace-test-flow`; unspecified fields preserved; published snapshot and runtime pointers must be unchanged after the save | Real PTY confirmed trigger edit; input/type-discovery wizard tests; existing patch-preservation/version tests; published gate, snapshot-preservation, preview and lease-release regressions |
 | `flows delete` | Pick a target, then report unsupported | Still unsupported; no GraphQL deletion invented | Omission/cancellation and read-only gates; unchanged unsupported handler |
+
+## Why a flow did not run
+
+`jsn flows why <flow> --record <table>:<number|sys_id>` answers the per-record
+question that `flows status` cannot. It combines the flow's own runnability
+checks with the trigger's type/table/operations, whether the record's class is
+covered by the trigger table (including `run_on_extended`), and any
+`sys_flow_context` rows for that record and flow.
+
+The trigger condition is tested by the platform query engine: the command reads
+the record back through the Table API with `sys_id=<id>^<condition>`, one `^NQ`
+group at a time. Reference fields compared with a value that is not a sys_id are
+flagged, because display values do not match reference columns. Script
+conditions and `CHANGESTO`/`CHANGESFROM`/`VALCHANGES` describe current state
+poorly or not at all, so they are reported as untested rather than guessed.
+The literal `--record <table> <id>` form in the original issue is not accepted
+by this CLI's argument adapter; use `--record <table>:<id>` or repeat the flag
+(`--record incident --record INC0010001`).
 
 ## Limits and unverified behavior
 
@@ -131,15 +152,39 @@ package version or lockfile are changed.
 ## Flow definition search
 
 ```sh
-jsn flows search 'current.number'
-jsn flows search 'approval' --refresh
-jsn flows search 'current.number' --json
-jsn flows search 'current.number' --get data.matches
+jsn flows search 'approval'
+jsn flows search 'current.number' --content
+jsn flows search 'approval' --content --refresh
+jsn flows search 'current.number' --content --json
+jsn flows search 'current.number' --content --get data.matches
 ```
 
-`flows search <term>` is separate from normal code search. First use automatically downloads visible Flow Designer definitions and decodes them. POSIX systems write a private local cache; Windows searches in memory only. It never prompts, publishes, executes, creates or updates flows. Read-only profiles are supported.
+`flows search <term>` searches flow names and descriptions on the instance.
+`sys_hub_flow` carries both as ordinary columns, so the answer comes back
+without any definition leaving the instance. Step, action, script and variable
+text is not in a searchable column, so it cannot match, and the report says so:
+`mode: "name"`, `content_searched: false`, plus a coverage line naming what was
+not searched.
 
-Search is case-insensitive literal text. Each result identifies the flow name and sys_id, ProcessFlow source endpoint, JSON source path and line within that string value. Counts describe matching lines and distinct matching flows, not occurrences. Text and scripts are not truncated. JSON, extraction, styled, Markdown and CSV use the normal output writer.
+Add `--content` to search the definitions themselves. That downloads and
+decodes every visible Flow Designer definition, which is why it is opt-in:
+1,385 visible flows on a demo instance is minutes of reads, not seconds. It
+prints the flow count and its progress on stderr, and never prompts, publishes,
+executes, creates or updates flows. Read-only profiles are supported.
+
+`--limit` caps name/description matches (default 50) and reports when it cut the
+list. `--refresh` and `--concurrency` (default 6) tune the `--content` scan only;
+passing either without `--content` is a usage error instead of being silently
+ignored.
+
+Search is case-insensitive literal text, and a match is confirmed locally
+against the field value rather than trusted from the provider filter. A name or
+description result identifies the flow, the field and the matching text. A
+`--content` result identifies the flow name and sys_id, ProcessFlow source
+endpoint, JSON source path and line within that string value. Counts describe
+matching lines and distinct matching flows, not occurrences. In `--content`
+mode text and scripts are not truncated. JSON, extraction, styled, Markdown and
+CSV use the normal output writer.
 
 ### Cache and authorization
 

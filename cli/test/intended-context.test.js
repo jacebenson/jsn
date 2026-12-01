@@ -26,7 +26,7 @@ function fakeSdk({ appsCurrentApp = [], updateSet = [], failPreferences = null, 
       if (table !== 'sys_user_preference') throw new Error(`unexpected table ${table}`);
       if (failPreferences) throw failPreferences;
       const query = String(params);
-      return query.includes('apps.current_app') ? appsCurrentApp : updateSet;
+      return (query.includes('apps.current_app') ? appsCurrentApp : updateSet).map(row => ({ ...row, user: 'user1' }));
     },
     get: async () => ({}),
     request: async () => ({ result: session }),

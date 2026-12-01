@@ -5,13 +5,17 @@ import { isMutationCommand } from './mutations.js';
 import { canUsePicker, quoteShellArg } from './helpers.js';
 import { confirm } from './prompts.js';
 import { AppError, CodeConfirmationRequired } from './errors.js';
-import { contextFailure, exactContextRecord, intendedContext, readWriteContext } from './intended-context.js';
+import { contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 
 export function needsMutationContext(argv) {
   if (!isMutationCommand(argv)) return false;
   const caps = collectCapabilities().get(argv._?.[0]) || {};
   if (caps.mutationContext === 'operational') return false;
   if (caps.mutationContextReadMethods?.includes(String(argv.method || 'GET').toUpperCase())) return false;
+  // A declared read-only flag turns the invocation into a non-writing one
+  // (e.g. `eval --sandbox` evaluates a single expression and writes nothing),
+  // so there is no customization to capture and no context to verify.
+  if (caps.mutationContextReadOnlyFlags?.some(flag => argv[flag] === true)) return false;
   return !caps.mutationContextExemptSubcommands?.some(sub =>
     sub.split(' ').every((part, index) => argv._?.[index + 1] === part));
 }
@@ -35,10 +39,15 @@ async function isCustomizationTable(sdk, table) {
   throw contextFailure('Table ancestry exceeds the verification bound.');
 }
 
-export async function guardMutationContext(app, argv, { ask = confirm, rawArgs = process.argv.slice(2) } = {}) {
-  if (!needsMutationContext(argv) || !app.sdk) return null;
+export async function writesCustomization(sdk, argv) {
+  if (!needsMutationContext(argv)) return false;
   const caps = collectCapabilities().get(argv._?.[0]) || {};
-  if (caps.mutationContext === 'table' && !await isCustomizationTable(app.sdk, caps.table || argv.table)) return null;
+  return caps.mutationContext !== 'table' || isCustomizationTable(sdk, caps.table || argv.table);
+}
+
+export async function guardMutationContext(app, argv, { ask = confirm, rawArgs = process.argv.slice(2) } = {}) {
+  if (!app.sdk || !await writesCustomization(app.sdk, argv)) return null;
+  const caps = collectCapabilities().get(argv._?.[0]) || {};
   const expected = intendedContext(app, argv);
   const interactive = canUsePicker(app, argv);
   if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.');
@@ -46,6 +55,11 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   if (expected.domain !== undefined || app.session?.domain || app.session?.profile?.domain_separation || app.sdk.domain) {
     throw contextFailure('Effective domain cannot be proven for customization writes. X-Now-Domain propagation does not verify domain selection; domain-scoped writes are not supported by this guard.');
   }
+  const transactionScope = caps.transactionScopeOption ? argv[caps.transactionScopeOption] : undefined;
+  const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
+  const sentTransactionScope = transactionScope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', transactionScope));
+  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
+  const sentPickers = ['application', 'updateset'].map(picker => sendRead(() => app.sdk.request(`${app.sdk.baseURL}/api/now/ui/concoursepicker/${picker}`, { method: 'GET', readOnly: true })));
   let context;
   try { context = await readWriteContext(app.sdk); }
   catch (error) {
@@ -60,24 +74,21 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
   if (context.application_id !== context.update_set.application_id) fail('Selected scope and update set belong to different applications.');
   if (!['in progress', 'in_progress'].includes(context.update_set.state.toLowerCase())) fail('Selected capture update set is not in progress.');
-  if (expected.scope !== undefined) {
-    const scope = await exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope);
+  if (sentScope) {
+    const scope = await sentScope;
     if ((scope.sys_id?.value ?? scope.sys_id) !== context.application_id) fail('Intended scope does not match fresh selected scope.');
   }
-  if (caps.transactionScopeOption && argv[caps.transactionScopeOption] !== undefined) {
-    const scope = await exactContextRecord(app.sdk, 'sys_scope', 'scope', argv[caps.transactionScopeOption]);
+  if (sentTransactionScope) {
+    const scope = await sentTransactionScope;
     if ((scope.sys_id?.value ?? scope.sys_id) !== context.application_id) fail('Command transaction scope differs from verified intended scope.');
   }
-  if (expected.update_set !== undefined) {
-    const set = await exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set);
+  if (sentSet) {
+    const set = await sentSet;
     if ((set.sys_id?.value ?? set.sys_id) !== context.update_set.sys_id) fail('Intended update set does not match fresh selected update set.');
   }
   // Never align/switch a session implicitly. Persisted and effective selections
   // are independent evidence; both must agree before customization can proceed.
-  const [scopeResponse, setResponse] = await Promise.all([
-    app.sdk.request(`${app.sdk.baseURL}/api/now/ui/concoursepicker/application`, { method: 'GET', readOnly: true }),
-    app.sdk.request(`${app.sdk.baseURL}/api/now/ui/concoursepicker/updateset`, { method: 'GET', readOnly: true }),
-  ]);
+  const [scopeResponse, setResponse] = await Promise.all(sentPickers);
   if (scopeResponse?.result?.current !== context.application_id || setResponse?.result?.current?.sysId !== context.update_set.sys_id) fail('Effective session context is unknown or differs from the selected preferences. No context was switched.');
   context.verified = true;
   if (caps.mutationContext === 'table') context.table = caps.table || argv.table;

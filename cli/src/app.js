@@ -7,14 +7,16 @@
 // setEffectiveInstance() are thin session-backed shims kept for the many
 // command handlers that already call them.
 
-import { AuthManager } from './auth.js';
+import { AuthManager, credentialStoreFor } from './auth.js';
 import { createAuthRecovery } from './auth-recovery.js';
+import { createSessionCache } from './auth/session-cache.js';
 import { SDKClient } from './sdk.js';
 import { OutputWriter, FormatAuto, FormatJSON, FormatMarkdown, FormatQuiet, FormatStyled } from './output.js';
 import { saveConfig, isTrustedCredentialDestination } from './config.js';
 import { resolveSession, applySession, contextFromSession, requireSessionInstance } from './session.js';
 import { errUsage, errAuth } from './errors.js';
 import { canPrompt, canUsePicker } from './helpers.js';
+import { queryDiagnostics, invalidateAfterMutation } from './query-validate.js';
 import { guardMutationContext } from './mutation-context.js';
 
 
@@ -40,10 +42,11 @@ export class App {
       getUsername: () => this.session?.username || null,
       getEffectiveInstance: () => this.session?.instance || '',
       getAuthMethod: () => this.session?.profile?.auth_method || null,
+      getProfileName: () => this.session?.profileName || null,
       isTrustedCredentialDestination: instance => isTrustedCredentialDestination(this.config, instance,
         this._authArgv?.instance || this._sessionArgv?.instance || (this.session?.profileExplicit ? '' : this.session?.override),
         this.session?.profileExplicit ? this.session.profileName : ''),
-    });
+    }, { credentialStore: credentialStoreFor(this.session?.profile) });
 
     if (this.session.instance) {
       this._buildSdk(this.session.instance, this.session);
@@ -57,19 +60,29 @@ export class App {
   _buildSdk(instance, session = this.session) {
     this.sdk = new SDKClient(instance, this.auth.createProfileProvider(instance, {
       username: session?.username, authMethod: session?.profile?.auth_method,
+      profileName: session?.profileName || null,
     }), {
       domain: session?.domain || '',
       includeReferenceLinks: this._authArgv?.includeReferenceLinks === true,
       username: session?.username || '',
       recovery: createAuthRecovery({ app: this, session }),
+      sessionCache: process.env.JSN_NO_SESSION_CACHE === '1' ? null : createSessionCache({
+        store: this.auth.credentialStore,
+        instance,
+        username: session?.username,
+        profileName: session?.profileName,
+        authMethod: session?.profile?.auth_method,
+      }),
       canInteract: () => canUsePicker(this, this._authArgv || {}),
     });
+    this.sdk.afterMetadataMutation = table => invalidateAfterMutation(this, table);
   }
 
   /** Build a profile-scoped SDK without leaking auth construction to commands. */
   getSDKForProfile(instance, options = {}) {
     const profile = options.profile || {};
-    return new SDKClient(instance, this.auth.createProfileProvider(instance, options), {
+    const providerOptions = { ...options, profileName: options.profileName ?? null };
+    return new SDKClient(instance, this.auth.createProfileProvider(instance, providerOptions), {
       domain: options.domain ?? profile.domain ?? '',
       username: options.username || '',
       canInteract: () => canUsePicker(this, this._authArgv || {}),
@@ -93,6 +106,9 @@ export class App {
   }
 
   ok(data, opts = {}) {
+    const diagnostics = queryDiagnostics(this.queryValidation);
+    if (diagnostics.query_validation && data && typeof data === 'object' && !Array.isArray(data)) data = Object.assign(data, diagnostics, { warnings: [...(Array.isArray(data.warnings) ? data.warnings.filter(warning => !diagnostics.warnings.includes(warning)) : []), ...diagnostics.warnings] });
+    else if (diagnostics.query_validation) opts = { ...opts, meta: { ...opts.meta, ...diagnostics } };
     this.output.ok(data, this.mutationContext ? { ...opts, context: { ...opts.context, mutation: this.mutationContext } } : opts);
   }
 

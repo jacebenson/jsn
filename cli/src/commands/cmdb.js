@@ -5,6 +5,7 @@
 // Table API GETs). Direction semantics: parent=current → other is child →
 // downstream; child=current → other is parent → upstream.
 
+import { deferredFamilyDefinition } from '../command-families.js';
 import {
   assertSafeExactMatch,
   buildQuerySuffix,
@@ -14,7 +15,8 @@ import {
   interactiveList,
   resolveFieldsParam,
 } from '../helpers.js';
-import { errNotFound, errUsage } from '../errors.js';
+import { errAmbiguous, errNotFound, errUsage } from '../errors.js';
+
 import { cmdbSearchCmd } from './cmdb-search.js';
 
 const SYS_ID_RE = /^[0-9a-f]{32}$/i;
@@ -75,8 +77,10 @@ function extractDisplay(field) {
 }
 
 /**
- * Resolve a CI identifier (sys_id or name) to {sys_id, name, class}.
- * Throws not_found when nothing matches.
+ * Resolve a CI identifier (sys_id or name) to {sys_id, name, class, label}:
+ * class is the raw sys_class_name (the class table), label its display value.
+ * Throws not_found when nothing matches and ambiguous when a name matches
+ * more than one CI.
  */
 async function resolveCI(app, identifier) {
   const ciParam = String(identifier || '').trim();
@@ -89,16 +93,22 @@ async function resolveCI(app, identifier) {
   const bySysId = SYS_ID_RE.test(ciParam);
   const params = new URLSearchParams();
   params.set('sysparm_fields', 'sys_id,name,sys_class_name');
-  params.set('sysparm_display_value', 'true');
+  params.set('sysparm_display_value', 'all');
   params.set('sysparm_query', bySysId ? `sys_id=${ciParam}` : `name=${ciParam}`);
   params.set('sysparm_limit', bySysId ? '1' : '5');
   const rows = await app.sdk.list('cmdb_ci', params);
   if (!rows[0]) throw errNotFound('CMDB CI', ciParam);
+  if (rows.length > 1) {
+    // resolution (as in resolve-record) makes the renderer print the candidates and the JSON envelope.
+    const resolution = { table: 'cmdb_ci', field: 'name', mode: 'exact', matches: rows.length, ...(rows.length >= 5 ? { at_least: true } : {}) };
+    throw Object.assign(errAmbiguous('CMDB CIs', rows.map((r) => `${extractValue(r.sys_id)} (${extractValue(r.sys_class_name)})`)), { resolution });
+  }
 
   return {
-    sys_id: getStringField(rows[0], 'sys_id'),
+    sys_id: extractValue(rows[0].sys_id),
     name: getStringField(rows[0], 'name'),
-    class: getStringField(rows[0], 'sys_class_name') || 'unknown',
+    class: extractValue(rows[0].sys_class_name) || 'unknown',
+    label: getStringField(rows[0], 'sys_class_name') || 'unknown',
   };
 }
 
@@ -132,17 +142,22 @@ function relationshipsBreadcrumbs(sysId, ciClass) {
  * display-only and stays with the caller so traversal can recurse through
  * filtered nodes.
  */
-async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit = 100, classCache = new Map() } = {}) {
-  let records;
-  try {
-    const params = new URLSearchParams();
-    params.set('sysparm_query', `parent=${currentId}^ORchild=${currentId}`);
-    params.set('sysparm_fields', 'parent,child,type');
-    params.set('sysparm_display_value', 'all');
-    params.set('sysparm_limit', String(hopLimit));
-    records = await app.sdk.list('cmdb_rel_ci', params);
-  } catch {
-    return []; // hop fetch failed — report what we have
+async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit = 100, classCache = new Map(), relCache = new Map() } = {}) {
+  // Cache only successful reads, before direction/type filtering. A failed hop
+  // must still be retried if another direction requests it later in this call.
+  let records = relCache.get(currentId);
+  if (!records) {
+    try {
+      const params = new URLSearchParams();
+      params.set('sysparm_query', `parent=${currentId}^ORchild=${currentId}`);
+      params.set('sysparm_fields', 'parent,child,type');
+      params.set('sysparm_display_value', 'all');
+      params.set('sysparm_limit', String(hopLimit));
+      records = await app.sdk.list('cmdb_rel_ci', params);
+      relCache.set(currentId, records);
+    } catch {
+      return []; // hop fetch failed — report what we have
+    }
   }
 
   const getClass = async (id) => {
@@ -195,13 +210,21 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
 
     rows.push({
       name: otherName || otherId,
-      class: await getClass(otherId),
+      class: '', // Filled after filtering/deduplication, without changing row order.
       type: typeName,
       direction: relDir,
       sys_id: otherId,
       parent: currentId,
     });
   }
+  // Hydrate each distinct, uncached CI once. Bound concurrency even for the
+  // maximum hop size, then assign classes in the original relationship order.
+  const ids = [...new Set(rows.map((row) => row.sys_id))].filter((id) => !classCache.has(id));
+  const chunkSize = 4;
+  for (let offset = 0; offset < ids.length; offset += chunkSize) {
+    await Promise.all(ids.slice(offset, offset + chunkSize).map(getClass));
+  }
+  for (const row of rows) row.class = classCache.get(row.sys_id);
   return rows;
 }
 
@@ -351,8 +374,7 @@ export function formatCMDBShow(root, groups, { instanceURL = '', record } = {}) 
 
 export function cmdbCmd(wrap) {
   return {
-    command: 'cmdb [subcommand]',
-    describe: 'Query the Configuration Management Database (CMDB) — CIs and relationship traversal (read-only)',
+    ...deferredFamilyDefinition('cmdb'),
     // Parent discovery. Without a handler `jsn cmdb` exited 0 having printed
     // nothing: a script reads that as success and a human as a hang. The child
     // list comes from the registry (argv.subcommands), so it cannot drift from
@@ -474,22 +496,25 @@ export function cmdbCmd(wrap) {
             params.set('sysparm_limit', '1');
             params.set('sysparm_display_value', 'true');
             if (argv.columns && argv.columns !== '*') params.set('sysparm_fields', `sys_id,${argv.columns}`);
-            const records = await app.sdk.list('cmdb_ci', params);
+            // The class table holds the class's own fields (os, os_version); cmdb_ci has only the base ones.
+            const records = await app.sdk.list(root.class, params);
             if (records.length === 0) throw errNotFound('CMDB CI', argv.ci);
             const record = records[0];
-            record._context = { instance_url: app.getEffectiveInstance(), table: 'cmdb_ci' };
+            record.sys_class_name = root.class;
+            record._context = { instance_url: app.getEffectiveInstance(), table: root.class };
 
             // Viewing a CI should answer "what does this connect to" without a
             // second command: parents (upstream), children (downstream), and
             // siblings (other children of this CI's parents). Each group is
             // capped at 4 — the relationships command shows everything.
-            const parents = await fetchRelRows(app, root.sys_id, { direction: 'upstream' });
-            const children = await fetchRelRows(app, root.sys_id, { direction: 'downstream' });
+            const caches = { classCache: new Map(), relCache: new Map() };
+            const parents = await fetchRelRows(app, root.sys_id, { direction: 'upstream', ...caches });
+            const children = await fetchRelRows(app, root.sys_id, { direction: 'downstream', ...caches });
             const siblings = [];
             const seenSib = new Set();
             for (const p of parents) {
               if (siblings.length >= SHOW_GROUP_CAP) break;
-              const kids = await fetchRelRows(app, p.sys_id, { direction: 'downstream' });
+              const kids = await fetchRelRows(app, p.sys_id, { direction: 'downstream', ...caches });
               for (const k of kids) {
                 if (k.sys_id === root.sys_id || seenSib.has(k.sys_id)) continue;
                 seenSib.add(k.sys_id);
@@ -562,7 +587,7 @@ export function cmdbCmd(wrap) {
             const root = await resolveCI(app, ciParam);
             const rootId = root.sys_id;
             const rootName = root.name;
-            const rootClass = root.class;
+            const rootClass = root.label;
 
             // ── Traverse ──
             const visited = new Set([rootId]);

@@ -1,0 +1,1262 @@
+// `jsn app pull` — bring an existing application's metadata and code down into
+// a record-format v1 project (issue #761).
+//
+// Read-only by construction: every request is a GET through sdk.listStrict /
+// sdk.aggregateCount, and the only writes are to the local project directory.
+//
+// Where the inventory comes from
+// ------------------------------
+// `sys_metadata` is the instance's own list of the records that belong to a
+// scope: one row per record, with its table (`sys_class_name`) and its
+// `sys_update_name`. Each record is then read from its own table by `sys_id`.
+//
+// `sys_update_version` was the first candidate for this, and the instance
+// proved it an incomplete inventory: a package-deployed application
+// (`jsn app deploy`) writes no per-record version at all, and an application
+// that was updated after a package install keeps a stale `DELETE` version as
+// its newest `current` row while the record still exists. Reading the live rows
+// through sys_metadata covers both cases; the version count is still measured,
+// because an application with source control *and* captured updates is refused
+// (KB0715422).
+//
+// Round trip
+// ----------
+// Field order, record order, slugs, code-file names and lifted fields are all
+// derived from the inventory and the records, never from the clock or from
+// directory iteration order, so a second pull of an unchanged application
+// writes byte-identical files.
+//
+// Grouping (issue #764)
+// ---------------------
+// A record file may carry the records the platform installs with the parent in
+// a `children` array (app-project.js). That grouping is source layout, so a
+// pull reproduces the layout the project already has instead of flattening it:
+// the project directory is read before planning (readProjectGrouping), and a
+// pulled row that an existing record file lists as its child is written back
+// into that same file, in that file's own child order, with its fields sorted
+// like any other record's. Nothing else about the grouping changes.
+//
+// The pull never invents grouping. A row that no file lists stays its own
+// record file, and a parent/child pair the install-unit table does not decide
+// (app-install-unit.js) is never grouped, because the reader would refuse the
+// file the pull wrote. A child the inventory no longer lists is dropped from
+// the array and reported (it is a removal of authored text, so it needs
+// --force, like any other record the application no longer has); a parent that
+// loses every child becomes a normal record file.
+//
+// Stripping
+// ---------
+// Identity, audit and platform-managed columns are dropped: the record's sys_id
+// is the file's identity, both writers derive sys_scope and sys_update_name
+// from the project, and a `sys_*` column is the platform's to maintain. Keeping
+// them would make the writers emit a second element for the same field.
+//
+// Code fields
+// -----------
+// A field whose dictionary type is one of CODE_TYPES is lifted into
+// `code/<table>/<slug>.<field>.js` and referenced from the record's `code`
+// object (record-format v1: a path relative to the project root). Every other
+// value, including HTML, CSS and Jelly, stays a field: the format only lifts
+// `.js`, and a value kept as a field still round-trips byte-for-byte.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { load as loadYaml } from 'js-yaml';
+import { AppError, errAPI, errUsage } from './errors.js';
+import { APP_PROJECT_VERSION, isTombstoneFile, readAppProject, tombstoneKey } from './app-project.js';
+import { extractRecordSource } from './app-record-js.js';
+import { childPlacement } from './app-install-unit.js';
+import { appYamlText } from './app-init.js';
+import { assertSafeExactMatch } from './helpers.js';
+import { isSysId } from './resolve-record.js';
+
+export const APP_TABLE = 'sys_app';
+export const METADATA_TABLE = 'sys_metadata';
+export const PAGE_SIZE = 100;
+// A record that is only in sys_metadata_delete no longer exists; it is not a
+// record the pull failed to read.
+const META_DELETE_TABLE = 'sys_metadata_delete';
+
+// Values the platform owns. A `sys_*` column is never authored, and `api_name`
+// is a display name the platform derives from the record.
+export function isStrippedField(name) {
+  return name.startsWith('sys_') || name === 'api_name' || name === '_context';
+}
+
+// Dictionary types whose value is a JavaScript body. ServiceNow names the same
+// thing several ways: `script` (Script), `script_plain` (Script (Plain)),
+// `script_client` (Client Script) and `javascript`.
+export const CODE_TYPES = Object.freeze([
+  'script', 'script_plain', 'script_client', 'script_server', 'javascript',
+]);
+// Elements lifted even when the dictionary entry could not be read (an
+// inherited column lives on a parent table, which this read does not walk).
+export const SCRIPT_ELEMENTS = Object.freeze([
+  'script', 'client_script', 'server_script', 'operation_script',
+  'run_script', 'processing_script', 'action_script', 'condition_script',
+]);
+
+const APP_FIELDS = 'sys_id,name,scope,version,short_description';
+const META_FIELDS = 'sys_id,sys_class_name,sys_update_name,sys_name';
+const SLUG_CLEAN = /[^A-Za-z0-9._-]+/g;
+
+/** The raw value of a Table API cell that may be requested with display values. */
+function cellValue(value) {
+  return value && typeof value === 'object' ? (value.value ?? '') : (value ?? '');
+}
+
+function cellDisplay(value) {
+  return value && typeof value === 'object' ? (value.display_value ?? '') : (value ?? '');
+}
+
+function text(value) {
+  return typeof value === 'string' ? value : String(value ?? '');
+}
+
+/**
+ * Read every row of a query, and prove the read was the whole query.
+ *
+ * A page shorter than the requested size ends the read, and the aggregate count
+ * is compared with what arrived. A short read is an error: a project built from
+ * a truncated inventory would claim a fidelity it does not have.
+ *
+ * @returns {Promise<{rows: object[], total: number|null, counted: boolean}>}
+ */
+export async function readAll(sdk, table, { query, fields, pageSize = PAGE_SIZE, display = 'false' }) {
+  let total = null;
+  let counted = false;
+  try {
+    const measured = await sdk.aggregateCount(table, query, { strict: true });
+    if (Number.isSafeInteger(measured) && measured >= 0) {
+      total = measured;
+      counted = true;
+    }
+  } catch {
+    // The Stats API is an extra permission on some instances. The read still
+    // ends on a short page; the caller reports that the count was not measured.
+  }
+
+  const rows = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await sdk.listStrict(table, new URLSearchParams({
+      sysparm_query: query,
+      sysparm_fields: fields,
+      sysparm_display_value: display,
+      sysparm_limit: String(pageSize),
+      sysparm_offset: String(offset),
+    }));
+    rows.push(...page);
+    if (page.length < pageSize) break;
+  }
+
+  if (counted && rows.length !== total) {
+    throw errAPI(200,
+      `The instance counted ${total} ${table} rows for this application but returned ${rows.length}. `
+      + 'Refusing to write a project from a partial read; nothing was changed.');
+  }
+  return { rows, total, counted };
+}
+
+/** The application row for a scope, sys_id or name, exactly one of which it must match. */
+export async function resolveApplication(sdk, identifier) {
+  const wanted = text(identifier).trim();
+  if (!wanted) throw errUsage('Name the application to pull: jsn app pull <scope|sys_id>.');
+  // A value that would change the meaning of the encoded query (a comma, a
+  // caret, a wildcard) is refused rather than escaped: an exact-match lookup
+  // that could match another application is not an exact match.
+  try {
+    assertSafeExactMatch(wanted);
+  } catch (error) {
+    throw errUsage(error.message);
+  }
+  for (const field of ['sys_id', 'scope', 'name']) {
+    const rows = await sdk.listStrict(APP_TABLE, new URLSearchParams({
+      sysparm_query: `${field}=${wanted}`,
+      sysparm_fields: APP_FIELDS,
+      sysparm_display_value: 'false',
+      sysparm_limit: '10',
+    }));
+    if (!rows.length) continue;
+    if (rows.length === 1) return normalizeApp(rows[0]);
+    // `scope=global` is shared by every Global application; the canonical
+    // Global record is the one whose sys_id is the literal string "global".
+    const canonical = rows.find(row => text(row.sys_id) === 'global');
+    if (canonical) return normalizeApp(canonical);
+    throw errUsage(`"${wanted}" matches ${rows.length} applications `
+      + `(${rows.map(row => `${text(row.sys_id)} [${text(row.scope)}]`).join(', ')}). Pull one by sys_id.`);
+  }
+  throw new AppError('not_found', `No application matches "${wanted}" on this instance.`,
+    'List the applications with jsn records list --table sys_app, then pass the scope or sys_id.');
+}
+
+function normalizeApp(row) {
+  const sysId = text(row.sys_id).trim();
+  if (sysId !== 'global' && !isSysId(sysId)) {
+    throw errUsage(`The application row returned sys_id "${sysId}", which is not an application identity. Nothing was read.`);
+  }
+  return {
+    sys_id: sysId,
+    name: text(row.name).trim() || sysId,
+    scope: text(row.scope).trim() || (sysId === 'global' ? 'global' : ''),
+    version: text(row.version).trim(),
+    description: text(row.short_description).trim(),
+  };
+}
+
+/**
+ * A source-control link for the application.
+ *
+ * KB0715422: one application is moved either by update sets or by a repository,
+ * never both. A linked repository plus captured updates is exactly that mix, so
+ * it is refused with the repository named instead of picking a winner.
+ */
+export async function readRepositoryLink(sdk, appSysId) {
+  const rows = await sdk.listStrict('sys_repo_config', new URLSearchParams({
+    sysparm_query: `sys_app=${appSysId}`,
+    sysparm_fields: 'sys_id,url,current_branch',
+    sysparm_display_value: 'false',
+    sysparm_limit: '10',
+  }));
+  return rows.map(row => ({ url: text(row.url), branch: text(row.current_branch) }));
+}
+
+/** How many captured update versions the application has, or null when unmeasurable. */
+export async function countVersionRows(sdk, appSysId) {
+  try {
+    const measured = await sdk.aggregateCount('sys_update_version', `application=${appSysId}^state=current`, { strict: true });
+    return Number.isSafeInteger(measured) && measured >= 0 ? measured : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The instance's own list of the records in this scope.
+ *
+ * `sys_class_name` is read raw, so it is the record's table name. Deleted
+ * records still carry a sys_metadata_delete row and are counted, not pulled.
+ */
+export async function readMetadataRecords(sdk, appSysId) {
+  const { rows, total, counted } = await readAll(sdk, METADATA_TABLE, {
+    query: `sys_scope=${appSysId}`, fields: META_FIELDS, pageSize: 500,
+  });
+  const records = [];
+  let deleted = 0;
+  for (const row of rows) {
+    const table = text(row.sys_class_name).trim();
+    const sysId = text(row.sys_id).trim();
+    if (table === META_DELETE_TABLE) {
+      deleted += 1;
+      continue;
+    }
+    if (!isSysId(sysId)) {
+      throw new AppError('unsupported_payload',
+        `sys_metadata returned the record ${text(row.sys_update_name) || '(unnamed)'} with sys_id "${sysId}", `
+        + 'which is not a record identity. Nothing was written.');
+    }
+    records.push({
+      sys_id: sysId,
+      table,
+      update_name: text(row.sys_update_name).trim(),
+      label: text(row.sys_name).trim(),
+    });
+  }
+  return { records, total, counted, deleted, rows };
+}
+
+/**
+ * The tables this application owns, split into metadata tables and data tables.
+ *
+ * A row of a table the application owns is business data: it is not part of the
+ * project, and the report names those tables so the exclusion is visible.
+ */
+export async function readOwnedTables(sdk, appSysId) {
+  const { rows } = await readAll(sdk, 'sys_db_object', {
+    query: `sys_scope=${appSysId}`, fields: 'name,super_class', pageSize: 500, display: 'all',
+  });
+  const metadata = new Set();
+  const data = new Set();
+  for (const row of rows) {
+    const name = text(cellValue(row.name)).trim();
+    if (!name) continue;
+    const parent = text(cellDisplay(row.super_class)).trim();
+    if (parent === 'Application File' || parent === 'Metadata') metadata.add(name);
+    else data.add(name);
+  }
+  return { metadata, data };
+}
+
+/**
+ * The dictionary type of each field, for the tables being pulled.
+ *
+ * Only direct entries are read. An inherited column then falls back to the
+ * script-element names below; anything else stays a field, which still
+ * round-trips exactly.
+ */
+export async function readFieldTypes(sdk, tables) {
+  const types = new Map();
+  const names = [...tables].filter(Boolean).sort();
+  for (let index = 0; index < names.length; index += 20) {
+    const chunk = names.slice(index, index + 20);
+    const rows = await sdk.listStrict('sys_dictionary', new URLSearchParams({
+      sysparm_query: `nameIN${chunk.join(',')}`,
+      sysparm_fields: 'name,element,internal_type',
+      sysparm_display_value: 'false',
+      sysparm_limit: '10000',
+    }));
+    for (const row of rows) {
+      const table = text(row.name);
+      const element = text(row.element);
+      if (table && element) types.set(`${table}.${element}`, text(row.internal_type));
+    }
+  }
+  return types;
+}
+
+/**
+ * One record's readable values.
+ *
+ * The Table API answers with the columns the caller may read, so a column that
+ * is missing from the response is reported by the caller against the
+ * dictionary rather than being stored as an empty value.
+ *
+ * @returns {Promise<object|null>} raw field values, or null when the row is gone
+ */
+export async function readRecordRow(sdk, table, sysId) {
+  const rows = await sdk.listStrict(table, new URLSearchParams({
+    sysparm_query: `sys_id=${sysId}`,
+    sysparm_display_value: 'all',
+    sysparm_limit: '1',
+  }));
+  const row = rows[0];
+  if (!row) return null;
+  const values = {};
+  for (const [field, value] of Object.entries(row)) {
+    if (field === '_context') continue;
+    values[field] = text(cellValue(value));
+  }
+  return values;
+}
+
+/** The record's fields, minus the platform's, split into metadata and code. */
+export function splitRecordFields(table, values, types) {
+  const fields = {};
+  const code = {};
+  for (const [element, value] of Object.entries(values)) {
+    if (isStrippedField(element)) continue;
+    const type = types.get(`${table}.${element}`);
+    const lift = type ? CODE_TYPES.includes(type) : SCRIPT_ELEMENTS.includes(element);
+    if (lift) {
+      // An empty script is a value, not an absence: the column exists on the
+      // instance and holds nothing, so the record keeps it and the writers emit
+      // an explicit empty element. Dropping it would make a script the pull
+      // never saw indistinguishable from one the instance left blank.
+      code[element] = value;
+      continue;
+    }
+    if (value === '') continue;
+    fields[element] = value;
+  }
+  return { fields, code };
+}
+
+/** A file-safe, deterministic name for a record inside its table directory. */
+export function recordSlug(record) {
+  const fields = record.fields;
+  const parts = [];
+  const identity = fields.name || fields.sys_name || fields.number || fields.id;
+  if (identity) parts.push(identity);
+  // A dictionary row is identified by its table (name) and column (element);
+  // documentation rows add the language they describe.
+  if (fields.element) parts.push(fields.element);
+  if (fields.language) parts.push(fields.language);
+  const cleaned = parts.join('.')
+    .normalize('NFKC')
+    .replace(SLUG_CLEAN, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 120);
+  return cleaned || record.sys_id;
+}
+
+function sortedObject(object) {
+  return Object.fromEntries(Object.entries(object).sort(([left], [right]) => (
+    left < right ? -1 : left > right ? 1 : 0
+  )));
+}
+
+/**
+ * Read the application's metadata and code into a model the planner can write.
+ *
+ * @param {object} sdk
+ * @param {string} identifier — scope, sys_id or name
+ * @param {{allowPartial?: boolean}} [options]
+ */
+export async function pullApplication(sdk, identifier, { allowPartial = false } = {}) {
+  const app = await resolveApplication(sdk, identifier);
+  const repositories = await readRepositoryLink(sdk, app.sys_id);
+  const versionRows = await countVersionRows(sdk, app.sys_id);
+
+  if (repositories.length) {
+    const where = repositories.map(entry => `${entry.url}${entry.branch ? ` (${entry.branch})` : ''}`).join(', ');
+    if (versionRows === null) {
+      // The refusal below needs the count. An unmeasurable count is not a zero:
+      // a source-controlled application that also moves by update sets is
+      // exactly the mix KB0715422 forbids, so an unknown answer refuses too.
+      throw new AppError('unverified_deployment',
+        `Application "${app.name}" (${app.scope}) is linked to a repository (${where}), and its captured `
+        + 'update-version count could not be measured, so jsn cannot tell whether it also moves by update sets '
+        + '(KB0715422). Nothing was written.',
+        'Re-run with an account that can count sys_update_version, or detach the application from source control.');
+    }
+    if (versionRows > 0) {
+      throw new AppError('mixed_deployment',
+        `Application "${app.name}" (${app.scope}) is linked to a repository (${where}) and also holds `
+        + `${versionRows} captured update versions. KB0715422: an application moves by update sets or by a `
+        + 'repository, never both, so jsn cannot tell which one is the source of truth. Nothing was written.',
+        'Pull from the repository with its own tooling, or detach the application from source control first.');
+    }
+  }
+
+  const metadata = await readMetadataRecords(sdk, app.sys_id);
+  const owned = await readOwnedTables(sdk, app.sys_id);
+  const types = await readFieldTypes(sdk, new Set(metadata.records.map(record => record.table)));
+
+  const records = [];
+  const unreadable = [];
+  const businessData = [];
+  const hiddenFields = new Map();
+
+  for (const entry of metadata.records) {
+    if (owned.data.has(entry.table)) {
+      businessData.push(entry);
+      continue;
+    }
+    let values;
+    try {
+      values = await readRecordRow(sdk, entry.table, entry.sys_id);
+    } catch (error) {
+      unreadable.push({ table: entry.table, sys_id: entry.sys_id, name: entry.update_name, reason: error.message });
+      continue;
+    }
+    if (!values) {
+      unreadable.push({ table: entry.table, sys_id: entry.sys_id, name: entry.update_name, reason: 'the record is no longer on the instance' });
+      continue;
+    }
+    // A column the caller cannot read never reaches the record, so the pull
+    // says which ones it could not see instead of writing them as empty.
+    const missing = [...types.keys()]
+      .filter(key => key.startsWith(`${entry.table}.`))
+      .map(key => key.slice(entry.table.length + 1))
+      .filter(field => !Object.hasOwn(values, field));
+    if (missing.length) {
+      const known = hiddenFields.get(entry.table) ?? new Set();
+      for (const field of missing) known.add(field);
+      hiddenFields.set(entry.table, known);
+    }
+    const split = splitRecordFields(entry.table, values, types);
+    records.push({ sys_id: entry.sys_id, table: entry.table, fields: split.fields, code: split.code, name: entry.update_name });
+  }
+
+  if (unreadable.length && !allowPartial) {
+    const listed = unreadable.slice(0, 10).map(entry => `  - ${entry.table} ${entry.sys_id}: ${entry.reason}`).join('\n');
+    const more = unreadable.length > 10 ? `\n  ... and ${unreadable.length - 10} more` : '';
+    throw new AppError('unreadable_records',
+      `${unreadable.length} of the application's ${metadata.records.length} records could not be read:\n${listed}${more}\n`
+      + 'A project written without them would claim a completeness it does not have. Nothing was written.',
+      'Ask an instance admin for read access to those tables, or re-run with --partial to pull what is readable.');
+  }
+
+  // The application row itself is app.yaml; the fields app.yaml cannot carry are
+  // reported rather than dropped quietly.
+  let appFields = {};
+  try {
+    appFields = (await readRecordRow(sdk, APP_TABLE, app.sys_id)) ?? {};
+  } catch {
+    // The application row was already read; this only fills the report.
+  }
+  const notRepresentable = Object.keys(appFields)
+    .filter(field => !isStrippedField(field) && !['name', 'scope', 'version', 'short_description', 'source'].includes(field))
+    .filter(field => appFields[field] !== '')
+    .sort();
+
+  return {
+    app,
+    repositories,
+    records,
+    unreadable,
+    businessData,
+    businessTables: [...owned.data].sort(),
+    hiddenFields: Object.fromEntries([...hiddenFields].map(([table, fields]) => [table, [...fields].sort()])),
+    notRepresentable,
+    metadata: {
+      total: metadata.total,
+      counted: metadata.counted,
+      listed: metadata.records.length,
+      deleted: metadata.deleted,
+    },
+    versions: versionRows,
+  };
+}
+
+/**
+ * A slug no other record in the table has, compared without case.
+ *
+ * macOS and Windows are case-insensitive, so `Room` and `room` are one file
+ * there. A collision is resolved from the record's own sys_id, never from the
+ * order records arrived in, so the same project is produced every time.
+ */
+function allocateSlug(taken, record) {
+  const base = recordSlug(record);
+  const key = value => value.toLowerCase();
+  if (!taken.has(key(base))) {
+    taken.add(key(base));
+    return base;
+  }
+  const short = `${base}-${record.sys_id.slice(0, 8)}`;
+  if (!taken.has(key(short))) {
+    taken.add(key(short));
+    return short;
+  }
+  const full = `${base}-${record.sys_id}`;
+  if (taken.has(key(full))) {
+    throw new AppError('duplicate_slug',
+      `Two records in ${record.table} resolve to the same file name (${base}) and the same identity. `
+      + 'Nothing was written.');
+  }
+  taken.add(key(full));
+  return full;
+}
+
+/**
+ * The files a pulled application becomes: `app.yaml`, one JSON record per
+ * record (or one record file per grouping the project already declares), and
+ * one `.js` file per lifted code field.
+ *
+ * A record whose identity (`table` + `sys_id`) has a committed tombstone is
+ * left out of the plan. The tombstone is the project's delete intent for that
+ * row, and a pull must never overwrite that intent by writing the identity
+ * back as a live record. Such a record is reported in `tombstoned` so the
+ * caller can say the instance still holds a row the project has deleted.
+ *
+ * Grouping is source layout too: `grouping` is the layout read from the project
+ * on disk (`readProjectGrouping`), and a pulled row that an existing record file
+ * lists as its child is written back into that file. Without it every record is
+ * its own file.
+ *
+ * @param {object} model — from pullApplication
+ * @param {{backend?: string, tombstones?: Map<string,object>, grouping?: object|null}} [options]
+ * @returns {{appYaml: string, manifest: object, files: Map<string, string>,
+ *   identity: object, tombstoned: object[], grouping: {grouped: object[], dropped: object[], ungrouped: object[]}}}
+ */
+export function planProjectFiles(model, {
+  backend = 'update-set', tombstones = new Map(), grouping = null,
+} = {}) {
+  const files = new Map();
+  const used = new Map();
+  const tombstoned = [];
+  const ordered = [...model.records].sort((left, right) => (
+    left.table.localeCompare(right.table) || left.sys_id.localeCompare(right.sys_id)
+  )).filter((record) => {
+    const tombstone = tombstones.get(tombstoneKey(record.table, record.sys_id));
+    if (!tombstone) return true;
+    tombstoned.push({
+      table: record.table,
+      sys_id: record.sys_id,
+      tombstone: tombstone.file,
+      instance_holds: true,
+    });
+    return false;
+  });
+  const byIdentity = new Map(ordered.map(record => [recordIdentity(record), record]));
+  const layout = resolveGrouping(grouping, byIdentity);
+
+  // A parent file's own name is source layout: it is kept exactly, and reserved
+  // before any derived slug so a record whose derived name collides with it is
+  // the one that moves, not the authored file.
+  for (const parent of layout.parents.values()) {
+    const taken = used.get(parent.record.table) ?? new Set();
+    used.set(parent.record.table, taken);
+    taken.add(parent.stem.toLowerCase());
+  }
+
+  // A tombstone's file name is a destination of its own:
+  // records/<table>/<slug>.deleted.json. A live record whose derived slug is
+  // exactly that stem (a record genuinely named "DemoUtils.deleted") would
+  // write over the tombstone and silently erase the delete intent, so every
+  // tombstone stem is reserved before any live slug is allocated and the live
+  // record is the one that takes a different name.
+  for (const tombstone of tombstones.values()) {
+    const taken = used.get(tombstone.table) ?? new Set();
+    used.set(tombstone.table, taken);
+    taken.add(tombstoneStem(tombstone).toLowerCase());
+  }
+
+  // Authored code paths are layout owned by the record that names them. Every
+  // one in the project is reserved before a generated path is allocated, so a
+  // generated `code/<table>/<slug>.<field>.js` can never replace a script
+  // another record already points at (the later write would win, silently).
+  const authoredPaths = grouping?.codePaths instanceof Map ? grouping.codePaths : new Map();
+
+  for (const record of ordered) {
+    const identity = recordIdentity(record);
+    // A grouped child is written into its parent's file below, never as a file
+    // of its own and never consuming a slug in its table.
+    if (layout.grouped.has(identity)) continue;
+    const taken = used.get(record.table) ?? new Set();
+    used.set(record.table, taken);
+    const parent = layout.parents.get(identity) ?? null;
+    const slug = parent ? parent.stem : allocateSlug(taken, record);
+
+    const code = {};
+    const authoredCode = authoredCodePaths(parent);
+    // A `.js` parent's body is layout too: when the field it names still holds
+    // exactly that text, the pull writes the field back as the same inline
+    // declaration, so the file stays a single-file record instead of growing a
+    // lifted copy of its own body.
+    const claim = parent?.extension === '.js' ? bodyClaim(parent.document) : null;
+    // An empty body cannot satisfy an identifier claim (the reader refuses that
+    // file), so a claim only keeps the body when there is one.
+    const keepsBody = claim !== null && parent.body !== ''
+      && typeof record.code[claim.field] === 'string'
+      && record.code[claim.field] === parent.body;
+    for (const element of Object.keys(record.code).sort()) {
+      if (keepsBody && element === claim.field) continue;
+      // A code path the project already names is layout too: keeping it is what
+      // makes a grouped parent's file byte-identical after a pull.
+      const authored = authoredCode[element];
+      const location = authored ?? allocateCodePath(record, slug, element, files, authoredPaths);
+      files.set(location, record.code[element]);
+      code[element] = location;
+    }
+
+    const children = parent
+      ? parent.children.map(child => ({
+        sys_id: child.sys_id,
+        table: child.table,
+        fields: sortedObject(child.fields),
+      }))
+      : [];
+
+    const document = {
+      sys_id: record.sys_id,
+      table: record.table,
+      fields: sortedObject(record.fields),
+      ...(keepsBody ? { [claim.field]: claim.name } : {}),
+      ...(Object.keys(code).length ? { code: sortedObject(code) } : {}),
+      ...(children.length ? { children } : {}),
+    };
+    const location = parent ? parent.file : `records/${record.table}/${slug}.json`;
+    files.set(location, parent?.extension === '.js'
+      ? singleFileRecordText(parent, document, keepsBody ? claim : null)
+      : `${JSON.stringify(document, null, 2)}\n`);
+  }
+
+  const manifest = {
+    version: APP_PROJECT_VERSION,
+    app: {
+      name: model.app.name,
+      scope: model.app.scope,
+      ...(model.app.sys_id !== 'global' ? { sys_id: model.app.sys_id } : {}),
+      ...(model.app.version ? { version: model.app.version } : {}),
+    },
+    backend,
+    ...(model.app.description ? { description: model.app.description } : {}),
+  };
+  return {
+    appYaml: appYamlText({
+      name: model.app.name,
+      scope: model.app.scope,
+      sysId: model.app.sys_id === 'global' ? '' : model.app.sys_id,
+      version: model.app.version || undefined,
+      backend,
+      description: model.app.description,
+    }),
+    manifest,
+    files,
+    identity: { name: model.app.name, scope: model.app.scope, sys_id: model.app.sys_id },
+    tombstoned,
+    grouping: {
+      grouped: [...layout.parents.values()].filter(parent => parent.children.length).map(parent => ({
+        file: parent.file,
+        table: parent.record.table,
+        sys_id: parent.record.sys_id,
+        children: parent.children.length,
+      })),
+      dropped: layout.dropped,
+      ungrouped: layout.ungrouped,
+    },
+  };
+}
+
+/** `table/sys_id`: the identity both the inventory and a grouping name a record by. */
+function recordIdentity(record) {
+  return `${record.table}/${record.sys_id}`;
+}
+
+/**
+ * The code paths a grouped parent's file already names, by field.
+ *
+ * Reusing them keeps a pulled parent byte-identical. Only `code/…` paths are
+ * honoured: a record may point a code field at any `.js` inside the project,
+ * and rewriting that file with a lifted script would overwrite something the
+ * pull has no business owning.
+ */
+function authoredCodePaths(parent) {
+  const paths = {};
+  const code = parent?.document?.code;
+  if (!code || typeof code !== 'object' || Array.isArray(code)) return paths;
+  for (const [element, value] of Object.entries(code)) {
+    if (typeof value === 'string' && value.startsWith('code/')) paths[element] = value;
+  }
+  return paths;
+}
+
+/** The `<slug>.deleted` stem a tombstone's file name reserves in its table. */
+function tombstoneStem(tombstone) {
+  const name = path.basename(String(tombstone?.file ?? ''));
+  return name.endsWith('.json') ? name.slice(0, -'.json'.length) : name;
+}
+
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/**
+ * The code field a `.js` record's body is attributed to, from its metadata.
+ *
+ * A single-file record ships its body through `script: Ident` or
+ * `code.<field>: Ident` — a bare declaration name. A path is not a claim: it
+ * names a file the pull may keep pointing at, never the body above `export
+ * default`.
+ *
+ * @returns {{field: string, name: string}|null}
+ */
+function bodyClaim(document) {
+  if (typeof document?.script === 'string' && IDENTIFIER.test(document.script)) {
+    return { field: 'script', name: document.script };
+  }
+  const code = document?.code;
+  if (!code || typeof code !== 'object' || Array.isArray(code)) return null;
+  for (const [field, value] of Object.entries(code)) {
+    if (typeof value === 'string' && IDENTIFIER.test(value)) return { field, name: value };
+  }
+  return null;
+}
+
+/**
+ * A generated code path no other record owns.
+ *
+ * `code/<table>/<slug>.<field>.js` is also a name an authored record may
+ * already use. The reservation map holds every authored path, so a generated
+ * one moves to `<slug>-<sys_id8>` (then the full id) instead of replacing a
+ * script the pull does not own.
+ */
+function allocateCodePath(record, slug, element, files, authoredPaths) {
+  const identity = recordIdentity(record);
+  for (const base of [slug, `${slug}-${record.sys_id.slice(0, 8)}`, `${slug}-${record.sys_id}`]) {
+    const candidate = `code/${record.table}/${base}.${element}.js`;
+    const owner = authoredPaths.get(candidate.toLowerCase());
+    // `files` catches a path an earlier record already wrote this plan; the
+    // reservation catches one a record later in the order authored.
+    if (!files.has(candidate) && (!owner || owner === identity)) return candidate;
+  }
+  throw new AppError('duplicate_slug',
+    `Two records in ${record.table} resolve to the same code file `
+    + `(code/${record.table}/${slug}.${element}.js) and the same identity. Nothing was written.`);
+}
+
+/** A JS literal for record metadata, indented to sit inside the default export. */
+function jsValue(value, indent) {
+  const pad = ' '.repeat(indent);
+  if (Array.isArray(value)) {
+    if (!value.length) return '[]';
+    return `[\n${value.map(item => `${pad}  ${jsValue(item, indent + 2)},`).join('\n')}\n${pad}]`;
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value);
+    if (!entries.length) return '{}';
+    return `{\n${entries.map(([key, item]) => (
+      `${pad}  ${JSON.stringify(key)}: ${jsValue(item, indent + 2)},`
+    )).join('\n')}\n${pad}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * A single-file `.js` record: the authored body, then the metadata.
+ *
+ * The body is kept byte for byte (extraction removed exactly one line ending
+ * before `export default`, so the same ending is restored). When `claim` is
+ * given, that field is written as the bare declaration name again, which is
+ * what makes the file a record the reader attributes its body to.
+ */
+function singleFileRecordText(parent, document, claim) {
+  const separator = String(parent.body ?? '').endsWith('\r\n') ? '\r\n' : '\n';
+  const body = parent.body ? `${parent.body}${separator}` : '';
+  const entries = Object.entries(document).map(([key, value]) => (
+    claim && key === claim.field && value === claim.name
+      ? `  ${JSON.stringify(key)}: ${claim.name},`
+      : `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`
+  ));
+  return `${body}export default {\n${entries.join('\n')}\n};\n`;
+}
+
+/** A record file whose `children` array is source layout, as the project states it. */
+function groupedFile(document) {
+  const table = text(document.table).trim();
+  const sysId = text(document.sys_id).trim();
+  if (!table || !sysId) return null;
+  if (!Array.isArray(document.children)) return null;
+  const children = [];
+  for (const child of document.children) {
+    if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
+    const childTable = text(child.table).trim();
+    const childSysId = text(child.sys_id).trim();
+    if (!childTable || !childSysId) continue;
+    if (children.some(entry => entry.table === childTable && entry.sys_id === childSysId)) continue;
+    children.push({ table: childTable, sys_id: childSysId });
+  }
+  return { table, sys_id: sysId, children };
+}
+
+/**
+ * One record file on disk, in the shape it was authored.
+ *
+ * A `.json` record parses as JSON; a `.js` record goes through the same
+ * parser the project reader uses (app-record-js.js), which keeps the script
+ * body and the metadata apart. A file that does not parse is skipped: this is
+ * pre-pull discovery, and `jsn app build` is where a broken file is reported.
+ *
+ * @returns {{document: object, extension: string, body: string|null}|null}
+ */
+function readRecordDocument(root, file) {
+  if (!file.startsWith('records/')) return null;
+  const extension = path.extname(file);
+  if (extension !== '.json' && extension !== '.js') return null;
+  let source;
+  try {
+    source = fs.readFileSync(path.join(root, file), 'utf8');
+  } catch {
+    return null;
+  }
+  if (extension === '.json') {
+    let document;
+    try {
+      document = JSON.parse(source);
+    } catch {
+      return null;
+    }
+    if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
+    return { document, extension, body: null };
+  }
+  const extracted = extractRecordSource(source);
+  if (!extracted.ok) return null;
+  return { document: extracted.metadata, extension, body: extracted.body };
+}
+
+/**
+ * The grouping the project on disk already expresses: parent file → the
+ * (table, sys_id) pairs it carries in `children`, plus every authored code
+ * path.
+ *
+ * Best effort by design. This runs before the pull writes anything, and a
+ * record file that does not parse is a local problem `jsn app build` reports in
+ * full — not a reason to refuse a pull that would fix it.
+ *
+ * Both record shapes take part: a `.js` parent carries its `children` in the
+ * same default-export metadata as a `.json` one (the reader keeps the file's
+ * shape), so skipping it would flatten a grouped `.js` project into one file
+ * per record. The parser returns the metadata without executing the body.
+ *
+ * `codePaths` is a reservation map (`code/...` path, lowercased → owning
+ * `table/sys_id`) built from every record file, not only the parents: a
+ * generated code file must never replace a path another record already owns.
+ *
+ * @returns {{parents: Map<string, object>, children: Map<string, string>,
+ *   codePaths: Map<string, string>}}
+ *   `parents` is keyed by project-relative file path, `children` by
+ *   `table/sys_id` and pointing at the file that claims it.
+ */
+export function readProjectGrouping(root) {
+  const parents = new Map();
+  const children = new Map();
+  const codePaths = new Map();
+  for (const file of listProjectFiles(root)) {
+    const parsed = readRecordDocument(root, file);
+    if (!parsed) continue;
+    const table = text(parsed.document.table).trim();
+    const sysId = text(parsed.document.sys_id).trim();
+    if (table && sysId) {
+      const identity = `${table}/${sysId}`;
+      // `code.<field>` and the `script` sugar can both name a path. Only a
+      // project-relative `code/…` path can collide with a generated one.
+      const authored = [
+        ...Object.values(parsed.document.code ?? {}),
+        ...(typeof parsed.document.script === 'string' ? [parsed.document.script] : []),
+      ];
+      for (const value of authored) {
+        if (typeof value !== 'string' || !value.startsWith('code/')) continue;
+        // Two records naming one path is an invalid project; the project's own
+        // listing order decides the owner, so the reservation is never random.
+        if (!codePaths.has(value.toLowerCase())) codePaths.set(value.toLowerCase(), identity);
+      }
+    }
+    const grouped = groupedFile(parsed.document);
+    if (!grouped || !grouped.children.length) continue;
+    // A grouping only reproduces its own file when the file is the record's own
+    // slot in the project. A file under another table's directory is an invalid
+    // project the reader refuses; the pull does not build on it.
+    const stem = path.basename(file).slice(0, -parsed.extension.length);
+    if (file !== `records/${grouped.table}/${stem}${parsed.extension}`) continue;
+    parents.set(file, {
+      file,
+      stem,
+      extension: parsed.extension,
+      document: parsed.document,
+      body: parsed.body,
+      ...grouped,
+    });
+    for (const child of grouped.children) {
+      const identity = `${child.table}/${child.sys_id}`;
+      // Two files claiming one child is an invalid project; the project's own
+      // listing order decides, so the choice is never arbitrary.
+      if (!children.has(identity)) children.set(identity, file);
+    }
+  }
+  return { parents, children, codePaths };
+}
+
+/**
+ * Resolve the project's stated grouping against the rows this pull has.
+ *
+ * A pair is honoured only when both records are in the inventory and the
+ * install-unit table decides the pair: the reader refuses a grouped table it
+ * has no decision for, so writing one would produce a project that cannot be
+ * build. A listed child the inventory does not carry is reported (with
+ * --partial, an unreadable record is not in the inventory either, and is
+ * reported the same way), and a child that cannot live in a record file (it
+ * carries a code field) is left as its own file and reported rather than
+ * silently dropped.
+ *
+ * @returns {{parents: Map<string, object>, grouped: Set<string>,
+ *   dropped: object[], ungrouped: object[]}}
+ */
+function resolveGrouping(grouping, byIdentity) {
+  const parents = new Map();
+  const grouped = new Set();
+  const dropped = [];
+  const ungrouped = [];
+  const stated = [...(grouping?.parents?.values() ?? [])]
+    .sort((left, right) => (left.file < right.file ? -1 : left.file > right.file ? 1 : 0));
+  // A record another file claims as a child is not a parent file of its own:
+  // that project already repeats a sys_id, which the reader refuses.
+  const claimed = new Set();
+  for (const parent of stated) {
+    for (const child of parent.children) claimed.add(`${child.table}/${child.sys_id}`);
+  }
+
+  for (const parent of stated) {
+    if (claimed.has(`${parent.table}/${parent.sys_id}`)) continue;
+    const record = byIdentity.get(`${parent.table}/${parent.sys_id}`);
+    // The instance no longer has the parent: its file is removed like any other
+    // record the application no longer has, and the children are not grouped.
+    if (!record) continue;
+    const planned = {
+      file: parent.file,
+      stem: parent.stem,
+      extension: parent.extension,
+      document: parent.document,
+      body: parent.body,
+      record,
+      children: [],
+    };
+    for (const child of parent.children) {
+      const identity = `${child.table}/${child.sys_id}`;
+      // One child belongs to one file. Two files claiming it is an invalid
+      // project; the project's own listing already decided which file keeps it,
+      // so the pull writes the pair once instead of repeating a sys_id.
+      if (grouping?.children && grouping.children.get(identity) !== parent.file) continue;
+      const childRecord = byIdentity.get(identity);
+      if (!childRecord) {
+        dropped.push({
+          file: parent.file,
+          parent_table: parent.table,
+          parent_sys_id: parent.sys_id,
+          table: child.table,
+          sys_id: child.sys_id,
+        });
+        continue;
+      }
+      if (childPlacement(parent.table, child.table) === null) {
+        ungrouped.push({
+          file: parent.file,
+          table: child.table,
+          sys_id: child.sys_id,
+          reason: `no install-unit decision pairs ${child.table} with ${parent.table}`,
+        });
+        continue;
+      }
+      if (Object.keys(childRecord.code ?? {}).length) {
+        ungrouped.push({
+          file: parent.file,
+          table: child.table,
+          sys_id: child.sys_id,
+          reason: 'a grouped child cannot carry a code field, so it stays its own file',
+        });
+        continue;
+      }
+      planned.children.push(childRecord);
+      grouped.add(identity);
+    }
+    parents.set(`${parent.table}/${parent.sys_id}`, planned);
+  }
+
+  const byLocation = (left, right) => (left.file.localeCompare(right.file)
+    || left.table.localeCompare(right.table)
+    || left.sys_id.localeCompare(right.sys_id));
+  return {
+    parents,
+    grouped,
+    dropped: dropped.sort(byLocation),
+    ungrouped: ungrouped.sort(byLocation),
+
+  };
+}
+
+/**
+ * Every live project file under records/ and code/, as a project-relative path.
+ *
+ * A tombstone is a committed deletion, not an unmanaged record: it is never
+ * listed here, so cleanup never treats it as extra and never removes it.
+ */
+export function listProjectFiles(root) {
+  const found = [];
+  const walk = (directory) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(target);
+      else if (entry.isFile() && /\.(json|js)$/.test(entry.name) && !isTombstoneFile(entry.name)) {
+        found.push(path.relative(root, target).split(path.sep).join('/'));
+      }
+    }
+  };
+  for (const directory of ['records', 'code']) walk(path.join(root, directory));
+  return found;
+}
+
+/**
+ * What the project on disk says about its own identity, without reading records.
+ *
+ * A project whose records do not validate is not a reason to refuse a pull that
+ * would fix them, so this reads `app.yaml` alone.
+ */
+function readLocalIdentity(root) {
+  const file = path.join(root, 'app.yaml');
+  if (!fs.existsSync(file)) return { state: 'create' };
+  try {
+    const document = loadYaml(fs.readFileSync(file, 'utf8'));
+    if (!document || typeof document !== 'object' || Array.isArray(document)) {
+      return { state: 'unreadable', reason: 'app.yaml is not a mapping' };
+    }
+    return { state: 'present', app: document };
+  } catch (error) {
+    return { state: 'unreadable', reason: firstLine(error.message) };
+  }
+}
+
+function firstLine(message) {
+  return text(message).split('\n')[0].trim();
+}
+
+/**
+ * Compare the plan with what is already on disk.
+ *
+ * `edited` files differ from what the instance holds (an unuploaded local edit),
+ * `extra` files are in the project but not on the instance, and `appYaml`
+ * reports whether the local manifest says what this pull would write. The
+ * manifest is compared by content, not by formatting: an `app.yaml` that
+ * declares a different backend or version is a local change like any other.
+ */
+export function compareProjectPlan(root, plan) {
+  const edited = [];
+  const missing = [];
+  for (const [location, contents] of plan.files) {
+    const file = path.join(root, location);
+    if (!fs.existsSync(file)) {
+      missing.push(location);
+      continue;
+    }
+    if (!fs.readFileSync(file).equals(Buffer.from(contents, 'utf8'))) edited.push(location);
+  }
+  const extra = listProjectFiles(root).filter(location => !plan.files.has(location)).sort();
+  const local = readLocalIdentity(root);
+  let appYaml = local.state;
+  let detail = '';
+  if (local.state === 'present') {
+    const changed = manifestChanges(local.app, plan.manifest);
+    appYaml = changed.length ? 'differs' : 'match';
+    if (changed.length) {
+      const named = local.app.app && typeof local.app.app === 'object' ? local.app.app : {};
+      const identity = changed.some(key => key.startsWith('app.'));
+      detail = `app.yaml differs from the instance in: ${changed.join(', ')}`
+        + (identity ? ` (the file names "${text(named.name)}" [${text(named.scope)}])` : '');
+    }
+  }
+  if (local.state === 'unreadable') detail = local.reason;
+  return { edited, missing, extra, appYaml, detail };
+}
+
+/** The manifest keys whose value on disk differs from what the pull would write. */
+function manifestChanges(local, manifest) {
+  const changed = [];
+  const same = (left, right) => text(left ?? '') === text(right ?? '');
+  if (!same(local.version, manifest.version)) changed.push('version');
+  if (!same(local.backend, manifest.backend)) changed.push('backend');
+  if (!same(local.description, manifest.description)) changed.push('description');
+  const localApp = local.app && typeof local.app === 'object' ? local.app : {};
+  for (const key of ['name', 'scope', 'sys_id', 'version']) {
+    if (!same(localApp[key], manifest.app[key])) changed.push(`app.${key}`);
+  }
+  return changed;
+}
+
+/** The project root as a real path, created when it does not exist yet. */
+function ensureProjectRoot(root) {
+  fs.mkdirSync(root, { recursive: true });
+  return fs.realpathSync(root);
+}
+
+/** The nearest directory at or above `target` that exists on disk. */
+function existingAncestor(target) {
+  let current = path.dirname(target);
+  for (;;) {
+    if (fs.existsSync(current)) return current;
+    const parent = path.dirname(current);
+    if (parent === current) return current;
+    current = parent;
+  }
+}
+
+/**
+ * Refuse a destination that a link inside the project points outside it.
+ *
+ * The reader already canonicalizes paths before reading; the writer has to do
+ * the same, or `records/<table>` could be a link to a directory the project does
+ * not own and the pull would write through it. The check runs against the
+ * nearest existing ancestor, so a missing directory cannot hide a linked parent.
+ */
+function assertInsideProject(realRoot, target) {
+  const ancestor = fs.realpathSync(existingAncestor(target));
+  const relative = path.relative(realRoot, ancestor);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new AppError('write_error',
+      `${target} is reached through a link that leaves the project root (${realRoot}). Nothing was written.`,
+      'Remove the link, or pull into a project directory that is a real directory.');
+  }
+}
+
+/** Write one file through a same-directory temp file, so a failure leaves no partial file. */
+function writeFileAtomic(realRoot, target, contents) {
+  assertInsideProject(realRoot, target);
+  const directory = path.dirname(target);
+  fs.mkdirSync(directory, { recursive: true });
+  // The directory may have appeared between the check and the mkdir; prove the
+  // real one is still inside the project before anything is written into it.
+  const realDirectory = fs.realpathSync(directory);
+  const relative = path.relative(realRoot, realDirectory);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new AppError('write_error',
+      `${target} is reached through a link that leaves the project root (${realRoot}). Nothing was written.`,
+      'Remove the link, or pull into a project directory that is a real directory.');
+  }
+  const temporary = path.join(realDirectory, `.${path.basename(target)}.${process.pid}.tmp`);
+  try {
+    fs.writeFileSync(temporary, contents, { flag: 'w' });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch { /* nothing to clean up */ }
+    throw new AppError('write_error', `Cannot write ${target}: ${error.message}`);
+  }
+}
+
+/**
+ * Write the plan, refusing by default to overwrite local work.
+ *
+ * @param {string} root
+ * @param {object} plan — from planProjectFiles
+ * @param {{force?: boolean, dryRun?: boolean}} options
+ */
+export function applyProjectPlan(root, plan, { force = false, dryRun = false } = {}) {
+  const comparison = compareProjectPlan(root, plan);
+  const conflicts = [...comparison.edited, ...comparison.extra];
+  if (comparison.appYaml === 'differs') conflicts.unshift('app.yaml');
+  if (comparison.appYaml === 'unreadable') {
+    throw new AppError('invalid_project',
+      `${path.join(root, 'app.yaml')} cannot be read (${comparison.detail}), so jsn cannot tell whether this `
+      + 'directory already holds another application. Nothing was written.',
+      'Fix or move app.yaml, then re-run.');
+  }
+  if (conflicts.length && !force) {
+    const listed = conflicts.slice(0, 20).map(entry => `  - ${entry}`).join('\n');
+    const more = conflicts.length > 20 ? `\n  ... and ${conflicts.length - 20} more` : '';
+    throw new AppError('local_edits',
+      `${conflicts.length} local change(s) would be lost:\n${listed}${more}\n`
+      + (comparison.appYaml === 'differs' ? `The local project is not this application: ${comparison.detail}.\n` : '')
+      + 'A pulled project is compared with the instance exactly as the instance holds it, so these are either '
+      + 'edits that were never uploaded or records the application no longer has. Nothing was written.',
+      'Re-run with --force to replace the project with what the instance holds.');
+  }
+
+  const written = [];
+  const removed = [];
+  const realRoot = dryRun ? null : ensureProjectRoot(root);
+  const write = (location, contents) => {
+    if (!dryRun) writeFileAtomic(realRoot, path.join(root, location), contents);
+    written.push(location);
+  };
+
+  if (comparison.appYaml === 'create' || comparison.appYaml === 'differs') write('app.yaml', plan.appYaml);
+  for (const location of [...plan.files.keys()].sort()) {
+    // An unchanged file is left untouched: rewriting it would change its mtime
+    // and make an idempotent pull look like a write.
+    if (!comparison.missing.includes(location) && !comparison.edited.includes(location)) continue;
+    write(location, plan.files.get(location));
+  }
+  for (const location of comparison.extra) {
+    if (!dryRun) {
+      const target = path.join(root, location);
+      assertInsideProject(realRoot, target);
+      try {
+        fs.rmSync(target);
+      } catch (error) {
+        // A removal that did not happen must not be reported as one: the call
+        // stops here, with the project in the state it was actually left in.
+        throw new AppError('write_error',
+          `Cannot remove ${location} from the project: ${error.message}. `
+          + 'Files written before it are in place; nothing on the instance was changed.');
+      }
+    }
+    removed.push(location);
+  }
+
+  if (!dryRun) {
+    // An empty application still gets the directory layout the reader requires,
+    // so a project created by a pull is the same shape as one created by init.
+    for (const directory of ['records', 'code']) fs.mkdirSync(path.join(root, directory), { recursive: true });
+    // The writers read the project back before building, so the pull proves it
+    // produced something the rest of the family accepts.
+    readAppProject(root);
+  }
+
+  return {
+    written,
+    removed,
+    unchanged: plan.files.size - comparison.missing.length - comparison.edited.length,
+    replaced: conflicts.length > 0,
+    appYaml: comparison.appYaml,
+  };
+}

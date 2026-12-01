@@ -1,5 +1,5 @@
 // Historical baseline: Jace Benson, https://github.com/arnoudkooi/SN-Utils/issues/91.
-// Candidates, not assumed schema: each field is validated by GraphQL before use.
+// Candidates, not assumed schema: a field that is not a column reads as null on every row.
 // No active-only filters: inactive artifacts are useful search results too.
 export const CODESEARCH_CATALOG = Object.fromEntries(Object.entries({
   bsm_action: 'name script',
@@ -16,12 +16,14 @@ export const CODESEARCH_CATALOG = Object.fromEntries(Object.entries({
   sysauto_script: 'name script condition',
   sysevent_email_action: 'name advanced_condition message message_html sms_alternate subject',
   sysevent_email_template: 'name message message_html sms_alternate subject',
-  sysevent_in_email_action: 'name script filter_conditions condition_script',
+  sysevent_in_email_action: 'name script filter_condition condition_script',
   sysevent_script_action: 'name script condition_script event_name',
   sys_app_quota: 'query',
+  sys_declarative_action_assignment: 'label action_name script_condition scripted_client_condition dynamic_script_condition client_script server_script',
   sys_dictionary: 'dynamic_ref_qual reference_qual attributes default_value calculation',
   sys_dictionary_override: 'reference_qual attributes default_value calculation',
-  sys_filter_option_dynamic: 'name script_reference_id script',
+  sys_filter_option_dynamic: 'label script_reference_id script',
+  sys_graphql_resolver: 'name script',
   sys_installation_exit: 'name script',
   sys_processor: 'name script description path class_name',
   sys_properties: 'name choices value',
@@ -33,6 +35,7 @@ export const CODESEARCH_CATALOG = Object.fromEntries(Object.entries({
   sys_script_fix: 'name script',
   sys_script_include: 'name script description',
   sys_script_validator: 'description validator',
+  sys_script_vtable: 'name script insert_script update_script delete_script',
   sys_security_acl: 'name script condition',
   sys_transform_entry: 'source_script',
   sys_transform_map: 'name script',
@@ -45,6 +48,9 @@ export const CODESEARCH_CATALOG = Object.fromEntries(Object.entries({
   sys_ui_page: 'name client_script html processing_script',
   sys_ui_policy: 'short_description script_false script_true conditions',
   sys_ui_script: 'name script',
+  sys_ux_client_script: 'name script',
+  sys_ux_client_script_include: 'name script',
+  sys_ux_data_broker_transform: 'name script',
   sys_variable_value: 'value',
   sys_web_service: 'name script',
   sys_widgets: 'name script',

@@ -5,7 +5,8 @@
 //
 // Run endpoints are tried in order (see scheduleTestRun):
 //   1. POST /api/sn_cicd/tests/run_test       (modern CICD API — real path per
-//      now-sdk cicd/operations.ts: tests.run_test, NOT /test/run)
+//      now-sdk cicd/operations.ts: tests.run_test, NOT /test/run); a 403 here
+//      is a missing role and stops the ladder
 //   2. POST /api/sn_atf/rest/test             (ATF plugin REST)
 //   3. POST /api/now/atf/test/{id}/run        (legacy)
 //   4. POST /api/now/table/sys_atf_test_result (last resort, mutation-gated)
@@ -17,17 +18,18 @@
 // fetch result.links.results.id for enrichment (test_status / counts).
 //
 // Run is a mutation (it schedules tests that act on records), so it's gated
-// by confirmDelete + registered in MUTATION_COMMANDS for read-only profiles.
+// by confirmAction + registered in MUTATION_COMMANDS for read-only profiles.
 
+import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList,
-  resolveFieldsParam, assertSafeExactMatch, confirmDelete,
+  resolveFieldsParam, assertSafeExactMatch, confirmAction, lookaheadLimit, cutList,
 } from '../helpers.js';
-import { errUsage, errNotFound } from '../errors.js';
-import { declareCapabilities } from '../capabilities.js';
+import { AppError, CodeForbidden, errUsage, errNotFound } from '../errors.js';
+import { assertResultId, readAtfResultDetail, formatAtfResult } from '../atf-results.js';
+import { readAtfSteps, formatAtfSteps } from '../atf-steps.js';
 
 // run/run-suite schedule tests that act on records (top-level only).
-declareCapabilities('atf', { mutationContext: 'operational', mutationSubcommands: ['run', 'run-suite'] });
 
 // sn_cicd progress statuses (now-sdk poller.ts)
 const PROGRESS_PENDING = '0';
@@ -39,6 +41,8 @@ const PROGRESS_TERMINAL = new Set([PROGRESS_SUCCESSFUL, PROGRESS_ERROR, PROGRESS
 
 // Terminal statuses for sys_atf_test_result (older instances that expose a status field)
 const TERMINAL_TABLE_STATUSES = new Set(['passed', 'failed', 'error', 'canceled', 'cancelled', 'skipped']);
+// A run that ended in any of these exits 1 (sn_cicd results normalize failure to failed).
+const FAILED_RUN_STATUSES = new Set(['failed', 'error', 'canceled', 'cancelled']);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -52,6 +56,12 @@ export function isEndpointMissing(err) {
   if (err?.status === 404 || err?.status === 403) return true;
   if (err?.status === 400 && /Requested URI does not represent any resource/.test(err.message || '')) return true;
   return false;
+}
+
+/** A CICD 403 means the account lacks the role (CICD API docs), not that the API is absent. */
+function cicdRoleError(err, entity) {
+  return new AppError(CodeForbidden, `This account cannot run ATF ${entity}s through the CICD API (HTTP 403); nothing was started.`,
+    'The account needs the admin role or sn_cicd.sys_ci_automation.', 403, err);
 }
 
 /** Extract an execution/result id from a run response (legacy/plugin shapes). */
@@ -148,6 +158,7 @@ export async function scheduleTestRun(app, testSysID) {
     if (!progressId && !resultId) throw errUsage('sn_cicd tests/run_test returned no progress/result link');
     return { executionId: resultId || progressId, progressId, resultId, kind: 'sn_cicd_test', via: 'sn_cicd' };
   } catch (err) {
+    if (err?.status === 403) throw cicdRoleError(err, 'test');
     if (!isEndpointMissing(err)) throw err;
   }
   // 2) sn_atf REST (ATF plugin)
@@ -195,6 +206,7 @@ export async function scheduleSuiteRun(app, suiteSysID) {
     if (!progressId && !resultId) throw errUsage('sn_cicd testsuite/run returned no progress/result link');
     return { executionId: resultId || progressId, progressId, resultId, kind: 'sn_cicd_suite', via: 'sn_cicd' };
   } catch (err) {
+    if (err?.status === 403) throw cicdRoleError(err, 'suite');
     if (!isEndpointMissing(err)) throw err;
   }
   // 2) sn_atf REST (ATF plugin)
@@ -436,7 +448,7 @@ export async function pollExecution(app, { executionId, progressId, resultId, ki
 
 async function listRecords(app, table, columns, query, limit) {
   const params = new URLSearchParams();
-  params.set('sysparm_limit', String(limit));
+  params.set('sysparm_limit', String(lookaheadLimit(limit)));
   params.set('sysparm_display_value', 'all');
   const fields = resolveFieldsParam(columns);
   if (fields) params.set('sysparm_fields', fields);
@@ -444,15 +456,17 @@ async function listRecords(app, table, columns, query, limit) {
   return app.sdk.list(table, params);
 }
 
-function outputList(app, table, columns, records, extra = {}) {
+function outputList(app, table, columns, rows, limit, extra = {}) {
+  const { records, cut, more } = cutList(rows, limit);
   app.ok({
     table,
     count: records.length,
     columns,
+    ...cut,
     records,
     context: { instance_url: app.getEffectiveInstance() },
     ...extra,
-  }, { summary: `${records.length} record(s)` });
+  }, { summary: `${records.length} record(s)${more}` });
 }
 
 async function handleRun(app, argv, { entity, label, scheduled }) {
@@ -482,12 +496,12 @@ async function handleRun(app, argv, { entity, label, scheduled }) {
     via: scheduled.via,
     ...result,
   }, { summary: `ATF ${entity} ${label}: ${result.status}` });
+  if (FAILED_RUN_STATUSES.has(result.status) || [PROGRESS_ERROR, PROGRESS_CANCELED].includes(result.tracker?.status)) process.exitCode = 1;
 }
 
 export function atfCmd(wrap) {
   return {
-    command: 'atf [subcommand]',
-    describe: 'Automated Test Framework (list, suites, run, results)',
+    ...deferredFamilyDefinition('atf'),
     builder: (yargs) => {
       return yargs
         .command({
@@ -509,11 +523,11 @@ export function atfCmd(wrap) {
               const ids = await suiteTestIds(app, suiteID);
               const query = buildSuiteQuery(argv.query, ids);
               if (!query) {
-                outputList(app, 'sys_atf_test', columns, [], { suite: getStringField(suite, 'name') });
+                outputList(app, 'sys_atf_test', columns, [], argv.limit, { suite: getStringField(suite, 'name') });
                 return;
               }
               const records = await listRecords(app, 'sys_atf_test', columns, query, argv.limit);
-              outputList(app, 'sys_atf_test', columns, records, { suite: getStringField(suite, 'name') });
+              outputList(app, 'sys_atf_test', columns, records, argv.limit, { suite: getStringField(suite, 'name') });
               return;
             }
 
@@ -534,7 +548,7 @@ export function atfCmd(wrap) {
             }
 
             const records = await listRecords(app, 'sys_atf_test', columns, argv.query, argv.limit);
-            outputList(app, 'sys_atf_test', columns, records);
+            outputList(app, 'sys_atf_test', columns, records, argv.limit);
           }),
         })
         .command({
@@ -570,7 +584,7 @@ export function atfCmd(wrap) {
             }
 
             const records = await listRecords(app, 'sys_atf_test_suite', columns, argv.query, argv.limit);
-            outputList(app, 'sys_atf_test_suite', columns, records);
+            outputList(app, 'sys_atf_test_suite', columns, records, argv.limit);
           }),
         })
         .command({
@@ -583,7 +597,7 @@ export function atfCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            await confirmDelete(app, argv, `Run ATF test "${argv.test}"?`);
+            await confirmAction(app, argv, `Run ATF test "${argv.test}"?`, { destructive: false });
             const test = await resolveAtf(app, 'sys_atf_test', argv.test, 'ATF test');
             const scheduled = await scheduleTestRun(app, getStringField(test, 'sys_id'));
             await handleRun(app, argv, { entity: 'test', label: getStringField(test, 'name'), scheduled });
@@ -599,7 +613,7 @@ export function atfCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            await confirmDelete(app, argv, `Run ATF suite "${argv.suite}"?`);
+            await confirmAction(app, argv, `Run ATF suite "${argv.suite}"?`, { destructive: false });
             const suite = await resolveAtf(app, 'sys_atf_test_suite', argv.suite, 'ATF suite');
             const scheduled = await scheduleSuiteRun(app, getStringField(suite, 'sys_id'));
             await handleRun(app, argv, { entity: 'suite', label: getStringField(suite, 'name'), scheduled });
@@ -607,14 +621,45 @@ export function atfCmd(wrap) {
         })
         .command({
           command: 'results <id>',
-          describe: 'Show an ATF execution result (id from run/run-suite)',
-          builder: (y) => y
-            .positional('id', { describe: 'Execution/result/progress sys_id', type: 'string' }),
+          describe: 'Show an ATF result with every step in order, or a suite result with its failed tests\' failed steps (id from run/run-suite)',
+          builder: (y) => y.strict()
+            .positional('id', { describe: 'Execution/result/progress sys_id', type: 'string' })
+            .option('logs', { type: 'boolean', default: false, describe: 'Also show the result\'s log lines (sys_atf_test_result_item)' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            const result = await fetchAnyResult(app, argv.id);
-            if (!result) throw errNotFound('ATF execution', argv.id);
-            app.ok(result, { summary: `ATF result ${argv.id}: ${result.status}` });
+            assertResultId(argv.id);
+            // The instance returns sys_ids in lower case, and the detail read checks identity exactly.
+            const id = argv.id.toLowerCase();
+            const result = await fetchAnyResult(app, id);
+            if (!result) throw errNotFound('ATF execution', id);
+            const resultId = result.result_id || result.execution_id || id;
+            let detail = null, warning = `No step detail: no readable sys_atf_test_result or sys_atf_test_suite_result has sys_id ${resultId}. A run still in progress has no result yet, or ACLs hide it.`;
+            try {
+              if (/^[0-9a-f]{32}$/i.test(resultId)) detail = await readAtfResultDetail(app.sdk, resultId, { logs: argv.logs });
+            } catch (err) {
+              // The result itself was read; a denied detail table leaves it as it was before steps were added.
+              if (err.status !== 403) throw err;
+              warning = `No step detail: the profile may not read ${err.table} (HTTP 403).`;
+            }
+            if (!detail) return app.ok({ ...result, warnings: [warning] }, { summary: `ATF result ${argv.id}: ${result.status}` });
+            const data = { ...result, ...detail };
+            Object.defineProperty(data, '_formatted', { value: formatAtfResult(data), enumerable: false });
+            const failed = detail.steps.records.filter(step => ['failure', 'error'].includes(step.status)).length;
+            app.ok(data, { summary: `ATF result ${argv.id}: ${result.status}; ${detail.failed_tests ? `${detail.failed_tests.count} failed test(s), ${detail.failed_suites.count} failed child suite(s), ` : ''}${detail.steps.count} step(s) read, ${failed} failed` });
+          }),
+        })
+        .command({
+          command: 'steps <test>',
+          describe: 'List a test\'s steps in order with the inputs set on each, scripts included',
+          builder: (y) => y.strict()
+            .positional('test', { describe: 'Test sys_id or exact name', type: 'string' })
+            .option('full', { type: 'boolean', default: false, describe: 'Show script inputs whole instead of their first 20 lines' }),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const data = await readAtfSteps(app.sdk, argv.test, { full: argv.full });
+            if (!data) throw errNotFound('ATF test', argv.test);
+            Object.defineProperty(data, '_formatted', { value: formatAtfSteps(data), enumerable: false });
+            app.ok(data, { summary: `${data.test.name}: ${data.steps.count} step(s)` });
           }),
         });
     },
@@ -626,7 +671,8 @@ export function atfCmd(wrap) {
       console.log('  suites             List ATF test suites');
       console.log('  run <test>         Run a test by sys_id or name (polls by default)');
       console.log('  run-suite <suite>  Run a suite by sys_id or name');
-      console.log('  results <id>       Show an execution result');
+      console.log('  results <id>       Show a result and its steps (--logs adds log lines)');
+      console.log('  steps <test>       List a test\'s steps and their inputs');
       console.log('\nRun "jsn atf <command> --help" for details.');
       console.log('\nRun is a mutation: it schedules tests that act on records.');
       console.log('  Confirm when prompted, or pass --force / profile skip_confirmations.');

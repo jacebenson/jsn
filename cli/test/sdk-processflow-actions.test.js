@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { errTimeout } from '../src/errors.js';
 import { SDKClient } from '../src/sdk.js';
 import { readFileSync } from 'node:fs';
 
@@ -120,7 +121,7 @@ for (const [label, change] of [
 test('PUT timeout reads back once without another mutation or fake HTTP success', async () => {
   const base = responder();
   const { sdk, calls } = client(c => {
-    if (c.method === 'PUT') throw new Error('Request timed out');
+    if (c.method === 'PUT') throw errTimeout(60000);
     return base(c);
   });
   const result = await sdk.updateProcessFlowAction(ID, SCOPE, definition());
@@ -134,10 +135,10 @@ test('PUT timeout with unpersisted steps remains an explicit failure', async () 
   const saved = definition(); saved.steps = [];
   const base = responder(saved);
   const { sdk, calls } = client(c => {
-    if (c.method === 'PUT') throw new Error('Request timed out');
+    if (c.method === 'PUT') throw errTimeout(60000);
     return base(c);
   });
-  await assert.rejects(sdk.updateProcessFlowAction(ID, SCOPE, definition()), /unverified/);
+  await assert.rejects(sdk.updateProcessFlowAction(ID, SCOPE, definition()), /unverified: The instance did not answer within 60s\. Readback: Persisted definition differs at: steps/);
   assert.equal(calls.filter(c => c.method === 'PUT').length, 1);
 });
 
@@ -477,7 +478,7 @@ test('COMPLETE with unreadable error_message is not proven successful', async ()
 test('parent timeout reports unknown partial state and is never retried', async () => {
   const base = responder();
   const { sdk, calls } = client(c => {
-    if (c.method === 'POST') throw new Error('Request timed out');
+    if (c.method === 'POST') throw errTimeout(60000);
     return base(c);
   });
   await assert.rejects(sdk.createProcessFlowAction(SCOPE, definition()), e => e.code === 'action_create_partial' && e.details.status === 'unknown_parent');

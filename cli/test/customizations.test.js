@@ -188,7 +188,7 @@ test('read-only data requests refresh OAuth and bootstrap its session while stil
   const sdk = new SDKClient('https://mock.example', auth.createProfileProvider('https://mock.example', { authMethod: 'oauth' }));
   assert.deepEqual(await sdk.list('sys_metadata', {}, { readOnly: true }), metadata);
   assert.equal(saves, 1);
-  assert.deepEqual(requests, ['POST /oauth_token.do', 'POST /angular.do', 'GET /api/now/table/sys_scope', 'POST /angular.do', 'GET /api/now/table/sys_metadata']);
+  assert.deepEqual(requests, ['POST /oauth_token.do', 'POST /angular.do', 'GET /api/now/table/sys_metadata']);
   const count = requests.length;
   for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
     await assert.rejects(sdk.request('https://mock.example/api/now/table/sys_metadata', { readOnly: true, method }), /require GET/);

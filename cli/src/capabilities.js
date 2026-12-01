@@ -25,6 +25,19 @@
 //     mutationContextExemptSubcommands: ['create', 'set'],
 //     // REST methods that are reads (read-only profile policy is separate).
 //     mutationContextReadMethods: ['GET', 'HEAD', 'OPTIONS'],
+//     // Flags that make an otherwise-mutating invocation write nothing on the
+//     // instance (e.g. `eval --sandbox` evaluates one expression). When one is
+//     // true the capture-context guard does not apply.
+//     mutationContextReadOnlyFlags: ['sandbox'],
+//     // Subcommand → flags that make that declared mutation read-only, so the
+//     // read-only-profile guard, the preference guard and the mutation guard
+//     // treat the invocation as a read (e.g. `app deploy --plan`).
+//     mutationReadOnlyFlags: { deploy: ['plan'] },
+//     // Subcommands --impersonate refuses because they would not run as the
+//     // target user: they read through another profile, keep running after the
+//     // command returns, or change a session that command discards. '' refuses
+//     // the whole command.
+//     noImpersonateSubcommands: ['watch'],
 //   }
 //
 // cli.js derives every skip-list and the mutation guard's path list from
@@ -51,7 +64,9 @@ const REGISTRY = new Map();
  * @returns {object} the caps object (for convenient inline use)
  */
 export function declareCapabilities(name, caps) {
-  REGISTRY.set(name, { ...caps });
+  const operations = Object.fromEntries((caps.mutationSubcommands || []).map(sub =>
+    [sub, sub === '' ? 'update' : OPERATION_VERBS.get(sub.split(' ').at(-1)) || null]));
+  REGISTRY.set(name, { ...caps, ...(caps.mutationSubcommands?.length ? { operations: { ...operations, ...caps.operations } } : {}) });
   return caps;
 }
 
@@ -67,6 +82,18 @@ export function collectCapabilities() {
   if (!caps.has('help')) caps.set('help', { noInstance: true, skipDailyChecks: true });
   if (!caps.has('version')) caps.set('version', { noInstance: true, skipDailyChecks: true });
   return caps;
+}
+
+/**
+ * The table a command declares that it queries: its queryTable, which may
+ * depend on the subcommand, else its table, else any --table.
+ *
+ * @param {object} caps - one command's declaration
+ * @param {object} argv - its command path (`_`) and any --table
+ * @returns {string|undefined}
+ */
+export function queryTable(caps, argv) {
+  return typeof caps.queryTable === 'function' ? caps.queryTable(argv) : caps.queryTable || caps.table || argv.table;
 }
 
 /**
@@ -142,6 +169,76 @@ export function mutationPaths(caps = collectCapabilities()) {
 /** Test hook: clear the registry between isolated buildCLI() runs. */
 export function _resetCapabilities() {
   REGISTRY.clear();
+}
+
+// Verb -> operation class. Only verbs that the capability registry already
+// declares as mutations can be classified; reads stay null. This is derived
+// from the registry, not a second command-name allowlist.
+const OPERATION_VERBS = new Map([
+  ['create', 'create'], ['add', 'create'], ['upload', 'create'], ['clone', 'create'],
+  ['copy', 'create'], ['install', 'create'], ['import', 'create'], ['order', 'create'],
+  ['update', 'update'], ['edit', 'update'], ['set', 'update'], ['publish', 'update'],
+  ['complete', 'update'], ['commit', 'update'], ['preview', 'update'],
+  ['parent', 'update'], ['ignore', 'update'], ['reopen', 'update'], ['process', 'update'],
+  ['approve', 'update'], ['reject', 'update'], ['submit', 'update'], ['start', 'update'],
+  ['stop', 'update'], ['validate', 'update'], ['execute', 'update'], ['activate', 'update'],
+  ['deactivate', 'update'], ['add-check', 'update'], ['remove-check', 'update'],
+  ['run', 'update'], ['run-suite', 'update'], ['test', 'update'], ['unlock', 'update'],
+  ['session-set', 'update'], ['session-reset', 'update'], ['cancel', 'update'],
+  ['delete', 'delete'], ['remove', 'delete'], ['delete-many', 'delete'],
+]);
+
+/**
+ * True when the invocation names a declared mutating subcommand but a flag the
+ * registry declares read-only for it means it performs no writes.
+ *
+ * This is why the read-only-profile guard, the mutation guard and the
+ * preference guard all agree on a preview such as `app deploy --plan`: one
+ * declaration, one answer.
+ *
+ * @param {object} argv — parsed argv with `_`
+ * @param {Map<string, object>} [caps]
+ * @returns {boolean}
+ */
+export function writesNothing(argv, caps = collectCapabilities()) {
+  const tokens = argv?._ || [];
+  const declared = caps.get(tokens[0])?.mutationReadOnlyFlags;
+  if (!declared) return false;
+  for (const [sub, flags] of Object.entries(declared)) {
+    const parts = sub === '' ? [] : sub.split(' ');
+    if (!parts.every((token, index) => tokens[index + 1] === token)) continue;
+    if (flags.some(flag => argv[flag] === true)) return true;
+  }
+  return false;
+}
+
+/**
+ * Classify the operation a command performs for the preference guard.
+ *
+ * Derived from the mutation declarations in this registry:
+ *   - a declared mutating subcommand maps its verb to create/update/delete;
+ *   - a whole-command mutation (mutationSubcommands: ['']) uses its known
+ *     method (`rest --method DELETE`) or is treated as update (`eval`);
+ *   - read commands and unclassifiable mixed surfaces (`records bulk`) are null.
+ *
+ * This is a workflow opinion, not a security boundary: it only knows the
+ * operations JSN itself performs.
+ *
+ * @param {object} argv — parsed argv with `_`
+ * @param {Map<string, object>} [caps]
+ * @returns {'create'|'update'|'delete'|null}
+ */
+export function operationOf(argv, caps = collectCapabilities()) {
+  const tokens = argv?._ || [];
+  if (writesNothing(argv, caps)) return null;
+  const capability = caps.get(tokens[0]);
+  if (!capability?.mutationSubcommands) return null;
+  const sub = capability.mutationSubcommands
+    .filter(sub => (sub ? sub.split(' ') : []).every((token, index) => tokens[index + 1] === token))
+    .sort((a, b) => b.length - a.length)[0];
+  if (sub === undefined) return null;
+  const operation = capability.operations?.[sub];
+  return typeof operation === 'function' ? operation(argv) : operation ?? null;
 }
 
 /** Declared local-only previews bypass instance access, including context headers. */

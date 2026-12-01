@@ -1,11 +1,13 @@
-import { parseDataArg, confirmDelete, quoteShellArg } from '../helpers.js';
-import { errAPI, errUsage } from '../errors.js';
+import { parseDataArg, confirmDelete, quoteShellArg, buildRerunCommand } from '../helpers.js';
+import { errAPI, errUsage, errUsageHint } from '../errors.js';
 import { CATALOG_API, readCatalogApiItem, shapeVariables } from './catalog/enrich.js';
 
 const ID = /^[a-f0-9]{32}$/i;
 const API = CATALOG_API;
 const RITM = '/api/now/table/sc_req_item';
 const MAX_REQUESTED_ITEMS = 10;
+// Producers have child classes (std_change_record_producer, sc_cat_item_composite_producer), so list the classes order_now takes.
+const ORDERABLE = new Set(['sc_cat_item', 'pc_hardware_cat_item', 'pc_software_cat_item']);
 const object = v => v && typeof v === 'object' && !Array.isArray(v);
 
 function emit(app, argv, data, summary, breadcrumbs = []) {
@@ -95,7 +97,7 @@ export function catalogOrderCommands(wrap) {
         .option('quantity', { type: 'number', default: 1, describe: 'Positive integer quantity (max 1000)' })
         .option('requested-for', { type: 'string', describe: 'User sys_id; instance delegation rules still apply' })
         .option('dry-run', { type: 'boolean', default: false, describe: 'Read item details and preview variables; no order is submitted' })
-        .epilogue('Use describe to inspect variables and their types first. Requested for is supplied by the instance unless you pass --requested-for, so it is reported separately and never blocks an order. A preview only reads; submitting needs a write-enabled profile and an explicit confirmation (or --force). Server-side rules still validate the order, so a preview does not prove submission will succeed. Existing create/list/show commands manage definitions. Orders need no application/update-set selection.'),
+        .epilogue('Use describe to inspect variables and their types first. Requested for is supplied by the instance unless you pass --requested-for, so it is reported separately and never blocks an order. A preview only reads; submitting needs a write-enabled profile and an explicit confirmation (or --force). Server-side rules still validate the order, so a preview does not prove submission will succeed. Existing create (without --variables), list and show commands manage definitions. Orders need no application/update-set selection.'),
       handler: wrap(async (argv, app) => {
         requireId(argv.id);
         if (!Number.isInteger(argv.quantity) || argv.quantity < 1 || argv.quantity > 1000) throw errUsage('--quantity must be an integer from 1 to 1000.');
@@ -108,7 +110,8 @@ export function catalogOrderCommands(wrap) {
         if (!object(variables)) throw errUsage('Catalog variables must be a JSON object.');
 
         const { item, variables: definitions, variablesReported } = await inspect(app, argv.id);
-        if (item.sys_class_name && item.sys_class_name !== 'sc_cat_item') throw errUsage('order supports standard catalog items; record producers and order guides need their own submission workflows.');
+        if (item.sys_class_name && !ORDERABLE.has(item.sys_class_name)) throw errUsageHint(`order supports standard, hardware and software catalog items, not ${item.sys_class_name}; record producers and order guides need their own submission workflows.`,
+          `If it is a record producer, submit it (there is no preview) with: ${buildRerunCommand(argv, { rerun: ['catalogitems', 'create', '--name', argv.id, '--variables', '<json>'] })}`);
         if (item.active === false || item.active === 'false' || item.can_order === false) throw errUsage('This item is not currently orderable.');
 
         // Only refuse on local evidence: an unreadable variable list is not

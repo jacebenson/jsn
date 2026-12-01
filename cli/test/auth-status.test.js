@@ -149,17 +149,53 @@ it('auth status passes each profile instance and identity to every auth path', a
     assert.deepStrictEqual(calls.filter(([kind]) => kind !== 'probe'), [
       ['authenticated', 'https://first.example.com', { username: 'alice', authMethod: 'oauth' }],
       ['last_seen', 'https://first.example.com', { username: 'alice', authMethod: 'oauth' }],
-      ['state', 'https://first.example.com', { authMethod: 'oauth', username: 'alice' }],
+      ['state', 'https://first.example.com', { authMethod: 'oauth', username: 'alice', profileName: 'first' }],
       ['legacy', 'https://first.example.com', { username: 'alice', authMethod: 'oauth' }],
       ['authenticated', 'https://second.example.com', { username: 'bob', authMethod: 'basic' }],
       ['last_seen', 'https://second.example.com', { username: 'bob', authMethod: 'basic' }],
-      ['state', 'https://second.example.com', { authMethod: 'basic', username: 'bob' }],
+      ['state', 'https://second.example.com', { authMethod: 'basic', username: 'bob', profileName: 'second' }],
       ['legacy', 'https://second.example.com', { username: 'bob', authMethod: 'basic' }],
     ]);
     assert.deepStrictEqual(calls.filter(([kind]) => kind === 'probe').map(([, instance, , options]) => [instance, options]), [
-      ['https://first.example.com', { authMethod: 'oauth', username: 'alice' }],
-      ['https://second.example.com', { authMethod: 'basic', username: 'bob' }],
+      ['https://first.example.com', { authMethod: 'oauth', username: 'alice', profileName: 'first' }],
+      ['https://second.example.com', { authMethod: 'basic', username: 'bob', profileName: 'second' }],
     ]);
+  });
+
+it('auth status primes every selected profile credential in one call before reading fields', async () => {
+    const { authCmd } = await import('../src/commands/auth.js');
+    const profiles = {
+      first: { instance_url: 'https://first.example.com', username: 'alice', auth_method: 'oauth' },
+      second: { instance_url: 'https://second.example.com', auth_method: 'basic' },
+    };
+    const primes = [];
+    let loadsAfterPrime = 0;
+    let primed = false;
+    const app = {
+      ...mockApp,
+      config: { ...mockApp.config, profiles },
+      auth: {
+        ...mockApp.auth,
+        primeCredentials: (identities) => { primes.push(identities); primed = true; },
+        isAuthenticatedFor: () => { if (primed) loadsAfterPrime++; return true; },
+        getLastSeen: () => { if (primed) loadsAfterPrime++; return null; },
+        getAuthState: () => { if (primed) loadsAfterPrime++; return { auth_method: 'oauth', auth_source: 'file', state: 'available' }; },
+        hasLegacyCredentials: () => { if (primed) loadsAfterPrime++; return false; },
+        probeCurrentUser: async () => ({ status: 'succeeded' }),
+      },
+      ok: () => {},
+    };
+    const subcommands = [];
+    const cmd = authCmd((fn) => async (argv) => fn(argv, argv.app));
+    const mockYargs = { command: (c, ...rest) => { subcommands.push({ def: typeof c === 'string' ? c : c.command, handler: typeof c === 'object' ? c.handler : rest[1] }); return mockYargs; } };
+    cmd.builder(mockYargs);
+    await subcommands.find(s => s.def === 'status').handler({ app, local: true, _: ['status'] });
+    // One warm-up serves both profiles; every later read is a cache hit.
+    assert.deepStrictEqual(primes, [[
+      { instance: 'https://first.example.com', username: 'alice' },
+      { instance: 'https://second.example.com', username: undefined },
+    ]]);
+    assert.ok(loadsAfterPrime >= 6, 'status still reads every field through the credential store');
   });
 
 it('auth status focuses diagnostics with --profile while preserving profile fields', async () => {

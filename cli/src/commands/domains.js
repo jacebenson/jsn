@@ -2,11 +2,10 @@
 // explicit session-* commands manage the server-side browser session instead.
 // Header effectiveness depends on the instance and is not a session switch.
 
-import { getStringField, interactiveList, assertSafeExactMatch } from '../helpers.js';
-import { declareCapabilities } from '../capabilities.js';
+import { deferredFamilyDefinition } from '../command-families.js';
+import { getStringField, interactiveList, assertSafeExactMatch, lookaheadLimit, cutList } from '../helpers.js';
 
 // `domains set` writes the chosen domain into the profile config.
-declareCapabilities('domains', { mutationContext: 'operational', mutationSubcommands: ['set', 'session-set', 'session-reset'] });
 
 const DETAIL_FIELDS = 'sys_id,name,parent,sys_domain_path,description,active,sys_created_on,sys_updated_on';
 
@@ -182,9 +181,7 @@ export async function formatDomainDetail(app, record) {
 
 export function domainsCmd(wrap) {
   return {
-    command: 'domains [subcommand]',
-    aliases: ['domain', 'dom'],
-    describe: 'Manage domains (domain separation)',
+    ...deferredFamilyDefinition('domains'),
     builder: (yargs) => {
       return yargs
         .command({
@@ -211,19 +208,20 @@ export function domainsCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = argv.query ? argv.query + '^ORDERBYsys_domain_path' : 'ORDERBYsys_domain_path';
             params.set('sysparm_query', q);
-            const records = await app.sdk.list('domain', params);
+            const { records, cut, more } = cutList(await app.sdk.list('domain', params), argv.limit);
             app.ok({
               table: 'domain',
               count: records.length,
               columns,
+              ...cut,
               records: records.map(r => formatDomainListRecord(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} domain(s)` });
+            }, { summary: `${records.length} domain(s)${more}` });
           }),
         })
         .command({

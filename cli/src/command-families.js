@@ -2,18 +2,36 @@
 // objects: aliases, root help and mutation policy never depend on loading a handler.
 import { createRequire } from 'node:module';
 import { declareCapabilities } from './capabilities.js';
+import { AUDIT_MUTATION_PATHS } from './audit-verbs.js';
+import { profileCommandCapabilities, profileCommandDefinition } from './profile-command-definitions.js';
+import profiles from './record-command-profiles.js';
 
 // Node >=24 supports synchronous require(ESM). These implementation graphs must
 // remain synchronous (no top-level await); this preserves the synchronous adapter
 // and complete-discovery API without pre-parsing argv or a generated catalog.
 const require = createRequire(import.meta.url);
 
+export const accessAnalyzerCmdDefinition = {
+  command: 'access-analyzer [subcommand]',
+  describe: 'Inspect saved Access Analyzer requests, outcomes and checks, check a user\'s access live, or run a live evaluation (--save keeps it)',
+};
+declareCapabilities('access-analyzer', {
+  queryTable: 'sn_access_analyzer_request',
+  // `run` is the write class because it can persist with --save; the CLI's
+  // read/write class follows the path, never an option (command-verbs.test.js).
+  mutationSubcommands: ['run'],
+  // A saved analysis is operational data, not a customization/update-set write.
+  mutationContext: 'operational',
+  noImpersonateSubcommands: ['check', 'run'],
+});
+export const accessAnalyzerCmd = wrap => ({ ...accessAnalyzerCmdDefinition, load: () => require('./commands/access-analyzer.js').accessAnalyzerCmd(wrap) });
+
 export const flowsCmdDefinition = {
   command: 'flows [subcommand]',
   aliases: ['flow'],
   describe: 'Manage Flow Designer flows',
 };
-declareCapabilities('flows', { transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock'] });
+declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings'] });
 export const flowsCmd = wrap => ({ ...flowsCmdDefinition, load: () => require('./commands/flows.js').flowsCmd(wrap) });
 
 export const workflowsCmdDefinition = {
@@ -21,7 +39,7 @@ export const workflowsCmdDefinition = {
   aliases: ['workflow'],
   describe: 'Inspect legacy Workflow Editor workflows (read-only)',
 };
-declareCapabilities('workflows', { mutationSubcommands: [] });
+declareCapabilities('workflows', { queryTable: 'wf_workflow', mutationSubcommands: [] });
 export const workflowsCmd = wrap => ({ ...workflowsCmdDefinition, load: () => require('./commands/workflows.js').workflowsCmd(wrap) });
 
 export const midserversCmdDefinition = {
@@ -29,7 +47,7 @@ export const midserversCmdDefinition = {
   aliases: ['midserver', 'mid'],
   describe: 'Manage ServiceNow MID Servers and run commands through them',
 };
-declareCapabilities('midservers', { mutationContext: 'operational', mutationSubcommands: ['add', 'remove', 'execute', 'start', 'stop', 'validate'] });
+declareCapabilities('midservers', { queryTable: 'ecc_agent', mutationContext: 'operational', mutationSubcommands: ['add', 'remove', 'execute', 'start', 'stop', 'validate'] });
 export const midserversCmd = wrap => ({ ...midserversCmdDefinition, load: () => require('./commands/midservers.js').midserversCmd(wrap) });
 
 export const subscriptionsCmdDefinition = {
@@ -40,9 +58,9 @@ export const subscriptionsCmd = wrap => ({ ...subscriptionsCmdDefinition, load: 
 
 export const customizationsCmdDefinition = {
   command: 'customizations [subcommand]',
-  describe: 'Capture and compare read-only customization evidence locally',
+  describe: 'Capture and compare customization evidence locally, or revert an application\'s customised files',
 };
-declareCapabilities('customizations', { noInstance: true, skipDailyChecks: true, mutationSubcommands: [] });
+declareCapabilities('customizations', { noInstance: true, skipDailyChecks: true, mutationSubcommands: ['revert'] });
 export const customizationsCmd = wrap => ({ ...customizationsCmdDefinition, load: () => require('./commands/customizations.js').customizationsCmd(wrap) });
 
 export const skippedUpdatesCmdDefinition = {
@@ -62,7 +80,788 @@ export const docsCmd = wrap => ({ ...docsCmdDefinition, load: () => require('./c
 export const perfCmdDefinition = {
   command: 'perf [subcommand]',
   aliases: ['performance'],
-  describe: 'Capture and compare read-only ServiceNow performance summaries',
+  describe: 'Capture and compare performance summaries, rank slow pattern logs, and explain a slow query',
 };
+// Capture, list, show, transactions and slow only read. explain and suggest-index
+// run the platform's own UI-action APIs, which write plan rows and a suggestion
+// record: operational data, not customization, so no update-set selection applies.
+declareCapabilities('perf', { queryTable: argv => argv._?.[1] === 'transactions' ? 'syslog_transaction' : undefined, mutationContext: 'operational', mutationSubcommands: ['explain', 'suggest-index'] });
 
 export const perfCmd = wrap => ({ ...perfCmdDefinition, load: () => require('./commands/perf.js').perfCmd(wrap) });
+
+/**
+ * A family whose identity and capabilities derive from its record profile.
+ * `module`/`exportName` locate the implementation factory that loads on use.
+ */
+function profileFamily(name, module, exportName, extra = {}) {
+  const capabilities = profileCommandCapabilities(profiles[name]);
+  return {
+    definition: profileCommandDefinition(name),
+    capabilities: { ...capabilities, ...extra, mutationSubcommands: [...new Set([...(capabilities.mutationSubcommands || []), ...(extra.mutationSubcommands || [])])] },
+    module, exportName,
+  };
+}
+
+
+// One declaration per family. Identity and capability policy are authoritative
+// here: help, aliases, discovery and the mutation guard read them before any
+// handler loads, and the implementation module spreads the same object instead
+// of publishing a second signature/alias/description of its own.
+const deferredFamilies = {
+// Profile-backed families: identity and capability policy derive from
+// record-command-profiles.js; nothing restates their signature or aliases.
+
+  incidents: profileFamily("incidents", "./commands/incidents.js", "incidentsCmd"),
+  changes: profileFamily("changes", "./commands/changes.js", "changesCmd"),
+  requests: profileFamily("requests", "./commands/requests.js", "requestsCmd"),
+  tasks: profileFamily("tasks", "./commands/tasks.js", "tasksCmd"),
+  includes: profileFamily("includes", "./commands/_simple.js", "includesCmd"),
+  rules: profileFamily("rules", "./commands/_simple.js", "rulesCmd"),
+  clientscripts: profileFamily("clientscripts", "./commands/_simple.js", "clientScriptsCmd"),
+  uiactions: profileFamily("uiactions", "./commands/_simple.js", "uiActionsCmd"),
+  tables: profileFamily("tables", "./commands/_simple.js", "tablesCmd", {
+    mutationSubcommands: AUDIT_MUTATION_PATHS,
+  }),
+  sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd"),
+  spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd"),
+  uipages: profileFamily("uipages", "./commands/_simple.js", "uiPagesCmd"),
+  appmenu: profileFamily("appmenu", "./commands/_simple.js", "appMenuCmd"),
+  acls: profileFamily("acls", "./commands/_simple.js", "aclsCmd"),
+  roles: profileFamily("roles", "./commands/roles.js", "rolesCmd"),
+  usercriteria: profileFamily("usercriteria", "./commands/_simple.js", "usercriteriaCmd", { noImpersonateSubcommands: ["check"] }),
+  properties: profileFamily("properties", "./commands/_simple.js", "propertiesCmd"),
+  relationships: profileFamily("relationships", "./commands/_simple.js", "relationshipsCmd"),
+  appmodules: profileFamily("appmodules", "./commands/_simple.js", "appmodulesCmd"),
+  listcontrols: profileFamily("listcontrols", "./commands/_simple.js", "listcontrolsCmd"),
+  views: profileFamily("views", "./commands/_simple.js", "viewsCmd"),
+  privileges: profileFamily("privileges", "./commands/_simple.js", "privilegesCmd", { mutationSubcommands: ["allow"] }),
+  uxscripts: profileFamily("uxscripts", "./commands/_simple.js", "uxscriptsCmd"),
+  catalogscripts: profileFamily("catalogscripts", "./commands/_simple.js", "catalogscriptsCmd"),
+  cataloguipolicies: profileFamily("cataloguipolicies", "./commands/_simple.js", "cataloguipoliciesCmd"),
+  uipolicies: profileFamily("uipolicies", "./commands/_simple.js", "uipoliciesCmd"),
+  scriptactions: profileFamily("scriptactions", "./commands/_simple.js", "scriptactionsCmd"),
+  scheduledjobs: profileFamily("scheduledjobs", "./commands/_simple.js", "scheduledjobsCmd"),
+  fixscripts: profileFamily("fixscripts", "./commands/_simple.js", "fixscriptsCmd", { mutationSubcommands: ["run"] }),
+  asyncrules: profileFamily("asyncrules", "./commands/_simple.js", "asyncrulesCmd"),
+  triggers: profileFamily("triggers", "./commands/_simple.js", "triggersCmd"),
+  assignments: profileFamily("assignments", "./commands/_simple.js", "assignmentsCmd"),
+  email: profileFamily("email", "./commands/_simple.js", "emailCmd"),
+  notifications: {
+    definition: {
+      command: "notifications [subcommand]",
+      aliases: ["notification"],
+      describe: "Inspect outbound email notifications: when they send, to whom, and why a user did or did not receive one",
+      summary: "Explain outbound notification delivery",
+    },
+    capabilities: {
+      table: "sysevent_email_action",
+      mutationContext: "operational",
+      mutationSubcommands: ["preview"],
+    },
+    module: "./commands/notifications.js", exportName: "notificationsCmd",
+  },
+  uimacros: profileFamily("uimacros", "./commands/_simple.js", "uimacrosCmd"),
+  uxlists: profileFamily("uxlists", "./commands/_simple.js", "uxlistsCmd"),
+  uxapplicability: profileFamily("uxapplicability", "./commands/_simple.js", "uxapplicabilityCmd"),
+
+// Hand-written families declare their root identity here, once. The command
+// module spreads this same object instead of publishing a second copy.
+
+  "events": {
+    definition: {
+      command: "events [subcommand]",
+      describe: "Inspect the event log, its backlog and reprocess a recorded event",
+    },
+    capabilities: {
+      queryTable: "sysevent",
+      mutationContext: "operational",
+      mutationSubcommands: ["reprocess"],
+      localPreviewSubcommands: ["reprocess"],
+    },
+    module: "./commands/events.js", exportName: "eventsCmd",
+  },
+  "tower": {
+    definition: {
+      command: "tower",
+      describe: "Sweep the instance from the AI control tower",
+      hidden: true,
+    },
+    capabilities: {
+      mutationSubcommands: [],
+    },
+    module: "./commands/tower.js", exportName: "towerCmd",
+  },
+  "setup": {
+    definition: {
+      command: "setup",
+      describe: "Set up JSN defaults and manage ServiceNow connections (interactive)",
+      summary: "Connect to ServiceNow and manage profiles",
+    },
+    capabilities: {
+      noInstance: true,
+      skipContextHeader: true,
+    },
+    module: "./commands/setup.js", exportName: "setupCmd",
+  },
+  "preferences": {
+    definition: {
+      command: "preferences",
+      describe: "Show or change JSN workflow preferences (operations, testing, update-set naming)",
+      summary: "Configure JSN workflow opinions installation-wide or per profile",
+    },
+    capabilities: {
+      noInstance: true,
+      skipContextHeader: true,
+      skipDailyChecks: true,
+    },
+    module: "./commands/preferences.js", exportName: "preferencesCmd",
+  },
+  "auth": {
+    definition: {
+      command: "auth [subcommand]",
+      describe: "Manage authentication (OAuth, Basic, or browser session)",
+    },
+    capabilities: {
+      noInstance: true,
+      skipContextHeader: true,
+    },
+    module: "./commands/auth.js", exportName: "authCmd",
+  },
+  "records": {
+    definition: {
+      command: "records [subcommand]",
+      describe: "Query and manage records in any table (e.g. \"records list --table incident --query priority=1\")",
+      summary: "Query any table when no specialized command fits",
+    },
+    capabilities: {
+      queryTable: argv => argv._?.[1] === "deleted" ? "sys_audit_delete" : argv.table,
+      mutationContext: "table",
+      filteredMutationSubcommands: ["delete-many", "bulk"],
+      mutationSubcommands: ["create", "update", "delete", "delete-many", "bulk", "undelete", "revert", "import", "find"],
+      mutationContextExemptSubcommands: ["import", "find"],
+      localPreviewSubcommands: ["import"],
+      noImpersonateSubcommands: ["watch"],
+    },
+    module: "./commands/records.js", exportName: "recordsCmd",
+  },
+  "attachments": {
+    definition: {
+      command: "attachments [subcommand]",
+      aliases: ["attachment"],
+      describe: "List, download and upload files attached to any record",
+    },
+    capabilities: {
+      mutationContext: "operational",
+      mutationSubcommands: ["upload", "add"],
+    },
+    module: "./commands/attachments.js", exportName: "attachmentsCmd",
+  },
+  "cmdb": {
+    definition: {
+      command: "cmdb [subcommand]",
+      describe: "Query the Configuration Management Database (CMDB) — CIs and relationship traversal (read-only)",
+    },
+    capabilities: {
+      queryTable: "cmdb_ci",
+    },
+    module: "./commands/cmdb.js", exportName: "cmdbCmd",
+  },
+  "knowledge": {
+    definition: {
+      command: "knowledge [subcommand]",
+      aliases: ["kb"],
+      describe: "Search and read knowledge articles through the Knowledge API",
+      summary: "Search and read knowledge articles",
+    },
+    module: "./commands/knowledge.js", exportName: "knowledgeCmd",
+  },
+  "snippets": {
+    definition: {
+      command: "snippets [subcommand]",
+      describe: "Save and re-run named query snippets (stored locally, no instance contact except run)",
+    },
+    module: "./commands/snippets.js", exportName: "snippetsCmd",
+  },
+  "users": {
+    definition: {
+      command: "users [subcommand]",
+      aliases: ["user"],
+      describe: "Manage ServiceNow users",
+    },
+    capabilities: {
+      queryTable: "sys_user",
+      mutationContext: "operational",
+      mutationSubcommands: ["create", "update", "delete", "unlock"],
+    },
+    module: "./commands/users.js", exportName: "usersCmd",
+  },
+  "groups": {
+    definition: {
+      command: "groups [subcommand]",
+      aliases: ["group"],
+      describe: "Manage ServiceNow groups",
+    },
+    capabilities: {
+      queryTable: "sys_user_group",
+      mutationContext: "operational",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/groups.js", exportName: "groupsCmd",
+  },
+  "groupmembers": {
+    definition: {
+      command: "groupmembers [subcommand]",
+      aliases: ["groupmember", "gmember", "gm"],
+      describe: "Manage group memberships",
+    },
+    capabilities: {
+      queryTable: "sys_user_grmember",
+      mutationContext: "operational",
+      mutationSubcommands: ["add", "remove"],
+    },
+    module: "./commands/groupmembers.js", exportName: "groupMembersCmd",
+  },
+  "grouproles": {
+    definition: {
+      command: "grouproles [subcommand]",
+      aliases: ["grouprole", "grole", "gr"],
+      describe: "Manage group roles",
+    },
+    capabilities: {
+      queryTable: "sys_group_has_role",
+      mutationContext: "operational",
+      mutationSubcommands: ["add", "remove"],
+    },
+    module: "./commands/grouproles.js", exportName: "groupRolesCmd",
+  },
+  "userroles": {
+    definition: {
+      command: "userroles [subcommand]",
+      aliases: ["userrole", "urole", "ur"],
+      describe: "List, grant or remove direct user roles",
+    },
+    capabilities: {
+      queryTable: "sys_user_has_role",
+      mutationContext: "operational",
+      mutationSubcommands: ["add", "remove"],
+    },
+    module: "./commands/userroles.js", exportName: "userRolesCmd",
+  },
+  "tickets": {
+    definition: {
+      command: "tickets [subcommand]",
+      aliases: ["ticket"],
+      describe: "Query generic tickets (e.g. \"tickets list --query active=true\")",
+    },
+    capabilities: {
+      queryTable: "task",
+      mutationContext: "operational",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/tickets.js", exportName: "ticketsCmd",
+  },
+  "cases": {
+    definition: {
+      command: "cases [subcommand]",
+      aliases: ["case"],
+      describe: "List, show or search service and HR cases visible to the connected account",
+    },
+    capabilities: {
+    },
+    module: "./commands/cases.js", exportName: "casesCmd",
+  },
+  "transactions": {
+    definition: {
+      command: "transactions",
+      describe: "Summarize syslog_transaction response times by transaction type",
+    },
+    capabilities: {
+      queryTable: "syslog_transaction",
+      mutationContext: "operational",
+      mutationSubcommands: ["kill"],
+    },
+    module: "./commands/transactions.js", exportName: "transactionsCmd",
+  },
+  "platform": {
+    definition: {
+      command: "platform",
+      describe: "Inspect read-only platform health and node statistics",
+    },
+    capabilities: {
+      mutationSubcommands: [],
+    },
+    module: "./commands/platform.js", exportName: "platformCmd",
+  },
+  "codesearch": {
+    definition: {
+      command: "codesearch [subcommand]",
+      describe: "Search code across ServiceNow artifacts with read-only GraphQL queries",
+    },
+    module: "./commands/codesearch.js", exportName: "codesearchCmd",
+  },
+  "upgrade": {
+    definition: {
+      command: "upgrade",
+      aliases: ["update"],
+      describe: "Upgrade jsn through npm (preserves the installed release channel)",
+    },
+    capabilities: {
+      noInstance: true,
+      skipDailyChecks: true,
+    },
+    module: "./commands/upgrade.js", exportName: "upgradeCmd",
+  },
+  "document": {
+    definition: {
+      command: "document",
+      describe: "Create bounded read-only instance configuration documentation",
+    },
+    capabilities: {
+      mutationSubcommands: [],
+      skipDailyChecks: true,
+    },
+    module: "./commands/document.js", exportName: "documentCmd",
+  },
+  "actions": {
+    definition: {
+      command: "actions [subcommand]",
+      aliases: ["action"],
+      describe: "Flow Designer actions: create, edit full definitions, and test with outputs",
+    },
+    capabilities: {
+      queryTable: argv => argv._?.[1] === "list" ? "sys_hub_action_type_definition" : undefined,
+      transactionScopeOption: "scope",
+      mutationContextExemptSubcommands: ["test"],
+      mutationSubcommands: ["create", "update", "edit", "delete", "test"],
+    },
+    module: "./commands/_simple.js", exportName: "actionsCmd",
+  },
+  "columns": {
+    definition: {
+      command: "columns [subcommand]",
+      aliases: ["column", "col"],
+      describe: "Manage columns (e.g. \"columns list --query nameLIKEincident\")",
+    },
+    capabilities: {
+      mutationContext: "table",
+      table: "sys_dictionary",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/_simple.js", exportName: "columnsCmd",
+  },
+  "choices": {
+    definition: {
+      command: "choices [subcommand]",
+      describe: "List a field's choice values and create, update or delete one on sys_choice",
+      summary: "Read and edit a field's choices",
+      discovery: {
+        table: "sys_choice",
+        defaultColumns: ["name", "element", "value", "label", "sequence", "inactive"],
+        benefits: ["Resolves inherited choices through the table hierarchy, as columns show does",
+          "Reports the choice set and its sys_choice_<table>_<element> update name for every write"],
+      },
+    },
+    capabilities: {
+      // sys_choice is not a sys_metadata descendant, so table ancestry cannot
+      // classify the write. The platform does capture a choice change through
+      // the set's sys_choice_<table>_<element> update name, so the conservative
+      // default (customization) is the correct one: capture context is verified.
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/choices.js", exportName: "choicesCmd",
+  },
+  "import": {
+    definition: {
+      command: "import [subcommand]",
+      aliases: ["imports", "imp"],
+      describe: "Manage import (e.g. \"import list --query nameLIKEincident\")",
+    },
+    capabilities: {
+      mutationContext: "operational",
+      queryTable: "sys_import_set",
+      mutationSubcommands: ["load", "transform"],
+    },
+    module: "./commands/_simple.js", exportName: "importCmd",
+  },
+  "aliases": {
+    definition: {
+      command: "aliases [subcommand]",
+      aliases: ["alias", "als"],
+      describe: "Manage aliases (e.g. \"aliases list --query nameLIKEincident\")",
+    },
+    capabilities: {
+      mutationContext: "table",
+      table: "sys_alias",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/_simple.js", exportName: "aliasesCmd",
+  },
+  "connections": {
+    definition: {
+      command: "connections [subcommand]",
+      describe: "Inspect HTTP connections and the credentials they use; secrets are never read (read-only)",
+    },
+    capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
+    module: "./commands/connections.js", exportName: "connectionsCmd",
+  },
+  "slas": {
+    definition: {
+      command: "slas [subcommand]",
+      describe: "Inspect SLA definitions and the task SLAs on a record (read-only)",
+    },
+    capabilities: { queryTable: "contract_sla", mutationSubcommands: [] },
+    module: "./commands/slas.js", exportName: "slasCmd",
+  },
+  "restmessage": {
+    definition: {
+      command: "restmessage [subcommand]",
+      aliases: ["rm", "restmsg"],
+      describe: "Manage restmessage (e.g. \"restmessage list --query nameLIKEincident\")",
+    },
+    capabilities: {
+      mutationContext: "table",
+      table: "sys_rest_message",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/_simple.js", exportName: "restmessageCmd",
+  },
+  "soapmessages": {
+    definition: {
+      command: "soapmessages [subcommand]",
+      aliases: ["soapmsg"],
+      describe: "Manage soapmessages (e.g. \"soapmessages list --query nameLIKEincident\")",
+    },
+    capabilities: {
+      mutationContext: "table",
+      table: "sys_soap_message",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/_simple.js", exportName: "soapmessagesCmd",
+  },
+  "decisiontables": {
+    definition: {
+      command: "decisiontables [subcommand]",
+      aliases: ["decisiontable"],
+      describe: "Manage decision tables",
+    },
+    capabilities: {
+      queryTable: "sys_decision",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/decisiontables.js", exportName: "decisiontablesCmd",
+  },
+  "forms": {
+    definition: {
+      command: "forms [subcommand]",
+      aliases: ["form", "f"],
+      describe: "Manage UI Forms",
+    },
+    module: "./commands/forms.js", exportName: "formsCmd",
+  },
+  "lists": {
+    definition: {
+      command: "lists [subcommand]",
+      aliases: ["list-layout", "l"],
+      describe: "List views for a table",
+    },
+    module: "./commands/lists.js", exportName: "listsCmd",
+  },
+  "updatesets": {
+    definition: {
+      command: "updatesets [subcommand]",
+      aliases: ["updateset", "us"],
+      describe: "Manage update sets. Global + Default mutations require approval (--force only after user approval); create/set remain available to select a dedicated capture set. Scope mismatches warn; completed capture sets block writes.",
+    },
+    capabilities: {
+      queryTable: argv => argv._?.[1] === "move" ? "sys_update_xml" : argv._?.[1] === "sources" ? "sys_update_set_source"
+        : argv._?.[1] === "retrieve" ? "sys_remote_update_set" : "sys_update_set",
+      mutationSubcommands: ["create", "set", "complete", "ignore", "parent", "import", "reopen", "preview", "commit", "move", "retrieve"],
+      mutationContextExemptSubcommands: ["create", "set", "import", "reopen", "preview", "commit", "move", "retrieve"],
+      skipContextHeaderSubcommands: ["diff"],
+      noImpersonateSubcommands: ["diff"],
+      localPreviewSubcommands: ["import"],
+    },
+    module: "./commands/updatesets.js", exportName: "updateSetsCmd",
+  },
+  "app": {
+    definition: {
+      command: "app [subcommand]",
+      describe: "Start a local app project, pull an existing application into it, build a deployable artifact, or deploy the package backend to an instance",
+    },
+    capabilities: {
+      noInstance: true,
+      skipDailyChecks: true,
+      // `app` reads and builds locally, and `pull` reads an instance. `deploy`
+      // installs a package, so it is a mutation: declared here so the instance
+      // requirement, read-only refusal and help all derive from this one
+      // declaration.
+      mutationSubcommands: ["deploy"],
+      // An install writes application records, not a record in a chosen table:
+      // there is no capture context (scope + update set) to verify.
+      mutationContextExemptSubcommands: ["deploy"],
+      // `deploy --plan` is the read-only preview: it reads and writes nothing,
+      // so a read-only profile may run it. Declared here so the read-only
+      // guard, the preference guard and the mutation guard agree.
+      mutationReadOnlyFlags: { deploy: ["plan"] },
+    },
+    module: "./commands/app.js", exportName: "appCmd",
+  },
+  "scopes": {
+    definition: {
+      command: "scopes [subcommand]",
+      aliases: ["scope", "sc"],
+      describe: "Manage application scopes",
+    },
+    capabilities: {
+      queryTable: "sys_scope",
+      mutationSubcommands: ["create", "set"],
+      mutationContextExemptSubcommands: ["set"],
+    },
+    module: "./commands/scopes.js", exportName: "scopesCmd",
+  },
+  "domains": {
+    definition: {
+      command: "domains [subcommand]",
+      aliases: ["domain", "dom"],
+      describe: "Manage domains (domain separation)",
+    },
+    capabilities: {
+      queryTable: "domain",
+      mutationContext: "operational",
+      mutationSubcommands: ["set", "session-set", "session-reset"],
+    },
+    module: "./commands/domains.js", exportName: "domainsCmd",
+  },
+  "elevate": {
+    definition: {
+      command: "elevate [subcommand]",
+      describe: "Elevated roles such as security_admin, in this profile's session",
+    },
+    capabilities: {
+      mutationContext: "operational",
+      mutationSubcommands: ["enable", "disable"],
+      operations: { enable: "update", disable: "update" },
+      // --impersonate runs on a private session that is discarded afterwards.
+      noImpersonateSubcommands: [""],
+    },
+    module: "./commands/elevate.js", exportName: "elevateCmd",
+  },
+  "eval": {
+    definition: {
+      command: "eval",
+      describe: "Execute background scripts on the instance (--repl for interactive mode)",
+    },
+    capabilities: {
+      transactionScopeOption: "scope",
+      mutationSubcommands: [""],
+      mutationContextReadOnlyFlags: ["sandbox"],
+    },
+    module: "./commands/eval.js", exportName: "evalCmd",
+  },
+  "rest": {
+    definition: {
+      command: "rest [endpoint]",
+      describe: "Make raw REST API calls",
+    },
+    capabilities: {
+      encodedQuery: false,
+      operations: { '': argv => ({ POST: 'create', PUT: 'update', PATCH: 'update', DELETE: 'delete' })[String(argv.method || 'GET').toUpperCase()] || null },
+      mutationSubcommands: [""],
+      mutationContextReadMethods: ["GET", "HEAD", "OPTIONS"],
+    },
+    module: "./commands/rest.js", exportName: "restCmd",
+  },
+  "logs": {
+    definition: {
+      command: "logs [subcommand]",
+      aliases: ["log"],
+      describe: "Query system logs",
+    },
+    capabilities: {
+      queryTable: "syslog",
+      noImpersonateSubcommands: ["follow"],
+    },
+    module: "./commands/logs.js", exportName: "logsCmd",
+  },
+  "scrapi": {
+    definition: {
+      command: "scrapi [subcommand]",
+      aliases: ["scripted-rest", "rest-api"],
+      describe: "Manage Scripted REST APIs (list, show, create) and search every REST API and its OpenAPI spec",
+    },
+    capabilities: {
+      queryTable: "sys_ws_operation",
+      transactionScopeOption: "scope",
+      mutationSubcommands: ["create"],
+    },
+    module: "./commands/scrapi.js", exportName: "scrapiCmd",
+  },
+  "b4rules": {
+    definition: {
+      command: "b4rules [subcommand]",
+      aliases: ["b4rule"],
+      describe: "Inspect before-query business rules that can filter record reads",
+    },
+    capabilities: {
+      mutationContext: "table",
+      table: "sys_script",
+      mutationSubcommands: ["create", "update", "delete"],
+    },
+    module: "./commands/b4rules.js", exportName: "b4rulesCmd",
+  },
+  "scan": {
+    definition: {
+      command: "scan [subcommand]",
+      describe: "Instance Scan checks, suites, explicit targets, progress and findings",
+    },
+    capabilities: {
+      queryTable: argv => argv._?.[2] !== "list" ? undefined : argv._?.[1] === "suites" ? "scan_check_suite"
+        : argv._?.[1] === "checks" ? require("./scan.js").CHECK_TABLES[argv.type] || "scan_check" : undefined,
+      mutationSubcommands: ["checks create", "checks update", "checks delete", "checks activate", "checks deactivate", "suites create", "suites update", "suites delete", "suites activate", "suites deactivate", "suites add-check", "suites remove-check", "run", "cancel"],
+    },
+    module: "./commands/scan.js", exportName: "scanCmd",
+  },
+  "store": {
+    definition: {
+      command: "store [subcommand]",
+      describe: "Discover ServiceNow Store applications, inspect versions and entitlement, and request explicit installs/updates",
+    },
+    capabilities: {
+      skipContextHeaderSubcommands: ["compare"],
+      noImpersonateSubcommands: ["compare"],
+      mutationSubcommands: ["install", "update"],
+      mutationContextExemptSubcommands: ["install", "update"],
+    },
+    module: "./commands/store.js", exportName: "storeCmd",
+  },
+  "plugins": {
+    definition: {
+      command: "plugins",
+      describe: "Show a plugin with its nested dependencies, compare plugins across instances, activate one, and read batch install plans",
+    },
+    capabilities: {
+      skipContextHeader: true,
+      noImpersonateSubcommands: ["compare"],
+      // Activation writes plugin state, not metadata an update set captures, as store install does.
+      mutationSubcommands: ["install"],
+      mutationContextExemptSubcommands: ["install"],
+    },
+    module: "./commands/plugins.js", exportName: "pluginsCmd",
+  },
+  "compare": {
+    definition: {
+      command: "compare",
+      describe: "Compare plugins AND Store apps; report how to align --target to desired --source (read-only)",
+    },
+    capabilities: {
+      skipContextHeader: true,
+      noImpersonateSubcommands: [""],
+    },
+    module: "./commands/compare.js", exportName: "compareCmd",
+  },
+  "approvals": {
+    definition: {
+      command: "approvals [subcommand]",
+      describe: "Manage approval requests (list, approve, reject, submit, history)",
+      summary: "List, approve, or reject approval requests",
+    },
+    capabilities: {
+      queryTable: "sysapproval_approver",
+      mutationContext: "operational",
+      mutationSubcommands: ["approve", "reject", "submit"],
+    },
+    module: "./commands/approvals.js", exportName: "approvalsCmd",
+  },
+  "diff": {
+    definition: {
+      command: "diff [subcommand]",
+      describe: "Compare records across configured profiles (read-only)",
+    },
+    capabilities: {
+      noImpersonateSubcommands: ["record"],
+    },
+    module: "./commands/diff.js", exportName: "diffCmd",
+  },
+  "graphql": {
+    definition: {
+      command: "graphql [document]",
+      describe: "Execute a GraphQL document against ServiceNow Now GraphQL",
+    },
+    capabilities: {
+      encodedQuery: false,
+      mutationSubcommands: [""],
+    },
+    module: "./commands/graphql.js", exportName: "graphqlCmd",
+  },
+  "catalogitems": {
+    definition: {
+      command: "catalogitems [subcommand]",
+      aliases: ["ci"],
+      describe: "Manage Service Catalog items",
+    },
+    capabilities: {
+      queryTable: "sc_cat_item",
+      mutationSubcommands: ["create", "order"],
+      mutationContextExemptSubcommands: ["order"],
+      localPreviewSubcommands: ["order"],
+    },
+    module: "./commands/catalog.js", exportName: "catalogCmd",
+  },
+  "atf": {
+    definition: {
+      command: "atf [subcommand]",
+      describe: "Automated Test Framework (list, suites, run, results, steps)",
+    },
+    capabilities: {
+      queryTable: argv => argv._?.[1] === 'suites' ? 'sys_atf_test_suite' : 'sys_atf_test',
+      mutationContext: "operational",
+      mutationSubcommands: ["run", "run-suite"],
+    },
+    module: "./commands/atf.js", exportName: "atfCmd",
+  },
+  "workspaces": {
+    definition: {
+      command: "workspaces [subcommand]",
+      aliases: ["workspace"],
+      describe: "Inspect Next Experience workspaces: routes, screens and page properties (read-only)",
+    },
+    capabilities: {
+      // Read-only by construction: every request is a Table API GET, so the
+      // family declares no mutation subcommand and a read-only profile may use it.
+      queryTable: "sys_ux_page_registry",
+      mutationSubcommands: [],
+    },
+    module: "./commands/workspaces.js", exportName: "workspacesCmd",
+  },
+};
+
+/**
+ * Identity for a deferred family. Command modules spread this object so their
+ * builders and handlers never restate a signature, alias or description.
+ */
+export function deferredFamilyDefinition(name) {
+  const family = deferredFamilies[name];
+  if (!family) throw new Error(`Unknown deferred command family: ${name}`);
+  return family.definition;
+}
+
+for (const [name, family] of Object.entries(deferredFamilies)) {
+  // A family with no declaration keeps no entry, exactly as before: the
+  // capability registry only carries policy a module actually states.
+  if (family.capabilities) declareCapabilities(name, { ...family.capabilities });
+}
+
+// `upgrade` also declares the legacy `update` alias policy. No command is
+// registered under that name, but the registry carried the entry before the
+// implementation became deferred, so it stays declared here.
+declareCapabilities('update', { noInstance: true, skipDailyChecks: true });
+
+/**
+ * Register a deferred family by name. Identity comes from the table above; the
+ * factory supplies only builders and handlers.
+ */
+export function deferredFamily(name, wrap) {
+  const family = deferredFamilies[name];
+  if (!family) throw new Error(`Unknown deferred command family: ${name}`);
+  return { ...family.definition, load: () => require(family.module)[family.exportName](wrap) };
+}

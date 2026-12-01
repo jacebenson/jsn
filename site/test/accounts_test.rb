@@ -69,6 +69,15 @@ class AccountsTest < Minitest::Test
     get '/account'
     assert_equal 302, last_response.status
   end
+  def test_homepage_offers_a_try_path_and_a_way_to_talk_back
+    get '/'
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'npm i -g @jacebenson/jsn'
+    assert_includes last_response.body, 'data-copy="npm i -g @jacebenson/jsn"'
+    assert_includes last_response.body, 'https://discord.gg/42yr57TP96'
+    assert_includes last_response.body, 'https://github.com/jacebenson/jsn/issues'
+    assert_includes last_response.body, 'https://github.com/jacebenson/jsn/pulls'
+  end
   def test_feature_routes_and_stylesheet
     get '/site.css'
     assert_equal 200, last_response.status
@@ -95,5 +104,21 @@ class AccountsTest < Minitest::Test
     assert_equal 422, last_response.status
   ensure
     ActionController::Base.allow_forgery_protection = previous
+  end
+
+  def test_an_admin_gets_links_to_the_admin_pages_and_a_reader_does_not
+    signup
+    get '/account'
+    assert_equal 200, last_response.status
+    assert_includes last_response.body, 'href="/admin"'
+    assert_includes last_response.body, 'href="/admin#snbench"', 'the approval queue must be one click from the account page'
+    assert_includes last_response.body, 'SNBench approval queue'
+    post '/logout', _method: 'delete'
+    clear_cookies
+    signup('reader@example.test')
+    get '/account'
+    assert_equal 200, last_response.status
+    refute_includes last_response.body, 'href="/admin"'
+    refute_includes last_response.body, 'SNBench approval queue'
   end
 end

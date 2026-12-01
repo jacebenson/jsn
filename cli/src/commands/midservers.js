@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { input, password as passwordPrompt, select, confirm } from '../prompts.js';
-import { confirmDelete, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch } from '../helpers.js';
+import { confirmDelete, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch, lookaheadLimit, cutList, parseFieldPairs } from '../helpers.js';
 import { AppError, CodeConfirmationRequired } from '../errors.js';
 import { prepareRemoteMidServer, installRemoteMidServer, startRemoteMidServer, stopRemoteMidServer, logsRemoteMidServer, followRemoteMidServer, removeRemoteMidServer } from '../midserver-remote.js';
 import { prepareWindowsRemoteMidServer, installWindowsRemoteMidServer, startWindowsRemoteMidServer, stopWindowsRemoteMidServer, logsWindowsRemoteMidServer, removeWindowsRemoteMidServer } from '../midserver-windows-remote.js';
@@ -13,7 +13,11 @@ import { FormatAuto } from '../output.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { detectDocker, defaultRun, installDockerMidServer, midInstallDirectory, normalizeMidName, validateMidCredentials } from '../midserver-install.js';
 import { detectDirectPlatform, followDirectLog, installDirectMidServer, readDirectInstallation, removeDirectInstallation, resolveDirectLogFile, runDirectInstallation } from '../midserver-direct.js';
+import { buildInputErrorQuery, buildWaitingQuery, formatQueueReport, midNameFromAgent, parseOlderThan, parseQueueGroups, routingAgentForName, sortQueueRows, summarizeAgents, totalCounts, validateLimit, DEFAULT_LIMIT, OLDEST_FIELDS, DEFAULT_OLDER_THAN } from '../midserver-queue.js';
+import { errUsage } from '../errors.js';
 
+import { diagnoseMidAccount, validateMidInstallDirectory } from '../midserver-setup.js';
+import { assertMidInstallationLocationAvailable, registerMidInstallationDirectory, resolveMidInstallationDirectory, forgetMidInstallationDirectory } from '../midserver-locations.js';
 const AGENT_TABLE = 'ecc_agent';
 const QUEUE_TABLE = 'ecc_queue';
 const LIST_FIELDS = ['sys_id', 'name', 'status', 'host_name', 'ip_address', 'version', 'validated', 'last_heartbeat', 'sys_updated_on'];
@@ -37,11 +41,14 @@ function escapeXml(value) {
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll("'", '&apos;');
+    .replaceAll("'", '&apos;')
+    // A literal line break in an attribute reaches the MID Server as a space.
+    .replace(/[\t\n\r]/g, char => `&#${char.charCodeAt(0)};`);
 }
 
-export function buildCommandPayload(command) {
-  return `<parameters><parameter name="name" value="${escapeXml(command)}"/></parameters>`;
+export function buildCommandPayload(command, parameters = {}) {
+  const entries = Object.entries({ ...(command && { name: command }), ...parameters });
+  return `<parameters>${entries.map(([name, value]) => `<parameter name="${escapeXml(name)}" value="${escapeXml(value)}"/>`).join('')}</parameters>`;
 }
 
 function decodeXml(value) {
@@ -50,6 +57,7 @@ function decodeXml(value) {
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
     .replaceAll('&apos;', "'")
+    .replace(/&#(?:x([\da-f]{1,5})|(\d{1,6}));/gi, (_, hex, digits) => String.fromCodePoint(hex ? parseInt(hex, 16) : Number(digits)))
     .replaceAll('&amp;', '&');
 }
 
@@ -61,17 +69,33 @@ export function parseCommandResult(payload) {
   return { stdout: decodeXml(stdout), stderr: decodeXml(stderr) };
 }
 
+// The row's error_string and state also record that the instance failed to process a good answer, such as "No sensors defined".
+function probeOutcome(response) {
+  const payload = queueValue(response.payload).trim();
+  const processing = queueValue(response.error_string) || (queueValue(response.state) === 'error' ? 'ECC Queue state is error' : '');
+  const attribute = decodeXml(payload.match(/<results?\b[^>]*\serror="([^"]+)"/i)?.[1]);
+  const answered = payload.match(/<result\b[^>]*>([\s\S]*?)<\/result>/i)?.[1].trim();
+  const attached = /<see_attachment\s*\/>/i.test(payload);
+  const failure = attribute || (answered || attached ? '' : processing);
+  const unread = !payload ? 'its answer has no payload' : attached ? 'its result is in an attachment on the ECC input, which JSN does not read' : '';
+  return { failure, unread, processing };
+}
+
 async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
   const started = Date.now();
   while (Date.now() - started <= timeoutMs) {
     const params = new URLSearchParams({
-      sysparm_query: `response_to=${outputSysId}^queue=input`,
-      sysparm_limit: '1',
+      sysparm_query: `sys_id=${outputSysId}^NQresponse_to=${outputSysId}^queue=input`,
+      sysparm_limit: '2',
       sysparm_display_value: 'all',
-      sysparm_fields: 'sys_id,state,error,payload,name,topic,queue,agent,created_on,processed',
+      sysparm_fields: 'sys_id,state,error_string,payload,name,topic,queue,agent,created_on,processed',
     });
     const records = await sdk.list(QUEUE_TABLE, params);
-    if (records.length > 0) return records[0];
+    const answer = records.find(record => unwrapSysId(record) !== outputSysId);
+    if (answer) return answer;
+    // A MID that cannot run the topic marks the output row and sends no answer.
+    const refused = records.find(record => queueValue(record.state) === 'error');
+    if (refused) return refused;
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
   const error = new Error(`Timed out waiting for MID Server response to ECC Queue record ${outputSysId}`);
@@ -131,10 +155,10 @@ async function showMidDiagnostics(app, argv, kind) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000 || !Number.isInteger(offset) || offset < 0) {
     throw new Error('Use --limit between 1 and 1000 and a nonnegative --offset');
   }
-  const records = await app.sdk.list(table, new URLSearchParams({
+  const { records, cut, more } = cutList(await app.sdk.list(table, new URLSearchParams({
     sysparm_query: query, sysparm_fields: columns.join(','), sysparm_display_value: 'all',
-    sysparm_limit: String(limit), sysparm_offset: String(offset),
-  }));
+    sysparm_limit: String(lookaheadLimit(limit)), sysparm_offset: String(offset),
+  })), limit);
   const instanceURL = app.getEffectiveInstance();
   const url = new URL(`/${table}_list.do`, instanceURL);
   url.searchParams.set('sysparm_query', query);
@@ -143,8 +167,9 @@ async function showMidDiagnostics(app, argv, kind) {
     url: new URL(`/${table}.do?sys_id=${encodeURIComponent(unwrapSysId(record))}`, instanceURL).href,
   }));
   const label = issues ? (argv.all ? 'issues' : 'unresolved issues') : 'lifecycle events';
+  const warnings = more ? [`More ${label} exist; use --offset ${offset + limit} for the next page.`] : undefined;
   const summary = rows.length
-    ? `Showing ${rows.length} ${label} for MID Server '${name}' (offset ${offset})`
+    ? `Showing ${rows.length} ${label} for MID Server '${name}' (offset ${offset})${more}`
     : `No ${label} returned for MID Server '${name}' (offset ${offset})`;
   const lines = [summary, ''];
   for (const record of rows) {
@@ -155,10 +180,11 @@ async function showMidDiagnostics(app, argv, kind) {
     if (message) lines.push(`  ${message}`);
     lines.push(`  ${record.url}`, '');
   }
+  if (warnings) lines.push(...warnings, '');
   lines.push(`View in ServiceNow: ${url.href}`);
   app.ok({
     mid_server: name, sys_id: sysId, table, count: rows.length, records: rows,
-    pagination: { limit, offset }, url: url.href, context: { instance_url: instanceURL },
+    pagination: { limit, offset, ...cut.pagination }, ...(warnings && { warnings }), url: url.href, context: { instance_url: instanceURL },
     _formatted: `${lines.join('\n')}\n`,
   }, { summary });
 }
@@ -242,19 +268,20 @@ async function listAgents(app, argv) {
   }
 
   const params = new URLSearchParams({
-    sysparm_limit: String(argv.limit),
+    sysparm_limit: String(lookaheadLimit(argv.limit)),
     sysparm_display_value: 'all',
     sysparm_fields: ['sys_id', ...columns.filter(column => column !== 'sys_id')].join(','),
     sysparm_query: query ? `${query}^ORDERBYDESCsys_updated_on` : 'ORDERBYname',
   });
-  const records = await app.sdk.list(AGENT_TABLE, params);
+  const { records, cut, more } = cutList(await app.sdk.list(AGENT_TABLE, params), argv.limit);
   app.ok({
     table: AGENT_TABLE,
     count: records.length,
     columns,
+    ...cut,
     records: records.map(record => formatRecordForDisplay(record, columns)),
     context: { instance_url: app.getEffectiveInstance() },
-  }, { summary: `${records.length} MID Server(s)` });
+  }, { summary: `${records.length} MID Server(s)${more}` });
 }
 
 export function assertMidServerUp(record) {
@@ -276,6 +303,15 @@ export function assertMidServerReady(record) {
     error.code = 'midserver_not_validated';
     throw error;
   }
+}
+
+export async function chooseMidInstallDirectory(app, argv, name, { prompt = input, interactive = canPrompt() && app.output.getFormat() === FormatAuto, homeDirectory } = {}) {
+  const proposed = argv.directory || midInstallDirectory(app.getEffectiveInstance(), name);
+  const directory = interactive ? await prompt({ message: argv.ssh ? 'Local remote-ownership metadata directory:' : 'MID installation directory:', default: proposed, validate: candidate => { try { validateMidInstallDirectory(candidate); return true; } catch (error) { return error.message; } } }) : proposed;
+  const resolved = validateMidInstallDirectory(directory);
+  assertMidInstallationLocationAvailable(app.getEffectiveInstance(), name, resolved, { target: argv.ssh || '', homeDirectory });
+  process.stderr.write(`${argv.ssh ? 'Local MID ownership metadata' : 'MID installation'} directory: ${resolved}\n`);
+  return resolved;
 }
 
 async function promptMidCredentials(app, argv) {
@@ -352,7 +388,7 @@ function removeLocalMidServer(instanceURL, name, directory) {
 }
 
 function remoteDirectory(app, argv, name) {
-  const directory = argv.directory || midInstallDirectory(app.getEffectiveInstance(), name);
+  const directory = resolveMidInstallationDirectory(app.getEffectiveInstance(), name, { directory: argv.directory, target: argv.ssh || '' });
   const file = ['.jsn-mid-windows-remote.json', '.jsn-mid-linux-remote.json', '.jsn-mid-remote.json'].find(name => fs.existsSync(path.join(directory, name)));
   if (!file) throw new Error('No owned remote MID metadata found');
   const metadata = JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8'));
@@ -376,8 +412,8 @@ async function showMidServerLogs(app, identifier, argv) {
     const text = (nativeRemote(directory)?.logs || logsRemoteMidServer)({ directory, tail: argv.tail });
     return app.ok({ target: argv.ssh, text, _formatted: text }, { summary: 'Remote MID logs' });
   }
-  const installDir = argv.directory || midInstallDirectory(app.getEffectiveInstance(), identifier);
-  const direct = readDirectInstallation(app.getEffectiveInstance(), identifier, argv.directory);
+  const installDir = resolveMidInstallationDirectory(app.getEffectiveInstance(), identifier, { directory: argv.directory });
+  const direct = readDirectInstallation(app.getEffectiveInstance(), identifier, installDir);
   if (direct) {
     if (!Number.isInteger(argv.tail) || argv.tail < 1 || argv.tail > 10000) throw new Error('Use --tail between 1 and 10000');
     const logfile = resolveDirectLogFile(installDir);
@@ -415,12 +451,211 @@ async function showMidServerLogs(app, identifier, argv) {
   }
 }
 
+const QUEUE_AGENT_FIELDS = ['sys_id', 'name', 'status', 'validated', 'host_name'];
+
+// Encoded-query values built from provider data still must not change query
+// semantics. A value we cannot prove safe is reported as unknown, not queried.
+function safeQueryValue(value) {
+  return typeof value === 'string' && value.length > 0 && !/[,^=<>~!*]/.test(value);
+}
+
+async function readWaitingGroups(app, query) {
+  try {
+    return { groups: parseQueueGroups(await app.sdk.aggregate(QUEUE_TABLE, { query, groupBy: ['agent', 'topic'], count: true })), topics: true };
+  } catch (error) {
+    // Older or narrowed providers may not expose `topic`; the direction and
+    // state fields are the contract, so retry by agent only and mark topics
+    // unavailable rather than failing the whole view.
+    try {
+      return { groups: parseQueueGroups(await app.sdk.aggregate(QUEUE_TABLE, { query, groupBy: ['agent'], count: true }), ['agent']), topics: false };
+    } catch {
+      throw error;
+    }
+  }
+}
+
+async function oldestWaitingRow(app, agent, older, includeTopic) {
+  const fields = includeTopic ? OLDEST_FIELDS : OLDEST_FIELDS.filter(field => field !== 'topic');
+  const records = await app.sdk.listStrict(QUEUE_TABLE, new URLSearchParams({
+    sysparm_query: `${buildWaitingQuery(older, agent)}^ORDERBYASCsys_created_on`,
+    sysparm_fields: fields.join(','),
+    sysparm_display_value: 'all',
+    sysparm_limit: '1',
+  }));
+  const record = records[0];
+  if (!record) return null;
+  return {
+    sys_id: unwrapSysId(record),
+    topic: getStringField(record, 'topic'),
+    name: getStringField(record, 'name'),
+    state: getStringField(record, 'state'),
+    priority: getStringField(record, 'priority'),
+    sys_created_on: getStringField(record, 'sys_created_on'),
+  };
+}
+
+// Read-only snapshot of ECC output work waiting per MID Server. Nothing here
+// writes, and aggregate counts are reported as observed rather than converted
+// into a health verdict.
+async function showQueue(app, argv) {
+  const older = parseOlderThan(argv.olderThan);
+  const limit = validateLimit(argv.limit);
+  const identifier = String(argv.identifier || '').trim();
+  if (identifier) {
+    try { assertSafeExactMatch(identifier); } catch (error) { throw errUsage(error.message); }
+  }
+  app.requireInstance();
+
+  let midRecord = null;
+  let agentFilter = '';
+  if (identifier) {
+    try {
+      midRecord = await resolveMidServer(app.sdk, identifier);
+    } catch (error) {
+      // A sys_id that resolves to nothing is a bad identifier. A name without
+      // an ecc_agent row is exactly the stale-routing case this view exists
+      // for, so keep it as an agent filter.
+      if (error.code !== 'not_found' || /^[0-9a-f]{32}$/i.test(identifier)) throw error;
+    }
+    agentFilter = routingAgentForName(getStringField(midRecord, 'name') || identifier);
+    try { assertSafeExactMatch(agentFilter); } catch (error) { throw errUsage(error.message); }
+  }
+
+  const waitingQuery = buildWaitingQuery(older, agentFilter);
+  const errorQuery = buildInputErrorQuery(older, agentFilter);
+  const { groups, topics } = await readWaitingGroups(app, waitingQuery);
+  const [inputAggregate, waitingCount, inputCount] = await Promise.allSettled([
+    app.sdk.aggregate(QUEUE_TABLE, { query: errorQuery, groupBy: ['agent'], count: true }),
+    app.sdk.aggregateCount(QUEUE_TABLE, waitingQuery),
+    app.sdk.aggregateCount(QUEUE_TABLE, errorQuery),
+  ]);
+
+  const inputGroups = inputAggregate.status === 'fulfilled' ? parseQueueGroups(inputAggregate.value, ['agent']) : null;
+  const waitingProviderCount = waitingCount.status === 'fulfilled' ? waitingCount.value : null;
+  const inputProviderCount = inputCount.status === 'fulfilled' ? inputCount.value : null;
+  const groupedWaiting = totalCounts(groups);
+  const groupedInput = inputGroups ? totalCounts(inputGroups) : null;
+  const inputByAgent = new Map();
+  for (const group of inputGroups || []) {
+    inputByAgent.set(group.agent, (inputByAgent.get(group.agent) || 0) + group.count);
+  }
+
+  const allRows = summarizeAgents(groups).map(entry => ({
+    agent: entry.agent,
+    mid_server: midNameFromAgent(entry.agent),
+    sys_id: null,
+    status: '',
+    validated: '',
+    host_name: '',
+    waiting: entry.waiting,
+    topics: topics ? entry.topics : [],
+    oldest: null,
+    input_errors: inputGroups ? (inputByAgent.get(entry.agent) || 0) : null,
+  }));
+
+  const lookupNames = [...new Set(allRows.filter(row => row.mid_server && safeQueryValue(row.mid_server)).map(row => row.mid_server))];
+  const midRecords = new Map();
+  let midLookupError = '';
+  if (lookupNames.length) {
+    try {
+      const records = await app.sdk.list(AGENT_TABLE, new URLSearchParams({
+        sysparm_query: `nameIN${lookupNames.join(',')}`,
+        sysparm_fields: QUEUE_AGENT_FIELDS.join(','),
+        sysparm_display_value: 'all',
+        sysparm_limit: String(Math.min(lookupNames.length, 1000)),
+      }));
+      for (const record of records) midRecords.set(getStringField(record, 'name'), record);
+    } catch {
+      midLookupError = 'ecc_agent lookup failed';
+    }
+  }
+  for (const row of allRows) {
+    if (!row.mid_server) {
+      row.mid_error = row.agent === 'mid.server.*'
+        ? 'broadcast routing value (mid.server.*)'
+        : 'not a mid.server.<name> routing value';
+      continue;
+    }
+    if (!safeQueryValue(row.mid_server)) {
+      row.mid_error = 'routing value could not be used for an exact lookup';
+      continue;
+    }
+    const record = midRecords.get(row.mid_server);
+    if (!record) {
+      row.mid_error = midLookupError || 'no ecc_agent row for this routing value';
+      continue;
+    }
+    row.sys_id = unwrapSysId(record);
+    row.status = getStringField(record, 'status');
+    row.validated = getStringField(record, 'validated');
+    row.host_name = getStringField(record, 'host_name');
+  }
+
+  const candidates = [...allRows].sort((a, b) => b.waiting - a.waiting || a.agent.localeCompare(b.agent));
+  const shown = candidates.slice(0, limit);
+  await Promise.all(shown.map(async row => {
+    try {
+      row.oldest = await oldestWaitingRow(app, row.agent, older, topics);
+    } catch {
+      row.oldest = null;
+      row.oldest_error = 'oldest row read failed';
+    }
+  }));
+  const agents = sortQueueRows(shown);
+
+  const instanceURL = app.getEffectiveInstance();
+  const url = new URL('/ecc_queue_list.do', instanceURL);
+  url.searchParams.set('sysparm_query', waitingQuery);
+  const inputComplete = inputGroups && inputProviderCount !== null ? inputProviderCount === groupedInput : null;
+  const data = {
+    table: QUEUE_TABLE,
+    older_than: older.text,
+    cutoff: `gs.minutesAgoStart(${older.minutes})`,
+    agent_filter: agentFilter || null,
+    count: agents.length,
+    agents,
+    totals: {
+      agents_total: allRows.length,
+      agents_shown: agents.length,
+      waiting_total: waitingProviderCount === null ? groupedWaiting : waitingProviderCount,
+      waiting_shown: agents.reduce((total, row) => total + row.waiting, 0),
+      waiting_grouped: groupedWaiting,
+      input_errors: inputGroups ? (inputProviderCount === null ? groupedInput : inputProviderCount) : null,
+      input_errors_grouped: groupedInput,
+    },
+    complete: {
+      waiting: waitingProviderCount === null ? null : waitingProviderCount === groupedWaiting,
+      input_errors: inputComplete,
+      topics,
+      mid_lookup: midLookupError ? 'failed' : 'ok',
+    },
+    pagination: { limit, shown: agents.length, total: allRows.length },
+    url: url.href,
+    context: { instance_url: instanceURL },
+  };
+  const summary = agents.length
+    ? `${agents.length} agent(s), ${data.totals.waiting_shown} waiting output row(s) older than ${older.text}`
+    : `No ECC output rows waiting older than ${older.text}${agentFilter ? ` for ${agentFilter}` : ''}`;
+  Object.defineProperty(data, '_formatted', { value: formatQueueReport(data), enumerable: false });
+  app.ok(data, { summary });
+}
+
 export function midserversCmd(wrap) {
   return {
     ...midserversCmdDefinition,
     builder: (y) => y
       .command(midDiagnosticsCommand('issues', wrap))
       .command(midDiagnosticsCommand('events', wrap))
+      .command({
+        command: 'queue [identifier]',
+        describe: 'Show ECC output work waiting for each MID Server (read-only)',
+        builder: (b) => b
+          .option('older-than', { type: 'string', default: DEFAULT_OLDER_THAN, describe: 'Only rows older than this window: 15m, 2h or 1d' })
+          .option('limit', { alias: 'l', type: 'number', default: DEFAULT_LIMIT, describe: `Max agents to show (1-200)` }),
+        handler: wrap(async (argv, app) => {
+          await showQueue(app, argv);
+        }),
+      })
       .command({
         command: 'list',
         aliases: ['ls'],
@@ -474,11 +709,11 @@ export function midserversCmd(wrap) {
           .option('ssh', { type: 'string', describe: 'Configured SSH alias for the remote MID target' }),
         handler: wrap(async (argv, app) => {
           if (argv.ssh) { const directory = remoteDirectory(app, argv, argv.identifier); return app.ok((nativeRemote(directory)?.start || startRemoteMidServer)({ directory }), { summary: 'Remote MID start command completed' }); }
-          const metadata = readDirectInstallation(app.getEffectiveInstance(), argv.identifier, argv.directory);
+          const directory = resolveMidInstallationDirectory(app.getEffectiveInstance(), argv.identifier, { directory: argv.directory });
+          const metadata = readDirectInstallation(app.getEffectiveInstance(), argv.identifier, directory);
           if (!metadata) throw new Error('No owned direct MID installation found');
-          if (metadata.state !== 'prepared') throw new Error('MID is already started or has an uncertain runtime state; stop it first');
-          const result = runDirectInstallation(metadata, 'start');
-          app.ok(result, { summary: result.platform === 'windows' ? 'Windows MID console exited; no service was registered' : 'MID start command completed; registration and manual validation must be checked in ServiceNow' });
+          const result = await runDirectInstallation(metadata, 'start');
+          app.ok(result, { summary: result.platform === 'windows' ? (result.interrupted ? `Windows MID console stopped after ${result.interrupted}; owned runtime exit verified; ready to start again` : 'Windows MID console exited; owned runtime exit verified; no service was registered') : 'MID start command completed; registration and manual validation must be checked in ServiceNow' });
         }),
       })
       .command({
@@ -488,7 +723,8 @@ export function midserversCmd(wrap) {
           .option('ssh', { type: 'string', describe: 'Configured SSH alias for the remote MID target' }),
         handler: wrap(async (argv, app) => {
           if (argv.ssh) { const directory = remoteDirectory(app, argv, argv.identifier); return app.ok((nativeRemote(directory)?.stop || stopRemoteMidServer)({ directory }), { summary: 'Remote MID stop command completed' }); }
-          const metadata = readDirectInstallation(app.getEffectiveInstance(), argv.identifier, argv.directory);
+          const directory = resolveMidInstallationDirectory(app.getEffectiveInstance(), argv.identifier, { directory: argv.directory });
+          const metadata = readDirectInstallation(app.getEffectiveInstance(), argv.identifier, directory);
           if (!metadata) throw new Error('No owned direct MID installation found');
           app.ok(runDirectInstallation(metadata, 'stop'), { summary: 'Owned native MID stop command completed' });
         }),
@@ -503,27 +739,44 @@ export function midserversCmd(wrap) {
           .option('ssh', { type: 'string', describe: 'Install MID on a configured SSH target (Docker, native Windows service or Linux background process)' })
           .option('native-platform', { type: 'string', choices: ['windows', 'linux'], default: 'windows', describe: 'Remote direct ZIP platform (Linux uses a user background process and needs Python 3)' })
           .option('install-method', { type: 'string', choices: ['docker', 'direct'], describe: 'Installation method (prompted when omitted)' })
-          .option('directory', { type: 'string', describe: 'Installation directory (must not exist for direct ZIP)' })
+          .option('directory', { type: 'string', describe: 'Local install directory, or controller metadata directory with --ssh (must not exist)' })
+          .option('remote-directory', { type: 'string', describe: 'Absolute native runtime directory on the SSH target; resolved and validated there before writing' })
           .option('wait-timeout', { type: 'number', default: 300000, describe: 'How long to wait for the MID Server to report Up' })
           .option('wait-interval', { type: 'number', default: 3000, describe: 'MID Server status polling interval in milliseconds' }),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
+          if (!argv.ssh && (argv.remoteDirectory || argv['remote-directory'])) throw new Error('--remote-directory requires --ssh and --install-method direct');
           if (argv.ssh) {
             if (!argv.name) throw new Error('Remote installation requires --name');
             const name = normalizeMidName(argv.name);
             const existing = await app.sdk.list(AGENT_TABLE, new URLSearchParams({ sysparm_query: `name=${name}`, sysparm_limit: '1', sysparm_fields: 'sys_id' }));
             if (existing.length) throw new Error('MID name already exists; refusing to adopt an existing MID');
-            const credentials = await promptMidCredentials(app, argv);
-            const directory = argv.directory || midInstallDirectory(app.getEffectiveInstance(), name);
-            fs.mkdirSync(path.dirname(directory), { recursive: true, mode: 0o700 });
+            const directory = await chooseMidInstallDirectory(app, argv, name);
             const native = (argv.installMethod || argv['install-method']) === 'direct';
+            if (!native && (argv.remoteDirectory || argv['remote-directory'])) throw new Error('--remote-directory applies only to native SSH installs; remote Docker uses owned named volumes, not a target compose directory');
+            const prepare = argv.nativePlatform === 'linux' ? prepareLinuxRemoteMidServer : prepareWindowsRemoteMidServer;
+            let targetDirectory;
+            if (native) {
+              const options = { target: argv.ssh, instanceURL: app.getEffectiveInstance(), name, directory, dryRun: true };
+              let report = prepare({ ...options, remoteDirectory: argv.remoteDirectory || argv['remote-directory'] });
+              if (!report?.remoteDirectory) throw new Error('Remote preflight returned no target directory; no files written');
+              targetDirectory = report.remoteDirectory;
+              if (canPrompt() && app.output.getFormat() === FormatAuto) targetDirectory = await input({ message: `MID runtime directory on SSH target ${argv.ssh}:`, default: targetDirectory });
+              if (targetDirectory !== report.remoteDirectory) report = prepare({ ...options, remoteDirectory: targetDirectory });
+              if (report.remoteDirectory !== targetDirectory) throw new Error('Remote target directory validation mismatch');
+              process.stderr.write(`Remote MID runtime directory (${argv.ssh}): ${targetDirectory}\n`);
+            } else {
+              process.stderr.write(`Remote Docker target ${argv.ssh}: owned named export volume; no target filesystem directory or bind mount. --directory is controller metadata only.\n`);
+            }
+            const credentials = await promptMidCredentials(app, argv);
+            await diagnoseMidAccount(app.sdk, app.getEffectiveInstance(), credentials.username);
             let installation;
             if (native) {
               const linux = argv.nativePlatform === 'linux';
-              const prepare = linux ? prepareLinuxRemoteMidServer : prepareWindowsRemoteMidServer;
               const install = linux ? installLinuxRemoteMidServer : installWindowsRemoteMidServer;
               const start = linux ? startLinuxRemoteMidServer : startWindowsRemoteMidServer;
-              prepare({ target: argv.ssh, instanceURL: app.getEffectiveInstance(), name, directory });
+              const prepared = prepare({ target: argv.ssh, instanceURL: app.getEffectiveInstance(), name, directory, remoteDirectory: targetDirectory });
+              if (prepared?.remoteDirectory) process.stderr.write(`Remote MID installation directory (${argv.ssh}): ${prepared.remoteDirectory}\n`);
               install({ directory, releaseName: credentials.releaseName, username: credentials.username, password: credentials.password });
               installation = start({ directory });
             } else {
@@ -531,17 +784,21 @@ export function midserversCmd(wrap) {
               const context = await downloadRemoteMidRecipe(credentials.releaseName);
               installation = installRemoteMidServer({ directory, context, username: credentials.username, password: credentials.password });
             }
+            registerMidInstallationDirectory(app.getEffectiveInstance(), name, directory, { target: argv.ssh });
             const kind = native ? (argv.nativePlatform === 'linux' ? 'remote-linux-background' : 'remote-windows-service') : 'remote-docker';
             let record;
             try { record = await waitForMidServerUp(app, name, Math.max(1, argv.waitTimeout), Math.max(500, argv.waitInterval)); }
             catch { return app.ok({ installation: kind, target: argv.ssh, directory, name, registration: 'pending' }, { summary: 'Remote MID started; registration is pending. Runtime and ownership metadata retained for logs or explicit teardown.' }); }
             return app.ok({ installation: kind, target: argv.ssh, directory, name, registration: 'up', validated: queueValue(record.validated) === 'true', record, runtime_state: installation.state }, { summary: 'Remote MID is Up; validation is a separate explicit operation' });
           }
-          const credentials = await promptMidCredentials(app, argv);
           const name = argv.name || (await input({
             message: 'MID Server name:',
             validate: value => value.trim() ? true : 'MID Server name is required',
           })).trim();
+          normalizeMidName(name);
+          const directory = await chooseMidInstallDirectory(app, argv, name);
+          const credentials = await promptMidCredentials(app, argv);
+          await diagnoseMidAccount(app.sdk, app.getEffectiveInstance(), credentials.username);
           const dockerStatus = detectDocker();
           const dockerAvailable = dockerStatus.available;
           const installMethod = argv['install-method'] || await select({
@@ -581,9 +838,10 @@ export function midserversCmd(wrap) {
             const existing = await app.sdk.list(AGENT_TABLE, new URLSearchParams({ sysparm_query: `name=${shortName}`, sysparm_fields: 'sys_id,name', sysparm_limit: '1' }));
             if (existing.length) throw new Error(`MID '${shortName}' already exists in ServiceNow; choose a new name. Existing runtime and record were not changed.`);
             const installation = await installDirectMidServer({
-              instanceURL: app.getEffectiveInstance(), ...credentials, name, directory: argv.directory,
+              instanceURL: app.getEffectiveInstance(), ...credentials, name, directory,
               runNow: decision === 'start', onProgress: directProgress(app),
             });
+            registerMidInstallationDirectory(app.getEffectiveInstance(), name, installation.installDir);
             if (installation.state === 'prepared') {
               app.ok(installation, { summary: `Prepared native MID '${installation.name}' in ${installation.installDir}; not started or registered. Start with jsn midservers start ${installation.name}${argv.directory ? ' --directory ' + JSON.stringify(installation.installDir) : ''}. Windows start runs in the foreground console; no service is installed.` });
               return;
@@ -614,9 +872,10 @@ export function midserversCmd(wrap) {
             password: credentials.password,
             name,
             releaseName: credentials.releaseName,
-            directory: argv.directory,
+            directory,
             runNow: false,
           });
+          registerMidInstallationDirectory(app.getEffectiveInstance(), name, installation.installDir);
           if (installMethod === 'sudo') {
             defaultRun('sudo', ['systemctl', 'start', 'docker']);
             defaultRun('sudo', ['docker', 'compose', '--env-file', path.join(installation.installDir, '.env'), '-f', installation.composePath, 'up', '-d'], { cwd: installation.installDir });
@@ -655,6 +914,8 @@ export function midserversCmd(wrap) {
             const directory = remoteDirectory(app, argv, argv.identifier);
             await confirmDelete(app, argv, `Remove owned MID '${argv.identifier}' from SSH target '${argv.ssh}' and delete its MID record`);
             const removed = (nativeRemote(directory)?.remove || removeRemoteMidServer)({ directory });
+            if (removed.state !== 'removed') throw new Error('Remote teardown unverified; record and location mapping retained');
+            forgetMidInstallationDirectory(app.getEffectiveInstance(), argv.identifier, { target: argv.ssh, directory });
             const records = await app.sdk.list(AGENT_TABLE, new URLSearchParams({ sysparm_query: `name=${argv.identifier}`, sysparm_limit: '2', sysparm_fields: 'sys_id,name' }));
             if (records.length > 1) throw new Error('Remote runtime removed; multiple MID records match. Inspect records before deleting any.');
             if (records.length) await app.sdk.delete(AGENT_TABLE, unwrapSysId(records[0]));
@@ -666,8 +927,8 @@ export function midserversCmd(wrap) {
               record = await resolveMidServer(app.sdk, argv.identifier);
             } catch (error) {
               if (error.code !== 'not_found') throw error;
-              const localDir = argv.directory || midInstallDirectory(app.getEffectiveInstance(), argv.identifier);
-              if (!readDirectInstallation(app.getEffectiveInstance(), argv.identifier, argv.directory) && !fs.existsSync(path.join(localDir, 'docker-compose.yaml'))) throw error;
+              const localDir = resolveMidInstallationDirectory(app.getEffectiveInstance(), argv.identifier, { directory: argv.directory });
+              if (!readDirectInstallation(app.getEffectiveInstance(), argv.identifier, localDir) && !fs.existsSync(path.join(localDir, 'docker-compose.yaml'))) throw error;
               record = null;
             }
           } else {
@@ -693,8 +954,10 @@ export function midserversCmd(wrap) {
           const sysId = record ? unwrapSysId(record) : null;
           const name = getStringField(record, 'name') || argv.identifier || sysId;
           await confirmDelete(app, argv, `Remove MID Server '${name}'`);
-          const direct = readDirectInstallation(app.getEffectiveInstance(), name, argv.directory);
-          const localRemoved = removeLocalMidServer(app.getEffectiveInstance(), name, argv.directory);
+          const directory = resolveMidInstallationDirectory(app.getEffectiveInstance(), name, { directory: argv.directory });
+          const direct = readDirectInstallation(app.getEffectiveInstance(), name, directory);
+          const localRemoved = removeLocalMidServer(app.getEffectiveInstance(), name, directory);
+          if (localRemoved) forgetMidInstallationDirectory(app.getEffectiveInstance(), name, { directory });
           if (record) await app.sdk.delete(AGENT_TABLE, sysId);
           app.ok({ name, sys_id: sysId, deleted: Boolean(record), local_compose_removed: localRemoved && !direct, local_installation_removed: localRemoved, local_installation_type: direct ? 'direct' : 'docker' }, { summary: `Removed MID Server '${name}'${localRemoved ? ' and its owned local runtime' : ''}` });
         }),
@@ -723,12 +986,20 @@ export function midserversCmd(wrap) {
       })
       .command({
         command: 'execute [identifier]',
-        describe: 'Execute a shell command through a MID Server',
+        describe: 'Execute a shell command, or a named ECC probe, through a MID Server',
         builder: (b) => b
-          .option('command', { alias: 'c', type: 'string', describe: 'Command line to execute on the MID Server host' })
+          .option('command', { alias: 'c', type: 'string', describe: 'Command line to execute on the MID Server host; with --topic, the ECC Queue name' })
+          .option('topic', { type: 'string', default: 'Command', describe: 'Probe to run (ECC Queue topic), such as Powershell, SSHCommand or JavascriptProbe' })
+          .option('source', { type: 'string', describe: 'Probe target (ECC Queue source), usually an IP address' })
+          .option('param', { type: 'string', array: true, describe: 'Probe parameter as name=value, or name=@file (@@ for a literal @); repeatable' })
+          .option('skip-sensor', { type: 'boolean', default: false, describe: 'Test the probe without its sensors: send skip_sensor=true so they do not process the result' })
           .option('timeout', { type: 'number', default: DEFAULT_TIMEOUT, describe: 'Response timeout in milliseconds' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' }),
         handler: wrap(async (argv, app) => {
+          if ([argv.topic, argv.source].some(value => value !== undefined && !value.trim())) throw errUsage('--topic and --source need a value');
+          const topic = argv.topic || 'Command';
+          const parameters = { ...parseFieldPairs({ field: argv.param }, '--param', 'name'), ...(argv.skipSensor && { skip_sensor: 'true' }) };
+          if ((argv.command || topic === 'Command') && 'name' in parameters) throw errUsage('--command sends the name parameter; use it instead of --param name=');
           let record;
           if (argv.identifier) {
             record = await resolveMidServer(app.sdk, argv.identifier);
@@ -752,36 +1023,48 @@ export function midserversCmd(wrap) {
             });
             if (!record) return;
           }
-          const command = argv.command || await input({
+          const command = argv.command || (topic !== 'Command' ? '' : await input({
             message: 'Command to execute:',
             validate: value => value.trim() ? true : 'Command is required',
-          });
+          }));
           assertMidServerReady(record);
           const agent = agentName(record);
           const output = await app.sdk.create(QUEUE_TABLE, {
             agent,
-            topic: 'Command',
+            topic,
             queue: 'output',
             name: command,
-            payload: buildCommandPayload(command),
+            ...(argv.source && { source: argv.source }),
+            payload: buildCommandPayload(command, parameters),
           });
           const outputSysId = unwrapSysId(output);
           if (!outputSysId) throw new Error('ServiceNow did not return the ECC Queue sys_id for the command');
           const response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval));
-          const responseError = getStringField(response, 'error');
-          if (responseError) throw new Error(`MID Server command failed: ${responseError}`);
-          const result = parseCommandResult(queueValue(response.payload));
+          const payload = queueValue(response.payload);
+          const result = parseCommandResult(payload);
           const responseSysId = unwrapSysId(response);
           const responseURL = responseSysId
             ? new URL(`/ecc_queue.do?sys_id=${encodeURIComponent(responseSysId)}`, app.getEffectiveInstance()).href
             : '';
-          const summary = `Executed command on MID Server '${getStringField(record, 'name')}'`;
-          const lines = [summary, '', result.stdout || '(no stdout)'];
+          const { failure, unread, processing } = probeOutcome(response);
+          if (failure) {
+            throw new AppError('midserver_probe_failed', [`MID Server ${topic} probe failed: ${failure}`, result.stdout, result.stderr].filter(Boolean).join('\n'),
+              responseURL && `ECC ${responseSysId === outputSysId ? 'output' : 'input'}: ${responseURL}`);
+          }
+          if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
+          const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${getStringField(record, 'name')}'`;
+          const lines = [summary, '', result.stdout || (topic === 'Command' ? '(no stdout)' : payload)];
+          if (processing) lines.push('', `Instance could not process the result: ${processing}${argv.skipSensor ? '' : ' (--skip-sensor keeps sensors off it)'}`);
+          if (argv.skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
           if (result.stderr) lines.push('', 'stderr:', result.stderr);
           if (responseURL) lines.push('', `ECC input: ${responseURL}`);
           app.ok({
             mid_server: getStringField(record, 'name'),
             command,
+            topic,
+            source: argv.source || '',
+            skip_sensor: argv.skipSensor === true,
+            processing_error: processing,
             output: { sys_id: outputSysId, ...output },
             response: { ...response, ...result, url: responseURL },
             _formatted: `${lines.join('\n')}\n`,
@@ -795,10 +1078,11 @@ export function midserversCmd(wrap) {
       console.log('  list                         List MID Servers');
       console.log('  issues [name_or_sys_id]       Show unresolved issues (--all includes resolved)');
       console.log('  events [name_or_sys_id]       Show lifecycle history');
+      console.log('  queue [name_or_sys_id]        Show ECC output work waiting per MID Server');
       console.log('  show <name_or_sys_id>        Show a MID Server');
       console.log('  add --name <name>             Install a MID Server (Docker or direct ZIP)');
       console.log('  remove <name_or_sys_id>       Remove a MID Server record');
-      console.log('  execute <name_or_sys_id>      Execute a shell command');
+      console.log('  execute <name_or_sys_id>      Execute a shell command or ECC probe');
       console.log('');
       console.log('Run "jsn midservers <command> --help" for details.');
     },

@@ -31,7 +31,9 @@ function gzipB64(obj) {
 
 test('normalizeFlowContext separates waiting age from running age and reports mapping', () => {
   const waiting = normalizeFlowContext({ state: 'WAITING', started: '2026-08-26 09:58:00' }, { now: new Date('2026-08-26T10:00:00Z') });
-  const running = normalizeFlowContext({ state: 'RUNNING', started: '2026-08-26 09:58:00' }, { now: new Date('2026-08-26T10:00:00Z') });
+  const running = normalizeFlowContext({ state: { value: 'IN_PROGRESS', display_value: 'In Progress' }, started: '2026-08-26 09:58:00' }, { now: new Date('2026-08-26T10:00:00Z') });
+  const sync = normalizeFlowContext({ state: 'CONTINUE_SYNC', started: '2026-08-26 09:59:00' }, { now: new Date('2026-08-26T10:00:00Z') });
+  assert.equal(sync.execution_age_seconds, 60);
   assert.equal(waiting.waiting_age_seconds, 120);
   assert.equal(waiting.execution_age_seconds, null);
   assert.equal(running.waiting_age_seconds, null);
@@ -41,7 +43,7 @@ test('normalizeFlowContext separates waiting age from running age and reports ma
 });
 
 test('normalizeFlowContext does not call row creation time execution age', () => {
-  const result = normalizeFlowContext({ state: 'RUNNING', sys_created_on: '2026-08-26 09:58:00' }, { now: new Date('2026-08-26T10:00:00Z') });
+  const result = normalizeFlowContext({ state: 'IN_PROGRESS', sys_created_on: '2026-08-26 09:58:00' }, { now: new Date('2026-08-26T10:00:00Z') });
   assert.equal(result.execution_age_seconds, null);
   assert.equal(result.duration_seconds, null);
   assert.equal(result.field_mapping.started, 'sys_created_on');
@@ -367,6 +369,77 @@ test('SDK flow inspection keeps catalog records out of the public JSON schema', 
   assert.equal(Object.prototype.hasOwnProperty.call(result, 'catalogRecords'), true);
   assert.equal(Object.keys(result).includes('catalogRecords'), false);
   assert.equal(JSON.stringify(result).includes('catalogRecords'), false);
+});
+
+async function inspectTriggerVersion({ processFlow, versionPayload } = {}) {
+  const client = new SDKClient('https://example.service-now.com', {});
+  client.request = async () => {
+    if (processFlow === undefined) throw new Error('ProcessFlow API unavailable');
+    return { result: { data: processFlow } };
+  };
+  client.list = async table => {
+    if (table === 'sys_hub_flow') return [{ sys_id: 'flow-1', name: 'Trigger flow', active: 'true', version: '2', type: 'Flow' }];
+    if (table === 'sys_hub_flow_version' && versionPayload !== undefined) return [{ sys_id: 'version-1', version: '2', payload: versionPayload }];
+    return [];
+  };
+  const { inspectFlow } = await import('../src/flow-inspection.js');
+  const result = await inspectFlow({ adapter: client, identifier: 'flow-1' });
+  assert.equal('payload' in result, false);
+  return JSON.parse(JSON.stringify(result)).version;
+}
+
+const triggerPayload = inputs => ({
+  actionInstances: [{ order: 1, actionType: { fName: 'Log' }, inputs: [] }],
+  triggerInstances: [{ name: 'Created', type: 'record_create', inputs }],
+});
+const tableInput = { name: 'table', value: 'incident', displayValue: 'Incident' };
+
+test('flows show JSON carries the trigger condition as the raw encoded query', async () => {
+  const condition = 'short_descriptionSTARTSWITHVPN^caller_id=Ada Lovelace';
+  const version = await inspectTriggerVersion({ processFlow: triggerPayload([tableInput, { name: 'condition', value: condition, displayValue: 'Short description starts with VPN' }]) });
+  assert.deepEqual(version, { trigger_name: 'Created', trigger_type: 'record_create', trigger_table: 'incident', trigger_condition: condition });
+
+  const wrapped = await inspectTriggerVersion({ processFlow: triggerPayload([tableInput, { name: 'condition', value: { schemaless: false, schemalessValue: '', value: condition } }]) });
+  assert.equal(wrapped.trigger_condition, condition);
+
+  const fallback = await inspectTriggerVersion({ versionPayload: JSON.stringify(triggerPayload([tableInput, { name: 'condition', value: condition }])) });
+  assert.equal(fallback.trigger_condition, condition);
+});
+
+test('flows show JSON keeps an empty trigger condition as stored', async () => {
+  for (const condition of ['^EQ', '']) {
+    const version = await inspectTriggerVersion({ processFlow: triggerPayload([tableInput, { name: 'condition', value: condition, displayValue: condition }]) });
+    assert.equal(version.trigger_condition, condition);
+  }
+});
+
+test('flows show JSON reports no trigger condition field when the trigger has no condition input', async () => {
+  const version = await inspectTriggerVersion({ processFlow: {
+    actionInstances: [{ order: 1, actionType: { fName: 'Log' }, inputs: [] }],
+    triggerInstances: [{ name: 'Service Catalog', type: 'service_catalog', inputs: [{ name: 'run_flow_in', value: 'any' }] }],
+  } });
+  assert.deepEqual(version, { trigger_name: 'Service Catalog', trigger_type: 'service_catalog' });
+});
+
+test('flows show JSON never turns an unreadable trigger into an empty condition', async () => {
+  const unreadable = [
+    {},
+    { processFlow: null },
+    { processFlow: 'denied' },
+    { processFlow: { triggerInstances: [{ name: 'Created', type: 'record_create', inputs: [{ name: 'condition', value: 'active=true' }] }] } },
+    { versionPayload: '' },
+    { versionPayload: '{not json' },
+    { processFlow: { ...triggerPayload([]), triggerInstances: 'bad' } },
+    { processFlow: { ...triggerPayload([]), triggerInstances: [null] } },
+    { processFlow: triggerPayload(undefined) },
+    { processFlow: triggerPayload('bad') },
+    { processFlow: triggerPayload([null, 'bad', tableInput]) },
+    ...[undefined, null, {}, [], { value: null }, { value: {} }, 0, false].map(value => ({ processFlow: triggerPayload([{ name: 'condition', value }]) })),
+  ];
+  for (const source of unreadable) {
+    const version = await inspectTriggerVersion(source);
+    assert.equal('trigger_condition' in version, false, JSON.stringify(source));
+  }
 });
 
 test('SDK flow inspection falls back from metadata-only ProcessFlow to legacy payload before tables', async () => {

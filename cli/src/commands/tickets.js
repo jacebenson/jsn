@@ -1,16 +1,13 @@
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
+import { deferredFamilyDefinition } from '../command-families.js';
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildQuerySuffix, resolveFieldsParam, buildRecordPayload, confirmDelete } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
+import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 import { resolveSysId } from '../resolve-record.js';
-import { declareCapabilities } from '../capabilities.js';
-
-declareCapabilities('tickets', { mutationContext: 'operational', mutationSubcommands: ['create', 'update', 'delete'] });
 
 export function ticketsCmd(wrap) {
   return {
-    command: 'tickets [subcommand]',
-    aliases: ['ticket'],
-    describe: 'Query generic tickets (e.g. "tickets list --query active=true")',
+    ...deferredFamilyDefinition('tickets'),
     builder: (yargs) => {
       return yargs
         .command({
@@ -25,6 +22,7 @@ export function ticketsCmd(wrap) {
           handler: wrap(async (argv, app) => {
             const columns = argv.columns ? argv.columns.split(',') : ['number', 'short_description', 'state', 'assigned_to'];
             const fields = resolveFieldsParam(columns);
+            const verdict = await validateReadQuery(app, { table: 'task', query: argv.query || '' });
             const q = argv.query ? argv.query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
             const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: q });
             const records = await listRecords(app.sdk, { table: 'task', params, displayValues: argv.displayValues });
@@ -52,10 +50,11 @@ export function ticketsCmd(wrap) {
               table: 'task',
               count: records.length,
               columns,
+              ...queryDiagnostics(verdict),
               ...(missingColumns.length ? {
                 missing_columns: missingColumns,
                 warnings: [
-                  `Column(s) not returned by ServiceNow (non-existent or restricted on task): ${missingColumns.join(', ')}. Run \`jsn columns --table task\` to inspect valid fields.`,
+                  `Column(s) not returned by ServiceNow (non-existent or restricted on task): ${missingColumns.join(', ')}. Run \`jsn columns list --table task\` to inspect valid fields.`,
                 ],
               } : {}),
               records: displayRecords,
@@ -92,6 +91,11 @@ export function ticketsCmd(wrap) {
         .command({
           command: 'update <number>',
           describe: 'Update a ticket',
+          discoveryTasks: [{
+            phrases: ['write work note', 'write work notes', 'add work note', 'add work notes', 'append work notes', 'write a work note', 'add internal note'],
+            args: ['--field', 'work_notes=<text>', '--json'],
+            description: 'Write a work note to the specified ticket; replace the required number and text placeholders',
+          }],
           builder: (y) => recordOptions(y, false)
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })

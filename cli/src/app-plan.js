@@ -1,0 +1,386 @@
+// Read-only deploy preview (#762): what `jsn app deploy` would add, change and
+// delete, plus the records that already live in the application's scope and
+// that this package does not carry.
+//
+// Three rules are contracts, not conveniences:
+//
+//  * The preview reads only. Every request is a Table API GET: it never builds
+//    an upload, never asks for an install tracker, never confirms anything and
+//    never writes. A read-only profile can therefore run it, and a transport
+//    fixture can assert that no mutating request was issued.
+//  * "Change" is the package's own values compared with the instance's, field
+//    by field — the same comparison `verifyInstall` performs after an install
+//    (app-deploy.js `fieldDifference`). A timestamp is not evidence.
+//  * Records in the app's scope that the package does not carry are reported
+//    as `unmanaged` and are never a delete. A package install is
+//    INSERT_OR_UPDATE and jsn never removes a record it did not author, so a
+//    delete appears only for a tombstone the project commits
+//    (`records/<table>/<slug>.deleted.json`, issue #763). Each one is reported
+//    with whether the row is still there: present means the deploy will delete
+//    it, absent means it is already gone and the delete is a no-op.
+//
+// The app row itself is part of the plan: `sys_app` is written by the install
+// like any packaged record, so an absent row is an add and a differing field is
+// a change. A scope already owned by a different application sys_id is a
+// problem, because the installer refuses to register a pre-created scope.
+
+import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
+import { errInvalidProject } from './app-project.js';
+import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
+import { fieldDifference, rawText, readRow } from './app-deploy.js';
+import { projectRecords } from './app-install-unit.js';
+
+// One page of Table API rows. The unmanaged scan asks only for sys_id, so this
+// bound is about request size, not payload; a table that fills it is reported
+// as truncated instead of being silently treated as complete.
+export const SCAN_LIMIT = 10000;
+
+/**
+ * The tables this package writes, sorted: the only ones whose scope rows can be
+ * attributed to it.
+ *
+ * A tombstone writes to its table too, so a table that holds only a tombstone
+ * still needs its scope scan — otherwise its rows would be invisible to the
+ * unmanaged report, which is the one place a delete must never come from.
+ */
+export function managedTables(project) {
+  // A child is a record too: its table is written by the install (inside the
+  // parent's payload or as its own member), so its scope rows must be scanned.
+  // A table that holds only a tombstone needs the same scan, or its rows would
+  // be invisible to the unmanaged report — the one place a delete must never
+  // come from.
+  return [...new Set([
+    ...projectRecords(project).map(record => record.table),
+    ...packagedDeletes(project).map(tombstone => tombstone.table),
+  ])].sort();
+}
+
+/** Strip values the install writes but the instance never stores (write instructions). */
+function comparedFields(fields) {
+  return fields.filter(field => field.verify !== false);
+}
+
+/**
+ * Every field of `row` that differs from the package, in document order.
+ *
+ * @param {Array<object>} fields — recordVerificationFields/scopeVerificationFields
+ * @param {object} row — raw instance row
+ * @param {Set<string>|null} present — columns the table returned, or null to
+ *   compare every field (the sys_app read mirrors the deploy's readback)
+ */
+function rowDifferences(fields, row, present) {
+  const differences = [];
+  for (const field of comparedFields(fields)) {
+    if (present && !present.has(field.name)) continue;
+    const difference = fieldDifference(field, row[field.name]);
+    if (difference) differences.push({ field: field.name, ...difference });
+  }
+  return differences;
+}
+
+/**
+ * Read the application row exactly as the deploy's readback does: by scope, at
+ * most two rows, raw values.
+ */
+async function readAppRows(sdk, project, fields) {
+  const rows = await sdk.list('sys_app', new URLSearchParams({
+    sysparm_query: `scope=${project.app.scope}`,
+    sysparm_fields: fields.map(field => field.name).join(','),
+    sysparm_limit: '2',
+    sysparm_display_value: 'false',
+  }));
+  return Array.isArray(rows) ? rows : [];
+}
+
+/** One first line of an instance's complaint, bounded so a report stays readable. */
+function oneLine(message) {
+  const line = String(message ?? '').split('\n')[0].trim();
+  return line.length > 300 ? `${line.slice(0, 297)}...` : line;
+}
+
+/**
+ * Rows the instance holds on `table` inside the application's scope.
+ *
+ * A table without a sys_scope column cannot answer this question (the platform
+ * rejects the encoded query), so the failure is reported as a table the scan
+ * could not cover — not as a plan problem, and never as an empty result that
+ * claims there is nothing there.
+ */
+async function scanScopeTable(sdk, table, appSysId) {
+  try {
+    const rows = await sdk.list(table, new URLSearchParams({
+      sysparm_query: `sys_scope=${appSysId}`,
+      sysparm_fields: 'sys_id',
+      sysparm_limit: String(SCAN_LIMIT),
+      sysparm_display_value: 'false',
+    }));
+    return { rows: Array.isArray(rows) ? rows : [] };
+  } catch (error) {
+    return { error };
+  }
+}
+
+/**
+ * The same field check the deploy performs, run for the preview.
+ *
+ * A `--schema` cache is used as given; otherwise the dictionary is read from
+ * the instance. A failed read is a plan problem rather than a crash: the rest of
+ * the plan is still worth printing, and a problem already makes the exit
+ * non-zero.
+ *
+ * @param {{sdk: object, project: object, schema: object|null}} input
+ * @returns {Promise<{problems: string[], report: object}>}
+ */
+async function checkPlanFields({ sdk, project, schema }) {
+  try {
+    const dictionary = schema ?? await readInstanceSchema(sdk, [...new Set(project.records.map(record => record.table))].sort());
+    const outcome = checkRecordsAgainstSchema(project, dictionary);
+    const problems = [...outcome.errors];
+    for (const entry of outcome.unchecked) {
+      problems.push(`${entry.file}: no columns were read for table "${entry.table}", so this record was not checked`);
+    }
+    return {
+      problems,
+      report: {
+        checked: true,
+        source: schema ? 'file' : 'instance',
+        tables: outcome.tables,
+        ...(outcome.package_tables ? { package_tables: outcome.package_tables } : {}),
+        records_checked: outcome.checked,
+        unverified_references: outcome.unverified,
+      },
+    };
+  } catch (error) {
+    const reason = oneLine(error?.message) || String(error);
+    return { problems: [`record fields could not be checked: ${reason}`], report: { checked: false, error: reason } };
+  }
+}
+
+/**
+ * Preview an install without performing one.
+ *
+ * @param {{sdk: object, project: object, schema?: object|null}} input — project from readAppProject()
+ * @returns {Promise<object>} the plan report (no timestamps, stable ordering)
+ */
+export async function planAppPackage({ sdk, project, schema = null }) {
+  // A project that cannot be packaged must not produce a plan: the preview is
+  // of what a deploy would upload, and a deploy would refuse this project.
+  const errors = validatePackageTarget(project);
+  if (errors.length) throw errInvalidProject(errors);
+
+  const app = project.app;
+  const appSysId = packageAppSysId(app);
+  const tombstones = packagedDeletes(project);
+  const adds = [];
+  const changes = [];
+  const deletes = [];
+  const problems = [];
+  const unmanaged = [];
+  const unscanned = [];
+  const unverified = [];
+  let unchanged = 0;
+
+  const scopeFields = scopeVerificationFields(project);
+  const appRows = await readAppRows(sdk, project, scopeFields);
+  let appRecord = 'conflict';
+
+  // The deploy refuses a field the target table does not have, so the preview
+  // checks it too. A plan that says "ready" followed by a deploy that says
+  // "not a column" is a lie about what would happen. Both reads are read-only.
+  const fieldCheck = await checkPlanFields({ sdk, project, schema });
+  problems.push(...fieldCheck.problems);
+
+  if (appRows.length === 0) {
+    appRecord = 'add';
+    adds.push({ table: 'sys_app', sys_id: appSysId, file: 'app.yaml' });
+  } else if (appRows.length > 1) {
+    problems.push(`sys_app: the instance returned ${appRows.length} rows for scope ${app.scope}; an install requires exactly one`);
+  } else if (rawText(appRows[0].sys_id) !== appSysId) {
+    const owner = rawText(appRows[0].sys_id) || '(no sys_id)';
+    problems.push(`sys_app: scope ${app.scope} on the instance belongs to app ${owner}, not the package's ${appSysId}. `
+      + 'The installer refuses a scope that already exists, so this deploy would fail.');
+  } else {
+    const differences = rowDifferences(scopeFields, appRows[0], null);
+    if (differences.length) {
+      appRecord = 'change';
+      changes.push({ table: 'sys_app', sys_id: appSysId, file: 'app.yaml', fields: differences });
+    } else {
+      appRecord = 'unchanged';
+      unchanged += 1;
+    }
+  }
+
+  for (const record of projectRecords(project)) {
+    const fields = recordVerificationFields(record, app);
+    const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
+    if (read.rows.length === 0) {
+      adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
+      continue;
+    }
+    const row = read.rows[0];
+    // A field the target table does not expose is carried in the payload but
+    // cannot be compared, exactly as the deploy's readback reports it: never
+    // silently drop it, and never call it a change.
+    for (const field of fields) {
+      if (field.verify !== false && !read.present.has(field.name)) {
+        unverified.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
+      }
+    }
+    // A packaged id that already belongs to another application is not a
+    // routine update: the install would move that record into this scope.
+    const storedScope = read.present.has('sys_scope') ? rawText(row.sys_scope) : '';
+    if (storedScope && storedScope !== appSysId) {
+      problems.push(`${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
+        + `installing this package would move it into ${app.scope}.`);
+    }
+    const differences = rowDifferences(fields, row, read.present);
+    if (differences.length) changes.push({ table: record.table, sys_id: record.sys_id, file: record.file, fields: differences });
+    else unchanged += 1;
+  }
+
+  const packaged = new Set(projectRecords(project).map(record => `${record.table}/${record.sys_id}`));
+
+  // Tombstones are checked by identity, never inferred from the scope scan: the
+  // scan can be truncated or fail, and a delete derived from it would remove a
+  // row the project never asked to delete.
+  for (const tombstone of tombstones) {
+    const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
+    deletes.push({
+      table: tombstone.table,
+      sys_id: tombstone.sys_id,
+      file: tombstone.file,
+      ...(tombstone.name ? { name: tombstone.name } : {}),
+      // Present: the deploy will remove this row. Absent: it is already gone,
+      // and the DELETE member is a no-op the plan reports rather than hides.
+      present: read.rows.length > 0,
+    });
+    // The id is the package's: the unmanaged scan sees it in scope and must not
+    // report it as a record this package leaves alone.
+    packaged.add(`${tombstone.table}/${tombstone.sys_id}`);
+  }
+
+
+  for (const table of managedTables(project)) {
+    const scanned = await scanScopeTable(sdk, table, appSysId);
+    if (scanned.error) {
+      unscanned.push({
+        table,
+        status: typeof scanned.error.status === 'number' ? scanned.error.status : null,
+        reason: oneLine(scanned.error.message) || 'the scope query failed',
+      });
+      continue;
+    }
+    if (scanned.rows.length >= SCAN_LIMIT) {
+      unscanned.push({ table, status: null, reason: `stopped at ${SCAN_LIMIT} rows; the unmanaged list may be incomplete` });
+    }
+    for (const row of scanned.rows) {
+      const sysId = rawText(row.sys_id);
+      if (!sysId || packaged.has(`${table}/${sysId}`)) continue;
+      unmanaged.push({ table, sys_id: sysId });
+    }
+  }
+  unmanaged.sort((left, right) => left.table.localeCompare(right.table) || left.sys_id.localeCompare(right.sys_id));
+
+  return {
+    app: app.name,
+    scope: app.scope,
+    version: app.version,
+    sys_id: appSysId,
+    backend: 'package',
+    plan: true,
+    written_to_instance: false,
+    app_record: appRecord,
+    adds,
+    changes,
+    deletes,
+    // The deploy gate's input: a plan that carries deletes is a plan for a
+    // destructive install. Surfaced here so a caller deciding whether to pass
+    // --allow-deletes reads the same fact the deploy reads, instead of
+    // re-deriving it from the project.
+    requires_allow_deletes: tombstones.length > 0,
+    unmanaged,
+    unscanned_tables: unscanned,
+    // Fields carried in the payload that the target tables do not expose: the
+    // plan cannot compare them and says so, as the deploy's readback does.
+    unverified_fields: unverified,
+    problems,
+    // What the field check covered before an install would be attempted, in the
+    // same shape the deploy reports after its own check.
+    schema: fieldCheck.report,
+    counts: {
+      adds: adds.length,
+      changes: changes.length,
+      deletes: deletes.length,
+      unmanaged: unmanaged.length,
+      unchanged,
+    },
+    notes: [
+      'A package install inserts or updates the records it carries; a delete happens only for a '
+      + 'committed tombstone (records/<table>/<slug>.deleted.json). Records in scope that this package '
+      + 'does not carry are listed under unmanaged and are left untouched.',
+      `The unmanaged scan reads at most ${SCAN_LIMIT} rows per table the package writes; a table `
+      + 'that returns the bound is reported as truncated.',
+    ],
+  };
+}
+
+/**
+ * The human summary of a plan. Deterministic: no clock, no counts derived from
+ * anything but the plan itself, so two runs with no local change are identical
+ * (and an empty plan says so in one sentence).
+ */
+export function planSummary(plan, instance) {
+  const lines = [
+    `Plan for app "${plan.app}" ${plan.version} (scope ${plan.scope}) on ${instance}`,
+    `  app record sys_app/${plan.sys_id}: ${plan.app_record}`,
+    `  adds ${plan.counts.adds}, changes ${plan.counts.changes}, deletes ${plan.counts.deletes}, `
+      + `unmanaged ${plan.counts.unmanaged}, unchanged ${plan.counts.unchanged}`,
+    `  unmanaged scan: at most ${SCAN_LIMIT} rows per table`,
+  ];
+  for (const add of plan.adds) lines.push(`    add       ${add.table}/${add.sys_id}  ${add.file}`);
+  for (const change of plan.changes) {
+    lines.push(`    change    ${change.table}/${change.sys_id}  ${change.file}`);
+    for (const field of change.fields) {
+      lines.push(`      ${field.field}${fieldLine(field)}`);
+    }
+  }
+  for (const row of plan.deletes) {
+    lines.push(`    delete    ${row.table}/${row.sys_id}  ${row.file}  `
+      + (row.present ? '(present: the deploy will delete it)' : '(already absent: the delete is a no-op)'));
+  }
+  for (const record of plan.unmanaged) {
+    lines.push(`    unmanaged ${record.table}/${record.sys_id}  (in scope, not in this package; left untouched)`);
+  }
+  for (const table of plan.unscanned_tables) {
+    lines.push(`    unscanned ${table.table}: ${table.reason}`);
+  }
+  if (plan.unverified_fields.length) {
+    lines.push(`  fields the instance does not expose (${plan.unverified_fields.length}):`);
+    for (const line of plan.unverified_fields) lines.push(`    ${line}`);
+  }
+  if (plan.schema) lines.push(schemaCheckLine(plan.schema));
+  for (const problem of plan.problems) lines.push(`  problem: ${problem}`);
+  lines.push(plan.adds.length || plan.changes.length || plan.deletes.length || plan.unmanaged.length
+    ? 'Nothing was written.'
+    : 'No changes: the instance holds exactly what this package carries.');
+  return lines.join('\n');
+}
+
+/**
+ * One line describing what the field check covered, in the same words the
+ * deploy's summary uses.
+ */
+function schemaCheckLine(schema) {
+  if (!schema.checked) return `  schema: not checked (${schema.error || 'the dictionary could not be read'})`;
+  const records = schema.records_checked === 1 ? 'record' : 'records';
+  return `  schema: ${schema.tables} table(s) from ${schema.source}, ${schema.records_checked} ${records} checked, `
+    + `${schema.unverified_references} unverified reference(s)`;
+}
+
+function fieldLine(field) {
+  if (field.code) {
+    return `: script bytes package ${field.package_bytes}, instance ${field.instance_bytes}, `
+      + `first difference at byte ${field.first_difference_byte}`;
+  }
+  return `: package ${JSON.stringify(field.package_value)}, instance ${JSON.stringify(field.instance_value)}`;
+}

@@ -1,4 +1,50 @@
-import { formatRecordForDisplay, interactiveList, getStringField } from '../helpers.js';
+import { deferredFamilyDefinition } from '../command-families.js';
+
+import { formatRecordForDisplay, interactiveList, getStringField, quoteShellArg, lookaheadLimit, cutList } from '../helpers.js';
+import { CodeNetwork, errUsage } from '../errors.js';
+import { createLogFollower } from '../log-follow.js';
+
+// syslog.level stores these numbers; the names are its choice labels.
+const LOG_LEVELS = { trace: -2, debug: -1, information: 0, warning: 1, error: 2, fatal: 3 };
+const SINCE_UNITS = { m: 'minute', h: 'hour', d: 'day' };
+const ABSOLUTE_SINCE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/;
+
+export function logSinceClause(since) {
+  if (since === undefined || since === null) return '';
+  const raw = String(since).trim();
+  if (!raw) throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
+  const relative = /^(\d+)([mhd])$/i.exec(raw);
+  if (relative) {
+    const amount = Number(relative[1]);
+    if (!Number.isSafeInteger(amount) || amount < 1) {
+      throw errUsage('--since relative windows must be a positive integer followed by m, h, or d (e.g. 30m, 2h, 7d).');
+    }
+    const unit = SINCE_UNITS[relative[2].toLowerCase()];
+    return `sys_created_onRELATIVEGE@${unit}@ago@${amount}`;
+  }
+  if (ABSOLUTE_SINCE_RE.test(raw)) {
+    return `sys_created_on>=${raw.replace('T', ' ')}`;
+  }
+  throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
+}
+
+export function buildLogsQuery({ since, query } = {}) {
+  const clause = logSinceClause(since);
+  const trimmed = String(query || '').trim();
+  if (!clause) return trimmed;
+  if (!trimmed) return clause;
+  // Place the sys_created_on filter before user predicates in each ^NQ branch
+  // so ServiceNow narrows syslog by time before scanning unindexed columns.
+  return trimmed.split('^NQ').map(branch => `${clause}^${branch}`).join('^NQ');
+}
+
+function addTimeoutSinceHint(error, argv) {
+  if (!argv.since && error?.code === CodeNetwork && /did not answer within|timed out/i.test(error.message || '')) {
+    const queryFlag = argv.query ? ` --query ${quoteShellArg(argv.query)}` : '';
+    error.hint = `syslog is large; narrow the time window with --since (for example: jsn logs list --since 30m${queryFlag}).`;
+  }
+  return error;
+}
 
 function logIcon(level) {
   level = (level || '').toLowerCase();
@@ -10,9 +56,7 @@ function logIcon(level) {
 
 export function logsCmd(wrap) {
   return {
-    command: 'logs [subcommand]',
-    aliases: ['log'],
-    describe: 'Query system logs',
+    ...deferredFamilyDefinition('logs'),
     builder: (yargs) => {
       return yargs
         .command({
@@ -20,23 +64,34 @@ export function logsCmd(wrap) {
           aliases: ['ls'],
           describe: 'List system logs',
           builder: (y) => y
-            .option('query', { type: 'string', describe: 'Encoded query (e.g. "level=error" or "sourceLIKEscript")' })
+            .option('since', { type: 'string', describe: 'Only include logs since a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
+            .option('query', { type: 'string', describe: 'Encoded query (e.g. "level=2" for errors, or "sourceLIKEscript")' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns' })
-            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' }),
+            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' })
+            .epilogue([
+              'syslog is often very large; combine --since with --query so ServiceNow filters on sys_created_on first.',
+              'Example: jsn logs list --since 30m --query "source=my-script" --limit 20 --json',
+              'Example: jsn logs list --since 2h --query "level=2" --json',
+            ].join('\n')),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const columns = argv.columns ? argv.columns.split(',') : ['level', 'message', 'source', 'sys_created_on', 'sys_id', 'context_map'];
-            const query = argv.query || '';
+            const query = buildLogsQuery({ since: argv.since, query: argv.query });
 
-            const picked = await interactiveList({
-              app, table: 'syslog', singular: 'log entry', columns, limit: argv.limit, query, labelField: 'message',
-              formatLabel: r => {
-                const level = getStringField(r, 'level') || '';
-                const msg = (getStringField(r, 'message') || '').substring(0, 80);
-                const src = getStringField(r, 'source') || '';
-                return `${logIcon(level)} ${msg}${src ? `  [${src}]` : ''}`;
-              },
-            });
+            let picked;
+            try {
+              picked = await interactiveList({
+                app, table: 'syslog', singular: 'log entry', columns, limit: argv.limit, query, labelField: 'message',
+                formatLabel: r => {
+                  const level = getStringField(r, 'level') || '';
+                  const msg = (getStringField(r, 'message') || '').substring(0, 80);
+                  const src = getStringField(r, 'source') || '';
+                  return `${logIcon(level)} ${msg}${src ? `  [${src}]` : ''}`;
+                },
+              });
+            } catch (error) {
+              throw addTimeoutSinceHint(error, argv);
+            }
             if (picked === undefined) return;
             if (picked) {
               const sysID = getStringField(picked, 'sys_id') || '';
@@ -65,19 +120,26 @@ export function logsCmd(wrap) {
 
             // Fall back to text/table
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = query ? query + '^ORDERBYDESCsys_created_on' : 'ORDERBYDESCsys_created_on';
             params.set('sysparm_query', q);
-            const records = await app.sdk.list('syslog', params);
+            let rows;
+            try {
+              rows = await app.sdk.list('syslog', params);
+            } catch (error) {
+              throw addTimeoutSinceHint(error, argv);
+            }
+            const { records, cut, more } = cutList(rows, argv.limit);
             app.ok({
               table: 'syslog',
               count: records.length,
               columns,
+              ...cut,
               records: records.map(r => formatRecordForDisplay(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} log entry(s)` });
+            }, { summary: `${records.length} log entry(s)${more}` });
           }),
         })
         .command({
@@ -98,38 +160,17 @@ export function logsCmd(wrap) {
           describe: 'Tail system logs in real time (Ctrl+C to stop)',
           builder: (y) => y
             .option('query', { type: 'string', describe: 'Additional encoded query filter (e.g. "sourceLIKEscript")' })
-            .option('level', { type: 'string', describe: 'Filter by level (error, warning, information)' })
+            .option('level', { type: 'string', choices: Object.keys(LOG_LEVELS), describe: 'Filter by level' })
             .option('source', { type: 'string', describe: 'Filter by source' })
             .option('tail', { type: 'number', default: 0, describe: 'Show the last N existing entries first, then follow' })
             .option('interval', { type: 'number', default: 2000, describe: 'Poll interval in ms (min 500)' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const filters = [argv.query || ''];
-            if (argv.level) filters.push(`level=${argv.level}`);
+            if (argv.level) filters.push(`level=${LOG_LEVELS[argv.level]}`);
             if (argv.source) filters.push(`sourceLIKE${argv.source}`);
             const base = filters.filter(Boolean).join('^');
             const intervalMs = Math.max(500, argv.interval || 2000);
-            let watermark = '';
-            const seen = new Set();
-
-            // sys_created_on> comparisons run in UTC; the display_value is server-local
-            // time, so a display-based watermark never advances on a non-UTC instance.
-            // Normalize the raw UTC .value to 'YYYY-MM-DD HH:mm:ss' for the query and
-            // lexicographic comparison. The sys_id seen-set guarantees a row can never
-            // re-print even if two polls fall in the same timestamp bucket.
-            const toQueryTs = (v) => {
-              if (typeof v !== 'string') return v;
-              return v.replace('T', ' ').replace(/\.\d{1,3}[Zz]?$/, '').replace(/[Zz]$/, '');
-            };
-            const rawTs = (r) => {
-              const f = r.sys_created_on;
-              if (f && typeof f === 'object') {
-                const v = f.value != null ? f.value : f.display_value;
-                return v ? toQueryTs(String(v)) : '';
-              }
-              return f ? toQueryTs(String(f)) : '';
-            };
-            const sysIdOf = (r) => getStringField(r, 'sys_id');
 
             const formatRow = (r) => {
               const ts = getStringField(r, 'sys_created_on');
@@ -139,53 +180,32 @@ export function logsCmd(wrap) {
               return `${ts} ${logIcon(level).padEnd(2)} [${src}] ${msg}`;
             };
 
-            const emit = (r) => {
-              const id = sysIdOf(r);
-              if (id) {
-                if (seen.has(id)) return; // never re-print a row this run
-                seen.add(id);
-              }
-              const ts = rawTs(r);
-              if (ts && !watermark) watermark = ts;
-              else if (ts && ts > watermark) watermark = ts;
-              process.stdout.write(formatRow(r) + '\n');
-            };
+            // The polling engine owns the watermark, dedupe and single-flight
+            // rules; this handler only formats what it emits.
+            // sys_created_on> comparisons run in UTC, and the engine's `>=`
+            // continuation plus its same-second sys_id set keeps a row from
+            // being lost or printed twice.
+            const follower = createLogFollower({
+              list: (params) => app.sdk.listStrict('syslog', params),
+              write: (record) => process.stdout.write(formatRow(record) + '\n'),
+              warn: (err) => process.stderr.write(`⚠ poll error: ${err.message}\n`),
+              baseQuery: base,
+              intervalMs,
+            });
 
-            const fetchNew = async () => {
-              const params = new URLSearchParams();
-              params.set('sysparm_display_value', 'all');
-              params.set('sysparm_fields', 'sys_created_on,level,source,message,sys_id');
-              params.set('sysparm_limit', '100');
-              let q = watermark ? `sys_created_on>${watermark}^ORDERBYsys_created_on` : 'ORDERBYsys_created_on';
-              if (base) q = `${base}^${q}`;
-              params.set('sysparm_query', q);
-              let records;
-              try { records = await app.sdk.list('syslog', params); } catch (err) {
-                process.stderr.write(`⚠ poll error: ${err.message}\n`);
-                return;
-              }
-              for (const r of records) emit(r);
-            };
+            // Start at the newest row, printing the last --tail rows first.
+            // Without that start point the first poll reads from the oldest row.
+            const started = await follower.backfill(argv.tail);
+            if (started.failed) throw started.error;
 
-            // Optional backfill: show last N newest-first, then follow.
-            if (argv.tail > 0) {
-              const params = new URLSearchParams();
-              params.set('sysparm_display_value', 'all');
-              params.set('sysparm_fields', 'sys_created_on,level,source,message,sys_id');
-              let q = base ? `${base}^ORDERBYDESCsys_created_on` : 'ORDERBYDESCsys_created_on';
-              params.set('sysparm_query', q);
-              params.set('sysparm_limit', String(argv.tail));
-              try {
-                const recent = await app.sdk.list('syslog', params);
-                const ordered = [...recent].reverse(); // oldest->newest on screen
-                for (const r of ordered) emit(r);
-              } catch (err) { process.stderr.write(`⚠ backfill error: ${err.message}\n`); }
-            }
-
-            await fetchNew();
-            const timer = setInterval(fetchNew, intervalMs);
+            follower.start();
             process.stdout.write(`\n[jsn logs follow] watching syslog every ${intervalMs}ms — Ctrl+C to stop\n`);
-            const stop = () => { clearInterval(timer); process.exit(0); };
+            const stop = () => {
+              follower.stop();
+              process.off('SIGINT', stop);
+              process.off('SIGTERM', stop);
+              process.exit(0);
+            };
             process.on('SIGINT', stop);
             process.on('SIGTERM', stop);
           }),

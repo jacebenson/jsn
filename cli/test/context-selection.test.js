@@ -2,11 +2,11 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { setCurrentApplication, setCurrentUpdateSet, alignUpdateSetCapture } from '../src/context.js';
 import { SDKClient } from '../src/sdk.js';
-import { updateSetsCmd } from '../src/commands/updatesets.js';
+import { updateSetsCmd, DATA_RECORDS_NOTE } from '../src/commands/updatesets.js';
 
 function command(name) {
   const commands = [];
-  const cli = { command(value) { commands.push(value); return cli; } };
+  const cli = { epilogue() { return cli; }, command(value) { commands.push(value); return cli; } };
   updateSetsCmd(fn => fn).builder(cli);
   return commands.find(value => value.command.split(' ')[0] === name);
 }
@@ -28,9 +28,12 @@ it('selects scope before the set through the actual set handler', async () => {
   await command('set').handler({ name: 'Named' }, app);
   assert.equal(app.succeeded, true);
   assert.equal(state.current, 'named-set');
-  assert.deepEqual(state.calls.filter(call => call.method === 'PUT').map(call => call.path), [
+  assert.deepEqual(state.calls.filter(call => call.method === 'PUT' && call.path.includes('/concoursepicker/')).map(call => call.path), [
     '/api/now/ui/concoursepicker/application', '/api/now/ui/concoursepicker/updateset',
   ]);
+  // The scope selection is saved too, so the next invocation starts where this
+  // one was told to work (#564).
+  assert.equal(state.appPreference, 'scope-id');
 });
 
 it('does not report success or select the set after scope selection fails', async () => {
@@ -44,6 +47,16 @@ it('does not report success or select the set after scope selection fails', asyn
   await assert.rejects(() => command('set').handler({ name: 'Named' }, app), /scope denied/);
   assert.equal(app.succeeded, undefined);
   assert.equal(state.current, 'default');
+});
+
+it('says a selected update set does not capture data records', async () => {
+  const { sdk } = provider();
+  const app = commandApp(sdk);
+  let output;
+  app.ok = (data, options) => { output = { data, ...options }; };
+  await command('set').handler({ name: 'Named' }, app);
+  assert.equal(output.data.note, DATA_RECORDS_NOTE);
+  assert.equal(output.summary, `Current update set: Named — scope switched to scope-id\n${DATA_RECORDS_NOTE}`);
 });
 
 it('reports a created update set even when auto-selection fails, with an explicit warning', async () => {
@@ -65,11 +78,16 @@ it('reports a created update set even when auto-selection fails, with an explici
 
 // Models the live #288 reproduction: preference CRUD leaves an already-warmed
 // session's effective picker selection unchanged.
-function provider({ ineffective = false } = {}) {
-  const state = { stored: 'default', current: 'default', scope: 'global', calls: [], captures: [] };
+// #564: the application picker is session-only, so the saved preference stays
+// on the previous scope until it is written; `appPreferencePersists: false`
+// models an instance that drops the write.
+function provider({ ineffective = false, appPreferencePersists = true, appPreferenceExists = true, appPreference = 'global' } = {}) {
+  const state = { stored: 'default', current: 'default', scope: 'global', appPreference, calls: [], captures: [] };
+  let appRowExists = appPreferenceExists;
   const sdk = new SDKClient('https://test.service-now.com', {});
   sdk.request = async (endpoint, opts = {}) => {
-    const path = new URL(endpoint).pathname;
+    const url = new URL(endpoint);
+    const path = url.pathname;
     const method = opts.method || 'GET';
     const data = opts.body ? JSON.parse(opts.body) : null;
     state.calls.push({ path, method, data });
@@ -82,8 +100,26 @@ function provider({ ineffective = false } = {}) {
       return { result: { current: { sysId: state.current, name: state.current } } };
     }
     if (path.includes('/table/sys_user_preference')) {
-      if (method === 'PUT') state.stored = data.value;
-      return { result: [{ sys_id: 'preference', value: state.stored }] };
+      // One row per preference name, addressed by sys_id on writes, as the
+      // table behaves. `apps.current_app` is the row under test.
+      const name = ((url.searchParams.get('sysparm_query') || '').match(/name=([^&^]+)/) || [])[1] || '';
+      if (method === 'GET') {
+        if (name === 'apps.current_app') {
+          return appRowExists ? { result: [{ sys_id: 'app-preference', value: state.appPreference }] } : { result: [] };
+        }
+        return { result: [{ sys_id: 'preference', value: state.stored }] };
+      }
+      if (method === 'POST') {
+        if (data.name === 'apps.current_app' && appPreferencePersists) { state.appPreference = data.value; appRowExists = true; }
+        return { result: { sys_id: `${data.name}-row` } };
+      }
+      const target = path.split('/').pop();
+      if (target === 'app-preference') {
+        if (appPreferencePersists) state.appPreference = data.value;
+      } else if (target === 'preference') {
+        state.stored = data.value;
+      }
+      return { result: { sys_id: target, value: data.value } };
     }
     state.captures.push({ method, set: state.current });
     return { result: { sys_id: 'owned-record' } };
@@ -141,6 +177,57 @@ it('switches application through the session-aware picker', async () => {
   await setCurrentApplication(sdk, 'user', 'scope-id');
   assert.equal(state.scope, 'scope-id');
   assert.deepEqual(state.calls[0], { path: '/api/now/ui/concoursepicker/application', method: 'PUT', data: { app_id: 'scope-id' } });
+});
+
+// #564: the application picker changes the warmed session only. Without a saved
+// preference, the next command starts in the previous scope and the write guard
+// rejects the very command the selection was made for.
+it('saves the application selection so the next invocation reads it back', async () => {
+  const { sdk, state } = provider();
+  await setCurrentApplication(sdk, 'user', 'scope-id');
+  assert.equal(state.appPreference, 'scope-id');
+  const picker = state.calls.findIndex(call => call.path.endsWith('/concoursepicker/application') && call.method === 'PUT');
+  const saved = state.calls.findIndex(call => call.path.includes('/table/sys_user_preference') && call.method !== 'GET');
+  assert.ok(picker >= 0 && saved > picker, 'the picker must be applied before the preference is saved');
+});
+
+it('creates the preference when the user has never selected a scope', async () => {
+  const { sdk, state } = provider({ appPreferenceExists: false });
+  await setCurrentApplication(sdk, 'user', 'scope-id');
+  const created = state.calls.find(call => call.path.includes('/table/sys_user_preference') && call.method === 'POST');
+  assert.deepEqual(created.data, { user: 'user', name: 'apps.current_app', value: 'scope-id' });
+  assert.equal(state.appPreference, 'scope-id');
+});
+
+// #561: ServiceNow represents Global as the absence of the row; inventing one
+// would change how the write guard reads a Global selection.
+it('keeps a Global selection represented by absence', async () => {
+  const { sdk, state } = provider({ appPreferenceExists: false });
+  await setCurrentApplication(sdk, 'user', 'global');
+  assert.equal(state.calls.some(call => call.path.includes('/table/sys_user_preference') && call.method !== 'GET'), false);
+});
+
+it('keeps an existing preference row in sync when Global is selected', async () => {
+  const { sdk, state } = provider({ appPreference: 'x_other' });
+  await setCurrentApplication(sdk, 'user', 'global');
+  assert.equal(state.appPreference, 'global');
+});
+
+it('refuses to report success when the application selection cannot be saved', async () => {
+  const { sdk, state } = provider({ appPreferencePersists: false });
+  await assert.rejects(() => setCurrentApplication(sdk, 'user', 'scope-id'), /could not be saved/);
+  assert.equal(state.appPreference, 'global');
+});
+
+it('does not write a scope preference when the picker refuses the switch', async () => {
+  const { sdk, state } = provider();
+  const request = sdk.request.bind(sdk);
+  sdk.request = async (endpoint, options) => {
+    if (endpoint.endsWith('/concoursepicker/application')) throw new Error('scope denied');
+    return request(endpoint, options);
+  };
+  await assert.rejects(() => setCurrentApplication(sdk, 'user', 'scope-id'), /scope denied/);
+  assert.equal(state.calls.some(call => call.path.includes('/table/sys_user_preference')), false);
 });
 
 for (const [name, select] of [['update set', setCurrentUpdateSet], ['application', setCurrentApplication]]) {

@@ -17,15 +17,14 @@
 //
 // approve/reject are mutations → confirmDelete + registered in MUTATION_COMMANDS.
 
+import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList,
-  resolveFieldsParam, assertSafeExactMatch, confirmDelete,
+  resolveFieldsParam, assertSafeExactMatch, confirmDelete, lookaheadLimit, cutList,
 } from '../helpers.js';
-import { errUsage, errNotFound } from '../errors.js';
-import { declareCapabilities } from '../capabilities.js';
+import { errUsage, errUsageHint, errNotFound } from '../errors.js';
 
 // approve/reject/submit change approval state on records.
-declareCapabilities('approvals', { mutationContext: 'operational', mutationSubcommands: ['approve', 'reject', 'submit'] });
 
 // Raw sysapproval_approver.state values (verified live).
 const APPROVAL_STATES = [
@@ -103,8 +102,33 @@ export async function approvalRowsForRecord(app, recordSysID) {
   return app.sdk.list('sysapproval_approver', params);
 }
 
+const raw = (value) => (value && typeof value === 'object' ? String(value.value ?? '') : String(value ?? ''));
+
 /**
- * Approve/reject an approver row.
+ * Read an approver row before a decision and refuse unless it is requested, so
+ * an approved, rejected, cancelled or not-yet-requested row is never overwritten.
+ * @returns {Promise<{row: object, otherApprover: string}>} otherApprover is the
+ *   approver's name when it is not the caller, '' when it is
+ */
+export async function readRequestedApproval(app, approverSysID) {
+  const params = new URLSearchParams();
+  params.set('sysparm_query', `sys_id=${approverSysID}`);
+  params.set('sysparm_limit', '1');
+  params.set('sysparm_display_value', 'all');
+  params.set('sysparm_fields', 'sys_id,state,approver,document_id');
+  const [row] = await app.sdk.listStrict('sysapproval_approver', params);
+  if (!row || raw(row.sys_id).toLowerCase() !== approverSysID.toLowerCase()) throw errNotFound('approval request', approverSysID);
+  if (raw(row.state) !== 'requested') {
+    throw errUsageHint(`Approval request ${approverSysID} is ${getStringField(row, 'state') || 'empty'}; only a Requested approval can be approved or rejected.`,
+      `See where it stands: jsn approvals history ${raw(row.document_id) || '<record>'}`);
+  }
+  const approver = raw(row.approver);
+  const caller = await resolveCurrentUserSysID(app).catch(() => '');
+  return { row, otherApprover: approver && approver !== caller ? getStringField(row, 'approver') : '' };
+}
+
+/**
+ * Approve/reject an approver row. Callers read it with readRequestedApproval first.
  * @returns {Promise<object>} updated row
  */
 export async function setApprovalState(app, approverSysID, state, comments = '') {
@@ -171,9 +195,7 @@ export async function resolveCurrentUserSysID(app) {
 
 export function approvalsCmd(wrap) {
   return {
-    command: 'approvals [subcommand]',
-    describe: 'Manage approval requests (list, approve, reject, submit, history)',
-    summary: 'List, approve, or reject approval requests',
+    ...deferredFamilyDefinition('approvals'),
     builder: (yargs) => {
       return yargs
         .command({
@@ -231,19 +253,20 @@ export function approvalsCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (query) params.set('sysparm_query', query);
-            const records = await app.sdk.list('sysapproval_approver', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sysapproval_approver', params), argv.limit);
             app.ok({
               table: 'sysapproval_approver',
               count: records.length,
               columns,
+              ...cut,
               records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} approval(s)` });
+            }, { summary: `${records.length} approval(s)${more}` });
           }),
         })
         .command({
@@ -255,11 +278,12 @@ export function approvalsCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            await confirmDelete(app, argv, `Approve approval request ${argv['sys-id']}?`);
             assertSafeExactMatch(argv['sys-id']);
+            const { row, otherApprover } = await readRequestedApproval(app, argv['sys-id']);
+            await confirmDelete(app, argv, `Approve approval request ${argv['sys-id']} for ${getStringField(row, 'document_id') || 'its record'}?${otherApprover ? ` Its approver is ${otherApprover}.` : ''}`);
             const updated = await setApprovalState(app, argv['sys-id'], 'approved', argv.comments || '');
             app.ok(updated, {
-              summary: `Approved ${getStringField(updated, 'document_id') || argv['sys-id']}`,
+              summary: `Approved ${getStringField(row, 'document_id') || argv['sys-id']}${otherApprover ? ` (approver: ${otherApprover})` : ''}`,
               breadcrumbs: [
                 { action: 'history', cmd: `jsn approvals history ${getStringField(updated, 'document_id') || argv['sys-id']}`, description: 'Show approval progression' },
               ],
@@ -275,11 +299,12 @@ export function approvalsCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            await confirmDelete(app, argv, `Reject approval request ${argv['sys-id']}?`);
             assertSafeExactMatch(argv['sys-id']);
+            const { row, otherApprover } = await readRequestedApproval(app, argv['sys-id']);
+            await confirmDelete(app, argv, `Reject approval request ${argv['sys-id']} for ${getStringField(row, 'document_id') || 'its record'}?${otherApprover ? ` Its approver is ${otherApprover}.` : ''}`);
             const updated = await setApprovalState(app, argv['sys-id'], 'rejected', argv.comments || '');
             app.ok(updated, {
-              summary: `Rejected ${getStringField(updated, 'document_id') || argv['sys-id']}`,
+              summary: `Rejected ${getStringField(row, 'document_id') || argv['sys-id']}${otherApprover ? ` (approver: ${otherApprover})` : ''}`,
               breadcrumbs: [
                 { action: 'history', cmd: `jsn approvals history ${getStringField(updated, 'document_id') || argv['sys-id']}`, description: 'Show approval progression' },
               ],

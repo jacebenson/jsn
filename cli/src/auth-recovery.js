@@ -74,7 +74,7 @@ export function createAuthRecovery({ app, session, argv = () => app._authArgv ||
     provider.error = failure(method, kind);
     if (method === 'oauth' && creds.refresh_token) {
       try {
-        await app.auth.refreshToken(instance, creds, username ?? null);
+        await app.auth.refreshToken(instance, creds, username ?? null, profileName);
         return true;
       } catch { throw provider.error; }
     }
@@ -87,7 +87,7 @@ export function createAuthRecovery({ app, session, argv = () => app._authArgv ||
         // second success envelope or replacing the in-flight command's SDK.
         const targetApp = Object.create(app);
         targetApp.ok = () => {};
-        targetApp.sdk = app.getSDKForProfile(instance, { profile, authMethod: 'gck', username });
+        targetApp.sdk = app.getSDKForProfile(instance, { profile, profileName, authMethod: 'gck', username });
         await renewBrowser({ profile: profileName, browser: true }, targetApp);
         return true;
       } catch { throw provider.error; }

@@ -26,6 +26,44 @@ Treat `--force` as a deliberate boundary, not a convenience flag. Test against t
 
 [Read about safe deletion](/features/safe-servicenow-record-deletion-cli/).
 
+## Act as another user
+
+`--impersonate <user_name or sys_id>` runs one command as that user: a read
+returns the rows their roles and ACLs allow, and a record write is made as
+them.
+
+```bash
+jsn records list --table incident --limit 5 --impersonate abel.tuter --json
+jsn records update --table incident --sys-id <sys_id> --data '{"state":"2"}' --impersonate abel.tuter --impersonate-writes
+```
+
+The profile's user needs the admin or impersonator role. JSN opens a UI
+session private to the process, switches it, and reads the session back before
+the command runs, because the instance accepts a refused switch with success.
+That session sends only its cookie and user token, since a per-request
+credential would sign in again as the real user. It is never saved. On
+success, failure, Ctrl+C or a closed pipe, JSN switches back, logs out and
+checks the session has ended.
+
+A write as another user never runs by default. In an interactive terminal JSN
+asks, naming the user. Anywhere else, including `--json` and agents, it stops
+with `confirmation_required` before any request and runs only when re-run with
+`--impersonate-writes` after your user approves; `--yes` and `--force` do not
+count. The usual guards still apply: a read-only profile refuses the write and
+deletes still confirm. Customization writes are refused, because the
+impersonated user's update set would capture them: `eval`, `rest` writes and
+other commands that may write customization before any request, and record
+writes to tables under `sys_metadata` once JSN has read the table's ancestry
+as your own user.
+
+Also refused before any request: local commands such as `setup`, `auth` and
+`upgrade`; `records watch` and `logs follow`, which keep running after the
+command returns; `compare`, `plugins compare`, `store compare`,
+`updatesets diff` and `diff record`, which read through other profiles;
+`access-analyzer check`, which impersonates its `--user` itself; `access-analyzer run`, whose `--save` writes the analysis;
+`usercriteria check`, which evaluates its `<user>` itself; and
+browser-session profiles, whose cookies are the browser's own session.
+
 ## Credential destination policy
 
 Project `.servicenow/config.json` files can select connection settings, but cannot
@@ -96,6 +134,13 @@ jsn flows show "My draft" --profile pdi --json --raw-payload   # + the ProcessFl
 `flows show` returns the extracted steps, triggers, inputs and variables. The raw
 ProcessFlow document is omitted because it duplicates those arrays; add
 `--raw-payload` when you need the provider's own JSON.
+
+In JSON, `data.version` names the trigger: `trigger_name`, `trigger_type`,
+`trigger_table` and `trigger_condition`, the stored encoded query unchanged (Flow
+Designer stores `^EQ` for no condition). Only a trigger input named `condition` is
+read; `email_conditions` and `business_calendar_condition` need `--raw-payload`.
+A flow with no steps, or a definition that could not be read, has none of these
+fields, so a missing `trigger_condition` does not mean the flow is unconditioned.
 
 Example `edit.json`:
 
@@ -191,7 +236,7 @@ jsn skipped-updates review <finding-sys-id> --json
 jsn skipped-updates preview --ids <finding-1>,<finding-2> --action retain --json
 ```
 
-Discovery includes raw dispositions 4, 104, 9, 10 and 11 with blank or `not_reviewed` resolution. A page reports its fetched count, offset and `has_more`; the instance-wide total is unknown. Use the next offset to continue. A normal prompt-capable terminal uses the shared select-to-review picker. `process` offers a bounded 100-finding multi-select page and an explicit action picker when IDs or the action are omitted. Other pages can be selected with explicit IDs.
+Discovery includes raw dispositions 4, 104, 9, 10 and 11 with blank or `not_reviewed` resolution and `changed=true`, the filter ServiceNow's Revert a customization steps add to return only the objects that changed since the last upgrade. `--include-unchanged` on `list`, and on the guided `preview` and `process` page, adds the skips whose Changed flag is false; the JSON page says which with `changed_only`. `upgrade prep` reads changed skips only. A page reports its fetched count, offset and `has_more`; the instance-wide total is unknown. Use the next offset to continue. A normal prompt-capable terminal uses the shared select-to-review picker. `process` offers a bounded 100-finding multi-select page and an explicit action picker when IDs or the action are omitted. Other pages can be selected with explicit IDs.
 
 ### Evidence and impact
 
@@ -238,6 +283,7 @@ Read/check/write is not an atomic transaction across the entire batch. Concurren
 Official ServiceNow Australia documentation, available through `jsn docs search "skipped updates"`:
 
 - [Resolve a skipped update and set a resolution status](https://www.servicenow.com/docs/r/platform-administration/upgrade-management/um-resolve-skipped-update.html), local doc 37734. It distinguishes Reviewed and Retained from Revert to Base System and describes reverted disposition, resolution and customer-update creation.
+- [Revert a customization](https://www.servicenow.com/docs/r/platform-administration/upgrade-center/uc-revert-customization.html). It filters skipped upgrade details by Changed is True to return only the objects that changed since the last upgrade.
 - [Skipped records that occur during application installation](https://www.servicenow.com/docs/r/platform-administration/generation-skip-records-app-installs.html), local doc 36385. It confirms application skips use `sys_upgrade_history_log`.
 
 Read-only inspection on the configured Australia PDI verified the dictionary, raw choice values, the Revert to Base System UI action condition and script, and the `RevertUpdateVersionAjax` implementation. The exact base-version getter path was exercised through a read-only background script.
@@ -257,7 +303,7 @@ Live retained and reverted read-backs (log state, disposition, artifact script) 
 These note what this command does **not** do. `skipped-updates` reviews and processes findings on the instance you are connected to. It is not an update-set transport for skips, and no transport feature is planned here.
 
 - [KB0955553](https://support.servicenow.com/kb?id=kb_article_view&sysparm_article=KB0955553) documents the `glide.save.skiplist.decision` property and the conditions an update-set transfer checks: same `file_name`, `sys_upgrade_state` matching the incoming version payload hash, `changed=true`, resolution other than not reviewed, an eligible disposition, and the latest upgrade WAR matching. Plugin-history skips cannot be moved or processed through update sets at all.
-- Those conditions limit **transfer**. They are not review eligibility, so discovery stays instance-wide with no latest-upgrade or event filter.
+- Those conditions limit **transfer**. Apart from `changed=true`, which the Revert a customization steps also use, they are not review eligibility, so discovery stays instance-wide with no latest-upgrade or event filter.
 - [KB0678054](https://support.servicenow.com/kb?id=kb_article_view&sysparm_article=KB0678054) shows the `sys_upgrade_history_log` disposition grouping is consolidated evidence, with the related sections covering the individual groups.
 - [KB0726987](https://support.servicenow.com/kb?id=kb_article_view&sysparm_article=KB0726987) explains that skip counts differ between instances because of incomplete clones and modifications between clone and upgrade. Matching or differing counts are not parity or completeness evidence.
 - A [ServiceNow Community article on processing skipped records](https://www.servicenow.com/community/upgrades-and-patching-articles/processing-skipped-records-and-capturing-upgrade-details-in/ta-p/3403302) notes that captured upgrade-detail payloads match across instances by `incoming_version_payload_hash` rather than by log `sys_id`, and confirms the resolution-change capture described above.

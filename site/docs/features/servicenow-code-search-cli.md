@@ -36,20 +36,27 @@ to exhaust Flow definitions.
 baseline is [Jace Benson's public issue #91](https://github.com/arnoudkooi/SN-Utils/issues/91),
 not the SN Utils extension's maintained index. It covers scripts, dictionary
 qualifiers/defaults, UI XML/HTML, portal widgets, email, transforms, variables,
-and legacy workflow definitions. The historical `programmitc_content` typo is
+legacy workflow definitions, workspace and UI Builder code (client scripts, script
+includes, data broker transforms, declarative actions), GraphQL resolvers and
+remote table scripts. The historical `programmitc_content` typo is
 corrected to `programmatic_content`; script includes include `description`, and
 widgets include CSS. Historical active-only filters are deliberately not copied:
 inactive source can still be relevant. There is no universal table-schema claim;
 plugins, releases and permissions vary.
 
-Every selected field is validated by GraphQL itself, even for empty results.
-An explicit `Cannot query field` validation error permits searching the remaining
+Fields are checked as they are read. An explicit `Cannot query field` validation
+error permits searching the remaining
 fields, but records the original requested fields and `unsupportedFields` and
-keeps that table/report **partial**. Unknown tables are **unsupported**. Omitted
-or null field objects are a coverage failure, never an empty searchable field.
+keeps that table/report **partial**. Unknown tables are **unsupported**. A field
+object missing from a row stops that table. A null field object (a protected
+script, or a field that is not a column) is never an empty searchable field: the
+record's other fields are searched, `unreadable` and `unreadableFields` in the
+table's `data.coverage` entry count the records and name the fields, the
+table stays **partial**, and the search goes on to the next record.
 An ordinary present `{value: null}` is an empty value. Access denials abort the
-command instead of being misrepresented as absent schema. This runtime validation
-avoids a guessed static dictionary/ancestry model.
+command instead of being misrepresented as absent schema. A field
+that is not a column is seen only when the table returns rows. No static
+dictionary/ancestry model is guessed.
 
 The command also reads `sn_codesearch_table` for the selected
 `search_group.name`, layering its `search_fields` and `additional_filter` over
@@ -62,6 +69,21 @@ configuration is disclosed as partial, so curated-only results are never labeled
 complete. The configuration read is bounded to 1000 entries; overflow is partial.
 Configured script expressions or ordering/control directives are refused for
 that source, not executed or silently dropped. A terminal `^EQ` is normalized.
+
+### Requests
+
+Each GraphQL request searches up to ten tables, and at most four requests run at
+once. A request that fails is split and retried until the table that fails it is
+alone: in halves, or straight to single tables when it took over 20 seconds, ran
+out of execution time or was rate limited; those tables stay single for later
+pages. A table that fails alone is reported
+under `coverage`; the tables that shared its request are still searched. After
+three single tables are slow, or three requests are rate limited, nothing more is
+started and each table not read to the end says so. `--table` keeps the ordinary
+request timeout. The first page of every table is requested before a small
+`--limit` can end the search.
+A request jsn stops waiting for may still be running on the instance. An access
+denial ends the command as before.
 
 ### Limits and coverage
 
@@ -85,7 +107,7 @@ in the searched population, not proof that inaccessible artifacts do not exist.
 | `--limit`, `-l` | 100 | Maximum matching records (not field rows) |
 | `--page-size` | 250 | Requested offset window; maximum 1000 |
 | `--max-pages` | 20 | Pages per table; maximum 1000 |
-| `--max-requests` | 1000 | Data requests including configuration and schema retries; maximum 10000 |
+| `--max-requests` | 1000 | Data requests including configuration and retries; maximum 10000 |
 
 The request count measures SDK data calls, not extra HTTP requests for normal
 SDK authentication, session bootstrap or recovery. Those keep their existing
@@ -108,7 +130,9 @@ searches report `unsupported`; mixed supported/unsupported searches report
 states; authentication/authorization failures are nonzero command errors.
 GraphQL `errors` inside successful HTTP/result envelopes are checked explicitly.
 Reaching the record limit is conservatively partial, even if the final returned
-record happened to be the last match.
+record happened to be the last match. Records are returned in catalog order, so a
+limit drops the matches of later tables first; a later table that was searched
+and had no matches stays `complete`.
 
 `--scope` always restricts results; `--no-all-scopes` requires explicit `--scope`
 rather than silently using an unknown current application. Table/field names

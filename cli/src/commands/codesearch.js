@@ -1,4 +1,5 @@
 // GraphQL read-only queries; no sn_codesearch engine or Flow downloads.
+import { deferredFamilyDefinition } from '../command-families.js';
 import { searchGraphQL } from '../codesearch-graphql.js';
 import { docLink } from '../docs-links.js';
 
@@ -12,6 +13,7 @@ export function renderCodeSearch(data) {
   const gaps = data.coverage.filter((item) => item.status !== 'complete');
   for (const gap of gaps) {
     out.push(`${gap.table}: ${gap.status} (${gap.reason})`);
+    if (gap.unreadable && !gap.reason.includes('could not be read')) out.push(`    ${gap.unreadable} record(s) with a field that could not be read: ${gap.unreadableFields.join(', ')}`);
     if (gap.unsupportedFields?.length) out.push(`    Unsupported fields: ${gap.unsupportedFields.join(', ')}`);
   }
   if (data.configuration.status !== 'complete') out.push(`Search configuration: ${data.configuration.reason}`);
@@ -21,9 +23,7 @@ export function renderCodeSearch(data) {
 
 export function codesearchCmd(wrap) {
   return {
-    command: 'codesearch [subcommand]',
-    aliases: ['codesearch'],
-    describe: 'Search code across ServiceNow artifacts with read-only GraphQL queries',
+    ...deferredFamilyDefinition('codesearch'),
     builder: (yargs) => yargs.command({
       command: 'search <term>',
       describe: 'Search code; Flow internals require separate jsn flows search',

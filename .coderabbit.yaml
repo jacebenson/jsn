@@ -1,0 +1,100 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review configuration for jsn.
+# The repository is public and MIT-licensed, so reviews run on the free plan.
+# Mechanical rules (portable ESM paths, console.log, wrap(handler), .only, CI
+# workflow contracts) live in ESLint and tests; keep CodeRabbit focused on
+# high-signal judgment calls.
+
+language: en-US
+
+reviews:
+  profile: quiet
+  high_level_summary: false
+  high_level_summary_in_walkthrough: false
+  review_status: false
+  review_details: false
+  poem: false
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_prs: false
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+
+  path_filters:
+    - "!package-lock.json"
+    - "!cli/node_modules/**"
+    - "!cli/package-lock.json"
+    - "!cli/scripts/acceptance/**"
+    - "!cli/test/acceptance/**"
+    - "!cli/test/fixtures/**"
+    - "!site/Gemfile.lock"
+    - "!site/tmp/**"
+    - "!site/static/**"
+    - "!site/docs/maintainers/**"
+    - "!**/_site/**"
+    - "!reports/mutation/**"
+    - "!.stryker-tmp/**"
+
+  path_instructions:
+    - path: "cli/src/**"
+      instructions: |
+        Node 24 ESM CLI (no build step, no TypeScript). Focus only on real bugs
+        and safety regressions that lint and tests may miss:
+        - Weakened instance, read-only, confirmation, or capture-context guards;
+          a rejected operation must never write.
+        - Bounded or capped reads presented as complete results without disclosing
+          the cap in output.
+        - Broken JSON envelopes, --get extraction, or exit codes.
+        - New parallel lists of command names or mutation paths outside
+          src/capabilities.js.
+
+    - path: "cli/test/**"
+      instructions: |
+        Flag only tests that read a personal profile/keyring/live instance without
+        explicit opt-in, or that loosen a safety guard assertion to pass.
+
+    - path: "site/**"
+      instructions: |
+        Flag only documentation claims (commands, flags, output shapes, exit codes)
+        that contradict the implementation in cli/src.
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: false
+    auto_pause_after_reviewed_commits: 2
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+      - "train/"
+      - "chore: release"
+    ignore_usernames:
+      - "github-actions[bot]"
+    labels:
+      - "!no-ai-review"
+    base_branches:
+      - "main"
+
+  tools:
+    eslint:
+      enabled: false
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+    rubocop:
+      enabled: false
+
+chat:
+  auto_reply: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "**/AGENTS.md"
