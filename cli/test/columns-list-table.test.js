@@ -116,9 +116,27 @@ describe('jsn columns list --table', () => {
     assert.deepEqual(out.data.pagination, { limit: 500, hasMore: true });
     const few = rows.slice(0, 6);
     const cut = await run({ table: 'incident', limit: 2 }, { rows: few });
-    assert.deepEqual([cut.listed.limit, cut.out.data.count, cut.out.data.pagination], [6, 2, { limit: 2, hasMore: true }]);
+    assert.deepEqual([cut.listed.limit, cut.out.data.count, cut.out.data.pagination], [1002, 2, { limit: 2, hasMore: true }]);
     const whole = await run({ table: 'incident', limit: 3 }, { rows: few });
     assert.deepEqual([whole.out.data.count, whole.out.data.pagination, whole.out.data.warnings], [3, undefined, undefined]);
+  });
+
+  it('keeps the most specific copy whatever the limit', async () => {
+    const rows = ['task', 'incident'].flatMap(name => Array.from({ length: 20 }, (_, i) => column(name, `f${i}`)));
+    const { out } = await run({ table: 'incident', limit: 3 }, { rows });
+    assert.deepEqual(out.data.records.map(r => [r.element, r.name]), [['f0', 'incident'], ['f1', 'incident'], ['f2', 'incident']]);
+  });
+
+  it('reads past a --limit above 500', async () => {
+    assert.equal((await run({ table: 'incident', limit: 700 })).listed.limit, 1402);
+  });
+
+  it('warns that no columns at all means an unreadable dictionary, unless a filter explains it', async () => {
+    const unreadable = async argv => ((await run({ table: 'incident', ...argv })).out.data.warnings || []).some(warning => /may not be able to read sys_dictionary/.test(warning));
+    assert.equal(await unreadable({}), true);
+    assert.equal(await unreadable({ query: 'mandatory=true' }), false);
+    assert.equal(await unreadable({ directOnly: true }), false);
+    assert.equal(((await run({})).out.data.warnings || []).length, 0);
   });
 
   it('keeps a user filter after the fixed table constraint', async () => {
@@ -129,7 +147,7 @@ describe('jsn columns list --table', () => {
   it('takes --direct-only as the exact table', async () => {
     const { listed, out } = await run({ table: 'incident', directOnly: true, limit: 50 });
     assert.equal(listed.query, 'name=incident^elementISNOTEMPTY^ORDERBYDESCsys_updated_on');
-    assert.equal(listed.limit, 51);
+    assert.equal(listed.limit, 501);
     assert.deepEqual(out.data.tables, ['incident']);
   });
 

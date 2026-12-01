@@ -184,7 +184,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit: limit > 0 ? (limit + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: q });
+          const params = recordListParams({ limit: limit > 0 ? (Math.max(limit, filter.limit || 0) + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: q });
           const read = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
           const rows = filter.select ? filter.select(read) : read;
           const truncated = rows.length > limit;
@@ -195,6 +195,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           const warnings = [
             ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
             ...(filter.warnings || []),
+            ...(records.length ? [] : filter.whenEmpty || []),
             ...(truncated ? [`Only the first ${limit} records are listed; raise --limit for the rest.`] : []),
             ...(diagnostics.warnings || []),
           ];

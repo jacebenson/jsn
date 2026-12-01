@@ -115,7 +115,8 @@ export const columnsCmd = (wrap) => {
         const filter = await inherited.listFilter(argv, app);
         if (!filter.data) return filter;
         const { tables } = filter.data;
-        return { ...filter, query: `${filter.query}^elementISNOTEMPTY`, limit: 500, fields: ['name', 'element'], copies: tables.length, select: rows => ownColumns(rows, tables) };
+        const whenEmpty = argv.query || argv.directOnly ? [] : [`No column of ${tables[0]} was returned. Every table has columns, so this account may not be able to read sys_dictionary.`];
+        return { ...filter, whenEmpty, query: `${filter.query}^elementISNOTEMPTY`, limit: 500, fields: ['name', 'element'], copies: tables.length, select: rows => ownColumns(rows, tables) };
       },
       // A reference displays as the target's label; a query needs its table name.
       listRow: record => ({ ...record, reference: raw(record.reference) }),
