@@ -166,6 +166,7 @@ const CONFIG_COMMANDS = [
   { name: 'setup', desc: 'Set up and manage instances (interactive: add, switch, remove, modify)' },
   { name: 'preferences', desc: 'Workflow preferences (operations, testing guidance, update-set naming)' },
   { name: 'auth', desc: 'Authentication (login, refresh, status)' },
+  { name: 'elevate', desc: 'Elevated roles such as security_admin (list, enable, disable)' },
   { name: 'updatesets', desc: 'Update sets (set, create, export)' },
   { name: 'scopes', desc: 'Application scopes' },
   { name: 'domains', desc: 'Domains (domain separation)' },

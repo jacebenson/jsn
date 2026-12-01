@@ -368,6 +368,7 @@ export function buildCLI() {
     .command(deferredFamily('app', wrap))
     .command(deferredFamily('scopes', wrap))
     .command(deferredFamily('domains', wrap))
+    .command(deferredFamily('elevate', wrap))
     // CORE
     .command(deferredFamily('incidents', wrap))
     .command(deferredFamily('changes', wrap))

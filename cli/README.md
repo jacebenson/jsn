@@ -607,6 +607,18 @@ Writes are not universally dry-run operations or confirmation prompts. Inspect e
 
 To run a command as another user, add `--impersonate <user_name or sys_id>`: `jsn records list --table incident --impersonate abel.tuter` shows what that user sees. It needs the admin or impersonator role and runs on a private session that is switched back and logged out afterwards. A record write as that user asks first in a terminal; elsewhere it runs only with `--impersonate-writes`, once your user has approved it, and the usual write guards still apply. Customization writes, `eval` and `rest` writes are refused under `--impersonate`.
 
+## Elevated roles
+
+ServiceNow holds `security_admin` and similar roles back until you elevate in your session. JSN reuses one session across commands, so it can do that too:
+
+```bash
+jsn elevate list                      # the roles you can elevate to, and which are on
+jsn elevate enable security_admin     # asks first; --yes after your user approves
+jsn elevate disable                   # turn every elevated role off
+```
+
+Every command on the profile is elevated, in any terminal, until `disable` or until the kept session lapses, at most ten minutes after `enable`. A browser-session (gck) profile shares its browser's elevation, until `disable` or that session ends. A profile whose session ends with each command (environment credentials, a supplied token, Bitwarden, an MFA sign-in) is refused. Elevation does not skip JSN's write guards.
+
 ## AI agents
 
 Inspect the bundled skill with `jsn skill show`, then use `jsn skill install` to select your agent or `jsn skill install --target hermes` for Hermes. Reinstall after upgrading JSN; reinstalling replaces recorded copies, including local edits. See [agent installation](https://jsn.jace.pro/docs/agents/).

@@ -295,6 +295,24 @@ OAuth refreshes the selected credential identity; Basic never
 renews. HTTP 401 is `auth_error` with status and recovery guidance, HTTP 403 is
 `forbidden` with ACL/role guidance. Neither exposes provider bodies.
 
+### Elevated roles
+
+Role elevation is state on the UI session, so `src/elevation.js` changes only a
+session a later command will use: the reused record must hold the cookies in
+this process, or the profile must be a captured browser session. Anything else
+is refused before the POST. What the user may elevate to, and what is on, comes
+from `elevated_role_dialog.do`; `sys_user_role` hides the `security_admin` row
+until the session is elevated. The form takes the whole set to hold, so the
+request is the current set plus or minus the named roles. It is submitted once,
+its redirect is not followed, and success means the dialog read back holds
+exactly that set. A missing or malformed dialog is an error, never an empty
+list. A role turned on renews the record for the full
+`SESSION_CACHE_TTL_SECONDS`; the cookies and token do not change, and asking
+for a role already on renews nothing, since that skips the prompt. `enable` and
+`disable` are operational mutations: refused on a read-only profile and under
+`--impersonate`, whose session is discarded. Elevation grants no exemption from
+any JSN guard.
+
 ## Authentication status
 
 A status report separates saved credential availability from live connection

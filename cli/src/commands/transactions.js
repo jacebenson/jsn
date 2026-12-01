@@ -162,7 +162,7 @@ export function killTransactionCmd(wrap) {
       .option('expect-transaction', { type: 'string', describe: 'Required with --yes: the transaction_id the preview showed' })
       .epilogue([
         'Kill is meant for background processes such as scheduled jobs, not for users\' requests.',
-        'It needs the admin role, and security_admin elevation when High Security Settings are on.',
+        'It needs the admin role, and security_admin elevation (jsn elevate enable security_admin) when High Security Settings are on.',
         'An uncancelable system transaction is refused unless --force, which sends Force Kill instead.',
         'Worker sessions are reused and repeat on every node, so --yes needs the transaction_id from the preview; the preview prints the command.',
         "jsn will not kill its own listing session. After sending, it re-reads the transactions up to 5 times, 2 seconds apart, and the cancellation log, and exits 1 unless the transaction has ended.",
