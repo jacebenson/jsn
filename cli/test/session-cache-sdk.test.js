@@ -203,6 +203,28 @@ test('reads sent together on a dead cached OAuth session share one fresh sign-in
   assert.equal(issued.get(client.oauthCookies), client.sessionUserToken, 'cookies and token belong to one session');
 });
 
+test('a dead cached session that cannot be removed is replaced by a fresh sign-in, not loaded again', async t => {
+  const store = memoryStore();
+  let signIns = 0;
+  t.mock.method(globalThis, 'fetch', async request => {
+    if (new URL(request.url).pathname === '/angular.do') {
+      signIns += 1;
+      return new Response('', { status: 401, headers: { 'Set-Cookie': 'JSESSIONID=fresh; Path=/', 'x-usertoken-response': 'token-fresh' } });
+    }
+    if (request.headers.get('Cookie') !== 'JSESSIONID=fresh') return new Response('', { status: 401 });
+    return new Response(JSON.stringify({ result: [{ user_name: 'alice' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  const provider = oauthProvider({ username: 'alice' });
+  const cache = cacheFor(store, provider, { authMethod: 'oauth' });
+  cache.save(provider.current, { cookies: 'JSESSIONID=stale', userToken: 'token-stale' });
+  store.deleteSession = () => { throw new Error('locked'); };
+  const recovery = { error: Object.assign(new Error('rejected'), { code: 'auth_error' }), async recover() { throw this.error; } };
+  const client = new SDKClient(base, provider, { sessionCache: cache, recovery, username: 'alice' });
+  const { result } = await client.request(`${base}/api/now/table/incident?sysparm_limit=1`);
+  assert.equal(result.length, 1);
+  assert.equal(signIns, 1);
+});
+
 test('a write answered with a login page is never replayed, even with a cached session', async t => {
   const store = memoryStore();
   const requests = [];

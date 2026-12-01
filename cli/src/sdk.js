@@ -462,8 +462,9 @@ export class SDKClient {
         if (fromCache) {
           // A cached session can be dead because the server ended it. A safe
           // operation may sign in again with the same stored credentials once.
+          // Removing the dead record is best effort, so do not load it back.
           this._invalidateSession();
-          const cookies = await this._warmSession();
+          const cookies = await this._warmSession({ fresh: true });
           if (!cookies || !this.sessionUserToken) {
             throw this._recoveryFailure('the cached session could not be replaced');
           }
@@ -1641,11 +1642,11 @@ export class SDKClient {
       'Use a browser-session (gck) profile: jsn auth login --browser');
   }
 
-  async _warmSession() {
+  async _warmSession({ fresh = false } = {}) {
     if (this._sessionFailure) throw this._sessionFailure;
     if (this.oauthCookies) return this.oauthCookies;
     if (!this._sessionPromise) {
-      this._sessionPromise = this._restoreOrInitializeSession().catch(error => {
+      this._sessionPromise = (fresh ? this._initializeSession() : this._restoreOrInitializeSession()).catch(error => {
         if (isTerminalAuthError(error)) this._sessionFailure = error;
         throw error;
       }).finally(() => {
