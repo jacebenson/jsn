@@ -56,8 +56,24 @@ describe('scripts that only declare a function', () => {
     assert.match(warning, /\(function executeRule\(current, previous\) \{ \.\.\. \}\)\(current, previous\);/);
   });
 
-  it('stays quiet for the functions the platform calls by name', () => {
-    for (const name of ['onBefore', 'onAfter', 'onAsync', 'onDisplay']) assert.deepEqual(businessRuleWarnings(rule(`function ${name}(current, previous) { gs.info('x'); }`, 'before')), []);
+  it('warns for onBefore and the like unless Execute function is on or unread', () => {
+    const off = { execute_function: 'false' };
+    for (const name of ['onBefore', 'onAfter', 'onAsync', 'onDisplay']) {
+      const script = `function ${name}(current, previous) { gs.info('x'); }`;
+      assert.match(businessRuleWarnings(rule(script, 'before', off))[0], new RegExp(`only declares ${name},`));
+      for (const extra of [{ execute_function: 'true' }, { execute_function: { value: 'true', display_value: 'true' } }, {}, { execute_function: '' }]) assert.deepEqual(businessRuleWarnings(rule(script, 'before', extra)), []);
+    }
+  });
+
+  it('warns for any other name even when Execute function is on', () => {
+    assert.match(businessRuleWarnings(rule("function stamp(current, previous) { gs.info('x'); }", 'before', { execute_function: 'true' }))[0], /only declares stamp,/);
+  });
+
+  it('warns both ways for an after rule that only declares onAfter', () => {
+    const [unsaved, uncalled, ...rest] = businessRuleWarnings(rule("function onAfter(current, previous) { current.setValue('description', 'x'); }", 'after', { execute_function: 'false' }));
+    assert.deepEqual(rest, []);
+    assert.match(unsaved, UNSAVED);
+    assert.match(uncalled, /only declares onAfter,/);
   });
 
   it('stays quiet when the script calls it, wraps it, or is a global rule', () => {

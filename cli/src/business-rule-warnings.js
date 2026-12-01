@@ -6,7 +6,7 @@ const LITERALS = /(?<=[(,=:!&|]\s*)\/(?!\*)(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\
 const SETS_CURRENT = /\bcurrent\s*(?:\.\s*\w+|\[[^\]]*\])\s*[-+*/]?=(?!=)|\bcurrent\s*\.\s*(?:\w+\s*\.\s*)?set(?:Display)?Value\s*\(/;
 const SAVES_CURRENT = /\bcurrent\s*\.\s*(?:update\w*|insert\w*)\s*\(/;
 const OWN_PARAMETERS = /(\bfunction\s*\w*|\}\s*\)?)\s*\(\s*current\s*,\s*previous\s*\)/g;
-// The platform still calls these by name; shipped rules rely on it.
+// Called by name only when the rule's Execute function (execute_function) is on, as it is on older shipped rules.
 const CALLED_BY_PLATFORM = /^on(?:Before|After|Async|Display)$/;
 
 // Names of the functions when the code declares functions and does nothing else.
@@ -35,7 +35,8 @@ export function businessRuleWarnings(record) {
     warnings.push(`This after rule sets a field on current without calling current.update(), so the value is not saved. To change the record being saved, make it a before rule: jsn rules update ${unwrapSysId(record)} -f when=before`);
   }
   const collection = raw(record?.collection), names = onlyDeclares(code);
-  if (collection && collection !== 'global' && names.length && !names.some(name => CALLED_BY_PLATFORM.test(name))) {
+  const calledByPlatform = raw(record?.execute_function) !== 'false' && names.some(name => CALLED_BY_PLATFORM.test(name));
+  if (collection && collection !== 'global' && names.length && !calledByPlatform) {
     warnings.push(`The script only declares ${names.join(', ')}, which the platform does not call, so this rule does nothing by itself. Run the code directly: (function executeRule(current, previous) { ... })(current, previous);`);
   }
   return warnings;
