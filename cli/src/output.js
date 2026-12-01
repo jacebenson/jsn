@@ -375,10 +375,10 @@ export class OutputWriter {
     // logic belongs in the command that owns the domain — output.js stays
     // generic. Other underscore-prefixed side-channel keys commands may
     // attach: `_context` ({instance_url, table} consumed by the record
-    // renderer), `_attachments`, `_variables`, `_choices`, `_variable_sets` (record card sections),
-    // `_methods`, `_functions`, `_connections`, `_import_rows` (read by scripts; the card skips them), plus
+    // renderer), `_attachments`, `_variables`, `_choices`, `_variable_sets` (record card sections), plus
     // `records`/`columns`/`table`/`relationships` for the generic table and
     // record views below.
+    // `_methods`, `_functions`, `_connections` and `_import_rows` are read by scripts; the card skips them.
     const hasFormatted = data && typeof data === 'object' && data._formatted;
 
     // Lines an onShow hook returned (restmessage, soapmessages, aliases, import show).
