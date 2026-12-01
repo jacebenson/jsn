@@ -108,7 +108,9 @@ test('records commands authenticate directly across methods and output modes wit
     env.JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE = '0';
     try {
       const result = await run(command('--json'), 1);
-      assert.match(result.stderr, /Existing plaintext credentials are preserved/);
+      const failure = JSON.parse(result.stdout);
+      assert.deepEqual([failure.ok, failure.code], [false, 'credential_storage_error']);
+      assert.match(failure.error, /Existing plaintext credentials are preserved/);
       assert.doesNotMatch(result.stderr, /Warning: plaintext/);
       assert.equal(requests.length, 0);
       assert.deepEqual(await fs.readFile(selectedFile), original);

@@ -318,7 +318,6 @@ export function scrapiCmd(wrap) {
               if (hits.length) break;
             }
             if (!hits.length) throw errUsageHint(`No REST API matches "${wanted}"${namespace ? ` in namespace ${namespace}` : ''}.`, `Run: jsn scrapi search ${JSON.stringify(wanted)}`);
-            // Not errAmbiguous: renderAppError drops its hint and its JSON envelope, which would hide the candidates.
             if (hits.length > 1) throw errUsageHint(`${hits.length} REST APIs match "${wanted}".`, `Did you mean one of: ${[...hits.slice(0, 10).map(h => `"${h.name}" --namespace ${h.namespace}`), ...(hits.length > 10 ? [`${hits.length - 10} more`] : [])].join(', ')}?`);
             const [{ namespace: ns, name: api }] = hits;
             const format = argv.yaml ? 'yaml' : 'json';
