@@ -73,6 +73,10 @@ describe('jsn columns list --table', () => {
     assert.equal(options.specs.limit.alias, 'l');
   });
 
+  it('says on the columns help page what list --table gives, where an agent looks first', () => {
+    assert.match(listCommand().describe, /--table, every column of that table, inherited ones and what each references/);
+  });
+
   it('lists the columns a table inherits, naming the table each is on', async () => {
     const { listed, out } = await run({ table: 'incident' }, { rows: [column('incident', 'caller_id', 'sys_user'), column('task', 'number')] });
     assert.equal(listed.query, 'nameINincident,task^elementISNOTEMPTY^ORDERBYDESCsys_updated_on');

@@ -128,7 +128,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
       .command({
         command: 'list',
         aliases: ['ls'],
-        describe: `List ${name}`,
+        describe: opts.listDescribe || `List ${name}`,
         builder: (y) => {
           const options = opts.listOptions ? opts.listOptions(recordOptions(y)) : recordOptions(y);
           const command = options

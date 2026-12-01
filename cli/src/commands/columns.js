@@ -103,6 +103,7 @@ export const columnsCmd = (wrap) => {
     wrap, { definition: deferredFamilyDefinition('columns'), singular: 'column', scopeValidation: true, help: fieldBehaviorHelp,
       resolveIdentifier: resolveColumn, identifierRequired: true, onShow: addChoices,
       showDescribe: 'Show a column by <table>.<column> or sys_id, with a choice field\'s choices',
+      listDescribe: 'List columns; with --table, every column of that table, inherited ones and what each references included',
       listLimit: { describe: 'Max records (default 50, or 500 with --table)' },
       listHelp: [
         'Every column of a table, with those it inherits and the table each reference points at: jsn columns list --table incident --json',
