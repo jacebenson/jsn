@@ -115,6 +115,49 @@ labels. Existing names, changed engines and missing/mismatched labels stop the
 operation. Stopping/removal failures preserve metadata and block MID-record
 cleanup rather than pretending teardown succeeded.
 
+## Run an ECC probe
+
+`midservers execute` sends the `Command` probe by default. `--topic` sends
+another probe, `--source` sets its target and each `--param` adds one parameter.
+Parameters are plain name and value pairs, so a probe that needs XML inside a
+parameter, such as JDBCProbe with its `work` query, cannot be sent this way:
+
+```sh
+jsn --profile pdi midservers execute worker1 --topic Powershell \
+  --source 10.0.0.5 --param script.ps1=@check.ps1 --skip-sensor
+jsn --profile pdi midservers execute worker1 --topic SSHCommand \
+  --source 10.0.0.6 --command 'uname -a' --json
+```
+
+JSN queues one `ecc_queue` output row for that MID and waits for its answer.
+There is no preview: the probe runs. `--param name=@file` reads the value from a
+file and keeps its line breaks; `@@` starts a value with a literal `@`. With `--topic`, `--command` is optional and fills
+the ECC Queue `name`, which holds 120 characters; the full text also goes in the
+payload as the `name` parameter, so `--param name=` is refused beside it. A blank
+topic or source or a bad parameter is refused before anything is queued.
+
+`--skip-sensor` adds `skip_sensor=true`, the parameter ServiceNow documents for
+[keeping discovery sensors off a probe's result](https://www.servicenow.com/docs/r/platform-administration/c_DirectJDBCProbe.html).
+It does not stop other business rules on `ecc_queue` that act on the topic, such
+as those for log collection, attachments and LDAP. Check the rules for the
+topic before testing one that writes.
+
+A probe failed when its results carry an `error`, or when the row does and no
+result came back. A topic the MID cannot run fails the output row itself, with no
+answer. JSN then exits 1 and names the failure. It also exits 1 when the
+answer has no payload or is in an attachment, which it does not read. When a result came
+back but the instance could not process it, for example `No sensors defined`, the
+command succeeds, shows the result and adds that error (`processing_error` in
+JSON). For other topics with no standard output it prints the raw payload.
+Parameters are stored in clear in `ecc_queue` and can be echoed in that payload,
+so never pass a secret. Stored `discovery_probes`
+definitions are not read; give their topic and parameters yourself.
+
+`Command`, `JavascriptProbe` and `Powershell` (against the MID's own host) and a
+topic the MID cannot run were checked on a live Windows MID Server (Australia).
+That instance has no Discovery, so a skipped sensor has not been seen. The other
+failures above were checked against a local test server.
+
 ## ECC queue backlog
 
 `midservers queue` answers "what is waiting for which MID?" without touching a
