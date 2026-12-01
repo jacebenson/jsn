@@ -1,0 +1,345 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import http from 'node:http';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import '../src/cli.js';
+import { listElevation, setElevation } from '../src/elevation.js';
+import { impersonationRefusal } from '../src/impersonation.js';
+import { isMutationCommand } from '../src/mutations.js';
+import { needsMutationContext } from '../src/mutation-context.js';
+import { SDKClient } from '../src/sdk.js';
+import { createSessionCache } from '../src/auth/session-cache.js';
+import { fakeKeyringEnv } from './helpers/fake-keyring.js';
+
+const BASE = 'https://fixture.invalid';
+const FORM_ID = 'b'.repeat(32);
+const CREDS = { auth_method: 'basic', username: 'admin', password: 'fixture-password' };
+
+const dialog = (roles, ck = 'ck-1') => `<html><form action="ui_page.do"><input name="sysparm_ck" value="other"></input></form>
+<form action="ui_page_process.do?sys_id=${FORM_ID}" name="form.x" method="POST"><input name="sysparm_ck" id="sysparm_ck" type="hidden" value="${ck}"></input>
+${Object.entries(roles).map(([name, on]) => `<input class="role_input checkbox" type="checkbox" name="elevated_role" id="${name}" ${on ? 'checked="checked" ' : ''}value="${name}"></input>`).join('\n')}
+<input type="HIDDEN" name="sys_action" value="none"></form></html>`;
+
+// A fixture instance behind the real SDK: every request is recorded, and the
+// POST applies the submitted set the way the platform's processor does.
+function fixture(t, { roles = { security_admin: false, workspace_list_admin: false }, page, post, keep = true, creds = CREDS } = {}) {
+  const state = { ...roles };
+  const requests = [];
+  let record = keep ? undefined : null;
+  let saves = 0;
+  const store = {
+    loadSession: () => record || null,
+    saveSession: (_i, _u, _p, _m, value) => { if (!keep) return null; saves++; record = value; return 'secure'; },
+    deleteSession: () => { record = null; },
+  };
+  const sdk = new SDKClient(BASE, { getCredentials: async () => creds }, {
+    timeout: 500, sessionCache: createSessionCache({ store, instance: BASE, username: 'admin', profileName: 'p', authMethod: creds.auth_method }),
+  });
+  t.mock.method(globalThis, 'fetch', async input => {
+    const req = input instanceof Request ? input : new Request(input);
+    const url = new URL(req.url);
+    const body = req.method === 'POST' ? await req.text() : '';
+    const entry = { method: req.method, path: url.pathname, form: url.searchParams.get('sys_id'), body: new URLSearchParams(body),
+      cookie: req.headers.get('cookie'), token: req.headers.get('x-usertoken'), authorization: req.headers.get('authorization') };
+    requests.push(entry);
+    if (url.pathname === '/angular.do') {
+      return new Response(JSON.stringify({ status: 'success', session_token: 'user-token' }), { headers: { 'content-type': 'application/json', 'set-cookie': 'JSESSIONID=s1; Path=/' } });
+    }
+    if (url.pathname === '/elevated_role_dialog.do') {
+      const custom = page?.(requests.filter(r => r.path === '/elevated_role_dialog.do').length, state);
+      return custom || new Response(dialog(state), { headers: { 'content-type': 'text/html' } });
+    }
+    if (url.pathname === '/ui_page_process.do') {
+      const custom = await post?.(entry, state);
+      if (custom) return custom;
+      const wanted = new Set((entry.body.get('elevated_roles') || '').split(','));
+      for (const name of Object.keys(state)) state[name] = wanted.has(name);
+      return new Response(null, { status: 302, headers: { location: `${BASE}/nav_to.do?uri=` } });
+    }
+    throw new Error(`Unexpected request ${req.url}`);
+  });
+  const posts = () => requests.filter(r => r.path === '/ui_page_process.do');
+  return { sdk, state, requests, posts, saves: () => saves, record: () => record };
+}
+const yes = async () => true;
+
+test('list reads the dialog and changes nothing', async t => {
+  const f = fixture(t, { roles: { security_admin: true, workspace_list_admin: false } });
+  assert.deepEqual(await listElevation(f.sdk), {
+    session: 'kept',
+    roles: [{ name: 'security_admin', elevated: true }, { name: 'workspace_list_admin', elevated: false }],
+  });
+  assert.equal(f.posts().length, 0);
+});
+
+test('list says so when no role is available, and when the session is not kept', async t => {
+  assert.deepEqual(await listElevation(fixture(t, { roles: {}, keep: false }).sdk), { session: 'per_command', roles: [] });
+});
+
+test('enable sends the whole wanted set on the kept session, reads it back and renews the record', async t => {
+  const f = fixture(t, { roles: { security_admin: false, workspace_list_admin: true } });
+  const asked = [];
+  const before = Date.now();
+  const result = await setElevation(f.sdk, { enable: ['security_admin'], confirm: async names => { asked.push(names); return true; } });
+  assert.deepEqual(asked, [['security_admin']], 'the prompt names only what would be turned on');
+  const [post] = f.posts();
+  assert.equal(f.posts().length, 1);
+  assert.equal(post.form, FORM_ID);
+  assert.deepEqual([...post.body], [['sysparm_ck', 'ck-1'], ['elevated_roles', 'security_admin,workspace_list_admin'], ['gsft_main_url', ''], ['sys_action', 'none']]);
+  assert.equal(post.cookie, 'JSESSIONID=s1');
+  assert.equal(post.token, 'user-token');
+  assert.equal(post.authorization, null, 'a per-request credential would open another session');
+  assert.deepEqual(result.changed, ['security_admin']);
+  assert.deepEqual(result.roles, [{ name: 'security_admin', elevated: true }, { name: 'workspace_list_admin', elevated: true }]);
+  assert.equal(f.saves(), 2, 'the sign-in saved once and elevation renewed it');
+  assert.ok(Date.parse(result.kept_until) >= before + 600_000);
+  assert.equal(f.requests.at(-1).path, '/elevated_role_dialog.do', 'the state is read back after the write');
+});
+
+test('enable a role that is already on sends nothing and asks nothing', async t => {
+  const f = fixture(t, { roles: { security_admin: true } });
+  const result = await setElevation(f.sdk, { enable: ['security_admin'], confirm: async () => assert.fail('asked') });
+  assert.deepEqual(result.changed, []);
+  assert.equal(f.posts().length, 0);
+});
+
+test('disable turns off one role or all of them, without asking', async t => {
+  const one = fixture(t, { roles: { security_admin: true, workspace_list_admin: true } });
+  const result = await setElevation(one.sdk, { disable: ['security_admin'] });
+  assert.equal(one.posts()[0].body.get('elevated_roles'), 'workspace_list_admin');
+  assert.deepEqual(result.changed, ['security_admin']);
+  t.mock.restoreAll();
+  const all = fixture(t, { roles: { security_admin: true, workspace_list_admin: true } });
+  await setElevation(all.sdk, { disable: [] });
+  assert.equal(all.posts()[0].body.get('elevated_roles'), '');
+  t.mock.restoreAll();
+  const none = fixture(t);
+  assert.deepEqual((await setElevation(none.sdk, { disable: [] })).changed, []);
+  assert.equal(none.posts().length, 0);
+});
+
+test('an unavailable role, no available role and a declined prompt send nothing', async t => {
+  for (const [options, roles, expected] of [
+    [{ enable: ['security_admin', 'nope'] }, undefined, /"nope".*security_admin, workspace_list_admin/],
+    [{ disable: ['nope'] }, undefined, /"nope"/],
+    [{ enable: ['security_admin'] }, {}, /no role this user can elevate to/i],
+    [{ enable: ['security_admin'], confirm: async () => false }, undefined, /cancelled/],
+  ]) {
+    const f = fixture(t, { roles });
+    await assert.rejects(setElevation(f.sdk, { confirm: yes, ...options }), error => error.code === 'usage_error' && expected.test(error.message));
+    assert.equal(f.posts().length, 0);
+    t.mock.restoreAll();
+  }
+});
+
+test('a session that ends with the command is refused before anything is sent', async t => {
+  for (const [name, options] of [
+    ['a store that cannot save', { keep: false }],
+    ['environment credentials', { creds: { ...CREDS, auth_source: 'env_basic' } }],
+  ]) {
+    const f = fixture(t, options);
+    await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: async () => assert.fail('asked') }),
+      error => error.code === 'usage_error' && /ends with the command/.test(error.message), name);
+    assert.equal(f.posts().length, 0, name);
+    t.mock.restoreAll();
+  }
+});
+
+test('an MFA session and header-only OAuth are not kept', async t => {
+  const f = fixture(t);
+  await f.sdk._warmSession();
+  f.sdk.sessionCache.clear(); // what an MFA sign-in leaves: cookies in this process, no record
+  await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: yes }), /ends with the command/);
+  assert.equal(f.posts().length, 0);
+  t.mock.restoreAll();
+
+  const previous = process.env.JSN_ALWAYS_WARM_SESSION;
+  t.after(() => { if (previous === undefined) delete process.env.JSN_ALWAYS_WARM_SESSION; else process.env.JSN_ALWAYS_WARM_SESSION = previous; });
+  process.env.JSN_ALWAYS_WARM_SESSION = '0';
+  const oauth = fixture(t, { creds: { auth_method: 'oauth', access_token: 'a', refresh_token: 'r' } });
+  oauth.sdk._restoreOrInitializeSession = async () => {
+    oauth.sdk.oauthCookies = 'JSESSIONID=s1'; oauth.sdk.sessionUserToken = 'user-token';
+    oauth.sdk._persistSession({ auth_method: 'oauth', access_token: 'a', refresh_token: 'r' }, 'JSESSIONID=s1');
+    return 'JSESSIONID=s1';
+  };
+  await assert.rejects(setElevation(oauth.sdk, { enable: ['security_admin'], confirm: yes }), /ends with the command/);
+  assert.equal(oauth.posts().length, 0);
+});
+
+test('a captured browser session is elevated as it is, with no kept_until', async t => {
+  const f = fixture(t, { creds: { auth_method: 'gck', access_token: 'browser-token', cookies: 'JSESSIONID=browser' }, keep: false });
+  const result = await setElevation(f.sdk, { enable: ['security_admin'], confirm: yes });
+  assert.equal(result.session, 'browser');
+  assert.equal(result.kept_until, undefined);
+  assert.equal(f.posts()[0].cookie, 'JSESSIONID=browser');
+  assert.equal(f.posts()[0].token, 'browser-token');
+});
+
+test('a missing, denied or malformed dialog is an error, never an empty list', async t => {
+  for (const [page, expected] of [
+    [() => new Response('<html>hello</html>'), /elevation dialog/],
+    [() => new Response(`<form action="ui_page_process.do?sys_id=${FORM_ID}"></form>`), /elevation dialog/],
+    [() => new Response(dialog({ security_admin: false }).replace('value="security_admin"', '')), /elevation dialog/],
+    [() => new Response(dialog({ security_admin: false }).replace('</form></html>', '')), /elevation dialog/],
+    [() => new Response('denied', { status: 403 }), /403/],
+  ]) {
+    const f = fixture(t, { page });
+    await assert.rejects(listElevation(f.sdk), expected);
+    await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: yes }), expected);
+    assert.equal(f.posts().length, 0);
+    t.mock.restoreAll();
+  }
+});
+
+test('a write the instance accepted but did not apply is a failure', async t => {
+  const f = fixture(t, { post: () => new Response(null, { status: 302, headers: { location: `${BASE}/nav_to.do?uri=` } }) });
+  await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: yes }),
+    error => error.code === 'api_error' && /did not take effect/.test(error.message));
+  assert.equal(f.posts().length, 1, 'never resubmitted');
+});
+
+test('a refused write is reported by status and never resubmitted', async t => {
+  for (const [status, code] of [[401, 'auth_error'], [403, 'forbidden'], [500, 'api_error']]) {
+    const f = fixture(t, { post: () => new Response('no', { status }) });
+    await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: yes }), error => error.code === code);
+    assert.equal(f.posts().length, 1);
+    t.mock.restoreAll();
+  }
+});
+
+test('an unread outcome says the session may have changed', async t => {
+  const lost = fixture(t, { post: () => { throw new TypeError('fetch failed'); } });
+  await assert.rejects(setElevation(lost.sdk, { enable: ['security_admin'], confirm: yes }), /may have changed.*jsn elevate list/s);
+  t.mock.restoreAll();
+  const unread = fixture(t, { page: call => call > 1 ? new Response('oops', { status: 500 }) : null });
+  await assert.rejects(setElevation(unread.sdk, { enable: ['security_admin'], confirm: yes }), /may have changed.*jsn elevate list/s);
+  assert.equal(unread.posts().length, 1);
+});
+
+test('enable and disable are guarded session changes; list is a read', () => {
+  assert.equal(isMutationCommand({ _: ['elevate', 'enable'] }), true);
+  assert.equal(isMutationCommand({ _: ['elevate', 'disable'] }), true);
+  assert.equal(isMutationCommand({ _: ['elevate', 'list'] }), false);
+  assert.equal(needsMutationContext({ _: ['elevate', 'enable'] }), false, 'elevation is not captured in an update set');
+  for (const sub of ['list', 'enable', 'disable']) assert.match(impersonationRefusal({ _: ['elevate', sub], impersonate: 'abel.tuter' }) || '', /would not run as that user/);
+});
+
+// The whole point is that a later process is elevated, so it is proved across processes.
+const execute = promisify(execFile);
+const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+const credentialStore = new URL('../src/auth/credential-store.js', import.meta.url).href;
+const portableKeyring = ['--import', new URL('./helpers/portable-keyring.js', import.meta.url).href];
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_|JSN_)/.test(key)));
+
+async function instance() {
+  const sessions = new Map();
+  const requests = [];
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://fixture.invalid');
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = new URLSearchParams(Buffer.concat(chunks).toString());
+    const id = /JSESSIONID=(s\d+)/.exec(request.headers.cookie || '')?.[1];
+    const session = sessions.get(id);
+    requests.push({ method: request.method, path: url.pathname, id });
+    const json = value => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(value)); };
+    if (url.pathname === '/angular.do') {
+      const next = `s${sessions.size + 1}`;
+      sessions.set(next, { security_admin: false });
+      response.writeHead(200, { 'content-type': 'application/json', 'set-cookie': `JSESSIONID=${next}; Path=/`, 'x-usertoken-response': `token-${next}` });
+      return response.end(JSON.stringify({ status: 'success', session_token: `token-${next}` }));
+    }
+    if (!session) { response.writeHead(401); return response.end('{}'); }
+    if (url.pathname === '/elevated_role_dialog.do') { response.writeHead(200, { 'content-type': 'text/html' }); return response.end(dialog(session)); }
+    if (url.pathname === '/ui_page_process.do') {
+      session.security_admin = body.get('elevated_roles').split(',').includes('security_admin');
+      response.writeHead(302, { location: '/nav_to.do?uri=' }); return response.end();
+    }
+    if (url.pathname === '/api/now/table/sys_user_role') return json({ result: session.security_admin ? [{ sys_id: 'a'.repeat(32), name: 'security_admin' }] : [] });
+    if (url.pathname === '/api/now/table/sys_user') return json({ result: [{ sys_id: 'c'.repeat(32), user_name: 'admin', name: 'Admin' }] });
+    json({ result: [] });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, requests, url: `http://127.0.0.1:${server.address().port}`, posts: () => requests.filter(r => r.path === '/ui_page_process.do').length };
+}
+
+async function withCLI(run, { profile = {} } = {}) {
+  const fake = await instance();
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'jsn-elevate-')));
+  try {
+    const keyring = fakeKeyringEnv(root);
+    fs.mkdirSync(path.join(root, 'servicenow'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'servicenow/config.json'), JSON.stringify({
+      instance_url: fake.url, default_profile: 'fixture',
+      profiles: { fixture: { instance_url: fake.url, username: 'admin', auth_method: 'basic', ...profile } },
+    }));
+    execFileSync(process.execPath, [...portableKeyring, '--input-type=module', '-e',
+      `import { saveCredentials } from ${JSON.stringify(credentialStore)}; saveCredentials(${JSON.stringify(fake.url)}, ${JSON.stringify(CREDS)}, 'admin');`],
+    { cwd: root, env: { ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, ...keyring }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 });
+    const jsn = async (args, env = {}) => {
+      try {
+        const { stdout, stderr } = await execute(process.execPath, [...portableKeyring, cli, ...args], {
+          cwd: root, encoding: 'utf8', timeout: 30000,
+          env: { ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: path.join(root, 'cache'),
+            JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', ...keyring, ...env },
+        });
+        return { code: 0, stdout, stderr };
+      } catch (error) { return { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
+    };
+    await run({ ...fake, jsn });
+  } finally {
+    fake.server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+const readRole = jsn => jsn(['records', 'list', '--table', 'sys_user_role', '--query', 'name=security_admin', '--json']).then(r => JSON.parse(r.stdout).data);
+const rows = data => Array.isArray(data) ? data : data.records;
+
+test('spawned CLI: a role enabled by one command is held by the next and gone after disable', async () => {
+  await withCLI(async ({ jsn, posts }) => {
+    assert.equal(rows(await readRole(jsn)).length, 0);
+    const unconfirmed = await jsn(['elevate', 'enable', 'security_admin', '--json']);
+    assert.notEqual(unconfirmed.code, 0);
+    assert.match(unconfirmed.stdout + unconfirmed.stderr, /confirmation_required/);
+    assert.match(unconfirmed.stdout + unconfirmed.stderr, /elevate enable security_admin/);
+    assert.equal(posts(), 0, 'nothing is sent without approval');
+
+    const enabled = await jsn(['elevate', 'enable', 'security_admin', '--yes', '--json']);
+    assert.equal(enabled.code, 0, enabled.stdout + enabled.stderr);
+    const { data } = JSON.parse(enabled.stdout);
+    assert.deepEqual(data.changed, ['security_admin']);
+    assert.ok(data.kept_until);
+    assert.ok(!/ck-1|token-s1|JSESSIONID/.test(enabled.stdout), 'session secrets are never printed');
+    assert.equal(rows(await readRole(jsn)).length, 1, 'a second process reads with the elevated session');
+    const human = await jsn(['elevate', 'list', '--format', 'styled']);
+    assert.match(human.stdout, /security_admin\s+on/);
+
+    assert.equal((await jsn(['elevate', 'disable', '--json'])).code, 0);
+    assert.equal(rows(await readRole(jsn)).length, 0);
+  });
+});
+
+test('spawned CLI: no kept session, a read-only profile, --impersonate and unknown options send nothing', async () => {
+  await withCLI(async ({ jsn, posts }) => {
+    const uncached = await jsn(['elevate', 'enable', 'security_admin', '--yes', '--json'], { JSN_NO_SESSION_CACHE: '1' });
+    assert.notEqual(uncached.code, 0);
+    assert.match(uncached.stdout + uncached.stderr, /ends with the command/);
+    assert.notEqual((await jsn(['elevate', 'enable', 'security_admin', '--yes', '--impersonate', 'abel.tuter'])).code, 0);
+    assert.notEqual((await jsn(['elevate', 'enable', 'security_admin', '--yes', '--bogus'])).code, 0);
+    assert.notEqual((await jsn(['elevate', 'enable', '--yes'])).code, 0);
+    assert.equal(posts(), 0);
+  });
+  await withCLI(async ({ jsn, posts }) => {
+    const refused = await jsn(['elevate', 'enable', 'security_admin', '--yes', '--json']);
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.stdout + refused.stderr, /read-only/i);
+    assert.equal(posts(), 0);
+  }, { profile: { read_only: true } });
+});

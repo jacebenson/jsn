@@ -632,6 +632,20 @@ const deferredFamilies = {
     },
     module: "./commands/domains.js", exportName: "domainsCmd",
   },
+  "elevate": {
+    definition: {
+      command: "elevate [subcommand]",
+      describe: "Elevated roles such as security_admin, in this profile's session",
+    },
+    capabilities: {
+      mutationContext: "operational",
+      mutationSubcommands: ["enable", "disable"],
+      operations: { enable: "update", disable: "update" },
+      // --impersonate runs on a private session that is discarded afterwards.
+      noImpersonateSubcommands: [""],
+    },
+    module: "./commands/elevate.js", exportName: "elevateCmd",
+  },
   "eval": {
     definition: {
       command: "eval",

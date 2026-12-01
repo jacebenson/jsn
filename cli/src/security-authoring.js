@@ -17,7 +17,10 @@ export function elevationHint(authMethod) {
   if (!authMethod) return '';
   const method = String(authMethod).toLowerCase();
   if (authMethodCarriesSession(method)) {
-    return 'Role elevation (for example security_admin) belongs to the browser session, so JSN only inherits elevation that was active in the exact session you captured. Elevate in ServiceNow, then recapture that session with jsn auth login --gck.';
+    return 'Role elevation (for example security_admin) belongs to the captured browser session. See what it holds with jsn elevate list; if this write needs an elevated role, ask your user, then run jsn elevate enable <role>.';
+  }
+  if (['basic', 'oauth'].includes(method)) {
+    return `Role elevation (for example security_admin) is session state held by the instance, not part of the ${method} credential JSN sends. See what this profile's session holds with jsn elevate list; if this write needs an elevated role, ask your user, then run jsn elevate enable <role>.`;
   }
   return `Role elevation (for example security_admin) is session state held by the instance, not part of the ${method} credential JSN sends, so JSN cannot carry it. Elevate in the browser and capture that session with jsn auth login --gck, or confirm the write in ServiceNow.`;
 }

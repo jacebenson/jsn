@@ -235,6 +235,9 @@
     "disable": {
       "why": "audit disable mirrors audit enable; delete would suggest removing the table, and update would hide the switch from a read-only profile's blocked paths."
     },
+    "elevate": {
+      "why": "elevate is the platform's own name (Elevate role) for session state: roles edits role records, userroles grants a role for good, and auth manages credentials, none of which says the change ends with the session."
+    },
     "enable": {
       "why": "audit enable is the state-changing counterpart of the audit read; list/show only read saved evidence, and update would hide which table attribute changes."
     },
@@ -331,7 +334,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 504,
+    "total": 507,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -366,6 +369,7 @@
       "docs": 6,
       "document": 1,
       "domains": 8,
+      "elevate": 3,
       "email": 7,
       "eval": 1,
       "events": 4,

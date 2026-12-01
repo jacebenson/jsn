@@ -881,6 +881,22 @@ proved to be authenticated before it can be cached. `--impersonate` keeps using
 its own private, non-persistent session and clears the real profile's cache when
 its logout ends.
 
+That kept session can hold an elevated role such as `security_admin`.
+`jsn elevate list` shows the roles the user may elevate to and which are on,
+`jsn elevate enable <role>` turns one on, and `jsn elevate disable` turns every
+one off, or only those named. `enable` asks first, or needs `--yes` elsewhere,
+because every command on the profile is then elevated, in every terminal, until
+the kept session ends. `enable` renews it, so that is ten minutes unless
+`disable`, a new sign-in, a token refresh or an `--impersonate` run comes first.
+JSN submits the platform's own Elevate role form and reads the session back; a
+change that did not apply is an error. A profile whose session ends with the
+command is refused, since the role would be gone before the next one:
+environment credentials, supplied tokens, `bitwarden` profiles, MFA sign-ins,
+`JSN_NO_SESSION_CACHE=1`, and OAuth with `JSN_ALWAYS_WARM_SESSION=0`. A
+browser-session (`gck`) profile elevates the browser's own session, until it is
+disabled or ends. A session JSN stops using stays elevated on the instance until
+its idle timeout, so run `disable` rather than waiting.
+
 The session is a live credential. With the default keyring it is stored in the
 OS keyring under a separate namespace (`servicenow-cli-session` on Linux and
 macOS; a colon-bearing vault target on Windows, which no sanitized credential
