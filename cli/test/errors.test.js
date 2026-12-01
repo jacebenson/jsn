@@ -58,6 +58,14 @@ describe('codes with no branch of their own', () => {
     }
   });
 
+  it('leave a numeric code, which is no jsn code, on stderr', async () => {
+    const { renderAppError } = await import('../src/errors.js');
+    const error = new DOMException('timed out', 'TimeoutError');
+    assert.strictEqual(error.code, 23);
+    assert.deepStrictEqual(renderAppError(error, { app: { output: { effectiveFormat: () => 'json' } } }),
+      { stream: 'stderr', text: 'Error: timed out\n', exitCode: 1 });
+  });
+
   it('leave system_error on stderr at exit 3 in JSON mode', async () => {
     const { renderAppError } = await import('../src/errors.js');
     assert.deepStrictEqual(renderAppError({ code: 'system_error', message: 'boom', hint: 'h' }, { app: { output: { effectiveFormat: () => 'json' } } }),

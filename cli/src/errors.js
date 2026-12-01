@@ -337,7 +337,7 @@ export function isErrorCode(err, code) {
  *                                (machine consumers), else stderr + hint
  *   any other code         → 1   JSON envelope on stdout in JSON mode, else
  *                                stderr "Error: …" + hint
- *   no code                → 1   stderr, "Error: …"
+ *   no string code         → 1   stderr, "Error: …"
  *
  * The JSON envelope is the SAME shape for every failure that a machine
  * consumer can hit — guardError(), the mutation middleware, parse-time
@@ -445,8 +445,8 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
     return { stream: 'stderr', text: `Error (system): ${err.message}\n`, exitCode: 3 };
   }
 
-  // A codeless Error (an unexpected throw) has no code or hint to carry, so it stays on stderr.
-  if (err.code && resolveJsonMode(app, argv) && app) {
+  // Only string codes are the contract: a plain Error, or a numeric code (DOMException, a child's exit), stays on stderr.
+  if (typeof err.code === 'string' && resolveJsonMode(app, argv) && app) {
     return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
   }
   let text = `Error: ${err.message}\n`;
