@@ -20,7 +20,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList,
-  resolveFieldsParam, assertSafeExactMatch, confirmDelete,
+  resolveFieldsParam, assertSafeExactMatch, confirmDelete, lookaheadLimit, cutList,
 } from '../helpers.js';
 import { errUsage, errUsageHint, errNotFound } from '../errors.js';
 
@@ -253,19 +253,20 @@ export function approvalsCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (query) params.set('sysparm_query', query);
-            const records = await app.sdk.list('sysapproval_approver', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sysapproval_approver', params), argv.limit);
             app.ok({
               table: 'sysapproval_approver',
               count: records.length,
               columns,
+              ...cut,
               records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} approval(s)` });
+            }, { summary: `${records.length} approval(s)${more}` });
           }),
         })
         .command({

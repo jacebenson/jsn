@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExactMatch } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExactMatch, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { requireCurrentUserSysId, setCurrentApplication } from '../context.js';
 import { unwrapSysId } from '../resolve-record.js';
@@ -132,19 +132,20 @@ export function scopesCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = argv.query ? argv.query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
             params.set('sysparm_query', q);
-            const records = await app.sdk.list('sys_scope', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_scope', params), argv.limit);
             app.ok({
               table: 'sys_scope',
               count: records.length,
               columns,
+              ...cut,
               records: records.map(r => formatRecordForDisplay(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} scope(s)` });
+            }, { summary: `${records.length} scope(s)${more}` });
           }),
         })
         .command({

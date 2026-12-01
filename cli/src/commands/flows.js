@@ -3,7 +3,7 @@ import { searchFlows, formatFlowSearch, searchFlowNames, formatFlowNameSearch } 
 import fs from 'node:fs';
 import { prepareFlowClone, cloneFlow } from '../flow-clone.js';
 import { canUsePicker } from '../helpers.js';
-import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList } from '../helpers.js';
+import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { showFlowExecution, formatFlowExecution } from '../flow-execution.js';
 import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
 import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts, formatFlowContextSummary, aggregateFlowContextMappings, mergeFlowContextStats, buildFlowContextQuery } from '../flow-context.js';
@@ -220,19 +220,20 @@ export function flowsCmd(wrap) {
 
             // Text/table fallback
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = argv.query ? argv.query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
             params.set('sysparm_query', q);
-            const records = await app.sdk.list('sys_hub_flow', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_hub_flow', params), argv.limit);
             app.ok({
               table: 'sys_hub_flow',
               count: records.length,
               columns,
+              ...cut,
               records: records.map(r => formatRecordForDisplay(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} flow(s)` });
+            }, { summary: `${records.length} flow(s)${more}` });
           }),
         })
         .command({

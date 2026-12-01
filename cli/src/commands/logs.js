@@ -1,6 +1,6 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 
-import { formatRecordForDisplay, interactiveList, getStringField, quoteShellArg } from '../helpers.js';
+import { formatRecordForDisplay, interactiveList, getStringField, quoteShellArg, lookaheadLimit, cutList } from '../helpers.js';
 import { CodeNetwork, errUsage } from '../errors.js';
 import { createLogFollower } from '../log-follow.js';
 
@@ -120,24 +120,26 @@ export function logsCmd(wrap) {
 
             // Fall back to text/table
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = query ? query + '^ORDERBYDESCsys_created_on' : 'ORDERBYDESCsys_created_on';
             params.set('sysparm_query', q);
-            let records;
+            let rows;
             try {
-              records = await app.sdk.list('syslog', params);
+              rows = await app.sdk.list('syslog', params);
             } catch (error) {
               throw addTimeoutSinceHint(error, argv);
             }
+            const { records, cut, more } = cutList(rows, argv.limit);
             app.ok({
               table: 'syslog',
               count: records.length,
               columns,
+              ...cut,
               records: records.map(r => formatRecordForDisplay(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} log entry(s)` });
+            }, { summary: `${records.length} log entry(s)${more}` });
           }),
         })
         .command({

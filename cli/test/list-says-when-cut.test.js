@@ -14,6 +14,19 @@ import { usersCmd } from '../src/commands/users.js';
 import { groupsCmd } from '../src/commands/groups.js';
 import { groupMembersCmd } from '../src/commands/groupmembers.js';
 import { groupRolesCmd } from '../src/commands/grouproles.js';
+import { approvalsCmd } from '../src/commands/approvals.js';
+import { atfCmd } from '../src/commands/atf.js';
+import { catalogCmd } from '../src/commands/catalog.js';
+import { decisiontablesCmd } from '../src/commands/decisiontables.js';
+import { domainsCmd } from '../src/commands/domains.js';
+import { flowsCmd } from '../src/commands/flows.js';
+import { formsCmd } from '../src/commands/forms.js';
+import { listsCmd } from '../src/commands/lists.js';
+import { logsCmd } from '../src/commands/logs.js';
+import { midserversCmd } from '../src/commands/midservers.js';
+import { scopesCmd } from '../src/commands/scopes.js';
+import { scrapiCmd } from '../src/commands/scrapi.js';
+import { updateSetsCmd } from '../src/commands/updatesets.js';
 import { OutputWriter } from '../src/output.js';
 
 const FAMILIES = [
@@ -27,19 +40,34 @@ const FAMILIES = [
   ['groups', groupsCmd, 'sys_user_group', 'group(s)'],
   ['groupmembers', groupMembersCmd, 'sys_user_grmember', 'group member(s)'],
   ['grouproles', groupRolesCmd, 'sys_group_has_role', 'group role(s)'],
+  ['approvals', approvalsCmd, 'sysapproval_approver', 'approval(s)'],
+  ['atf', atfCmd, 'sys_atf_test', 'record(s)'],
+  ['atf suites', atfCmd, 'sys_atf_test_suite', 'record(s)'],
+  ['catalogitems', catalogCmd, 'sc_cat_item', 'catalog item(s)'],
+  ['decisiontables', decisiontablesCmd, 'sys_decision', 'decision table(s)'],
+  // domains first asks whether the domain table is there.
+  ['domains', domainsCmd, 'domain', 'domain(s)', {}, ['1']],
+  ['flows', flowsCmd, 'sys_hub_flow', 'flow(s)'],
+  ['forms', formsCmd, 'sys_ui_form', 'form(s) for incident', { table: 'incident' }],
+  ['lists', listsCmd, 'sys_ui_list', 'list view(s) for incident', { table: 'incident' }],
+  ['logs', logsCmd, 'syslog', 'log entry(s)'],
+  ['midservers', midserversCmd, 'ecc_agent', 'MID Server(s)'],
+  ['scopes', scopesCmd, 'sys_scope', 'scope(s)'],
+  ['scrapi', scrapiCmd, 'sys_ws_operation', 'operation(s)'],
+  ['updatesets', updateSetsCmd, 'sys_update_set', 'update set(s)'],
   // notifications list has its own paging.
   ...recordProfiles().filter(profile => (profile.kind || 'dev') === 'dev' && profile.name !== 'notifications')
     .map(profile => [profile.name, wrap => buildProfileCommand(profile.name, wrap), profile.table]),
 ];
 
-const rows = count => Array.from({ length: count }, (_, index) => ({ sys_id: String(index).repeat(32), name: `r${index}`, element: `r${index}` }));
+const rows = count => Array.from({ length: count }, (_, index) => ({ sys_id: String(index).repeat(32), name: `r${index}`, element: `r${index}`, test: `t${index}` }));
 
-async function list(build, argv, available) {
+async function list(build, argv, available, subcommand = 'list') {
   const commands = [];
   const y = { option: () => y, positional: () => y, epilogue: () => y, command(definition) { commands.push(definition); return y; } };
   build(handler => handler).builder(y);
   const out = { limits: [], tables: [] };
-  await commands.find(command => command.command === 'list').handler({ columns: 'name', ...argv }, {
+  await commands.find(command => command.command.split(' ')[0] === subcommand).handler({ columns: 'name', ...argv }, {
     sdk: {
       list: async (table, params) => {
         out.tables.push(table);
@@ -65,10 +93,11 @@ function written(format, { data, meta }) {
 }
 
 describe('a list cut by --limit', () => {
-  for (const [name, build, table, noun = `${name}(s)`] of FAMILIES) {
-    it(`jsn ${name} list says more ${table} rows exist, and only then`, async () => {
-      const cut = await list(build, { limit: 2 }, 3);
-      assert.deepEqual(cut.limits, ['3'], 'one extra row, one request');
+  for (const [name, build, table, noun = `${name}(s)`, argv = {}, lookups = []] of FAMILIES) {
+    const subcommand = name.split(' ')[1];
+    it(`jsn ${name}${subcommand ? '' : ' list'} says more ${table} rows exist, and only then`, async () => {
+      const cut = await list(build, { limit: 2, ...argv }, 3, subcommand);
+      assert.deepEqual(cut.limits, [...lookups, '3'], 'one extra row, one request');
       assert.equal(cut.tables.at(-1), table);
       assert.equal(cut.data.count, 2);
       assert.deepEqual(cut.data.records.map(record => record.name), ['r0', 'r1']);
@@ -77,7 +106,7 @@ describe('a list cut by --limit', () => {
       assert.equal(cut.meta.summary, `2 ${noun}; more exist`);
 
       for (const available of [0, 1, 2]) {
-        const whole = await list(build, { limit: 2 }, available);
+        const whole = await list(build, { limit: 2, ...argv }, available, subcommand);
         assert.equal(whole.data.count, available);
         assert.equal('pagination' in whole.data, false);
         assert.equal('warnings' in whole.data, false);
@@ -85,6 +114,13 @@ describe('a list cut by --limit', () => {
       }
     });
   }
+
+  it('is said for the tests of one ATF suite', async () => {
+    const cut = await list(atfCmd, { limit: 2, suite: 'Smoke' }, 3);
+    assert.deepEqual(cut.limits, ['1', '500', '3'], 'the suite, its members, then the tests');
+    assert.deepEqual([cut.data.count, cut.data.suite, cut.data.pagination], [2, 'r0', { limit: 2, hasMore: true }]);
+    assert.equal(cut.meta.summary, '2 record(s); more exist');
+  });
 
   it('is named in every output format', async () => {
     const cut = await list(columnsCmd, { limit: 2 }, 3);

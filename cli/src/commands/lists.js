@@ -1,4 +1,4 @@
-import { getStringField, interactiveList } from '../helpers.js';
+import { getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { errAmbiguous, errNotFoundHint } from '../errors.js';
 
@@ -51,18 +51,19 @@ export function listsCmd(wrap) {
 
             // Fallback non-TTY
             const p = new URLSearchParams();
-            p.set('sysparm_limit', String(argv.limit));
+            p.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             p.set('sysparm_display_value', 'all');
             p.set('sysparm_fields', 'name,view');
             p.set('sysparm_query', table ? `name=${table}^ORDERBYview` : 'ORDERBYview');
-            const records = await app.sdk.list('sys_ui_list', p);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_ui_list', p), argv.limit);
             app.ok({
               table: 'sys_ui_list',
               count: records.length,
               columns: ['name', 'view'],
+              ...cut,
               records: records.map(r => ({ name: getStringField(r, 'name'), view: getStringField(r, 'view') })),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} list view(s)${table ? ` for ${table}` : ''}` });
+            }, { summary: `${records.length} list view(s)${table ? ` for ${table}` : ''}${more}` });
           }),
         })
         .command({
