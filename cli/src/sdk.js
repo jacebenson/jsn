@@ -463,7 +463,7 @@ export class SDKClient {
           // A cached session can be dead because the server ended it. A safe
           // operation may sign in again with the same stored credentials once.
           this._invalidateSession();
-          const cookies = await this._initializeSession();
+          const cookies = await this._warmSession();
           if (!cookies || !this.sessionUserToken) {
             throw this._recoveryFailure('the cached session could not be replaced');
           }

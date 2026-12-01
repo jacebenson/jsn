@@ -169,6 +169,40 @@ test('a stale cached session is cleared, one fresh sign-in is made, and the read
   assert.equal(replays[1].cookie, 'JSESSIONID=fresh');
 });
 
+test('reads sent together on a dead cached OAuth session share one fresh sign-in', async t => {
+  const store = memoryStore();
+  const issued = new Map();
+  let signIns = 0;
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async request => {
+    const url = new URL(request.url);
+    if (url.pathname === '/angular.do') {
+      const id = ++signIns;
+      // The first sign-in is the slowest, so a second one would overwrite half of it.
+      await new Promise(resolve => setTimeout(resolve, id === 1 ? 30 : 5));
+      issued.set(`JSESSIONID=fresh${id}`, `token-fresh${id}`);
+      return new Response('', { status: 401, headers: { 'Set-Cookie': `JSESSIONID=fresh${id}; Path=/`, 'x-usertoken-response': `token-fresh${id}` } });
+    }
+    const cookie = request.headers.get('Cookie');
+    if (issued.get(cookie) === undefined || issued.get(cookie) !== request.headers.get('X-UserToken')) {
+      reads += 1;
+      await new Promise(resolve => setTimeout(resolve, reads));
+      return new Response('', { status: 401 });
+    }
+    return new Response(JSON.stringify({ result: [{ user_name: 'alice' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  const provider = oauthProvider({ username: 'alice' });
+  const cache = cacheFor(store, provider, { authMethod: 'oauth' });
+  cache.save(provider.current, { cookies: 'JSESSIONID=stale', userToken: 'token-stale' });
+  const recovery = { error: Object.assign(new Error('rejected'), { code: 'auth_error' }), async recover() { throw this.error; } };
+  const client = new SDKClient(base, provider, { sessionCache: cache, recovery, username: 'alice' });
+  const results = await Promise.all(Array.from({ length: 6 }, () => client.request(`${base}/api/now/table/incident?sysparm_limit=1`)));
+  assert.equal(results.length, 6);
+  assert.equal(reads, 6, 'each read is refused once, by the dead session only');
+  assert.equal(signIns, 1, 'exactly one fresh sign-in');
+  assert.equal(issued.get(client.oauthCookies), client.sessionUserToken, 'cookies and token belong to one session');
+});
+
 test('a write answered with a login page is never replayed, even with a cached session', async t => {
   const store = memoryStore();
   const requests = [];
