@@ -132,6 +132,7 @@ test('conditions joined with & are refused with the ^ query, and nothing is list
     ['number=INC1^active=true&numberIN1,2', 'number', 'number=INC1^active=true^numberIN1,2'],
     ['number=INC1^ORactive=true&number=2', 'number', 'number=INC1^ORactive=true^number=2'],
     ['active=true&number=1^^x^short_description=R&D^NQactive=false&number=2^ORDERBYnumber', 'number', 'active=true^number=1^^x^short_description=R&D^NQactive=false^number=2^ORDERBYnumber'],
+    ['active=true^number=1&active=true^active=true', 'active', 'active=true^number=1^active=true^active=true'],
     ['active=true&ORDERBYDESCnumber', 'number', 'active=true^ORDERBYDESCnumber'],
     ['active=true & number=1', 'number', 'active=true^number=1'],
     ['number=&active=true', 'active', 'number=^active=true'],
