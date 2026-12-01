@@ -295,6 +295,24 @@ OAuth refreshes the selected credential identity; Basic never
 renews. HTTP 401 is `auth_error` with status and recovery guidance, HTTP 403 is
 `forbidden` with ACL/role guidance. Neither exposes provider bodies.
 
+### Elevated roles
+
+Role elevation is state on the UI session, so `src/elevation.js` changes only a
+session a later command will use: the reused record must hold the cookies in
+this process, or the profile must be a captured browser session. Anything else
+is refused before the POST. What the user may elevate to, and what is on, comes
+from `elevated_role_dialog.do`; `sys_user_role` hides the `security_admin` row
+until the session is elevated. The form takes the whole set to hold, so the
+request is the current set plus or minus the named roles. It is submitted once,
+its redirect is not followed, and success means the dialog read back holds
+exactly that set. A missing or malformed dialog is an error, never an empty
+list. A role turned on renews the record for the full
+`SESSION_CACHE_TTL_SECONDS`; the cookies and token do not change, and asking
+for a role already on renews nothing, since that skips the prompt. `enable` and
+`disable` are operational mutations: refused on a read-only profile and under
+`--impersonate`, whose session is discarded. Elevation grants no exemption from
+any JSN guard.
+
 ## Authentication status
 
 A status report separates saved credential availability from live connection
@@ -875,6 +893,17 @@ summary says so.
 - **Verify**: the status is read again; the change holds only when that read
   shows it and the string and attribute rows agree for that attribute. A
   failed write or a disagreeing re-read lists the writes made and exits 1.
+
+## Related rows on show
+
+`src/commands/_show-children.js` reads up to 100 child rows for `restmessage
+show` (`_methods`), `soapmessages show` (`_functions`) and `aliases show`
+(`_connections`). The rows are data in every format, with `has_more` and the
+row ACL caveat, in the form `--display-values` asks for; a row whose parent
+reference is another record is an error. `import show` puts its row count in
+`_import_rows`. These hooks never write to stdout: `buildDevCmd` passes the
+lines an `onShow` hook returns to the styled view. Ticket commands and profiles
+with essential relationships ignore them.
 
 ## REST message call log
 

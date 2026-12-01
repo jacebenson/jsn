@@ -107,7 +107,7 @@ export class App {
 
   ok(data, opts = {}) {
     const diagnostics = queryDiagnostics(this.queryValidation);
-    if (diagnostics.query_validation && data && typeof data === 'object' && !Array.isArray(data)) data = Object.assign(data, diagnostics);
+    if (diagnostics.query_validation && data && typeof data === 'object' && !Array.isArray(data)) data = Object.assign(data, diagnostics, { warnings: [...(Array.isArray(data.warnings) ? data.warnings.filter(warning => !diagnostics.warnings.includes(warning)) : []), ...diagnostics.warnings] });
     else if (diagnostics.query_validation) opts = { ...opts, meta: { ...opts.meta, ...diagnostics } };
     this.output.ok(data, this.mutationContext ? { ...opts, context: { ...opts.context, mutation: this.mutationContext } } : opts);
   }

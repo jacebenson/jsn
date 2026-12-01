@@ -233,7 +233,7 @@ function byteLength(value) {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
-function tableName(value) {
+export function tableName(value) {
   const name = String(value || '');
   if (!name) return name;
   if (name.length > 160 || !TABLE_NAME.test(name)) {
@@ -351,6 +351,14 @@ async function dictionaryFields(sdk, table) {
 
 function quoteList(values) {
   return values.join(',');
+}
+
+/** One AND-only constraint for the records of `table` that apply to the first of `tables`, its ancestors following. */
+export function inheritedTableQuery(table, [requested, ...ancestors]) {
+  const source = Object.values(SOURCES).flatMap(category => category.sources).find(item => item.table === table);
+  if (!ancestors.length) return `${source.target}=${requested}`;
+  const associated = `${source.target}IN${quoteList([requested, ...ancestors])}`;
+  return source.inherit ? `${associated}^${source.target}=${requested}^OR${source.inherit}=true` : associated;
 }
 
 function associationFor(source, rowTable, requested, ancestors) {

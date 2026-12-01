@@ -135,6 +135,13 @@ jsn flows show "My draft" --profile pdi --json --raw-payload   # + the ProcessFl
 ProcessFlow document is omitted because it duplicates those arrays; add
 `--raw-payload` when you need the provider's own JSON.
 
+In JSON, `data.version` names the trigger: `trigger_name`, `trigger_type`,
+`trigger_table` and `trigger_condition`, the stored encoded query unchanged (Flow
+Designer stores `^EQ` for no condition). Only a trigger input named `condition` is
+read; `email_conditions` and `business_calendar_condition` need `--raw-payload`.
+A flow with no steps, or a definition that could not be read, has none of these
+fields, so a missing `trigger_condition` does not mean the flow is unconditioned.
+
 Example `edit.json`:
 
 ```json

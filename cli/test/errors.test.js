@@ -19,11 +19,57 @@ describe('API error rendering', () => {
   it('preserves exact human text, exit code, and fallback behavior', async () => {
     const { AppError, CodeAPI, renderAppError } = await import('../src/errors.js');
     const error = new AppError(CodeAPI, 'provider refused', 'inspect before retrying');
-    const expected = { stream: 'stderr', text: 'Error: provider refused\n', exitCode: 1 };
+    const expected = { stream: 'stderr', text: 'Error: provider refused\n\nHint: inspect before retrying\n', exitCode: 1 };
     assert.deepStrictEqual(renderAppError(error, { app: { output: { effectiveFormat: () => 'styled' } }, argv: { format: 'json' } }), expected);
     assert.deepStrictEqual(renderAppError(error, { argv: { format: 'json' } }), expected);
     assert.deepStrictEqual(renderAppError(error), expected);
-    assert.deepStrictEqual(renderAppError(new Error('provider refused'), { app: { output: { effectiveFormat: () => 'json' } } }), expected);
+    assert.deepStrictEqual(renderAppError(new Error('provider refused'), { app: { output: { effectiveFormat: () => 'json' } } }),
+      { stream: 'stderr', text: 'Error: provider refused\n', exitCode: 1 });
+  });
+});
+
+describe('codes with no branch of their own', () => {
+  const cases = async () => {
+    const { AppError, errAmbiguous, errNetwork, errRateLimit, errTimeout } = await import('../src/errors.js');
+    return [
+      new AppError('store_not_installed', 'That app is not installed.', 'Install it first.'),
+      errAmbiguous('views', ['a', 'b']), errNetwork(new Error('reset')), errRateLimit(30), errTimeout(30000),
+      Object.assign(new Error('Malformed table response for incident'), { code: 'malformed_response' }),
+    ];
+  };
+
+  it('render through the JSON envelope in JSON and quiet mode, exit 1', async () => {
+    const { renderAppError } = await import('../src/errors.js');
+    for (const error of await cases()) {
+      for (const format of ['json', 'quiet']) {
+        assert.deepStrictEqual(renderAppError(error, { app: { output: { effectiveFormat: () => format } } }),
+          { stream: 'stdout', text: null, exitCode: 1, appErr: true }, `${error.code} ${format}`);
+      }
+    }
+  });
+
+  it('print their hint on stderr in human formats, and no hint line without one', async () => {
+    const { renderAppError } = await import('../src/errors.js');
+    for (const error of await cases()) {
+      for (const format of ['styled', 'markdown', 'csv', 'tsv']) {
+        assert.deepStrictEqual(renderAppError(error, { app: { output: { effectiveFormat: () => format } } }),
+          { stream: 'stderr', text: `Error: ${error.message}\n${error.hint ? `\nHint: ${error.hint}\n` : ''}`, exitCode: 1 }, `${error.code} ${format}`);
+      }
+    }
+  });
+
+  it('leave a numeric code, which is no jsn code, on stderr', async () => {
+    const { renderAppError } = await import('../src/errors.js');
+    const error = new DOMException('timed out', 'TimeoutError');
+    assert.strictEqual(error.code, 23);
+    assert.deepStrictEqual(renderAppError(error, { app: { output: { effectiveFormat: () => 'json' } } }),
+      { stream: 'stderr', text: 'Error: timed out\n', exitCode: 1 });
+  });
+
+  it('leave system_error on stderr at exit 3 in JSON mode', async () => {
+    const { renderAppError } = await import('../src/errors.js');
+    assert.deepStrictEqual(renderAppError({ code: 'system_error', message: 'boom', hint: 'h' }, { app: { output: { effectiveFormat: () => 'json' } } }),
+      { stream: 'stderr', text: 'Error (system): boom\n', exitCode: 3 });
   });
 });
 

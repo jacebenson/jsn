@@ -215,10 +215,10 @@ export function skillCmd(wrap) {
         .command({
           command: 'fetch',
           describe: 'Print the packaged skill to stdout (offline)',
-          handler: wrap(async (_argv, _app) => {
+          handler: wrap(async (_argv, app) => {
             const content = readBundledSkill();
             if (content === null) throw new Error('Bundled skill missing; reinstall jsn.');
-            process.stdout.write(content);
+            app.output.writeDocument(content, { bundled: SKILL_REPO_PATH });
           }),
         })
         .command({

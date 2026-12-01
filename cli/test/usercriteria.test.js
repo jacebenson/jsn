@@ -36,7 +36,7 @@ class SDKClient {
     if (table === 'sc_cat_item_user_criteria_mtom') return [item('1', 'Request a laptop'), item('2', 'Reset a password')];
     if (table === 'sc_cat_item_user_criteria_no_mtom') return process.env.FIXTURE_DENY_NO ? Promise.reject(Object.assign(new Error('denied'), { status: 403 })) : [item('3', 'Order a server')];
     if (table === 'sys_user') return [{ sys_id: 'user', user_name: 'fixture' }];
-    if (table === 'sys_user_preference') return [{ value: params.get('sysparm_query').includes('apps.current_app') ? scope : set }];
+    if (table === 'sys_user_preference') return [{ value: params.get('sysparm_query').includes('apps.current_app') ? scope : set, user: 'user' }];
     if (table === 'sys_scope') return [{ sys_id: process.env.FIXTURE_MISMATCH ? 'd'.repeat(32) : scope, scope: appScope }];
     if (table === 'sys_update_set') return [{ sys_id: set, name: 'Catalog access' }];
     throw new Error('Unexpected list: ' + table);

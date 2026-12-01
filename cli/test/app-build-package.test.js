@@ -703,8 +703,10 @@ test('a project that cannot be packaged fails the CLI with exit 1 and leaves no 
     const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out,
       '--backend', 'package'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
     assert.equal(run.status, 1, run.stderr);
-    assert.match(run.stderr, /Error: Invalid app project \(1 error\):/);
-    assert.match(run.stderr, /app\.version/);
+    const failure = JSON.parse(run.stdout);
+    assert.deepEqual([failure.ok, failure.code, run.stderr], [false, 'invalid_project', '']);
+    assert.match(failure.error, /^Invalid app project \(1 error\):/);
+    assert.match(failure.error, /app\.version/);
     assert.deepEqual(fs.readdirSync(outDir), [], 'no artifact and no temp file may survive');
   }
 });

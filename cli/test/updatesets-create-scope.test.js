@@ -45,7 +45,7 @@ function fixture({ missing = false, denied = false, ineffective = false, selecti
     ok(data, options) { output = { data, ...options }; },
   };
   const commands = [];
-  const cli = { command(value) { commands.push(value); return cli; } };
+  const cli = { epilogue() { return cli; }, command(value) { commands.push(value); return cli; } };
   updateSetsCmd(fn => fn).builder(cli);
   return { app, calls, command: commands.find(value => value.command === 'create'), output: () => output };
 }

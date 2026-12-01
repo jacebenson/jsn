@@ -2,11 +2,11 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { setCurrentApplication, setCurrentUpdateSet, alignUpdateSetCapture } from '../src/context.js';
 import { SDKClient } from '../src/sdk.js';
-import { updateSetsCmd } from '../src/commands/updatesets.js';
+import { updateSetsCmd, DATA_RECORDS_NOTE } from '../src/commands/updatesets.js';
 
 function command(name) {
   const commands = [];
-  const cli = { command(value) { commands.push(value); return cli; } };
+  const cli = { epilogue() { return cli; }, command(value) { commands.push(value); return cli; } };
   updateSetsCmd(fn => fn).builder(cli);
   return commands.find(value => value.command.split(' ')[0] === name);
 }
@@ -47,6 +47,16 @@ it('does not report success or select the set after scope selection fails', asyn
   await assert.rejects(() => command('set').handler({ name: 'Named' }, app), /scope denied/);
   assert.equal(app.succeeded, undefined);
   assert.equal(state.current, 'default');
+});
+
+it('says a selected update set does not capture data records', async () => {
+  const { sdk } = provider();
+  const app = commandApp(sdk);
+  let output;
+  app.ok = (data, options) => { output = { data, ...options }; };
+  await command('set').handler({ name: 'Named' }, app);
+  assert.equal(output.data.note, DATA_RECORDS_NOTE);
+  assert.equal(output.summary, `Current update set: Named — scope switched to scope-id\n${DATA_RECORDS_NOTE}`);
 });
 
 it('reports a created update set even when auto-selection fails, with an explicit warning', async () => {

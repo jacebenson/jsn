@@ -40,6 +40,7 @@ const MAX_RATE_LIMIT_WAIT = 60;
 // A transient 5xx from the instance or its gateway is also retried once for a
 // read-only GET after a brief pause; writes and stateful GETs are never retried.
 const DEFAULT_TRANSIENT_RETRY_DELAY_MS = 1000;
+const SERVER_ERROR_RETRY_DELAY_MS = 200;
 const RETRYABLE_GATEWAY_STATUSES = new Set([500, 502, 503, 504]);
 
 /**
@@ -192,6 +193,14 @@ function scriptStoppedError(stop, timeout, cancel, timeoutFlag) {
 function scriptFailedError(message, output, execution_id, recorded) {
   const undo = execution_id && recorded ? `\nAnything it wrote is kept; preview undoing it with jsn eval rollback ${execution_id}` : '';
   return Object.assign(new Error(message + undo), { output, execution_id });
+}
+
+// sys_user.user_password (inherited by customer_contact and other child tables) holds the stored hash, and the platform
+// masks only its display value. Only a caller that names the field gets it.
+function withoutPasswordHash(result, query) {
+  if (/\buser_password\b/.test(query?.get('sysparm_fields') || '')) return result;
+  for (const row of [result].flat()) if (row && typeof row === 'object') delete row.user_password;
+  return result;
 }
 
 export class SDKClient {
@@ -352,6 +361,8 @@ export class SDKClient {
           preferOAuthSession: !skipOAuthSession && process.env.JSN_ALWAYS_WARM_SESSION !== '0',
           oauthHeaderOnly: !skipOAuthSession && skipSession && process.env.JSN_ALWAYS_WARM_SESSION === '0',
         });
+        // Node frees a finished socket in a setImmediate; without this turn the request opens a second connection.
+        await new Promise(setImmediate);
         timer = setTimeout(() => controller.abort(), timeout);
         const response = await fetch(req);
         // A supplied token reaches a ws_access=false table only through the UI
@@ -462,8 +473,9 @@ export class SDKClient {
         if (fromCache) {
           // A cached session can be dead because the server ended it. A safe
           // operation may sign in again with the same stored credentials once.
+          // Removing the dead record is best effort, so do not load it back.
           this._invalidateSession();
-          const cookies = await this._initializeSession();
+          const cookies = await this._warmSession({ fresh: true });
           if (!cookies || !this.sessionUserToken) {
             throw this._recoveryFailure('the cached session could not be replaced');
           }
@@ -565,6 +577,7 @@ export class SDKClient {
 
   // One retry for a rate-limited or transient gateway 5xx read-only GET
   // (HTML 500/502/503/504 error pages, plus 502/504 gateway statuses).
+  // A 500 is retried sooner than a gateway status, which may be a restart.
   // Application-level JSON 500/503 errors, writes, and stateful GETs are
   // never replayed. A 429 wait longer than MAX_RATE_LIMIT_WAIT is reported.
   async _retryRateLimited(method, run, { stateful = false } = {}) {
@@ -581,7 +594,7 @@ export class SDKClient {
         && RETRYABLE_GATEWAY_STATUSES.has(error.status)
         && (error.gatewayHtml === true || error.status === 502 || error.status === 504)
       ) {
-        delayMs = this.transientRetryDelayMs;
+        delayMs = error.status === 500 ? Math.min(SERVER_ERROR_RETRY_DELAY_MS, this.transientRetryDelayMs) : this.transientRetryDelayMs;
       }
       if (delayMs === null) throw error;
       if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
@@ -676,7 +689,7 @@ export class SDKClient {
     const queryString = query.toString();
     const endpoint = `${this.baseURL}/api/now/table/${table}${queryString ? '?' + queryString : ''}`;
     const result = await this.request(endpoint, { method: 'GET', ...opts });
-    return result?.result || [];
+    return withoutPasswordHash(result?.result || [], query);
   }
 
   // Strict Table API seam. `list` stays best-effort for legacy callers, but a
@@ -694,13 +707,13 @@ export class SDKClient {
       error.code = 'malformed_response';
       throw error;
     }
-    return response.result;
+    return withoutPasswordHash(response.result, query);
   }
 
   async get(table, sysID) {
     const endpoint = `${this.baseURL}/api/now/table/${table}/${sysID}`;
     const result = await this.request(endpoint, { method: 'GET' });
-    return result?.result || null;
+    return withoutPasswordHash(result?.result || null);
   }
 
   async _guardTableMutation(table, id, data) {
@@ -719,7 +732,7 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return result?.result || null;
+    return withoutPasswordHash(result?.result || null);
   }
 
   async update(table, sysID, data) {
@@ -730,7 +743,7 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return result?.result || null;
+    return withoutPasswordHash(result?.result || null);
   }
 
   async delete(table, sysID) {
@@ -1641,11 +1654,11 @@ export class SDKClient {
       'Use a browser-session (gck) profile: jsn auth login --browser');
   }
 
-  async _warmSession() {
+  async _warmSession({ fresh = false } = {}) {
     if (this._sessionFailure) throw this._sessionFailure;
     if (this.oauthCookies) return this.oauthCookies;
     if (!this._sessionPromise) {
-      this._sessionPromise = this._restoreOrInitializeSession().catch(error => {
+      this._sessionPromise = (fresh ? this._initializeSession() : this._restoreOrInitializeSession()).catch(error => {
         if (isTerminalAuthError(error)) this._sessionFailure = error;
         throw error;
       }).finally(() => {
@@ -2067,6 +2080,9 @@ function extractPayloadData(inspection, payload) {
       const value = getStringField(input, 'value');
       if (name === 'table' && value) inspection.version.trigger_table = value;
       if (name === 'time' && value) inspection.version.trigger_time = value;
+      // Stored '' and '^EQ' stay as they are; a value that cannot be read leaves no field.
+      const condition = input.value?.value ?? input.value;
+      if (name === 'condition' && typeof condition === 'string') inspection.version.trigger_condition = condition;
     }
   }
 }

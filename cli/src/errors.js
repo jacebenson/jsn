@@ -118,11 +118,14 @@ export function errNetwork(cause) {
  * blaming the caller's connection.
  */
 export function errTimeout(ms) {
-  return new AppError(
+  const error = new AppError(
     CodeNetwork,
     `The instance did not answer within ${formatTimeout(ms)}.`,
     'It may still be working on the instance. Check the result before re-running a write.'
   );
+  // Callers that cancel, stop or reconcile after a timeout test this, not the wording.
+  error.timedOut = true;
+  return error;
 }
 
 export function formatTimeout(ms) {
@@ -335,7 +338,9 @@ export function isErrorCode(err, code) {
  *   system_error           → 3   stderr, "Error (system): …"
  *   confirmation_required  → 1   JSON envelope on stdout in JSON mode
  *                                (machine consumers), else stderr + hint
- *   anything else          → 1   stderr, "Error: …"
+ *   any other code         → 1   JSON envelope on stdout in JSON mode, else
+ *                                stderr "Error: …" + hint
+ *   no string code         → 1   stderr, "Error: …"
  *
  * The JSON envelope is the SAME shape for every failure that a machine
  * consumer can hit — guardError(), the mutation middleware, parse-time
@@ -439,15 +444,17 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
     return { stream: 'stderr', text, exitCode: 2 };
   }
 
-  if (code === CodeAPI && resolveJsonMode(app, argv) && app) {
-    return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
-  }
-
   if (code === 'system_error') {
     return { stream: 'stderr', text: `Error (system): ${err.message}\n`, exitCode: 3 };
   }
 
-  return { stream: 'stderr', text: `Error: ${err.message}\n`, exitCode: 1 };
+  // Only string codes are the contract: a plain Error, or a numeric code (DOMException, a child's exit), stays on stderr.
+  if (typeof err.code === 'string' && resolveJsonMode(app, argv) && app) {
+    return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
+  }
+  let text = `Error: ${err.message}\n`;
+  if (err.hint) text += `\nHint: ${err.hint}\n`;
+  return { stream: 'stderr', text, exitCode: 1 };
 }
 
 /**

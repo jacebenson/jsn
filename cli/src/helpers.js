@@ -356,7 +356,9 @@ export async function verifyWriteBack(app, table, sysID, sentData) {
     const sent = normalizeSupplied(sentData[field]);
     const got = getRawValue(persisted[field]);
     if (!matchesPersisted(sent, persisted[field])) {
-      mismatches.push({ field, sent, got });
+      // A password mismatch is reported without the value sent or the stored hash.
+      const shown = value => field === 'user_password' && value ? '********' : value;
+      mismatches.push({ field, sent: shown(sent), got: shown(got) });
     }
   }
 

@@ -30,6 +30,13 @@ async function globalFromSession(sdk) {
   }
 }
 
+// Checks stay in order: a read sent early rejects when its own check awaits it, never before.
+export function sendRead(read) {
+  const sent = (async () => read())();
+  sent.catch(() => {});
+  return sent;
+}
+
 const raw = (record, key) => record?.[key]?.value ?? record?.[key];
 export async function exactContextRecord(sdk, table, field, identifier) {
   if (typeof identifier !== 'string' || !identifier.trim()) throw contextFailure(`Missing intended ${table} identifier.`);
@@ -44,10 +51,15 @@ export async function exactContextRecord(sdk, table, field, identifier) {
 }
 
 export async function readWriteContext(sdk) {
-  const users = await sdk.list('sys_user', new URLSearchParams({
+  const sentUsers = sendRead(() => sdk.list('sys_user', new URLSearchParams({
     sysparm_query: 'user_name=javascript:gs.getUserName()', sysparm_limit: '2',
     sysparm_fields: 'sys_id,user_name,name', sysparm_display_value: 'all',
-  }));
+  })));
+  // Sent before the user's sys_id is known, so each row is matched to it below.
+  const [sentScope, sentSet] = ['apps.current_app', 'sys_update_set'].map(key => sendRead(() => sdk.list('sys_user_preference', new URLSearchParams({
+    sysparm_query: `user=javascript:gs.getUserID()^name=${key}`, sysparm_limit: '2', sysparm_fields: 'value,user',
+  }))));
+  const users = await sentUsers;
   if (users.length !== 1 || !raw(users[0], 'sys_id') || !getStringField(users[0], 'user_name')) throw contextFailure('Current user is unknown.');
   const user = { sys_id: raw(users[0], 'sys_id'), user_name: getStringField(users[0], 'user_name') };
   /**
@@ -62,12 +74,10 @@ export async function readWriteContext(sdk) {
    * branch below says what is actually wrong and names the command that fixes
    * it.
    */
-  async function preference({ key, label, remediation, sessionTruth, sessionFallback }) {
+  async function preference({ sent, label, remediation, sessionTruth, sessionFallback }) {
     let rows;
     try {
-      rows = await sdk.list('sys_user_preference', new URLSearchParams({
-        sysparm_query: `user=${user.sys_id}^name=${key}`, sysparm_limit: '2', sysparm_fields: 'value',
-      }));
+      rows = await sent;
     } catch (error) {
       throw contextFailure(
         `Could not read the persisted ${label} for ${user.user_name}: ${error.message}`,
@@ -88,6 +98,12 @@ export async function readWriteContext(sdk) {
       throw contextFailure(
         `${rows.length} persisted ${label} preferences exist for ${user.user_name}, so the capture context is ambiguous.`,
         `Resolve the duplicate preferences for this user, then retry: ${remediation}`,
+      );
+    }
+    if (raw(rows[0], 'user') !== user.sys_id) {
+      throw contextFailure(
+        `The saved ${label} does not belong to ${user.user_name}, or its user cannot be read, so it is not used.`,
+        `Select one again, then rerun the same command: ${remediation}`,
       );
     }
     if (!raw(rows[0], 'value') || raw(rows[0], 'value') === '-') {
@@ -113,12 +129,12 @@ export async function readWriteContext(sdk) {
   }
   const [scopeId, setId] = await Promise.all([
     preference({
-      key: 'apps.current_app', label: 'application scope',
+      sent: sentScope, label: 'application scope',
       remediation: 'jsn scopes set "<scope value or name>"',
       sessionFallback: () => globalFromSession(sdk),
     }),
     preference({
-      key: 'sys_update_set', label: 'update set',
+      sent: sentSet, label: 'update set',
       remediation: 'jsn updatesets set "<update set name>"',
       sessionTruth: () => readEffectiveUpdateSet(sdk),
     }),

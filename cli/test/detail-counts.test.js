@@ -36,7 +36,8 @@ async function run(kind, sdk, t) {
   t.mock.method(console, 'log', (...args) => lines.push(args.join(' ')));
   const command = findCommand(kind === 'groups' ? groupsCmd(wrapHandler) : importCmd(wrapHandler), kind === 'groups' ? 'list' : 'show');
   await command.handler({ app, identifier: id, limit: 20 });
-  return { app, lines };
+  assert.deepEqual(lines, [], 'stdout belongs to the output layer');
+  return { app, lines: app.lastOk.opts.details || [] };
 }
 
 for (const kind of ['groups', 'import']) {
@@ -62,7 +63,7 @@ for (const kind of ['groups', 'import']) {
       : ['/api/now/stats/sys_import_set_row']);
     assert.deepEqual(app.lastOk.data, { ...record, _context: {
       instance_url: 'https://dev.example.service-now.com', table: kind === 'groups' ? 'sys_user_group' : 'sys_import_set',
-    } });
+    }, ...(kind === 'import' ? { _import_rows: { count: 12345 } } : {}) });
     if (kind === 'groups') {
       assert.deepEqual(app.lastOk.opts, { summary: 'Group: Example', breadcrumbs: [
         { action: 'members', cmd: `jsn records list --table sys_user_grmember --query "group=${id}"`, description: '12345 member(s)' },

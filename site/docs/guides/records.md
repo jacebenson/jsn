@@ -610,6 +610,13 @@ byte-identically.
   field is refused with a structured diagnostic and suggestions. Operator
   boundaries use visible field names. Missing fields remain unverified because
   dictionary ACLs can hide them.
+- Conditions joined with `&` (`active=true&priority=1`) are refused, with the
+  `^` query to run: ServiceNow reads everything after the first operator as one
+  value. This needs readable metadata and a visible field with an operator after
+  the `&`. A value is taken as text when `?`, `/`, `=`, `<` or `>` comes before
+  its `&`, and clauses with `javascript:`, or with `ON`, `NOTON`, `RELATIVE` or
+  `DYNAMIC` before any `=`, `<` or `>`, are not checked. To match any other text
+  containing `&`, list with the part before it and pick records by sys_id.
 - Denied, unavailable or incomplete metadata is reported as unverified
   (`query_validation.state` in JSON plus `warnings` in human output). Reads may
   continue with the original query. Hidden metadata is never reported as proof
@@ -636,6 +643,10 @@ byte-identically.
   any write fails or a read-back of up to five updated records shows a field
   was not persisted. Journal fields (`comments`, `work_notes`) are left out of
   the read-back, since the instance returns the whole rendered journal.
+- Record reads and write responses leave out `user_password` (`sys_user` and its
+  child tables) unless the read names it (`--columns user_password`): the
+  instance masks only its display value. A write-back mismatch on it shows no
+  value.
 - `records export` holds its query to the same standard before counting or
   exporting, because the export processor drops a term on an unknown column and
   writes unfiltered rows.

@@ -13,11 +13,17 @@ test('elevation guidance depends on whether the credential family has a session'
 
   const gck = elevationHint('gck');
   assert.match(gck, /captured/);
-  assert.match(gck, /jsn auth login --gck/);
+  assert.match(gck, /jsn elevate enable/);
 
-  const basic = elevationHint('basic');
-  assert.match(basic, /cannot carry it/);
-  assert.match(basic, /jsn auth login --gck/);
+  for (const method of ['basic', 'oauth']) {
+    const hint = elevationHint(method);
+    assert.match(hint, /ask your user, then run jsn elevate enable/);
+    assert.doesNotMatch(hint, /cannot carry it/);
+  }
+
+  const token = elevationHint('token');
+  assert.match(token, /cannot carry it/);
+  assert.match(token, /jsn auth login --gck/);
 
   assert.equal(elevationHint(''), '');
 });
@@ -51,7 +57,7 @@ test('SDK 403s carry the profile auth method for mutations only', async (t) => {
 
   await assert.rejects(
     sdk.request('https://example.invalid/api/now/table/sys_security_acl', { method: 'POST', body: '{}' }),
-    (error) => error.status === 403 && /cannot carry it/.test(error.hint),
+    (error) => error.status === 403 && /jsn elevate enable/.test(error.hint),
   );
   await assert.rejects(
     sdk.request('https://example.invalid/api/now/table/sys_security_acl'),

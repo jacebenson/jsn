@@ -316,7 +316,7 @@ jsn flows settings <flow> --reporting FULL     # Preview one flow's reporting le
 jsn flows create --data-file flow.manifest.json # Create a draft record-triggered flow
 jsn workflows list --table incident             # Legacy Workflow Editor, read-only (wf_* tables)
 jsn workflows show "Incident approval"          # Versions, activities, transitions, conditions, scripts
-jsn rules list --query "collection=incident"
+jsn rules list --table incident                # Rules on incident and the tables it extends; --direct-only for incident alone
 jsn tables audit incident --field work_notes   # Audited or not, and why (read-only)
 jsn tables audit exclude x_case priority       # Preview; --yes writes no_audit and re-reads the status
 jsn restmessage logs "Payroll API" --status 5xx  # Recent outbound calls, newest first; credentials redacted
@@ -767,12 +767,32 @@ jsn auth modify work --read-only --no-include-counts --confirm-deletes --json
 | `--tsv` / `--format=tsv` | Compact flat lists separated by real tabs |
 | `--get <path>` / `--select <path>` | Extract a value, e.g. `--select 'data.records[0].number'` |
 | `--raw` | Print selected strings without JSON quotes |
+| `--out <file>` | Save the result to a new file and print a short summary |
 | `--verbose` | Restore JSON summaries, breadcrumbs and two-space indentation |
 
 JSON is compact by default and omits top-level `summary` and `breadcrumbs`.
 It retains record data, pagination, context and error details. Human formats
 are unchanged. Extraction accepts both `data.records[0].number` and
 `data.records.0.number`; non-string `--raw` results remain compact JSON.
+
+`--out <file>` writes exactly what stdout would have held, in whichever format
+you chose (on a terminal with no format chosen, JSON rather than the styled
+view), and prints a summary in its place: the path, the byte count, the row
+count and columns, up to three shortened sample rows, and the other fields of
+the result (`data.fields`), such as pagination and completeness. On a terminal
+the summary is short text. The file is new and private to you (mode 0600 outside
+Windows): an existing file, a missing directory or a streaming command is
+refused before anything is sent. A failed command prints its error on stdout as
+usual and leaves no file. When the result of a finished command cannot be saved,
+it prints in full and the exit code is 1. `--out -` prints as if `--out` were
+absent. Help and `--version` are never saved. Commands that already had `--out`
+(`records export`, `updatesets export`, `attachments download`, `customizations
+html`, `app build` and `app schema`) keep their own meaning.
+
+```bash
+jsn records list --table incident --query 'active=true' --limit 500 --out incidents.json
+jsn logs list --csv --out errors.csv
+```
 
 `-q` now means `--query`, not quiet. It works on commands that declare query
 support and errors on commands that do not. For example:
@@ -880,6 +900,22 @@ a session, and an OAuth bootstrap whose user token only yields guest cookies is
 proved to be authenticated before it can be cached. `--impersonate` keeps using
 its own private, non-persistent session and clears the real profile's cache when
 its logout ends.
+
+That kept session can hold an elevated role such as `security_admin`.
+`jsn elevate list` shows the roles the user may elevate to and which are on,
+`jsn elevate enable <role>` turns one on, and `jsn elevate disable` turns every
+one off, or only those named. `enable` asks first, or needs `--yes` elsewhere,
+because every command on the profile is then elevated, in every terminal, until
+the kept session ends. Turning a role on renews it, so that is ten minutes unless
+`disable`, a new sign-in, a token refresh or an `--impersonate` run comes first.
+JSN submits the platform's own Elevate role form and reads the session back; a
+change that did not apply is an error. A profile whose session ends with the
+command is refused, since the role would be gone before the next one:
+environment credentials, supplied tokens, `bitwarden` profiles, MFA sign-ins,
+`JSN_NO_SESSION_CACHE=1`, and OAuth with `JSN_ALWAYS_WARM_SESSION=0`. A
+browser-session (`gck`) profile elevates the browser's own session, until it is
+disabled or ends. A session JSN stops using stays elevated on the instance until
+its idle timeout, so run `disable` rather than waiting.
 
 The session is a live credential. With the default keyring it is stored in the
 OS keyring under a separate namespace (`servicenow-cli-session` on Linux and
