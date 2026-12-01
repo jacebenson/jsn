@@ -146,7 +146,7 @@ test('conditions joined with & are refused with the ^ query, and nothing is list
     const verdict = await validateEncodedQuery({ sdk: metadataSdk(), identity: ident(), table: 'x_case', query });
     const found = verdict.diagnostics.find(d => d.code === 'ampersand_join');
     assert.equal(verdict.state, 'invalid', query);
-    assert.deepEqual([found?.field, found?.hint], [field, `Join conditions with ^${corrected ? `: ${corrected}` : ', not &, and leave out anything that is not a condition on a field of this table'}. To match text that contains &, filter on the part before it.`], query);
+    assert.deepEqual([found?.field, found?.hint], [field, `Join conditions with ^${corrected ? `: ${corrected}` : ', not &, and leave out anything that is not a condition on a field of this table'}. To match text that contains &, list with the part before it and pick records by sys_id.`], query);
     assert.equal(verdict.query, query);
   }
   const query = 'active=true&number=INC1';
@@ -166,6 +166,14 @@ test('an & inside text to match is left alone', async () => {
   }
   const denied = await validateEncodedQuery({ sdk: metadataSdk({ deny: true }), identity: ident(), table: 'x_case', query: 'active=true&number=1' });
   assert.equal(denied.state, 'denied', 'fields that cannot be read prove nothing');
+});
+
+test('an & is judged after the operator boundary is settled against visible fields', async () => {
+  const fields = { x_case: ['nameINTERNAL', 'active'].map((element, n) => ({ sys_id: id('abc'[n]), name: 'x_case', element, internal_type: 'string', reference: '' })) };
+  for (const [query, state] of [['nameINTERNALLIKE&active=true', 'valid'], ['nameINTERNAL=foo&active=true', 'invalid']]) {
+    const verdict = await validateEncodedQuery({ sdk: metadataSdk({ fields }), identity: ident(), table: 'x_case', query });
+    assert.deepEqual([verdict.state, verdict.diagnostics.some(d => d.code === 'ampersand_join')], [state, state === 'invalid'], query);
+  }
 });
 
 test('dynamic syntax is unsupported and performs no metadata download', async () => {

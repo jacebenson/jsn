@@ -52,7 +52,7 @@ function ampersandHint(parsed, joined) {
     at = start + term.raw.length;
   }
   const left = [...joined.values()].some(clause => clause.includes('&'));
-  return `Join conditions with ^${left ? ', not &, and leave out anything that is not a condition on a field of this table' : `: ${query}${parsed.original.slice(at)}`}. To match text that contains &, filter on the part before it.`;
+  return `Join conditions with ^${left ? ', not &, and leave out anything that is not a condition on a field of this table' : `: ${query}${parsed.original.slice(at)}`}. To match text that contains &, list with the part before it and pick records by sys_id.`;
 }
 
 function diagnostic(state, term, reason) {
@@ -123,14 +123,6 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
           ...(metadata.suggestions?.length ? { suggestions: metadata.suggestions } : {}) });
         continue;
       }
-      const join = ampersandJoin(term, metadata, currentTable);
-      if (join) {
-        state = 'invalid';
-        diagnostics.push({ code: 'ampersand_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
-          message: `"${term.raw}" joins conditions with &, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
-        joined.set(term, join.corrected);
-        continue;
-      }
       // Resolve operator boundaries against accessible dictionary names, longest
       // first. Uppercase fragments alone are never proof of a field boundary.
       if (term.clause && !term.field.includes('.')) {
@@ -160,6 +152,14 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
         if (term.kind === 'ambiguous' && !resolved) {
           state = worse(state, 'unsupported'); continue;
         }
+      }
+      const join = ampersandJoin(term, metadata, currentTable);
+      if (join) {
+        state = 'invalid';
+        diagnostics.push({ code: 'ampersand_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
+          message: `"${term.raw}" joins conditions with &, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
+        joined.set(term, join.corrected);
+        continue;
       }
       if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN'].includes(term.operator)) {
         state = worse(state, 'unsupported');

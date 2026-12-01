@@ -614,8 +614,9 @@ byte-identically.
   `^` query to run: ServiceNow reads everything after the first operator as one
   value. This needs readable metadata and a visible field with an operator after
   the `&`. A value is taken as text when `?`, `/`, `=`, `<` or `>` comes before
-  its `&`, and clauses with `javascript:` are not checked. To match any other
-  text containing `&`, filter on the part before it.
+  its `&`, and clauses with `javascript:`, or with `ON`, `NOTON`, `RELATIVE` or
+  `DYNAMIC` before any `=`, `<` or `>`, are not checked. To match any other text
+  containing `&`, list with the part before it and pick records by sys_id.
 - Denied, unavailable or incomplete metadata is reported as unverified
   (`query_validation.state` in JSON plus `warnings` in human output). Reads may
   continue with the original query. Hidden metadata is never reported as proof
