@@ -338,6 +338,8 @@ test('invalid terms, identifiers and budgets fail before any transport call; quo
 test('historical catalog is explicit, broad and does not include Flow internals', () => {
   assert.ok(Object.keys(CODESEARCH_CATALOG).length >= 45);
   for (const table of ['sp_widget', 'sys_variable_value', 'sys_dictionary', 'wf_activity_definition', 'sys_script_include', 'sys_ui_page']) assert.ok(CODESEARCH_CATALOG[table]);
+  for (const table of ['sys_ux_client_script', 'sys_ux_client_script_include', 'sys_ux_data_broker_transform', 'sys_graphql_resolver', 'sys_script_vtable']) assert.ok(CODESEARCH_CATALOG[table]?.includes('script'), table);
+  for (const field of ['client_script', 'server_script', 'script_condition']) assert.ok(CODESEARCH_CATALOG.sys_declarative_action_assignment?.includes(field), field);
   assert.equal(CODESEARCH_CATALOG.sys_hub_flow, undefined);
   assert.ok(CODESEARCH_CATALOG.content_block_programmatic.includes('programmatic_content'));
   assert.deepEqual(CODESEARCH_CATALOG.sys_filter_option_dynamic, ['label', 'script_reference_id', 'script']);
