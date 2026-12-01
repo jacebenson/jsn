@@ -9,7 +9,7 @@ export const soapmessagesCmd = (wrap) => buildDevCmd('soapmessages', 'sys_soap_m
     singular: 'SOAP message',
     scopeValidation: true,
     onShow: showChildren({
-      key: '_functions', title: 'Functions', table: 'sys_soap_message_function', parent: 'soap_message', orderBy: 'order', fields: 'name,order',
-      line: (f) => getStringField(f, 'name'),
+      key: '_functions', title: 'Functions', table: 'sys_soap_message_function', parent: 'soap_message', orderBy: 'function_name', fields: 'function_name',
+      line: (f) => getStringField(f, 'function_name'),
     }),
   });

@@ -12,10 +12,10 @@ export const restmessageCmd = (wrap) => withLogs(buildDevCmd('restmessage', 'sys
     scopeValidation: true,
     extraSubcommands: [{ name: 'logs', description: 'Recent calls from the outbound HTTP log' }],
     onShow: showChildren({
-      key: '_methods', title: 'Methods', table: 'sys_rest_message_fn', parent: 'rest_message', orderBy: 'order', fields: 'name,http_method,rest_endpoint,order',
+      key: '_methods', title: 'Methods', table: 'sys_rest_message_fn', parent: 'rest_message', orderBy: 'function_name', fields: 'function_name,http_method,rest_endpoint',
       line: (m) => {
         const method = getStringField(m, 'http_method');
-        return `${method} ${getStringField(m, 'rest_endpoint')}  (${getStringField(m, 'name') || method})`;
+        return `${method} ${getStringField(m, 'rest_endpoint')}  (${getStringField(m, 'function_name') || method})`;
       },
     }),
   }), wrap);

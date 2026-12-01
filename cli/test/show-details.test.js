@@ -16,13 +16,14 @@ import { findCommand, wrapHandler } from './support/command-test-helpers.js';
 const ID = 'a'.repeat(32), CHILD = 'b'.repeat(32);
 const field = (value, display_value = value) => ({ value, display_value });
 const CASES = [
-  { command: 'restmessage', key: '_methods', title: 'Methods', parent: 'sys_rest_message', table: 'sys_rest_message_fn', query: `rest_message=${ID}^ORDERBYorder`,
-    child: { name: field('Get pay'), http_method: field('get', 'GET'), rest_endpoint: field('https://api.example.test/pay'), sys_id: field(CHILD) }, label: 'GET https://api.example.test/pay  (Get pay)' },
-  { command: 'soapmessages', key: '_functions', title: 'Functions', parent: 'sys_soap_message', table: 'sys_soap_message_function', query: `soap_message=${ID}^ORDERBYorder`,
-    child: { name: field('GetQuote'), sys_id: field(CHILD) }, label: 'GetQuote' },
+  { command: 'restmessage', key: '_methods', title: 'Methods', parent: 'sys_rest_message', table: 'sys_rest_message_fn', query: `rest_message=${ID}^ORDERBYfunction_name`,
+    child: { function_name: field('Get pay'), rest_message: field(ID, 'Example'), http_method: field('get', 'GET'), rest_endpoint: field('https://api.example.test/pay'), sys_id: field(CHILD) }, label: 'GET https://api.example.test/pay  (Get pay)' },
+  { command: 'soapmessages', key: '_functions', title: 'Functions', parent: 'sys_soap_message', table: 'sys_soap_message_function', query: `soap_message=${ID}^ORDERBYfunction_name`,
+    child: { function_name: field('GetQuote'), soap_message: field(ID, 'Example'), sys_id: field(CHILD) }, label: 'GetQuote' },
   { command: 'aliases', key: '_connections', title: 'Connections', parent: 'sys_alias', table: 'sys_connection', query: `connection_alias=${ID}^ORDERBYname`,
-    child: { name: field('Payroll'), credential: field('c'.repeat(32), 'Payroll basic'), sys_id: field(CHILD) }, label: 'Payroll → Payroll basic' },
+    child: { name: field('Payroll'), connection_alias: field(ID, 'Example'), credential: field('c'.repeat(32), 'Payroll basic'), sys_id: field(CHILD) }, label: 'Payroll → Payroll basic' },
 ];
+const BLOCK = { limit: 100, has_more: false, coverage: 'visible_rows_only', visibility: 'Subject to field/row ACLs; empty results do not prove no related records.' };
 const childLines = c => `  ${c.title} (1):\n    ${c.label}\n      → jsn records get --table ${c.table} --sys-id ${CHILD}\n`;
 const IMPORT_LINES = `  Import rows: 7\n    → jsn records list --table sys_import_set_row --query "sys_import_set=${ID}" --limit 200\n`;
 
@@ -66,7 +67,7 @@ for (const c of CASES) {
     for (const args of [['--json'], []]) {
       const envelope = JSON.parse(await run([c.command, 'show', ID, ...args]));
       assert.equal(envelope.ok, true);
-      assert.deepEqual(envelope.data[c.key], { table: c.table, limit: 100, has_more: false, records: [c.child] });
+      assert.deepEqual(envelope.data[c.key], { ...BLOCK, table: c.table, records: [c.child] });
     }
     assert.deepEqual(JSON.parse(await run([c.command, 'show', ID, '--get', `data.${c.key}.records[0].sys_id.value`])), CHILD);
     for (const args of FORMATS) assert.ok(!(await run([c.command, 'show', ID, ...args])).includes(`${c.title} (1)`), args.join(' '));
@@ -80,7 +81,7 @@ test('import show: the row count is data, and only the styled view prints the li
   assert.ok((await run(['import', 'show', ID, '--styled'])).startsWith(IMPORT_LINES));
 }));
 
-test('import show: an unreadable count is unavailable, never zero', async () => withCli(url =>
+test('import show: a count denied by both reads is unavailable, never zero', async () => withCli(url =>
   url.pathname.endsWith('sys_import_set_row') ? { status: 403, json: { error: { message: 'Denied' } } } : world(() => [])(url), async run => {
   const rows = JSON.parse(await run(['import', 'show', ID, '--json'])).data._import_rows;
   assert.equal(rows.count, null);
@@ -94,6 +95,19 @@ test('no related rows: an empty list in JSON and no heading in the styled view',
     assert.ok(!(await run([c.command, 'show', ID, '--styled'])).includes(`${c.title} (`));
   }
 }));
+
+test('related rows follow --display-values', async () => withCli(world(c => [c.child]), async run => {
+  for (const c of CASES) for (const [mode, part] of [['raw', 'value'], ['display', 'display_value'], ['both']]) {
+    const [row] = JSON.parse(await run([c.command, 'show', ID, '--display-values', mode, '--json'])).data[c.key].records;
+    assert.deepEqual(row, part ? Object.fromEntries(Object.entries(c.child).map(([name, value]) => [name, value[part]])) : c.child, `${c.command} ${mode}`);
+  }
+}));
+
+test('a related row of another record, or one with no parent, fails the command', async () => {
+  for (const other of [field('d'.repeat(32), 'Example'), undefined]) await withCli(world(c => [c.child, { ...c.child, [c.query.split('=')[0]]: other }]), async run => {
+    for (const c of CASES) await assert.rejects(run([c.command, 'show', ID, '--json']), error => error.code === 1 && !error.stdout.includes(ID) && (error.stdout + error.stderr).includes(`${c.table} returned a row of a different record.`), c.command);
+  });
+});
 
 test('more than 100 related rows are cut and reported as such', async () => withCli(world(c => Array.from({ length: 101 }, () => c.child)), async run => {
   for (const c of CASES) {

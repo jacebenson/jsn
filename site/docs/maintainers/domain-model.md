@@ -876,6 +876,16 @@ summary says so.
   shows it and the string and attribute rows agree for that attribute. A
   failed write or a disagreeing re-read lists the writes made and exits 1.
 
+## Related rows on show
+
+`src/commands/_show-children.js` reads up to 100 child rows for `restmessage
+show` (`_methods`), `soapmessages show` (`_functions`) and `aliases show`
+(`_connections`). The rows are data in every format, with `has_more` and the
+row ACL caveat, in the form `--display-values` asks for; a row whose parent
+reference is another record is an error. `import show` puts its row count in
+`_import_rows`. An `onShow` hook never writes to stdout: it returns the lines
+the styled view prints.
+
 ## REST message call log
 
 `src/restmessage-logs.js` is the layer behind
