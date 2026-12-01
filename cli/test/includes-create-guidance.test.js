@@ -89,7 +89,7 @@ class SDKClient {
     log('list', table, params.toString());
     if (table === 'sys_db_object') return [{ sys_id: 'include-table', name: 'sys_script_include', super_class: 'metadata' }];
     if (table === 'sys_user') return [{ sys_id: 'user', user_name: 'fixture' }];
-    if (table === 'sys_user_preference') return [{ value: params.get('sysparm_query').includes('apps.current_app') ? scope : set }];
+    if (table === 'sys_user_preference') return [{ value: params.get('sysparm_query').includes('apps.current_app') ? scope : set, user: 'user' }];
     if (table === 'sys_scope') return [{ sys_id: process.env.FIXTURE_MISMATCH ? 'd'.repeat(32) : scope, scope: 'global' }];
     if (table === 'sys_update_set') return [{ sys_id: set, name: 'Default' }];
     throw new Error('Unexpected list: ' + table);

@@ -36,7 +36,7 @@ class SDKClient {
     if (table === 'sys_script_fix' && params.get('sysparm_display_value') === 'false') return [{ sys_id: 'c'.repeat(32), name: 'Lower impact', script: process.env.FIXTURE_EMPTY ? ' ' : ${JSON.stringify(stored)}, record_for_rollback: process.env.FIXTURE_NO_ROLLBACK ? 'false' : 'true', unloadable: 'false', sys_scope: process.env.FIXTURE_RECORD_SCOPE || scope }];
     if (table === 'sys_script_fix') return [{ sys_id: 'c'.repeat(32), name: 'Lower impact', record_for_rollback: 'true', unloadable: 'false', sys_scope: { value: scope, display_value: 'Global' } }];
     if (table === 'sys_user') return [{ sys_id: 'user', user_name: 'fixture' }];
-    if (table === 'sys_user_preference') return [{ value: params.get('sysparm_query').includes('apps.current_app') ? scope : set }];
+    if (table === 'sys_user_preference') return [{ value: params.get('sysparm_query').includes('apps.current_app') ? scope : set, user: 'user' }];
     if (table === 'sys_scope') return [{ sys_id: process.env.FIXTURE_MISMATCH ? 'd'.repeat(32) : scope, scope: 'global' }];
     if (table === 'sys_update_set') return [{ sys_id: set, name: 'Data fixes' }];
     throw new Error('Unexpected list: ' + table);

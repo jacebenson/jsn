@@ -15,8 +15,8 @@ function fixture({ scope = 'global', name = 'Default', application = scopeId, st
       if (table === 'sys_user') return [{ sys_id: 'user', user_name: 'fixture' }];
       if (table === 'sys_scope') return [{ sys_id: scopeId, scope }];
       if (table === 'sys_update_set') return [{ sys_id: setId, name }];
-      if (params.get('sysparm_query').includes('apps.current_app')) return missingScope ? [] : [{ value: scopeId }];
-      return [{ value: setId }];
+      if (params.get('sysparm_query').includes('apps.current_app')) return missingScope ? [] : [{ value: scopeId, user: 'user' }];
+      return [{ value: setId, user: 'user' }];
     },
     get: async table => table === 'sys_scope' ? { scope } : { name, application, state },
     request: async endpoint => ({ result: { current: endpoint.endsWith('/application') ? scopeId : { sysId: setId } } }),

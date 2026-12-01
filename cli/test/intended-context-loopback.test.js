@@ -30,7 +30,7 @@ test('real CLI verifies intended customization context and never writes on refus
     const [table, id] = url.pathname.split('/').slice(4);
     const query = url.searchParams.get('sysparm_query') || '';
     if (table === 'sys_user') return send([{ sys_id: other, user_name: 'fixture-user', name: 'Fixture' }]);
-    if (table === 'sys_user_preference') return send(mode === 'unknown' ? [] : [{ value: query.includes('apps.current_app') ? scope : set }]);
+    if (table === 'sys_user_preference') return send(mode === 'unknown' ? [] : [{ value: query.includes('apps.current_app') ? scope : set, user: other }]);
     if (table === 'sys_scope' && req.method === 'POST') return send({ sys_id: other, ...JSON.parse(body) });
     if (table === 'sys_scope' && query.startsWith('scope=x_new_')) return send([]);
     if (table === 'sys_scope') {

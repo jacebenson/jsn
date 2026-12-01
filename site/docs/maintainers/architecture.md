@@ -500,7 +500,9 @@ profiles can use the same factory without a subprocess or a CRUD implementation.
 
 `mutation-context.js` checks task-owned CLI/local expectations against fresh
 preference records and effective picker selections. Unknown or mismatched context
-refuses, even with `--force`. The capability registry declares operational writes
+refuses, even with `--force`. The reads go out together in two rounds and the checks
+stay in order, so a saved preference counts only once its `user` matches the signed-in
+user's sys_id. The capability registry declares operational writes
 and generic table classification through `sys_metadata` ancestry. Read-only and
 command confirmation gates are independent. Domain-scoped customization refuses
 until effective transport semantics can be proven. See the update-set guide.
