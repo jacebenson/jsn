@@ -768,6 +768,7 @@ jsn auth modify work --read-only --no-include-counts --confirm-deletes --json
 | `--get <path>` / `--select <path>` | Extract a value, e.g. `--select 'data.records[0].number'` |
 | `--raw` | Print selected strings without JSON quotes |
 | `--out <file>` | Save the result to a new file and print a short summary |
+| `show <record> --field <name>` | One field exactly as stored, byte for byte |
 | `--verbose` | Restore JSON summaries, breadcrumbs and two-space indentation |
 
 JSON is compact by default and omits top-level `summary` and `breadcrumbs`.
@@ -792,6 +793,21 @@ html`, `app build` and `app schema`) keep their own meaning.
 ```bash
 jsn records list --table incident --query 'active=true' --limit 500 --out incidents.json
 jsn logs list --csv --out errors.csv
+```
+
+`--field <name>` on `records get` and on the `show` of commands that manage one
+table (such as `includes`, `rules`, `uipolicies` and `incidents`) prints that
+field's stored value and nothing else: no envelope and no added newline, so tabs,
+trailing spaces and line endings survive. It reads only that field, and with
+`--out` it writes those bytes to the file. A field the instance did not return is
+an error and leaves no file. An empty value is zero bytes, with a warning,
+because ServiceNow also returns an empty value for a journal field. It cannot be
+combined with an output format, `--get`, `--display-values`, `--columns`,
+`--related` or `--attachments`.
+
+```bash
+jsn includes show MyUtil --field script --out MyUtil.js
+jsn records get <sys_id> --table sys_ui_script --field script --out ui.js
 ```
 
 `-q` now means `--query`, not quiet. It works on commands that declare query

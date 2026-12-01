@@ -1,3 +1,4 @@
+import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord } from '../records-engine.js';
@@ -419,7 +420,7 @@ export function recordsCmd(wrap) {
           command: 'get [record]',
           aliases: ['show'],
           describe: 'Get one record by positional identifier, sys_id, or an explicit identifier field',
-          builder: (y) => y
+          builder: (y) => fieldOption(y)
             .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
             .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
@@ -430,12 +431,14 @@ export function recordsCmd(wrap) {
             .option('attachments', { type: 'boolean', default: false, describe: 'Also list the record\'s attachments' })
             .epilogue('Exact lookup precedes sys_id prefix, then suffix. Ambiguous matches fail.\nExample: jsn records show INC0010001 --table incident --json\nExample: jsn records get --table incident --sys-id <sys_id> --json\nExample: jsn records get --table incident --identifier INC0010001 --identifier-field number --json'),
           handler: wrap(async (argv, app) => {
+            const field = fieldToShow(argv);
             const lookup = recordLookup(argv, { allowPositional: true });
             if (lookup.inferMatch) {
               assertSafeExactMatch(lookup.identifier);
               lookup.matchField = await inferPositionalMatchField(app.sdk, argv.table);
               delete lookup.inferMatch;
             }
+            if (field) return showField(app, field, lookup);
             const fields = argv.columns && argv.columns !== '*' ? argv.columns.split(',') : undefined;
             const record = await getRecord(app.sdk, { ...lookup, fields, displayValue: 'true' });
             if (argv.attachments) {
