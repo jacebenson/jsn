@@ -1,5 +1,5 @@
 // Historical baseline: Jace Benson, https://github.com/arnoudkooi/SN-Utils/issues/91.
-// Candidates, not assumed schema: each field is validated by GraphQL before use.
+// Candidates, not assumed schema: a field that is not a column reads as null on every row.
 // No active-only filters: inactive artifacts are useful search results too.
 export const CODESEARCH_CATALOG = Object.fromEntries(Object.entries({
   bsm_action: 'name script',
@@ -16,12 +16,12 @@ export const CODESEARCH_CATALOG = Object.fromEntries(Object.entries({
   sysauto_script: 'name script condition',
   sysevent_email_action: 'name advanced_condition message message_html sms_alternate subject',
   sysevent_email_template: 'name message message_html sms_alternate subject',
-  sysevent_in_email_action: 'name script filter_conditions condition_script',
+  sysevent_in_email_action: 'name script filter_condition condition_script',
   sysevent_script_action: 'name script condition_script event_name',
   sys_app_quota: 'query',
   sys_dictionary: 'dynamic_ref_qual reference_qual attributes default_value calculation',
   sys_dictionary_override: 'reference_qual attributes default_value calculation',
-  sys_filter_option_dynamic: 'name script_reference_id script',
+  sys_filter_option_dynamic: 'label script_reference_id script',
   sys_installation_exit: 'name script',
   sys_processor: 'name script description path class_name',
   sys_properties: 'name choices value',

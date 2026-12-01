@@ -13,6 +13,7 @@ export function renderCodeSearch(data) {
   const gaps = data.coverage.filter((item) => item.status !== 'complete');
   for (const gap of gaps) {
     out.push(`${gap.table}: ${gap.status} (${gap.reason})`);
+    if (gap.unreadable && !gap.reason.includes('could not be read')) out.push(`    ${gap.unreadable} record(s) with a field that could not be read: ${gap.unreadableFields.join(', ')}`);
     if (gap.unsupportedFields?.length) out.push(`    Unsupported fields: ${gap.unsupportedFields.join(', ')}`);
   }
   if (data.configuration.status !== 'complete') out.push(`Search configuration: ${data.configuration.reason}`);

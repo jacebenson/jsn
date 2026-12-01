@@ -38,7 +38,7 @@ export function matchingRows(record, table, fields, term) {
         if (!context) context = line.trim().slice(0, 240);
       }
     }
-    if (matches) rows.push({ table, name: String(value(record.name) ?? value(record.short_description) ?? value(record.sys_id)),
+    if (matches) rows.push({ table, name: String(value(record.name) ?? value(record.label) ?? value(record.short_description) ?? value(record.sys_id)),
       field, lines: lines.join(','), matches, context, sys_id: value(record.sys_id) });
   }
   return rows;
@@ -129,15 +129,23 @@ export async function searchGraphQL(app, options) {
         if (!Array.isArray(rows)) throw fail('GraphQL response is missing _results');
         status.pages++;
         if (!rows.length) {
-          status.status = status.unsupportedFields?.length ? 'partial' : 'complete';
-          if (status.unsupportedFields?.length) status.reason = `Unsupported fields: ${status.unsupportedFields.join(', ')}`;
+          const gaps = [status.unsupportedFields?.length && `Unsupported fields: ${status.unsupportedFields.join(', ')}`,
+            status.unreadable && `${status.unreadable} record(s) with a field that could not be read: ${status.unreadableFields.join(', ')}`].filter(Boolean);
+          status.status = gaps.length ? 'partial' : 'complete';
+          if (gaps.length) status.reason = gaps.join('; ');
           else delete status.reason;
           break;
         }
         for (const row of rows) {
           const id = value(row.sys_id);
           if (!id || seen.has(id) || (previous && id <= previous)) throw fail('Unstable pagination: missing, duplicate or unordered sys_id');
-          if ([...fields, ...(scope ? ['sys_scope'] : [])].some((field) => !Object.hasOwn(row, field) || row[field] == null)) throw fail('GraphQL omitted a requested field (schema or access restriction)');
+          if ([...fields, ...(scope ? ['sys_scope'] : [])].some((field) => !Object.hasOwn(row, field)) || (scope && row.sys_scope == null)) throw fail('GraphQL omitted a requested field (schema or access restriction)');
+          // A protected script reads as null: one unreadable record, not the end of the table.
+          const unread = fields.filter((field) => row[field] == null);
+          if (unread.length) {
+            status.unreadable = (status.unreadable || 0) + 1;
+            status.unreadableFields = [...new Set([...(status.unreadableFields || []), ...unread])];
+          }
           previous = id;
           seen.add(id);
           status.fetched++;

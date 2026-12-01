@@ -48,6 +48,7 @@ test('literal matches count occurrences, not surrounding context or just lines',
   const rows = matchingRows(row(1), 'sys_script_include', ['script'], 'needle');
   assert.deepEqual(rows, [{ table: 'sys_script_include', name: 'Fixture', field: 'script', lines: '1,3', matches: 3, context: 'needle needle', sys_id: id(1) }]);
   assert.equal(matchingRows(row(1), 't', ['script'], '.*').length, 0);
+  assert.equal(matchingRows({ sys_id: { value: id(1) }, label: { value: 'Open needle' } }, 't', ['label'], 'needle')[0].name, 'Open needle');
   assert.throws(() => matchingRows(row(1), 't', ['script'], ''));
 });
 
@@ -102,6 +103,31 @@ test('duplicates, reversed IDs, missing identities and missing fields never clai
     assert.equal(data.recordCount, 1);
     assert.match(data.coverage[0].reason, /pagination|requested field/);
   }
+});
+
+test('a record with an unreadable field is counted and the rest of the table is still searched', async () => {
+  const locked = { sys_id: { value: id(2) }, name: { value: 'Locked needle' }, script: null, description: { value: '' } };
+  const { app } = fixture({ 0: [row(1), locked, row(3)], 250: [row(4)] });
+  const data = await search(app);
+  assert.deepEqual([...new Set(data.records.map((item) => item.sys_id))], [1, 2, 3, 4].map(id));
+  assert.deepEqual(data.records.filter((item) => item.sys_id === id(2)).map((item) => item.field), ['name']);
+  assert.equal(data.coverage[0].fetched, 4);
+  assert.equal(data.coverage[0].unreadable, 1);
+  assert.equal(data.coverage[0].status, 'partial');
+  assert.equal(data.status, 'partial');
+  assert.match(renderCodeSearch(data), /sys_script_include: partial \(1 record\(s\) with a field that could not be read: script\)/);
+  assert.equal(renderCodeSearch(data).match(/could not be read/g).length, 1);
+  const limited = await search(fixture({ 0: [locked, row(3)] }).app, { limit: 1 });
+  assert.match(limited.coverage[0].reason, /record limit/);
+  assert.equal(limited.coverage[0].unreadable, 1);
+  assert.match(renderCodeSearch(limited), /partial \(record limit\)\n {4}1 record\(s\) with a field that could not be read: script\n/);
+});
+
+test('a null scope never lets an unscoped record into a scoped search', async () => {
+  const { app } = fixture({ 0: [row(1, { sys_scope: null })] });
+  const data = await search(app, { scope: 'x_app' });
+  assert.equal(data.recordCount, 0);
+  assert.match(data.coverage[0].reason, /requested field/);
 });
 
 test('GraphQL and JSN 2xx error envelopes and unreadable payloads are not empty success', async () => {
@@ -185,6 +211,8 @@ test('historical catalog is explicit, broad and does not include Flow internals'
   for (const table of ['sp_widget', 'sys_variable_value', 'sys_dictionary', 'wf_activity_definition', 'sys_script_include', 'sys_ui_page']) assert.ok(CODESEARCH_CATALOG[table]);
   assert.equal(CODESEARCH_CATALOG.sys_hub_flow, undefined);
   assert.ok(CODESEARCH_CATALOG.content_block_programmatic.includes('programmatic_content'));
+  assert.deepEqual(CODESEARCH_CATALOG.sys_filter_option_dynamic, ['label', 'script_reference_id', 'script']);
+  assert.ok(CODESEARCH_CATALOG.sysevent_in_email_action.includes('filter_condition'));
 });
 
 test('configured scripts and ordering directives never execute or drop restrictions', async () => {
