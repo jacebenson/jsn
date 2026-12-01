@@ -1,7 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { fieldBehaviorHelp } from '../field-behavior.js';
 import { errUsage } from '../errors.js';
-import { inheritedTableList } from '../inherited-table-list.js';
+import { exactOnly, inheritedTableList } from '../inherited-table-list.js';
 import { loadHierarchy } from '../table-behavior.js';
 import { buildDevCmd } from './_generic.js';
 import { columnWhy, formatColumnWhy } from '../column-why.js';
@@ -84,7 +84,8 @@ function whyCommand(wrap) {
   };
 }
 
-const inherited = inheritedTableList('columns', 'sys_dictionary', 'name');
+// A copy on the table replaces its parent's, so a count of parent rows would overstate what is left out.
+const inherited = inheritedTableList('columns', 'sys_dictionary', 'name', { leftOut: exactOnly });
 
 // Tables such as the CMDB classes hold their own copy of each inherited column; the most specific copy is the table's.
 function ownColumns(rows, tables) {
@@ -117,7 +118,7 @@ export const columnsCmd = (wrap) => {
         if (!filter.data) return filter;
         const { tables } = filter.data;
         const whenEmpty = argv.query || argv.directOnly ? [] : [`No column of ${tables[0]} was returned. Every table has columns, so this account may not be able to read sys_dictionary.`];
-        return { ...filter, whenEmpty, query: `${filter.query}^elementISNOTEMPTY`, limit: 500, fields: ['name', 'element'], copies: tables.length, select: rows => ownColumns(rows, tables) };
+        return { ...filter, data: { tables }, whenEmpty, query: `${filter.query}^elementISNOTEMPTY`, limit: 500, fields: ['name', 'element'], copies: tables.length, select: rows => ownColumns(rows, tables) };
       },
       // A reference displays as the target's label; a query needs its table name.
       listRow: record => ({ ...record, reference: raw(record.reference) }),

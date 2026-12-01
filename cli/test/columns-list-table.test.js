@@ -185,6 +185,16 @@ describe('jsn columns list --table', () => {
     assert.ok(out.data.warnings.some(warning => /incident itself.*jsn columns list --table incident/.test(warning)));
   });
 
+  it('says an exact-table list leaves inherited columns out, without counting rows the table may replace', async () => {
+    for (const argv of [{ query: 'name=incident' }, { table: 'incident', directOnly: true }]) {
+      const { calls, out } = await run(argv);
+      assert.equal(calls.filter(call => call.table === 'sys_dictionary').length, 1, JSON.stringify(argv));
+      assert.equal(out.data.warnings.filter(warning => /^Only records on incident itself are listed\. If it extends another table, the records it inherits are left out\./.test(warning)).length, 1);
+      assert.equal(out.data.warnings.some(warning => /Left out|an active one applies/.test(warning)), false);
+    }
+    assert.deepEqual(Object.keys((await run({ table: 'incident' })).out.data).filter(key => key === 'note'), []);
+  });
+
   it('leaves the unfiltered list at its 50 rows', async () => {
     const { listed, out } = await run({}, { rows: [column('task', ''), column('incident', '')] });
     assert.equal(listed.query, 'ORDERBYDESCsys_updated_on');
