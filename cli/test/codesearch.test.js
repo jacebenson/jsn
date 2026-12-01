@@ -32,6 +32,14 @@ function fixture(pages, configuration = []) {
 }
 const search = (app, options = {}) => searchGraphQL(app, { term: 'needle', table: 'sys_script_include', ...options });
 
+// One GraphQL request for several tables: each table's rows, or a thrown failure for the whole request.
+const tablesIn = (query) => [...query.matchAll(/(\w+)\(queryConditions/g)].map((match) => match[1]);
+const groups = (rows) => (query) => ({ result: { data: { GlideRecord_Query: Object.fromEntries([...query.matchAll(/(\w+)\(queryConditions: "(?:\\.|[^"\\])*", pagination: \{limit: \d+, offset: (\d+)/g)]
+  .map(([, table, offset]) => [table, { _results: rows(table, Number(offset)) }])) } } });
+const hit = (table, n) => ({ sys_id: { value: id(n) }, ...Object.fromEntries(CODESEARCH_CATALOG[table].map((field) => [field, { value: 'needle' }])) });
+const queriesOf = (calls) => calls.filter((call) => call.options).map((call) => JSON.parse(call.options.body).query);
+const CATALOG = Object.keys(CODESEARCH_CATALOG);
+
 test('public command registration preserves options and read-only classification', () => {
   for (const args of [['codesearch', '--help'], ['codesearch', 'search', '--help']]) {
     const result = spawnSync(process.execPath, [CLI, ...args], { env, encoding: 'utf8' });
@@ -71,16 +79,102 @@ test('short pages advance by requested window, not returned count; gaps in IDs a
 });
 
 test('whole-catalog budgets disclose every unsearched source', async () => {
-  const { app, calls } = fixture((query) => {
-    const table = query.match(/GlideRecord_Query \{ (\w+)\(/)[1];
-    return response([], table);
-  });
+  const { app, calls } = fixture(groups(() => []));
   const data = await search(app, { table: undefined, maxRequests: 2 });
   assert.equal(data.coverage.length, Object.keys(CODESEARCH_CATALOG).length);
-  assert.equal(data.coverage.filter((source) => source.status === 'complete').length, 1);
-  assert.ok(data.coverage.slice(1).every((source) => source.reason === 'request budget'));
+  assert.equal(data.coverage.filter((source) => source.status === 'complete').length, 10);
+  assert.ok(data.coverage.slice(10).every((source) => source.reason === 'request budget'));
   assert.equal(data.status, 'partial');
   assert.equal(calls.length, 2);
+});
+
+test('the catalog is searched ten tables a request with at most four requests in flight', async () => {
+  let inFlight = 0;
+  let most = 0;
+  const { app, calls } = fixture({});
+  const answer = groups((table, offset) => (['sys_script', 'sys_script_include'].includes(table) && !offset ? [hit(table, 1)] : []));
+  app.sdk.request = async (url, options) => {
+    calls.push({ url, options });
+    if (!options) return { result: [] };
+    most = Math.max(most, ++inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    inFlight--;
+    return answer(JSON.parse(options.body).query);
+  };
+  const data = await search(app, { table: undefined });
+  assert.equal(data.status, 'complete');
+  assert.deepEqual(data.coverage.map((source) => source.table), CATALOG);
+  assert.deepEqual([...new Set(data.records.map((item) => item.table))], ['sys_script', 'sys_script_include']);
+  const queries = queriesOf(calls).map(tablesIn);
+  assert.deepEqual(queries.map((tables) => tables.length), [...Array(Math.ceil(CATALOG.length / 10)).keys()].map((n) => Math.min(10, CATALOG.length - n * 10)).concat(2));
+  assert.deepEqual(queries.slice(0, -1).flat(), CATALOG);
+  assert.equal(most, 4);
+  assert.ok(calls.slice(1).every((call) => call.options.timeout === 20000));
+});
+
+test('one table that fails its group is found by halving and the rest of the group is still searched', async () => {
+  const { app, calls } = fixture((query) => (tablesIn(query).includes('sys_processor') ?
+    { errors: [{ message: "Validation error (UnknownArgument@[GlideRecord_Query/sys_processor]) : Unknown field argument 'queryConditions'" }] } : groups((table, offset) => (offset ? [] : [hit(table, 1)]))(query)));
+  const data = await search(app, { table: undefined, limit: 1000 });
+  const broken = data.coverage.filter((source) => source.status !== 'complete');
+  assert.deepEqual(broken.map((source) => [source.table, source.status]), [['sys_processor', 'unsupported']]);
+  assert.match(broken[0].reason, /Unknown field argument/);
+  assert.equal(data.status, 'partial');
+  assert.deepEqual(data.records.map((item) => item.table).filter((table, n, all) => table !== all[n - 1]), CATALOG.filter((table) => table !== 'sys_processor'));
+  assert.deepEqual(queriesOf(calls).map(tablesIn).filter((tables) => tables.includes('sys_processor')).map((tables) => tables.length), [10, 5, 3, 2, 1]);
+});
+
+test('a transient group failure is retried in halves, not lost', async () => {
+  let failed = false;
+  const { app, calls } = fixture((query) => {
+    if (!failed) { failed = true; throw new Error('HTTP 500 gateway'); }
+    return groups((table, offset) => (offset ? [] : [hit(table, 1)]))(query);
+  });
+  const data = await search(app, { table: undefined, limit: 1000 });
+  assert.equal(data.status, 'complete');
+  assert.equal(data.recordCount, CATALOG.length);
+  assert.ok(queriesOf(calls).map(tablesIn).some((tables) => tables.length === 5));
+});
+
+test('a slow table is isolated in one step and three slow requests stop the search', async () => {
+  const timeout = () => Object.assign(new Error('The instance did not answer within 20s.'), { code: 'network_error' });
+  const one = fixture((query) => {
+    if (tablesIn(query).includes('sys_dictionary')) throw timeout();
+    return groups(() => [])(query);
+  });
+  const isolated = await search(one.app, { table: undefined });
+  assert.deepEqual(isolated.coverage.filter((source) => source.status !== 'complete').map((source) => source.table), ['sys_dictionary']);
+  assert.match(isolated.coverage.find((source) => source.table === 'sys_dictionary').reason, /did not answer within 20s/);
+  for (const failure of [timeout, () => Object.assign(new Error('Too many requests'), { status: 429 }), () => new Error('Transaction cancelled: maximum execution time exceeded')]) {
+    const all = fixture(() => { throw failure(); });
+    const data = await search(all.app, { table: undefined });
+    assert.equal(data.status, 'partial');
+    assert.ok(queriesOf(all.calls).length <= 6, 'nothing starts after the third slow request; at most three others were in flight');
+    assert.ok(data.coverage.some((source) => /3 requests took over 20s/.test(source.reason)));
+    assert.ok(data.coverage.every((source) => source.status === 'partial'));
+  }
+});
+
+test('access denial stops the lanes from starting another request', async () => {
+  const { app, calls } = fixture((query) => (tablesIn(query).includes('bsm_action') ? { errors: [{ message: 'Forbidden' }] } : groups((table) => [hit(table, 1)])(query)));
+  await assert.rejects(search(app, { table: undefined }), /Forbidden/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(queriesOf(calls).length, 4);
+});
+
+test('the record limit keeps catalog order and skips only tables later than the ones that filled it', async () => {
+  const { app, calls } = fixture(groups((table, offset) => (offset ? [] : table === 'sys_script' ? [hit(table, 1), hit(table, 2), hit(table, 3)] : table === 'sys_script_include' ? [hit(table, 4)] : [])));
+  const data = await search(app, { table: undefined, limit: 2 });
+  assert.deepEqual([...new Set(data.records.map((item) => `${item.table} ${item.sys_id}`))], [`sys_script ${id(1)}`, `sys_script ${id(2)}`]);
+  assert.equal(data.recordCount, 2);
+  assert.deepEqual(data.coverage.filter((source) => source.reason === 'record limit').map((source) => source.table), ['sys_script', 'sys_script_include']);
+  assert.equal(data.status, 'partial');
+  assert.equal(queriesOf(calls).length, Math.ceil(CATALOG.length / 10));
+  // Both tables finish in the same round, and the earlier one's second page takes the later one's place.
+  const late = await search(fixture(groups((table, offset) => (table === 'sys_script' && offset <= 250 ? [hit(table, offset + 1)] : table === 'sys_script_include' && !offset ? [hit(table, 9)] : []))).app, { table: undefined, limit: 2 });
+  assert.deepEqual([...new Set(late.records.map((item) => item.sys_id))], [id(1), id(251)]);
+  assert.equal(late.coverage.find((source) => source.table === 'sys_script_include').reason, 'record limit');
+  assert.equal(late.coverage.find((source) => source.table === 'sys_script_include').status, 'partial');
 });
 
 test('record, page and request budgets explicitly preserve partial results', async () => {

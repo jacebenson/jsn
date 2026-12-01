@@ -68,6 +68,17 @@ complete. The configuration read is bounded to 1000 entries; overflow is partial
 Configured script expressions or ordering/control directives are refused for
 that source, not executed or silently dropped. A terminal `^EQ` is normalized.
 
+### Requests
+
+Each GraphQL request searches up to ten tables, and at most four requests run at
+once. A request that fails is split and retried until the table that fails it is
+alone: in halves, or straight to single tables when it took over 20 seconds, ran
+out of execution time or was rate limited. A table that fails alone is reported
+under `coverage`; the tables that shared its request are still searched. After
+three slow requests nothing more is started, and the tables not searched say so.
+A request jsn stops waiting for may still be running on the instance. An access
+denial ends the command as before.
+
 ### Limits and coverage
 
 The compatible row shape stays under `data.records`:
@@ -90,7 +101,7 @@ in the searched population, not proof that inaccessible artifacts do not exist.
 | `--limit`, `-l` | 100 | Maximum matching records (not field rows) |
 | `--page-size` | 250 | Requested offset window; maximum 1000 |
 | `--max-pages` | 20 | Pages per table; maximum 1000 |
-| `--max-requests` | 1000 | Data requests including configuration and schema retries; maximum 10000 |
+| `--max-requests` | 1000 | Data requests including configuration and retries; maximum 10000 |
 
 The request count measures SDK data calls, not extra HTTP requests for normal
 SDK authentication, session bootstrap or recovery. Those keep their existing
@@ -113,7 +124,9 @@ searches report `unsupported`; mixed supported/unsupported searches report
 states; authentication/authorization failures are nonzero command errors.
 GraphQL `errors` inside successful HTTP/result envelopes are checked explicitly.
 Reaching the record limit is conservatively partial, even if the final returned
-record happened to be the last match.
+record happened to be the last match. Records are returned in catalog order, so a
+limit drops the matches of later tables first; a later table that was searched
+and had no matches stays `complete`.
 
 `--scope` always restricts results; `--no-all-scopes` requires explicit `--scope`
 rather than silently using an unknown current application. Table/field names
