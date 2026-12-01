@@ -20,6 +20,8 @@ describe('after rules that set current', () => {
     "current['description'] = 'x';",
     "current.caller_id.setDisplayValue('Abel Tuter');",
     "current.description = 'call current.update() later'; // current.update();",
+    "current.description = a / b; // current.update() / 2",
+    "current.description = d.replace(/current.update()/, '');",
   ]) it(`warns: ${script.replace(/\s+/g, ' ').slice(0, 60)}`, () => {
     const warnings = businessRuleWarnings(rule(script));
     assert.equal(warnings.length, 1);
@@ -34,6 +36,11 @@ describe('after rules that set current', () => {
     iife("new Saver().save(current, previous); current.description = 'x';"),
     iife("var same = current; current.description = 'x'; same.update();"),
     '// current.description = 1;\ngs.info("current.description = 2");',
+    "current.u_host = u.replace(/^https?:\\/\\//, ''); current.update();",
+    'current.description = d.replace(/\'/g, ""); current.update(); gs.info(\'x\');',
+    'current.description = d.split(/[/"]/)[0]; current.update(); gs.info("x");',
+    'current.u_rate = a / b; current.update(); gs.info(c / d);',
+    "current.reopen_count = 1; gs.info(/* a/b's */ 1); current.update(); gs.info('y');",
   ]) it(`stays quiet: ${script.replace(/\s+/g, ' ').slice(58, 130)}`, () => assert.deepEqual(businessRuleWarnings(rule(script)), []));
 
   it('stays quiet for the other timings', () => {
@@ -45,7 +52,7 @@ describe('scripts that only declare a function', () => {
   it('warns, naming the functions', () => {
     const [warning, ...rest] = businessRuleWarnings(rule('// stamp\nfunction stamp(current, previous) { if (current.active) { current.x = "}"; } }\nfunction helper() {};', 'before'));
     assert.deepEqual(rest, []);
-    assert.match(warning, /only declares stamp, helper, which the platform does not call, so this rule does nothing/);
+    assert.match(warning, /only declares stamp, helper, which the platform does not call, so this rule does nothing by itself/);
     assert.match(warning, /\(function executeRule\(current, previous\) \{ \.\.\. \}\)\(current, previous\);/);
   });
 

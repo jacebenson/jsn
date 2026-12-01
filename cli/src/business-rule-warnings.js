@@ -1,8 +1,8 @@
 import { unwrapSysId } from './resolve-record.js';
 
 const raw = value => String(value?.value ?? value ?? '');
-// shortcut: comments and strings are blanked, regular expressions are not; a quote inside one can hide the rest of its line.
-const LITERALS = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g;
+// Comments, strings and regular expressions. shortcut: a regular expression is seen only after ( , = : ! & or |.
+const LITERALS = /(?<=[(,=:!&|]\s*)\/(?!\*)(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/g;
 const SETS_CURRENT = /\bcurrent\s*(?:\.\s*\w+|\[[^\]]*\])\s*[-+*/]?=(?!=)|\bcurrent\s*\.\s*(?:\w+\s*\.\s*)?set(?:Display)?Value\s*\(/;
 const SAVES_CURRENT = /\bcurrent\s*\.\s*(?:update\w*|insert\w*)\s*\(/;
 const OWN_PARAMETERS = /(\bfunction\s*\w*|\}\s*\)?)\s*\(\s*current\s*,\s*previous\s*\)/g;
@@ -36,7 +36,7 @@ export function businessRuleWarnings(record) {
   }
   const collection = raw(record?.collection), names = onlyDeclares(code);
   if (collection && collection !== 'global' && names.length && !names.some(name => CALLED_BY_PLATFORM.test(name))) {
-    warnings.push(`The script only declares ${names.join(', ')}, which the platform does not call, so this rule does nothing. Run the code directly: (function executeRule(current, previous) { ... })(current, previous);`);
+    warnings.push(`The script only declares ${names.join(', ')}, which the platform does not call, so this rule does nothing by itself. Run the code directly: (function executeRule(current, previous) { ... })(current, previous);`);
   }
   return warnings;
 }

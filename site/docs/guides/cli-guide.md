@@ -317,7 +317,7 @@ jsn flows create --data-file flow.manifest.json # Create a draft record-triggere
 jsn workflows list --table incident             # Legacy Workflow Editor, read-only (wf_* tables)
 jsn workflows show "Incident approval"          # Versions, activities, transitions, conditions, scripts
 jsn rules list --query "collection=incident"
-jsn rules create --data-file rule.json         # meta.warnings flags a stored script that cannot take effect
+jsn rules create --data-file rule.json         # Warns when an after rule never saves current or a script only declares functions
 jsn tables audit incident --field work_notes   # Audited or not, and why (read-only)
 jsn tables audit exclude x_case priority       # Preview; --yes writes no_audit and re-reads the status
 jsn restmessage logs "Payroll API" --status 5xx  # Recent outbound calls, newest first; credentials redacted
