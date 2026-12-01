@@ -809,12 +809,13 @@ that field when totals are unavailable or disabled with `--no-count`. Ticket
 lists can instead set it from page fullness, without a known total.
 
 The factory lists of configuration records, such as `jsn columns list` and
-`jsn rules list`, and the `users`, `groups`, `groupmembers` and `grouproles`
-lists read one row past `--limit`. A cut list reports
+`jsn rules list`, and the `users`, `groups`, `groupmembers`, `grouproles`,
+`approvals`, `catalogitems`, `decisiontables`, `domains`, `flows`, `forms`,
+`lists`, `logs`, `midservers`, `scopes`, `scrapi` and `updatesets` lists, with
+`atf list` and `atf suites`, read one row past `--limit`. A cut list reports
 `pagination.hasMore: true`, a warning and `more exist` in its summary; any other
 has no `pagination`, which is not proof of completeness where ACLs hide rows.
-Lists with their own reader, such as
-`jsn notifications list`, keep their own paging.
+Lists with paging of their own, such as `jsn notifications list`, keep it.
 
 CSV stdout contains only the header and record rows, including on a terminal.
 When a records envelope explicitly reports `pagination.hasMore: true`, one

@@ -1,4 +1,4 @@
-import { getStringField, interactiveList } from '../helpers.js';
+import { getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 
 import { createRecordMetadataReader } from '../metadata/records.js';
@@ -63,21 +63,22 @@ export function formsCmd(wrap) {
 
             // Fallback
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_fields', 'name,view,sys_id');
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_query', (query || '') + '^ORDERBYname');
-            const records = await app.sdk.list('sys_ui_form', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_ui_form', params), argv.limit);
 
             const desc = table ? `for ${table}` : 'across all tables';
             app.ok({
               table: table || 'sys_ui_form',
               count: records.length,
               columns: ['name', 'view'],
+              ...cut,
               records,
               context: { instance_url: app.getEffectiveInstance() },
             }, {
-              summary: `${records.length} form(s) ${desc}`,
+              summary: `${records.length} form(s) ${desc}${more}`,
               ...(table ? { breadcrumbs: [{ action: 'show', cmd: `jsn forms show ${table} --view "Default view"`, description: 'Show Default view layout' }] } : {}),
             });
           }),

@@ -1,4 +1,4 @@
-import { getStringField, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg } from '../helpers.js';
+import { getStringField, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { catalogOrderCommands } from './catalog-order.js';
 import { resolveSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
@@ -122,10 +122,10 @@ export function catalogCmd(wrap) {
             // Fallback — non-TTY / --json / --styled
             const p = new URLSearchParams();
             p.set('sysparm_query', query ? `${query}^ORDERBYname` : 'ORDERBYname');
-            p.set('sysparm_limit', String(argv.limit));
+            p.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             p.set('sysparm_display_value', 'all');
             p.set('sysparm_fields', 'name,short_description,category,active');
-            const records = await app.sdk.list('sc_cat_item', p);
+            const { records, cut, more } = cutList(await app.sdk.list('sc_cat_item', p), argv.limit);
             // Map reference fields to strings for styled/table renderer
             const safe = records.map(r => ({
               name: getStringField(r, 'name'),
@@ -137,9 +137,10 @@ export function catalogCmd(wrap) {
               table: 'sc_cat_item',
               count: safe.length,
               columns: ['name', 'short_description', 'category', 'active'],
+              ...cut,
               records: safe,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${safe.length} catalog item(s)` });
+            }, { summary: `${safe.length} catalog item(s)${more}` });
           }),
         })
         .command({

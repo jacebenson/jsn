@@ -1,7 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import fs from 'node:fs';
 import { assertMutationScope } from '../intended-context.js';
-import { getStringField, formatRecordForDisplay, interactiveList, assertSafeExactMatch, confirmDelete } from '../helpers.js';
+import { getStringField, formatRecordForDisplay, interactiveList, assertSafeExactMatch, confirmDelete, lookaheadLimit, cutList } from '../helpers.js';
 import { resolveRecord, unwrapSysId, isSysId } from '../resolve-record.js';
 import { inspectDecisionTable } from '../decision-table-inspection.js';
 import { evaluateDecisionTable } from '../decision-table-evaluate.js';
@@ -94,12 +94,12 @@ export const decisiontablesCmd = (wrap) => {
 
           const params = new URLSearchParams({
             sysparm_query: argv.query || 'ORDERBYDESCsys_updated_on',
-            sysparm_limit: String(argv.limit),
+            sysparm_limit: String(lookaheadLimit(argv.limit)),
             sysparm_display_value: 'all',
             sysparm_fields: 'sys_id,name,description,active,sys_scope,sys_updated_on',
           });
-          const records = await app.sdk.list('sys_decision', params);
-          app.ok({ table: 'sys_decision', count: records.length, columns: ['name', 'active', 'sys_scope'], records: records.map((record) => formatRecordForDisplay(record, ['name', 'active', 'sys_scope'])) }, { summary: `${records.length} decision table(s)` });
+          const { records, cut, more } = cutList(await app.sdk.list('sys_decision', params), argv.limit);
+          app.ok({ table: 'sys_decision', count: records.length, columns: ['name', 'active', 'sys_scope'], ...cut, records: records.map((record) => formatRecordForDisplay(record, ['name', 'active', 'sys_scope'])) }, { summary: `${records.length} decision table(s)${more}` });
         }),
       })
       .command({

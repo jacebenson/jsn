@@ -23,7 +23,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList,
-  resolveFieldsParam, assertSafeExactMatch, confirmAction,
+  resolveFieldsParam, assertSafeExactMatch, confirmAction, lookaheadLimit, cutList,
 } from '../helpers.js';
 import { AppError, CodeForbidden, errUsage, errNotFound } from '../errors.js';
 import { assertResultId, readAtfResultDetail, formatAtfResult } from '../atf-results.js';
@@ -448,7 +448,7 @@ export async function pollExecution(app, { executionId, progressId, resultId, ki
 
 async function listRecords(app, table, columns, query, limit) {
   const params = new URLSearchParams();
-  params.set('sysparm_limit', String(limit));
+  params.set('sysparm_limit', String(lookaheadLimit(limit)));
   params.set('sysparm_display_value', 'all');
   const fields = resolveFieldsParam(columns);
   if (fields) params.set('sysparm_fields', fields);
@@ -456,15 +456,17 @@ async function listRecords(app, table, columns, query, limit) {
   return app.sdk.list(table, params);
 }
 
-function outputList(app, table, columns, records, extra = {}) {
+function outputList(app, table, columns, rows, limit, extra = {}) {
+  const { records, cut, more } = cutList(rows, limit);
   app.ok({
     table,
     count: records.length,
     columns,
+    ...cut,
     records,
     context: { instance_url: app.getEffectiveInstance() },
     ...extra,
-  }, { summary: `${records.length} record(s)` });
+  }, { summary: `${records.length} record(s)${more}` });
 }
 
 async function handleRun(app, argv, { entity, label, scheduled }) {
@@ -521,11 +523,11 @@ export function atfCmd(wrap) {
               const ids = await suiteTestIds(app, suiteID);
               const query = buildSuiteQuery(argv.query, ids);
               if (!query) {
-                outputList(app, 'sys_atf_test', columns, [], { suite: getStringField(suite, 'name') });
+                outputList(app, 'sys_atf_test', columns, [], argv.limit, { suite: getStringField(suite, 'name') });
                 return;
               }
               const records = await listRecords(app, 'sys_atf_test', columns, query, argv.limit);
-              outputList(app, 'sys_atf_test', columns, records, { suite: getStringField(suite, 'name') });
+              outputList(app, 'sys_atf_test', columns, records, argv.limit, { suite: getStringField(suite, 'name') });
               return;
             }
 
@@ -546,7 +548,7 @@ export function atfCmd(wrap) {
             }
 
             const records = await listRecords(app, 'sys_atf_test', columns, argv.query, argv.limit);
-            outputList(app, 'sys_atf_test', columns, records);
+            outputList(app, 'sys_atf_test', columns, records, argv.limit);
           }),
         })
         .command({
@@ -582,7 +584,7 @@ export function atfCmd(wrap) {
             }
 
             const records = await listRecords(app, 'sys_atf_test_suite', columns, argv.query, argv.limit);
-            outputList(app, 'sys_atf_test_suite', columns, records);
+            outputList(app, 'sys_atf_test_suite', columns, records, argv.limit);
           }),
         })
         .command({

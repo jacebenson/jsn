@@ -4,7 +4,7 @@ import { diffUpdateSets } from '../update-set-diff.js';
 import path from 'node:path';
 import { inspectUpdateSetXML, updateSetFilename, MAX_UPDATE_SET_BYTES } from '../update-set-xml.js';
 import { editor, confirm } from '../prompts.js';
-import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExactMatch, canPrompt, buildRerunCommand, confirmWrite, verifyWriteBack, quoteShellArg } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExactMatch, canPrompt, buildRerunCommand, confirmWrite, verifyWriteBack, quoteShellArg, lookaheadLimit, cutList } from '../helpers.js';
 import { getActiveProfile } from '../config.js';
 import { resolveRuntimePreferences, renderUpdateSetName, currentTestingGuidance } from '../preferences.js';
 import { FormatAuto } from '../output.js';
@@ -819,19 +819,20 @@ export function updateSetsCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             params.set('sysparm_fields', ['sys_id', ...columns].join(','));
             const q = argv.query ? argv.query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
             params.set('sysparm_query', q);
-            const records = await app.sdk.list('sys_update_set', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_update_set', params), argv.limit);
             app.ok({
               table: 'sys_update_set',
               count: records.length,
               columns,
+              ...cut,
               records: records.map(r => formatRecordForDisplay(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} update set(s)` });
+            }, { summary: `${records.length} update set(s)${more}` });
           }),
         })
         .command({

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { input, password as passwordPrompt, select, confirm } from '../prompts.js';
-import { confirmDelete, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch } from '../helpers.js';
+import { confirmDelete, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch, lookaheadLimit, cutList } from '../helpers.js';
 import { AppError, CodeConfirmationRequired } from '../errors.js';
 import { prepareRemoteMidServer, installRemoteMidServer, startRemoteMidServer, stopRemoteMidServer, logsRemoteMidServer, followRemoteMidServer, removeRemoteMidServer } from '../midserver-remote.js';
 import { prepareWindowsRemoteMidServer, installWindowsRemoteMidServer, startWindowsRemoteMidServer, stopWindowsRemoteMidServer, logsWindowsRemoteMidServer, removeWindowsRemoteMidServer } from '../midserver-windows-remote.js';
@@ -246,19 +246,20 @@ async function listAgents(app, argv) {
   }
 
   const params = new URLSearchParams({
-    sysparm_limit: String(argv.limit),
+    sysparm_limit: String(lookaheadLimit(argv.limit)),
     sysparm_display_value: 'all',
     sysparm_fields: ['sys_id', ...columns.filter(column => column !== 'sys_id')].join(','),
     sysparm_query: query ? `${query}^ORDERBYDESCsys_updated_on` : 'ORDERBYname',
   });
-  const records = await app.sdk.list(AGENT_TABLE, params);
+  const { records, cut, more } = cutList(await app.sdk.list(AGENT_TABLE, params), argv.limit);
   app.ok({
     table: AGENT_TABLE,
     count: records.length,
     columns,
+    ...cut,
     records: records.map(record => formatRecordForDisplay(record, columns)),
     context: { instance_url: app.getEffectiveInstance() },
-  }, { summary: `${records.length} MID Server(s)` });
+  }, { summary: `${records.length} MID Server(s)${more}` });
 }
 
 export function assertMidServerUp(record) {
