@@ -221,7 +221,7 @@ export async function searchGraphQL(app, options) {
   let matchedRecords = 0;
   for (const { hits, status } of sources) {
     const kept = hits.slice(0, limit - matchedRecords);
-    records.push(...kept.flat());
+    for (const hit of kept) records.push(...hit);
     matchedRecords += kept.length;
     if (hits.length && matchedRecords >= limit) Object.assign(status, { status: 'partial', reason: 'record limit' });
   }
