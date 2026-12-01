@@ -453,7 +453,7 @@ and their namespaces. Both are reads and work on read-only profiles.
 jsn fixscripts list --query "nameLIKEimpact"
 jsn fixscripts create -f name="Lower incident impact" -f script=@fix.js \
   --expect-scope global --expect-update-set "Data fixes"
-jsn fixscripts show "Lower incident impact" --get data.script.value
+jsn fixscripts show "Lower incident impact" --field script --out fix-stored.js
 jsn fixscripts run "Lower incident impact" \
   --expect-scope global --expect-update-set "Data fixes" --yes
 ```

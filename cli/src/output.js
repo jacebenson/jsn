@@ -158,7 +158,7 @@ export class OutputWriter {
 
   // A command whose result is a document rather than an envelope.
   writeDocument(text, data) {
-    if (this.outFile) this.save(text, data);
+    if (this.outFile) this.save(text, data, { document: true });
     else this.writer.write(text);
   }
 
@@ -178,7 +178,7 @@ export class OutputWriter {
       process.exitCode = 1;
       return;
     }
-    const saved = { out, bytes: Buffer.byteLength(text), ...(this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: clip(opts.summary.split('\n')[0], 200) } : {}), ...summarizeResult(data) };
+    const saved = { out, bytes: Buffer.byteLength(text), ...(opts.document ? {} : this.jqFilter ? { get: this.jqFilter } : { format: this.effectiveFormat() }), ...(opts.summary ? { summary: clip(opts.summary.split('\n')[0], 200) } : {}), ...summarizeResult(data) };
     if (isTTY(this.writer)) {
       this.writer.write(`Saved ${saved.bytes} bytes${saved.rows === undefined ? '' : `, ${saved.rows} row(s),`} to ${out}\n`);
       if (saved.summary) this.writer.write(`${saved.summary}\n`);

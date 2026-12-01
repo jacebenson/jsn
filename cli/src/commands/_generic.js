@@ -8,6 +8,7 @@ import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '..
 import { unwrapSysId } from '../resolve-record.js';
 import { getCurrentUser, getCurrentApplication } from '../context.js';
 import { FormatAuto } from '../output.js';
+import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { declareCapabilities } from '../capabilities.js';
 
 function vowelArticle(word) {
@@ -216,13 +217,15 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         aliases: ['get'],
         describe: opts.showDescribe || `Show ${vowelArticle(singular)} ${singular} by name or sys_id`,
         builder: y => {
-          const command = relatedListOptions(recordOptions(y));
+          const command = relatedListOptions(fieldOption(recordOptions(y)));
           return opts.relationships?.essential?.length ? command.option('essential', { type: 'boolean', default: true,
             describe: 'Fetch profile-declared essential children; --no-essential skips them. Supplementary lists remain lazy.' }) : command;
         },
         handler: wrap(async (argv, app) => {
+          const field = fieldToShow(argv);
           const id = opts.resolveIdentifier ? await opts.resolveIdentifier(argv, app) : argv.identifier;
           if (id === undefined) return;
+          if (field) return showField(app, field, { table, identifier: id, identifierField: argv.identifierField, matchField: opts.identifierField || 'name', resource: singular });
           // Only restrict sysparm_fields if showFields is explicitly set.
           // Go version fetches all fields for show unless explicitly restricted.
           const fields = (showFields && showFields.length > 0)

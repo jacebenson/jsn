@@ -34,14 +34,14 @@ Discover commands with `jsn --help`, `jsn discover "search words"`, and
 | Undo a background script | `jsn eval rollback <execution>` |
 | A record's versions, or revert to base | `jsn records versions <table> <sys_id>`, `records revert`, `customizations revert` |
 | Watch a record or a query | `jsn records watch --table <t> --sys-id <id>` or `--query` |
-| Copy records between instances | `jsn records export`, then `jsn records import <file>` |
+| Copy records between instances | `jsn records export`, then `records import <file>` |
 | Load an import set | `jsn import load <table> --file rows.json\|csv` |
 | What a user can see | `--impersonate <user_name>` on a read |
 | Why a user cannot reach a record | `jsn access-analyzer check --user <u> --table <t> --record <id>` |
-| A large result | `--out <file>` |
-| Documentation | `jsn docs "query"` or `jsn docs --path <path>` |
+| A large result, or a field | `--out <file>`, `show --field <name>` |
+| Documentation | `jsn docs "query"` or `docs --path <path>` |
 
-Every write in that table previews first; `--yes` on a delete needs the count its
+Every write there previews first; `--yes` on a delete needs the count its
 preview printed. `--preview-cascade` writes too (one Data Management job), and
 impersonated writes need the human's approval plus `--impersonate-writes`.
 
