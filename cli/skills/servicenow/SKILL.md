@@ -37,7 +37,6 @@ Discover commands with `jsn --help`, `jsn discover "search words"`, and
 | Copy records between instances | `jsn records export`, then `jsn records import <file>` |
 | Load an import set | `jsn import load <table> --file rows.json\|csv` |
 | What a user can see | `--impersonate <user_name>` on a read |
-| A write refused for `security_admin` | ask your user, then `jsn elevate enable security_admin --yes`; `jsn elevate disable` when done |
 | Why a user cannot reach a record | `jsn access-analyzer check --user <u> --table <t> --record <id>` |
 | Documentation | `jsn docs "query"` or `jsn docs --path <path>` |
 

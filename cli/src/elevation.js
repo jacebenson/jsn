@@ -65,7 +65,7 @@ async function submit(sdk, dialog, wanted) {
  * Turn elevated roles on or off in this profile's session and prove the result.
  *
  * @param {object} sdk
- * @param {object} change: { enable: names } or { disable: names }, where an
+ * @param {object} change - { enable: names } or { disable: names }, where an
  *   empty disable list means every role; confirm(names) approves an enable
  */
 export async function setElevation(sdk, { enable, disable, confirm }) {
