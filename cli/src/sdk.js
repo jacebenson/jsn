@@ -2075,6 +2075,9 @@ function extractPayloadData(inspection, payload) {
       const value = getStringField(input, 'value');
       if (name === 'table' && value) inspection.version.trigger_table = value;
       if (name === 'time' && value) inspection.version.trigger_time = value;
+      // Stored '' and '^EQ' stay as they are; a value that cannot be read leaves no field.
+      const condition = input.value?.value ?? input.value;
+      if (name === 'condition' && typeof condition === 'string') inspection.version.trigger_condition = condition;
     }
   }
 }
