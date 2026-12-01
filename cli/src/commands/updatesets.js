@@ -32,6 +32,8 @@ export function scopeMismatchWarning(updateSetApp, currentApp) {
   return ` ⚠️ update set is in app "${name}", but current app is "${currentApp.scope}" — changes may not be captured in this set. Run: jsn scopes set ${quoteShellArg(updateSetAppId)}`;
 }
 
+export const DATA_RECORDS_NOTE = 'An update set captures configuration, not data records: changes to incidents, users and other data are not captured as you make them and do not move with it. To repeat a data change on another instance, capture a fix script in an update set (jsn fixscripts create) and run it there once the set is committed (jsn fixscripts run).';
+
 /** Format a picker label for an update set: "Name [State] (app/scope)". */
 export function formatUpdateSetLabel(r) {
   const appName = getStringField(r, 'application');
@@ -693,6 +695,7 @@ export async function formatUpdateSetDetail(app, record) {
   lines.push(...renderUpdateSetHierarchy(hierarchyData.hierarchy, hierarchyData.cycleIds, hierarchyData.missingParents));
   lines.push('Payload / update XML:');
   lines.push(`  Updates:   ${children.length}`);
+  lines.push(`  Note:      ${DATA_RECORDS_NOTE}`);
   const typeEntries = Object.entries(byType).sort((a, b) => b[1] - a[1]);
   if (typeEntries.length > 0) {
     lines.push(`  By type:  ${typeEntries.map(([t, n]) => `${t}×${n}`).join(', ')}`);
@@ -767,6 +770,7 @@ export async function formatUpdateSetDetail(app, record) {
     hierarchy: hierarchyData.hierarchy,
     hierarchy_cycles: hierarchyData.cycleIds,
     hierarchy_missing_parents: hierarchyData.missingParents,
+    note: DATA_RECORDS_NOTE,
     children,
     by_type: byType,
     risky_count: risky.length,
@@ -782,6 +786,7 @@ export function updateSetsCmd(wrap) {
     ...deferredFamilyDefinition('updatesets'),
     builder: (yargs) => {
       return yargs
+        .epilogue(DATA_RECORDS_NOTE)
         .command({
           command: 'diff',
           describe: 'Read-only captured-set comparison: jsn updatesets diff --source dev --target test [--from 2w|2026-10-01]. Not deployment readiness; bounded count-verified reads (20 x 200 rows/query).',
@@ -1313,7 +1318,7 @@ export function updateSetsCmd(wrap) {
             }
             await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID }, { summary: `Current update set: ${name}${scopeNote}` });
+            app.ok({ update_set: name, sys_id: sysID, note: DATA_RECORDS_NOTE }, { summary: `Current update set: ${name}${scopeNote}\n${DATA_RECORDS_NOTE}` });
           }),
         })
         .command({
@@ -1521,7 +1526,7 @@ export function updateSetsCmd(wrap) {
         console.log('\nRun "jsn updatesets <command> --help" for details.');
         console.log('\nTip: Create an update set first:');
         console.log('  jsn updatesets create --name "My Feature"');
-        console.log('  # → Auto-set as current, then record changes are captured.');
+        console.log('  # → Auto-set as current, then configuration changes are captured (data records are not).');
       }
     },
   };

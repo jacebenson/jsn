@@ -16,6 +16,7 @@ import path from 'node:path';
 
 import { buildCLI } from '../src/cli.js';
 import { renderHelp } from '../src/help.js';
+import { DATA_RECORDS_NOTE } from '../src/commands/updatesets.js';
 
 const CLI = path.resolve('bin/jsn.js');
 
@@ -192,6 +193,13 @@ describe('help cleanup leaves targeted help and machine output unchanged', () =>
     const updatesets = output(run(['updatesets', '--help']));
     assert.match(updatesets, /Global \+ Default mutations require approval/);
     assert.match(updatesets, /--force/);
+    const unwrapped = updatesets.replace(/\s+/g, ' ');
+    assert.ok(unwrapped.includes(DATA_RECORDS_NOTE));
+    assert.doesNotMatch(output(run(['updatesets', 'move', '--help'])).replace(/\s+/g, ' '), /captures configuration, not data records/);
+  });
+
+  it('does not say record changes are captured on the bare updatesets page', () => {
+    assert.match(output(run(['updatesets'])), /Auto-set as current, then configuration changes are captured \(data records are not\)\./);
   });
 
   it('keeps the machine command-discovery schema exactly as it was', () => {

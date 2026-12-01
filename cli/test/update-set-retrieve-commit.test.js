@@ -79,6 +79,7 @@ function handlerFor(name) {
   const command = updateSetsCmd((fn) => fn);
   const subcommands = [];
   const mockYargs = {
+    epilogue: () => mockYargs,
     command: (value) => { subcommands.push(typeof value === 'string' ? { command: value } : value); return mockYargs; },
   };
   command.builder(mockYargs);
