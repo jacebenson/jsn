@@ -108,6 +108,10 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     });
   }
   const scopeValidation = opts.scopeValidation || false;
+  const writeWarnings = record => {
+    const warnings = opts.writeWarnings?.(record) || [];
+    return warnings.length ? { meta: { warnings } } : {};
+  };
   const extraQuery = opts.extraQuery || '';
   const showSummary = opts.showSummary || ((record, id) => `${singular.charAt(0).toUpperCase() + singular.slice(1)}: ${getStringField(record, 'name') || id}`);
   const showBreadcrumbs = opts.showBreadcrumbs || ((record, id) => {
@@ -263,6 +267,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
                 { action: 'show', cmd: `jsn ${name} show ${getStringField(record, 'name') || getStringField(record, 'sys_id')}`, description: `View the new ${singular}` },
                 ...(typeof opts.createBreadcrumbs === 'function' ? opts.createBreadcrumbs(argv, app) : opts.createBreadcrumbs || []),
               ],
+              ...writeWarnings(record),
             });
           }),
         })
@@ -285,7 +290,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const recordData = buildRecordPayload(argv);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
-            app.ok(updated, { summary: `Updated ${singular} ${id}` });
+            app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });
           }),
         })
         .command({
