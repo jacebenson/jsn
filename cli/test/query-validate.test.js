@@ -129,14 +129,23 @@ test('conditions joined with & are refused with the ^ query, and nothing is list
     ['numberSTARTSWITHINC&&short_descriptionISEMPTY', 'short_description', 'numberSTARTSWITHINC^short_descriptionISEMPTY'],
     ['numberISNOTEMPTY&active=true', 'active', 'numberISNOTEMPTY^active=true'],
     ['bogus=1&assigned_to.user_name=alice', 'assigned_to', 'bogus=1^assigned_to.user_name=alice'],
-    ['numberLIKEa&b=1&active=true', 'active', 'numberLIKEa&b=1^active=true'],
-    ['number=INC1^active=true&numberIN1,2', 'number', 'active=true^numberIN1,2'],
-    ['number=INC1^ORactive=true&number=2', 'number', 'ORactive=true^number=2'],
+    ['number=INC1^active=true&numberIN1,2', 'number', 'number=INC1^active=true^numberIN1,2'],
+    ['number=INC1^ORactive=true&number=2', 'number', 'number=INC1^ORactive=true^number=2'],
+    ['active=true&number=1^^x^short_description=R&D^NQactive=false&number=2^ORDERBYnumber', 'number', 'active=true^number=1^^x^short_description=R&D^NQactive=false^number=2^ORDERBYnumber'],
+    ['active=true&ORDERBYDESCnumber', 'number', 'active=true^ORDERBYDESCnumber'],
+    ['active=true & number=1', 'number', 'active=true^number=1'],
+    ['number=&active=true', 'active', 'number=^active=true'],
+    ['active=true&numberONToday@a@b', 'number', 'active=true^numberONToday@a@b'],
+    ['active=true&numberNOTONToday@a@b', 'number', 'active=true^numberNOTONToday@a@b'],
+    ['active=true&numberRELATIVEGT@day@ago@7', 'number', 'active=true^numberRELATIVEGT@day@ago@7'],
+    ['active=true&numberDYNAMIC1', 'number', 'active=true^numberDYNAMIC1'],
+    ['active=true&number=1&sysparm_limit=5', 'number', null],
+    ['numberLIKEa&b=1&active=true', 'active', null],
   ]) {
     const verdict = await validateEncodedQuery({ sdk: metadataSdk(), identity: ident(), table: 'x_case', query });
     const found = verdict.diagnostics.find(d => d.code === 'ampersand_join');
     assert.equal(verdict.state, 'invalid', query);
-    assert.deepEqual([found?.field, found?.hint], [field, `Join conditions with ^: ${corrected}. To match text that contains &, filter on the part before it.`], query);
+    assert.deepEqual([found?.field, found?.hint], [field, `Join conditions with ^${corrected ? `: ${corrected}` : ', not &, and leave out anything that is not a condition on a field of this table'}. To match text that contains &, filter on the part before it.`], query);
     assert.equal(verdict.query, query);
   }
   const query = 'active=true&number=INC1';
