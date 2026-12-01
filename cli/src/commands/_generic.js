@@ -2,7 +2,7 @@ import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, lookaheadLimit, cutList } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId } from '../resolve-record.js';
@@ -133,13 +133,13 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
       .command({
         command: 'list',
         aliases: ['ls'],
-        describe: `List ${name}`,
+        describe: opts.listDescribe || `List ${name}`,
         builder: (y) => {
           const options = opts.listOptions ? opts.listOptions(recordOptions(y)) : recordOptions(y);
           const command = options
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "nameLIKEincident" or "active=true^priority=1")' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "name,label,super_class")' })
-            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' });
+            .option('limit', { alias: 'l', type: 'number', ...(opts.listLimit || { default: 50, describe: 'Max records' }) });
           const help = [opts.help, opts.listHelp, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
           return help ? command.epilogue(help) : command;
         },
@@ -153,7 +153,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           const constrainedQuery = constrainQuery(query, [extraQuery, listFilter].filter(Boolean).join('^'));
           const verdict = await validateReadQuery(app, { table, query, refresh: argv['refresh-metadata'] });
           const columns = argv.columns ? argv.columns.split(',') : defaultColumns;
-          const limit = argv.limit;
+          const limit = argv.limit ?? filter.limit ?? 50;
 
           // Interactive picker with pagination
           if (canPrompt() && app.output.getFormat() === FormatAuto && !query && !listFilter) {
@@ -188,14 +188,17 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit: lookaheadLimit(limit), fields: ['sys_id', ...columns], query: q });
-          const { records, cut, more } = cutList(await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode }), limit);
+          const params = recordListParams({ limit: limit > 0 ? (Math.max(limit, filter.limit || 0) + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: q });
+          const read = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
+          const rows = filter.select ? filter.select(read) : read;
+          const { records, cut, more } = cutList(rows, limit);
           const missingColumns = findOmittedColumns(records, columns);
           const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
           const diagnostics = queryDiagnostics(verdict);
           const warnings = [
             ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
             ...(await filter.warnings || []),
+            ...(records.length ? [] : filter.whenEmpty || []),
             ...(cut.warnings || []),
             ...(diagnostics.warnings || []),
           ];
@@ -206,7 +209,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             ...filter.data,
             ...cut,
             ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
-            records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(r, presentColumns)),
+            records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(opts.listRow ? opts.listRow(r) : r, presentColumns)),
             context: { instance_url: app.getEffectiveInstance() },
             ...diagnostics,
             ...(warnings.length ? { warnings } : {}),

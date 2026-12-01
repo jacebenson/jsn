@@ -336,6 +336,7 @@ jsn records get --table incident --sys-id 8a1234abcd5678 --attachments        # 
 jsn records export --table incident --query "priority=1" --out p1.xml         # unload XML, sys_ids kept
 jsn records import p1.xml                                                     # preview; --yes loads it and re-reads each record
 jsn records list --table incident --limit 10 --csv                            # output CSV
+jsn columns list --table incident                                             # every column, inherited included, and the table each references; --direct-only for incident alone
 jsn columns show incident.priority                                            # dictionary entry, audited or not and why, + choices; names the table they come from
 jsn choices list incident priority                                            # every choice set, owned or inherited, with its sys_choice update name
 jsn choices update incident priority 5 --set task --label Planning --yes      # a write previews without --yes and reads the row back
@@ -835,8 +836,10 @@ The factory lists of configuration records, such as `jsn columns list` and
 (not with `--summary`), `midservers events` and `issues`, `updatesets sources` and
 `snippets run`. A cut list reports `pagination.hasMore: true`, a warning and
 `more exist` in its summary; any other has no `hasMore`, which is not proof of
-completeness where ACLs hide rows.
-Lists with paging of their own, such as `jsn notifications list`, keep it.
+completeness where ACLs hide rows. `jsn columns list --table` lists
+up to 500 columns unless `--limit` says otherwise, and reads every copy of a
+column its tables hold. Lists with paging of their own, such as
+`jsn notifications list`, keep it.
 
 CSV stdout contains only the header and record rows, including on a terminal.
 When a records envelope explicitly reports `pagination.hasMore: true`, one

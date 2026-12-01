@@ -1,6 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { fieldBehaviorHelp } from '../field-behavior.js';
 import { errUsage } from '../errors.js';
+import { exactOnly, inheritedTableList } from '../inherited-table-list.js';
 import { loadHierarchy } from '../table-behavior.js';
 import { readTableAudit } from '../table-audit.js';
 import { buildDevCmd } from './_generic.js';
@@ -98,23 +99,44 @@ function whyCommand(wrap) {
   };
 }
 
+// A copy on the table replaces its parent's, so a count of parent rows would overstate what is left out.
+const inherited = inheritedTableList('columns', 'sys_dictionary', 'name', { leftOut: exactOnly });
+
+// Tables such as the CMDB classes hold their own copy of each inherited column; the most specific copy is the table's.
+function ownColumns(rows, tables) {
+  const depth = row => tables.indexOf(raw(row.name));
+  const own = new Map();
+  for (const row of rows) {
+    const key = raw(row.element) || row;
+    if (!own.has(key) || depth(row) < depth(own.get(key))) own.set(key, row);
+  }
+  return [...own.values()];
+}
+
 export const columnsCmd = (wrap) => {
   const base = buildDevCmd('columns', 'sys_dictionary', [],
-    ['element', 'column_label', 'internal_type', 'mandatory', 'max_length', 'active'],
+    ['element', 'column_label', 'internal_type', 'mandatory', 'max_length', 'active', 'reference', 'name'],
     wrap, { definition: deferredFamilyDefinition('columns'), singular: 'column', scopeValidation: true, help: fieldBehaviorHelp,
       resolveIdentifier: resolveColumn, identifierRequired: true, onShow: async (record, app, argv) => { await addChoices(record, app, argv); await addAudit(record, app, argv); },
       showDescribe: 'Show a column by <table>.<column> or sys_id, with whether it is audited and a choice field\'s choices',
-      // `--table` is a first-class list filter, not a patched handler: the
-      // previous post-build monkey patch never registered the option, so
-      // `jsn columns list --table incident` silently listed every table's
-      // dictionary rows.
-      listOptions: (y) => y.option('table', { type: 'string', describe: 'Only direct sys_dictionary entries of this table (inherited columns live on its parent)' }),
-      listFilter: (argv) => {
-        if (!argv.table) return '';
-        const table = String(argv.table).trim();
-        if (!/^[a-zA-Z0-9_]+$/.test(table)) throw errUsage('--table takes a table name, for example incident or sys_import_set.');
-        return `name=${table}`;
+      listDescribe: 'List columns; with --table, every column of that table, inherited ones and what each references included',
+      listLimit: { describe: 'Max records (default 50, or 500 with --table)' },
+      listHelp: [
+        'Every column of a table, with those it inherits and the table each reference points at: jsn columns list --table incident --json',
+        'Only the references to one table: jsn columns list --table incident --query reference=sys_user --json',
+      ].join('\n'),
+      listOptions: (y) => y
+        .option('table', { type: 'string', describe: 'Columns of this table, with those it inherits from the tables it extends' })
+        .option('direct-only', { type: 'boolean', default: false, describe: 'With --table: columns defined on this exact table, none inherited' }),
+      listFilter: async (argv, app) => {
+        const filter = await inherited.listFilter(argv, app);
+        if (!filter.data) return filter;
+        const { tables } = filter.data;
+        const whenEmpty = argv.query || argv.directOnly ? [] : [`No column of ${tables[0]} was returned. Every table has columns, so this account may not be able to read sys_dictionary.`];
+        return { ...filter, data: { tables }, whenEmpty, query: `${filter.query}^elementISNOTEMPTY`, limit: 500, fields: ['name', 'element'], copies: tables.length, select: rows => ownColumns(rows, tables) };
       },
+      // A reference displays as the target's label; a query needs its table name.
+      listRow: record => ({ ...record, reference: raw(record.reference) }),
       extraSubcommands: [{ name: 'why <table>.<field>', description: 'Explain what makes a field read-only, mandatory or hidden on one record (read-only)' }] });
   const originalBuilder = base.builder;
   base.builder = (yargs) => originalBuilder(yargs).command(whyCommand(wrap));

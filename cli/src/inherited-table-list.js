@@ -4,12 +4,15 @@ import { rawFieldValue } from './query-parse.js';
 import { inheritedTableQuery, loadHierarchy, tableName } from './table-behavior.js';
 
 const LIMIT = 100;
-const tableChain = async (app, requested) => requested === 'global' ? [requested] : (await loadHierarchy(app.sdk, requested)).map(node => node.name);
+// Neither global nor a variable model has a sys_db_object row, so neither extends anything.
+const tableChain = async (app, requested) => /^(?:global$|var__m_)/.test(requested) ? [requested] : (await loadHierarchy(app.sdk, requested)).map(node => node.name);
 
 const inheritance = (requested, tables) => `${requested} inherits them because it extends ${tables.slice(1).join(', ')}: an active one applies to ${requested} records too, unless ${requested} overrides it.`;
 
+export const exactOnly = (app, { requested, remedy }) => [`Only records on ${requested} itself are listed. If it extends another table, the records it inherits are left out. ${remedy}`];
+
 // What an exact-table list leaves out, counted under the same filter. Unreadable means unknown, so the fallback claims nothing.
-async function leftOut(app, { table, target, requested, query, remedy, hierarchy }) {
+async function countLeftOut(app, { table, target, requested, query, remedy, hierarchy }) {
   try {
     const tables = hierarchy || await tableChain(app, requested);
     if (tables.length < 2) return [];
@@ -24,14 +27,14 @@ async function leftOut(app, { table, target, requested, query, remedy, hierarchy
     if (!on) throw new Error('rows without a table');
     return [`Left out: ${rows.length === LIMIT ? `${LIMIT} or more` : rows.length} on ${on}. ${inheritance(requested, tables)} ${remedy}`];
   } catch {
-    return [`Only records on ${requested} itself are listed. If it extends another table, the records it inherits are left out. ${remedy}`];
+    return exactOnly(app, { requested, remedy });
   }
 }
 
 const listable = (query, target) => { try { constrainQuery(query, `${target}=x`); return true; } catch { return false; } };
 
 // `list --table <table>` for the families whose records a table inherits from the tables it extends.
-export function inheritedTableList(family, table, target) {
+export function inheritedTableList(family, table, target, { leftOut = countLeftOut } = {}) {
   return {
     listHelp: [
       `Records on one table, with those it inherits from the tables it extends: jsn ${family} list --table incident --query active=true --json`,
