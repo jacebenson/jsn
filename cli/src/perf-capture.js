@@ -89,7 +89,7 @@ const COLLECTORS = [
 
 function statusForError(err) {
   const message = String(err?.message || err);
-  if (/timed out|timeout/i.test(message)) return 'timeout';
+  if (err?.timedOut || /timed out|timeout/i.test(message)) return 'timeout';
   if (/permission|forbidden|access denied|401|403/i.test(message)) return 'permission_denied';
   if (/not found|does not exist|invalid table|404/i.test(message)) return 'unsupported';
   if (/network|fetch|connect/i.test(message)) return 'unavailable';

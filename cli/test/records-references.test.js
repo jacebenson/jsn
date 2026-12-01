@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { errNetwork, errTimeout } from '../src/errors.js';
 import { findReferences, formatReferences, LARGE_TABLE, COUNT_TIMEOUT, MAX_SLOW } from '../src/records/references.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
@@ -146,7 +147,7 @@ test('--plan reads metadata only and runs no count', async () => {
 });
 
 test('row reads stop with the counts when three counts pass the slow threshold', async () => {
-  const timedOut = () => Object.assign(new Error('Network error: Request timed out'), { code: 'network_error' });
+  const timedOut = () => errTimeout(COUNT_TIMEOUT);
   // The first count answers; the next three are slow, which stops the run.
   const sdk = fixture({ scan: async (url, opts, normal) => { if (url.includes('assignment_group')) return normal(); throw timedOut(); } });
   const data = await findReferences(sdk, base);
@@ -266,7 +267,7 @@ test('a failed, denied or malformed count is a gap and marks the run partial, ne
 });
 
 test('a count with no answer in 20 s is cancelled on the instance and fails alone, and three slow counts stop the run', async () => {
-  const timedOut = () => Object.assign(new Error('Network error: Request timed out'), { code: 'network_error' });
+  const timedOut = () => errTimeout(COUNT_TIMEOUT);
   const one = fixture({ scan: async (url, opts, normal) => { if (url.includes('support_group')) throw timedOut(); return normal(); } });
   let data = await findReferences(one, base);
   assert.match(data.sources.find(source => source.fields[0] === 'support_group').reason, /^No answer in 20s; cancel sent to the instance: sent$/);
@@ -287,6 +288,12 @@ test('a count with no answer in 20 s is cancelled on the instance and fails alon
   data = await findReferences(rowSlow, base);
   assert.equal(rowSlow.calls.filter(call => call.kind === 'cancel').length, 2);
   assert.match(data.sources.find(source => source.fields[0] === 'assignment_group').reason, /^Rows could not be read: No answer in 20s; cancel sent/);
+  // A connection that fails is not a slow count: nothing is running on the instance to cancel.
+  const refused = fixture({ scan: async () => { throw errNetwork(new Error('connect ETIMEDOUT')); } });
+  data = await findReferences(refused, base);
+  assert.equal(refused.calls.filter(call => call.kind === 'cancel').length, 0);
+  assert.equal(data.stopped, undefined);
+  assert.equal(data.partial, true);
   // The instance's own quota cancel is slow too, and needs no cancel from jsn.
   const quota = fixture({ scan: async () => { throw Object.assign(new Error('Transaction cancelled: maximum execution time exceeded'), { status: 500 }); } });
   data = await findReferences(quota, base);

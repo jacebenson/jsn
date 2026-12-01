@@ -51,6 +51,17 @@ describe('performance capture execution seam', () => {
     assert.match(failed.reason, /permission denied/);
     assert.equal(failed.data, null);
   });
+
+  it('reports a collector whose request got no answer as a timeout', async () => {
+    const { capturePerformance } = await import('../src/perf-capture.js');
+    const { errTimeout } = await import('../src/errors.js');
+    const sdk = { ...sdkFor(), async aggregate() { throw errTimeout(60000); } };
+    const result = await capturePerformance({ sdk });
+
+    const failed = result.collectors.filter(c => c.status !== 'success');
+    assert.deepEqual(failed.map(c => c.status), ['timeout', 'timeout', 'timeout', 'timeout']);
+    assert.match(failed[0].reason, /did not answer within 60s/);
+  });
 });
 
 describe('performance capture storage', () => {
