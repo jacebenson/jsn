@@ -297,10 +297,11 @@ export function flowsCmd(wrap) {
               field_mapping: aggregateFlowContextMappings(executions),
               missing_fields: [...new Set(executions.flatMap(execution => execution.missing_fields))],
               summary: executionSummary,
-              ...cut,
               executions: argv.summary ? undefined : executions,
               _formatted: argv.summary ? formatFlowContextSummary(executionSummary) : undefined,
               context: { instance_url: app.getEffectiveInstance(), timezone: 'UTC' },
+              // Last, so CSV columns keep their places; a terminal lists no rows here, so the warning says read.
+              ...(more && { ...cut, warnings: [`Only the first ${argv.limit} executions were read; raise --limit for the rest.`] }),
             };
             app.ok(data, { summary: argv.summary
               ? `${executionSummary.total_count ?? executions.length} matching flow execution(s), ${executions.length} sampled`

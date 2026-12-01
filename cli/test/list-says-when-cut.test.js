@@ -135,11 +135,15 @@ describe('a list cut by --limit', () => {
     assert.deepEqual(cut.limits, ['100', '3'], 'the field discovery, then one extra row');
     assert.deepEqual(cut.data.executions.map(execution => execution.flow), ['r0', 'r1']);
     assert.deepEqual([cut.data.count, cut.data.sample_count, cut.data.summary.count, cut.data.pagination], [2, 2, 2, { limit: 2, hasMore: true }]);
-    assert.match(cut.data.warnings.join(' '), /first 2 records.*--limit/);
+    assert.deepEqual(cut.data.warnings, ['Only the first 2 executions were read; raise --limit for the rest.']);
     assert.equal(cut.meta.summary, '2 flow execution(s); more exist');
+    for (const format of ['json', 'quiet', 'styled']) assert.match(written(format, cut).stdout, /first 2 executions were read/, format);
+    assert.match(written('markdown', cut).stdout, /; more exist/);
 
     const whole = await list(flowsCmd, { limit: 2 }, 2, 'executions');
     assert.deepEqual([whole.data.executions.length, 'pagination' in whole.data, 'warnings' in whole.data, whole.meta.summary], [2, false, false, '2 flow execution(s)']);
+    const columns = result => written('csv', result).stdout.split('\n')[0];
+    assert.equal(columns(cut), `${columns(whole)},pagination,warnings`);
 
     const summary = await list(flowsCmd, { limit: 2, summary: true }, 3, 'executions');
     assert.deepEqual([summary.limits, summary.data.sample_count, 'pagination' in summary.data, 'warnings' in summary.data], [['100', '2'], 2, false, false]);
