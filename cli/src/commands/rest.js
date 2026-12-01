@@ -80,6 +80,7 @@ export function restCmd(wrap) {
       const requestOptions = { method };
       if (argv.data) {
         requestOptions.body = argv.data;
+        requestOptions.headers = { 'Content-Type': 'application/json' };
       }
 
       const result = argv.raw
