@@ -380,6 +380,9 @@ export class OutputWriter {
     // record views below.
     const hasFormatted = data && typeof data === 'object' && data._formatted;
 
+    // Lines an onShow hook returned (restmessage, soapmessages, aliases, import show).
+    if (opts.details) this.writer.write(opts.details.join('\n') + '\n');
+
     if (opts.summary && !hasFormatted) {
       this.writer.write(opts.summary + '\n\n');
     }
