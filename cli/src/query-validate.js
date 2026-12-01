@@ -32,6 +32,17 @@ function fieldSuggestions(metadata, table, element) {
     .slice(0, 3);
 }
 
+// Conditions joined with & instead of ^: the platform reads everything after the operator as one value, so the rest never filters.
+// A URL or assignment before the & (?, /, =) is taken as text the caller means to match.
+function ampersandJoin(term, metadata, table) {
+  const value = term.value ?? '', at = value.indexOf('&');
+  if (at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['ISEMPTY', 'ISNOTEMPTY'].includes(term.operator))) return null;
+  const joins = new RegExp(`&+(?=([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${CANONICAL_OPERATORS.join('|')}))`, 'g');
+  let field = '';
+  const corrected = term.raw.replace(joins, (found, name) => { if (!resolveField(metadata, table, name)) return found; field ||= name; return '^'; });
+  return field ? { field, corrected } : null;
+}
+
 function diagnostic(state, term, reason) {
   const base = { severity: 'warning', term: term?.raw || '', state };
   if (state === 'denied') {
@@ -98,6 +109,14 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
         state = worse(state, metadata.state);
         diagnostics.push({ ...diagnostic(metadata.state, term, currentTable), table: currentTable,
           ...(metadata.suggestions?.length ? { suggestions: metadata.suggestions } : {}) });
+        continue;
+      }
+      const join = ampersandJoin(term, metadata, currentTable);
+      if (join) {
+        state = 'invalid';
+        diagnostics.push({ code: 'ampersand_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
+          message: `"${term.raw}" joins conditions with &, which ServiceNow reads as part of the value, so "${join.field}" would not be filtered.`,
+          hint: `Join conditions with ^: ${join.corrected}. To match text that contains &, filter on the part before it.` });
         continue;
       }
       // Resolve operator boundaries against accessible dictionary names, longest

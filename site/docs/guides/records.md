@@ -610,6 +610,11 @@ byte-identically.
   field is refused with a structured diagnostic and suggestions. Operator
   boundaries use visible field names. Missing fields remain unverified because
   dictionary ACLs can hide them.
+- Conditions joined with `&` (`active=true&priority=1`) are refused, with the
+  `^` query to run: ServiceNow reads everything after the first operator as one
+  value. A value is taken as text when a `?`, `/` or `=` comes before its `&`,
+  or when what follows the `&` is not a visible field and an operator. To match
+  any other text containing `&`, filter on the part before it.
 - Denied, unavailable or incomplete metadata is reported as unverified
   (`query_validation.state` in JSON plus `warnings` in human output). Reads may
   continue with the original query. Hidden metadata is never reported as proof
