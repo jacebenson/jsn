@@ -32,6 +32,29 @@ function fieldSuggestions(metadata, table, element) {
     .slice(0, 3);
 }
 
+// Conditions joined with & instead of ^: the platform reads everything after the operator as one value, so the rest never filters.
+// A URL, assignment or tag before the & (? / = < >), or an & that starts a searched value, is text the caller means to match.
+const JOIN = new RegExp(`\\s*&+\\s*(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${[...CANONICAL_OPERATORS, 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC'].join('|')})))`, 'g');
+function ampersandJoin(term, metadata, table) {
+  const value = term.value ?? '', at = value.indexOf('&');
+  if (at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['=', 'ISEMPTY', 'ISNOTEMPTY'].includes(term.operator))) return null;
+  let field = '';
+  const corrected = term.raw.replace(JOIN, (found, sorted, filtered) => { const name = sorted || filtered; if (!resolveField(metadata, table, name)) return found; field ||= name; return '^'; });
+  return field ? { field, corrected } : null;
+}
+
+// The whole query with each joined clause corrected: a clause on its own would widen what it was narrowing.
+function ampersandHint(parsed, joined) {
+  let query = '', at = 0;
+  for (const term of parsed.terms) {
+    const start = parsed.original.indexOf(term.raw, at);
+    query += parsed.original.slice(at, start) + (joined.get(term) ?? term.raw);
+    at = start + term.raw.length;
+  }
+  const left = [...joined.values()].some(clause => clause.includes('&'));
+  return `Join conditions with ^${left ? ', not &, and leave out anything that is not a condition on a field of this table' : `: ${query}${parsed.original.slice(at)}`}. To match text that contains &, list with the part before it and pick records by sys_id.`;
+}
+
 function diagnostic(state, term, reason) {
   const base = { severity: 'warning', term: term?.raw || '', state };
   if (state === 'denied') {
@@ -66,7 +89,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
   const clauses = parsed.terms.filter(term => ['clause', 'ambiguous', 'directive'].includes(term.kind));
   let state = parsed.terms.some(term => term.kind === 'unsupported') ? 'unsupported' : 'valid';
   const diagnostics = [...parsed.diagnostics];
-  const metadataByTable = new Map();
+  const metadataByTable = new Map(), joined = new Map();
   const load = async name => {
     if (metadataByTable.has(name)) return metadataByTable.get(name);
     if (refresh) metaCache.refresh(name);
@@ -130,6 +153,14 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
           state = worse(state, 'unsupported'); continue;
         }
       }
+      const join = ampersandJoin(term, metadata, currentTable);
+      if (join) {
+        state = 'invalid';
+        diagnostics.push({ code: 'ampersand_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
+          message: `"${term.raw}" joins conditions with &, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
+        joined.set(term, join.corrected);
+        continue;
+      }
       if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN'].includes(term.operator)) {
         state = worse(state, 'unsupported');
         diagnostics.push({ code: 'unsupported_operands', severity: 'warning', state: 'unsupported', term: term.raw,
@@ -177,6 +208,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
       }
     }
   }
+  for (const item of diagnostics) if (item.code === 'ampersand_join') item.hint = ampersandHint(parsed, joined);
   return { state, table, query: parsed.original, diagnostics, terms: parsed.terms, limits: LIMITS,
     identity: { principal_verified: Boolean(identity.principal), cache: metaCache.persistent ? 'disk' : 'memory' },
     metadata: Object.fromEntries([...metadataByTable].map(([name, value]) => [name, { state: value.state, reason: value.reason || '' }])) };

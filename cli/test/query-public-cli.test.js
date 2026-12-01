@@ -93,6 +93,8 @@ try {
     { name: 'valid terminal EQ read', parent: { value: '' }, args: ['records', 'list', '--table', 'incident', '--query', 'name=fixture^EQ', '--no-count', '--refresh-metadata'], rejected: false, zeroWrites: true },
 
     { name: 'operator typo read', args: ['records', 'list', '--table', 'incident', '--query', 'nameSTARTWITHfixture', '--no-count'], rejected: true, zeroWrites: true },
+    { name: 'ampersand join read', args: ['records', 'list', '--table', 'incident', '--query', 'name=fixture&active=true', '--no-count'], rejected: true, zeroWrites: true },
+    { name: 'ampersand join delete mutation', args: ['records', 'delete-many', '--table', 'incident', '--query', 'name=fixture&active=true', '--yes', '--expect-count', '1', '--limit', '1'], rejected: true, zeroWrites: true },
     { name: 'unknown later OR/NQ term bulk mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'nameSTARTSWITHfixture^ORbogus=1^NQactive=true', '-f', 'short_description=changed', '--execute', '--force', '--limit', '1'], rejected: true, zeroWrites: true },
     { name: 'unknown field update set move', args: ['updatesets', 'move', '--from', id('6'), '--to', id('7'), '--query', 'target_nmae=FooUtils', '--expect-count', '1', '--yes'], rejected: true, zeroWrites: true },
     ...[['actions', 'test'], ['actions', 'delete'], ['scan', 'checks', 'deactivate'], ['scan', 'suites', 'delete']].map(verb => ({
