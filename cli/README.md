@@ -617,7 +617,7 @@ jsn elevate enable security_admin     # asks first; --yes after your user approv
 jsn elevate disable                   # turn every elevated role off
 ```
 
-Every command on the profile is elevated, in any terminal, until `disable` or until the kept session lapses, at most ten minutes after `enable`. A profile whose session ends with each command (environment credentials, a supplied token, Bitwarden, an MFA sign-in) is refused. Elevation does not skip JSN's write guards.
+Every command on the profile is elevated, in any terminal, until `disable` or until the kept session lapses, at most ten minutes after `enable`. A browser-session (gck) profile shares its browser's elevation, until `disable` or that session ends. A profile whose session ends with each command (environment credentials, a supplied token, Bitwarden, an MFA sign-in) is refused. Elevation does not skip JSN's write guards.
 
 ## AI agents
 

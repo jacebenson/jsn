@@ -102,6 +102,13 @@ test('enable sends the whole wanted set on the kept session, reads it back and r
   assert.equal(f.requests.at(-1).path, '/elevated_role_dialog.do', 'the state is read back after the write');
 });
 
+test('a role changed while the prompt waits is not put back: nothing is sent', async t => {
+  const f = fixture(t, { roles: { security_admin: false, workspace_list_admin: true } });
+  await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: async () => { f.state.workspace_list_admin = false; return true; } }),
+    error => error.code === 'usage_error' && /changed while waiting.*Nothing was sent/s.test(error.message));
+  assert.equal(f.posts().length, 0);
+});
+
 test('enable a role that is already on sends nothing and asks nothing', async t => {
   const f = fixture(t, { roles: { security_admin: true } });
   const result = await setElevation(f.sdk, { enable: ['security_admin'], confirm: async () => assert.fail('asked') });
@@ -247,7 +254,7 @@ test('an unread outcome says the session may have changed', async t => {
   const lost = fixture(t, { post: () => { throw new TypeError('fetch failed'); } });
   await assert.rejects(setElevation(lost.sdk, { enable: ['security_admin'], confirm: yes }), /may have changed.*jsn elevate list/s);
   t.mock.restoreAll();
-  const unread = fixture(t, { page: call => call > 1 ? new Response('oops', { status: 500 }) : null });
+  const unread = fixture(t, { page: call => call > 2 ? new Response('oops', { status: 500 }) : null });
   await assert.rejects(setElevation(unread.sdk, { enable: ['security_admin'], confirm: yes }), /may have changed.*jsn elevate list/s);
   assert.equal(unread.posts().length, 1);
 });

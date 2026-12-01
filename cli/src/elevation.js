@@ -69,7 +69,7 @@ async function submit(sdk, dialog, wanted) {
  *   empty disable list means every role; confirm(names) approves an enable
  */
 export async function setElevation(sdk, { enable, disable, confirm }) {
-  const dialog = await readDialog(sdk);
+  let dialog = await readDialog(sdk);
   const available = dialog.roles.map(role => role.name);
   const requested = enable || (disable.length ? disable : available);
   const unknown = requested.filter(name => !available.includes(name));
@@ -85,7 +85,13 @@ export async function setElevation(sdk, { enable, disable, confirm }) {
       throw errUsageHint('This profile\'s session ends with the command, so an elevated role would be lost before the next one. Nothing was sent.',
         'jsn keeps a session for Basic and OAuth profiles stored in the OS keyring. It does not keep one for environment credentials, supplied tokens, Bitwarden, a sign-in that answered MFA, JSN_NO_SESSION_CACHE=1 or OAuth with JSN_ALWAYS_WARM_SESSION=0. A browser-session profile (jsn auth login --gck) also works.');
     }
-    if (enable && !await confirm(changed)) throw new AppError(CodeUsage, 'Role elevation cancelled. Nothing was sent.');
+    if (enable) {
+      if (!await confirm(changed)) throw new AppError(CodeUsage, 'Role elevation cancelled. Nothing was sent.');
+      // The form takes the whole set, so a role turned off during the prompt would come back on.
+      const before = JSON.stringify(dialog.roles);
+      dialog = await readDialog(sdk);
+      if (JSON.stringify(dialog.roles) !== before) throw new AppError(CodeUsage, 'This session\'s elevated roles changed while waiting for approval. Nothing was sent.', 'Run the command again to approve the change against the current roles.');
+    }
     const wanted = dialog.roles.filter(role => changed.includes(role.name) ? enable : role.elevated).map(role => role.name);
     const generation = sdk._sessionGeneration;
     let status;
