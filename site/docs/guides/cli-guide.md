@@ -788,10 +788,11 @@ Counted list responses include `data.pagination.hasMore`; records lists omit
 that field when totals are unavailable or disabled with `--no-count`. Ticket
 lists can instead set it from page fullness, without a known total.
 
-Lists of one configuration table, such as `jsn columns list` or
+The factory lists of configuration records, such as `jsn columns list` and
 `jsn rules list`, read one row past `--limit`. A cut list reports
 `pagination.hasMore: true`, a warning and `more exist` in its summary; a whole
-one reports none of them.
+one has no `pagination`. Lists with their own reader, such as
+`jsn notifications list`, keep their own paging.
 
 CSV stdout contains only the header and record rows, including on a terminal.
 When a records envelope explicitly reports `pagination.hasMore: true`, one

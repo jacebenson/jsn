@@ -5,11 +5,22 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { recordProfiles, buildProfileCommand } from '../src/record-profiles.js';
 import { columnsCmd } from '../src/commands/columns.js';
+import { aliasesCmd } from '../src/commands/aliases.js';
+import { b4rulesCmd } from '../src/commands/b4rules.js';
+import { importCmd } from '../src/commands/import.js';
+import { restmessageCmd } from '../src/commands/restmessage.js';
+import { soapmessagesCmd } from '../src/commands/soapmessages.js';
 import { OutputWriter } from '../src/output.js';
 
 const FAMILIES = [
   ['columns', columnsCmd, 'sys_dictionary'],
-  ...recordProfiles().filter(profile => (profile.kind || 'dev') === 'dev')
+  ['aliases', aliasesCmd, 'sys_alias'],
+  ['b4rules', b4rulesCmd, 'sys_script'],
+  ['import', importCmd, 'sys_import_set'],
+  ['restmessage', restmessageCmd, 'sys_rest_message'],
+  ['soapmessages', soapmessagesCmd, 'sys_soap_message'],
+  // notifications list has its own reader.
+  ...recordProfiles().filter(profile => (profile.kind || 'dev') === 'dev' && profile.name !== 'notifications')
     .map(profile => [profile.name, wrap => buildProfileCommand(profile.name, wrap), profile.table]),
 ];
 
@@ -76,7 +87,7 @@ describe('a list cut by --limit', () => {
     assert.match(data.warnings.join(' '), /not returned by ServiceNow.*first 2 records/);
   });
 
-  it('sends a limit that is not a positive number as given', async () => {
+  it('sends limit 0 as given, which the instance refuses', async () => {
     assert.deepEqual((await list(columnsCmd, { limit: 0 }, 3)).limits, ['0']);
   });
 });
