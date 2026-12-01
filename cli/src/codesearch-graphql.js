@@ -1,5 +1,10 @@
-import { AppError, errAuth, errForbidden, errUsage } from './errors.js';
+import { AppError, CodeNetwork, errAuth, errForbidden, errUsage } from './errors.js';
 import { CODESEARCH_CATALOG } from './codesearch-catalog.js';
+import { boundedReads } from './bounded-reads.js';
+import { COUNT_TIMEOUT, MAX_SLOW } from './records/references.js';
+
+// Each table is one query on the instance, so a request never asks for more than this many.
+const GROUP_SIZE = 10;
 
 const identifier = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const value = (v) => v && typeof v === 'object' ? v.value : v;
@@ -92,90 +97,133 @@ export async function searchGraphQL(app, options) {
   }
   if (table && !definitions.has(table)) throw errUsage(`No curated or configured fields for ${table}`);
   const targets = table ? [[table, definitions.get(table)]] : [...definitions];
-  let matchedRecords = 0;
-  for (const [name, definition] of targets) {
-    const status = { table: name, fields: definition.fields, status: 'partial', pages: 0, fetched: 0, reason: 'request budget' };
+  const sources = targets.map(([name, definition]) => {
+    const status = { table: name, fields: definition.fields, status: 'partial', pages: 0, fetched: 0, reason: definition.invalidFilter || 'request budget' };
     coverage.push(status);
-    if (definition.invalidFilter) { status.reason = definition.invalidFilter; continue; }
-    if (matchedRecords >= limit) { status.reason = 'record limit'; continue; }
-    const seen = new Set();
-    let fields = [...definition.fields];
-    let previous = '';
-    for (let page = 0; page < maxPages; page++) {
-      if (requests >= maxRequests) { status.reason = 'request budget'; break; }
-      // Distribute restrictions into every OR/NQ branch so filters cannot escape scope.
-      const branches = definition.filters.length ? definition.filters.flatMap((filter) => filter.split('^NQ')) : [''];
-      const query = branches.map((filter) => [filter, scope ? `sys_scope.scope=${scope}` : '',
-        fields.map((field) => `${field}LIKE${term}`).join('^OR')].filter(Boolean).join('^')).join('^NQ') + '^ORDERBYsys_id';
-      const selection = [...new Set(['sys_id', ...(scope ? ['sys_scope'] : []), ...fields])].map((field) => `${field} { value }`).join(' ');
-      const graphql = `query { GlideRecord_Query { ${name}(queryConditions: ${JSON.stringify(query)}, pagination: {limit: ${pageSize}, offset: ${page * pageSize}}) { _results { ${selection} } } } }`;
-      requests++;
-      let payload;
-      try {
-        payload = await app.sdk.request(`${base}/api/now/graphql`, { method: 'POST', body: JSON.stringify({ query: graphql }) });
-        const envelope = payload?.result ?? payload;
-        if (payload?.errors?.length || envelope?.errors?.length) {
-          const errors = payload.errors || envelope.errors;
-          if (errors.some((error) => /UNAUTHENTICATED/i.test(error.extensions?.code || ''))) {
-            throw errAuth(`GraphQL authentication rejected: ${errors.map((error) => error.message).join('; ')}`);
-          }
-          if (errors.some((error) => /FORBIDDEN|ACCESS_DENIED/i.test(error.extensions?.code || ''))) {
-            throw errForbidden(`GraphQL access denied: ${errors.map((error) => error.message).join('; ')}`);
-          }
-          throw fail(errors.map((e) => e.message || String(e)).join('; '), 'graphql_error');
-        }
-        if (payload?.ok === false || envelope?.error) throw fail(JSON.stringify(envelope.error || payload.error));
-        const rows = envelope?.data?.GlideRecord_Query?.[name]?._results;
-        if (!Array.isArray(rows)) throw fail('GraphQL response is missing _results');
-        status.pages++;
-        if (!rows.length) {
-          const gaps = [status.unsupportedFields?.length && `Unsupported fields: ${status.unsupportedFields.join(', ')}`,
-            status.unreadable && `${status.unreadable} record(s) with a field that could not be read: ${status.unreadableFields.join(', ')}`].filter(Boolean);
-          status.status = gaps.length ? 'partial' : 'complete';
-          if (gaps.length) status.reason = gaps.join('; ');
-          else delete status.reason;
-          break;
-        }
-        for (const row of rows) {
-          const id = value(row.sys_id);
-          if (!id || seen.has(id) || (previous && id <= previous)) throw fail('Unstable pagination: missing, duplicate or unordered sys_id');
-          if ([...fields, ...(scope ? ['sys_scope'] : [])].some((field) => !Object.hasOwn(row, field)) || (scope && row.sys_scope == null)) throw fail('GraphQL omitted a requested field (schema or access restriction)');
-          // A protected script reads as null: one unreadable record, not the end of the table.
-          const unread = fields.filter((field) => row[field] == null);
-          if (unread.length) {
-            status.unreadable = (status.unreadable || 0) + 1;
-            status.unreadableFields = [...new Set([...(status.unreadableFields || []), ...unread])];
-          }
-          previous = id;
-          seen.add(id);
-          status.fetched++;
-          const hits = matchingRows(row, name, fields, term);
-          if (hits.length) { records.push(...hits); matchedRecords++; }
-          if (matchedRecords >= limit) break;
-        }
-        if (matchedRecords >= limit) { status.reason = 'record limit'; break; }
-        status.reason = 'page budget';
-      } catch (error) {
-        if (isAccessFailure(error)) {
-          if (error.code === 'graphql_error') {
-            throw /\b401\b|unauthorized|unauthenticated/i.test(error.message) ? errAuth(error.message) : errForbidden(error.message);
-          }
-          throw error;
-        }
-        // Only explicit schema-validation failures may narrow the selection.
-        // Never reinterpret ACL errors or missing data as nonexistent fields.
-        const missing = [...error.message.matchAll(/Cannot query field ["'](\w+)["']/g)]
-          .map((match) => match[1]).filter((field) => fields.includes(field));
-        if (missing.length && error.code === 'graphql_error') {
-          status.unsupportedFields = [...new Set([...(status.unsupportedFields || []), ...missing])];
-          fields = fields.filter((field) => !missing.includes(field));
-          if (fields.length) { page--; continue; }
-        }
-        status.reason = error.message;
-        status.status = /Cannot query field|Unknown field|Unknown type/i.test(error.message) ? 'unsupported' : 'partial';
-        break;
+    return { name, definition, status, fields: [...definition.fields], seen: new Set(), previous: '', page: 0, hits: [], done: Boolean(definition.invalidFilter) };
+  });
+  const finish = (source, reason) => { source.done = true; source.status.reason = reason; };
+  const selectionFor = ({ name, definition, fields, page }) => {
+    // Distribute restrictions into every OR/NQ branch so filters cannot escape scope.
+    const branches = definition.filters.length ? definition.filters.flatMap((filter) => filter.split('^NQ')) : [''];
+    const query = branches.map((filter) => [filter, scope ? `sys_scope.scope=${scope}` : '',
+      fields.map((field) => `${field}LIKE${term}`).join('^OR')].filter(Boolean).join('^')).join('^NQ') + '^ORDERBYsys_id';
+    const selection = [...new Set(['sys_id', ...(scope ? ['sys_scope'] : []), ...fields])].map((field) => `${field} { value }`).join(' ');
+    return `${name}(queryConditions: ${JSON.stringify(query)}, pagination: {limit: ${pageSize}, offset: ${page * pageSize}}) { _results { ${selection} } }`;
+  };
+  const request = async (group) => {
+    const payload = await app.sdk.request(`${base}/api/now/graphql`, { method: 'POST', ...(table ? {} : { timeout: COUNT_TIMEOUT }),
+      body: JSON.stringify({ query: `query { GlideRecord_Query { ${group.map(selectionFor).join(' ')} } }` }) });
+    const envelope = payload?.result ?? payload;
+    if (payload?.errors?.length || envelope?.errors?.length) {
+      const errors = payload.errors || envelope.errors;
+      if (errors.some((error) => /UNAUTHENTICATED/i.test(error.extensions?.code || ''))) {
+        throw errAuth(`GraphQL authentication rejected: ${errors.map((error) => error.message).join('; ')}`);
       }
+      if (errors.some((error) => /FORBIDDEN|ACCESS_DENIED/i.test(error.extensions?.code || ''))) {
+        throw errForbidden(`GraphQL access denied: ${errors.map((error) => error.message).join('; ')}`);
+      }
+      throw fail(errors.map((e) => e.message || String(e)).join('; '), 'graphql_error');
     }
+    if (payload?.ok === false || envelope?.error) throw fail(JSON.stringify(envelope.error || payload.error));
+    return envelope?.data?.GlideRecord_Query;
+  };
+  const readPage = (source, rows) => {
+    const { name, status, fields, seen } = source;
+    if (!Array.isArray(rows)) return finish(source, 'GraphQL response is missing _results');
+    status.pages++;
+    source.page++;
+    if (!rows.length) {
+      const gaps = [status.unsupportedFields?.length && `Unsupported fields: ${status.unsupportedFields.join(', ')}`,
+        status.unreadable && `${status.unreadable} record(s) with a field that could not be read: ${status.unreadableFields.join(', ')}`].filter(Boolean);
+      status.status = gaps.length ? 'partial' : 'complete';
+      finish(source, gaps.join('; '));
+      if (!gaps.length) delete status.reason;
+      return;
+    }
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') return finish(source, 'GraphQL returned an unreadable row');
+      const id = value(row.sys_id);
+      if (!id || seen.has(id) || (source.previous && id <= source.previous)) return finish(source, 'Unstable pagination: missing, duplicate or unordered sys_id');
+      if ([...fields, ...(scope ? ['sys_scope'] : [])].some((field) => !Object.hasOwn(row, field)) || (scope && row.sys_scope == null)) return finish(source, 'GraphQL omitted a requested field (schema or access restriction)');
+      // A protected script reads as null: one unreadable record, not the end of the table.
+      const unread = fields.filter((field) => row[field] == null);
+      if (unread.length) {
+        status.unreadable = (status.unreadable || 0) + 1;
+        status.unreadableFields = [...new Set([...(status.unreadableFields || []), ...unread])];
+      }
+      source.previous = id;
+      seen.add(id);
+      status.fetched++;
+      const hits = matchingRows(row, name, fields, term);
+      if (hits.length) source.hits.push(hits);
+      if (source.hits.length >= limit) return finish(source, 'record limit');
+    }
+    if (source.page >= maxPages) finish(source, 'page budget');
+  };
+  let slow = 0;
+  let denied = false;
+  const readGroup = async (group) => {
+    if (denied) return;
+    const spent = slow >= MAX_SLOW ? `Stopped: ${MAX_SLOW} requests were rate limited, or were for one table and took over ${COUNT_TIMEOUT / 1000}s, so the search stopped to spare the instance` : requests >= maxRequests ? 'request budget' : '';
+    if (spent) { for (const source of group) finish(source, spent); return; }
+    requests++;
+    let data;
+    try { data = await request(group); } catch (error) {
+      if (isAccessFailure(error)) {
+        denied = true;
+        if (error.code === 'graphql_error') {
+          throw /\b401\b|unauthorized|unauthenticated/i.test(error.message) ? errAuth(error.message) : errForbidden(error.message);
+        }
+        throw error;
+      }
+      // A rate-limit refusal (429) means the instance wants fewer requests, so it counts as slow.
+      const isSlow = (error.code === CodeNetwork && /did not answer within|timed out/i.test(error.message)) || error.status === 429 || /maximum execution time|transaction cancel/i.test(error.message);
+      // A slow group says nothing about its tables yet: only a table that is slow on its own counts.
+      if (isSlow && (group.length === 1 || error.status === 429)) slow++;
+      if (group.length > 1) {
+        // One table can fail the whole request. Halve to find it; after a slow one go straight to single tables, to find it in one step.
+        const size = isSlow ? 1 : Math.ceil(group.length / 2);
+        if (isSlow) for (const source of group) source.alone = true;
+        for (let start = 0; start < group.length; start += size) await readGroup(group.slice(start, start + size));
+        return;
+      }
+      const [source] = group;
+      // Only explicit schema-validation failures may narrow the selection.
+      // Never reinterpret ACL errors or missing data as nonexistent fields.
+      const missing = [...error.message.matchAll(/Cannot query field ["'](\w+)["']/g)]
+        .map((match) => match[1]).filter((field) => source.fields.includes(field));
+      if (missing.length && error.code === 'graphql_error') {
+        source.status.unsupportedFields = [...new Set([...(source.status.unsupportedFields || []), ...missing])];
+        source.fields = source.fields.filter((field) => !missing.includes(field));
+        if (source.fields.length) return readGroup(group);
+      }
+      source.status.status = /Cannot query field|Unknown field|Unknown type/i.test(error.message) ? 'unsupported' : 'partial';
+      return finish(source, error.message);
+    }
+    for (const source of group) readPage(source, data?.[source.name]?._results);
+  };
+  for (;;) {
+    // Records are reported in catalog order, so a table can be skipped only when the tables before it fill the limit.
+    let before = 0;
+    const pending = sources.filter((source) => {
+      if (!source.done && before >= limit) finish(source, 'record limit');
+      before += source.hits.length;
+      return !source.done;
+    });
+    if (!pending.length) break;
+    const groups = [];
+    const together = pending.filter((source) => !source.alone);
+    for (let start = 0; start < together.length; start += GROUP_SIZE) groups.push(together.slice(start, start + GROUP_SIZE));
+    groups.push(...pending.filter((source) => source.alone).map((source) => [source]));
+    await boundedReads(groups, readGroup);
+  }
+  let matchedRecords = 0;
+  for (const { hits, status } of sources) {
+    const kept = hits.slice(0, limit - matchedRecords);
+    for (const hit of kept) records.push(...hit);
+    matchedRecords += kept.length;
+    if (hits.length && matchedRecords >= limit) Object.assign(status, { status: 'partial', reason: 'record limit' });
   }
   const state = configuration.status === 'complete' && coverage.every((item) => item.status === 'complete') ? 'complete' :
     coverage.every((item) => item.status === 'unsupported') ? 'unsupported' : 'partial';
