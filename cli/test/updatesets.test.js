@@ -11,7 +11,7 @@ describe('UpdateSets Command Structure', () => {
     const wrap = (fn) => fn;
     const cmd = updateSetsCmd(wrap);
     const subcommands = [];
-    const mockYargs = { command: (c) => { subcommands.push(typeof c === 'string' ? c : c.command); return mockYargs; } };
+    const mockYargs = { epilogue: () => mockYargs, command: (c) => { subcommands.push(typeof c === 'string' ? c : c.command); return mockYargs; } };
     cmd.builder(mockYargs);
     const names = subcommands.map(s => s.split(' ')[0]);
     for (const n of ['list', 'show', 'export', 'set', 'create', 'complete', 'ignore', 'parent']) {
@@ -127,6 +127,20 @@ describe('formatUpdateSetDetail', () => {
     const detail = await formatUpdateSetDetail(app, { sys_id: 'x1', name: 'Empty' });
     assert.deepStrictEqual(detail.children, []);
     assert.ok(detail._formatted.includes('Updates:   0'));
+  });
+
+  it('says data records are not captured, in the data and the terminal view, whether or not the set is empty', async () => {
+    const { formatUpdateSetDetail, DATA_RECORDS_NOTE } = await import('../src/commands/updatesets.js');
+    assert.equal(DATA_RECORDS_NOTE, 'An update set captures configuration, not data records: changes to incidents, users and other data are not captured and do not move with it. To repeat a data change on another instance, capture a fix script in the set (jsn fixscripts create) and run it there once the set is committed (jsn fixscripts run).');
+    for (const updates of [[], [{ name: 'a.xml' }]]) {
+      const app = {
+        getEffectiveInstance: () => 'https://dev.service-now.com',
+        sdk: { list: async (table) => table === 'sys_update_set' ? [{ sys_id: 'x1', name: 'Set', state: 'in progress', application: 'Global' }] : updates },
+      };
+      const detail = await formatUpdateSetDetail(app, { sys_id: 'x1', name: 'Set' });
+      assert.equal(detail.note, DATA_RECORDS_NOTE);
+      assert.ok(detail._formatted.includes(`  Updates:   ${updates.length}\n  Note:      ${DATA_RECORDS_NOTE}\n`));
+    }
   });
 });
 
@@ -366,6 +380,7 @@ describe('updatesets export', () => {
     const cmd = updateSetsCmd((fn) => fn);
     let found = null;
     const mockYargs = {
+      epilogue: () => mockYargs,
       command: (c) => {
         if (typeof c === 'object' && c.command?.startsWith('export ')) found = c;
         return mockYargs;

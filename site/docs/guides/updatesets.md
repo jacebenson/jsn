@@ -4,6 +4,18 @@ title: Update sets and transfers
 
 Transfer update sets between instances and read compact update-set diffs.
 
+## What an update set carries
+
+An update set captures configuration. Changes to data records (incidents, users
+and other data) are not captured and do not move with it, even while the set is
+current. `updatesets set` and `updatesets show` (the `note` field) and
+`updatesets --help` say so.
+
+To repeat a data change on another instance, capture a fix script in the set with
+`jsn fixscripts create`, then run it there with `jsn fixscripts run` once the set
+is committed. See the platform's
+[customizations tracked by update sets](https://www.servicenow.com/docs/r/application-development/system-update-sets/customizations-tracked-update-sets.html).
+
 ## Intended write context
 
 Reads have no automatic context banner and make no automatic user, scope or
