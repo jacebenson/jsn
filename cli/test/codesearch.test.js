@@ -113,15 +113,15 @@ test('the catalog is searched ten tables a request with at most four requests in
 });
 
 test('one table that fails its group is found by halving and the rest of the group is still searched', async () => {
-  const { app, calls } = fixture((query) => (tablesIn(query).includes('sys_processor') ?
-    { errors: [{ message: "Validation error (UnknownArgument@[GlideRecord_Query/sys_processor]) : Unknown field argument 'queryConditions'" }] } : groups((table, offset) => (offset ? [] : [hit(table, 1)]))(query)));
+  const { app, calls } = fixture((query) => (tablesIn(query).includes('bsm_action') ?
+    { errors: [{ message: "Validation error (UnknownArgument@[GlideRecord_Query/bsm_action]) : Unknown field argument 'queryConditions'" }] } : groups((table, offset) => (offset ? [] : [hit(table, 1)]))(query)));
   const data = await search(app, { table: undefined, limit: 1000 });
   const broken = data.coverage.filter((source) => source.status !== 'complete');
-  assert.deepEqual(broken.map((source) => [source.table, source.status]), [['sys_processor', 'unsupported']]);
+  assert.deepEqual(broken.map((source) => [source.table, source.status]), [['bsm_action', 'unsupported']]);
   assert.match(broken[0].reason, /Unknown field argument/);
   assert.equal(data.status, 'partial');
-  assert.deepEqual(data.records.map((item) => item.table).filter((table, n, all) => table !== all[n - 1]), CATALOG.filter((table) => table !== 'sys_processor'));
-  assert.deepEqual(queriesOf(calls).map(tablesIn).filter((tables) => tables.includes('sys_processor')).map((tables) => tables.length), [10, 5, 3, 2, 1]);
+  assert.deepEqual(data.records.map((item) => item.table).filter((table, n, all) => table !== all[n - 1]), CATALOG.filter((table) => table !== 'bsm_action'));
+  assert.deepEqual(queriesOf(calls).map(tablesIn).filter((tables) => tables.includes('bsm_action')).map((tables) => tables.length), [10, 5, 3, 2, 1]);
 });
 
 test('a transient group failure is retried in halves, not lost', async () => {
