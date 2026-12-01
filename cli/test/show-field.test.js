@@ -116,6 +116,14 @@ test('a field, record or response that is not there fails and saves nothing', as
     assert.match(result.stdout + result.stderr, message, name);
     assert.equal(fs.existsSync(f.file('A.js')), false, name);
   }
+  Object.assign(f, { rows: [{ sys_id: 'b'.repeat(32), script: SCRIPT }], status: 200 });
+  for (const args of [['includes', 'show', id], ['records', 'get', id, '--table', 'sys_ui_script'], ['records', 'get', '--table', 'sys_ui_script', '--sys-id', id]]) {
+    const result = await f.run(...args, '--field', 'script', '--out', 'A.js');
+    assert.notEqual(result.code, 0, args.join(' '));
+    assert.match(result.stdout + result.stderr, /different .* record/, args.join(' '));
+    assert.equal(fs.existsSync(f.file('A.js')), false, args.join(' '));
+  }
+  assert.deepEqual((await f.run('includes', 'show', id, '--identifier-field', 'name', '--field', 'script')).bytes, Buffer.from(SCRIPT), 'a name that looks like a sys_id');
 });
 
 test('show --field refuses what it cannot honour before any request', async t => {
@@ -131,7 +139,7 @@ test('show --field refuses what it cannot honour before any request', async t =>
     assert.equal(result.code, 2, name);
     assert.equal(f.requests.length, 0, name);
   }
-  for (const extra of [['--columns', 'name'], ['--attachments']]) {
+  for (const extra of [['--columns', 'name'], ['--attachments'], ['--json']]) {
     const result = await f.run('records', 'get', id, '--table', 'sys_ui_script', '--field', 'script', ...extra);
     assert.equal(result.code, 2, extra.join(' '));
     assert.equal(f.requests.length, 0, extra.join(' '));
