@@ -131,7 +131,7 @@ describe('formatUpdateSetDetail', () => {
 
   it('says data records are not captured, in the data and the terminal view, whether or not the set is empty', async () => {
     const { formatUpdateSetDetail, DATA_RECORDS_NOTE } = await import('../src/commands/updatesets.js');
-    assert.equal(DATA_RECORDS_NOTE, 'An update set captures configuration, not data records: changes to incidents, users and other data are not captured and do not move with it. To repeat a data change on another instance, capture a fix script in the set (jsn fixscripts create) and run it there once the set is committed (jsn fixscripts run).');
+    assert.equal(DATA_RECORDS_NOTE, 'An update set captures configuration, not data records: changes to incidents, users and other data are not captured as you make them and do not move with it. To repeat a data change on another instance, capture a fix script in an update set (jsn fixscripts create) and run it there once the set is committed (jsn fixscripts run).');
     for (const updates of [[], [{ name: 'a.xml' }]]) {
       const app = {
         getEffectiveInstance: () => 'https://dev.service-now.com',

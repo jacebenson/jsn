@@ -32,7 +32,7 @@ export function scopeMismatchWarning(updateSetApp, currentApp) {
   return ` ⚠️ update set is in app "${name}", but current app is "${currentApp.scope}" — changes may not be captured in this set. Run: jsn scopes set ${quoteShellArg(updateSetAppId)}`;
 }
 
-export const DATA_RECORDS_NOTE = 'An update set captures configuration, not data records: changes to incidents, users and other data are not captured and do not move with it. To repeat a data change on another instance, capture a fix script in the set (jsn fixscripts create) and run it there once the set is committed (jsn fixscripts run).';
+export const DATA_RECORDS_NOTE = 'An update set captures configuration, not data records: changes to incidents, users and other data are not captured as you make them and do not move with it. To repeat a data change on another instance, capture a fix script in an update set (jsn fixscripts create) and run it there once the set is committed (jsn fixscripts run).';
 
 /** Format a picker label for an update set: "Name [State] (app/scope)". */
 export function formatUpdateSetLabel(r) {
