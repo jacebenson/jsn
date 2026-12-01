@@ -194,6 +194,14 @@ function scriptFailedError(message, output, execution_id, recorded) {
   return Object.assign(new Error(message + undo), { output, execution_id });
 }
 
+// sys_user.user_password (inherited by customer_contact and other child tables) holds the stored hash, and the platform
+// masks only its display value. Only a caller that names the field gets it.
+function withoutPasswordHash(result, query) {
+  if (/\buser_password\b/.test(query?.get('sysparm_fields') || '')) return result;
+  for (const row of [result].flat()) if (row && typeof row === 'object') delete row.user_password;
+  return result;
+}
+
 export class SDKClient {
   constructor(baseURL, authProvider, opts = {}) {
     this.baseURL = baseURL.replace(/\/$/, '');
@@ -676,7 +684,7 @@ export class SDKClient {
     const queryString = query.toString();
     const endpoint = `${this.baseURL}/api/now/table/${table}${queryString ? '?' + queryString : ''}`;
     const result = await this.request(endpoint, { method: 'GET', ...opts });
-    return result?.result || [];
+    return withoutPasswordHash(result?.result || [], query);
   }
 
   // Strict Table API seam. `list` stays best-effort for legacy callers, but a
@@ -694,13 +702,13 @@ export class SDKClient {
       error.code = 'malformed_response';
       throw error;
     }
-    return response.result;
+    return withoutPasswordHash(response.result, query);
   }
 
   async get(table, sysID) {
     const endpoint = `${this.baseURL}/api/now/table/${table}/${sysID}`;
     const result = await this.request(endpoint, { method: 'GET' });
-    return result?.result || null;
+    return withoutPasswordHash(result?.result || null);
   }
 
   async _guardTableMutation(table, id, data) {
@@ -719,7 +727,7 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return result?.result || null;
+    return withoutPasswordHash(result?.result || null);
   }
 
   async update(table, sysID, data) {
@@ -730,7 +738,7 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return result?.result || null;
+    return withoutPasswordHash(result?.result || null);
   }
 
   async delete(table, sysID) {

@@ -636,6 +636,10 @@ byte-identically.
   any write fails or a read-back of up to five updated records shows a field
   was not persisted. Journal fields (`comments`, `work_notes`) are left out of
   the read-back, since the instance returns the whole rendered journal.
+- Record reads and write responses leave out `user_password` (`sys_user` and its
+  child tables) unless the read names it (`--columns user_password`): the
+  instance masks only its display value. A write-back mismatch on it shows no
+  value.
 - `records export` holds its query to the same standard before counting or
   exporting, because the export processor drops a term on an unknown column and
   writes unfiltered rows.
