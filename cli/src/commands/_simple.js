@@ -122,7 +122,7 @@ export const usercriteriaCmd = (wrap) => withUserCriteriaCheck(buildProfileComma
   extraSubcommands: [{ name: 'check', description: 'Whether a user can see a catalog item, and which criteria matched' }],
 }), wrap);
 export const propertiesCmd = (wrap) => buildProfileCommand('properties', wrap, {
-  notFoundHint: name => `A platform property can have a documented default with no sys_properties record; to check: jsn docs ${quoteShellArg(name)}`,
+  notFoundHint: name => /^[xu]_/i.test(name) ? '' : `A platform property can have a documented default with no sys_properties record; to check: jsn docs ${quoteShellArg(name)}`,
 });
 
 // New commands for scoped-app tables

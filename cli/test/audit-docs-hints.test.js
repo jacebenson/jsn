@@ -65,6 +65,7 @@ async function show(build, argv, code = 'not_found', fail = () => []) {
 test('a property with no record points at the documentation, and other misses do not', async () => {
   assert.match(await show(propertiesCmd, { identifier: 'glide.x.y' }), /^No accessible record matched\..*jsn docs glide\.x\.y$/);
   assert.match(await show(propertiesCmd, { identifier: "a'b" }), /jsn docs .*\\''b'$/, 'the name is quoted for the shell');
+  for (const identifier of ['x_acme_app.secret', 'u_flag']) assert.match(await show(propertiesCmd, { identifier }), /^No accessible record matched\.(?!.*jsn docs).*\S$/, 'a custom name is not documented, so it is not sent to the docs service');
   for (const argv of [{ identifier: ID }, { identifier: 'glide.x.y', identifierField: 'description' }]) {
     assert.doesNotMatch(await show(propertiesCmd, argv), /jsn docs/);
   }

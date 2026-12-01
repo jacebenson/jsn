@@ -225,7 +225,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             : undefined;
           let record;
           try { record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, fields }); }
-          catch (error) { if (error?.code === CodeNotFound && opts.notFoundHint && !argv.identifierField && !/^[a-f0-9]{32}$/i.test(id)) error.hint = `${error.hint} ${opts.notFoundHint(id)}`; throw error; }
+          catch (error) { if (error?.code === CodeNotFound && opts.notFoundHint && !argv.identifierField && !/^[a-f0-9]{32}$/i.test(id)) error.hint = `${error.hint} ${opts.notFoundHint(id)}`.trim(); throw error; }
           record._context = {
             instance_url: app.getEffectiveInstance(),
             table,
