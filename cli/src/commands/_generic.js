@@ -184,9 +184,9 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit: filter.lookahead ? limit + 1 : limit, fields: ['sys_id', ...columns], query: q });
+          const params = recordListParams({ limit: limit > 0 ? limit + 1 : limit, fields: ['sys_id', ...columns], query: q });
           const rows = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
-          const truncated = Boolean(filter.lookahead) && rows.length > limit;
+          const truncated = rows.length > limit;
           const records = truncated ? rows.slice(0, limit) : rows;
           const missingColumns = findOmittedColumns(records, columns);
           const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
@@ -209,7 +209,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             ...diagnostics,
             ...(warnings.length ? { warnings } : {}),
           }, {
-            summary: `${records.length} ${name}(s)`,
+            summary: `${records.length} ${name}(s)${truncated ? '; more exist' : ''}`,
             breadcrumbs: buildHints(name, singular, readOnly),
           });
         }),

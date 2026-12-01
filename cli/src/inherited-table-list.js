@@ -27,7 +27,7 @@ export function inheritedTableList(family, table, target) {
       constrainQuery(argv.query, `${target}=${requested}`);
       const hierarchy = requested === 'global' ? [requested] : (await loadHierarchy(app.sdk, requested)).map(node => node.name);
       const tables = argv.directOnly ? hierarchy.slice(0, 1) : hierarchy;
-      return { query: inheritedTableQuery(table, tables), data: { tables }, lookahead: true };
+      return { query: inheritedTableQuery(table, tables), data: { tables } };
     },
   };
 }
