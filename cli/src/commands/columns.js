@@ -2,6 +2,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { fieldBehaviorHelp } from '../field-behavior.js';
 import { errUsage } from '../errors.js';
 import { loadHierarchy } from '../table-behavior.js';
+import { readTableAudit } from '../table-audit.js';
 import { buildDevCmd } from './_generic.js';
 import { columnWhy, formatColumnWhy } from '../column-why.js';
 import { FormatAuto, FormatStyled } from '../output.js';
@@ -34,12 +35,26 @@ async function addChoices(record, app, argv) {
   const block = { table, element, source: null, searched: [], limit: CHOICE_LIMIT, truncated: false, choices: [] };
   record._choices = block;
   try {
-    const hierarchy = argv.columnHierarchy || (await loadHierarchy(app.sdk, table)).map((node) => node.name);
+    const hierarchy = argv.columnHierarchy ||= (await loadHierarchy(app.sdk, table)).map((node) => node.name);
     const read = await readChoiceSets(app.sdk, { table, element, hierarchy });
     Object.assign(block, { source: read.source, searched: read.searched, truncated: read.truncated, choices: read.choices,
       ...(read.error ? { error: read.error } : {}) });
   } catch (err) {
     block.error = err.message;
+  }
+}
+
+// The row's own audit flag does not decide whether changes reach sys_audit, so the verdict sits beside it.
+async function addAudit(record, app, argv) {
+  const field = raw(record.element);
+  if (!field) return;
+  const hierarchy = argv.columnHierarchy;
+  const table = hierarchy?.[0] || raw(record.name);
+  try {
+    const { audited, reason, attribute_disagreements } = (await readTableAudit(app.sdk, table, { field, hierarchy })).field;
+    record._audit = { table, field, audited, reason, ...(attribute_disagreements ? { attribute_disagreements } : {}) };
+  } catch (err) {
+    record._audit = { table, field, error: err.message };
   }
 }
 
@@ -87,8 +102,8 @@ export const columnsCmd = (wrap) => {
   const base = buildDevCmd('columns', 'sys_dictionary', [],
     ['element', 'column_label', 'internal_type', 'mandatory', 'max_length', 'active'],
     wrap, { definition: deferredFamilyDefinition('columns'), singular: 'column', scopeValidation: true, help: fieldBehaviorHelp,
-      resolveIdentifier: resolveColumn, identifierRequired: true, onShow: addChoices,
-      showDescribe: 'Show a column by <table>.<column> or sys_id, with a choice field\'s choices',
+      resolveIdentifier: resolveColumn, identifierRequired: true, onShow: async (record, app, argv) => { await addChoices(record, app, argv); await addAudit(record, app, argv); },
+      showDescribe: 'Show a column by <table>.<column> or sys_id, with whether it is audited and a choice field\'s choices',
       // `--table` is a first-class list filter, not a patched handler: the
       // previous post-build monkey patch never registered the option, so
       // `jsn columns list --table incident` silently listed every table's

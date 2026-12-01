@@ -185,7 +185,7 @@ test('parseAttributes treats a bare key as true and keeps values with =', () => 
 
 test('real CLI: read-only profile, JSON, --get, styled output, strict validation, GET only', async () => {
   const calls = [];
-  const tables = world({ sys_db_object: hierarchy('x_case', 'x_task'), sys_dictionary: [row('x_case', '', { audit: 'true' }), row('x_task', ''), row('x_task', 'work_notes', { attributes: 'no_audit=true' })] });
+  const tables = world({ sys_db_object: hierarchy('x_case', 'x_task'), sys_dictionary: [row('x_case', '', { audit: 'true' }), row('x_task', ''), row('x_task', 'work_notes', { attributes: 'no_audit=true' }), row('x_task', 'short_description')] });
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
     calls.push({ method: req.method, pathname: url.pathname });
@@ -208,6 +208,9 @@ test('real CLI: read-only profile, JSON, --get, styled output, strict validation
     assert.equal(envelope.data._formatted, undefined);
     assert.equal(envelope.data.field.audited, false);
     assert.equal(JSON.parse((await run(['x_case', '--get', 'data.audited'])).stdout), true);
+    for (const names of [['--field', 'work_notes,short_description'], ['--field', 'work_notes', '--field', 'short_description']]) {
+      assert.deepEqual(JSON.parse((await run(['x_case', ...names, '--json'])).stdout).data.fields.map(item => item.name), ['work_notes', 'short_description'], names.join(' '));
+    }
     const styled = (await run(['x_case', '--styled'])).stdout;
     assert.match(styled, /Audit status: x_case \(extends x_task\)/);
     assert.match(styled, /Excluded +work_notes \(x_task\)/);

@@ -62,10 +62,11 @@ function fieldVerdict(data, row) {
   return { audited: true, reason: `${data.table} is audited and nothing excludes ${name}.` };
 }
 
-export async function readTableAudit(sdk, table, { field } = {}) {
+// `fields` gives several verdicts as data.fields; `hierarchy` is the table and its parents when the caller has read them.
+export async function readTableAudit(sdk, table, { field, fields = field === undefined ? [] : [field], hierarchy } = {}) {
   if (typeof table !== 'string' || !NAME.test(table)) throw errUsage('Provide a table name (letters, digits and underscores).');
-  if (field !== undefined && (typeof field !== 'string' || !NAME.test(field))) throw errUsage('--field must be a column name (letters, digits and underscores).');
-  const names = (await loadHierarchy(sdk, table)).map(node => node.name);
+  if (fields.some(name => typeof name !== 'string' || !NAME.test(name))) throw errUsage('--field must be a column name (letters, digits and underscores).');
+  const names = hierarchy || (await loadHierarchy(sdk, table)).map(node => node.name);
   table = names[0]; // The instance matches a name in any case; judge it under the instance's spelling.
   const chain = `nameIN${names.join(',')}`;
   const definitions = await read(sdk, 'sys_schema_attribute', `nameIN${AUDIT_ATTRIBUTES.join(',')}`, 'sys_id,name');
@@ -136,13 +137,15 @@ export async function readTableAudit(sdk, table, { field } = {}) {
   data.inserts.reason = !audited ? `Table auditing is off for ${table}.`
     : insertsValue === 'true' ? 'glide.sys.audit_inserts is true.'
       : `glide.sys.audit_inserts is ${insertsValue === undefined ? 'not set (default false)' : insertsValue}; inserts are not audited on any table.`;
-  if (field) {
-    const row = columns.get(field);
-    if (!row) throw errUsage(`Field ${field} was not found on ${table} or its parents.`);
-    const mismatch = disagreements.filter(item => item.field === field);
-    const verdict = fieldVerdict(data, row);
-    data.field = { name: field, table: raw(row, 'name'), ...verdict, ...(mismatch.length ? { attribute_disagreements: mismatch } : {}) };
-  }
+  const wanted = [...new Set(fields)];
+  const unknown = wanted.filter(name => !columns.has(name));
+  if (unknown.length) throw errUsage(`Field${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')} ${unknown.length > 1 ? 'were' : 'was'} not found on ${table} or its parents.`);
+  const verdicts = wanted.map(name => {
+    const row = columns.get(name);
+    const mismatch = disagreements.filter(item => item.field === name);
+    return { name, table: raw(row, 'name'), ...fieldVerdict(data, row), ...(mismatch.length ? { attribute_disagreements: mismatch } : {}) };
+  });
+  if (verdicts.length) Object.assign(data, verdicts.length > 1 ? { fields: verdicts } : { field: verdicts[0] });
   // The rows a switch writes to, kept off the JSON output.
   Object.defineProperty(data, 'source', { value: { own, columns, attributeIds: new Map([...attributeName].map(([sysId, name]) => [name, sysId])) } });
   return data;
@@ -234,6 +237,6 @@ export function formatTableAudit(data) {
   for (const item of data.attribute_rows.disagreements) {
     lines.push(`  Disagreement     ${item.field ? `${item.table}.${item.field}` : item.table} ${item.attribute}: attributes string ${item.attributes_string ?? 'absent'}, sys_schema_attribute_m2m ${item.attribute_row ?? 'absent'}`);
   }
-  if (data.field) lines.push('', `Field ${data.field.name}: ${data.field.audited ? 'audited' : 'not audited'}`, `  ${data.field.reason}`);
+  for (const field of data.fields || (data.field ? [data.field] : [])) lines.push('', `Field ${field.name}: ${field.audited ? 'audited' : 'not audited'}`, `  ${field.reason}`);
   return lines.join('\n');
 }
