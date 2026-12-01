@@ -56,7 +56,7 @@ const world = children => url => {
   if (!url.pathname.startsWith('/api/now/table/')) return { json: { result: [] } };
   if (['sys_import_set', ...CASES.map(c => c.parent)].includes(table) && query === `sys_id=${ID}`) return { json: { result: [{ sys_id: field(ID), name: field('Example'), number: field('ISET0010001') }] } };
   const c = CASES.find(item => item.table === table && item.query === query);
-  return { json: { result: c ? children(c) : [] } };
+  return { json: { result: c ? children(c).slice(0, Number(url.searchParams.get('sysparm_limit'))) : [] } };
 };
 
 const FORMATS = [['--json'], [], ['--quiet'], ['--csv'], ['--markdown'], ['--get', 'data.sys_id.value']];
@@ -106,7 +106,7 @@ test('more than 100 related rows are cut and reported as such', async () => with
 test('a denied or malformed related read fails the command instead of showing no rows', async () => {
   for (const reply of [{ status: 403, json: { error: { message: 'Denied' } } }, { json: { unexpected: true } }]) {
     await withCli(url => CASES.some(c => url.pathname.endsWith(`/${c.table}`)) ? reply : world(() => [])(url), async run => {
-      for (const c of CASES) await assert.rejects(run([c.command, 'show', ID, '--json']), error => error.code === 1 && !error.stdout.includes('"ok":true') && JSON.parse(error.stdout || error.stderr).ok === false, c.command);
+      for (const c of CASES) await assert.rejects(run([c.command, 'show', ID, '--json']), error => error.code === 1 && !error.stdout.includes(ID) && /Denied|Malformed table response/.test(error.stdout + error.stderr), c.command);
     });
   }
 });
