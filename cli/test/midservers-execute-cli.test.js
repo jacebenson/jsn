@@ -47,9 +47,13 @@ test('execute sends a probe, a script parameter from a file and skip_sensor thro
     response = { ...response, payload: '<results error="Access denied"><result><stdout>Linux</stdout></result></results>' };
     const failed = await run([...probe, '--json']).catch(error => error);
     assert.equal(failed.code, 1);
-    assert.equal(failed.stdout, '');
-    assert.match(failed.stderr, /MID Server Powershell probe failed: Access denied/);
-    assert.match(failed.stderr, /Linux/);
+    const failedEnvelope = JSON.parse(failed.stdout);
+    assert.equal(failedEnvelope.ok, false);
+    assert.equal(failedEnvelope.code, 'midserver_probe_failed');
+    assert.match(failedEnvelope.error, /MID Server Powershell probe failed: Access denied/);
+    assert.match(failedEnvelope.error, /Linux/);
+    assert.match(failedEnvelope.hint, /ecc_queue\.do\?sys_id=input-id/);
+    assert.equal(failed.stderr, '');
 
     const writes = created.length, before = requests.length;
     for (const args of [['--param', 'novalue'], ['--param', 'x=@missing.ps1'], ['--skip-sensors']]) {
