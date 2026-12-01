@@ -886,7 +886,7 @@ That kept session can hold an elevated role such as `security_admin`.
 `jsn elevate enable <role>` turns one on, and `jsn elevate disable` turns every
 one off, or only those named. `enable` asks first, or needs `--yes` elsewhere,
 because every command on the profile is then elevated, in every terminal, until
-the kept session ends. `enable` renews it, so that is ten minutes unless
+the kept session ends. Turning a role on renews it, so that is ten minutes unless
 `disable`, a new sign-in, a token refresh or an `--impersonate` run comes first.
 JSN submits the platform's own Elevate role form and reads the session back; a
 change that did not apply is an error. A profile whose session ends with the

@@ -15,7 +15,8 @@ export function parseElevationDialog(html) {
   const csrf = attribute(inputs.find(tag => attribute(tag, 'name') === 'sysparm_ck') || '', 'value');
   const roles = inputs.filter(tag => attribute(tag, 'name') === 'elevated_role')
     .map(tag => ({ name: attribute(tag, 'value'), elevated: /\schecked(?=[\s=/>])/i.test(tag) }));
-  if (!csrf || roles.some(role => !/^[\w.-]+$/.test(role.name || ''))) {
+  // A form without its own elevated_roles field is some other page, not a user with no roles.
+  if (!csrf || !inputs.some(tag => attribute(tag, 'name') === 'elevated_roles') || roles.some(role => !/^[\w.-]+$/.test(role.name || ''))) {
     throw new AppError(CodeAPI, 'The instance did not return its role elevation dialog, so what this session may elevate to is unknown.', 'Check that the profile\'s user can open Elevate role in the ServiceNow user menu.');
   }
   return { formId: form[1], csrf, roles };
@@ -29,7 +30,7 @@ async function sessionKind(sdk) {
   if (creds?.auth_method === 'gck') return 'browser';
   // Header-only OAuth sends later Table calls without the session.
   if (creds?.auth_method === 'oauth' && process.env.JSN_ALWAYS_WARM_SESSION === '0') return 'per_command';
-  return sdk.oauthCookies && sdk.sessionCache?.load(creds)?.cookies === sdk.oauthCookies ? 'kept' : 'per_command';
+  return sdk.sessionCache?.load(creds)?.cookies === sdk.oauthCookies ? 'kept' : 'per_command';
 }
 
 export async function listElevation(sdk) {
@@ -64,7 +65,7 @@ async function submit(sdk, dialog, wanted) {
  * Turn elevated roles on or off in this profile's session and prove the result.
  *
  * @param {object} sdk
- * @param {object} change — { enable: names } or { disable: names }, where an
+ * @param {object} change: { enable: names } or { disable: names }, where an
  *   empty disable list means every role; confirm(names) approves an enable
  */
 export async function setElevation(sdk, { enable, disable, confirm }) {
@@ -86,10 +87,13 @@ export async function setElevation(sdk, { enable, disable, confirm }) {
     }
     if (enable && !await confirm(changed)) throw new AppError(CodeUsage, 'Role elevation cancelled. Nothing was sent.');
     const wanted = dialog.roles.filter(role => changed.includes(role.name) ? enable : role.elevated).map(role => role.name);
+    const generation = sdk._sessionGeneration;
     let status;
     try {
       status = await submit(sdk, dialog, wanted);
+      if (status >= 500) throw errAPI(status, '');
       if (status < 400) ({ roles } = await readDialog(sdk));
+      if (sdk._sessionGeneration !== generation) throw new AppError(CodeAPI, 'The session ended and was replaced before the change could be read back.');
     } catch (error) {
       error.message += ' The session\'s elevated roles may have changed; run jsn elevate list before retrying.';
       throw error;
@@ -101,9 +105,12 @@ export async function setElevation(sdk, { enable, disable, confirm }) {
     }
   }
   const result = { session, changed, roles };
-  if (enable && session === 'kept') {
-    const until = Date.now() + SESSION_CACHE_TTL_SECONDS * 1000;
-    if (sdk._persistSession(await sdk.authProvider.getCredentials(), sdk.oauthCookies)) result.kept_until = new Date(until).toISOString();
+  if (enable && changed.length && session === 'kept') {
+    const creds = await sdk.authProvider.getCredentials();
+    // A token refresh, five minutes before expiry, drops the kept session.
+    const until = Math.min(Date.now() + SESSION_CACHE_TTL_SECONDS * 1000, creds.auth_method === 'oauth' && creds.expires_at ? (creds.expires_at - 300) * 1000 : Infinity);
+    if (sdk._persistSession(creds, sdk.oauthCookies)) result.kept_until = new Date(until).toISOString();
   }
+  if (disable && session !== 'browser' && !sdk._sessionFromCache) result.new_session = true;
   return result;
 }

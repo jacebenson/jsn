@@ -22,7 +22,7 @@ const FORM_ID = 'b'.repeat(32);
 const CREDS = { auth_method: 'basic', username: 'admin', password: 'fixture-password' };
 
 const dialog = (roles, ck = 'ck-1') => `<html><form action="ui_page.do"><input name="sysparm_ck" value="other"></input></form>
-<form action="ui_page_process.do?sys_id=${FORM_ID}" name="form.x" method="POST"><input name="sysparm_ck" id="sysparm_ck" type="hidden" value="${ck}"></input>
+<form action="ui_page_process.do?sys_id=${FORM_ID}" name="form.x" method="POST"><input name="sysparm_ck" id="sysparm_ck" type="hidden" value="${ck}"></input><input type="hidden" name="elevated_roles" value=""></input>
 ${Object.entries(roles).map(([name, on]) => `<input class="role_input checkbox" type="checkbox" name="elevated_role" id="${name}" ${on ? 'checked="checked" ' : ''}value="${name}"></input>`).join('\n')}
 <input type="HIDDEN" name="sys_action" value="none"></form></html>`;
 
@@ -107,6 +107,33 @@ test('enable a role that is already on sends nothing and asks nothing', async t 
   const result = await setElevation(f.sdk, { enable: ['security_admin'], confirm: async () => assert.fail('asked') });
   assert.deepEqual(result.changed, []);
   assert.equal(f.posts().length, 0);
+  assert.equal(f.saves(), 1, 'a run that asked nothing does not extend the elevated session');
+  assert.equal(result.kept_until, undefined);
+});
+
+test('kept_until stops at the OAuth refresh that drops the session', async t => {
+  const expires_at = Math.floor(Date.now() / 1000) + 400;
+  const creds = { auth_method: 'oauth', access_token: 'a', refresh_token: 'r', expires_at };
+  const f = fixture(t, { creds });
+  f.sdk._restoreOrInitializeSession = async () => {
+    f.sdk.oauthCookies = 'JSESSIONID=s1'; f.sdk.sessionUserToken = 'user-token';
+    f.sdk._persistSession(creds, 'JSESSIONID=s1');
+    return 'JSESSIONID=s1';
+  };
+  const result = await setElevation(f.sdk, { enable: ['security_admin'], confirm: yes });
+  assert.equal(result.kept_until, new Date((expires_at - 300) * 1000).toISOString());
+});
+
+test('disable in a newly signed-in session says an earlier one is untouched', async t => {
+  const f = fixture(t);
+  assert.equal((await setElevation(f.sdk, { disable: [] })).new_session, true);
+  const next = new SDKClient(BASE, f.sdk.authProvider, { timeout: 500, sessionCache: f.sdk.sessionCache });
+  assert.equal((await setElevation(next, { disable: [] })).new_session, undefined);
+});
+
+test('a readback from a replaced session is not evidence', async t => {
+  const f = fixture(t, { roles: { security_admin: true }, post: () => { f.sdk._sessionGeneration += 1; } });
+  await assert.rejects(setElevation(f.sdk, { disable: [] }), /replaced before.*may have changed/s);
 });
 
 test('disable turns off one role or all of them, without asking', async t => {
@@ -114,6 +141,8 @@ test('disable turns off one role or all of them, without asking', async t => {
   const result = await setElevation(one.sdk, { disable: ['security_admin'] });
   assert.equal(one.posts()[0].body.get('elevated_roles'), 'workspace_list_admin');
   assert.deepEqual(result.changed, ['security_admin']);
+  assert.equal(one.saves(), 1, 'turning roles off does not extend the kept session');
+  assert.equal(result.kept_until, undefined);
   t.mock.restoreAll();
   const all = fixture(t, { roles: { security_admin: true, workspace_list_admin: true } });
   await setElevation(all.sdk, { disable: [] });
@@ -187,6 +216,7 @@ test('a missing, denied or malformed dialog is an error, never an empty list', a
     [() => new Response(`<form action="ui_page_process.do?sys_id=${FORM_ID}"></form>`), /elevation dialog/],
     [() => new Response(dialog({ security_admin: false }).replace('value="security_admin"', '')), /elevation dialog/],
     [() => new Response(dialog({ security_admin: false }).replace('</form></html>', '')), /elevation dialog/],
+    [() => new Response(dialog({}).replace('name="elevated_roles"', 'name="other"')), /elevation dialog/],
     [() => new Response('denied', { status: 403 }), /403/],
   ]) {
     const f = fixture(t, { page });
@@ -207,7 +237,7 @@ test('a write the instance accepted but did not apply is a failure', async t => 
 test('a refused write is reported by status and never resubmitted', async t => {
   for (const [status, code] of [[401, 'auth_error'], [403, 'forbidden'], [500, 'api_error']]) {
     const f = fixture(t, { post: () => new Response('no', { status }) });
-    await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: yes }), error => error.code === code);
+    await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: yes }), error => error.code === code && /may have changed/.test(error.message) === (status >= 500));
     assert.equal(f.posts().length, 1);
     t.mock.restoreAll();
   }
@@ -303,7 +333,7 @@ const readRole = jsn => jsn(['records', 'list', '--table', 'sys_user_role', '--q
 const rows = data => Array.isArray(data) ? data : data.records;
 
 test('spawned CLI: a role enabled by one command is held by the next and gone after disable', async () => {
-  await withCLI(async ({ jsn, posts }) => {
+  await withCLI(async ({ jsn, posts, requests }) => {
     assert.equal(rows(await readRole(jsn)).length, 0);
     const unconfirmed = await jsn(['elevate', 'enable', 'security_admin', '--json']);
     assert.notEqual(unconfirmed.code, 0);
@@ -322,6 +352,7 @@ test('spawned CLI: a role enabled by one command is held by the next and gone af
     assert.match(human.stdout, /security_admin\s+on/);
 
     assert.equal((await jsn(['elevate', 'disable', '--json'])).code, 0);
+    assert.equal(requests.filter(r => r.path === '/nav_to.do').length, 0, 'the redirect is not followed');
     assert.equal(rows(await readRole(jsn)).length, 0);
   });
 });
@@ -333,7 +364,8 @@ test('spawned CLI: no kept session, a read-only profile, --impersonate and unkno
     assert.match(uncached.stdout + uncached.stderr, /ends with the command/);
     assert.notEqual((await jsn(['elevate', 'enable', 'security_admin', '--yes', '--impersonate', 'abel.tuter'])).code, 0);
     assert.notEqual((await jsn(['elevate', 'enable', 'security_admin', '--yes', '--bogus'])).code, 0);
-    assert.notEqual((await jsn(['elevate', 'enable', '--yes'])).code, 0);
+    const bare = await jsn(['elevate', 'enable', '--yes', '--json']);
+    assert.match(bare.stdout + bare.stderr, /usage_error/);
     assert.equal(posts(), 0);
   });
   await withCLI(async ({ jsn, posts }) => {

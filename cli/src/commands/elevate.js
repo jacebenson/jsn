@@ -14,6 +14,7 @@ function report(app, value, summary) {
   const lines = data.roles.map(role => `${role.name.padEnd(width)}  ${role.elevated ? 'on' : 'off'}`);
   if (!lines.length) lines.push('No role is available to elevate to.');
   lines.push('', data.kept_until ? `Every jsn command on this profile is elevated until ${data.kept_until}, or jsn elevate disable.` : SESSION_NOTES[data.session]);
+  if (data.new_session) lines.push('This command signed in a new session; one elevated before it stays elevated on the instance until its idle timeout.');
   Object.defineProperty(data, '_formatted', { value: lines.join('\n'), enumerable: false });
   app.ok(data, { summary });
 }
@@ -70,7 +71,7 @@ export function elevateCmd(wrap) {
         handler: wrap(async (argv, app) => {
           app.requireInstance();
           const data = await setElevation(app.sdk, { disable: argv.roles || [] });
-          report(app, data, data.changed.length ? `Turned off ${data.changed.join(', ')}` : 'Nothing was elevated; nothing sent');
+          report(app, data, data.changed.length ? `Turned off ${data.changed.join(', ')}` : 'Nothing is elevated in this session; nothing sent');
         }),
       }),
   };
