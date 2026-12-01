@@ -36,7 +36,9 @@ to exhaust Flow definitions.
 baseline is [Jace Benson's public issue #91](https://github.com/arnoudkooi/SN-Utils/issues/91),
 not the SN Utils extension's maintained index. It covers scripts, dictionary
 qualifiers/defaults, UI XML/HTML, portal widgets, email, transforms, variables,
-and legacy workflow definitions. The historical `programmitc_content` typo is
+legacy workflow definitions, workspace and UI Builder code (client scripts, script
+includes, data broker transforms, declarative actions), GraphQL resolvers and
+remote table scripts. The historical `programmitc_content` typo is
 corrected to `programmatic_content`; script includes include `description`, and
 widgets include CSS. Historical active-only filters are deliberately not copied:
 inactive source can still be relevant. There is no universal table-schema claim;
