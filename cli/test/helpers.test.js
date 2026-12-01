@@ -190,6 +190,18 @@ describe('verifyWriteBack', () => {
     assert.strictEqual(mismatches[0].got, '');
   });
 
+  it('reports a password mismatch without the value sent or the stored hash', async () => {
+    const { verifyWriteBack } = await import('../src/helpers.js');
+    const stored = { sys_id: 'rec123', user_password: { display_value: '********', value: 'FAKE-HASH' }, title: 'kept' };
+    const app = { sdk: { list: async () => [stored] } };
+    assert.deepStrictEqual(await verifyWriteBack(app, 'sys_user', 'rec123', { user_password: 'typed', title: 'dropped' }), [
+      { field: 'user_password', sent: '********', got: '********' },
+      { field: 'title', sent: 'dropped', got: 'kept' },
+    ]);
+    stored.user_password = { display_value: '', value: '' };
+    assert.deepStrictEqual(await verifyWriteBack(app, 'sys_user', 'rec123', { user_password: 'typed' }), [{ field: 'user_password', sent: '********', got: '' }]);
+  });
+
   it('passes when all fields persisted', async () => {
     const { verifyWriteBack } = await import('../src/helpers.js');
     const app = {

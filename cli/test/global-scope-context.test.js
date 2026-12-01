@@ -65,8 +65,8 @@ async function fixture(t) {
     const query = url.searchParams.get('sysparm_query') || '';
     if (table === 'sys_user') return send([{ sys_id: USER_ID, user_name: 'fixture-user', name: 'Fixture' }]);
     if (table === 'sys_user_preference') {
-      if (query.includes('apps.current_app')) return send(state.appsCurrentApp ? [{ value: state.appsCurrentApp }] : []);
-      return send([{ value: SET_ID }]);
+      if (query.includes('apps.current_app')) return send(state.appsCurrentApp ? [{ value: state.appsCurrentApp, user: USER_ID }] : []);
+      return send([{ value: SET_ID, user: USER_ID }]);
     }
     if (table === 'sys_scope') {
       if (id === GLOBAL) return send(globalScope);

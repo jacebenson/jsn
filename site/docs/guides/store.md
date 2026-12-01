@@ -143,6 +143,8 @@ real catalogue:
 
 ```
 Error: Skill Kit - Prompt Optimizer for Creator Tools does not offer version 9.9.9.
+
+Hint: Versions the Store reported: 1.0.2, 1.0.1. Pass one of those with --version.
 ```
 
 ## Lifecycle operations

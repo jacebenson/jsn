@@ -221,8 +221,10 @@ test('real CLI shows a result with its steps on a read-only profile, and rejects
     assert.deepEqual([deniedEnvelope.ok, deniedEnvelope.data.status, deniedEnvelope.data.steps], [true, 'error', undefined]);
     assert.deepEqual(deniedEnvelope.data.warnings, ['No step detail: the profile may not read sys_atf_test_result_step (HTTP 403).']);
     const malformed = await run(['atf', 'results', id(3), '--json']).catch(error => error);
-    assert.deepEqual([malformed.code, malformed.stdout], [1, '']);
-    assert.match(malformed.stderr, /Malformed table response for sys_atf_test_result_step/);
+    assert.equal(malformed.code, 1);
+    const failure = JSON.parse(malformed.stdout);
+    assert.deepEqual([failure.ok, failure.code], [false, 'malformed_response']);
+    assert.match(failure.error, /Malformed table response for sys_atf_test_result_step/);
     const deniedHuman = await run(['atf', 'results', id(4)]);
     assert.match(deniedHuman.stdout + deniedHuman.stderr, /may not read sys_atf_test_result_step \(HTTP 403\)/);
     const none = await run(['atf', 'results', id(99), '--json']).catch(error => error);

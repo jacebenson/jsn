@@ -121,6 +121,61 @@ test('operator typo is rejected using visible field metadata', async () => {
   assert.equal(verdict.query, 'short_descriptionSTARTWITHfoo');
 });
 
+test('conditions joined with & are refused with the ^ query, and nothing is listed or written', async () => {
+  for (const [query, field, corrected] of [
+    ['active=true&number=INC1', 'number', 'active=true^number=INC1'],
+    ['short_descriptionLIKEfoo&active=true', 'active', 'short_descriptionLIKEfoo^active=true'],
+    ['numberISNOTEMPTY&active=true&number=1', 'active', 'numberISNOTEMPTY^active=true^number=1'],
+    ['numberSTARTSWITHINC&&short_descriptionISEMPTY', 'short_description', 'numberSTARTSWITHINC^short_descriptionISEMPTY'],
+    ['numberISNOTEMPTY&active=true', 'active', 'numberISNOTEMPTY^active=true'],
+    ['bogus=1&assigned_to.user_name=alice', 'assigned_to', 'bogus=1^assigned_to.user_name=alice'],
+    ['number=INC1^active=true&numberIN1,2', 'number', 'number=INC1^active=true^numberIN1,2'],
+    ['number=INC1^ORactive=true&number=2', 'number', 'number=INC1^ORactive=true^number=2'],
+    ['active=true&number=1^^x^short_description=R&D^NQactive=false&number=2^ORDERBYnumber', 'number', 'active=true^number=1^^x^short_description=R&D^NQactive=false^number=2^ORDERBYnumber'],
+    ['active=true^number=1&active=true^active=true', 'active', 'active=true^number=1^active=true^active=true'],
+    ['active=true&ORDERBYDESCnumber', 'number', 'active=true^ORDERBYDESCnumber'],
+    ['active=true & number=1', 'number', 'active=true^number=1'],
+    ['number=&active=true', 'active', 'number=^active=true'],
+    ['active=true&numberONToday@a@b', 'number', 'active=true^numberONToday@a@b'],
+    ['active=true&numberNOTONToday@a@b', 'number', 'active=true^numberNOTONToday@a@b'],
+    ['active=true&numberRELATIVEGT@day@ago@7', 'number', 'active=true^numberRELATIVEGT@day@ago@7'],
+    ['active=true&numberDYNAMIC1', 'number', 'active=true^numberDYNAMIC1'],
+    ['active=true&number=1&sysparm_limit=5', 'number', null],
+    ['numberLIKEa&b=1&active=true', 'active', null],
+  ]) {
+    const verdict = await validateEncodedQuery({ sdk: metadataSdk(), identity: ident(), table: 'x_case', query });
+    const found = verdict.diagnostics.find(d => d.code === 'ampersand_join');
+    assert.equal(verdict.state, 'invalid', query);
+    assert.deepEqual([found?.field, found?.hint], [field, `Join conditions with ^${corrected ? `: ${corrected}` : ', not &, and leave out anything that is not a condition on a field of this table'}. To match text that contains &, list with the part before it and pick records by sys_id.`], query);
+    assert.equal(verdict.query, query);
+  }
+  const query = 'active=true&number=INC1';
+  for (const check of [validateReadQuery, assertWriteQuery]) {
+    const sdk = metadataSdk();
+    await assert.rejects(check(appFor(sdk), { table: 'x_case', query }), error => error.code === 'usage_error' && /ampersand_join/.test(error.message) && /active=true\^number=INC1/.test(error.hint));
+    assert.deepEqual(sdk.calls.filter(call => call.table === 'x_case'), []);
+  }
+});
+
+test('an & inside text to match is left alone', async () => {
+  for (const query of ['short_descriptionLIKER&D', 'short_description=a & active', 'short_descriptionLIKE&active=true', 'short_descriptionLIKEform.do?sys_id=1&active=true',
+    'short_descriptionLIKEhome/x&active=true', 'short_descriptionLIKEform.do?debug&active=true', 'short_descriptionLIKEsysparm_query=1&active=true', 'short_descriptionLIKEa&bogus=1', 'short_descriptionLIKEa&active']) {
+    const verdict = await validateEncodedQuery({ sdk: metadataSdk(), identity: ident(), table: 'x_case', query });
+    assert.equal(verdict.diagnostics.find(d => d.code === 'ampersand_join'), undefined, query);
+    assert.equal(verdict.state, 'valid', query);
+  }
+  const denied = await validateEncodedQuery({ sdk: metadataSdk({ deny: true }), identity: ident(), table: 'x_case', query: 'active=true&number=1' });
+  assert.equal(denied.state, 'denied', 'fields that cannot be read prove nothing');
+});
+
+test('an & is judged after the operator boundary is settled against visible fields', async () => {
+  const fields = { x_case: ['nameINTERNAL', 'active'].map((element, n) => ({ sys_id: id('abc'[n]), name: 'x_case', element, internal_type: 'string', reference: '' })) };
+  for (const [query, state] of [['nameINTERNALLIKE&active=true', 'valid'], ['nameINTERNAL=foo&active=true', 'invalid']]) {
+    const verdict = await validateEncodedQuery({ sdk: metadataSdk({ fields }), identity: ident(), table: 'x_case', query });
+    assert.deepEqual([verdict.state, verdict.diagnostics.some(d => d.code === 'ampersand_join')], [state, state === 'invalid'], query);
+  }
+});
+
 test('dynamic syntax is unsupported and performs no metadata download', async () => {
   const sdk = metadataSdk();
   const verdict = await validateEncodedQuery({ sdk, identity, table: 'x_case', query: 'user_name=javascript:gs.getUserName()' });

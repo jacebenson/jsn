@@ -318,7 +318,6 @@ export function scrapiCmd(wrap) {
               if (hits.length) break;
             }
             if (!hits.length) throw errUsageHint(`No REST API matches "${wanted}"${namespace ? ` in namespace ${namespace}` : ''}.`, `Run: jsn scrapi search ${JSON.stringify(wanted)}`);
-            // Not errAmbiguous: renderAppError drops its hint and its JSON envelope, which would hide the candidates.
             if (hits.length > 1) throw errUsageHint(`${hits.length} REST APIs match "${wanted}".`, `Did you mean one of: ${[...hits.slice(0, 10).map(h => `"${h.name}" --namespace ${h.namespace}`), ...(hits.length > 10 ? [`${hits.length - 10} more`] : [])].join(', ')}?`);
             const [{ namespace: ns, name: api }] = hits;
             const format = argv.yaml ? 'yaml' : 'json';
@@ -329,7 +328,7 @@ export function scrapiCmd(wrap) {
             if (typeof body !== 'string' || (format === 'json' ? typeof spec?.openapi !== 'string' : !/^openapi:/m.test(body))) throw malformed(`The instance did not return an OpenAPI document for ${ns}/${api}.`);
             if (argv.format === 'json') return app.ok({ namespace: ns, api, format, spec }, { summary: `OpenAPI document for ${ns}/${api}` });
             // The document itself, as updatesets export does, so it pipes to a file.
-            app.output.writer.write(body.endsWith('\n') ? body : `${body}\n`);
+            app.output.writeDocument(body.endsWith('\n') ? body : `${body}\n`, { namespace: ns, api, format });
           }),
         })
         // ── create (one-shot API + operations) ──

@@ -387,3 +387,52 @@ describe('users roles', () => {
     }
   });
 });
+
+describe('users password hash', () => {
+  it('real CLI never prints a stored password hash from a user read or write', async () => {
+    const userId = 'a'.repeat(32);
+    const hash = 'FAKE-HASH-not-a-real-credential';
+    const user = { sys_id: userId, user_name: 'beth.anglin', name: 'Beth Anglin', user_password: hash };
+    const table = { sys_id: 'c'.repeat(32), name: 'sys_user', super_class: '', sys_scope: 'global', sys_update_name: '' };
+    let reads = 0, writes = 0;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, 'http://fixture.invalid');
+      const onUser = /^\/api\/now\/table\/sys_user(\/|$)/.test(url.pathname);
+      if (onUser) req.method === 'GET' ? reads++ : writes++;
+      const fields = url.searchParams.get('sysparm_fields');
+      const row = Object.fromEntries(Object.entries(onUser ? user : table).filter(([k]) => !fields || fields.split(',').map(f => f.trim()).includes(k))
+        .map(([k, v]) => [k, url.searchParams.get('sysparm_display_value') === 'all' ? { value: v, display_value: k === 'user_password' ? '********' : v } : v]));
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ result: url.pathname.endsWith('/sys_user') && req.method === 'GET' || url.pathname.endsWith('/sys_db_object') ? [row] : onUser ? row : [] }));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-users-hash-')));
+    fs.mkdirSync(path.join(dir, 'servicenow'));
+    fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic' } } }));
+    const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
+    const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+    const run = args => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, ...args, '--json'], { env, cwd: dir, timeout: 20000 });
+    try {
+      for (const args of [
+        ['users', 'show', 'beth.anglin'], ['users', 'show', userId], ['users', 'list', '--columns', '*'],
+        ['users', 'create', '--data', '{"user_name":"beth.anglin"}'], ['users', 'update', 'beth.anglin', '--data', '{"name":"Beth Anglin"}'],
+        ['records', 'list', '--table', 'sys_user', '--columns', '*', '--display-values', 'raw'],
+        ['records', 'update', '--table', 'sys_user', '--sys-id', userId, '--data', '{"user_password":"typed"}'],
+      ]) {
+        const { stdout, stderr } = await run(args);
+        assert.match(stdout, /beth\.anglin/, args.join(' '));
+        assert.doesNotMatch(stdout + stderr, /FAKE-HASH|typed/, args.join(' '));
+        assert.doesNotMatch(stdout, /user_password/, args.join(' '));
+        assert.equal(/"user_password" was not persisted/.test(stderr), args.join(' ').includes('user_password'), args.join(' '));
+      }
+      assert.ok(reads >= 4);
+      assert.equal(writes, 3);
+      assert.match((await run(['records', 'list', '--table', 'sys_user', '--columns', 'user_name, user_password', '--display-values', 'raw'])).stdout, new RegExp(hash));
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

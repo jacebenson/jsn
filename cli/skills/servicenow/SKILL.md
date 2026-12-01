@@ -11,7 +11,7 @@ metadata:
 # ServiceNow with JSN
 
 Discover commands with `jsn --help`, `jsn discover "search words"`, and
-`jsn <command> --help`. Help is the reference; this file is the shortcuts.
+`jsn <command> --help`.
 
 - Verify the intended instance and select it explicitly with `--profile <name>`.
 - `eval` and `fixscripts run` are the last resort: explain why, get approval, never
@@ -38,6 +38,7 @@ Discover commands with `jsn --help`, `jsn discover "search words"`, and
 | Load an import set | `jsn import load <table> --file rows.json\|csv` |
 | What a user can see | `--impersonate <user_name>` on a read |
 | Why a user cannot reach a record | `jsn access-analyzer check --user <u> --table <t> --record <id>` |
+| A large result | `--out <file>` |
 | Documentation | `jsn docs "query"` or `jsn docs --path <path>` |
 
 Every write in that table previews first; `--yes` on a delete needs the count its

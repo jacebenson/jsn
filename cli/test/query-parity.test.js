@@ -113,6 +113,8 @@ test('CLI -q is checked against the table the subcommand reads', t => {
     ['incident', 'snippets', 'run', 'mine'],
   ]) {
     const { data } = JSON.parse(f.run([...command, '-q', 'active=true', '--json']));
+    // The empty fixture record makes actions list warn about unreturned columns too.
+    if (command[0] === 'actions') assert.match(data.warnings.shift(), /^Column\(s\) not returned/);
     // The fixture proves no metadata, so each term's warning names the table whose metadata was asked for.
     assert.equal(data.warnings.length, command[1] === 'search' ? 3 : 1, command.join(' '));
     for (const warning of data.warnings) assert.match(warning, new RegExp(`Table metadata for ${table} `), command.join(' '));

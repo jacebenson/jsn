@@ -135,14 +135,16 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "nameLIKEincident" or "active=true^priority=1")' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "name,label,super_class")' })
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' });
-          const help = [opts.help, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
+          const help = [opts.help, opts.listHelp, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
           return help ? command.epilogue(help) : command;
         },
         handler: wrap(async (argv, app) => {
           const query = argv.query || '';
           // A command-declared table filter is a fixed literal constraint, like
           // extraQuery: it is applied before user clauses and never bypassed.
-          const listFilter = opts.listFilter ? opts.listFilter(argv) : '';
+          const declared = opts.listFilter ? await opts.listFilter(argv, app) : '';
+          const filter = typeof declared === 'string' ? { query: declared } : declared;
+          const listFilter = filter.query || '';
           const constrainedQuery = constrainQuery(query, [extraQuery, listFilter].filter(Boolean).join('^'));
           const verdict = await validateReadQuery(app, { table, query, refresh: argv['refresh-metadata'] });
           const columns = argv.columns ? argv.columns.split(',') : defaultColumns;
@@ -167,38 +169,44 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const record = picked;
             const recordName = getStringField(record, labelField) || getStringField(record, 'sys_id');
             record._context = { instance_url: app.getEffectiveInstance(), table };
-            if (opts.onShow) {
-              await opts.onShow(record, app, argv);
-            }
+            const details = await opts.onShow?.(record, app, argv);
             app.ok(record, {
               summary: `${singular.charAt(0).toUpperCase() + singular.slice(1)}: ${recordName}`,
               breadcrumbs: [
                 ...(readOnly ? [] : [{ action: 'update', cmd: `jsn ${name} update ${recordName} -f name=value`, description: `Update this ${singular}` }]),
                 { action: 'list', cmd: `jsn ${name} list`, description: `Back to all ${name}` },
               ],
+              ...(details ? { details } : {}),
             });
             return;
           }
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit, fields: ['sys_id', ...columns], query: q });
-          const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
+          const params = recordListParams({ limit: filter.lookahead ? limit + 1 : limit, fields: ['sys_id', ...columns], query: q });
+          const rows = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
+          const truncated = Boolean(filter.lookahead) && rows.length > limit;
+          const records = truncated ? rows.slice(0, limit) : rows;
           const missingColumns = findOmittedColumns(records, columns);
           const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
+          const diagnostics = queryDiagnostics(verdict);
+          const warnings = [
+            ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
+            ...(await filter.warnings || []),
+            ...(truncated ? [`Only the first ${limit} records are listed; raise --limit for the rest.`] : []),
+            ...(diagnostics.warnings || []),
+          ];
           app.ok({
             table,
             count: records.length,
             columns,
-            ...(missingColumns.length ? {
-              missing_columns: missingColumns,
-              warnings: [
-                `Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`,
-              ],
-            } : {}),
+            ...filter.data,
+            ...(truncated ? { pagination: { limit, hasMore: true } } : {}),
+            ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
             records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(r, presentColumns)),
             context: { instance_url: app.getEffectiveInstance() },
-            ...queryDiagnostics(verdict),
+            ...diagnostics,
+            ...(warnings.length ? { warnings } : {}),
           }, {
             summary: `${records.length} ${name}(s)`,
             breadcrumbs: buildHints(name, singular, readOnly),
@@ -228,15 +236,12 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             table,
           };
 
-          if (opts.onShow) {
-            await opts.onShow(record, app, argv);
-          }
-
+          const details = await opts.onShow?.(record, app, argv);
           await enrichRelatedLists(record, { table, argv, app });
           const summary = typeof showSummary === 'function' ? showSummary(record, id) : showSummary;
           const breadcrumbs = typeof showBreadcrumbs === 'function' ? showBreadcrumbs(record, id) : showBreadcrumbs;
 
-          app.ok(record, { summary, breadcrumbs });
+          app.ok(record, { summary, breadcrumbs, ...(details ? { details } : {}) });
         }),
       });
 

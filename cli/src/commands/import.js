@@ -30,11 +30,12 @@ export const importCmd = (wrap) => withWrites(buildDevCmd('import', 'sys_import_
       if (!sysID) return;
       try {
         const count = await detailCount(app.sdk, 'sys_import_set_row', `sys_import_set=${sysID}`);
-        console.log(`  Import rows: ${count}`);
-        console.log(`    → jsn records list --table sys_import_set_row --query "sys_import_set=${sysID}" --limit 200`);
+        record._import_rows = { count };
+        return [`  Import rows: ${count}`, `    → jsn records list --table sys_import_set_row --query "sys_import_set=${sysID}" --limit 200`];
       } catch (error) {
         if (error.code === 'invalid_aggregate_count') throw error;
-        console.log(`  Import rows: (unavailable)`);
+        record._import_rows = { count: null, error: error.message };
+        return ['  Import rows: (unavailable)'];
       }
     },
     showBreadcrumbs: (record) => {

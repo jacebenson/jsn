@@ -34,8 +34,9 @@
 //     // treat the invocation as a read (e.g. `app deploy --plan`).
 //     mutationReadOnlyFlags: { deploy: ['plan'] },
 //     // Subcommands --impersonate refuses because they would not run as the
-//     // target user: they read through another profile, or keep running after
-//     // the command returns. '' refuses the whole command.
+//     // target user: they read through another profile, keep running after the
+//     // command returns, or change a session that command discards. '' refuses
+//     // the whole command.
 //     noImpersonateSubcommands: ['watch'],
 //   }
 //
