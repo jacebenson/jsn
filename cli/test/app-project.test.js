@@ -585,8 +585,10 @@ test('every rejection fails the CLI with exit 1 and leaves no artifact', (t) => 
       env: cliEnv(root),
     });
     assert.equal(run.status, 1, `${rejection.label}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
-    assert.match(run.stderr, rejection.error, rejection.label);
-    assert.match(run.stderr, /^Error: Invalid app project \(\d+ errors?\):/m, rejection.label);
+    const failure = JSON.parse(run.stdout);
+    assert.deepEqual([failure.ok, failure.code], [false, 'invalid_project'], rejection.label);
+    assert.match(failure.error, rejection.error, rejection.label);
+    assert.match(failure.error, /^Invalid app project \(\d+ errors?\):/, rejection.label);
     assert.equal(fs.existsSync(out), false, `${rejection.label}: no artifact may be written`);
   }
 });

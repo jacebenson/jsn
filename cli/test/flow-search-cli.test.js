@@ -85,6 +85,7 @@ test('name search reports a malformed table envelope as an error', async t => {
   const env = loopbackFixtureEnv({ HOME: directory, XDG_CONFIG_HOME: configDir, XDG_CACHE_HOME: path.join(directory, 'cache'), JSN_DATA_HOME: path.join(directory, 'data'), JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', SN_USERNAME: 'fixture', SN_PASSWORD: 'synthetic-fixture-only' });
   const failed = await exec(process.execPath, [...loopbackCredentialArgs, cli, 'flows', 'search', 'approval', '--json'], { cwd: directory, env, timeout: 20000 }).catch(error => error);
   assert.equal(failed.code, 1);
-  assert.equal(failed.stdout, '');
-  assert.match(failed.stderr, /Malformed table response for sys_hub_flow/);
+  const failure = JSON.parse(failed.stdout);
+  assert.deepEqual([failure.ok, failure.code], [false, 'malformed_response']);
+  assert.match(failure.error, /Malformed table response for sys_hub_flow/);
 });
