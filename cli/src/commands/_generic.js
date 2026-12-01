@@ -1,3 +1,4 @@
+import { CodeNotFound } from '../errors.js';
 import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
@@ -238,7 +239,9 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           const fields = (showFields && showFields.length > 0)
             ? [...new Set(['sys_id', ...showFields])]
             : undefined;
-          const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, fields });
+          let record;
+          try { record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, fields }); }
+          catch (error) { if (error?.code === CodeNotFound && opts.notFoundHint && !argv.identifierField && !/^[a-f0-9]{32}$/i.test(id)) error.hint = `${error.hint} ${opts.notFoundHint(id)}`.trim(); throw error; }
           record._context = {
             instance_url: app.getEffectiveInstance(),
             table,

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
 import { watchRecord } from '../record-watch.js';
 import { assertMutationRecordScope, assertMutationScope } from '../intended-context.js';
+import { auditHint } from '../table-audit.js';
 import { validateReadQuery, assertWriteQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { previewCascade } from '../delete-cascade.js';
 import { recordPipeline, formatRecordPipeline } from '../record-pipeline.js';
@@ -265,20 +266,22 @@ export function recordsCmd(wrap) {
                 description: 'Previous page',
               });
             }
+            const diagnostics = queryDiagnostics(verdict);
+            const warnings = [
+              ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
+              ...auditHint(table, query, columns),
+              ...(diagnostics.warnings || []),
+            ];
             app.ok({
               table,
               count: records.length,
               columns,
-              ...(missingColumns.length ? {
-                missing_columns: missingColumns,
-                warnings: [
-                  `Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`,
-                ],
-              } : {}),
+              ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
               records: displayRecords,
               pagination: { limit: argv.limit, offset: argv.offset, ...(total != null ? { total, hasMore: argv.offset + argv.limit < total } : {}) },
               context: { instance_url: app.getEffectiveInstance() },
-              ...queryDiagnostics(verdict),
+              ...diagnostics,
+              ...(warnings.length ? { warnings } : {}),
             }, {
               summary: `${records.length} record(s) from ${table}${total != null ? ` of ${total}` : ''}`,
               breadcrumbs,
