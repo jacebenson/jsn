@@ -165,7 +165,7 @@ export async function searchGraphQL(app, options) {
   let denied = false;
   const readGroup = async (group) => {
     if (denied) return;
-    const spent = slow >= MAX_SLOW ? `Stopped: ${MAX_SLOW} requests for one table took over ${COUNT_TIMEOUT / 1000}s or hit the instance's rate limit, so the search stopped to spare the instance` : requests >= maxRequests ? 'request budget' : '';
+    const spent = slow >= MAX_SLOW ? `Stopped: ${MAX_SLOW} requests were rate limited, or were for one table and took over ${COUNT_TIMEOUT / 1000}s, so the search stopped to spare the instance` : requests >= maxRequests ? 'request budget' : '';
     if (spent) { for (const source of group) finish(source, spent); return; }
     requests++;
     let data;
@@ -184,6 +184,7 @@ export async function searchGraphQL(app, options) {
       if (group.length > 1) {
         // One table can fail the whole request. Halve to find it; after a slow one go straight to single tables, to find it in one step.
         const size = isSlow ? 1 : Math.ceil(group.length / 2);
+        if (isSlow) for (const source of group) source.alone = true;
         for (let start = 0; start < group.length; start += size) await readGroup(group.slice(start, start + size));
         return;
       }
@@ -212,7 +213,9 @@ export async function searchGraphQL(app, options) {
     });
     if (!pending.length) break;
     const groups = [];
-    for (let start = 0; start < pending.length; start += GROUP_SIZE) groups.push(pending.slice(start, start + GROUP_SIZE));
+    const together = pending.filter((source) => !source.alone);
+    for (let start = 0; start < together.length; start += GROUP_SIZE) groups.push(together.slice(start, start + GROUP_SIZE));
+    groups.push(...pending.filter((source) => source.alone).map((source) => [source]));
     await boundedReads(groups, readGroup);
   }
   let matchedRecords = 0;

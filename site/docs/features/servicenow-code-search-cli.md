@@ -73,7 +73,8 @@ that source, not executed or silently dropped. A terminal `^EQ` is normalized.
 Each GraphQL request searches up to ten tables, and at most four requests run at
 once. A request that fails is split and retried until the table that fails it is
 alone: in halves, or straight to single tables when it took over 20 seconds, ran
-out of execution time or was rate limited. A table that fails alone is reported
+out of execution time or was rate limited; those tables stay single for later
+pages. A table that fails alone is reported
 under `coverage`; the tables that shared its request are still searched. After
 three single tables are slow, or three requests are rate limited, nothing more is
 started and each table not read to the end says so. `--table` keeps the ordinary

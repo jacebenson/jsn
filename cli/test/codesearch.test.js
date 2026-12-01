@@ -136,7 +136,7 @@ test('a transient group failure is retried in halves, not lost', async () => {
   assert.ok(queriesOf(calls).map(tablesIn).some((tables) => tables.length === 5));
 });
 
-test('a slow table is isolated in one step and three slow requests stop the search', async () => {
+test('a slow table is isolated in one step and three slow tables or rate limits stop the search', async () => {
   const timeout = () => Object.assign(new Error('The instance did not answer within 20s.'), { code: 'network_error' });
   const one = fixture((query) => {
     if (tablesIn(query).includes('sys_dictionary')) throw timeout();
@@ -151,19 +151,20 @@ test('a slow table is isolated in one step and three slow requests stop the sear
     assert.equal(data.status, 'partial');
     assert.equal(queriesOf(all.calls).filter((query) => tablesIn(query).length > 1).length, 4, 'the fifth group is not sent');
     assert.ok(queriesOf(all.calls).filter((query) => tablesIn(query).length === 1).length <= (failure().status === 429 ? 3 : 6), 'nothing starts after the third slow request; at most three others were in flight');
-    assert.ok(data.coverage.some((source) => /^Stopped: 3 requests for one table took over 20s/.test(source.reason)));
+    assert.ok(data.coverage.some((source) => /^Stopped: 3 requests were rate limited, or were for one table and took over 20s/.test(source.reason)));
     assert.ok(data.coverage.every((source) => source.status === 'partial'));
   }
 });
 
 test('slow groups do not stop the search when their tables are not slow alone', async () => {
-  const { app } = fixture((query) => {
+  const { app, calls } = fixture((query) => {
     if (tablesIn(query).length > 1) throw Object.assign(new Error('The instance did not answer within 20s.'), { code: 'network_error' });
     return groups((table, offset) => (offset ? [] : [hit(table, 1)]))(query);
   });
   const data = await search(app, { table: undefined, limit: 1000 });
   assert.equal(data.status, 'complete');
   assert.equal(data.recordCount, CATALOG.length);
+  assert.equal(queriesOf(calls).filter((query) => tablesIn(query).length > 1).length, Math.ceil(CATALOG.length / 10), 'tables of a slow group are read alone from then on');
 });
 
 test('a table asked for by name keeps the ordinary request timeout', async () => {
