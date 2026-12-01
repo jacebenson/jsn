@@ -192,6 +192,15 @@ test('a result that cannot be written leaves no partial file', t => {
   assert.match(err, /no space left/);
   assert.equal(process.exitCode, 1);
   assert.equal(fs.existsSync(writer.outFile), false);
+  out = err = ''; process.exitCode = 0;
+  t.mock.method(fs, 'rmSync', () => { throw new Error('file is locked'); });
+  const locked = new OutputWriter({ format: 'json', writer: writer.writer, errorWriter: writer.errorWriter });
+  locked.outFile = path.join(directory, 'locked.json');
+  locked.ok({ a: 1 });
+  t.mock.restoreAll();
+  assert.equal(out, '{"ok":true,"data":{"a":1}}\n');
+  assert.match(err, /no space left.*partial file.*file is locked/);
+  assert.equal(process.exitCode, 1);
 });
 
 test('a document is saved as it would print, and a terminal gets a short line', t => {
@@ -261,6 +270,9 @@ test('--out saves what the piped command prints, for a payload that differs in e
   const taken = await f.run('--json', '--out', 'commands.json');
   assert.equal(taken.code, 2);
   assert.match(JSON.parse(taken.stdout).error, /already exists/);
+  const skill = await f.run('skill', 'fetch', '--out', 'skill.md');
+  assert.equal(skill.code, 0, skill.stdout + skill.stderr);
+  assert.equal(fs.readFileSync(f.file('skill.md'), 'utf8'), (await f.run('skill', 'fetch')).stdout);
   f.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent("import fs from 'node:fs'; fs.writeFileSync = () => { throw new Error('disk full'); };")}`;
   const full = await f.run('--json', '--out', 'full.json');
   assert.equal(full.code, 1);

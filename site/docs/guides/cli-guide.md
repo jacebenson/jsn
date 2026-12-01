@@ -776,7 +776,8 @@ are unchanged. Extraction accepts both `data.records[0].number` and
 `data.records.0.number`; non-string `--raw` results remain compact JSON.
 
 `--out <file>` writes exactly what stdout would have held, in whichever format
-you chose, and prints a summary in its place: the path, the byte count, the row
+you chose (on a terminal with no format chosen, JSON rather than the styled
+view), and prints a summary in its place: the path, the byte count, the row
 count and columns, up to three shortened sample rows, and the other fields of
 the result (`data.fields`), such as pagination and completeness. On a terminal
 the summary is short text. The file is new and private to you (mode 0600 outside

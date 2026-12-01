@@ -169,9 +169,12 @@ export class OutputWriter {
     try {
       fs.writeFileSync(out, text, { flag: first ? 'wx' : 'a', mode: 0o600 });
     } catch (error) {
-      if (first && error.code !== 'EEXIST') fs.rmSync(out, { force: true });
+      let partial = '';
+      if (first && error.code !== 'EEXIST') {
+        try { fs.rmSync(out, { force: true }); } catch (cleanup) { partial = ` A partial file may remain (${cleanup.message}).`; }
+      }
       this.writer.write(text);
-      this.errorWriter.write(`Error: the result was not saved to ${out} (${error.message}); it is printed in full above.\n`);
+      this.errorWriter.write(`Error: the result was not saved to ${out} (${error.message}); it is printed in full above.${partial}\n`);
       process.exitCode = 1;
       return;
     }
