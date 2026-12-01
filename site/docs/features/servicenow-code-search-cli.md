@@ -75,7 +75,10 @@ once. A request that fails is split and retried until the table that fails it is
 alone: in halves, or straight to single tables when it took over 20 seconds, ran
 out of execution time or was rate limited. A table that fails alone is reported
 under `coverage`; the tables that shared its request are still searched. After
-three slow requests nothing more is started, and the tables not searched say so.
+three single tables are slow, or three requests are rate limited, nothing more is
+started and each table not read to the end says so. `--table` keeps the ordinary
+request timeout. The first page of every table is requested before a small
+`--limit` can end the search.
 A request jsn stops waiting for may still be running on the instance. An access
 denial ends the command as before.
 

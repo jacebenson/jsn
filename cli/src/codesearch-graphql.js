@@ -112,7 +112,7 @@ export async function searchGraphQL(app, options) {
     return `${name}(queryConditions: ${JSON.stringify(query)}, pagination: {limit: ${pageSize}, offset: ${page * pageSize}}) { _results { ${selection} } }`;
   };
   const request = async (group) => {
-    const payload = await app.sdk.request(`${base}/api/now/graphql`, { method: 'POST', timeout: COUNT_TIMEOUT,
+    const payload = await app.sdk.request(`${base}/api/now/graphql`, { method: 'POST', ...(table ? {} : { timeout: COUNT_TIMEOUT }),
       body: JSON.stringify({ query: `query { GlideRecord_Query { ${group.map(selectionFor).join(' ')} } }` }) });
     const envelope = payload?.result ?? payload;
     if (payload?.errors?.length || envelope?.errors?.length) {
@@ -165,7 +165,7 @@ export async function searchGraphQL(app, options) {
   let denied = false;
   const readGroup = async (group) => {
     if (denied) return;
-    const spent = slow >= MAX_SLOW ? `Not searched: ${MAX_SLOW} requests took over ${COUNT_TIMEOUT / 1000}s or hit the instance's rate limit, so the search stopped to spare the instance` : requests >= maxRequests ? 'request budget' : '';
+    const spent = slow >= MAX_SLOW ? `Stopped: ${MAX_SLOW} requests for one table took over ${COUNT_TIMEOUT / 1000}s or hit the instance's rate limit, so the search stopped to spare the instance` : requests >= maxRequests ? 'request budget' : '';
     if (spent) { for (const source of group) finish(source, spent); return; }
     requests++;
     let data;
@@ -179,7 +179,8 @@ export async function searchGraphQL(app, options) {
       }
       // A rate-limit refusal (429) means the instance wants fewer requests, so it counts as slow.
       const isSlow = (error.code === CodeNetwork && /did not answer within|timed out/i.test(error.message)) || error.status === 429 || /maximum execution time|transaction cancel/i.test(error.message);
-      if (isSlow) slow++;
+      // A slow group says nothing about its tables yet: only a table that is slow on its own counts.
+      if (isSlow && (group.length === 1 || error.status === 429)) slow++;
       if (group.length > 1) {
         // One table can fail the whole request. Halve to find it; after a slow one go straight to single tables, to find it in one step.
         const size = isSlow ? 1 : Math.ceil(group.length / 2);

@@ -149,10 +149,34 @@ test('a slow table is isolated in one step and three slow requests stop the sear
     const all = fixture(() => { throw failure(); });
     const data = await search(all.app, { table: undefined });
     assert.equal(data.status, 'partial');
-    assert.ok(queriesOf(all.calls).length <= 6, 'nothing starts after the third slow request; at most three others were in flight');
-    assert.ok(data.coverage.some((source) => /3 requests took over 20s/.test(source.reason)));
+    assert.equal(queriesOf(all.calls).filter((query) => tablesIn(query).length > 1).length, 4, 'the fifth group is not sent');
+    assert.ok(queriesOf(all.calls).filter((query) => tablesIn(query).length === 1).length <= (failure().status === 429 ? 3 : 6), 'nothing starts after the third slow request; at most three others were in flight');
+    assert.ok(data.coverage.some((source) => /^Stopped: 3 requests for one table took over 20s/.test(source.reason)));
     assert.ok(data.coverage.every((source) => source.status === 'partial'));
   }
+});
+
+test('slow groups do not stop the search when their tables are not slow alone', async () => {
+  const { app } = fixture((query) => {
+    if (tablesIn(query).length > 1) throw Object.assign(new Error('The instance did not answer within 20s.'), { code: 'network_error' });
+    return groups((table, offset) => (offset ? [] : [hit(table, 1)]))(query);
+  });
+  const data = await search(app, { table: undefined, limit: 1000 });
+  assert.equal(data.status, 'complete');
+  assert.equal(data.recordCount, CATALOG.length);
+});
+
+test('a table asked for by name keeps the ordinary request timeout', async () => {
+  const { app, calls } = fixture({ 0: [row(1)] });
+  await search(app);
+  assert.ok(calls.slice(1).every((call) => !Object.hasOwn(call.options, 'timeout')));
+});
+
+test('an unreadable row costs its own table, not the others in the request', async () => {
+  const { app } = fixture(groups((table, offset) => (offset ? [] : table === 'sys_script' ? [null] : [hit(table, 1)])));
+  const data = await search(app, { table: undefined, limit: 1000 });
+  assert.deepEqual(data.coverage.filter((source) => source.status !== 'complete').map((source) => [source.table, source.reason]), [['sys_script', 'GraphQL returned an unreadable row']]);
+  assert.equal(data.recordCount, CATALOG.length - 1);
 });
 
 test('access denial stops the lanes from starting another request', async () => {
