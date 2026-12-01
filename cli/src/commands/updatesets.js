@@ -1023,18 +1023,19 @@ export function updateSetsCmd(wrap) {
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max sources' }),
           handler: wrap(async (argv, app) => {
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'false');
             params.set('sysparm_fields', UPDATE_SET_SOURCE_FIELDS);
             params.set('sysparm_query', argv.query ? `${argv.query}^ORDERBYname` : 'ORDERBYname');
-            const records = await app.sdk.list('sys_update_set_source', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_update_set_source', params), argv.limit);
             const sources = records.map(normalizeUpdateSetSource);
             app.ok({
               table: 'sys_update_set_source',
               count: sources.length,
+              ...cut,
               records: sources,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${sources.length} update set source(s)` });
+            }, { summary: `${sources.length} update set source(s)${more}` });
           }),
         })
         .command({

@@ -273,10 +273,11 @@ export function flowsCmd(wrap) {
             });
             const params = new URLSearchParams();
             params.set('sysparm_query', query);
-            params.set('sysparm_limit', String(argv.limit));
+            // --summary measures a sample and says so; only the plain list can be cut.
+            params.set('sysparm_limit', String(argv.summary ? argv.limit : lookaheadLimit(argv.limit)));
             params.set('sysparm_fields', [...fields].join(','));
             params.set('sysparm_display_value', 'all');
-            const records = await app.sdk.list('sys_flow_context', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_flow_context', params), argv.limit);
             const executions = records.map(record => normalizeFlowContext(record));
             const sampledSummary = summarizeFlowContexts(executions);
             let executionSummary = sampledSummary;
@@ -296,13 +297,14 @@ export function flowsCmd(wrap) {
               field_mapping: aggregateFlowContextMappings(executions),
               missing_fields: [...new Set(executions.flatMap(execution => execution.missing_fields))],
               summary: executionSummary,
+              ...cut,
               executions: argv.summary ? undefined : executions,
               _formatted: argv.summary ? formatFlowContextSummary(executionSummary) : undefined,
               context: { instance_url: app.getEffectiveInstance(), timezone: 'UTC' },
             };
             app.ok(data, { summary: argv.summary
               ? `${executionSummary.total_count ?? executions.length} matching flow execution(s), ${executions.length} sampled`
-              : `${executions.length} flow execution(s)` });
+              : `${executions.length} flow execution(s)${more}` });
           }),
         })
         .command({

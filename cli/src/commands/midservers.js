@@ -135,10 +135,10 @@ async function showMidDiagnostics(app, argv, kind) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000 || !Number.isInteger(offset) || offset < 0) {
     throw new Error('Use --limit between 1 and 1000 and a nonnegative --offset');
   }
-  const records = await app.sdk.list(table, new URLSearchParams({
+  const { records, cut, more } = cutList(await app.sdk.list(table, new URLSearchParams({
     sysparm_query: query, sysparm_fields: columns.join(','), sysparm_display_value: 'all',
-    sysparm_limit: String(limit), sysparm_offset: String(offset),
-  }));
+    sysparm_limit: String(lookaheadLimit(limit)), sysparm_offset: String(offset),
+  })), limit);
   const instanceURL = app.getEffectiveInstance();
   const url = new URL(`/${table}_list.do`, instanceURL);
   url.searchParams.set('sysparm_query', query);
@@ -147,8 +147,9 @@ async function showMidDiagnostics(app, argv, kind) {
     url: new URL(`/${table}.do?sys_id=${encodeURIComponent(unwrapSysId(record))}`, instanceURL).href,
   }));
   const label = issues ? (argv.all ? 'issues' : 'unresolved issues') : 'lifecycle events';
+  const warnings = more ? [`More ${label} exist; use --offset ${offset + limit} for the next page.`] : undefined;
   const summary = rows.length
-    ? `Showing ${rows.length} ${label} for MID Server '${name}' (offset ${offset})`
+    ? `Showing ${rows.length} ${label} for MID Server '${name}' (offset ${offset})${more}`
     : `No ${label} returned for MID Server '${name}' (offset ${offset})`;
   const lines = [summary, ''];
   for (const record of rows) {
@@ -159,10 +160,11 @@ async function showMidDiagnostics(app, argv, kind) {
     if (message) lines.push(`  ${message}`);
     lines.push(`  ${record.url}`, '');
   }
+  if (warnings) lines.push(...warnings, '');
   lines.push(`View in ServiceNow: ${url.href}`);
   app.ok({
     mid_server: name, sys_id: sysId, table, count: rows.length, records: rows,
-    pagination: { limit, offset }, url: url.href, context: { instance_url: instanceURL },
+    pagination: { limit, offset, ...cut.pagination }, ...(warnings && { warnings }), url: url.href, context: { instance_url: instanceURL },
     _formatted: `${lines.join('\n')}\n`,
   }, { summary });
 }
