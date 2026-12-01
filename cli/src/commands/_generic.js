@@ -193,7 +193,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           const diagnostics = queryDiagnostics(verdict);
           const warnings = [
             ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
-            ...(filter.warnings || []),
+            ...(await filter.warnings || []),
             ...(truncated ? [`Only the first ${limit} records are listed; raise --limit for the rest.`] : []),
             ...(diagnostics.warnings || []),
           ];

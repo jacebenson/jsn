@@ -33,7 +33,7 @@ function listCommand(build) {
   return { handler: list.handler, options: y.options };
 }
 
-function appWith({ rows = [], hierarchy = HIERARCHY } = {}) {
+function appWith({ rows = [], hierarchy = HIERARCHY, inherited = [] } = {}) {
   const calls = [];
   const out = {};
   return { calls, out,
@@ -44,6 +44,10 @@ function appWith({ rows = [], hierarchy = HIERARCHY } = {}) {
       },
       listStrict: async (table, params) => {
         calls.push({ table, query: params.get('sysparm_query') });
+        if (inherited && params.get('sysparm_query').includes('!=')) {
+          if (inherited instanceof Error) throw inherited;
+          return inherited.map(name => ({ sys_id: CHILD, collection: name, table: name }));
+        }
         if (table !== 'sys_db_object') throw new Error('fixture: no metadata');
         if (hierarchy instanceof Error) throw hierarchy;
         return hierarchy[params.get('sysparm_query')] || [];
@@ -59,7 +63,7 @@ function appWith({ rows = [], hierarchy = HIERARCHY } = {}) {
 const run = async (family, argv, options) => {
   const app = appWith(options);
   await listCommand(family.build).handler({ limit: 50, _: [family.name, 'list'], ...argv }, app);
-  return { ...app, listed: app.calls.find(call => call.table === family.table) };
+  return { ...app, listed: app.calls.find(call => call.table === family.table && !call.query.includes('!=')) };
 };
 const rejects = async (family, argv, expected, options) => {
   const app = appWith(options);
@@ -124,14 +128,36 @@ for (const family of FAMILIES) {
       assert.equal((whole.out.data.warnings || []).some(warning => /--limit/.test(warning)), false);
     });
 
-    it('notes that a query pinned to one table leaves parents out, and nothing else', async () => {
-      const warned = async query => ((await run(family, { query })).out.data.warnings || []).filter(warning => /--table/.test(warning));
-      assert.match((await warned(`active=true^${family.target}=incident`)).join(), /incident itself.*extends another table.*--table incident, leaving/);
-      const both = (await run(family, { query: `${family.target}=incident` })).out.data;
-      assert.ok(both.query_validation && both.warnings.some(warning => warning.startsWith('Query validation')), 'the unverified-query warning stays');
-      for (const query of ['active=true', `${family.target}INincident,task`, `${family.target}=global`, `${family.target}=incident^NQ${family.target}=task`]) {
-        assert.deepEqual(await warned(query), [], query);
+    it('says how many records an exact-table list leaves out, and nothing when there are none', async () => {
+      const left = async (argv, options) => {
+        const ran = await run(family, argv, options);
+        return { ...ran, said: (ran.out.data.warnings || []).filter(warning => !/^Query validation/.test(warning)), counted: ran.calls.find(call => /!=/.test(call.query)) };
+      };
+      const pinned = { query: `active=true^${family.target}=incident` };
+      const two = await left(pinned, { inherited: ['task', 'task'] });
+      assert.deepEqual(two.said, [`Left out: 2 on task. Records on task apply to incident records too, because incident extends task. List both with jsn ${family.name} list --table incident, leaving ${family.target}=incident out of --query.`]);
+      assert.equal(two.counted.query, `${family.target}!=incident^${family.inherited}^active=true`, 'counted under the same filter');
+      const direct = await left({ table: 'incident', directOnly: true }, { inherited: ['task'] });
+      assert.match(direct.said.join(), /^Left out: 1 on task\..*without --direct-only\.$/);
+      assert.equal(direct.calls.filter(call => call.query === 'name=incident').length, 1, 'the hierarchy is read once');
+      assert.match((await left(pinned, { inherited: Array(100).fill('task') })).said.join(), /^Left out: 100 or more on task/);
+      assert.deepEqual((await left(pinned)).said, []);
+      const base = await left({ query: `${family.target}=task` }, { inherited: ['task'] });
+      assert.deepEqual([base.said, base.counted], [[], undefined]);
+      for (const options of [{ inherited: new Error('denied') }, { inherited: [''] }, { hierarchy: new Error('denied') }, { hierarchy: {} }]) {
+        assert.match((await left(pinned, options)).said.join(), /^Only records on incident itself.*If it extends/, 'an unreadable count is never reported as none');
       }
+      assert.ok((await run(family, pinned)).out.data.warnings.some(warning => warning.startsWith('Query validation')), 'the unverified-query warning stays');
+      for (const query of ['active=true', `${family.target}INincident,task`, `${family.target}=global`, `${family.target}=incident^NQ${family.target}=task`]) {
+        const other = await left({ query }, { inherited: ['task'] });
+        assert.deepEqual([other.said, other.counted], [[], undefined], query);
+      }
+    });
+
+    it('says that the inherited records it lists apply to the table', async () => {
+      assert.equal((await run(family, { table: 'incident' })).out.data.note, 'Every record listed applies to incident records, including those on task, which incident extends.');
+      assert.equal('note' in (await run(family, { table: 'task' })).out.data, false);
+      assert.equal('note' in (await run(family, { table: 'incident', directOnly: true })).out.data, false);
     });
 
     it('leaves a list without --table unchanged', async () => {
