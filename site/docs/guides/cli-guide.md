@@ -335,6 +335,7 @@ jsn records get --table incident --sys-id 8a1234abcd5678 --attachments        # 
 jsn records export --table incident --query "priority=1" --out p1.xml         # unload XML, sys_ids kept
 jsn records import p1.xml                                                     # preview; --yes loads it and re-reads each record
 jsn records list --table incident --limit 10 --csv                            # output CSV
+jsn columns list --table incident                                             # every column, inherited included, and the table each references; --direct-only for incident alone
 jsn columns show incident.priority                                            # dictionary entry + choices; names the table they come from
 jsn choices list incident priority                                            # every choice set, owned or inherited, with its sys_choice update name
 jsn choices update incident priority 5 --set task --label Planning --yes      # a write previews without --yes and reads the row back

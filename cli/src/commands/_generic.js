@@ -134,7 +134,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           const command = options
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "nameLIKEincident" or "active=true^priority=1")' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "name,label,super_class")' })
-            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' });
+            .option('limit', { alias: 'l', type: 'number', ...(opts.listLimit || { default: 50, describe: 'Max records' }) });
           const help = [opts.help, opts.listHelp, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
           return help ? command.epilogue(help) : command;
         },
@@ -148,7 +148,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           const constrainedQuery = constrainQuery(query, [extraQuery, listFilter].filter(Boolean).join('^'));
           const verdict = await validateReadQuery(app, { table, query, refresh: argv['refresh-metadata'] });
           const columns = argv.columns ? argv.columns.split(',') : defaultColumns;
-          const limit = argv.limit;
+          const limit = argv.limit ?? filter.limit ?? 50;
 
           // Interactive picker with pagination
           if (canPrompt() && app.output.getFormat() === FormatAuto && !query && !listFilter) {
@@ -184,8 +184,9 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit: limit > 0 ? limit + 1 : limit, fields: ['sys_id', ...columns], query: q });
-          const rows = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
+          const params = recordListParams({ limit: limit > 0 ? (limit + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: q });
+          const read = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
+          const rows = filter.select ? filter.select(read) : read;
           const truncated = rows.length > limit;
           const records = truncated ? rows.slice(0, limit) : rows;
           const missingColumns = findOmittedColumns(records, columns);
@@ -204,7 +205,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             ...filter.data,
             ...(truncated ? { pagination: { limit, hasMore: true } } : {}),
             ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
-            records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(r, presentColumns)),
+            records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(opts.listRow ? opts.listRow(r) : r, presentColumns)),
             context: { instance_url: app.getEffectiveInstance() },
             ...diagnostics,
             ...(warnings.length ? { warnings } : {}),
