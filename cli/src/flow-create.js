@@ -1978,8 +1978,21 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
   const orderedManifest = { ...manifest, actions: manifest.actions.map((a, index) => ({ ...a, order: a.order ?? index + 1, inputs: a.inputs || {} })) };
   await planManifestSteps({ manifest: orderedManifest, beforeDefinition: {}, existingActions: [], existingOrders: new Set(), actionUiMap: new Map(), logicUiMap: new Map(), pendingSteps, idFactory, sdk, instance, scope, flowId: '', actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, actionTargets: new Map(), changedActionInputs: new Map(), changes: [], collectPills });
   if (manifest.errorHandling !== undefined) await planErrorHandling({ sdk, instance, scope, flowId: '', beforeDefinition: {}, existingActions: [], actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, flowLogicUpdates: [], changes: [], idFactory, actionUiMap: new Map(), pendingSteps, changedActionInputs: new Map(), collectPills, errorHandlingInput: manifest.errorHandling });
+  const triggerDefinition = await resolveTriggerDefinition(sdk, manifest.trigger.type);
+  const triggerPillCandidate = {
+    name: stringValue(triggerDefinition?.name) || manifest.trigger.type,
+    order: '1',
+    inputs: Object.entries({ ...(manifest.trigger.table ? { table: manifest.trigger.table } : {}), ...(manifest.trigger.condition ? { condition: manifest.trigger.condition } : {}), ...(manifest.trigger.inputs || {}) })
+      .map(([name]) => ({ name, parameter: { label: name, type: 'string' } })),
+    outputs: [
+      { name: 'current', parameter: { label: `${manifest.trigger.table || 'Record'} Record`, type: 'document_id' } },
+      { name: 'table_name', parameter: { label: 'Table Name', type: 'table_name' } },
+      { name: 'changed_fields', parameter: { label: 'Changed Fields', type: 'array.object' } },
+    ],
+  };
+  const pillDefinition = { triggerInstances: [triggerPillCandidate] };
   for (const pill of pills) {
-    const binding = resolvePillBinding({}, pill.name, '', [], pendingSteps);
+    const binding = resolvePillBinding(pillDefinition, pill.name, '', [], pendingSteps);
     const previous = labelCacheInserts.find(e => e.name === pill.name);
     if (previous) {
       if (!previous.usedInstances.some(i => i.uiUniqueIdentifier === pill.uiUniqueIdentifier && i.inputName === pill.inputName)) previous.usedInstances.push({ uiUniqueIdentifier: pill.uiUniqueIdentifier, inputName: pill.inputName });
@@ -2010,8 +2023,7 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     // comes back empty), so the trigger is inserted by the same snFlowDesigner
     // patch as the actions. There is nothing to read back from the parent apart
     // from the flow identity.
-    const definition = await resolveTriggerDefinition(sdk, manifest.trigger.type);
-    const trigger = await buildCreateTrigger(sdk, flowId, manifest, definition, options);
+    const trigger = await buildCreateTrigger(sdk, flowId, manifest, triggerDefinition, options);
 
     for (const action of actionInstances) action.flowSysId = flowId;
     for (const logic of flowLogicInserts) logic.flowSysId = flowId;
