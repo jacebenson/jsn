@@ -55,9 +55,9 @@ export function inheritedTableList(family, table, target) {
       if (pinned === requested && !argv.directOnly) throw errUsage(`${target}=${pinned} in --query would drop the records ${pinned} inherits. Leave it out, or pass --direct-only.`);
       constrainQuery(argv.query, `${target}=${requested}`);
       const tables = await tableChain(app, requested);
-      if (!argv.directOnly) return { query: inheritedTableQuery(table, tables), lookahead: true, data: { tables,
+      if (!argv.directOnly) return { query: inheritedTableQuery(table, tables), data: { tables,
         ...(tables.length > 1 ? { note: `Records on ${tables.slice(1).join(', ')} are listed too. ${inheritance(requested, tables)}` } : {}) } };
-      return { query: `${target}=${requested}`, lookahead: true, data: { tables: [requested] },
+      return { query: `${target}=${requested}`, data: { tables: [requested] },
         warnings: leftOut(app, { table, target, requested, query, remedy: `List both without --direct-only${pinned ? ` and ${target}=${pinned} in --query` : ''}.`, hierarchy: tables }) };
     },
   };

@@ -474,7 +474,8 @@ This contract precedes implementation and does not declare those issues complete
 Generic get currently uses display=true; specialized show uses display=all.
 List commands request all but usually project display strings with
 formatRecordForDisplay. records/ticket lists expose table/count/columns/records,
-pagination and instance context; factory lists omit pagination today. Selected
+pagination and instance context; factory lists carry pagination
+only when `--limit` cut them. Selected
 records carry _context. Preserve defaults and existing envelope/get extraction;
 add explicit raw/display/both options rather than silently changing defaults.
 Do not stringify raw reference objects when both is requested.

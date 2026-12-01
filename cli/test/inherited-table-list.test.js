@@ -163,9 +163,9 @@ for (const family of FAMILIES) {
       assert.equal('note' in (await run(family, { table: 'incident', directOnly: true })).out.data, false);
     });
 
-    it('leaves a list without --table unchanged', async () => {
+    it('adds no table filter without --table', async () => {
       const { calls, out } = await run(family, {});
-      assert.deepEqual(calls, [{ table: family.table, query: 'ORDERBYDESCsys_updated_on', limit: '50' }]);
+      assert.deepEqual(calls, [{ table: family.table, query: 'ORDERBYDESCsys_updated_on', limit: '51' }]);
       assert.equal('tables' in out.data, false);
       assert.equal('warnings' in out.data, false);
     });
