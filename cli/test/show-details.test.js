@@ -57,7 +57,8 @@ const world = children => url => {
   if (!url.pathname.startsWith('/api/now/table/')) return { json: { result: [] } };
   if (['sys_import_set', ...CASES.map(c => c.parent)].includes(table) && query === `sys_id=${ID}`) return { json: { result: [{ sys_id: field(ID), name: field('Example'), number: field('ISET0010001') }] } };
   const c = CASES.find(item => item.table === table && item.query === query);
-  return { json: { result: c ? children(c).slice(0, Number(url.searchParams.get('sysparm_limit'))) : [] } };
+  const fields = (url.searchParams.get('sysparm_fields') || '').split(',');
+  return { json: { result: c ? children(c).slice(0, Number(url.searchParams.get('sysparm_limit'))).map(row => Object.fromEntries(Object.entries(row).filter(([name]) => fields.includes(name)))) : [] } };
 };
 
 const FORMATS = [['--json'], [], ['--quiet'], ['--csv'], ['--markdown'], ['--get', 'data.sys_id.value']];
