@@ -2,7 +2,7 @@ import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, lookaheadLimit, cutList } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId } from '../resolve-record.js';
@@ -184,17 +184,15 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit: limit > 0 ? limit + 1 : limit, fields: ['sys_id', ...columns], query: q });
-          const rows = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
-          const truncated = rows.length > limit;
-          const records = truncated ? rows.slice(0, limit) : rows;
+          const params = recordListParams({ limit: lookaheadLimit(limit), fields: ['sys_id', ...columns], query: q });
+          const { records, cut, more } = cutList(await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode }), limit);
           const missingColumns = findOmittedColumns(records, columns);
           const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
           const diagnostics = queryDiagnostics(verdict);
           const warnings = [
             ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
             ...(filter.warnings || []),
-            ...(truncated ? [`Only the first ${limit} records are listed; raise --limit for the rest.`] : []),
+            ...(cut.warnings || []),
             ...(diagnostics.warnings || []),
           ];
           app.ok({
@@ -202,14 +200,14 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             count: records.length,
             columns,
             ...filter.data,
-            ...(truncated ? { pagination: { limit, hasMore: true } } : {}),
+            ...cut,
             ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
             records: argv.displayValues || opts.listProjection === 'full' ? records : records.map(r => formatRecordForDisplay(r, presentColumns)),
             context: { instance_url: app.getEffectiveInstance() },
             ...diagnostics,
             ...(warnings.length ? { warnings } : {}),
           }, {
-            summary: `${records.length} ${name}(s)${truncated ? '; more exist' : ''}`,
+            summary: `${records.length} ${name}(s)${more}`,
             breadcrumbs: buildHints(name, singular, readOnly),
           });
         }),

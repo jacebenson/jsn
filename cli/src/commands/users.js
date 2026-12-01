@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, buildRecordPayload, quoteShellArg, buildRerunCommand, confirmDelete } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, quoteShellArg, buildRerunCommand, confirmDelete } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
@@ -40,19 +40,20 @@ export function usersCmd(wrap) {
             }
 
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', argv.query);
-            const records = await app.sdk.list('sys_user', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_user', params), argv.limit);
             app.ok({
               table: 'sys_user',
               count: records.length,
               columns,
+              ...cut,
               records: fields ? records.map(r => formatRecordForDisplay(r, columns)) : records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} user(s)` });
+            }, { summary: `${records.length} user(s)${more}` });
           }),
         })
         .command({

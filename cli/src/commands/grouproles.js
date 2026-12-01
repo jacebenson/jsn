@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, resolveFieldsParam, assertSafeExactMatch, confirmDelete, quoteShellArg, buildRerunCommand } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, resolveFieldsParam, assertSafeExactMatch, confirmDelete, quoteShellArg, buildRerunCommand, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { addGroupRole, formatGroupRolePreview, groupRolePreviewSummary } from '../group-role-grants.js';
 
@@ -21,19 +21,20 @@ export function groupRolesCmd(wrap) {
           handler: wrap(async (argv, app) => {
             const columns = argv.columns ? argv.columns.split(',') : ['group.name', 'role.name'];
             const params = new URLSearchParams();
-            params.set('sysparm_limit', String(argv.limit));
+            params.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             params.set('sysparm_display_value', 'all');
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', argv.query);
-            const records = await app.sdk.list('sys_group_has_role', params);
+            const { records, cut, more } = cutList(await app.sdk.list('sys_group_has_role', params), argv.limit);
             app.ok({
               table: 'sys_group_has_role',
               count: records.length,
               columns,
+              ...cut,
               records: fields ? records.map(r => formatRecordForDisplay(r, columns)) : records,
               context: { instance_url: app.getEffectiveInstance() },
-            }, { summary: `${records.length} group role(s)` });
+            }, { summary: `${records.length} group role(s)${more}` });
           }),
         })
         .command({
