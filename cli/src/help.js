@@ -117,6 +117,7 @@ const UX_COMMANDS = [
   { name: 'lists', desc: 'List layouts' },
   { name: 'clientscripts', alias: 'cs', desc: 'Client scripts' },
   { name: 'uipolicies', alias: 'up', desc: 'UI policies' },
+  { name: 'datapolicies', alias: 'dp', desc: 'Data policies (server-side)' },
   { name: 'uiactions', alias: 'ua', desc: 'UI actions (buttons, links, context menus)' },
   { name: 'views', alias: 'vw', desc: 'Views' },
   { name: 'catalogitems', alias: 'ci', desc: 'Service Catalog items + variables' },

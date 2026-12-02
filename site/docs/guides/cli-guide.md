@@ -704,7 +704,7 @@ Run `jsn` for the full grouped list. Commands are organized by ServiceNow domain
 **Access** — `acls`, `roles`, `scopes`, `properties`, `privileges` (and `privileges requests`)
 **Access** — `acls`, `roles`, `scopes`, `properties`, `privileges` (and `privileges requests`, `privileges allow`)
 
-**User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `uiactions`
+**User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `datapolicies`, `uiactions`
 
 **Data** — `records` (list/get/create/update/delete/count/bulk), `attachments` (list/download/upload), `diff record` (cross-profile read-only comparison), `tables`, `columns`, `includes`, `import`, `logs` (list/show/follow), `snippets` (save/run), `users` (list/show/roles/access/unlock), `groups`
 **Data** — `records` (list/get/create/update/delete/count/bulk), `attachments` (list/download/upload), `diff record` (cross-profile read-only comparison), `tables`, `columns`, `includes`, `import` (list/show/load), `logs` (list/show/follow), `snippets` (save/run), `users`, `groups`

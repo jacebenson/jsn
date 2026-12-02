@@ -139,6 +139,7 @@ const deferredFamilies = {
   catalogscripts: profileFamily("catalogscripts", "./commands/_simple.js", "catalogscriptsCmd"),
   cataloguipolicies: profileFamily("cataloguipolicies", "./commands/_simple.js", "cataloguipoliciesCmd"),
   uipolicies: profileFamily("uipolicies", "./commands/_simple.js", "uipoliciesCmd"),
+  datapolicies: profileFamily("datapolicies", "./commands/datapolicies.js", "datapoliciesCmd"),
   scriptactions: profileFamily("scriptactions", "./commands/_simple.js", "scriptactionsCmd"),
   scheduledjobs: profileFamily("scheduledjobs", "./commands/_simple.js", "scheduledjobsCmd"),
   fixscripts: profileFamily("fixscripts", "./commands/_simple.js", "fixscriptsCmd", { mutationSubcommands: ["run"] }),

@@ -419,6 +419,7 @@ export function buildCLI() {
     .command(deferredFamily('lists', wrap))
     .command(deferredFamily('clientscripts', wrap))
     .command(deferredFamily('uipolicies', wrap))
+    .command(deferredFamily('datapolicies', wrap))
     .command(deferredFamily('uiactions', wrap))
     .command(deferredFamily('views', wrap))
     .command(deferredFamily('catalogscripts', wrap))
