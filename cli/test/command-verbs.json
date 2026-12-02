@@ -342,7 +342,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 517,
+    "total": 518,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -396,7 +396,7 @@
       "lists": 2,
       "logs": 3,
       "midservers": 13,
-      "notifications": 4,
+      "notifications": 5,
       "perf": 10,
       "platform": 2,
       "plugins": 4,

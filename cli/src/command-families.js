@@ -155,8 +155,10 @@ const deferredFamilies = {
     },
     capabilities: {
       table: "sysevent_email_action",
-      mutationContext: "operational",
-      mutationSubcommands: ["preview"],
+      // create is a customization and needs a capture context; preview only runs the simulator.
+      mutationContextExemptSubcommands: ["preview"],
+      mutationSubcommands: ["preview", "create"],
+      mutationReadOnlyFlags: { create: ["dry-run"] },
     },
     module: "./commands/notifications.js", exportName: "notificationsCmd",
   },

@@ -140,9 +140,10 @@ test('real CLI lists and shows notifications on a read-only profile and refuses 
     assert.match((await run(['notifications', 'show', id(1), '--display-values', 'display', '--format', 'styled'])).stdout, /Delivery: unavailable\. Display values hide/);
     const help = (await run(['notifications', '--help'])).stdout;
     assert.match(help, /^ {2}show <identifier>/m);
-    assert.doesNotMatch(help, /^ {2}(create|update|delete)\b/m);
+    assert.match(help, /^ {2}create <name>/m);
+    assert.doesNotMatch(help, /^ {2}(update|delete)\b/m);
     const beforeRejects = calls.length;
-    for (const args of [['create', '-f', 'name=x'], ['update', id(1), '-f', 'name=x'], ['delete', id(1)]]) {
+    for (const args of [['create', 'x', '--table', 'incident', '--on', 'insert', '--fields', 'assigned_to', '--subject', 's', '--body', 'b'], ['create', '-f', 'name=x'], ['update', id(1), '-f', 'name=x'], ['delete', id(1)]]) {
       await assert.rejects(run(['notifications', ...args, '--json']), undefined, JSON.stringify(args));
     }
     assert.equal(calls.length, beforeRejects);
