@@ -64,7 +64,7 @@ test('aliases and leading global options resolve to the canonical family URL', (
 });
 
 test('an unregistered command family invents no documentation URL', () => {
-  for (const args of [['discover', '--help'], ['scopes', '--help']]) {
+  for (const args of [['which', '--help'], ['scopes', '--help']]) {
     const result = help(args);
     assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`);
     assert.doesNotMatch(result.stdout, /^Documentation: /m, `${args.join(' ')}\n${result.stdout}`);

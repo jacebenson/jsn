@@ -32,7 +32,7 @@ function run(...args) {
 }
 
 test('current update set ranks the existing context reader without changing legacy group matching', () => {
-  const { data } = JSON.parse(run('discover', 'current update set', '--json'));
+  const { data } = JSON.parse(run('which', 'current update set', '--json'));
   assert.deepEqual(data.commands.map(command => command.name), ['updatesets']);
   assert.equal(data.results?.[0]?.invocation, 'jsn auth status --context --json');
   assert.equal(data.results[0].help, 'jsn auth status --help');
@@ -339,7 +339,7 @@ test('audience filtering applies equally to ranked entries without changing the 
 });
 
 test('words typed without quotes are all searched, as the quoted phrase is', () => {
-  const search = (...args) => JSON.parse(run('discover', ...args, '--json')).data;
+  const search = (...args) => JSON.parse(run('which', ...args, '--json')).data;
   for (const [phrase, invocation] of [['incident deleted', 'jsn records deleted --table <table>'], ['restricted caller access', 'jsn privileges requests --json']]) {
     const quoted = search(phrase);
     assert.equal(quoted.results[0].invocation, invocation);
@@ -349,21 +349,21 @@ test('words typed without quotes are all searched, as the quoted phrase is', () 
   assert.equal(table.results[0].invocation, 'jsn incidents create');
   assert.deepEqual(search('incident', '--table', 'incident', 'create'), table);
   assert.deepEqual(search('incident', 'nosuchword').results, []);
-  assert.match(run('discover', '--help'), /^Usage: jsn discover \[query\.\.\]/);
+  assert.match(run('which', '--help'), /^Usage: jsn which \[query\.\.\]/);
 });
 
 test('discovery is offline and read-only, with additive JSON extraction and concise human output', async () => {
   const before = readdirSync(home, { recursive: true });
-  const results = JSON.parse(run('discover', 'capture context', '--json', '--get', 'data.results'));
+  const results = JSON.parse(run('which', 'capture context', '--json', '--get', 'data.results'));
   assert.equal(results[0].invocation, 'jsn auth status --context --json');
-  const human = run('discover', 'current update set', '--styled');
+  const human = run('which', 'current update set', '--styled');
   assert.match(human, /^jsn auth status --context --json\n/);
   assert.ok(human.trim().split('\n').length <= 15, 'default human output is at most five three-line suggestions');
   assert.doesNotMatch(human, /"commands"|```json/);
-  assert.match(run('discover', '--table', 'incident', '--styled'), /Configured list columns/);
-  assert.match(run('discover', 'capture context', '--markdown'), /jsn auth status --context --json/);
-  assert.match(run('discover', 'write work note', '--markdown'), /required: <number>, <text>/);
-  const help = run('discover', '--help');
+  assert.match(run('which', '--table', 'incident', '--styled'), /Configured list columns/);
+  assert.match(run('which', 'capture context', '--markdown'), /jsn auth status --context --json/);
+  assert.match(run('which', 'write work note', '--markdown'), /required: <number>, <text>/);
+  const help = run('which', '--help');
   assert.match(help, /data.commands retains legacy/);
   assert.match(help, /data.results/);
   assert.match(help, /at most 5/);

@@ -151,7 +151,7 @@ test('real CLI: --json envelope, styled tower, a denied count, GET-only stats re
       assert.deepEqual(JSON.parse(failed.stdout).data.radar.map(blip => [blip.status, blip.count]), [['lost', null], ['lost', null], ['lost', null]]);
       assert.ok(calls.every(call => (call.method === 'GET' && call.pathname.startsWith('/api/now/stats/')) || call.pathname === '/angular.do'), JSON.stringify(calls));
       const before = calls.length;
-      for (const args of [['--help'], ['--all-commands', '--help'], ['--json'], ['discover', 'tower', '--json'], ['discover', 'control tower', '--json']]) {
+      for (const args of [['--help'], ['--all-commands', '--help'], ['--json'], ['which', 'tower', '--json'], ['which', 'control tower', '--json']]) {
         assert.doesNotMatch((await run(args)).stdout, /\btower\b/i, JSON.stringify(args));
       }
       assert.equal(calls.length, before);

@@ -13,7 +13,7 @@
 import { SITE_ORIGIN, ROOT_DOC_LINK } from './docs-links.js';
 
 const COMMON_COMMANDS = [
-  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'discover',
+  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'which',
 ];
 
 const CONCISE_FLAGS = ['instance', 'profile', 'json', 'csv', 'tsv'];
@@ -21,14 +21,14 @@ const CONCISE_FLAGS = ['instance', 'profile', 'json', 'csv', 'tsv'];
 const CONCISE_EXAMPLES = [
   'jsn incidents list --query "active=true" --limit 5',
   'jsn records list --table incident --columns sys_id,number,state --limit 5 --csv',
-  'jsn discover catalog',
+  'jsn which catalog',
 ];
 
 const CONCISE_MORE = [
   { label: `${SITE_ORIGIN}${ROOT_DOC_LINK}`, description: 'Guides: setup, safety, output, agents, features' },
   { label: 'jsn <command> <action> --help', description: 'Options for one command or action' },
-  { label: 'jsn discover <word>', description: 'Find commands by task words' },
-  { label: 'jsn discover --table <table>', description: 'Find commands configured for a table' },
+  { label: 'jsn which <word>', description: 'Find commands by task words' },
+  { label: 'jsn which --table <table>', description: 'Find commands configured for a table' },
   { label: 'jsn --all-commands --help', description: 'Every command and global flag' },
   { label: 'jsn --json', description: 'Registered command surface as JSON' },
 ];
@@ -314,10 +314,10 @@ export function renderTips() {
 TIPS
   Show every command, including admin and developer tools: "jsn --all-commands --help"
   Command visibility follows the selected profile at authentication; explicit commands still use ServiceNow ACLs.
-  Find commands by task words: "jsn discover catalog"; by configured table: "jsn discover --table incident"
+  Find commands by task words: "jsn which catalog"; by configured table: "jsn which --table incident"
   Cross-table task searches and custom tables: "jsn records list --help"
   Specialized commands offer configured columns, lookup, and table-specific views; inspect discovery results for details
-  Raw endpoints when needed: "jsn rest --help"; examples and intent guidance: "jsn discover --help"
+  Raw endpoints when needed: "jsn rest --help"; examples and intent guidance: "jsn which --help"
   Use "jsn <command> <action> --help" for options on one command or action
   "jsn --json" prints the registered command surface as JSON for scripts and agents
 

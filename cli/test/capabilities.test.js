@@ -105,7 +105,7 @@ describe('capabilities registry', () => {
 
   it('derives dailyCheckSkipCommands including offline customization reports', () => {
     const skip = dailyCheckSkipCommands();
-    assert.deepStrictEqual([...skip].sort(), ['app', 'customizations', 'discover', 'docs', 'document', 'help', 'preferences', 'skill', 'subscriptions', 'update', 'upgrade', 'version']);
+    assert.deepStrictEqual([...skip].sort(), ['app', 'customizations', 'docs', 'document', 'help', 'preferences', 'skill', 'subscriptions', 'update', 'upgrade', 'version', 'which']);
   });
 
   it('derives mutation paths for root CRUD commands', () => {

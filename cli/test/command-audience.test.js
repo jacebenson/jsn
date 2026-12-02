@@ -59,8 +59,8 @@ test('selected profiles filter help, JSON and discover without removing explicit
     assert(!names(['--profile', 'limited', '--json']).includes('eval'));
     assert(names(['--profile', 'admin', '--json']).includes('eval'));
     assert(names(['--profile', 'limited', '--all-commands', '--json']).includes('eval'));
-    assert(!names(['--profile', 'limited', 'discover', '--json']).includes('eval'));
-    assert(names(['--profile', 'limited', 'discover', '--all-commands', '--json']).includes('eval'));
+    assert(!names(['--profile', 'limited', 'which', '--json']).includes('eval'));
+    assert(names(['--profile', 'limited', 'which', '--all-commands', '--json']).includes('eval'));
     assert.match(run(['--profile', 'limited', 'eval', '--help']), /Execute background/);
     // Self-update changes the local installation, not ServiceNow records. Its
     // canonical registration and update alias must be reachable for everyone.
@@ -68,7 +68,7 @@ test('selected profiles filter help, JSON and discover without removing explicit
       assert.match(run(['--profile', name, 'upgrade', '--help']), /Usage: jsn upgrade/);
       const entry = JSON.parse(run(['--profile', name, '--json'])).data.commands.find(c => c.name === 'upgrade');
       assert.ok(entry.aliases.includes('update'));
-      assert.ok(names(['--profile', name, 'discover', 'update', '--json']).includes('upgrade'));
+      assert.ok(names(['--profile', name, 'which', 'update', '--json']).includes('upgrade'));
       for (const command of ['upgrade', 'update']) {
         const result = JSON.parse(run(['--profile', name, command, '--dry-run', '--json']));
         assert.equal(result.data.dryRun, true);
