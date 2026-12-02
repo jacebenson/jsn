@@ -2,6 +2,9 @@ import { getStringField, interactiveList, lookaheadLimit, cutList } from '../hel
 import { deferredFamilyDefinition } from '../command-families.js';
 
 import { createRecordMetadataReader } from '../metadata/records.js';
+import { checkNames, layoutTable, parseFields, previewOrWrite, readElements, readOwn, replaceElements, resolveView, single } from '../layouts.js';
+import { rawFieldValue as raw } from '../query-parse.js';
+import { guardScope } from './_generic.js';
 
 export function formatFormMetadata(metadata) {
   const lines = [`Form: ${metadata.table} → ${metadata.requested_view}`];
@@ -94,6 +97,65 @@ export function formsCmd(wrap) {
             app.requireInstance();
             await showForm(app, argv.table, argv.view);
           }),
+        })
+        .command({
+          command: 'set <table>',
+          describe: "Replace one form section's fields for a view (preview unless --yes)",
+          builder: (y) => y
+            .positional('table', { describe: 'Table name (e.g. incident)', type: 'string' })
+            .option('fields', { type: 'string', demandOption: true, describe: 'Comma-separated, in order: fields (dot-walks allowed), .begin_split, .split, .end_split, and formatters such as activity.xml' })
+            .option('section', { type: 'string', default: '', describe: 'Section caption; empty for the main section' })
+            .option('view', { type: 'string', default: 'Default view', describe: 'View name, title or sys_id' })
+            .option('yes', { type: 'boolean', default: false, describe: 'Write the section; without it, preview only' })
+            .epilogue([
+              'Writes sys_ui_element rows (and sys_ui_section, plus its sys_ui_form_section link, when the section is new). Needs a write-enabled profile and the capture context any customization write needs.',
+              'Every field is checked against the dictionary of the table and the tables it extends, and each dot-walk hop must be a reference, before anything is written. Formatters must be active sys_ui_formatter rows for the table, a parent, or global.',
+              'The new rows go in first and the old ones are deleted only when every insert landed; the section is read back, and anything short of the order asked for exits 1. Other sections are left alone.',
+              'Example: jsn forms set incident --section Notes --fields "work_notes,.split,comments,activity.xml" --yes',
+            ].join('\n')),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const table = layoutTable(argv.table);
+            const names = parseFields(argv.fields);
+            const caption = String(argv.section ?? '').trim();
+            const view = await resolveView(app.sdk, argv.view);
+            const rows = await checkNames(app.sdk, table, names, { form: true });
+            const scope = `name=${table}^view=${view.sys_id}^sys_userISEMPTY`;
+            const sections = await readOwn(app.sdk, 'sys_ui_section', scope, 'sys_ui_section');
+            const section = single(sections.filter(row => raw(row.caption) === caption), `${table} sections captioned "${caption}"`);
+            if (section) await guardScope(app.sdk, section);
+            const form = single(await readOwn(app.sdk, 'sys_ui_form', scope, 'sys_ui_form'), `${table} forms for this view`);
+            const formId = form ? raw(form.sys_id) : '';
+            const links = !section && formId ? await readOwn(app.sdk, 'sys_ui_form_section', `sys_ui_form=${formId}`, 'sys_ui_form_section') : [];
+            const sectionId = section ? raw(section.sys_id) : '';
+            const old = section ? await readElements(app.sdk, 'sys_ui_element', 'sys_ui_section', sectionId) : [];
+            const what = `${caption ? `section "${caption}"` : 'the main section'} of ${table}'s form`;
+            const plan = {
+              table, view: view.title || view.name || view.sys_id, view_sys_id: view.sys_id, section: caption, section_sys_id: sectionId || null,
+              before: section ? old.map(row => row.element) : null, after: names,
+              creates: section ? [] : ['sys_ui_section', ...(formId ? ['sys_ui_form_section'] : [])],
+              ...(sections.length ? {} : { note: `${table} has no form section of its own in this view, so it now shows an inherited or default-view form. Writing creates one with only this section.` }),
+            };
+            await previewOrWrite(app, argv, {
+              plan, what,
+              rerun: ['jsn', 'forms', 'set', table, '--view', argv.view, ...(caption ? ['--section', caption] : []), '--fields', names.join(','), '--yes'],
+              show: `jsn forms show ${table} --view "${argv.view}"`,
+              write: async (created) => {
+                let parent = sectionId;
+                if (!section) {
+                  parent = raw((await app.sdk.create('sys_ui_section', { name: table, view: view.sys_id, caption }))?.sys_id);
+                  if (!parent) throw new Error('The new sys_ui_section came back without a sys_id; no elements were written.');
+                  created.push({ table: 'sys_ui_section', sys_id: parent });
+                  if (formId) {
+                    const position = links.reduce((max, link) => Math.max(max, Number(raw(link.position)) || 0), -1) + 1;
+                    const link = await app.sdk.create('sys_ui_form_section', { sys_ui_form: formId, sys_ui_section: parent, position });
+                    created.push({ table: 'sys_ui_form_section', sys_id: raw(link?.sys_id) });
+                  }
+                }
+                return replaceElements(app.sdk, { table: 'sys_ui_element', parentField: 'sys_ui_section', parentId: parent, old, rows });
+              },
+            });
+          }),
         });
     },
     handler: () => {
@@ -102,6 +164,7 @@ export function formsCmd(wrap) {
       console.log('Available subcommands:');
       console.log('  list [table]         List form views (shows table — view name)');
       console.log('  show <table>          Show form layout for a table');
+      console.log('  set <table>           Replace one form section\'s fields for a view');
       console.log('');
       console.log('Run "jsn forms <command> --help" for details.');
     },
