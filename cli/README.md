@@ -441,6 +441,7 @@ jsn reports show "Open Incidents by Assignment" --format styled
 jsn reports show <sys_id> --get data.sharing.visible_to
 jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group
 jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group --groups "Service Desk" --yes
+jsn reports update "Open P1 by group" --filter "active=true^priorityIN1,2" --group-by category --yes
 ```
 
 `list` reads `sys_report` with each report's table, type, group-by field,
@@ -461,6 +462,12 @@ the table, `--group-by` and `--field` columns, filter, roles, groups and users,
 before the first write. A new report is visible to you only; `--visible-to
 everyone` (with optional `--roles`) or `--groups` and `--users` share it. Every
 row is read back, and a write that does not read back exits 1.
+
+`update <report>` changes a report in place with the same flags, except
+`--table`, and writes only the fields that change; the preview lists each
+change. Sharing is left as it is unless `--visible-to`, `--roles`, `--groups`
+or `--users` is given, and `--groups` and `--users` replace the share rows. A
+stored dynamic filter or dot-walked group-by is kept as it is.
 
 ## Find a REST API
 

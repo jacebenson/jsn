@@ -517,9 +517,9 @@ const deferredFamilies = {
   "reports": {
     definition: {
       command: "reports [subcommand]",
-      describe: "Inspect and create reports (sys_report): what each counts, who can see it and where it is shown",
+      describe: "Inspect, create and update reports (sys_report): what each counts, who can see it and where it is shown",
     },
-    capabilities: { queryTable: "sys_report", mutationSubcommands: ["create"] },
+    capabilities: { queryTable: "sys_report", mutationSubcommands: ["create", "update"] },
     module: "./commands/reports.js", exportName: "reportsCmd",
   },
   "restmessage": {

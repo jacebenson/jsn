@@ -164,6 +164,6 @@ test('a write that does not read back, and a share row that fails, exit nonzero 
   unread.app.sdk.listStrict = async (table, ...rest) => table === 'sys_report_users_groups' ? Promise.reject(new Error('Forbidden')) : listed(table, ...rest);
   await assert.rejects(unread.run({ yes: true, groups: 'Network' }), /Report 0+99 was written, but its share rows could not be read back \(Forbidden\)/);
   const denied = fixture({ shareFails: [NETWORK] });
-  await assert.rejects(denied.run({ yes: true, groups: 'Service Desk,Network' }), /was written, but it is not shared with Network: Network \(Insufficient rights\)/);
+  await assert.rejects(denied.run({ yes: true, groups: 'Service Desk,Network' }), /was written, but its sharing is not as asked; not shared with Network; failed: Network \(Insufficient rights\)/);
   assert.equal(denied.writes.length, 3);
 });

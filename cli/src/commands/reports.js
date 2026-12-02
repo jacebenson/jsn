@@ -2,10 +2,13 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
 import { quoteShellArg } from '../helpers.js';
 import { listReports, showReport, formatReports } from '../reports.js';
-import { AGGREGATES, TYPES, planReport, writeReport } from '../reports-write.js';
+import { AGGREGATES, TYPES, planReport, planUpdate, writeReport } from '../reports-write.js';
 
 const VISIBLE = { me: 'you only', everyone: 'everyone', groups_and_users: 'the groups and users given' };
 const FLAGS = [['title', 'title'], ['table', 'table'], ['type', 'type'], ['filter', 'filter'], ['group-by', 'groupBy'], ['aggregate', 'aggregate'], ['field', 'field'], ['visible-to', 'visibleTo'], ['roles', 'roles'], ['groups', 'groups'], ['users', 'users']];
+const UPDATE_FLAGS = FLAGS.filter(([flag]) => flag !== 'table');
+const describeChanges = plan => [...Object.entries(plan.changes).map(([name, c]) => `${name} ${c.from === '' ? '(empty)' : c.from} -> ${c.to === '' ? '(empty)' : c.to}`),
+  ...plan.share_changes.add.map(([, who]) => `share with ${who.name}`), ...(plan.share_changes.remove.length ? [`remove ${plan.share_changes.remove.length} other share row(s)`] : [])].join('; ');
 const describeWrite = (plan) => {
   const w = plan.write, shared = [...plan.shares.groups, ...plan.shares.users].map(who => who.name);
   return `${w.type} report "${w.title}" on ${w.table}, ${w.aggregate === 'COUNT' ? 'count' : `${w.aggregate.toLowerCase()} of ${w.sumfield}`}${w.field ? ` by ${w.field}` : ''}; visible to ${VISIBLE[plan.visible_to]}${w.roles ? ` with a role in ${w.roles}` : ''}${shared.length ? ` (${shared.join(', ')})` : ''}`;
@@ -67,6 +70,42 @@ export function reportsCmd(wrap) {
         Object.defineProperty(data, '_formatted', { value: `Created ${describeWrite(plan)} [${result.sys_id}]; ${rows}${update_set ? `; update set ${update_set.name}` : ''}.`, enumerable: false });
         app.ok(data, { summary: `Created ${plan.write.type} report "${plan.write.title}" (${plan.matches} matching row(s))`,
           breadcrumbs: [{ action: 'show', cmd: `jsn reports show ${result.sys_id}`, description: 'Read the new report back' }] });
+      }),
+    }).command({ command: 'update <report>', describe: 'Change a report\'s title, type, filter, group-by, aggregate or who can see it (preview unless --yes)',
+      builder: sub => sub.positional('report', { type: 'string', describe: 'Report title or 32-character sys_id' })
+        .option('title', { type: 'string', describe: 'New title; must not be in use' })
+        .option('type', { type: 'string', describe: `New report type: ${TYPES.join(', ')}` })
+        .option('filter', { type: 'string', describe: 'New encoded query; "" removes the filter' })
+        .option('group-by', { type: 'string', describe: 'New group-by field' })
+        .option('aggregate', { type: 'string', choices: Object.keys(AGGREGATES), describe: 'New aggregate' })
+        .option('field', { type: 'string', describe: 'New field to aggregate' })
+        .option('visible-to', { type: 'string', choices: ['me', 'everyone'], describe: 'Make it visible to you only, or to everyone' })
+        .option('roles', { type: 'string', describe: 'With --visible-to everyone: comma-separated roles, one of which a user needs' })
+        .option('groups', { type: 'string', describe: 'Share with exactly these comma-separated groups (replaces its share rows)' })
+        .option('users', { type: 'string', describe: 'Share with exactly these comma-separated users (replaces its share rows)' })
+        .option('yes', { type: 'boolean', default: false, describe: 'Write the change; without it, preview only' })
+        .epilogue([
+          'The stored report with these options laid over it is checked as a whole, as create checks a new one, before the first write; any failure writes nothing. Only the fields that change are written, and the table never changes.',
+          'Without --visible-to, --roles, --groups or --users, who can see the report stays as it is. --groups and --users replace its sys_report_users_groups rows: rows for anyone not named are deleted.',
+          'Only bar, horizontal_bar, pie, donut, semi_donut, list and single_score reports can be updated. Every changed row is read back; an unverified write exits 1.',
+          'Example: jsn reports update "Open P1 by group" --filter "active=true^priority<=2" --yes',
+        ].join('\n')),
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const plan = await planUpdate(app, argv.report, Object.fromEntries(UPDATE_FLAGS.map(([flag, key]) => [key, argv[flag]])));
+        const update_set = app.mutationContext?.update_set ? { name: app.mutationContext.update_set.name, sys_id: app.mutationContext.update_set.sys_id } : null;
+        const what = `"${plan.title}" [${plan.sys_id}]: ${describeChanges(plan)}; its filter matches ${plan.matches} row(s) now`;
+        if (!argv.yes) {
+          const rerun = ['jsn', 'reports', 'update', quoteShellArg(argv.report), ...UPDATE_FLAGS.filter(([flag]) => argv[flag] !== undefined).flatMap(([flag]) => [`--${flag}`, quoteShellArg(String(argv[flag]))]), '--yes'].join(' ');
+          const data = { dry_run: true, ...plan, update_set, rerun };
+          Object.defineProperty(data, '_formatted', { value: `Preview: would change ${what}.\nRerun with --yes to write: ${rerun}`, enumerable: false });
+          return app.ok(data, { summary: `Preview: would change report ${plan.sys_id}`, breadcrumbs: [{ action: 'update', cmd: rerun, description: 'Write this change' }] });
+        }
+        const result = await writeReport(app, plan);
+        const data = { ...result, ...plan, update_set };
+        Object.defineProperty(data, '_formatted', { value: `Changed ${what}${update_set ? `; update set ${update_set.name}` : ''}.`, enumerable: false });
+        app.ok(data, { summary: `Changed report ${plan.sys_id}: ${Object.keys(plan.changes).join(', ') || 'sharing'}`,
+          breadcrumbs: [{ action: 'show', cmd: `jsn reports show ${plan.sys_id}`, description: 'Read the report back' }] });
       }),
     }).command({ command: 'show <report>', describe: 'Show one report: filter, group-by, aggregate and field, who it is shared with, and the Core UI pages and dashboards it sits on',
       builder: sub => sub.positional('report', { type: 'string', describe: 'Report title or 32-character sys_id' })
