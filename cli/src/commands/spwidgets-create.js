@@ -55,7 +55,7 @@ export async function planWidget(sdk, argv) {
     payload[field] = field === 'option_schema' ? optionSchema(raw) : raw;
   }
   const [taken] = await sdk.listStrict(TABLE, new URLSearchParams({ sysparm_query: `id=${widgetId}`, sysparm_fields: 'sys_id,id,name', sysparm_limit: '1' }));
-  if (taken) throw errUsageHint(`Widget ${taken.sys_id} already uses --id ${widgetId}. ${NOTHING}`, `See it: jsn spwidgets show ${widgetId}`);
+  if (taken) throw errUsageHint(`Widget ${taken.sys_id} already uses --id ${widgetId}. ${NOTHING}`, `See it: jsn spwidgets show ${widgetId} --identifier-field id`);
   const providers = [];
   for (const value of [].concat(argv.provider ?? [])) {
     const p = await findProvider(sdk, value);
@@ -67,7 +67,7 @@ export async function planWidget(sdk, argv) {
 export async function createWidget(sdk, { payload, providers }) {
   const created = await sdk.create(TABLE, payload);
   const sysId = created?.sys_id;
-  if (!isSysId(sysId)) throw errAPI(200, `Creating widget ${payload.id} returned no sys_id; check jsn spwidgets show ${payload.id} before trying again.`);
+  if (!isSysId(sysId)) throw errAPI(200, `Creating widget ${payload.id} returned no sys_id; check jsn spwidgets show ${payload.id} --identifier-field id before trying again.`);
   const where = `Widget ${payload.id} (${sysId}) was created`;
   const failed = [];
   for (const p of providers) {
@@ -93,7 +93,7 @@ export function withWidgetCreate(command, wrap) {
   command.builder = (yargs) => originalBuilder(yargs).command({
     command: 'create',
     describe: 'Create a Service Portal widget from files, with its Angular providers, and read it back',
-    discoveryTasks: [{ phrases: ['create service portal widget', 'new sp widget', 'create widget from files', 'add angular provider to widget'], args: ['--id', '<id>', '--name', '<name>'], description: 'Create a Service Portal widget from template, CSS and script files' }],
+    discoveryTasks: [{ phrases: ['create service portal widget', 'new sp widget', 'create widget from files', 'create widget with angular provider'], args: ['--id', '<id>', '--name', '<name>'], description: 'Create a Service Portal widget from template, CSS and script files' }],
     builder: (y) => {
       y = y.strict()
         .option('id', { type: 'string', demandOption: true, describe: 'Widget id, unique on the instance (e.g. acme-hello)' })
@@ -105,6 +105,7 @@ export function withWidgetCreate(command, wrap) {
         .epilogue([
           'Parts left out keep the platform defaults. Every file is read, the option schema parsed, the id checked unused and each provider found before the first write.',
           'Afterwards the widget and its provider links are read back; a difference exits nonzero and names the widget.',
+          'Needs a writable profile and a capture context, --dry-run included.',
           'Example:',
           '  jsn spwidgets create --id acme-hello --name "Acme hello" --template hello.html --css hello.scss \\',
           '    --client-script client.js --server-script server.js --option-schema options.json --provider acmeStore',
@@ -121,7 +122,7 @@ export function withWidgetCreate(command, wrap) {
       data.widget = { sys_id: sysId, id, name, link: `${app.getEffectiveInstance()}/sp_widget.do?sys_id=${sysId}` };
       app.ok(data, {
         summary: `Created widget ${id} with ${counts}; read back`,
-        breadcrumbs: [{ action: 'show', cmd: `jsn spwidgets show ${id}`, description: 'View the new widget' }],
+        breadcrumbs: [{ action: 'show', cmd: `jsn spwidgets show ${id} --identifier-field id`, description: 'View the new widget' }],
       });
     }),
   });

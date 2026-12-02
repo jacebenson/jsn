@@ -454,7 +454,7 @@ and their namespaces. Both are reads and work on read-only profiles.
 jsn spwidgets create --id acme-hello --name "Acme hello" --template hello.html --css hello.scss \
   --client-script client.js --server-script server.js --link link.js --option-schema options.json \
   --provider acmeStore --dry-run
-jsn spwidgets show acme-hello
+jsn spwidgets show acme-hello --identifier-field id
 ```
 
 Each part is read from a file; a part left out keeps the platform default. Before the first write
@@ -462,7 +462,8 @@ jsn reads every file, parses the option schema (a JSON array), checks that no wi
 and finds each Angular provider by name or sys_id, and any failure writes nothing. It then creates
 the `sp_widget`, links each provider through `m2m_sp_ng_pro_sp_widget`, and reads both back; a
 difference exits nonzero and names the widget. `--dry-run` does the reads and checks and writes
-nothing. Updating and deleting widgets stay with `jsn records`.
+nothing; like the write, it needs a writable profile and a capture context. Updating and deleting
+widgets stay with `jsn records`.
 
 ## Fix scripts
 

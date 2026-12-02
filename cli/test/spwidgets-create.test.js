@@ -19,6 +19,7 @@ const handler = findHandler(captureCommands(spWidgetsCmd(wrapHandler)), 'create'
 const id = c => c.repeat(32);
 const W = id('a'), P1 = id('1'), P2 = id('2');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-spw-'));
+test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const file = (name, text) => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
 const PARTS = {
   template: ['<div>{{c.data.title}}</div>\n', 'template'],
@@ -86,6 +87,7 @@ test('creates the widget from files, links providers by raw sys_id, and reads bo
   assert.deepEqual(data.fields, ['template', 'css', 'client_script', 'script', 'link', 'option_schema']);
   assert.deepEqual(data.providers, [{ sys_id: P1, name: 'acmeStore' }, { sys_id: P2, name: 'acmeFmt' }]);
   assert.equal(opts.summary, 'Created widget acme-hello with 6 parts and 2 Angular providers; read back');
+  assert.equal(opts.breadcrumbs[0].cmd, 'jsn spwidgets show acme-hello --identifier-field id');
 });
 
 test('only the id and name are needed; parts left out keep the platform defaults', async () => {
@@ -134,7 +136,7 @@ test('rejected input writes nothing', async () => {
 
 test('an id already in use is refused before any write', async () => {
   const { calls, app } = fixture({ tables: { sp_widget: [{ sys_id: id('9'), id: 'acme-hello', name: 'Old' }] } });
-  await assert.rejects(handler({ app, ...argv() }), err => err.code === 'usage_error' && /already uses --id acme-hello/.test(err.message) && /jsn spwidgets show acme-hello/.test(err.hint));
+  await assert.rejects(handler({ app, ...argv() }), err => err.code === 'usage_error' && /already uses --id acme-hello/.test(err.message) && /jsn spwidgets show acme-hello --identifier-field id/.test(err.hint));
   assert.deepEqual(writes(calls), []);
 });
 
