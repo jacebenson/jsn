@@ -702,9 +702,17 @@ const FLOW_LOGIC_DEFINITIONS = {
   }
 };
 
-export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpdates = [], actionInserts = [], actionDeletes = [], flowVariableInserts = [], flowLogicInserts = [], flowLogicUpdates = [], flowLogicDeletes = [], labelCacheUpdates = [], labelCacheInserts = [], stageInserts = [], stageUpdates = [] }) {
+export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpdates = [], actionInserts = [], actionDeletes = [], flowVariableInserts = [], flowLogicInserts = [], flowLogicUpdates = [], flowLogicDeletes = [], labelCacheUpdates = [], labelCacheInserts = [], stageInserts = [], stageUpdates = [], inputInserts = [], inputUpdates = [], outputInserts = [], outputUpdates = [] }) {
   const updates = [];
   if (triggerUpdates.length) updates.push(`triggerInstances: {update: [${triggerUpdates.map(gqlInputObject).join(', ')}]}`);
+  const inputParts = [];
+  if (inputInserts.length) inputParts.push(`insert: [${inputInserts.map(gqlInputObject).join(', ')}]`);
+  if (inputUpdates.length) inputParts.push(`update: [${inputUpdates.map(gqlInputObject).join(', ')}]`);
+  if (inputParts.length) updates.push(`inputs: {${inputParts.join(', ')}}`);
+  const outputParts = [];
+  if (outputInserts.length) outputParts.push(`insert: [${outputInserts.map(gqlInputObject).join(', ')}]`);
+  if (outputUpdates.length) outputParts.push(`update: [${outputUpdates.map(gqlInputObject).join(', ')}]`);
+  if (outputParts.length) updates.push(`outputs: {${outputParts.join(', ')}}`);
   const actionParts = [];
   if (actionInserts.length) actionParts.push(`insert: [${actionInserts.map(gqlInputObject).join(', ')}]`);
   if (actionUpdates.length) actionParts.push(`update: [${actionUpdates.map(gqlInputObject).join(', ')}]`);
@@ -1161,8 +1169,18 @@ function validateLogicManifest(manifest) {
 
 export function validateFlowUpdateManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Flow update manifest must be a JSON object');
-  const allowed = new Set(['scope', 'trigger', 'actions', 'stages', 'stageTemplate', 'stageSet', 'flowVariables', 'variables', 'flowLogics', 'logic', 'deleteSteps', 'delete', 'deleteOrders', 'errorHandling', 'errorHandler']);
-  for (const key of Object.keys(manifest)) if (!allowed.has(key)) throw new Error(`Flow update field "${key}" is unsupported; editable: trigger, action inputs, action inserts, step deletes, flow variables, flow logic, stage placement`);
+  const allowed = new Set(['scope', 'trigger', 'actions', 'stages', 'stageTemplate', 'stageSet', 'flowVariables', 'variables', 'flowLogics', 'logic', 'deleteSteps', 'delete', 'deleteOrders', 'errorHandling', 'errorHandler', 'inputs', 'outputs']);
+  for (const key of Object.keys(manifest)) if (!allowed.has(key)) throw new Error(`Flow update field "${key}" is unsupported; editable: trigger, action inputs, action inserts, step deletes, flow variables, flow logic, subflow inputs/outputs, stage placement`);
+  for (const field of ['inputs', 'outputs']) {
+    if (manifest[field] !== undefined) {
+      if (!Array.isArray(manifest[field])) throw new Error(`Flow update ${field} must be an array`);
+      for (const [idx, item] of manifest[field].entries()) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || !String(item.name || '').trim()) {
+          throw new Error(`Flow update ${field} entry ${idx + 1} requires a non-empty name`);
+        }
+      }
+    }
+  }
   validateLogicManifest(manifest);
   if (manifest.scope !== undefined && !String(manifest.scope).trim()) throw new Error('Flow update scope must not be empty');
   if (manifest.trigger !== undefined) {
@@ -1185,7 +1203,7 @@ export function validateFlowUpdateManifest(manifest) {
       if (Object.keys(action.inputs).length === 0) throw new Error(`Update action ${index + 1} inputs must contain at least one changed value`);
     }
   }
-  if (manifest.trigger === undefined && manifest.actions === undefined && manifest.stages === undefined && manifest.stageTemplate === undefined && manifest.stageSet === undefined && manifest.flowVariables === undefined && manifest.variables === undefined && manifest.flowLogics === undefined && manifest.logic === undefined && manifest.deleteSteps === undefined && manifest.delete === undefined && manifest.deleteOrders === undefined && manifest.errorHandling === undefined && manifest.errorHandler === undefined) throw new Error('Flow update manifest must specify trigger, actions and/or stages');
+  if (manifest.trigger === undefined && manifest.actions === undefined && manifest.stages === undefined && manifest.stageTemplate === undefined && manifest.stageSet === undefined && manifest.flowVariables === undefined && manifest.variables === undefined && manifest.flowLogics === undefined && manifest.logic === undefined && manifest.deleteSteps === undefined && manifest.delete === undefined && manifest.deleteOrders === undefined && manifest.errorHandling === undefined && manifest.errorHandler === undefined && manifest.inputs === undefined && manifest.outputs === undefined) throw new Error('Flow update manifest must specify trigger, actions, inputs, outputs and/or stages');
   if (manifest.stages !== undefined) validateStages(manifest.stages, { update: true });
   if (manifest.errorHandling !== undefined && manifest.errorHandler !== undefined) throw new Error('Specify errorHandling or errorHandler, not both');
   // Accepting the key without checking its shape would still insert the Try and
@@ -2881,8 +2899,134 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
       labelCacheInserts.push(labelCacheEntry({ name: pillName, label: binding?.label, type: binding?.type, baseType: binding?.type, usedInstances }));
     }
   }
+  // Handle subflow inputs & outputs insert/update
+  const inputInserts = [];
+  const inputUpdates = [];
+  const outputInserts = [];
+  const outputUpdates = [];
+  const existingInputs = beforeDefinition.inputs || [];
+  const existingOutputs = beforeDefinition.outputs || [];
+  for (const [idx, inp] of (manifest.inputs || []).entries()) {
+    const existing = existingInputs.find(e => e.name === inp.name);
+    if (existing) {
+      const updated = {
+        id: existing.id,
+        label: inp.label ?? existing.label ?? inp.name,
+        name: existing.name,
+        type: inp.type ?? existing.type ?? 'string',
+        type_label: inp.type_label ?? existing.type_label ?? 'String',
+        order: inp.order ?? existing.order ?? (idx + 1),
+        mandatory: inp.mandatory !== undefined ? Boolean(inp.mandatory) : Boolean(existing.mandatory),
+        readonly: inp.readonly !== undefined ? Boolean(inp.readonly) : Boolean(existing.readonly),
+        reference: inp.reference ?? existing.reference ?? '',
+        reference_display: inp.reference_display ?? existing.reference_display ?? '',
+        ref_qual: inp.ref_qual ?? existing.ref_qual ?? '',
+        table: inp.table ?? existing.table ?? '',
+        defaultValue: inp.defaultValue !== undefined ? String(inp.defaultValue) : String(existing.defaultValue ?? existing.default_value ?? ''),
+        attributes: existing.attributes || '',
+      };
+      if (existing.choiceOption || inp.choices) {
+        updated.choiceOption = existing.choiceOption || '3';
+        updated.hint = inp.hint ?? existing.hint ?? '';
+        updated.maxsize = inp.maxsize ?? existing.maxsize ?? 32;
+        updated.columnName = existing.columnName ?? '';
+        if (Array.isArray(inp.choices)) {
+          updated.choices = inp.choices.map((c, ci) => typeof c === 'string' ? { label: c, order: ci + 1, value: c } : { label: c.label || c.value, order: c.order ?? ci + 1, value: c.value });
+          updated.defaultChoices = updated.choices;
+        } else if (existing.choices) {
+          updated.choices = existing.choices;
+          updated.defaultChoices = existing.defaultChoices || existing.choices;
+        }
+      }
+      inputUpdates.push(updated);
+      changes.push({ component: 'input', input: inp.name, before: existing.defaultValue ?? existing.default_value ?? null, after: updated.defaultValue });
+    } else {
+      const uid = idFactory();
+      const rawT = String(inp.type || 'string').toLowerCase().trim();
+      const typeLabel = inp.type_label || (rawT === 'boolean' ? 'True/False' : rawT.charAt(0).toUpperCase() + rawT.slice(1));
+      const entry = {
+        label: inp.label || inp.name,
+        name: inp.name,
+        type: rawT,
+        type_label: typeLabel,
+        order: inp.order ?? (existingInputs.length + idx + 1),
+        mandatory: Boolean(inp.mandatory),
+        readonly: Boolean(inp.readonly),
+        reference: inp.reference || '',
+        reference_display: inp.reference_display || '',
+        ref_qual: inp.ref_qual || '',
+        table: inp.table || '',
+        defaultValue: inp.defaultValue !== undefined ? String(inp.defaultValue) : '',
+        attributes: `sourceUiUniqueId=,sourceType=,sourceId=,uiUniqueId=${uid},`,
+      };
+      if (rawT === 'choice' && Array.isArray(inp.choices) && inp.choices.length) {
+        entry.id = uid;
+        entry.hint = inp.hint || '';
+        entry.maxsize = inp.maxsize ?? 32;
+        entry.choiceOption = '3';
+        entry.columnName = '';
+        entry.choices = inp.choices.map((c, ci) => typeof c === 'string' ? { label: c, order: ci + 1, value: c } : { label: c.label || c.value, order: c.order ?? ci + 1, value: c.value });
+        entry.defaultChoices = entry.choices;
+        if (!entry.defaultValue) entry.defaultValue = entry.choices[0].value;
+      }
+      inputInserts.push(entry);
+      changes.push({ component: 'input', input: inp.name, before: null, after: entry.defaultValue || entry.type });
+    }
+  }
+  for (const [idx, out] of (manifest.outputs || []).entries()) {
+    const existing = existingOutputs.find(e => e.name === out.name);
+    if (existing) {
+      const updated = {
+        id: existing.id,
+        label: out.label ?? existing.label ?? out.name,
+        name: existing.name,
+        type: out.type ?? existing.type ?? 'string',
+        type_label: out.type_label ?? existing.type_label ?? 'String',
+        order: out.order ?? existing.order ?? (idx + 1),
+        readonly: out.readonly !== undefined ? Boolean(out.readonly) : Boolean(existing.readonly),
+        reference: out.reference ?? existing.reference ?? '',
+        reference_display: out.reference_display ?? existing.reference_display ?? '',
+        ref_qual: out.ref_qual ?? existing.ref_qual ?? '',
+        choiceOption: existing.choiceOption ?? '',
+        table: out.table ?? existing.table ?? '',
+        defaultValue: out.defaultValue !== undefined ? String(out.defaultValue) : String(existing.defaultValue ?? existing.default_value ?? ''),
+        attributes: existing.attributes || '',
+        uiDisplayType: out.type ?? existing.uiDisplayType ?? existing.type ?? 'string',
+        uiDisplayTypeLabel: out.type_label ?? existing.uiDisplayTypeLabel ?? existing.type_label ?? 'String',
+        value: out.defaultValue !== undefined ? String(out.defaultValue) : String(existing.value ?? existing.defaultValue ?? ''),
+      };
+      outputUpdates.push(updated);
+      changes.push({ component: 'output', input: out.name, before: existing.defaultValue ?? existing.default_value ?? null, after: updated.defaultValue });
+    } else {
+      const uid = idFactory();
+      const rawT = String(out.type || 'string').toLowerCase().trim();
+      const typeLabel = out.type_label || (rawT === 'boolean' ? 'True/False' : rawT.charAt(0).toUpperCase() + rawT.slice(1));
+      const defaultVal = out.defaultValue !== undefined ? String(out.defaultValue) : '';
+      const entry = {
+        label: out.label || out.name,
+        name: out.name,
+        type: rawT,
+        type_label: typeLabel,
+        order: out.order ?? (existingOutputs.length + idx + 1),
+        readonly: Boolean(out.readonly),
+        reference: out.reference || '',
+        reference_display: out.reference_display || '',
+        ref_qual: out.ref_qual || '',
+        choiceOption: '',
+        table: out.table || '',
+        defaultValue: defaultVal,
+        attributes: `sourceUiUniqueId=,sourceType=,sourceId=,uiUniqueId=${uid},`,
+        uiDisplayType: rawT,
+        uiDisplayTypeLabel: typeLabel,
+        value: defaultVal,
+      };
+      outputInserts.push(entry);
+      changes.push({ component: 'output', input: out.name, before: null, after: entry.defaultValue || entry.type });
+    }
+  }
+
   validateFinalStepPlan(beforeDefinition, actionInserts, actionUpdates, actionDeletes, flowLogicInserts, flowLogicUpdates, flowLogicDeletes);
-  if (triggerUpdates.length === 0 && actionUpdates.length === 0 && actionInserts.length === 0 && actionDeletes.length === 0 && flowVariableInserts.length === 0 && flowLogicInserts.length === 0 && flowLogicDeletes.length === 0 && stageInserts.length === 0 && stageUpdates.length === 0) throw new Error(`Flow ${flowId} update has no supported changes`);
+  if (triggerUpdates.length === 0 && actionUpdates.length === 0 && actionInserts.length === 0 && actionDeletes.length === 0 && flowVariableInserts.length === 0 && flowLogicInserts.length === 0 && flowLogicDeletes.length === 0 && stageInserts.length === 0 && stageUpdates.length === 0 && inputInserts.length === 0 && inputUpdates.length === 0 && outputInserts.length === 0 && outputUpdates.length === 0) throw new Error(`Flow ${flowId} update has no supported changes`);
   if (options.preview) return {
     preview: true,
     flow: { id: flowId, name: target.flowName, status: lifecycle.status, active: lifecycle.active },
@@ -2947,7 +3091,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
           throw new Error(`Flow ${flowId} stage registration did not confirm ${unconfirmed.join(', ')}; those stages may already be attached to the flow. Inspect it before retrying`);
         }
       }
-      const patchQuery = buildFlowUpdateMutation({ flowId, triggerUpdates, actionUpdates, actionInserts, actionDeletes, flowVariableInserts, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, labelCacheUpdates, labelCacheInserts, stageInserts, stageUpdates });
+      const patchQuery = buildFlowUpdateMutation({ flowId, triggerUpdates, actionUpdates, actionInserts, actionDeletes, flowVariableInserts, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, labelCacheUpdates, labelCacheInserts, stageInserts, stageUpdates, inputInserts, inputUpdates, outputInserts, outputUpdates });
       const patchResponse = await mutationContext('trigger_and_actions_update', readUpdateSet, snapshots, () => sdk.request(`${instance}${GRAPHQL_ENDPOINT}`, {
         method: 'POST',
         body: JSON.stringify({ query: patchQuery, variables: {} }),

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateFlowManifest, buildFlowProperties, buildFlowPatchMutation } from '../src/flow-create.js';
+import { validateFlowManifest, validateFlowUpdateManifest, buildFlowProperties, buildFlowPatchMutation, buildFlowUpdateMutation } from '../src/flow-create.js';
 
 describe('subflow creation manifest and request shapes (#501)', () => {
   it('accepts a subflow manifest with inputs, outputs, and Assign Subflow Outputs without a trigger', () => {
@@ -45,5 +45,20 @@ describe('subflow creation manifest and request shapes (#501)', () => {
     assert.ok(!query.includes('triggerInstances'));
     assert.ok(query.includes('inputs: {insert:'));
     assert.ok(query.includes('outputs: {insert:'));
+  });
+
+  it('accepts inputs and outputs in validateFlowUpdateManifest and buildFlowUpdateMutation', () => {
+    const manifest = {
+      inputs: [{ name: 'player_two', defaultValue: 'Rock' }],
+      outputs: [{ name: 'winner', defaultValue: 'Tie' }],
+    };
+    assert.deepEqual(validateFlowUpdateManifest(manifest), manifest);
+    const query = buildFlowUpdateMutation({
+      flowId: 'sf123',
+      inputUpdates: [{ id: 'in1', name: 'player_two', defaultValue: 'Rock' }],
+      outputUpdates: [{ id: 'out1', name: 'winner', defaultValue: 'Tie' }],
+    });
+    assert.ok(query.includes('inputs: {update:'));
+    assert.ok(query.includes('outputs: {update:'));
   });
 });
