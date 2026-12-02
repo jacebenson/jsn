@@ -69,7 +69,7 @@ describe('groups show', () => {
     let styled = '';
     new OutputWriter({ format: 'styled', writer: { write: text => { styled += text; } } }).ok(app.outputCalls[0].data);
     assert.match(styled, /name:\s+Team A/, 'the terminal prints the record card');
-    assert.match(styled, /─ Essential: members \(1 loaded\) ─\n  user: Abel Tuter\n/);
+    assert.match(styled, /─ Essential: members \(1 loaded\) ─\n {2}user: Abel Tuter\n/);
     assert.match(styled, /─ Essential: roles \(0 loaded\) ─/);
     assert.strictEqual(e.members.loaded, 1);
     assert.strictEqual(e.members.records[0].user.display_value, 'Abel Tuter');
