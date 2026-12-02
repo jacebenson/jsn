@@ -147,6 +147,7 @@ test('a tab, table, field, filter or component that does not check out is refuse
   many.par_dashboard_widget = Array.from({ length: 501 }, (_, n) => ({ ...many.par_dashboard_widget[0], sys_id: id(1000 + n) }));
   for (const [options, extra, message] of [
     [{}, { dashboard: 'Nope' }, /not found/],
+    [{}, { dashboard: 'Service' }, /No dashboard is named "Service"; the nearest is "Service desk"/],
     [{}, { tab: 'Closed' }, /No tab "Closed"; the dashboard's tabs: "Open work"/],
     [{ rows: twoTabs }, {}, /Name the tab with --tab/],
     [{ rows: board({ layout: '{"bad":' }) }, {}, /layout of tab "Open work" is not a JSON list/],
@@ -165,6 +166,19 @@ test('a tab, table, field, filter or component that does not check out is refuse
     await assert.rejects(handler({ app, ...argv({ yes: true, ...extra }) }), message, JSON.stringify(extra));
     assert.deepEqual(writes(calls), [], JSON.stringify(extra));
     assert.equal(app.lastOk, undefined);
+  }
+});
+
+test('a verified write context in another scope is refused before any write; the same scope, by sys_id, passes', async () => {
+  for (const [scope, ok] of [[id(88), false], [id(89), true]]) {
+    const rows = board();
+    rows.par_dashboard[0].sys_scope = id(89);
+    const { calls, app } = fixture({ rows });
+    app.mutationContext = { verified: true, application_id: scope };
+    const run = handler({ app, ...argv({ yes: true, ...(ok ? { dashboard: DASH } : {}) }) });
+    if (ok) { await run; assert.equal(app.lastOk.data.added, true); continue; }
+    await assert.rejects(run, /Dashboard scope is unknown or differs/);
+    assert.deepEqual(writes(calls), []);
   }
 });
 

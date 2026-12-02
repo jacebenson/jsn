@@ -507,8 +507,9 @@ already written and exits nonzero.
 `add-widget` places one widget below the lowest widget on a tab: a `score`
 (COUNT, or SUM, AVG, MIN or MAX of a number `--field`), a `bar` or `donut`
 grouped by `--group-by`, or a `list` of `--columns`, over `--table` with an
-optional `--filter`. The tab, table, fields and filter are checked before
-anything is written. It writes the widget row and adds the widget to the tab
+optional `--filter`. It takes the dashboard's exact name or sys_id, never a
+partial name. The tab, table, fields and filter are checked before anything is
+written. It writes the widget row and adds the widget to the tab
 canvas's `layout` copy, then reads both back; a failed layout update names the
 widget row it left behind.
 

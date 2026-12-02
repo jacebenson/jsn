@@ -2,6 +2,7 @@ import { errAPI, errUsage, errUsageHint } from './errors.js';
 import { showDashboard, decodeWidgetProps } from './dashboards.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
 import { assertWriteQuery } from './query-validate.js';
+import { assertMutationScope } from './intended-context.js';
 
 // Writes for `jsn dashboards`. Everything is read and checked before the first write; a write
 // that cannot be confirmed afterwards exits nonzero and names what was written.
@@ -114,6 +115,10 @@ export async function planWidget(app, argv) {
 
   // The dashboard, its tab and the canvas the widget goes on; every widget is read to place it.
   const board = await showDashboard(sdk, argv.dashboard, { widgets: widgetLimit });
+  // show falls back to the one name containing the text; a write takes only the exact name or sys_id.
+  if (!isSysId(argv.dashboard) && board.dashboard.name.toLowerCase() !== String(argv.dashboard).trim().toLowerCase()) throw errUsageHint(`No dashboard is named "${argv.dashboard}"; the nearest is "${board.dashboard.name}". ${NOTHING}`, `Use its name or sys_id: jsn dashboards add-widget ${board.dashboard.sys_id} ...`);
+  // The layout update lands in the dashboard's scope, so it must be the verified one.
+  assertMutationScope(app.mutationContext, board.dashboard.scope?.sys_id, 'Dashboard');
   if (board.pagination.has_more) throw errUsage(`Dashboard ${board.dashboard.sys_id} has more than ${widgetLimit} widgets; add-widget cannot place one. ${NOTHING}`);
   const named = argv.tab === undefined ? board.tabs : board.tabs.filter(tab => tab.name.toLowerCase() === String(argv.tab).trim().toLowerCase());
   if (named.length !== 1) {
