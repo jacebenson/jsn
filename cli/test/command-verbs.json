@@ -283,6 +283,9 @@
     "queue": {
       "why": "list reads one table's newest page and show reads one record; neither aggregates a backlog over a window, so queue names the read that answers how much is stuck and for how long."
     },
+    "reconcile": {
+      "why": "cmdb reconcile writes CIs through ServiceNow's Identification and Reconciliation Engine (IRE), matching payloads to existing CIs and applying reconciliation rules; create and update bypass IRE and risk duplicate CIs or violating authoritative source precedence."
+    },
     "references": {
       "why": "records references lists every record that holds one record's sys_id; related would suggest the form's configured related lists, which miss conditions, properties and document ID fields, and usage would suggest the platform's dependency views of application files."
     },
@@ -334,7 +337,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 507,
+    "total": 508,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -357,7 +360,7 @@
       "changes": 5,
       "choices": 4,
       "clientscripts": 5,
-      "cmdb": 4,
+      "cmdb": 5,
       "codesearch": 1,
       "columns": 6,
       "compare": 0,
