@@ -185,7 +185,7 @@ It reports four lists:
 |---|---|
 | `adds` | Packaged records the instance does not hold, including the `sys_app` row the package mints |
 | `changes` | Packaged records the instance holds with at least one field that differs, field by field |
-| `deletes` | Records the package explicitly tombstones. Record format v1 has no tombstone, so this is empty today |
+| `deletes` | Records the package explicitly tombstones. The package backend refuses tombstones at build and deploy time (see below) |
 | `unmanaged` | Records in the app's scope, on a table the package writes, that the package does not carry |
 
 A change is decided by comparing the values the package carries with the values
@@ -297,6 +297,23 @@ table and record and suggesting `--schema` or `sys_dictionary` read access.
 Without `--schema` or `--check-schema`, `jsn app build` behaves as before and
 says so in its output: `schema: not checked (fully offline build: record fields
 were not validated)`.
+
+## Deleting records
+
+ServiceNow's app package installer ignores `action="DELETE"` members in
+`/update/*.xml`: the upload succeeds, the tracker reports success, and the row
+remains on the instance. Because of that, the package backend refuses any
+project that contains a tombstone (`records/<table>/<slug>.deleted.json`) at
+both `jsn app build --backend package` and `jsn app deploy` time, before any
+archive is written or uploaded.
+
+To remove a record on the instance, use one of two paths:
+
+- Ship the deletion through the update-set backend (`jsn app build --backend update-set`),
+  then import, preview, and commit the update set on the target instance.
+- Delete the record directly on the instance with
+  `jsn records delete --table <table> --sys-id <sys_id>` and remove the local
+  tombstone file from `records/`.
 
 ## Evidence status
 

@@ -129,7 +129,7 @@ export function packageFileName(app) {
  * @param {object} project — from readAppProject()
  * @returns {string[]}
  */
-export function validatePackageTarget(project) {
+export function validatePackageTarget(project, { allowTombstones = false } = {}) {
   const errors = [];
   const app = project?.app;
   if (!app || typeof app !== 'object') {
@@ -208,6 +208,20 @@ export function validatePackageTarget(project) {
       if (childPlacement(record.table, child.table) === null) {
         errors.push(`${record.file}: child table "${child.table}" is not a known child of "${record.table}"`);
       }
+    }
+  }
+
+  // ServiceNow's app package installer ignores action="DELETE" members in
+  // /update/*.xml (#791). Refuse tombstones at package build time rather than
+  // shipping a DELETE document that silently does nothing on install.
+  if (!allowTombstones) {
+    for (const tombstone of packagedDeletes(project)) {
+      const at = tombstone.file ?? `records/${tombstone.table}/${tombstone.slug ?? tombstone.sys_id}.deleted.json`;
+      errors.push(`${at}: the package backend cannot delete ${tombstone.table}/${tombstone.sys_id} `
+        + '(ServiceNow\'s app package installer ignores action="DELETE" members). '
+        + 'Use the update-set backend (jsn app build --backend update-set) to ship deletes, '
+        + `or delete the record on the instance (jsn records delete --table ${tombstone.table} --sys-id ${tombstone.sys_id}) `
+        + 'and remove the local tombstone file');
     }
   }
 
