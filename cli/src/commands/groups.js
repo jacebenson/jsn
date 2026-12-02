@@ -1,7 +1,13 @@
 import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList } from '../helpers.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { detailCount } from './_detail-count.js';
+import { enrichEssentialRecords } from '../essential-records.js';
 import { deferredFamilyDefinition } from '../command-families.js';
+
+const GROUP_CHILDREN = [
+  { name: 'members', table: 'sys_user_grmember', foreignKey: 'group', orderBy: 'user', columns: ['user'] },
+  { name: 'roles', table: 'sys_group_has_role', foreignKey: 'group', orderBy: 'role', columns: ['role', 'inherits'] },
+];
 
 export function groupsCmd(wrap) {
   return {
@@ -69,7 +75,8 @@ export function groupsCmd(wrap) {
         .command({
           command: 'show <name>',
           aliases: ['get'],
-          describe: 'Show a group by name or sys_id',
+          describe: 'Show a group by name or sys_id, with its members and roles',
+          builder: (y) => y.option('essential', { type: 'boolean', default: true, describe: 'Read the first 100 members and roles; --no-essential shows the group alone' }),
           handler: wrap(async (argv, app) => {
             const id = argv.name;
             assertSafeExactMatch(id);
@@ -82,6 +89,9 @@ export function groupsCmd(wrap) {
             if (records.length === 0) {
               throw new Error(`Group not found: ${id}`);
             }
+            if (argv.essential !== false) await enrichEssentialRecords(records[0], { sdk: app.sdk, relationships: GROUP_CHILDREN,
+              profileName: app.session?.profileName, instance: app.getEffectiveInstance?.() });
+            records[0]._context = { instance_url: app.getEffectiveInstance(), table: 'sys_user_group' };
             app.ok(records[0], { summary: `Group ${id}` });
           }),
         })
@@ -166,7 +176,7 @@ export function groupsCmd(wrap) {
       console.log('');
       console.log('Available subcommands:');
       console.log('  list                  List groups');
-      console.log('  show <name or sys_id>  Show a group');
+      console.log('  show <name or sys_id>  Show a group with its members and roles');
       console.log('  create                Create a new group');
       console.log('  update <identifier>   Update a group');
       console.log('  delete <identifier>   Delete a group');

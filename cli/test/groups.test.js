@@ -47,6 +47,51 @@ describe('Groups handlers', () => {
   });
 });
 
+describe('groups show', () => {
+  const group = { sys_id: { value: 'g1', display_value: 'g1' }, name: { value: 'Team A', display_value: 'Team A' } };
+  const run = (argv, list) => {
+    const calls = [];
+    const app = makeApp({ sdk: { list: async (table, params) => { calls.push([table, Object.fromEntries(params)]); return list(table); } } });
+    return { app, calls, done: findHandler(groupsCmd(wrapHandler), 'show')({ app, _: ['groups', 'show'], ...argv }) };
+  };
+
+  it('reads members and roles by the raw group sys_id, bounded at 100, under _essential', async () => {
+    const { app, calls, done } = run({ name: 'Team A' }, table => table === 'sys_user_group' ? [structuredClone(group)]
+      : table === 'sys_user_grmember' ? [{ sys_id: 'm1', user: { value: 'u1', display_value: 'Abel Tuter' } }] : []);
+    await done;
+    assert.deepStrictEqual(calls.slice(1).map(([table, p]) => [table, p.sysparm_query, p.sysparm_limit, p.sysparm_fields]), [
+      ['sys_user_grmember', 'group=g1^ORDERBYuser', '101', 'sys_id,user'],
+      ['sys_group_has_role', 'group=g1^ORDERBYrole', '101', 'sys_id,role,inherits'],
+    ]);
+    const { _essential: e, _context } = app.outputCalls[0].data;
+    assert.strictEqual(_context.table, 'sys_user_group', 'the table stamp lets the terminal print the record card');
+    assert.strictEqual(e.members.loaded, 1);
+    assert.strictEqual(e.members.records[0].user.display_value, 'Abel Tuter');
+    assert.strictEqual(e.roles.status, 'loaded');
+    assert.strictEqual(e.roles.loaded, 0);
+    assert.match(e.roles.visibility, /ACLs/);
+  });
+
+  it('marks a denied child read unavailable and still shows the group', async () => {
+    const { app, done } = run({ name: 'Team A' }, table => {
+      if (table === 'sys_group_has_role') throw Object.assign(new Error('denied'), { status: 403 });
+      return table === 'sys_user_group' ? [structuredClone(group)] : [];
+    });
+    await done;
+    const { data } = app.outputCalls[0];
+    assert.strictEqual(data.name.value, 'Team A');
+    assert.strictEqual(data._essential.members.status, 'loaded');
+    assert.deepStrictEqual([data._essential.roles.status, data._essential.roles.error.code], ['unavailable', 'forbidden']);
+  });
+
+  it('--no-essential reads the group alone', async () => {
+    const { app, calls, done } = run({ name: 'Team A', essential: false }, () => [structuredClone(group)]);
+    await done;
+    assert.deepStrictEqual(calls.map(([table]) => table), ['sys_user_group']);
+    assert.strictEqual(app.outputCalls[0].data._essential, undefined);
+  });
+});
+
 describe('groups delete', () => {
   const run = (sdk, argv) => {
     const app = makeApp({ sdk });
