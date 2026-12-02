@@ -1,6 +1,6 @@
 import { collectCapabilities, declareCapabilities, queryTable } from '../capabilities.js';
 
-declareCapabilities('discover', { noInstance: true, skipDailyChecks: true });
+declareCapabilities('find', { noInstance: true, skipDailyChecks: true });
 
 // The live registrations supply names, descriptions, aliases, actions, and
 // factory configuration. No separate inventory of table commands lives here.
@@ -155,7 +155,8 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
 
 export function discoverCmd(wrap, getRegistry) {
   return {
-    command: 'discover [query..]',
+    command: 'find [query..]',
+    aliases: ['which', 'command'],
     describe: 'Find commands by words in their names, aliases, descriptions, or configured table',
     summary: 'Find commands by task word or table',
     builder: y => y
@@ -165,7 +166,7 @@ export function discoverCmd(wrap, getRegistry) {
         'Choose by intent:',
         '  Cross-table tasks: jsn records list --table task --query "active=true" --json',
         '  Custom tables: jsn records list --table x_example_record --limit 5 --json',
-        '  Table-specific defaults and views: jsn discover --table incident',
+        '  Table-specific defaults and views: jsn find --table incident',
         '  Rich request views (attachments and variables): jsn requests show --help',
         '  Raw endpoints when needed: jsn rest --help',
         'Generic records supports any accessible table; specialized commands provide configured defaults and table-specific behavior.',
@@ -196,7 +197,7 @@ export function discoverCmd(wrap, getRegistry) {
       ]));
       if (!lines.length) lines.push('No registered matches. Try fewer words or use generic records for any accessible table: jsn records list --help');
       app.ok({ commands, results, _formatted: lines.join('\n') }, {
-        summary: `${results.length} ranked suggestion(s); ${commands.length} legacy matching command(s). Use jsn discover --help for guidance by intent.`,
+        summary: `${results.length} ranked suggestion(s); ${commands.length} legacy matching command(s). Use jsn find --help for guidance by intent.`,
       });
     }),
   };

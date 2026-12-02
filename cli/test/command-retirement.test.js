@@ -21,7 +21,7 @@ test('help, aliases and machine discovery remain available without shell complet
     assert.match(result.stdout, /Usage:|jsn/);
     assert.doesNotMatch(result.stdout, /\bcompletion\b/);
   }
-  const result = run(['discover', '--json']);
+  const result = run(['find', '--json']);
   assert.equal(result.status, 0, result.stderr);
   const commands = JSON.parse(result.stdout).data.commands;
   assert.ok(commands.some(command => command.name === 'records'));

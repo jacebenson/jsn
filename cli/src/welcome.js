@@ -300,6 +300,7 @@ export function maybeShowHome({ argv = {}, requestedFormat = '', cfg = {}, env =
   const profile = selected && cfg.profiles?.[selected] ? selected : undefined;
   const steps = profile ? [
     { command: 'jsn incidents list', detail: 'browse incidents' },
+    { command: 'jsn find <word>', detail: 'find commands by task word or table' },
     { command: 'jsn setup', detail: 'manage connections' },
     { command: 'jsn --help', detail: 'every command and flag' },
   ] : STEPS;
