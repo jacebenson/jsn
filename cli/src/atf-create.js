@@ -62,6 +62,7 @@ export function normalizeAtfDefinition(input, { name, baseDir = process.cwd() } 
   if (typeof testName !== 'string' || !testName.trim()) throw errUsage(`Give the test a name: "name" in the definition, or --name. ${NOTHING}`);
   assertRef(testName, 'The test name');
   const steps = Array.isArray(source.steps?.records) ? source.steps.records : source.steps;
+  if (source.steps?.has_more === true || source.input_values?.has_more === true) throw errUsage(`This atf steps output says more ${source.steps?.has_more === true ? 'steps' : 'input values'} exist than it read, so a copy would be missing them. ${NOTHING}`);
   if (!Array.isArray(steps) || !steps.length) throw errUsage(`The definition needs at least one step in "steps". ${NOTHING}`);
   if (steps.length > STEP_LIMIT) throw errUsage(`A test can be created with at most ${STEP_LIMIT} steps; this one has ${steps.length}. ${NOTHING}`);
   return {

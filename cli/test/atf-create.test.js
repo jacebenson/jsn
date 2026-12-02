@@ -135,6 +135,8 @@ describe('atf create definition', () => {
     ['no steps', { name: 'T', steps: [] }, /at least one step/],
     ['a step with no step config', { name: 'T', steps: [{ inputs: {} }] }, /step 1 .*step_config/],
     ['an input atf steps cut short', { name: 'T', steps: [{ step_config: SCRIPT, inputs: [{ name: 'script', value: 'x', truncated: true }] }] }, /--full/],
+    ['atf steps output with more steps than it read', { name: 'T', steps: { has_more: true, records: [{ step_config: SCRIPT }] } }, /more steps exist/],
+    ['atf steps output with more input values than it read', { name: 'T', input_values: { has_more: true }, steps: { has_more: false, records: [{ step_config: SCRIPT }] } }, /more input values exist/],
     ['an input named twice', { name: 'T', steps: [{ step_config: SCRIPT, inputs: [{ name: 'script', value: 'a' }, { name: 'script', value: 'b' }] }] }, /twice/],
     ['an object value', { name: 'T', steps: [{ step_config: SCRIPT, inputs: { script: { code: 'x' } } }] }, /string/],
     ['more than 200 steps', { name: 'T', steps: Array.from({ length: 201 }, () => ({ step_config: SCRIPT })) }, /200/],
