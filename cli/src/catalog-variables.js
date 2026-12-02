@@ -27,13 +27,14 @@ async function read(sdk, table, query, limit) {
 
 function variableRecord(row) {
   const type = number(row.type), reference = raw(row.reference), listTable = raw(row.list_table), lookupTable = raw(row.lookup_table);
-  const kind = raw(row.use_reference_qualifier) || 'simple';
-  const qualifier = !(reference || listTable) ? '' : kind === 'advanced' ? raw(row.reference_qual) : kind === 'dynamic' ? text(row.dynamic_ref_qual) : raw(row.reference_qual_condition);
+  // Only a reference variable chooses simple, dynamic or advanced; list collectors and lookups keep theirs in reference_qual.
+  const kind = type === 8 ? raw(row.use_reference_qualifier) || 'simple' : '';
+  const qualifier = kind === 'advanced' ? raw(row.reference_qual) : kind === 'dynamic' ? text(row.dynamic_ref_qual) : kind ? raw(row.reference_qual_condition) : listTable || lookupTable ? raw(row.reference_qual) : '';
   return {
     sys_id: raw(row.sys_id), name: raw(row.name), question: text(row.question_text), type, friendly_type: TYPE_NAMES[type] ?? null,
     order: number(row.order), mandatory: raw(row.mandatory) === 'true', active: raw(row.active) === 'true',
     ...(reference ? { reference } : {}), ...(listTable ? { list_table: listTable } : {}), ...(lookupTable ? { lookup_table: lookupTable } : {}),
-    ...(qualifier ? { reference_qualifier: qualifier, reference_qualifier_type: kind } : {}),
+    ...(qualifier ? { reference_qualifier: qualifier, ...(kind ? { reference_qualifier_type: kind } : {}) } : {}),
     // A select box can take its choices from a table field's sys_choice rows instead of question_choice.
     ...(raw(row.choice_table) ? { choice_table: raw(row.choice_table), choice_field: raw(row.choice_field) } : {}),
   };
@@ -84,7 +85,7 @@ function variableLines(v) {
   const flags = [v.friendly_type || String(v.type ?? '?'), v.mandatory ? 'mandatory' : '', v.active ? '' : 'inactive'].filter(Boolean).join(', ');
   const lines = [`  ${String(v.order ?? '').padStart(5)}  ${v.name}  ${flags}  ${v.question}`];
   const table = v.reference || v.list_table || v.lookup_table;
-  if (table) lines.push(`           reference: ${table}${v.reference_qualifier ? ` where ${v.reference_qualifier}${v.reference_qualifier_type === 'simple' ? '' : ` (${v.reference_qualifier_type})`}` : ''}`);
+  if (table) lines.push(`           reference: ${table}${v.reference_qualifier ? ` where ${v.reference_qualifier}${!v.reference_qualifier_type || v.reference_qualifier_type === 'simple' ? '' : ` (${v.reference_qualifier_type})`}` : ''}`);
   if (v.choice_table) lines.push(`           choices from: ${v.choice_table}.${v.choice_field}`);
   if (v.choices?.length) lines.push(`           choices: ${v.choices.map(c => `${c.value} (${c.label}${c.inactive ? ', inactive' : ''})`).join(', ')}`);
   return lines;
@@ -105,8 +106,8 @@ export function formatCatalogVariables(data) {
   const more = [
     data.variables.has_more && `More variables exist on the item than the ${data.variables.count} read.`,
     data.variable_sets.has_more && `More variable sets are attached than the ${data.variable_sets.count} read.`,
-    data.set_variables.has_more && `More set variables exist than the ${data.set_variables.count} read; later sets may show fewer.`,
-    data.choices.has_more && `More choices exist than the ${data.choices.count} read; later questions may show fewer.`,
+    data.set_variables.has_more && `More set variables exist than the ${data.set_variables.count} read; any set may show fewer.`,
+    data.choices.has_more && `More choices exist than the ${data.choices.count} read; any question may show fewer.`,
   ].filter(Boolean);
   if (more.length) lines.push('', ...more);
   return lines.join('\n');

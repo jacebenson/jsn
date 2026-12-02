@@ -28,6 +28,8 @@ const tables = {
     variable(10, own, 'model', 5, 100, { mandatory: field('true') }),
     variable(11, own, 'owner', 8, 200, { reference: field('sys_user', 'User'), reference_qual_condition: field('active=true') }),
     variable(12, own, 'notes', 2, 300, { active: field('false'), reference_qual_condition: field('ignored=because_not_a_reference') }),
+    variable(13, own, 'watchers', 21, 400, { list_table: field('sys_user'), reference_qual: field('active=true^vip=true') }),
+    variable(14, own, 'template', 18, 500, { lookup_table: field('sys_template'), use_reference_qualifier: field('advanced'), reference_qual: field('javascript:pick()') }),
     variable(40, inSet(30), 'cost_center', 6, 100),
     variable(41, inSet(31), 'device', 3, 100),
     variable(42, inSet(31), 'location', 8, 200, { reference: field('cmn_location'), use_reference_qualifier: field('advanced'), reference_qual: field('javascript:new LocFilter().get()') }),
@@ -80,13 +82,15 @@ test('lists the item\'s own variables and each attached set\'s, with choices, jo
   assert.equal(sdk.calls[2].params.get('sysparm_fields'), 'sys_id,sc_cat_item,variable_set,variable_set.title,variable_set.internal_name,variable_set.type,order');
   assert.equal(sdk.calls[4].params.get('sysparm_fields'), 'sys_id,question,value,text,order,inactive');
   assert.deepEqual(data.item, { table: 'sc_cat_item', sys_id: id(1), name: 'Laptop request' });
-  assert.equal(data.count, 7);
-  assert.deepEqual([data.variables.count, data.variables.has_more], [3, false]);
+  assert.equal(data.count, 9);
+  assert.deepEqual([data.variables.count, data.variables.has_more], [5, false]);
   assert.deepEqual(data.variables.records[0], { sys_id: id(10), name: 'model', question: 'model question', type: 5, friendly_type: 'select_box', order: 100, mandatory: true, active: true,
     choices: [{ value: 'mac', label: 'MacBook', order: 100, inactive: false }, { value: 'pc', label: 'ThinkPad', order: 200, inactive: false }] });
   assert.deepEqual(data.variables.records[1], { sys_id: id(11), name: 'owner', question: 'owner question', type: 8, friendly_type: 'reference', order: 200, mandatory: false, active: true,
     reference: 'sys_user', reference_qualifier: 'active=true', reference_qualifier_type: 'simple' });
   assert.deepEqual(data.variables.records[2], { sys_id: id(12), name: 'notes', question: 'notes question', type: 2, friendly_type: 'multi_line_text', order: 300, mandatory: false, active: false });
+  assert.deepEqual(data.variables.records.slice(3).map(v => [v.name, v.friendly_type, v.list_table ?? v.lookup_table, v.reference_qualifier, v.reference_qualifier_type]), [
+    ['watchers', 'list_collector', 'sys_user', 'active=true^vip=true', undefined], ['template', 'lookup_select_box', 'sys_template', 'javascript:pick()', undefined]]);
   assert.deepEqual(data.variable_sets.records.map(set => [set.sys_id, set.title, set.internal_name, set.type, set.multi_row, set.order, set.variables.map(v => v.name)]), [
     [id(30), 'Standard questions', 'standard_questions', 'one_to_one', false, 400, ['cost_center']],
     [id(31), 'Devices', 'devices', 'one_to_many', true, 500, ['device', 'location', 'quantity']],
@@ -96,7 +100,7 @@ test('lists the item\'s own variables and each attached set\'s, with choices, jo
   assert.deepEqual([data.variable_sets.records[1].variables[1].reference_qualifier, data.variable_sets.records[1].variables[1].reference_qualifier_type], ['javascript:new LocFilter().get()', 'advanced']);
   assert.deepEqual([data.variable_sets.has_more, data.set_variables, data.choices], [false, { table: 'item_option_new', count: 4, has_more: false }, { table: 'question_choice', count: 4, has_more: false }]);
   const human = formatCatalogVariables(data);
-  assert.match(human, /^Laptop request\nsc_cat_item 0+1\n\nVariables \(3\):\n {4}100 {2}model {2}select_box, mandatory {2}model question\n {11}choices: mac \(MacBook\), pc \(ThinkPad\)\n {4}200 {2}owner {2}reference {2}owner question\n {11}reference: sys_user where active=true\n {4}300 {2}notes {2}multi_line_text, inactive {2}notes question\n/);
+  assert.match(human, /^Laptop request\nsc_cat_item 0+1\n\nVariables \(5\):\n {4}100 {2}model {2}select_box, mandatory {2}model question\n {11}choices: mac \(MacBook\), pc \(ThinkPad\)\n {4}200 {2}owner {2}reference {2}owner question\n {11}reference: sys_user where active=true\n {4}300 {2}notes {2}multi_line_text, inactive {2}notes question\n {4}400 {2}watchers {2}list_collector {2}watchers question\n {11}reference: sys_user where active=true\^vip=true\n {4}500 {2}template {2}lookup_select_box {2}template question\n {11}reference: sys_template where javascript:pick\(\)\n\n/);
   assert.match(human, /\n\nVariable set Standard questions \(standard_questions, single-row, order 400\):\n {4}100 {2}cost_center {2}single_line_text {2}cost_center question\n\nVariable set Devices \(devices, multi-row, order 500\):\n {4}100 {2}device {2}multiple_choice {2}device question\n {11}choices: phone \(Phone\), tablet \(Tablet, inactive\)\n {4}200 {2}location {2}reference {2}location question\n {11}reference: cmn_location where javascript:new LocFilter\(\)\.get\(\) \(advanced\)\n {4}300 {2}quantity {2}select_box {2}quantity question\n {11}choices from: sc_cart_item\.quantity$/);
 });
 
@@ -124,8 +128,8 @@ test('long reads say more exist', async () => {
   assert.deepEqual([full.choices.count, full.choices.has_more], [1000, true]);
   const human = formatCatalogVariables({ ...wide, choices: full.choices });
   assert.match(human, /More variable sets are attached than the 50 read\./);
-  assert.match(human, /More set variables exist than the 1000 read; later sets may show fewer\./);
-  assert.match(human, /More choices exist than the 1000 read; later questions may show fewer\./);
+  assert.match(human, /More set variables exist than the 1000 read; any set may show fewer\./);
+  assert.match(human, /More choices exist than the 1000 read; any question may show fewer\./);
 });
 
 test('rows of another record, denied and malformed replies are errors, never an empty list', async () => {
@@ -171,7 +175,7 @@ test('real CLI lists variables on a read-only profile, and rejects bad input bef
   try {
     const envelope = JSON.parse((await run(['catalogitems', 'variables', 'Laptop request', '--json'])).stdout);
     assert.equal(envelope.ok, true);
-    assert.deepEqual(envelope.data.variables.records.map(v => v.name), ['model', 'owner', 'notes']);
+    assert.deepEqual(envelope.data.variables.records.map(v => v.name), ['model', 'owner', 'notes', 'watchers', 'template']);
     const human = await run(['catalogitems', 'variables', id(1), '--format', 'styled']);
     assert.match(human.stdout, /Variable set Devices \(devices, multi-row, order 500\):/);
     const get = await run(['catalogitems', 'variables', id(1), '--get', 'data.variable_sets.records.1.variables.0.choices.1.value']);
