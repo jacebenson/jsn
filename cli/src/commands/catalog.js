@@ -4,6 +4,7 @@ import { catalogOrderCommands } from './catalog-order.js';
 import { resolveSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { errUsage, errNotFoundHint } from '../errors.js';
 import { enrichCatalogItem, buildCatalogFormatted } from './catalog/enrich.js';
+import { readCatalogVariables, formatCatalogVariables } from '../catalog-variables.js';
 
 export function catalogCmd(wrap) {
   return {
@@ -154,6 +155,18 @@ export function catalogCmd(wrap) {
             const id = unwrapSysId(item);
             if (!id) throw errUsage('The matched record has no readable sys_id; check field ACLs before retrying.');
             await showItem(app, id, item);
+          }),
+        })
+        .command({
+          command: 'variables <item>',
+          describe: 'List every variable on an item, its variable sets\' too, with type, order, reference and choices',
+          builder: (y) => y.strict()
+            .positional('item', { describe: 'Catalog item sys_id or exact name', type: 'string' }),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const data = await readCatalogVariables(app.sdk, argv.item);
+            Object.defineProperty(data, '_formatted', { value: formatCatalogVariables(data), enumerable: false });
+            app.ok(data, { summary: `${data.item.name}: ${data.count} variable(s), ${data.variable_sets.count} variable set(s)` });
           }),
         });
     },

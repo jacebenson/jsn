@@ -333,6 +333,9 @@
     "userroles": {
       "why": "userroles writes direct sys_user_has_role rows for chosen users; users roles only reads them, and grouproles grants through a group, which reaches every member rather than one user."
     },
+    "variables": {
+      "why": "variables names a catalog item's item_option_new rows the way steps names an ATF test's steps. show prints what a requester answers through the catalog API, which leaves out inactive questions, layout entries, choices, reference qualifiers and the variable set each question comes from; list lists items, not their questions."
+    },
     "why": {
       "why": "why explains the per-record cause for one artifact - why a scheduled job did not run, why an email was ignored, why a flow, field or column did not apply, why a notification was not sent. show prints the configuration record, status reports across records without testing one, and inspect reads history rather than explaining cause."
     },
@@ -342,7 +345,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 517,
+    "total": 518,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -359,7 +362,7 @@
       "auth": 7,
       "b4rules": 5,
       "cases": 4,
-      "catalogitems": 5,
+      "catalogitems": 6,
       "catalogscripts": 5,
       "cataloguipolicies": 5,
       "changes": 5,
