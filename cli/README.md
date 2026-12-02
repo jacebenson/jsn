@@ -578,6 +578,7 @@ jsn atf results <result_sys_id> --logs
 jsn atf steps "<test name>" --full
 jsn atf create --data-file login-test.json --dry-run
 jsn atf steps "<test name>" --full --json > copy.json && jsn atf create --data-file copy.json --name "<new name>" --suite "<suite>"
+jsn atf suites create "Smoke" --test "<test name>" --test <test_sys_id> --dry-run
 ```
 
 `atf run` and `run-suite` wait for the result by default and exit 1 when the
@@ -615,6 +616,14 @@ no default left out; `--dry-run` stops there. The test, its steps (numbered in
 the order given) and their inputs are written in the selected scope and update
 set, as the step form saves them, and then read back; `--suite` also adds it to
 a suite. A failure part way reports the test and the steps it made, and exits 1.
+
+`atf suites create <name>` makes a `sys_atf_test_suite` and adds each `--test`
+(sys_id or exact name) to it in the order given, as member rows with order 100,
+200 and so on. It refuses a suite name already in use, a test it cannot find or
+that two tests share, and the same test given twice, with nothing written;
+`--dry-run` stops there. The suite is written in the selected scope and update
+set and read back with its members. A failure part way reports the suite and
+the tests it added, and exits 1.
 
 ## Work safely
 

@@ -1,4 +1,5 @@
 // `jsn atf create`: author an ATF test, its steps in order and each step's inputs.
+// `jsn atf suites create` (at the end) makes a suite and adds tests to it in order.
 //
 // The definition is the shape `atf steps` prints, so a test read with it can be
 // made again. Step configs, input names and mandatory inputs are checked against
@@ -248,6 +249,80 @@ export function formatCreateResult(data) {
   if (data.suite) out.push('', data.suite.member ? `In suite ${data.suite.name} (${data.suite.member})` : `Not added to suite ${data.suite.name}`);
   if (data.failure) out.push('', `Failed at ${data.failure.stage}${data.failure.index >= 0 ? ` ${data.failure.index + 1}` : ''}: ${data.failure.error || 'the insert returned no sys_id'}`);
   if (data.failure && data.test.sys_id) out.push(`The test ${data.test.sys_id} is left with ${data.steps.count} of ${data.steps.planned} step(s); delete it or add the rest.`);
+  for (const mismatch of data.mismatches) out.push(`Readback: ${mismatch}`);
+  return out.join('\n');
+}
+
+// `jsn atf suites create`: a suite and its member rows, through the Table API.
+const SUITE_TEST_LIMIT = 200;
+
+/** Read-only: the suite name is free and every test resolves to exactly one record. */
+export async function planSuiteCreate(sdk, { name, tests = [] }) {
+  const suite = text(name).trim();
+  if (!suite) throw errUsage(`The suite needs a name. ${NOTHING}`);
+  assertRef(suite, 'The suite name');
+  if (tests.length > SUITE_TEST_LIMIT) throw errUsage(`At most ${SUITE_TEST_LIMIT} tests can be added at once; ${tests.length} were given. ${NOTHING}`);
+  tests.forEach(ref => assertRef(ref, '--test'));
+  const existing = (await read(sdk, 'sys_atf_test_suite', `name=${suite}`, 'sys_id,name', 2)).filter(row => raw(row.name).toLowerCase() === suite.toLowerCase());
+  if (existing.length) throw errUsage(`An ATF suite named ${suite} already exists (${existing.map(row => raw(row.sys_id)).join(', ')}). ${NOTHING}`);
+  const resolved = [];
+  for (const ref of tests) {
+    const test = await resolveOne(sdk, 'sys_atf_test', ref, 'ATF test');
+    if (resolved.some(seen => seen.sys_id === test.sys_id)) throw errUsage(`Test ${test.name} (${test.sys_id}) is given more than once. ${NOTHING}`);
+    resolved.push({ ...test, order: (resolved.length + 1) * 100 });
+  }
+  return { suite: { name: suite }, tests: resolved };
+}
+
+/** Inserts the suite, then one member row per test, stopping at the first failure; then reads them back. */
+export async function executeSuiteCreate(sdk, plan) {
+  let failure = null;
+  const members = [];
+  const insert = async (stage, index, table, data) => {
+    try {
+      const made = raw((await sdk.create(table, data))?.sys_id);
+      if (!made) failure = { stage, index, error: '' };
+      return made;
+    } catch (error) { failure = { stage, index, error: error.message }; return ''; }
+  };
+  const suite = await insert('suite', -1, 'sys_atf_test_suite', { name: plan.suite.name, active: 'true' });
+  for (const [index, test] of plan.tests.entries()) {
+    if (failure) break;
+    const member = await insert('test', index, 'sys_atf_test_suite_test', { test_suite: suite, test: test.sys_id, order: String(test.order) });
+    if (member) members.push(member);
+  }
+  const mismatches = [];
+  let rows = [];
+  if (suite) {
+    try {
+      const [row] = await read(sdk, 'sys_atf_test_suite', `sys_id=${suite}`, 'sys_id,name', 1);
+      if (raw(row?.name) !== plan.suite.name) mismatches.push(`suite ${suite} does not read back as ${plan.suite.name}`);
+      rows = await read(sdk, 'sys_atf_test_suite_test', `test_suite=${suite}^ORDERBYorder`, 'sys_id,test,order', SUITE_TEST_LIMIT + 1);
+      const got = rows.map(member => `${raw(member.test)}@${raw(member.order)}`).join(', ');
+      const want = plan.tests.slice(0, members.length).map(test => `${test.sys_id}@${test.order}`).join(', ');
+      if (got !== want) mismatches.push(`the suite's tests read back as [${got}], not [${want}]`);
+    } catch (error) { mismatches.push(`the readback failed: ${error.message}`); }
+  }
+  return {
+    suite: { sys_id: suite, name: plan.suite.name },
+    tests: { count: members.length, planned: plan.tests.length, members: rows.map(member => ({ sys_id: raw(member.sys_id), test: raw(member.test), order: raw(member.order) })) },
+    failure,
+    mismatches,
+    writes_performed: Boolean(suite),
+    verified: Boolean(suite) && !failure && !mismatches.length,
+  };
+}
+
+export function formatSuitePlan(plan) {
+  return [`Create preview: suite ${plan.suite.name}`, '', `Tests (${plan.tests.length}):`,
+    ...plan.tests.map(test => `  ${String(test.order).padStart(4)}  ${test.name}  ${test.sys_id}`), '', 'Nothing has been written.'].join('\n');
+}
+
+export function formatSuiteResult(data) {
+  const out = [];
+  if (data.suite.sys_id) out.push(data.suite.name, `sys_atf_test_suite ${data.suite.sys_id}`, '', ...data.tests.members.map(member => `  ${member.order.padStart(4)}  ${member.test}  ${member.sys_id}`));
+  if (data.failure) out.push('', `Failed at ${data.failure.stage}${data.failure.index >= 0 ? ` ${data.failure.index + 1}` : ''}: ${data.failure.error || 'the insert returned no sys_id'}`);
+  if (data.failure && data.suite.sys_id) out.push(`The suite ${data.suite.sys_id} is left with ${data.tests.count} of ${data.tests.planned} test(s); delete it or add the rest.`);
   for (const mismatch of data.mismatches) out.push(`Readback: ${mismatch}`);
   return out.join('\n');
 }

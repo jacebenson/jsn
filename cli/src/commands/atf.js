@@ -29,7 +29,7 @@ import {
 import { AppError, CodeForbidden, errUsage, errNotFound } from '../errors.js';
 import { assertResultId, readAtfResultDetail, formatAtfResult } from '../atf-results.js';
 import { readAtfSteps, formatAtfSteps } from '../atf-steps.js';
-import { normalizeAtfDefinition, planAtfCreate, executeAtfCreate, formatCreatePlan, formatCreateResult } from '../atf-create.js';
+import { normalizeAtfDefinition, planAtfCreate, executeAtfCreate, formatCreatePlan, formatCreateResult, planSuiteCreate, executeSuiteCreate, formatSuitePlan, formatSuiteResult } from '../atf-create.js';
 
 // run/run-suite schedule tests that act on records (top-level only).
 
@@ -558,9 +558,46 @@ export function atfCmd(wrap) {
           aliases: ['ls-suite'],
           describe: 'List ATF test suites',
           builder: (y) => y
-            .option('query', { type: 'string', describe: 'Encoded query' })
-            .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns' })
-            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' }),
+            .option('query', { type: 'string', global: false, describe: 'Encoded query' })
+            .option('columns', { alias: ['c', 'fields'], type: 'string', global: false, describe: 'Comma-separated columns' })
+            .option('limit', { alias: 'l', type: 'number', default: 50, global: false, describe: 'Max records' })
+            .command({
+              command: 'create <name>',
+              describe: 'Create a suite and add tests to it in the order given',
+              builder: (p) => p.strict()
+                .positional('name', { describe: 'New suite name', type: 'string' })
+                .option('test', { type: 'array', string: true, describe: 'Test sys_id or exact name; repeat for each, in run order' })
+                .option('dry-run', { type: 'boolean', default: false, describe: 'Resolve the suite name and every test, print the plan; write nothing' })
+                .epilogue([
+                  'The suite name must be free and every test must match exactly one test; otherwise nothing is written.',
+                  'Tests run in the order given (member order 100, 200, ...). The suite is written in your selected scope and update set, then read back.',
+                  'Examples:',
+                  '  jsn atf suites create "Smoke" --test "Login works" --test "Logout works" --dry-run',
+                  '  jsn atf suites create "Smoke" --test 0a1b...  # then: jsn atf create --data-file t.json --suite "Smoke"',
+                ].join('\n')),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const plan = await planSuiteCreate(app.sdk, { name: argv.name, tests: argv.test ?? [] });
+                const context = { instance_url: app.getEffectiveInstance(), table: 'sys_atf_test_suite' };
+                if (argv.dryRun === true) {
+                  const preview = { dry_run: true, writes_performed: false, ...plan, context };
+                  Object.defineProperty(preview, '_formatted', { value: formatSuitePlan(plan), enumerable: false });
+                  return app.ok(preview, { summary: `Dry run: suite ${plan.suite.name} with ${plan.tests.length} test(s) passes the instance's checks; nothing written` });
+                }
+                const result = await executeSuiteCreate(app.sdk, plan);
+                const data = { dry_run: false, ...result, context };
+                Object.defineProperty(data, '_formatted', { value: formatSuiteResult(data), enumerable: false });
+                const id = result.suite.sys_id;
+                app.ok(data, {
+                  summary: result.verified ? `Created and read back suite ${plan.suite.name} (${id}) with ${result.tests.count} test(s)`
+                    : result.failure && id ? `Created suite ${id} with ${result.tests.count} of ${plan.tests.length} test(s), then failed at test ${result.failure.index + 1}: ${result.failure.error || 'no sys_id returned'}`
+                      : result.failure ? `Nothing was created: the suite insert failed: ${result.failure.error || 'no sys_id returned'}`
+                        : `Created suite ${id}, but the readback differs: ${result.mismatches.join('; ')}`,
+                  ...(id ? { breadcrumbs: [{ action: 'tests', cmd: `jsn atf list --suite ${id}`, description: 'List its tests' }, { action: 'run', cmd: `jsn atf run-suite ${id}`, description: 'Run it' }] } : {}),
+                });
+                if (!result.verified) process.exitCode = 1;
+              }),
+            }),
           handler: wrap(async (argv, app) => {
             const columns = argv.columns ? argv.columns.split(',') : ['name', 'description', 'sys_updated_on'];
             const picked = await interactiveList({
@@ -716,6 +753,7 @@ export function atfCmd(wrap) {
       console.log('Commands:');
       console.log('  list               List ATF tests (--suite <name> filters)');
       console.log('  suites             List ATF test suites');
+      console.log('  suites create      Create a suite and add tests to it in order');
       console.log('  run <test>         Run a test by sys_id or name (polls by default)');
       console.log('  run-suite <suite>  Run a suite by sys_id or name');
       console.log('  results <id>       Show a result and its steps (--logs adds log lines)');

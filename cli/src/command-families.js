@@ -818,8 +818,8 @@ const deferredFamilies = {
       queryTable: argv => argv._?.[1] === 'suites' ? 'sys_atf_test_suite' : 'sys_atf_test',
       // Runs act on records; create writes test metadata, captured in the update set.
       mutationContextExemptSubcommands: ["run", "run-suite"],
-      mutationSubcommands: ["run", "run-suite", "create"],
-      localPreviewSubcommands: ["create"],
+      mutationSubcommands: ["run", "run-suite", "create", "suites create"],
+      localPreviewSubcommands: ["create", "suites create"],
     },
     module: "./commands/atf.js", exportName: "atfCmd",
   },

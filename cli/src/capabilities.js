@@ -243,5 +243,5 @@ export function operationOf(argv, caps = collectCapabilities()) {
 
 /** Declared local-only previews bypass instance access, including context headers. */
 export function isLocalPreview(argv, caps = collectCapabilities()) {
-  return argv.dryRun === true && caps.get(argv._?.[0])?.localPreviewSubcommands?.includes(argv._?.[1]) === true;
+  return argv.dryRun === true && caps.get(argv._?.[0])?.localPreviewSubcommands?.some(sub => sub.split(' ').every((part, index) => argv._?.[index + 1] === part)) === true;
 }
