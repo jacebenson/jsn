@@ -130,7 +130,7 @@ test('invalid input is refused before any request', async () => {
 test('missing, ambiguous, denied, malformed and mismatched answers are never reported as reports', async () => {
   await assert.rejects(showReport(fixtureSdk(), 'No such report'), { code: 'not_found' });
   await assert.rejects(showReport(fixtureSdk({ sys_report: [report(1, 'Twin'), report(2, 'Twin')] }), 'Twin'), /More than one report is titled Twin/);
-  await assert.rejects(showReport({ listStrict: async () => [report(2, 'Other')] }, BAR), { code: 'malformed_response' });
+  await assert.rejects(showReport({ listStrict: async () => [report(2, 'Other')] }, BAR), /sys_report returned a different record/);
   const wrongShare = { listStrict: async (table, params) => table === 'sys_report_users_groups' ? [tables.sys_report_users_groups[2]] : fixtureSdk().listStrict(table, params) };
   await assert.rejects(showReport(wrongShare, BAR), /belongs to another report/);
   const wrongValue = { listStrict: async (table, params) => table === 'sys_portal_preferences' ? [{ ...tables.sys_portal_preferences[0], value: field(PRIVATE) }] : fixtureSdk().listStrict(table, params) };
