@@ -195,11 +195,11 @@ unchanged. Read-only.
 ## Group membership
 
 ```sh
-jsn groups update "Service Desk" --manager beth.anglin --email desk@example.com
 jsn groupmembers list --query "group.name=Service Desk"
 jsn groupmembers add --group "Service Desk" --user abel.tuter,beth.anglin    # preview
 jsn groupmembers add --group "Service Desk" --user abel.tuter --yes
 jsn groupmembers remove --group "Service Desk" --user abel.tuter --expect-count 1 --yes
+jsn groups update "Service Desk" --manager beth.anglin --email desk@example.com
 ```
 
 `add` creates one `sys_user_grmember` row per user and skips users already in
