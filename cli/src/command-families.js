@@ -825,11 +825,11 @@ const deferredFamilies = {
     definition: {
       command: "dashboards [subcommand]",
       aliases: ["dashboard"],
-      describe: "Inspect Platform Analytics dashboards: tabs, widgets and what each widget reads (read-only)",
+      describe: "Platform Analytics dashboards: tabs, widgets and what each widget reads; create one",
     },
     capabilities: {
       queryTable: "par_dashboard",
-      mutationSubcommands: [],
+      mutationSubcommands: ["create"],
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },

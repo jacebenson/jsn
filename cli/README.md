@@ -483,6 +483,8 @@ customizations the script writes are captured in the intended update set.
 jsn dashboards list --query "active=true^nameLIKEincident"
 jsn dashboards show "Incident Management"
 jsn dashboards show <sys_id> --json --get data.widgets.0.reads
+jsn dashboards create "Service desk" --tab "Open work" \
+  --expect-scope global --expect-update-set "Dashboards" --yes
 ```
 
 `show` joins the dashboard's tabs, canvases and widgets (`par_dashboard`,
@@ -492,6 +494,12 @@ reads, with its metrics and group-by fields, and the tables and fields a filter
 widget narrows. Widgets above the tabs are listed first. When a canvas's
 `layout` copy names widgets that have no row, or misses one that does, `show`
 says so. Indicators are shown by sys_id.
+
+`create` writes the dashboard, the canvas above its tabs, one tab and that
+tab's canvas, the rows the Platform Analytics editor and the Fluent Dashboard
+API make. It previews unless `--yes`, refuses a name already in use before
+writing, and reads the four rows back; a step that fails names the rows
+already written and exits nonzero.
 
 ## Outbound REST calls
 
