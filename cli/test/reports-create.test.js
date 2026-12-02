@@ -14,6 +14,7 @@ const dictionary = [
   { name: 'task', element: 'short_description', internal_type: 'string', reference: '' },
   { name: 'task', element: 'reassignment_count', internal_type: 'integer', reference: '' },
   { name: 'incident', element: 'caller_id', internal_type: 'reference', reference: 'sys_user' },
+  { name: 'task', element: 'business_duration', internal_type: 'glide_duration', reference: '' },
 ].map((row, i) => ({ sys_id: id(100 + i), ...row }));
 const TABLES = [{ sys_id: INCIDENT, name: 'incident', super_class: TASK }, { sys_id: TASK, name: 'task', super_class: '' }];
 const eq = (query, field, rows) => rows.filter(row => query === `${field}=${row[field]}`);
@@ -96,6 +97,9 @@ test('everyone with roles, aggregates and scores write the platform\'s stored va
   const f = fixture();
   await f.run({ yes: true, 'visible-to': 'everyone', roles: 'itil', type: 'pie', aggregate: 'avg', field: 'reassignment_count' });
   assert.deepEqual([f.writes[0].body.user, f.writes[0].body.roles, f.writes[0].body.aggregate, f.writes[0].body.sumfield], ['GLOBAL', 'itil', 'AVG', 'reassignment_count']);
+  const duration = fixture();
+  await duration.run({ yes: true, aggregate: 'avg', field: 'business_duration' });
+  assert.deepEqual([duration.writes[0].body.aggregate, duration.writes[0].body.sumfield], ['AVG', 'business_duration'], 'average resolve time is the platform\'s own example');
   const score = fixture();
   await score.run({ yes: true, type: 'single_score', 'group-by': undefined, aggregate: 'count_distinct', field: 'caller_id', filter: undefined });
   assert.deepEqual(score.writes[0].body, { title: 'Open P1 by group', table: 'incident', type: 'single_score', field: '', aggregate: 'COUNT(DISTINCT', sumfield: 'caller_id', filter: '', user: ME, roles: '' });
@@ -117,7 +121,7 @@ test('--groups and --users share it: user is group and one row each, read back',
 
 test('every refused input writes nothing, and the checks that need no instance read nothing', async () => {
   const local = [
-    [{ title: '  ' }, /nonempty --title/], [{ title: 'a\nb' }, /line breaks/], [{ type: 'line' }, /--type must be one of .*use jsn records create/], [{ aggregate: 'median' }, /--aggregate must be one of/],
+    [{ title: '  ' }, /nonempty --title/], [{ table: 'incident.x' }, /--table must be a table name/], [{ filter: '^ORDERBYnumber' }, /needs at least one condition/], [{ title: 'a\nb' }, /line breaks/], [{ type: 'line' }, /--type must be one of .*use jsn records create/], [{ aggregate: 'median' }, /--aggregate must be one of/],
     [{ 'group-by': 'assigned_to.department' }, /dot-walked/], [{ aggregate: 'sum' }, /needs --field/], [{ field: 'priority' }, /give --aggregate/],
     [{ type: 'list', 'group-by': undefined, aggregate: 'sum', field: 'priority' }, /list report .* no --aggregate/], [{ 'group-by': undefined }, /bar report needs --group-by/],
     [{ type: 'single_score' }, /single_score .* no --group-by/], [{ 'visible-to': 'team' }, /--visible-to takes me or everyone/],
@@ -155,6 +159,10 @@ test('a write that does not read back, and a share row that fails, exit nonzero 
   const blank = fixture({ created: {} });
   await assert.rejects(blank.run({ yes: true }), /returned no sys_id/);
   assert.equal(blank.writes.length, 1);
+  const unread = fixture();
+  const listed = unread.app.sdk.listStrict;
+  unread.app.sdk.listStrict = async (table, ...rest) => table === 'sys_report_users_groups' ? Promise.reject(new Error('Forbidden')) : listed(table, ...rest);
+  await assert.rejects(unread.run({ yes: true, groups: 'Network' }), /Report 0+99 was written, but its share rows could not be read back \(Forbidden\)/);
   const denied = fixture({ shareFails: [NETWORK] });
   await assert.rejects(denied.run({ yes: true, groups: 'Service Desk,Network' }), /was written, but it is not shared with Network: Network \(Insufficient rights\)/);
   assert.equal(denied.writes.length, 3);

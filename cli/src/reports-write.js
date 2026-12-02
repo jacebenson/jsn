@@ -3,13 +3,15 @@
 import { errAPI, errUsage } from './errors.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
 import { assertWriteQuery } from './query-validate.js';
+import { parseEncodedQuery } from './query-parse.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 import { verifyWriteBack } from './helpers.js';
 
 export const CHART_TYPES = ['bar', 'horizontal_bar', 'pie', 'donut', 'semi_donut'];
 export const TYPES = [...CHART_TYPES, 'list', 'single_score'];
 export const AGGREGATES = { count: 'COUNT', count_distinct: 'COUNT(DISTINCT', sum: 'SUM', avg: 'AVG', min: 'MIN', max: 'MAX' };
-const NUMERIC = new Set(['integer', 'longint', 'decimal', 'float', 'currency', 'price', 'numeric']);
+// Sum and average take durations too: the platform's own example averages business_duration.
+const NUMERIC = new Set(['integer', 'longint', 'decimal', 'float', 'currency', 'price', 'numeric', 'glide_duration', 'timer']);
 const raw = value => value && typeof value === 'object' ? String(value.value ?? '') : String(value ?? '');
 const csv = value => value === undefined ? [] : String(value).split(',').map(item => item.trim()).filter(Boolean);
 const lineFree = (value, what) => { if (/[\r\n]/.test(value)) throw errUsage(`${what} cannot contain line breaks.`); return value; };
@@ -18,6 +20,12 @@ const lineFree = (value, what) => { if (/[\r\n]/.test(value)) throw errUsage(`${
 export function checkSpec(spec) {
   const title = lineFree(String(spec.title ?? '').trim(), '--title');
   if (!title) throw errUsage('A nonempty --title is required.');
+  if (typeof spec.table !== 'string' || !/^[a-z][a-z0-9_]*$/.test(spec.table)) throw errUsage('--table must be a table name such as incident.');
+  if (spec.filter) {
+    const parsed = parseEncodedQuery(spec.filter);
+    const why = parsed.diagnostics.find(item => item.severity === 'error')?.message;
+    if (parsed.invalid || !parsed.terms.some(term => ['clause', 'ambiguous', 'unsupported'].includes(term.kind))) throw errUsage(`--filter is not a usable encoded query${why ? `: ${why}` : '; it needs at least one condition, not only ordering'}.`);
+  }
   if (!TYPES.includes(spec.type)) throw errUsage(`--type must be one of ${TYPES.join(', ')}. Trend, line, pivot, calendar, map and gauge reports need settings this command does not write; use jsn records create --table sys_report.`);
   const aggregate = spec.aggregate ?? 'count';
   if (!AGGREGATES[aggregate]) throw errUsage(`--aggregate must be one of ${Object.keys(AGGREGATES).join(', ')}.`);
@@ -87,7 +95,9 @@ export async function writeReport(app, plan) {
     try { await sdk.create('sys_report_users_groups', { report_id: id, [key]: who.sys_id }); } catch (err) { failed.push(`${who.name} (${err.message || err})`); }
   }
   if (wanted.length) {
-    const rows = await sdk.listStrict('sys_report_users_groups', new URLSearchParams({ sysparm_query: `report_id=${id}^ORDERBYsys_id`, sysparm_fields: 'sys_id,report_id,user_id,group_id', sysparm_limit: '201' }));
+    let rows;
+    try { rows = await sdk.listStrict('sys_report_users_groups', new URLSearchParams({ sysparm_query: `report_id=${id}^ORDERBYsys_id`, sysparm_fields: 'sys_id,report_id,user_id,group_id', sysparm_limit: '201' })); }
+    catch (err) { throw errAPI(200, `Report ${id} was written, but its share rows could not be read back (${err.message || err}). Inspect it with jsn reports show ${id}.`); }
     const held = new Set((Array.isArray(rows) ? rows : []).filter(row => raw(row.report_id) === id).flatMap(row => [raw(row.group_id), raw(row.user_id)]).filter(Boolean));
     const missing = wanted.filter(([, who]) => !held.has(who.sys_id)).map(([, who]) => who.name);
     if (failed.length || missing.length) throw errAPI(200, `Report ${id} was written, but it is not shared with ${[...new Set([...missing, ...failed.map(f => f.split(' (')[0])])].join(', ')}${failed.length ? `: ${failed.join('; ')}` : ''}. Inspect it with jsn reports show ${id}.`);
