@@ -8,6 +8,7 @@ import { withTableAudit } from './table-audit.js';
 import { withPrivilegeRequests } from './privilege-requests.js';
 import { withFixScriptRun } from './fixscript-run.js';
 import { withScheduledJobHealth } from './scheduled-job-health.js';
+import { withScheduleEntries, validateScheduleFields } from './schedule-entries.js';
 import { withEmailExtras } from './email-extra.js';
 import { withUserCriteriaCheck } from './usercriteria-check.js';
 // Simple table-based commands — singular names passed for grammar
@@ -149,6 +150,10 @@ export const scheduledjobsCmd = (wrap) => withScheduledJobHealth(buildProfileCom
     { name: 'health', description: 'Scheduler health: overdue, erroring and stuck triggers (read-only)' },
     { name: 'why', description: 'Why one scheduled job did not run (read-only)' },
   ],
+}), wrap);
+export const schedulesCmd = (wrap) => withScheduleEntries(buildProfileCommand('schedules', wrap, {
+  validatePayload: validateScheduleFields,
+  extraSubcommands: [{ name: 'entries', description: 'Entries (cmn_schedule_span) in the schedule\'s time zone: list, add, update' }],
 }), wrap);
 export const fixscriptsCmd = (wrap) => withFixScriptRun(buildProfileCommand('fixscripts', wrap), wrap);
 export const asyncrulesCmd = (wrap) => buildProfileCommand('asyncrules', wrap);

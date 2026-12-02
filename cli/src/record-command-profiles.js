@@ -45,6 +45,12 @@ export default {
     options: { singular: 'catalog script', scopeValidation: true } },
   scriptactions: { table: 'sysevent_script_action', aliases: ['scriptaction'], columns: ['name', 'active', 'sys_scope'],
     options: { singular: 'script action', scopeValidation: true } },
+  schedules: { table: 'cmn_schedule', aliases: ['schedule'], columns: ['name', 'time_zone', 'type', 'parent'],
+    options: { singular: 'schedule', scopeValidation: true, help: 'Schedules in cmn_schedule. time_zone is a zone id from the instance\'s list, such as Australia/Melbourne; empty makes the schedule floating, read in each user\'s own zone. Changing it moves every wall-clock entry to the new zone; entries stored in UTC keep their instant. Entries (cmn_schedule_span) and their times: jsn schedules entries list <schedule>.' },
+    relationships: { essential: [
+      { name: 'entries', table: 'cmn_schedule_span', foreignKey: 'schedule', limit: 100, orderBy: 'name', columns: ['name', 'type', 'show_as', 'all_day', 'repeat_type'] },
+      { name: 'child_schedules', table: 'cmn_other_schedule', foreignKey: 'schedule', limit: 100, orderBy: 'type', columns: ['child_schedule', 'type', 'time_zone'] },
+    ] } },
   scheduledjobs: { table: 'sysauto_script', aliases: ['scheduledjob'], columns: ['name', 'active', 'run_type', 'sys_scope'],
     options: { singular: 'scheduled job', scopeValidation: true, help: 'These are job definitions in sysauto_script. The scheduler runs them from sys_trigger rows: for one job that did not run, use jsn scheduledjobs why <job>, and for every overdue, erroring or stuck trigger, jsn scheduledjobs health.' } },
   fixscripts: { table: 'sys_script_fix', aliases: ['fixscript'], columns: ['name', 'record_for_rollback', 'unloadable', 'sys_scope'],

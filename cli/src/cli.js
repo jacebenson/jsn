@@ -387,6 +387,7 @@ export function buildCLI() {
     .command(deferredFamily('actions', wrap))
     .command(deferredFamily('scriptactions', wrap))
     .command(deferredFamily('scheduledjobs', wrap))
+    .command(deferredFamily('schedules', wrap))
     .command(deferredFamily('asyncrules', wrap))
     .command(deferredFamily('triggers', wrap))
     .command(deferredFamily('events', wrap))

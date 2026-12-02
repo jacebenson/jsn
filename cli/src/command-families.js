@@ -141,6 +141,9 @@ const deferredFamilies = {
   uipolicies: profileFamily("uipolicies", "./commands/_simple.js", "uipoliciesCmd"),
   scriptactions: profileFamily("scriptactions", "./commands/_simple.js", "scriptactionsCmd"),
   scheduledjobs: profileFamily("scheduledjobs", "./commands/_simple.js", "scheduledjobsCmd"),
+  schedules: profileFamily("schedules", "./commands/_simple.js", "schedulesCmd", {
+    // cmn_schedule extends business_calendar, an Application File; its entries (cmn_schedule_span) are data.
+    mutationSubcommands: ["entries add", "entries update"], mutationContextExemptSubcommands: ["entries add", "entries update"] }),
   fixscripts: profileFamily("fixscripts", "./commands/_simple.js", "fixscriptsCmd", { mutationSubcommands: ["run"] }),
   asyncrules: profileFamily("asyncrules", "./commands/_simple.js", "asyncrulesCmd"),
   triggers: profileFamily("triggers", "./commands/_simple.js", "triggersCmd"),
