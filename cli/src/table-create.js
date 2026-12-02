@@ -68,6 +68,9 @@ export async function checkTableCreate(sdk, plan, context) {
   const { table, columns } = plan;
   const prefix = context?.verified ? (context.scope === 'global' ? 'u_' : `${context.scope}_`) : '';
   if (prefix && !table.name.startsWith(prefix)) throw errUsage(`Table name ${table.name} must start with ${prefix}, the prefix of the selected scope ${context.scope}.`);
+  // Global custom columns carry u_ too; a scoped app's own new table needs no column prefix.
+  const bare = prefix === 'u_' && columns.find(item => !item.name.startsWith('u_'));
+  if (bare) throw errUsage(`Column ${bare.name} must start with u_, as columns of a global table do.`);
   const parent = table.super_class;
   const references = columns.filter(item => item.type === 'reference').map(item => item.fields.reference);
   const names = [...new Set([table.name, ...(parent && !SYS_ID.test(parent) ? [parent] : []), ...references])];
@@ -81,7 +84,7 @@ export async function checkTableCreate(sdk, plan, context) {
     table.super_class = raw(row.sys_id);
   }
   for (const item of columns) {
-    if (item.type === 'reference' && !named(item.fields.reference)) throw errUsage(`Column ${item.name} references ${item.fields.reference}, which was not found. No change was made.`);
+    if (item.type === 'reference' && item.fields.reference !== table.name && !named(item.fields.reference)) throw errUsage(`Column ${item.name} references ${item.fields.reference}, which was not found. No change was made.`);
   }
   const types = [...new Set(columns.map(item => item.type))];
   if (!types.length) return;

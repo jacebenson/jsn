@@ -140,6 +140,7 @@ test('a name outside the verified scope\'s prefix is refused before the first wr
   const sdk = fakeSdk();
   await assert.rejects(run(sdk, { field: ['name=u_demo'] }, { mutationContext: { verified: true, scope: 'x_acme_app', application_id: id('c') } }), /must start with x_acme_app_/);
   await assert.rejects(run(sdk, { field: ['name=x_acme_app_demo'] }, { mutationContext: { verified: true, scope: 'global', application_id: 'global' } }), /must start with u_/);
+  await assert.rejects(run(sdk, { field: ['name=u_demo'], column: ['status:string'] }, { mutationContext: { verified: true, scope: 'global', application_id: 'global' } }), /Column status must start with u_/);
   assert.equal(sdk.writes.length, 0);
 });
 
@@ -170,4 +171,11 @@ test('a record the instance stored differently is reported and exits nonzero', a
   assert.equal(data.verified, false);
   assert.deepEqual(data.mismatches, [{ table: 'sys_dictionary', sys_id: data.written[1].sys_id, field: 'element', sent: 'a', stored: 'u_a' }]);
   assert.equal(process.exitCode, 1);
+});
+
+test('a column may reference the table it is created on', async () => {
+  const sdk = fakeSdk();
+  const { data } = await run(sdk, { data: JSON.stringify({ name: 'u_demo', columns: [{ name: 'u_parent', type: 'reference', reference: 'u_demo' }] }) });
+  assert.equal(data.verified, true);
+  assert.equal(sdk.writes[1].data.reference, 'u_demo');
 });
