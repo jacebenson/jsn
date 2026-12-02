@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { captureSubcommands, findCommand, wrapHandler } from './support/command-test-helpers.js';
 import { atfCmd } from '../src/commands/atf.js';
 import { isMutationCommand } from '../src/mutations.js';
@@ -42,7 +43,7 @@ const definition = () => ({
   ],
 });
 
-function makeSdk({ tests = [], scriptOutput, suiteMember = '', stored = {}, extraConfigs = [], suites = [{ sys_id: field(SUITE), name: field('Synthetic suite') }] } = {}) {
+function makeSdk({ tests = [], scriptOutput, readbackThrows = false, suiteMember = '', stored = {}, extraConfigs = [], suites = [{ sys_id: field(SUITE), name: field('Synthetic suite') }] } = {}) {
   const calls = [], writes = [];
   let created = false;
   const out = scriptOutput ?? `${CREATE_RESULT_MARKER}${JSON.stringify({ test: TEST, steps: [STEP_A, STEP_B], suite_member: suiteMember, failed: null })}`;
@@ -56,7 +57,7 @@ function makeSdk({ tests = [], scriptOutput, suiteMember = '', stored = {}, extr
     sys_variable_value: () => [
       value(20, STEP_A, 'table', stored.table ?? 'incident'),
       value(21, STEP_A, 'field_values', 'short_description=Synthetic'),
-      value(22, STEP_B, 'script', SERVER_SCRIPT.replace(/\n/g, '\r\n')),
+      value(22, STEP_B, 'script', (stored.script ?? SERVER_SCRIPT).replace(/\n/g, '\r\n')),
     ],
     sys_atf_test_suite_test: () => [{ sys_id: field(MEMBER), test: field(TEST), test_suite: field(SUITE) }],
   };
@@ -71,6 +72,7 @@ function makeSdk({ tests = [], scriptOutput, suiteMember = '', stored = {}, extr
     async listStrict(table, params) {
       const query = params.get('sysparm_query') || '';
       calls.push({ table, query, fields: params.get('sysparm_fields') });
+      if (readbackThrows && created && table === 'sys_atf_step') throw new Error('HTTP 502 from the load balancer');
       let rows;
       if (table === 'sys_atf_test' && !created) rows = tests;
       else if (table === 'sys_atf_step_config') rows = [...configs, ...extraConfigs];
@@ -118,7 +120,7 @@ describe('atf create definition', () => {
       { sys_id: STEP_A, order: '1', active: true, step_config: INSERT, step_config_name: 'Record Insert', description: 'd', notes: '', inputs: [{ name: 'table', value: 'incident', truncated: false }] },
     ] } } };
     const def = normalizeAtfDefinition(steps, { name: 'New copy' });
-    assert.deepEqual(def, { test: { name: 'New copy', description: '', active: false }, steps: [{ step_config: INSERT, active: true, description: 'd', notes: '', inputs: { table: 'incident' } }] });
+    assert.deepEqual(def, { test: { name: 'New copy', description: '', active: false }, steps: [{ sys_id: STEP_A, step_config: INSERT, active: true, description: 'd', notes: '', inputs: { table: 'incident' } }] });
   });
 
   it('reads a {"file"} input from a path relative to the definition', () => {
@@ -198,6 +200,23 @@ describe('atf create writes', () => {
     assert.match(app.lastOk.data.mismatches.join('\n'), /step 1 table/);
   });
 
+  it('a readback that fails still names the test it wrote, and exits 1', async () => {
+    const app = await run(makeSdk({ readbackThrows: true }));
+    assert.equal(process.exitCode, 1);
+    assert.equal(app.lastOk.data.test.sys_id, TEST);
+    assert.match(app.lastOk.data.mismatches.join('\n'), /readback failed: HTTP 502/);
+  });
+
+  it('a copy expects references to the source test\'s steps to point at the new steps', async () => {
+    const OLD_A = id(80), OLD_B = id(81);
+    const def = { name: 'Synthetic create', steps: [
+      { sys_id: OLD_A, step_config: INSERT, inputs: { table: 'incident', field_values: 'short_description=Synthetic' } },
+      { sys_id: OLD_B, step_config: SCRIPT, inputs: { script: `steps('${OLD_A}').record_id` } },
+    ] };
+    const app = await run(makeSdk({ stored: { script: `steps('${STEP_A}').record_id` } }), { data: JSON.stringify(def) });
+    assert.equal(app.lastOk.data.verified, true, app.lastOk.data.mismatches.join('; '));
+  });
+
   it('a script that prints no result is an unknown outcome, not success', async () => {
     const sdk = makeSdk({ scriptOutput: 'nothing here' });
     await assert.rejects(run(sdk), /outcome is unknown/);
@@ -211,5 +230,52 @@ describe('atf create script', () => {
     assert.ok(!script.includes('\u2028'));
     assert.match(script, /"T\\"; gs\.print\(1\); \/\/"/);
     assert.match(script, /step\.inputs\[name\] = /);
+  });
+});
+
+// The generated script, run against a stand-in for the platform's GlideRecord.
+function runScript(script, { failInsertOf = null, throwOn = null } = {}) {
+  const inserted = [], printed = [];
+  let n = 0;
+  class GlideRecord {
+    constructor(table) { this.table = table; this.inputs = { getVariablesRecord: () => ({ isValidField: name => name !== 'nope' }) }; }
+    initialize() {}
+    insert() {
+      if (throwOn === this.table) throw new Error('rule threw');
+      if (failInsertOf === this.table && inserted.some(row => row.table === this.table)) return null;
+      const { getVariablesRecord: _vars, ...inputs } = this.inputs;
+      inserted.push({ table: this.table, order: this.order, step_config: this.step_config, inputs: { ...inputs } });
+      return id(200 + n++);
+    }
+    getLastErrorMessage() { return `Operation against file '${this.table}' was aborted`; }
+  }
+  vm.runInNewContext(script, { GlideRecord, gs: { print: line => printed.push(line) } });
+  return { inserted, out: JSON.parse(printed[0].slice(CREATE_RESULT_MARKER.length)) };
+}
+
+describe('atf create script behaviour', () => {
+  const plan = (steps, suite = null) => ({ test: { name: 'T', description: '', active: true }, suite,
+    steps: steps.map((step, index) => ({ order: index + 1, active: true, description: '', notes: '', step_config: { sys_id: SCRIPT, name: 'S' }, ...step })) });
+
+  it('sets inputs before each insert, in order, and points copied references at the new steps', () => {
+    const { inserted, out } = runScript(buildCreateScript(plan([{ sys_id: id(80), inputs: { script: 'first' } }, { sys_id: id(81), inputs: { script: `steps('${id(80)}')` } }], { sys_id: SUITE })));
+    assert.deepEqual(inserted.map(row => row.table), ['sys_atf_test', 'sys_atf_step', 'sys_atf_step', 'sys_atf_test_suite_test']);
+    assert.deepEqual(inserted.slice(1, 3).map(row => [row.order, row.inputs.script]), [[1, 'first'], [2, `steps('${out.steps[0]}')`]]);
+    assert.equal(out.failed, null);
+    assert.equal(out.suite_member, id(203));
+  });
+
+  it('stops at the first step insert that returns nothing, and adds no suite row', () => {
+    const { inserted, out } = runScript(buildCreateScript(plan([{ inputs: {} }, { inputs: {} }, { inputs: {} }], { sys_id: SUITE })), { failInsertOf: 'sys_atf_step' });
+    assert.equal(inserted.filter(row => row.table === 'sys_atf_step').length, 1);
+    assert.deepEqual(out.failed, { stage: 'step', index: 1, error: "Operation against file 'sys_atf_step' was aborted" });
+    assert.equal(out.suite_member, '');
+  });
+
+  it('refuses an input the step does not take, and still prints what it made when a rule throws', () => {
+    assert.match(runScript(buildCreateScript(plan([{ inputs: { nope: 'x' } }]))).out.failed.error, /does not take input nope/);
+    const { out } = runScript(buildCreateScript(plan([{ inputs: {} }])), { throwOn: 'sys_atf_step' });
+    assert.equal(out.test, id(200));
+    assert.match(out.failed.error, /rule threw/);
   });
 });

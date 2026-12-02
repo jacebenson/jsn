@@ -6,7 +6,9 @@
 // sent. The write is one background script that builds each step as the
 // platform's AddTestTemplateAjax does (step.inputs[name] = value, then insert),
 // so the step's before-insert rules see its inputs, as they do when the form
-// saves it. Everything is then read back through atf steps.
+// saves it. A copied step that names an earlier step of its own test by sys_id,
+// as steps('<sys_id>') and data pills do, is pointed at the new step instead.
+// Everything is then read back through atf steps.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -70,7 +72,7 @@ export function normalizeAtfDefinition(input, { name, baseDir = process.cwd() } 
       const config = step.step_config || step.step_config_name;
       if (typeof config !== 'string' || !config) throw errUsage(`${where} needs a step_config (sys_id or exact name). ${NOTHING}`);
       assertRef(config, `${where} step_config`);
-      return { step_config: config, active: step.active !== false, description: text(step.description), notes: text(step.notes), inputs: stepInputs(step.inputs, where, baseDir) };
+      return { ...(SYS_ID.test(step.sys_id ?? '') ? { sys_id: step.sys_id.toLowerCase() } : {}), step_config: config, active: step.active !== false, description: text(step.description), notes: text(step.notes), inputs: stepInputs(step.inputs, where, baseDir) };
     }),
   };
 }
@@ -117,13 +119,14 @@ export async function planAtfCreate(sdk, definition, { suite } = {}) {
 export function buildCreateScript(plan) {
   const data = JSON.stringify({
     test: plan.test,
-    steps: plan.steps.map(step => ({ order: step.order, step_config: step.step_config.sys_id, active: step.active, description: step.description, notes: step.notes, inputs: step.inputs })),
+    steps: plan.steps.map(step => ({ was: step.sys_id ?? '', order: step.order, step_config: step.step_config.sys_id, active: step.active, description: step.description, notes: step.notes, inputs: step.inputs })),
     suite: plan.suite?.sys_id ?? '',
   }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `(function() {
 var plan = ${data};
-var out = { test: '', steps: [], suite_member: '', failed: null };
+var out = { test: '', steps: [], suite_member: '', failed: null }, renamed = [], i = -1;
 function fail(stage, index, error) { out.failed = { stage: stage, index: index, error: String(error || '') }; }
+try {
 var test = new GlideRecord('sys_atf_test');
 test.initialize();
 test.name = plan.test.name;
@@ -131,7 +134,7 @@ test.description = plan.test.description;
 test.active = plan.test.active;
 out.test = String(test.insert() || '');
 if (!out.test) fail('test', -1, test.getLastErrorMessage());
-for (var i = 0; out.test && !out.failed && i < plan.steps.length; i++) {
+for (i = 0; out.test && !out.failed && i < plan.steps.length; i++) {
   var s = plan.steps[i], step = new GlideRecord('sys_atf_step');
   step.initialize();
   step.test = out.test;
@@ -142,13 +145,16 @@ for (var i = 0; out.test && !out.failed && i < plan.steps.length; i++) {
   if (s.notes) step.notes = s.notes;
   var vars = step.inputs.getVariablesRecord(), absent = [];
   for (var name in s.inputs) {
-    if (vars.isValidField(name)) step.inputs[name] = s.inputs[name];
+    var value = String(s.inputs[name]);
+    for (var r = 0; r < renamed.length; r++) value = value.split(renamed[r][0]).join(renamed[r][1]);
+    if (vars.isValidField(name)) step.inputs[name] = value;
     else absent.push(name);
   }
   if (absent.length) { fail('step', i, 'The step does not take input ' + absent.join(', ')); break; }
   var stepId = String(step.insert() || '');
   if (!stepId) { fail('step', i, step.getLastErrorMessage()); break; }
   out.steps.push(stepId);
+  if (s.was) renamed.push([s.was, stepId]);
 }
 if (out.test && !out.failed && plan.suite) {
   var member = new GlideRecord('sys_atf_test_suite_test');
@@ -158,6 +164,7 @@ if (out.test && !out.failed && plan.suite) {
   out.suite_member = String(member.insert() || '');
   if (!out.suite_member) fail('suite', -1, member.getLastErrorMessage());
 }
+} catch (e) { fail(out.test ? 'step' : 'test', i, e); }
 gs.print('${CREATE_RESULT_MARKER}' + JSON.stringify(out));
 })();`;
 }
@@ -176,8 +183,15 @@ const lines = value => value.replace(/\r\n/g, '\n');
 export async function executeAtfCreate(sdk, plan, { scope } = {}) {
   const made = parseCreateOutput(await sdk.executeScript(buildCreateScript(plan), scope || 'global'));
   const mismatches = [];
-  const readback = made.test ? await readAtfSteps(sdk, made.test, { full: true }) : null;
-  if (made.test && !readback) mismatches.push(`test ${made.test} is not readable`);
+  // References to the source test's steps were rewritten to the new steps; expect the same.
+  const renamed = plan.steps.map((step, index) => [step.sys_id, made.steps[index]]).filter(([was, now]) => was && now);
+  const expected = value => renamed.reduce((text, [was, now]) => text.split(was).join(now), value);
+  let readback = null;
+  try {
+    readback = made.test ? await readAtfSteps(sdk, made.test, { full: true }) : null;
+    if (made.test && !readback) mismatches.push(`test ${made.test} is not readable`);
+  } catch (error) { mismatches.push(`the readback failed: ${error.message}`); }
+  if (readback?.input_values.has_more) mismatches.push('more input values exist than atf steps reads, so not every input was checked');
   const records = readback?.steps.records ?? [];
   if (readback && !made.failed) {
     if (records.length !== plan.steps.length) mismatches.push(`${records.length} step(s) read back, ${plan.steps.length} planned`);
@@ -187,15 +201,18 @@ export async function executeAtfCreate(sdk, plan, { scope } = {}) {
       if (got.step_config !== step.step_config.sys_id) mismatches.push(`step ${index + 1} is ${got.step_config_name || got.step_config}, not ${step.step_config.name}`);
       for (const [name, value] of Object.entries(step.inputs)) {
         const stored = got.inputs.find(input => input.name === name);
-        if (lines(stored?.value ?? '') !== lines(value)) mismatches.push(`step ${index + 1} ${name} reads back ${stored ? `as ${JSON.stringify(stored.value.slice(0, 80))}` : 'unset'}`);
+        if (!stored && readback.input_values.has_more) continue;
+        if (lines(stored?.value ?? '') !== lines(expected(value))) mismatches.push(`step ${index + 1} ${name} reads back ${stored ? `as ${JSON.stringify(stored.value.slice(0, 80))}` : 'unset'}`);
       }
     });
   }
   let member = null;
   if (made.suite_member) {
-    const rows = await read(sdk, 'sys_atf_test_suite_test', `sys_id=${made.suite_member}`, 'sys_id,test,test_suite', 1);
-    member = rows.find(row => raw(row.test) === made.test && raw(row.test_suite) === plan.suite.sys_id) ? made.suite_member : null;
-    if (!member) mismatches.push(`suite row ${made.suite_member} does not read back for this test`);
+    try {
+      const rows = await read(sdk, 'sys_atf_test_suite_test', `sys_id=${made.suite_member}`, 'sys_id,test,test_suite', 1);
+      member = rows.find(row => raw(row.test) === made.test && raw(row.test_suite) === plan.suite.sys_id) ? made.suite_member : null;
+      if (!member) mismatches.push(`suite row ${made.suite_member} does not read back for this test`);
+    } catch (error) { mismatches.push(`the suite row readback failed: ${error.message}`); }
   }
   return {
     test: { sys_id: made.test, name: plan.test.name },

@@ -606,7 +606,9 @@ match one test exactly; a shared name is refused with each sys_id.
 steps, each a step config (sys_id or exact name) with its inputs by name. An
 input written `{"file": "check.js"}` is read from that file, relative to the
 definition, which suits a server script step. The output of
-`atf steps --full --json` is accepted as it is, so `--name` copies a test. Before
+`atf steps --full --json` is accepted as it is, so `--name` copies a test; an
+input that names an earlier step of the source test by sys_id, as
+`steps('<sys_id>')` does, is pointed at the new step. Before
 anything is written it refuses a test name already in use, an unknown or shared
 step config name, an input the config does not have and a mandatory input with
 no default left out; `--dry-run` stops there. The test, its steps (numbered in
