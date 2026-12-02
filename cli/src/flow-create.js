@@ -579,6 +579,76 @@ const FLOW_LOGIC_DEFINITIONS = {
     order: 10,
     connectedTo: '',
     attributes: 'allow_children=false,allow_siblings=false,disable_opening=true,',
+  },
+  'for each': {
+    id: '098e1dc5c3e232002841b63b12d3ae33',
+    name: 'For Each',
+    type: 'FOREACH',
+    description: 'Apply one or more actions to each record in a list of records.',
+    compilationClass: 'com.glide.flow.compiler.logic_block.ForEachCompiler',
+    order: 4,
+    connectedTo: '',
+    attributes: 'allow_children=true,allow_siblings=true,embedded_help_qualifier_name=for_each,',
+  },
+  'do the following until': {
+    id: 'eaeb040687210300e6c2c88fc0e3ec89',
+    name: 'Do the following until',
+    type: 'DOUNTIL',
+    description: 'Apply one or more actions repeatedly until an end condition is met. You can use the flow data to specify the end conditions.',
+    compilationClass: 'com.glide.flow.compiler.logic_block.DoUntilCompiler',
+    order: 5,
+    connectedTo: '',
+    attributes: 'allow_children=true,allow_siblings=true,can_be_nested=false,decorator_is_top=true,display_as_sandwich=true,embedded_help_qualifier_name=do_the_following_until,first_label=Do,line_type=cc_curve,pills_draggable_outside_block=false,second_label=until,',
+  },
+  'do the following in parallel': {
+    id: '5d31e5dedfe50300b61ecae83df26326',
+    name: 'Do the following in Parallel',
+    type: 'PARALLEL',
+    description: 'Run actions and subflows in separate paths within an isolated flow logic block.',
+    compilationClass: 'com.glide.flow.compiler.logic_block.ParallelCompiler',
+    order: 6,
+    connectedTo: '',
+    attributes: 'add_parallel_block=true,allow_siblings=true,can_be_nested=false,disable_opening=true,draw_curve=true,embedded_help_qualifier_name=do_the_following_in_parallel,line_type=q_curve,pills_draggable_in_subsequent_actions=true,',
+  },
+  'parallel branch': {
+    id: 'a1168de173311300b61e66476bf6a7d0',
+    name: 'Parallel Branch',
+    type: 'PARALLELBLOCK',
+    description: 'Parallel Branch',
+    compilationClass: '',
+    order: 1,
+    connectedTo: '5d31e5dedfe50300b61ecae83df26326',
+    attributes: 'allow_children=true,allow_siblings=false,can_be_nested=false,draw_curve=true,is_dumb=true,line_type=q_curve,pills_draggable_outside_block=false,visible_in_picker=false,',
+  },
+  'make a decision': {
+    id: '578e90270b2313009002cab937673a7d',
+    name: 'Make a decision',
+    type: 'DECISION',
+    description: 'You can use the decision table branching logic in situations where multiple conditional paths are required, as an alternative to nested If, Else If, or Else flow logic.',
+    compilationClass: 'com.glide.flow.compiler.logic_block.DecisionTreeCompiler',
+    order: 7,
+    connectedTo: '',
+    attributes: 'allow_children=false,allow_siblings=true,can_be_nested=false,embedded_help_qualifier_name=make_a_decision,line_type=q_curve,',
+  },
+  'decision': {
+    id: 'b1f542d673331300612c273ffff6a7c7',
+    name: 'Decision',
+    type: 'DECISIONBLOCK',
+    description: 'Decision Block',
+    compilationClass: '',
+    order: -1,
+    connectedTo: '578e90270b2313009002cab937673a7d',
+    attributes: 'allow_children=true,allow_siblings=false,can_delete=false,can_move=false,number_of_icons=2,pills_draggable_outside_block=false,visible_in_picker=false,',
+  },
+  'wait for a duration of time': {
+    id: 'fdb2541473031300b61e66476bf6a70e',
+    name: 'Wait for a duration of time',
+    type: 'TIMER',
+    description: 'Use this flow logic to give your users time to act during automated processes or to wait for a specific date and time to complete actions.',
+    compilationClass: 'com.glide.flow.compiler.logic_block.TimerCompiler',
+    order: 8,
+    connectedTo: '',
+    attributes: 'allow_children=false,allow_siblings=true,embedded_help_qualifier_name=wait_for_a_duration,has_static_outputs=true,pills_draggable_inside_block=true,pills_draggable_outside_block=true,',
   }
 };
 
@@ -989,8 +1059,12 @@ function findExistingActions(definition) {
 
 async function resolveExistingAction(sdk, actions, requested, index) {
   const actionType = await resolveActionType(sdk, requested.type);
-  const matches = actions.filter(action => String(action.order) === String(requested.order)
-    && idValue(action.actionTypeSysId || action.action_type_sys_id || action.actionType?.sys_id || action.actionType?.sysId) === actionType.id);
+  const requestedOrder = String(requested.order);
+  const matches = actions.filter(action => {
+    const orderStr = String(action.order ?? '');
+    const orderMatches = orderStr === requestedOrder || orderStr.endsWith(`➛${requestedOrder}`);
+    return orderMatches && idValue(action.actionTypeSysId || action.action_type_sys_id || action.actionType?.sys_id || action.actionType?.sysId || action.actionType?.id) === actionType.id;
+  });
   if (matches.length !== 1) throw new Error(matches.length === 0
     ? `Update action ${index + 1} did not match an existing Action instance at order ${requested.order} with type ${requested.type}`
     : `Update action ${index + 1} matched multiple Action instances at order ${requested.order} with type ${requested.type}`);
@@ -1005,7 +1079,7 @@ function validateLogicManifest(manifest) {
   const orders = new Set();
   for (const l of logics) {
     if (!l || typeof l !== 'object' || Array.isArray(l)) throw new Error('Flow logic must be an object');
-    for (const key of Object.keys(l)) if (!['order', 'type', 'name', 'parent', 'parentOrder', 'parentUiId', 'connectedTo', 'connectedToOrder', 'condition', 'condition_name', 'conditionName', 'label', 'values'].includes(key)) throw new Error(`Unsupported logic field ${key}; caller identities are not accepted`);
+    for (const key of Object.keys(l)) if (!['order', 'type', 'name', 'parent', 'parentOrder', 'parentUiId', 'connectedTo', 'connectedToOrder', 'condition', 'condition_name', 'conditionName', 'label', 'values', 'inputs'].includes(key)) throw new Error(`Unsupported logic field ${key}; caller identities are not accepted`);
     if (!Number.isInteger(l.order) || l.order < 1 || orders.has(l.order)) throw new Error('Logic order must be a unique positive integer');
     orders.add(l.order);
     if (l.type !== undefined && l.name !== undefined && String(l.type).toLowerCase().trim() !== String(l.name).toLowerCase().trim()) throw new Error('Conflicting logic type/name aliases');
@@ -1013,9 +1087,19 @@ function validateLogicManifest(manifest) {
     const logicType = String(l.type || l.name).toLowerCase().trim();
     const labels = ['condition_name', 'conditionName', 'label'].filter(k => l[k] !== undefined);
     if (labels.some(k => typeof l[k] !== 'string') || new Set(labels.map(k => l[k])).size > 1) throw new Error('Conflicting or malformed condition label aliases');
-    if (![ 'if', 'else if' ].includes(logicType) && (l.condition !== undefined || labels.length)) throw new Error('Condition fields are supported only on If and Else If');
+    if (!['if', 'else if', 'do the following until'].includes(logicType) && (l.condition !== undefined || labels.length)) throw new Error('Condition fields are supported only on If, Else If, and Do the following until');
     if (l.values !== undefined && logicType !== 'set flow variables') throw new Error('Assignment values are supported only on Set Flow Variables');
     if (l.values && Object.values(l.values).some(v => typeof v !== 'string')) throw new Error('Assignment values must be strings (literal or supported pill reference)');
+    if (l.inputs !== undefined && (!l.inputs || typeof l.inputs !== 'object' || Array.isArray(l.inputs))) throw new Error('Logic inputs must be an object');
+    if (l.inputs && Object.values(l.inputs).some(v => v !== null && !['string', 'number', 'boolean'].includes(typeof v))) throw new Error('Logic input values must be scalar (string, number, or boolean)');
+    if (l.inputs?.condition !== undefined && l.condition !== undefined) {
+      const inputCond = l.inputs.condition === null ? '' : String(l.inputs.condition);
+      if (inputCond !== l.condition) throw new Error('Conflicting condition and inputs.condition values');
+    }
+    if (l.inputs?.condition_name !== undefined && labels.length) {
+      const inputLabel = l.inputs.condition_name === null ? '' : String(l.inputs.condition_name);
+      if (inputLabel !== l[labels[0]]) throw new Error('Conflicting condition label and inputs.condition_name values');
+    }
     if ((manifest.errorHandling !== undefined || manifest.errorHandler !== undefined) && ['top level try', 'top level catch'].includes(logicType)) throw new Error('Explicit top-level error blocks conflict with errorHandling');
     if (l.condition !== undefined && typeof l.condition !== 'string') throw new Error('Logic condition must be a string');
     if (l.values !== undefined && (!l.values || typeof l.values !== 'object' || Array.isArray(l.values))) throw new Error('Logic values must be an object');
@@ -1591,7 +1675,11 @@ function assertStepReadback(definition, expectedSteps, kind, flowId) {
     if (!findId(actual, ['sysId', 'id', 'sys_id'])) throw new Error(`Flow ${flowId} ${kind} has no persisted identity`);
     for (const key of ['order', 'parent', 'parentUiId', 'connectedTo', 'definitionId', 'actionTypeSysId']) {
       if (expected[key] === undefined) continue;
-      const value = key === 'actionTypeSysId' ? actionTypeIdOf(actual) : actual[key];
+      const value = key === 'actionTypeSysId'
+        ? actionTypeIdOf(actual)
+        : key === 'parentUiId'
+          ? (actual.parentUiId ?? actual.parent ?? actual.parentUiUniqueIdentifier ?? actual.parent_ui_id)
+          : actual[key];
       if (String(value ?? '') !== String(expected[key])) throw new Error(`Flow ${flowId} ${kind} ${expected.uiUniqueIdentifier} ${key} did not match requested value`);
     }
     if (expected.flowVariables && !requestedContentMatches(actual.flowVariables, expected.flowVariables)) throw new Error(`Flow ${flowId} ${kind} assignments did not match requested content`);
@@ -1632,10 +1720,19 @@ function assertLogicPreserved(before, after, inserts, updates, deletes, flowId) 
   if (!isDeepStrictEqual(mask(before, false), mask(after, true))) throw new Error(`Flow ${flowId} changed omitted logic fields; preservation failed`);
 }
 
+function parseStepOrder(order) {
+  const raw = String(order ?? '').trim();
+  if (!raw) return null;
+  const parts = raw.split('➛');
+  if (parts.some(p => !/^\d+$/.test(p))) return null;
+  const leading = Number(parts[0]);
+  return Number.isSafeInteger(leading) ? leading : null;
+}
+
 async function planErrorHandling({ sdk, instance, scope, flowId, beforeDefinition, existingActions, actionInserts, actionUpdates, flowLogicInserts, flowLogicUpdates, changes, idFactory, actionUiMap, pendingSteps, changedActionInputs, collectPills, errorHandlingInput, actionTargets = new Map() }) {
     const existingLogics = beforeDefinition.flowLogicInstances || beforeDefinition.flowLogics || [];
     const existingSteps = [...existingActions, ...existingLogics];
-    if (existingSteps.some(s => !stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier) || !Number.isInteger(Number(s.order))) || new Set(existingSteps.map(s => String(s.order))).size !== existingSteps.length || new Set(existingSteps.map(s => stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier))).size !== existingSteps.length) throw new Error('Ambiguous existing step orders or identities');
+    if (existingSteps.some(s => !stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier) || parseStepOrder(s.order) === null) || new Set(existingSteps.map(s => String(s.order))).size !== existingSteps.length || new Set(existingSteps.map(s => stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier))).size !== existingSteps.length) throw new Error('Ambiguous existing step orders or identities');
     let topTry = existingLogics.find(fl => String(fl.definitionId) === 'e9060aa2c3013010ace8b740ad40dd51');
     let topCatch = existingLogics.find(fl => String(fl.definitionId) === '35d60003e6022010a5e40cdd1254dd23');
 
@@ -1643,7 +1740,7 @@ async function planErrorHandling({ sdk, instance, scope, flowId, beforeDefinitio
       if (existingLogics.filter(fl => String(fl.definitionId) === id).length > 1) throw new Error('Ambiguous existing error handling blocks');
     }
     if (Boolean(topTry) !== Boolean(topCatch)) throw new Error('Incomplete existing error handling pair; reconcile in Flow Designer before retrying');
-    if (topTry && (!stringValue(topTry.uiUniqueIdentifier || topTry.ui_unique_identifier) || !stringValue(topCatch.uiUniqueIdentifier || topCatch.ui_unique_identifier) || !Number.isInteger(Number(topCatch.order)))) throw new Error('Malformed existing error handling identities');
+    if (topTry && (!stringValue(topTry.uiUniqueIdentifier || topTry.ui_unique_identifier) || !stringValue(topCatch.uiUniqueIdentifier || topCatch.ui_unique_identifier) || parseStepOrder(topCatch.order) === null)) throw new Error('Malformed existing error handling identities');
     if (topCatch?.connectedTo && topCatch.connectedTo !== topTry.uiUniqueIdentifier) throw new Error('Existing Catch is connected to a different Try');
     // 1. Ensure Top Level Try (order 0)
     let tryUiId = topTry ? stringValue(topTry.uiUniqueIdentifier || topTry.ui_unique_identifier) : '';
@@ -1729,16 +1826,16 @@ async function planErrorHandling({ sdk, instance, scope, flowId, beforeDefinitio
     let catchUiId = topCatch ? stringValue(topCatch.uiUniqueIdentifier || topCatch.ui_unique_identifier) : '';
     // An existing Catch already owns its order; re-running the same manifest must
     // place error actions after it instead of guessing a fixed slot.
-    let catchOrder = topCatch ? parseInt(topCatch.order, 10) : NaN;
+    let catchOrder = topCatch ? parseStepOrder(topCatch.order) : NaN;
     if (!topCatch) {
       catchUiId = idFactory();
       const catchDef = FLOW_LOGIC_DEFINITIONS['top level catch'];
       // Determine max order
       let maxOrder = 0;
-      for (const a of existingActions) maxOrder = Math.max(maxOrder, parseInt(a.order, 10) || 0);
-      for (const fl of existingLogics) maxOrder = Math.max(maxOrder, parseInt(fl.order, 10) || 0);
-      for (const a of actionInserts) maxOrder = Math.max(maxOrder, parseInt(a.order, 10) || 0);
-      for (const fl of flowLogicInserts) maxOrder = Math.max(maxOrder, parseInt(fl.order, 10) || 0);
+      for (const a of existingActions) maxOrder = Math.max(maxOrder, parseStepOrder(a.order) ?? 0);
+      for (const fl of existingLogics) maxOrder = Math.max(maxOrder, parseStepOrder(fl.order) ?? 0);
+      for (const a of actionInserts) maxOrder = Math.max(maxOrder, parseStepOrder(a.order) ?? 0);
+      for (const fl of flowLogicInserts) maxOrder = Math.max(maxOrder, parseStepOrder(fl.order) ?? 0);
       catchOrder = maxOrder + 1;
 
       flowLogicInserts.push({
@@ -1792,11 +1889,11 @@ async function planErrorHandling({ sdk, instance, scope, flowId, beforeDefinitio
     const errorPill = name => String(name)
       .replace(/\{\{error\.message\}\}/g, `{{${catchUiId}.__status__.message}}`)
       .replace(/\{\{error\.code\}\}/g, `{{${catchUiId}.__status__.code}}`);
-    const children = existingActions.filter(a => a.parent === catchUiId || a.parentUiId === catchUiId).sort((a, b) => Number(a.order) - Number(b.order));
+    const children = existingActions.filter(a => a.parent === catchUiId || a.parentUiId === catchUiId).sort((a, b) => (parseStepOrder(a.order) ?? 0) - (parseStepOrder(b.order) ?? 0) || String(a.order).localeCompare(String(b.order)));
     if (existingLogics.some(l => l.parent === catchUiId || l.parentUiId === catchUiId)) throw new Error('Ambiguous Catch children include logic blocks');
     const childOrders = children.map(a => String(a.order));
-    if (new Set(childOrders).size !== childOrders.length || children.some(a => !a.uiUniqueIdentifier || !Number.isInteger(Number(a.order)))) throw new Error('Ambiguous Catch child identities or orders');
-    let errActionOrder = Math.max(catchOrder, ...existingActions.map(a => Number(a.order)), ...existingLogics.map(a => Number(a.order)), ...actionInserts.map(a => Number(a.order)), ...flowLogicInserts.map(a => Number(a.order))) + 1;
+    if (new Set(childOrders).size !== childOrders.length || children.some(a => !a.uiUniqueIdentifier || parseStepOrder(a.order) === null)) throw new Error('Ambiguous Catch child identities or orders');
+    let errActionOrder = Math.max(catchOrder, ...existingActions.map(a => parseStepOrder(a.order) ?? 0), ...existingLogics.map(a => parseStepOrder(a.order) ?? 0), ...actionInserts.map(a => parseStepOrder(a.order) ?? 0), ...flowLogicInserts.map(a => parseStepOrder(a.order) ?? 0)) + 1;
     for (const [eIdx, eAction] of errorActions.entries()) {
       const resolved = await resolveActionType(sdk, eAction.type);
       const actionDefinition = await readActionDefinition(sdk, instance, resolved.id, scope);
@@ -1852,11 +1949,18 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
   const register = (step, kind) => {
     const ui = stringValue(step.uiUniqueIdentifier || step.ui_unique_identifier);
     const order = String(step.order);
+    const parts = order.split('➛');
+    const trailingOrder = kind === 'action' && parts.length > 1 ? parts[parts.length - 1] : '';
     if (registry.has(order) && kind === 'action') throw new Error(`Ambiguous step order ${order}: multiple Action instances`);
+    if (kind === 'action' && actionUiMap.has(order) && actionUiMap.get(order) !== ui) throw new Error(`Ambiguous step order ${order}: multiple Action instances`);
+    if (trailingOrder && ((actionUiMap.has(trailingOrder) && actionUiMap.get(trailingOrder) !== ui) || (registry.has(trailingOrder) && registry.get(trailingOrder).uiUniqueIdentifier !== ui))) {
+      throw new Error(`Ambiguous step order alias ${trailingOrder}: multiple Action instances`);
+    }
     if (!ui || byUi.has(ui) || registry.has(order)) throw new Error(`Ambiguous step identity or order ${order}`);
     const entry = { ...step, uiUniqueIdentifier: ui, kind };
     registry.set(order, entry); byUi.set(ui, entry);
     (kind === 'action' ? actionUiMap : logicUiMap).set(order, ui);
+    if (trailingOrder) actionUiMap.set(trailingOrder, ui);
     return entry;
   };
   const rawDeletes = manifest.deleteSteps || manifest.delete || manifest.deleteOrders || [];
@@ -1870,11 +1974,18 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
   for (const step of [...existingActions, ...existingLogics]) {
     if (!isDeleted(step)) continue;
     deletedUis.add(stringValue(step.uiUniqueIdentifier || step.ui_unique_identifier));
-    actionUiMap.delete(String(step.order));
-    logicUiMap.delete(String(step.order));
+    const rawOrder = String(step.order ?? '');
+    actionUiMap.delete(rawOrder);
+    const parts = rawOrder.split('➛');
+    if (parts.length > 1) actionUiMap.delete(parts[parts.length - 1]);
+    logicUiMap.delete(rawOrder);
   }
   existingActions = existingActions.filter(step => !isDeleted(step));
-  existingOrders = new Set(existingActions.map(step => String(step.order)));
+  existingOrders = new Set(existingActions.flatMap(step => {
+    const raw = String(step.order ?? '');
+    const parts = raw.split('➛');
+    return parts.length > 1 ? [raw, parts[parts.length - 1]] : [raw];
+  }));
   for (const step of existingActions) register(step, 'action');
   for (const step of existingLogics.filter(step => !isDeleted(step))) register(step, 'logic');
   const logicSpecs = manifest.flowLogics || manifest.logic || [];
@@ -1905,7 +2016,9 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
     if (new Set(targets.map(t => t.uiUniqueIdentifier)).size !== 1) throw new Error(`Conflicting ${label} aliases`);
     const target = targets[0];
     if (label === 'Catch' && !['07223332de022010ec58424b73829721', 'e9060aa2c3013010ace8b740ad40dd51'].includes(target.definitionId)) throw new Error('Catch target must be a Try block');
-    if (label === 'parent' && !Object.values(FLOW_LOGIC_DEFINITIONS).some(d => d.id === target.definitionId && /^(TRY|TOP_LEVEL_TRY|CATCH|TOP_LEVEL_CATCH|IF|ELSE|ELSEIF)$/.test(d.type))) throw new Error('Parent target cannot contain children');
+    if (label === 'Parallel Branch' && target.definitionId !== '5d31e5dedfe50300b61ecae83df26326') throw new Error('Parallel Branch target must be a Do the following in Parallel block');
+    if (label === 'Decision' && target.definitionId !== '578e90270b2313009002cab937673a7d') throw new Error('Decision target must be a Make a decision block');
+    if (label === 'parent' && !Object.values(FLOW_LOGIC_DEFINITIONS).some(d => d.id === target.definitionId && /^(TRY|TOP_LEVEL_TRY|CATCH|TOP_LEVEL_CATCH|IF|ELSE|ELSEIF|FOREACH|DOUNTIL|PARALLELBLOCK|DECISIONBLOCK)$/.test(d.type))) throw new Error('Parent target cannot contain children');
     return target.uiUniqueIdentifier;
   };
   for (const l of logicSpecs) {
@@ -1961,23 +2074,42 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
 
     const uiUniqueIdentifier = logicUiMap.get(String(l.order));
     const parentUiId = resolveLink([l.parent, l.parentOrder, l.parentUiId], 'parent', uiUniqueIdentifier);
-    const connectedTo = resolveLink([l.connectedTo, l.connectedToOrder], /catch$/.test(lType) ? 'Catch' : 'connection', uiUniqueIdentifier);
+    const connectionLabel = /catch$/.test(lType) ? 'Catch' : lType === 'parallel branch' ? 'Parallel Branch' : lType === 'decision' ? 'Decision' : 'connection';
+    const connectedTo = resolveLink([l.connectedTo, l.connectedToOrder], connectionLabel, uiUniqueIdentifier);
     // A Catch only works when it points at one specific Try instance. Falling
     // back to the definition id writes a link the instance cannot resolve, so
     // demand the pairing instead of guessing it.
     if ((lType === 'catch' || lType === 'top level catch') && l.connectedTo === undefined && l.connectedToOrder === undefined) {
       throw new Error(`Flow logic at order ${l.order} is a Catch block; set connectedToOrder to the Try block's order so the pair stays linked`);
     }
+    if (lType === 'parallel branch' && l.connectedTo === undefined && l.connectedToOrder === undefined) {
+      throw new Error(`Flow logic at order ${l.order} is a Parallel Branch; set connectedToOrder to the Do the following in Parallel block's order`);
+    }
+    if (lType === 'decision' && l.connectedTo === undefined && l.connectedToOrder === undefined) {
+      throw new Error(`Flow logic at order ${l.order} is a Decision branch; set connectedToOrder to the Make a decision block's order`);
+    }
 
-    let resolvedCondition = resolveStepPill(l.condition || '');
+    const inputCondition = l.inputs?.condition !== undefined ? (l.inputs.condition === null ? '' : String(l.inputs.condition)) : undefined;
+    const inputConditionName = l.inputs?.condition_name !== undefined ? (l.inputs.condition_name === null ? '' : String(l.inputs.condition_name)) : undefined;
+    const shorthandConditionName = l.condition_name ?? l.conditionName ?? l.label;
+    if (l.condition !== undefined && inputCondition !== undefined && l.condition !== inputCondition) {
+      throw new Error('Conflicting condition and inputs.condition values');
+    }
+    if (shorthandConditionName !== undefined && inputConditionName !== undefined && shorthandConditionName !== inputConditionName) {
+      throw new Error('Conflicting condition label and inputs.condition_name values');
+    }
+    const rawCondition = l.condition ?? inputCondition ?? '';
+    const resolvedCondition = resolveStepPill(rawCondition);
+    const resolvedConditionName = resolveStepValue(shorthandConditionName ?? inputConditionName ?? '');
 
     const inputs = [];
     collectPills(resolvedCondition, uiUniqueIdentifier, 'condition');
 
-    if (lType === 'if' || lType === 'else if') {
+    if (lType === 'if' || lType === 'else if' || lType === 'do the following until') {
+      collectPills(resolvedConditionName, uiUniqueIdentifier, 'condition_name');
       inputs.push({
         name: 'condition_name',
-        value: { schemaless: false, schemalessValue: '', value: l.condition_name || l.conditionName || l.label || '' }
+        value: { schemaless: false, schemalessValue: '', value: resolvedConditionName }
       });
       inputs.push({
         name: 'condition',
@@ -1988,6 +2120,19 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
         name: 'enabled',
         value: { schemaless: false, schemalessValue: '', value: 'true' }
       });
+    }
+
+    if (l.inputs) {
+      const seenInputNames = new Set(inputs.map(i => i.name));
+      for (const [inputName, inputVal] of Object.entries(l.inputs)) {
+        if (seenInputNames.has(inputName)) continue;
+        const resolvedValue = resolveStepValue(inputVal === null ? '' : String(inputVal));
+        collectPills(resolvedValue, uiUniqueIdentifier, inputName);
+        inputs.push({
+          name: inputName,
+          value: { schemaless: false, schemalessValue: '', value: resolvedValue }
+        });
+      }
     }
 
     const flowVarsArray = [];
@@ -2419,7 +2564,11 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
     }
   }
   const existingActions = findExistingActions(beforeDefinition);
-  const existingOrders = new Set(existingActions.map(a => String(a.order)));
+  const existingOrders = new Set(existingActions.flatMap(a => {
+    const raw = String(a.order ?? '');
+    const parts = raw.split('➛');
+    return parts.length > 1 ? [raw, parts[parts.length - 1]] : [raw];
+  }));
   const idFactory = options.idFactory || (() => randomUUID());
   const pillToInstances = new Map();
   const pendingSteps = [];
@@ -2587,13 +2736,13 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
     if (existing) {
       labelCacheUpdates.push(labelCacheEntry({
         ...existing,
-        label: existing.label || binding.label,
-        type: existing.type || binding.type,
-        baseType: existing.baseType || binding.type,
+        label: existing.label || binding?.label,
+        type: existing.type || binding?.type,
+        baseType: existing.baseType || binding?.type || existing.type,
         usedInstances,
       }));
     } else {
-      labelCacheInserts.push(labelCacheEntry({ name: pillName, label: binding.label, type: binding.type, baseType: binding.type, usedInstances }));
+      labelCacheInserts.push(labelCacheEntry({ name: pillName, label: binding?.label, type: binding?.type, baseType: binding?.type, usedInstances }));
     }
   }
   validateFinalStepPlan(beforeDefinition, actionInserts, actionUpdates, actionDeletes, flowLogicInserts, flowLogicUpdates, flowLogicDeletes);
