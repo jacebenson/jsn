@@ -1,6 +1,7 @@
 import { buildProfileCommand } from '../record-profiles.js';
-import { quoteShellArg } from '../helpers.js';
+import { buildRerunCommand, quoteShellArg } from '../helpers.js';
 import { listRoleHolders, formatRoleHolders } from '../role-holders.js';
+import { changeContainedRole, containedRoleSummary, formatContainedRole } from '../role-contains.js';
 
 const holdersCommand = wrap => ({
   command: 'holders <role>',
@@ -30,11 +31,35 @@ const holdersCommand = wrap => ({
   }),
 });
 
+const containedCommand = (wrap, action) => ({
+  command: `${action} <role> <contained>`,
+  describe: action === 'add-contained'
+    ? 'Make a role contain another role, so everyone holding it gets both; previews without --yes'
+    : 'Stop a role containing another role; previews without --yes',
+  builder: y => y.strict()
+    .positional('role', { type: 'string', describe: 'The containing role: name or sys_id' })
+    .positional('contained', { type: 'string', describe: 'The role it contains: name or sys_id' })
+    .option('yes', { type: 'boolean', default: false, describe: 'Write the change; without it, show how many users it reaches' })
+    .epilogue('Writes or deletes the sys_user_role_contains row joining the two roles, reads it back, and exits nonzero unless the read-back agrees.\n'
+      + 'The row is an application file, so the write needs a capture context like any customization write.'),
+  handler: wrap(async (argv, app) => {
+    app.requireInstance();
+    const data = await changeContainedRole(app.sdk, { action, role: argv.role, contained: argv.contained, yes: argv.yes });
+    if (data.rerun) data.rerun = buildRerunCommand(argv, { rerun: data.rerun });
+    if (data.verified === false) process.exitCode = 1;
+    Object.defineProperty(data, '_formatted', { value: formatContainedRole(data), enumerable: false });
+    app.ok(data, { summary: containedRoleSummary(data) });
+  }),
+});
+
 export const rolesCmd = wrap => {
   const command = buildProfileCommand('roles', wrap, {
-    extraSubcommands: [{ name: 'holders', description: 'Users holding a role by any path (read-only)' }],
+    extraSubcommands: [{ name: 'holders', description: 'Users holding a role by any path (read-only)' },
+      { name: 'add-contained', description: 'Make a role contain another role, previewed first' },
+      { name: 'remove-contained', description: 'Stop a role containing another role, previewed first' }],
   });
   const baseBuilder = command.builder;
-  command.builder = yargs => baseBuilder(yargs).command(holdersCommand(wrap));
+  command.builder = yargs => baseBuilder(yargs).command(holdersCommand(wrap))
+    .command(containedCommand(wrap, 'add-contained')).command(containedCommand(wrap, 'remove-contained'));
   return command;
 };

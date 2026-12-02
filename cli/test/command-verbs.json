@@ -204,6 +204,9 @@
     "activities": {
       "why": "playbooks activities searches Process Automation Designer activity definitions via the activity picker API; list and show read playbooks themselves, while actions manages Flow Designer actions rather than Playbook activities."
     },
+    "add-contained": {
+      "why": "roles add-contained writes one sys_user_role_contains row so a role contains another, the platform's Contains Roles list; add alone would read as adding a role, create would suggest a new role, and grouproles or userroles grant a role to a group or user, not to a role. It follows scan suites add-check."
+    },
     "allow": {
       "why": "privileges allow sets one Restricted Caller Access request to Allowed, the status name the platform uses; approve would suggest an approval record, and update would hide which field changes."
     },
@@ -294,6 +297,9 @@
     "references": {
       "why": "records references lists every record that holds one record's sys_id; related would suggest the form's configured related lists, which miss conditions, properties and document ID fields, and usage would suggest the platform's dependency views of application files."
     },
+    "remove-contained": {
+      "why": "roles remove-contained deletes the sys_user_role_contains row that add-contained writes; remove alone would read as removing the role, and delete removes a role record. It follows scan suites remove-check."
+    },
     "reprocess": {
       "why": "events reprocess queues a copy of a recorded event again through the platform's own UI action script; update would write a payload the caller supplies to the existing row, and create would invent a new event instead of replaying the recorded one."
     },
@@ -342,7 +348,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 517,
+    "total": 519,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -409,7 +415,7 @@
       "requests": 5,
       "rest": 0,
       "restmessage": 6,
-      "roles": 6,
+      "roles": 8,
       "rules": 5,
       "scan": 22,
       "scheduledjobs": 7,
