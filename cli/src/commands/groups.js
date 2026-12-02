@@ -5,7 +5,7 @@ import { enrichEssentialRecords } from '../essential-records.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 
 const GROUP_CHILDREN = [
-  { name: 'members', table: 'sys_user_grmember', foreignKey: 'group', orderBy: 'user', columns: ['user'] },
+  { name: 'members', table: 'sys_user_grmember', foreignKey: 'group', orderBy: 'user.user_name', columns: ['user.user_name', 'user'] },
   { name: 'roles', table: 'sys_group_has_role', foreignKey: 'group', orderBy: 'role', columns: ['role', 'inherits'] },
 ];
 

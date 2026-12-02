@@ -60,7 +60,7 @@ describe('groups show', () => {
       : table === 'sys_user_grmember' ? [{ sys_id: 'm1', user: { value: 'u1', display_value: 'Abel Tuter' } }] : []);
     await done;
     assert.deepStrictEqual(calls.slice(1).map(([table, p]) => [table, p.sysparm_query, p.sysparm_limit, p.sysparm_fields]), [
-      ['sys_user_grmember', 'group=g1^ORDERBYuser', '101', 'sys_id,user'],
+      ['sys_user_grmember', 'group=g1^ORDERBYuser.user_name', '101', 'sys_id,user.user_name,user'],
       ['sys_group_has_role', 'group=g1^ORDERBYrole', '101', 'sys_id,role,inherits'],
     ]);
     const { _essential: e, _context } = app.outputCalls[0].data;
