@@ -295,8 +295,8 @@ export async function executeSuiteCreate(sdk, plan) {
   let rows = [];
   if (suite) {
     try {
-      const [row] = await read(sdk, 'sys_atf_test_suite', `sys_id=${suite}`, 'sys_id,name', 1);
-      if (raw(row?.name) !== plan.suite.name) mismatches.push(`suite ${suite} does not read back as ${plan.suite.name}`);
+      const [row] = await read(sdk, 'sys_atf_test_suite', `sys_id=${suite}`, 'sys_id,name,active', 1);
+      if (raw(row?.sys_id) !== suite || raw(row?.name) !== plan.suite.name || raw(row?.active) !== 'true') mismatches.push(`suite ${suite} does not read back as active ${plan.suite.name}`);
       rows = await read(sdk, 'sys_atf_test_suite_test', `test_suite=${suite}^ORDERBYorder`, 'sys_id,test,order', SUITE_TEST_LIMIT + 1);
       const got = rows.map(member => `${raw(member.test)}@${raw(member.order)}`).join(', ');
       const want = plan.tests.slice(0, members.length).map(test => `${test.sys_id}@${test.order}`).join(', ');
@@ -308,7 +308,8 @@ export async function executeSuiteCreate(sdk, plan) {
     tests: { count: members.length, planned: plan.tests.length, members: rows.map(member => ({ sys_id: raw(member.sys_id), test: raw(member.test), order: raw(member.order) })) },
     failure,
     mismatches,
-    writes_performed: Boolean(suite),
+    // An insert that answered without a sys_id may still have made the suite.
+    writes_performed: suite ? true : failure?.error === '' ? null : false,
     verified: Boolean(suite) && !failure && !mismatches.length,
   };
 }

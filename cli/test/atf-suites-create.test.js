@@ -16,7 +16,7 @@ const id = n => n.toString(16).padStart(32, '0');
 const SUITE = id(30), T1 = id(1), T2 = id(2), M1 = id(41), M2 = id(42);
 const tests = [{ sys_id: T1, name: 'Login works' }, { sys_id: T2, name: 'Logout works' }];
 
-function makeSdk({ suites = [], extraTests = [], failAt = -1, throwAt = -1, readback = null, readbackThrows = false } = {}) {
+function makeSdk({ suites = [], extraTests = [], failAt = -1, throwAt = -1, readback = null, readbackThrows = false, suiteActive = 'true' } = {}) {
   const calls = [], writes = [];
   const made = [];
   const sdk = {
@@ -26,7 +26,7 @@ function makeSdk({ suites = [], extraTests = [], failAt = -1, throwAt = -1, read
       calls.push({ table, query, fields: params.get('sysparm_fields') });
       if (table === 'sys_atf_test_suite' && made.length) {
         if (readbackThrows) throw new Error('HTTP 502 from the load balancer');
-        return [{ sys_id: SUITE, name: made[0].data.name }];
+        return [{ sys_id: SUITE, name: made[0].data.name, active: suiteActive }];
       }
       if (table === 'sys_atf_test_suite') return suites.filter(row => query === `name=${row.name}`);
       if (table === 'sys_atf_test') return [...tests, ...extraTests].filter(row => query === `sys_id=${row.sys_id}` || query === `name=${row.name}`);
@@ -82,10 +82,12 @@ describe('atf suites create refusals write nothing', () => {
     ['the same test twice', {}, { test: ['Login works', T1] }, /more than once/],
     ['a test reference with ^', {}, { test: ['nameLIKElogin^ORactive=true'] }, /sys_id or exact name/],
     ['an empty suite name', {}, { name: ' ' }, /needs a name/],
+    ['more than 200 tests', {}, { test: Array.from({ length: 201 }, (_, n) => id(1000 + n)) }, /At most 200 tests/],
   ]) it(`refuses ${label} before any write`, async () => {
     const sdk = makeSdk(sdkOptions);
     await assert.rejects(run(sdk, extra), pattern);
     assert.equal(sdk.writes.length, 0);
+    if (label === 'more than 200 tests') assert.equal(sdk.calls.length, 0);
   });
 
   it('--dry-run resolves everything and writes nothing', async () => {
@@ -135,6 +137,23 @@ describe('atf suites create writes', () => {
     assert.deepEqual(sdk.writes, ['sys_atf_test_suite']);
     assert.equal(app.lastOk.data.writes_performed, false);
     assert.match(app.lastOk.opts.summary, /Nothing was created/);
+    assert.equal(process.exitCode, 1);
+  });
+
+  it('a suite insert that answers without a sys_id is not reported as nothing made', async () => {
+    const sdk = makeSdk({ failAt: 0 });
+    const app = await run(sdk);
+    assert.deepEqual(sdk.writes, ['sys_atf_test_suite']);
+    assert.equal(app.lastOk.data.writes_performed, null);
+    assert.match(app.lastOk.opts.summary, /may or may not exist; look for suite Smoke/);
+    assert.equal(process.exitCode, 1);
+  });
+
+  it('a suite that reads back inactive is not success', async () => {
+    const sdk = makeSdk({ suiteActive: 'false' });
+    const app = await run(sdk);
+    assert.equal(app.lastOk.data.verified, false);
+    assert.match(app.lastOk.data.mismatches.join(' '), /active Smoke/);
     assert.equal(process.exitCode, 1);
   });
 

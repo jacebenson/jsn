@@ -591,7 +591,8 @@ export function atfCmd(wrap) {
                 app.ok(data, {
                   summary: result.verified ? `Created and read back suite ${plan.suite.name} (${id}) with ${result.tests.count} test(s)`
                     : result.failure && id ? `Created suite ${id} with ${result.tests.count} of ${plan.tests.length} test(s), then failed at test ${result.failure.index + 1}: ${result.failure.error || 'no sys_id returned'}`
-                      : result.failure ? `Nothing was created: the suite insert failed: ${result.failure.error || 'no sys_id returned'}`
+                      : result.failure?.error ? `Nothing was created: the suite insert failed: ${result.failure.error}`
+                        : result.failure ? `The suite insert returned no sys_id, so it may or may not exist; look for suite ${plan.suite.name} before retrying`
                         : `Created suite ${id}, but the readback differs: ${result.mismatches.join('; ')}`,
                   ...(id ? { breadcrumbs: [{ action: 'tests', cmd: `jsn atf list --suite ${id}`, description: 'List its tests' }, { action: 'run', cmd: `jsn atf run-suite ${id}`, description: 'Run it' }] } : {}),
                 });
