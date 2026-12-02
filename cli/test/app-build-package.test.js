@@ -914,15 +914,14 @@ test('a cycle is emitted as a unit, in source order, ahead of its dependents', (
   assert.deepEqual(cycles[0], [TARGET_ID, EXTERNAL_USER, TARGET_ID]);
 });
 
-// ── committed tombstones (#763) ──────────────────────────────────────────
+// ── committed tombstones (#763, #791) ────────────────────────────────────
 //
-// A tombstone is the only thing that turns "absent from the project" into
-// "delete on the instance". These cases assert the archive a consumer receives:
-// one DELETE document per tombstone, written last, with every other entry
-// unchanged, and the inventory carrying the new file like any other.
+// ServiceNow's app package installer ignores action="DELETE" members in
+// /update/*.xml (#791). The package backend therefore refuses any project with
+// tombstones at build time, naming the alternatives (--backend update-set, or
+// jsn records delete + removing the local tombstone file).
 
 const GONE_SYS_ID = 'c'.repeat(32);
-const NEW_SYS_ID = 'e'.repeat(32);
 
 /** The happy-path package project plus one tombstone, read from a real directory. */
 function projectWithDelete(t, overrides = {}) {
@@ -936,40 +935,22 @@ function projectWithDelete(t, overrides = {}) {
   return readAppProject(root);
 }
 
-test('a tombstone adds exactly one DELETE entry, last, and changes no other document', (t) => {
-  const { project: plain } = packageProject(t);
-  const withDelete = projectWithDelete(t);
-  const before = packageOf(plain);
-  const after = packageOf(withDelete);
-  const deletePath = `/update/sys_script_include_${GONE_SYS_ID}.xml`;
-
-  // Exactly one new entry, and it is the DELETE document.
-  const added = after.entries.map(item => item.name)
-    .filter(name => !before.entries.some(prev => prev.name === name));
-  assert.deepEqual(added, [deletePath]);
-  assert.equal(after.entries.at(-1).name, deletePath, 'deletes are applied last');
-  assert.equal(after.deletes.length, 1);
-
-  // Every scope/update document the unchanged project carried is identical.
-  for (const prev of before.entries.filter(item => item.name !== '/package_inventory.csv')) {
-    const now = after.entries.find(item => item.name === prev.name);
-    assert.ok(now, `${prev.name} is still emitted`);
-    assert.ok(now.bytes.equals(prev.bytes), `${prev.name}: bytes are unchanged`);
-  }
-
-  // The inventory differs by exactly the one new line, hashed from the entry's
-  // own stored bytes.
-  const inventoryLines = after.inventory.trimEnd().split('\n');
-  assert.deepEqual(inventoryLines.slice(0, -1), before.inventory.trimEnd().split('\n'));
-  assert.match(inventoryLines.at(-1), new RegExp(`^update/sys_script_include_${GONE_SYS_ID}\\.xml;`));
-  const [, hash] = inventoryLines.at(-1).split(';');
-  assert.equal(hash, createHash('sha256').update(entry(after.archive, deletePath).bytes).digest('hex'));
+test('buildAppPackage refuses a project with tombstones and names the alternatives', (t) => {
+  const project = projectWithDelete(t);
+  assert.throws(() => buildAppPackage(project), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /records\/sys_script_include\/laptop-utils\.deleted\.json/);
+    assert.match(error.message, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
+    assert.match(error.message, /ignores action="DELETE" members/);
+    assert.match(error.message, /--backend update-set/);
+    assert.match(error.message, new RegExp(`jsn records delete --table sys_script_include --sys-id ${GONE_SYS_ID}`));
+    return true;
+  });
 });
 
-test('the DELETE document is a record_update with one row element and one sys_id', (t) => {
+test('buildDeleteXml still formats a minimal record_update DELETE document', (t) => {
   const project = projectWithDelete(t);
-  const { archive } = packageOf(project);
-  const xml = entry(archive, `/update/sys_script_include_${GONE_SYS_ID}.xml`).bytes.toString('utf8');
+  const xml = buildDeleteXml(project.tombstones[0]);
 
   assert.equal(xml, [
     '<?xml version="1.0"?>',
@@ -985,35 +966,9 @@ test('the DELETE document is a record_update with one row element and one sys_id
   assert.deepEqual(parsed.record, { name: 'sys_script_include', attributes: { action: 'DELETE' } });
   assert.deepEqual(parsed.order, ['sys_id'], 'a delete names the row and nothing else');
   assert.equal(parsed.values.sys_id, GONE_SYS_ID);
-  assert.equal(xml, buildDeleteXml(project.tombstones[0]), 'the exported builder is what the archive carries');
 });
 
-test('re-adding the name under a new id keeps the old identity deleted', (t) => {
-  // One slug is one identity, so the new record is a new file; the `name` field
-  // is what a human recognises, and it is the same.
-  const project = projectWithDelete(t, {
-    records: {
-      'sys_script_include/laptop-utils-v2': {
-        sys_id: NEW_SYS_ID,
-        table: 'sys_script_include',
-        fields: { name: 'LaptopUtils', api_name: 'x_1_demo.LaptopUtils' },
-      },
-    },
-  });
-  assert.deepEqual(project.tombstones.map(tombstone => tombstone.sys_id), [GONE_SYS_ID]);
-
-  const { archive } = packageOf(project);
-  const deleted = parseDocument(entry(archive, `/update/sys_script_include_${GONE_SYS_ID}.xml`).bytes.toString('utf8'));
-  assert.deepEqual(deleted.record.attributes, { action: 'DELETE' });
-  assert.equal(deleted.values.sys_id, GONE_SYS_ID);
-
-  const added = parseDocument(entry(archive, `/update/sys_script_include_${NEW_SYS_ID}.xml`).bytes.toString('utf8'));
-  assert.deepEqual(added.record.attributes, { action: 'INSERT_OR_UPDATE', apply_defaults: 'true' });
-  assert.equal(added.values.sys_id, NEW_SYS_ID);
-  assert.equal(added.values.name, 'LaptopUtils');
-});
-
-test('jsn app build --backend package reports the deletes it will ship', (t) => {
+test('jsn app build --backend package refuses a tombstoned project and writes no artifact', (t) => {
   const root = writeAppProject(t, happyProjectSpec({
     appYaml: PACKAGE_APP_YAML,
     tombstones: {
@@ -1026,17 +981,13 @@ test('jsn app build --backend package reports the deletes it will ship', (t) => 
 
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
     '--out', out, '--json'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(fs.existsSync(out), false, 'refused build must not write an archive');
   const envelope = JSON.parse(run.stdout);
-  assert.equal(envelope.data.deletes, 1);
-  assert.equal(envelope.data.records, 2);
-  assert.equal(envelope.data.entries, 5, 'inventory + scope + two records + one delete');
-  assert.match(envelope.data.deploy_hint, /--allow-deletes/,
-    'the hint offers the flag the install will require');
-
-  const archive = readZip(fs.readFileSync(out));
-  assert.equal(archive.at(-1).name, `/update/sys_script_include_${GONE_SYS_ID}.xml`);
-  assert.ok(archive.at(-1).bytes.toString('utf8').includes('<sys_script_include action="DELETE">'));
+  assert.equal(envelope.ok, false);
+  assert.equal(envelope.code, 'invalid_project');
+  assert.match(envelope.error, /--backend update-set/);
+  assert.match(envelope.error, new RegExp(`jsn records delete --table sys_script_include --sys-id ${GONE_SYS_ID}`));
 });
 
 // ── grouped records (issue #764) ─────────────────────────────────────────

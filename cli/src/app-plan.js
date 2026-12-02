@@ -165,7 +165,7 @@ async function checkPlanFields({ sdk, project, schema }) {
 export async function planAppPackage({ sdk, project, schema = null }) {
   // A project that cannot be packaged must not produce a plan: the preview is
   // of what a deploy would upload, and a deploy would refuse this project.
-  const errors = validatePackageTarget(project);
+  const errors = validatePackageTarget(project, { allowTombstones: true });
   if (errors.length) throw errInvalidProject(errors);
 
   const app = project.app;
