@@ -19,6 +19,7 @@ import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, AppError, CodeUsage, errUsageHint } from './errors.js';
 import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
+import { dispatchExtension } from './extensions.js';
 
 // Command modules. Families register through command-families.js and load
 // their implementation on path resolution; only the modules cli.js itself uses
@@ -481,6 +482,11 @@ export function buildCLI() {
     .command(deferredFamily('tower', wrap))
     .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv)))
     .demandCommand(1, 'You must specify a command')
+    .onUnknownCommand(({ command, args, globalOptions }) => dispatchExtension({
+      command,
+      args,
+      profile: typeof globalOptions?.profile === 'string' ? globalOptions.profile : undefined,
+    }))
     .onParentDiscovery((argv, { path, subcommands }) => {
       // Reached only for a parent command that declares no default handler of
       // its own (attachments, docs community, and any future parent) —
