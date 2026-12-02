@@ -556,13 +556,16 @@ export function flowsCmd(wrap) {
             .option('data-file', { type: 'string', describe: 'Read the update manifest from a JSON file' })
             .option('preview', { type: 'boolean', default: false, describe: 'Validate and show exact before/after input values without saving or versioning' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
-            .epilogue('Editable: record_create_or_update trigger table/condition, existing action inputs, and stage\n'
-              + 'placement (add a stage, or move flow steps onto one with componentIndexes). A service_catalog\n'
-              + 'trigger is created with its template_catalog_item and catalog_variables inputs. A published flow\n'
-              + 'is edited as its working definition; the published snapshot and runtime pointers must stay\n'
-              + 'unchanged, and the command fails loudly if they do not. A flow without write access is refused\n'
-              + 'before any lock or content write, naming the permission. Flow Logic, flow variables, subflows and\n'
-              + 'error handling still need Flow Designer. Never publishes or executes; omitted values are preserved.\n'
+            .epilogue('Editable: record_create_or_update trigger table/condition, action inputs/inserts/deletes,\n'
+              + 'flow variables, Flow Logic (If/Else If/Else, Try/Catch, For Each, Do the following until,\n'
+              + 'Do the following in Parallel, Make a decision, Set Flow Variables, End Flow, Wait for a\n'
+              + 'duration of time), error handling, and stage placement (add a stage, or move flow steps onto\n'
+              + 'one with componentIndexes). A service_catalog trigger is created with its\n'
+              + 'template_catalog_item and catalog_variables inputs. A published flow is edited as its working\n'
+              + 'definition; the published snapshot and runtime pointers must stay unchanged, and the command\n'
+              + 'fails loudly if they do not. A flow without write access is refused before any lock or\n'
+              + 'content write, naming the permission. Subflows still need Flow Designer. Never publishes or\n'
+              + 'executes; omitted values are preserved.\n'
               + 'Live schemas: `jsn flows schemas` and `jsn actions action-type-schema --id <actionTypeId>\n'
               + '--scope <scopeId>`.'),
           handler: wrap(async (argv, app) => {
