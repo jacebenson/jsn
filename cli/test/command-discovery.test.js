@@ -51,15 +51,15 @@ test('live discovery searches action descriptions including enriched request vie
 });
 
 test('CLI discovery supports JSON, extraction, text, exact table filtering and custom table fallback', () => {
-  const envelope = JSON.parse(run('which', '--table', 'incident', '--json'));
+  const envelope = JSON.parse(run('find', '--table', 'incident', '--json'));
   assert.deepEqual(envelope.data.commands.map(command => command.name), ['incidents']);
-  assert.equal(JSON.parse(run('which', '--table', 'incident', '--json', '--get', 'data.commands[0].help')), 'jsn incidents --help');
   assert.equal(JSON.parse(run('find', '--table', 'incident', '--json', '--get', 'data.commands[0].help')), 'jsn incidents --help');
+  assert.equal(JSON.parse(run('which', '--table', 'incident', '--json', '--get', 'data.commands[0].help')), 'jsn incidents --help');
   assert.equal(JSON.parse(run('command', '--table', 'incident', '--json', '--get', 'data.commands[0].help')), 'jsn incidents --help');
-  assert.match(run('which', '--table', 'incident', '--markdown'), /Configured list columns/);
-  assert.match(run('which', '--table', 'x_unknown', '--markdown'), /jsn records list --help/);
-  assert.match(run('which', '--help'), /Cross-table tasks: jsn records list --table task/);
-  assert.match(run('which', '--help'), /jsn rest --help/);
+  assert.match(run('find', '--table', 'incident', '--markdown'), /Configured list columns/);
+  assert.match(run('find', '--table', 'x_unknown', '--markdown'), /jsn records list --help/);
+  assert.match(run('find', '--help'), /Cross-table tasks: jsn records list --table task/);
+  assert.match(run('find', '--help'), /jsn rest --help/);
 });
 
 test('--table alone also finds the families that declare that table', () => {
@@ -78,14 +78,14 @@ test('--table alone also finds the families that declare that table', () => {
   // Search words keep to configured actions, so "delete" never reaches flows delete through a flow context.
   for (const [query, table] of [['list', 'sys_user'], ['delete', 'sys_flow_context']]) assert.deepEqual(rankedDiscoveries(registry, { query, table }), []);
   assert.equal(rankedDiscoveries(registry, { query: 'list', table: 'incident' })[0].args[0], 'incidents');
-  assert.equal(JSON.parse(run('which', '--table', 'sys_user', '--json', '--get', 'data.results[0].help')), 'jsn users --help');
+  assert.equal(JSON.parse(run('find', '--table', 'sys_user', '--json', '--get', 'data.results[0].help')), 'jsn users --help');
   // data.commands keeps its legacy matching: configured tables only.
   assert.deepEqual(discoverCommands(registry, { table: 'sys_user' }), []);
 });
 
 test('root help avoids the inaccurate universal picker/query claim and explains discovery', () => {
   const help = run('--all-commands', '--help');
-  assert.match(help, /jsn which --table incident/);
+  assert.match(help, /jsn find --table incident/);
   assert.match(help, /Some list commands offer a picker/);
   assert.match(help, /search fields vary by command/);
   assert.doesNotMatch(help, /--query is available on every list command/);
@@ -112,15 +112,15 @@ test('discovery follows changed profile output and essential relationships witho
 });
 
 test('CLI shows the configured essential UI policy action benefit', () => {
-  const result = JSON.parse(run('which', '--table', 'sys_ui_policy', '--json'));
+  const result = JSON.parse(run('find', '--table', 'sys_ui_policy', '--json'));
   assert.ok(result.data.commands[0].discovery.benefits.some(value => value.includes('sys_ui_policy_action')));
-  assert.match(run('which', '--table', 'sys_ui_policy', '--markdown'), /--no-essential/);
+  assert.match(run('find', '--table', 'sys_ui_policy', '--markdown'), /--no-essential/);
 });
 
 
 test('bundled skill delegates command choice to help rather than preferring specialized commands', () => {
   const skill = readFileSync(new URL('../skills/servicenow/SKILL.md', import.meta.url), 'utf8');
-  assert.match(skill, /jsn which/);
+  assert.match(skill, /jsn find/);
   assert.match(skill, /jsn <command> --help/);
   assert.doesNotMatch(skill, /prefer[^.\n]*(?:specialized|table-specific)[^.\n]*(?:records|REST)/i);
   assert.doesNotMatch(skill, /(?:records|REST)[^.\n]*(?:inferior|last resort)/i);

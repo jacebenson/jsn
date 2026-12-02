@@ -167,7 +167,7 @@ a required release gate or authorize a live write during implementation.
 
 Ordinary `jsn --help` is a task directory: common commands with short
 descriptions, a few essential global flags, three runnable examples, and
-pointers to `jsn which <word>`, `jsn which --table <table>`,
+pointers to `jsn find <word>`, `jsn find --table <table>`,
 `jsn <command> <action> --help`, and `jsn --all-commands --help`. It does not
 repeat the executable name on every command row. The full grouped reference,
 including every registered command and global option, is reached with

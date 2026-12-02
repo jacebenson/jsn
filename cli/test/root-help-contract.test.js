@@ -69,7 +69,7 @@ describe('ordinary root help is a concise task directory', () => {
     assert.match(stdout, /^FLAGS$/m);
     assert.match(stdout, /^NEXT$/m);
 
-    for (const name of ['incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'which']) {
+    for (const name of ['incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'find']) {
       assert.match(stdout, new RegExp(`^  ${name}\\s{2,}\\S`, 'm'), `${name} is missing from common commands`);
     }
     // The command rows do not repeat the executable name; the pointer block
@@ -85,8 +85,8 @@ describe('ordinary root help is a concise task directory', () => {
     assert.equal(examples.length, 3, `expected three examples:\n${examples.join('\n')}`);
     for (const pointer of [
       'jsn <command> <action> --help',
-      'jsn which <word>',
-      'jsn which --table <table>',
+      'jsn find <word>',
+      'jsn find --table <table>',
       'jsn --all-commands --help',
     ]) {
       assert.ok(stdout.includes(pointer), `missing pointer: ${pointer}`);
@@ -212,7 +212,7 @@ describe('help cleanup leaves targeted help and machine output unchanged', () =>
     ]);
     assert.equal(envelope.data.commands[0].summary, undefined);
 
-    const discovered = JSON.parse(output(run(['which', 'incident', '--json'])));
+    const discovered = JSON.parse(output(run(['find', 'incident', '--json'])));
     assert.deepEqual(Object.keys(discovered.data.commands[0]).sort(), [
       'actions', 'aliases', 'command', 'description', 'discovery', 'help', 'name', 'subcommands',
     ]);

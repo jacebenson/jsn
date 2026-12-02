@@ -5,7 +5,7 @@ const BASIC_COMMANDS = new Set([
   'knowledge',
   'groups', 'groupmembers', 'grouproles', 'userroles', 'users', 'setup', 'preferences', 'auth', 'skill',
   'cmdb',
-  'version', 'upgrade', 'docs', 'history', 'which',
+  'version', 'upgrade', 'docs', 'history', 'find',
   'catalogitems', 'cases',
 ]);
 

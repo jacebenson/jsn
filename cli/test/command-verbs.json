@@ -327,9 +327,6 @@
     "userroles": {
       "why": "userroles writes direct sys_user_has_role rows for chosen users; users roles only reads them, and grouproles grants through a group, which reaches every member rather than one user."
     },
-    "which": {
-      "why": "which replaces discover as the primary command for finding jsn commands by task words or configured table, matching the familiar Unix command-lookup verb, with find and command as aliases."
-    },
     "why": {
       "why": "why explains the per-record cause for one artifact - why a scheduled job did not run, why an email was ignored, why a flow, field or column did not apply, why a notification was not sent. show prints the configuration record, status reports across records without testing one, and inspect reads history rather than explaining cause."
     },
@@ -377,6 +374,7 @@
       "email": 7,
       "eval": 1,
       "events": 4,
+      "find": 0,
       "fixscripts": 6,
       "flows": 18,
       "forms": 2,
@@ -441,7 +439,6 @@
       "uxscripts": 5,
       "version": 0,
       "views": 5,
-      "which": 0,
       "workflows": 2,
       "workspaces": 2
     }

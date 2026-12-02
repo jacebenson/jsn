@@ -65,7 +65,7 @@ test('standalone attachment CLI discovers, lists, transfers exact bytes and guar
     assert.ok(!(result.stdout + result.stderr).includes('fixture-secret'));
     return result.stdout;
   }
-  const discovery = JSON.parse(await run(['which', 'attachments', '--json']));
+  const discovery = JSON.parse(await run(['find', 'attachments', '--json']));
   assert.ok(discovery.data.commands.some(command => command.name === 'attachments'));
   const parent = JSON.parse(await run(['attachments', '--json']));
   assert.deepEqual(parent.data.subcommands.map(command => command.name), ['list', 'download', 'upload']);

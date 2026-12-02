@@ -10,7 +10,7 @@ metadata:
 
 # ServiceNow with JSN
 
-Discover commands with `jsn --help`, `jsn which "search words"`, and
+Discover commands with `jsn --help`, `jsn find "search words"`, and
 `jsn <command> --help`.
 
 - Verify the intended instance and select it explicitly with `--profile <name>`.

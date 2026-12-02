@@ -180,5 +180,5 @@ test('real CLI says record producer in create --variables help, where discover f
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'jsn-producer-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const jsn=(...args)=>spawnSync(process.execPath,[fileURLToPath(new URL('../bin/jsn.js',import.meta.url)),...args],{encoding:'utf8',cwd:root,env:{...process.env,XDG_CONFIG_HOME:root,JSN_NO_VERSION_CHECK:'1',JSN_NO_SKILL_CHECK:'1'}}).stdout;
   assert.match(jsn('catalogitems','create','--help').replace(/\s+/g,' '),/--variables Submit the record producer in --name with these answers \(submit_producer\), as JSON: \{"key":"value"\} \[string\]/);
-  assert.equal(JSON.parse(jsn('which','record producer','--json')).data.results[0]?.invocation,'jsn catalogitems create --variables <variables> --name <name>');
+  assert.equal(JSON.parse(jsn('find','record producer','--json')).data.results[0]?.invocation,'jsn catalogitems create --variables <variables> --name <name>');
 });
