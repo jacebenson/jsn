@@ -222,6 +222,7 @@ the row is not there. A name two groups share is refused.
 `sys_group_has_role` rows by its raw sys_id and prints them under the record;
 row ACLs can hide rows, so an empty list does not prove the group has none.
 `--no-essential` skips both reads.
+
 ```sh
 jsn customizations revert --scope sn_hr_core
 jsn customizations revert --scope sn_hr_core --confirm <token>

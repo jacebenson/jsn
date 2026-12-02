@@ -5,6 +5,7 @@ import { groupsCmd } from '../src/commands/groups.js';
 import { groupMembersCmd } from '../src/commands/groupmembers.js';
 import { groupRolesCmd } from '../src/commands/grouproles.js';
 import { makeApp } from './support/app-test-helpers.js';
+import { OutputWriter } from '../src/output.js';
 import { captureCommands, findHandler, wrapHandler } from './support/command-test-helpers.js';
 
 for (const [name, factory, expected] of [
@@ -64,7 +65,12 @@ describe('groups show', () => {
       ['sys_group_has_role', 'group=g1^ORDERBYrole', '101', 'sys_id,role,inherits'],
     ]);
     const { _essential: e, _context } = app.outputCalls[0].data;
-    assert.strictEqual(_context.table, 'sys_user_group', 'the table stamp lets the terminal print the record card');
+    assert.strictEqual(_context.table, 'sys_user_group');
+    let styled = '';
+    new OutputWriter({ format: 'styled', writer: { write: text => { styled += text; } } }).ok(app.outputCalls[0].data);
+    assert.match(styled, /name:\s+Team A/, 'the terminal prints the record card');
+    assert.match(styled, /─ Essential: members \(1 loaded\) ─\n  user: Abel Tuter\n/);
+    assert.match(styled, /─ Essential: roles \(0 loaded\) ─/);
     assert.strictEqual(e.members.loaded, 1);
     assert.strictEqual(e.members.records[0].user.display_value, 'Abel Tuter');
     assert.strictEqual(e.roles.status, 'loaded');
