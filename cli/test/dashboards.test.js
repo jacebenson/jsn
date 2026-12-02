@@ -66,9 +66,12 @@ function fixtureSdk(overrides = {}) {
     if (!Array.isArray(rows)) return rows;
     const query = params.get('sysparm_query');
     const like = /^nameLIKE([^^]*)/.exec(query);
-    if (query.startsWith('sys_id=')) rows = rows.filter(row => row.sys_id?.value === query.slice(7));
+    const exact = /^name=([^^]*)/.exec(query);
+    if (exact) rows = rows.filter(row => row.name.value.toLowerCase() === exact[1].toLowerCase());
+    else if (query.startsWith('sys_id=')) rows = rows.filter(row => row.sys_id?.value === query.slice(7));
     else if (like) rows = rows.filter(row => row.name.value.toLowerCase().includes(like[1].toLowerCase()));
     else if (query.startsWith('dashboard=') && !overrides[table]) rows = rows.filter(row => row.dashboard.value === query.slice(10, 42));
+    else if (query.startsWith('canvasIN') && !overrides[table]) rows = rows.filter(row => query.slice(8).split('^')[0].split(',').includes(row.canvas.value));
     const offset = Number(params.get('sysparm_offset'));
     return rows.slice(offset, offset + Number(params.get('sysparm_limit')));
   } };
@@ -85,7 +88,7 @@ test('list reads one bounded page with lookahead and a deterministic order', asy
   assert.equal(params.get('sysparm_display_value'), 'all');
   assert.deepEqual(data.pagination, { limit: 1, offset: 0, has_more: true, next_offset: 1 });
   assert.deepEqual(data.records, [{ sys_id: DASH, name: 'Incident Overview', active: true, experience: null, scope: { sys_id: id(80), name: 'Global' }, updated_on: '2026-01-01 00:00:00' }]);
-  assert.match(formatDashboardList(data), /Incident Overview {2}\[Global\]\nMore: --offset 1/);
+  assert.match(formatDashboardList(data), /Incident Overview {2}\[Global\]\nMore: --limit 1 --offset 1/);
 });
 
 test('show joins tabs, canvases and widgets on raw sys_ids and decodes what each widget reads', async () => {
@@ -128,7 +131,7 @@ test('widget props that are not a JSON object are reported on the widget, not dr
   assert.deepEqual(decodeWidgetProps(JSON.stringify({ label: 'Overview' })), { title: 'Overview', reads: [], filters: [] });
 });
 
-test('show finds a dashboard by name: an exact name wins over others containing it', async () => {
+test('show finds a dashboard by name: the exact name first, else the one name containing it', async () => {
   const rows = [
     { ...tables.par_dashboard[0], sys_id: field(id(41)), name: field('Incident Overview Extra') },
     tables.par_dashboard[0],
@@ -136,12 +139,37 @@ test('show finds a dashboard by name: an exact name wins over others containing 
   const sdk = fixtureSdk({ par_dashboard: rows });
   const data = await showDashboard(sdk, 'incident overview');
   assert.equal(data.dashboard.sys_id, DASH);
-  assert.equal(sdk.calls[0].params.get('sysparm_query'), 'nameLIKEincident overview^ORDERBYname');
-  assert.equal(sdk.calls[0].params.get('sysparm_limit'), '21');
-  assert.equal((await showDashboard(fixtureSdk({ par_dashboard: rows }), 'Extra')).dashboard.sys_id, id(41), 'one name containing the text is enough');
-  await assert.rejects(showDashboard(fixtureSdk({ par_dashboard: rows }), 'Incident'), error => error.code === 'ambiguous' && error.hint.includes(id(41)) && error.hint.includes(DASH));
+  assert.equal(sdk.calls[0].params.get('sysparm_query'), 'name=incident overview^ORDERBYsys_id');
+  assert.equal(sdk.calls[0].params.get('sysparm_limit'), '2');
+  assert.equal(sdk.calls[1].table, 'par_dashboard_tab', 'an exact match needs no second name read');
+  const partial = fixtureSdk({ par_dashboard: rows });
+  assert.equal((await showDashboard(partial, 'Extra')).dashboard.sys_id, id(41), 'one name containing the text is enough');
+  assert.equal(partial.calls[1].params.get('sysparm_query'), 'nameLIKEExtra^ORDERBYname^ORDERBYsys_id');
+  assert.equal(partial.calls[1].params.get('sysparm_limit'), '21');
+  await assert.rejects(showDashboard(fixtureSdk({ par_dashboard: rows }), 'Incident'), error => error.code === 'ambiguous' && error.hint.includes(id(41)) && error.hint.includes(DASH) && !error.hint.includes('and more'));
+  const twins = [tables.par_dashboard[0], { ...tables.par_dashboard[0], sys_id: field(id(43)) }];
+  await assert.rejects(showDashboard(fixtureSdk({ par_dashboard: twins }), 'Incident Overview'), error => error.code === 'ambiguous' && /name is "Incident Overview"/.test(error.message));
+  const crowd = Array.from({ length: 25 }, (_, n) => ({ ...tables.par_dashboard[0], sys_id: field(id(300 + n)), name: field(`Ops ${n}`) }));
+  await assert.rejects(showDashboard(fixtureSdk({ par_dashboard: crowd }), 'Ops'), error => error.code === 'ambiguous' && error.hint.endsWith('and more?'));
   await assert.rejects(showDashboard(fixtureSdk(), 'Nope'), error => error.code === 'not_found');
   await assert.rejects(showDashboard(fixtureSdk(), id(42)), error => error.code === 'not_found');
+});
+
+test('a canvas layout that is not a JSON list is reported as such, not as a disagreement', async () => {
+  for (const layout of ['{oops', '{}']) {
+    const canvases = [{ ...tables.par_dashboard_canvas[1], layout: field(layout) }];
+    const data = await showDashboard(fixtureSdk({ par_dashboard_canvas: canvases }), DASH);
+    assert.equal(data.canvases[0].layout_error, 'layout is not a JSON list');
+    assert.equal(data.canvases[0].layout_mismatch, undefined);
+    assert.match(formatDashboard(data), /Canvas layout is not a JSON list/);
+  }
+  const orphan = [{ ...tables.par_dashboard_canvas[1], dashboard_tab: field(id(88)) }];
+  assert.match(formatDashboard(await showDashboard(fixtureSdk({ par_dashboard_canvas: orphan }), DASH)), /tab 0+58 was not returned for this dashboard/);
+  const odd = JSON.stringify({ dataSources: [{ id: 'x', sourceType: 'table' }], targets: [{ type: 'pa' }] });
+  const human = formatDashboard(await showDashboard(fixtureSdk({ par_dashboard_widget: [widget(10, CANVAS_A, 'Line', odd)] }), DASH));
+  assert.match(human, /reads \(table source with no table\)/);
+  assert.match(human, /filters \(pa target\)/);
+  assert.doesNotMatch(human, /null/);
 });
 
 test('rejected input sends no request', async () => {

@@ -54,7 +54,7 @@ export async function listDashboards(sdk, { limit = 20, offset = 0, query = '' }
   return { count: records.length, records, pagination: { limit, offset, has_more: hasMore, next_offset: hasMore ? offset + limit : null } };
 }
 
-// A sys_id, or a name: an exact (case-insensitive) match wins, else the one name containing it.
+// A sys_id, or a name: the exact name first, else the one name containing it.
 async function resolveDashboard(sdk, identifier) {
   const value = String(identifier ?? '').trim();
   if (!value) throw errUsage('Provide a dashboard name or sys_id.');
@@ -65,12 +65,15 @@ async function resolveDashboard(sdk, identifier) {
     return rows[0];
   }
   if (/[\^\r\n]/.test(value)) throw errUsage('A dashboard name may not contain "^" or a line break.');
-  const rows = await read(sdk, DASHBOARD, `nameLIKE${value}^ORDERBYname`, 21);
-  const exact = rows.filter(row => text(row.name).toLowerCase() === value.toLowerCase());
-  if (exact.length === 1) return exact[0];
-  if (rows.length === 1) return rows[0];
-  if (!rows.length) throw errNotFound('dashboard', value);
-  throw errAmbiguous(`dashboards (name contains "${value}")`, (exact.length ? exact : rows).map(row => `${raw(row.sys_id)} ${text(row.name)}`));
+  const named = (rows, more) => {
+    if (rows.length === 1) return rows[0];
+    if (!rows.length) throw errNotFound('dashboard', value);
+    throw errAmbiguous(`dashboards (name ${more === undefined ? 'is' : 'contains'} "${value}")`, [...rows.map(row => `${raw(row.sys_id)} ${text(row.name)}`), ...(more ? ['and more'] : [])]);
+  };
+  const exact = await read(sdk, DASHBOARD, `name=${value}^ORDERBYsys_id`, 2);
+  if (exact.length) return named(exact);
+  const like = await read(sdk, DASHBOARD, `nameLIKE${value}^ORDERBYname^ORDERBYsys_id`, 21);
+  return named(like.slice(0, 20), like.length > 20);
 }
 
 // What a widget reads, from its component_props. Charts and scores keep dataSources (a table
@@ -134,12 +137,15 @@ export async function showDashboard(sdk, identifier, { widgets: widgetLimit = 10
     if (raw(canvas.dashboard_tab) && !tabOf(canvas)) out.tab_missing = raw(canvas.dashboard_tab);
     // The layout copy can only be compared when every widget was read.
     if (!truncated) {
-      let layout = [];
-      try { layout = JSON.parse(raw(canvas.layout) || '[]'); } catch { out.layout_error = 'layout is not JSON'; }
-      const listed = Array.isArray(layout) ? layout.map(item => String(item?.sys_id ?? '')) : [];
-      const layoutOnly = listed.filter(sysId => !own.includes(sysId));
-      const rowsOnly = own.filter(sysId => !listed.includes(sysId));
-      if (layoutOnly.length || rowsOnly.length) out.layout_mismatch = { layout_only: layoutOnly, rows_only: rowsOnly };
+      let layout;
+      try { layout = JSON.parse(raw(canvas.layout) || '[]'); } catch { /* reported below */ }
+      if (!Array.isArray(layout)) out.layout_error = 'layout is not a JSON list';
+      else {
+        const listed = layout.map(item => String(item?.sys_id ?? ''));
+        const layoutOnly = listed.filter(sysId => !own.includes(sysId));
+        const rowsOnly = own.filter(sysId => !listed.includes(sysId));
+        if (layoutOnly.length || rowsOnly.length) out.layout_mismatch = { layout_only: layoutOnly, rows_only: rowsOnly };
+      }
     }
     return out;
   });
@@ -166,12 +172,12 @@ export async function showDashboard(sdk, identifier, { widgets: widgetLimit = 10
 export function formatDashboardList(data) {
   if (!data.records.length) return 'No dashboards found.';
   const lines = data.records.map(item => `${item.sys_id}  ${item.name}${item.active ? '' : ' (inactive)'}${item.scope?.name ? `  [${item.scope.name}]` : ''}`);
-  if (data.pagination.has_more) lines.push(`More: --offset ${data.pagination.next_offset}`);
+  if (data.pagination.has_more) lines.push(`More: --limit ${data.pagination.limit} --offset ${data.pagination.next_offset}`);
   return lines.join('\n');
 }
 
 function readLine(item) {
-  const what = item.source === 'indicator' ? `indicator ${item.indicator}` : `${item.source === 'list' ? 'list of ' : ''}${item.table}`;
+  const what = item.source === 'indicator' ? `indicator ${item.indicator}` : `${item.source === 'list' ? 'list of ' : ''}${item.table || `(${item.source} source with no table)`}`;
   const extra = [item.filter && `filter ${item.filter}`, item.metrics?.length && item.metrics.join(', '), item.group_by?.length && `by ${item.group_by.join(', ')}`, item.columns && `columns ${item.columns}`].filter(Boolean);
   return `${what}${extra.length ? ` (${extra.join('; ')})` : ''}`;
 }
@@ -182,12 +188,13 @@ export function formatDashboard(data) {
   if (d.description) lines.push(d.description);
   if (d.experience) lines.push(`Experience: ${d.experience.name || d.experience.sys_id}`);
   for (const canvas of data.canvases) {
-    lines.push('', `${canvas.tab ? `Tab: ${canvas.tab.name}` : canvas.tab_missing ? `Canvas ${canvas.sys_id} (tab ${canvas.tab_missing} is not on this dashboard)` : 'Above the tabs'} - ${canvas.widget_count} widget(s)`);
+    lines.push('', `${canvas.tab ? `Tab: ${canvas.tab.name}` : canvas.tab_missing ? `Canvas ${canvas.sys_id} (tab ${canvas.tab_missing} was not returned for this dashboard)` : 'Above the tabs'} - ${canvas.widget_count} widget(s)`);
+    if (canvas.layout_error) lines.push(`  Canvas ${canvas.layout_error}`);
     if (canvas.layout_mismatch) lines.push(`  Layout and widget rows disagree: layout only ${canvas.layout_mismatch.layout_only.join(', ') || '-'}; rows only ${canvas.layout_mismatch.rows_only.join(', ') || '-'}`);
     for (const widget of data.widgets.filter(item => item.canvas_id === canvas.sys_id)) {
       lines.push(`  ${widget.component?.name || widget.component?.sys_id || '(no component)'}: ${widget.title || widget.name || '(untitled)'} [${widget.sys_id}] at ${widget.x},${widget.y} ${widget.w}x${widget.h}`);
       for (const item of widget.reads) lines.push(`    reads ${readLine(item)}`);
-      for (const item of widget.filters) lines.push(`    filters ${item.breakdown ? `breakdown ${item.breakdown} on ` : ''}${item.table}.${item.field}`);
+      for (const item of widget.filters) lines.push(`    filters ${item.breakdown ? `breakdown ${item.breakdown} on ` : ''}${item.table && item.field ? `${item.table}.${item.field}` : `(${item.type || 'unknown'} target)`}`);
       if (widget.props_error) lines.push(`    ${widget.props_error}`);
     }
   }

@@ -210,9 +210,6 @@
     "app": {
       "why": "The project noun for a shared on-disk record format that both ad hoc uploads and packaged apps use; records reads instance rows and updatesets manages instance sets, while neither names the local directory format, and appmenu/appmodules are navigation tables."
     },
-    "dashboards": {
-      "why": "dashboards names the Platform Analytics dashboard noun (par_dashboard); workspaces shows only the dashboards attached to one experience and stops at widget names, and records leaves the four-table join and the widget props JSON to the caller, which is the work this family removes."
-    },
     "backlog": {
       "why": "events backlog answers which ready events are overdue versus scheduled and which sys_trigger job drains each queue; list returns rows without queue/state counts or processor next actions, and aggregate counts groups but cannot say which ready event has a passed process_on."
     },
@@ -227,6 +224,9 @@
     },
     "connections": {
       "why": "connections names the http_connection family the way aliases names sys_alias; list and show are its verbs, and aliases (a CRUD table command over sys_alias) cannot hold read-only connection verbs without mixing writes into a read-only view."
+    },
+    "dashboards": {
+      "why": "dashboards names the Platform Analytics dashboard noun (par_dashboard); workspaces shows only the dashboards attached to one experience and stops at widget names, and records leaves the four-table join and the widget props JSON to the caller, which is the work this family removes."
     },
     "deleted": {
       "why": "records deleted reads Deleted Records and joins each entry to its own table and its delete recovery by raw sys_id; list reads one table's rows and cannot say whether a deleted record is back."

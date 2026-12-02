@@ -476,6 +476,7 @@ rollback context `jsn eval rollback <execution>` undoes it. It does
 not start the platform's Run Fix Script worker, so no progress worker or fix
 script log is written, and it ignores the record's Unloadable setting:
 customizations the script writes are captured in the intended update set.
+
 ## Platform Analytics dashboards
 
 ```sh
@@ -490,7 +491,7 @@ each widget's stored props: the table and filter, or the indicator, that it
 reads, with its metrics and group-by fields, and the tables and fields a filter
 widget narrows. Widgets above the tabs are listed first. When a canvas's
 `layout` copy names widgets that have no row, or misses one that does, `show`
-says so. Indicators and breakdowns are shown by sys_id.
+says so. Indicators are shown by sys_id.
 
 ## Outbound REST calls
 

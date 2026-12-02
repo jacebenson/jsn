@@ -20,6 +20,7 @@ export function dashboardsCmd(wrap) {
           const data = await listDashboards(app.sdk, { limit: argv.limit, offset: argv.offset, query: argv.query || '' });
           formatted(data, formatDashboardList(data));
           const breadcrumbs = data.records.slice(0, 5).map(item => ({ action: 'show', cmd: `jsn dashboards show ${item.sys_id}`, description: `Tabs and widgets of ${item.name}` }));
+          if (data.pagination.has_more) breadcrumbs.push({ action: 'next', cmd: `jsn dashboards list --limit ${data.pagination.limit} --offset ${data.pagination.next_offset}${argv.query ? ` --query ${JSON.stringify(argv.query)}` : ''}`, description: 'Next page of dashboards' });
           app.ok(data, { summary: `${data.count} dashboard(s)${data.pagination.has_more ? ', more available' : ''}`, breadcrumbs });
         }),
       })
