@@ -170,6 +170,9 @@ export function validateFlowManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Flow manifest must be a JSON object');
   if (!String(manifest.name || '').trim()) throw new Error('Flow manifest requires name');
   if (!String(manifest.scope || '').trim()) throw new Error('Flow manifest requires scope');
+  const flowType = manifest.type === undefined ? 'flow' : String(manifest.type).toLowerCase().trim();
+  if (!['flow', 'subflow'].includes(flowType)) throw new Error(`Unsupported flow type "${manifest.type}"; expected "flow" or "subflow"`);
+  const isSubflow = flowType === 'subflow';
   validateLogicManifest(manifest);
   if (manifest.subflows !== undefined || manifest.subFlows !== undefined) throw new Error('Subflows are unsupported in this creation slice');
   if (manifest.variables !== undefined || manifest.flowVariables !== undefined) throw new Error('Flow-variable lifecycle is unsupported in this creation slice');
@@ -177,18 +180,33 @@ export function validateFlowManifest(manifest) {
   if (manifest.stages !== undefined) validateStages(manifest.stages);
   if (manifest.stageTemplate !== undefined && !String(manifest.stageTemplate).trim()) throw new Error('Flow manifest stageTemplate must not be empty');
   if (manifest.stageSet !== undefined && !String(manifest.stageSet).trim()) throw new Error('Flow manifest stageSet must not be empty');
-  const trigger = manifest.trigger;
-  if (!trigger || typeof trigger !== 'object' || Array.isArray(trigger)) throw new Error('Flow manifest requires a trigger object');
-  for (const key of Object.keys(trigger)) if (!['type', 'table', 'condition', 'inputs'].includes(key)) throw new Error(`Flow manifest trigger field "${key}" is unsupported`);
-  if (!SUPPORTED_TRIGGER_TYPES.has(String(trigger.type))) throw new Error(`Unsupported trigger.type "${trigger.type}"; supported families are ${[...SUPPORTED_TRIGGER_TYPES].join(', ')}`);
-  if (trigger.table !== undefined && !String(trigger.table).trim()) throw new Error('Trigger table must not be empty');
-  if (trigger.condition !== undefined && typeof trigger.condition !== 'string') throw new Error('Record trigger condition must be a string');
-  if (trigger.condition && !SIMPLE_CONDITION_RE.test(trigger.condition)) {
-    throw new Error('Record trigger condition uses an unsupported encoded-query condition subset');
+  if (isSubflow) {
+    if (manifest.trigger !== undefined) throw new Error('Subflow manifest must not specify a trigger');
+    for (const field of ['inputs', 'outputs']) {
+      if (manifest[field] !== undefined) {
+        if (!Array.isArray(manifest[field])) throw new Error(`Subflow ${field} must be an array`);
+        for (const [idx, item] of manifest[field].entries()) {
+          if (!item || typeof item !== 'object' || Array.isArray(item) || !String(item.name || '').trim()) {
+            throw new Error(`Subflow ${field} entry ${idx + 1} requires a non-empty name`);
+          }
+        }
+      }
+    }
+  } else {
+    const trigger = manifest.trigger;
+    if (!trigger || typeof trigger !== 'object' || Array.isArray(trigger)) throw new Error('Flow manifest requires a trigger object');
+    for (const key of Object.keys(trigger)) if (!['type', 'table', 'condition', 'inputs'].includes(key)) throw new Error(`Flow manifest trigger field "${key}" is unsupported`);
+    if (!SUPPORTED_TRIGGER_TYPES.has(String(trigger.type))) throw new Error(`Unsupported trigger.type "${trigger.type}"; supported families are ${[...SUPPORTED_TRIGGER_TYPES].join(', ')}`);
+    if (trigger.table !== undefined && !String(trigger.table).trim()) throw new Error('Trigger table must not be empty');
+    if (trigger.condition !== undefined && typeof trigger.condition !== 'string') throw new Error('Record trigger condition must be a string');
+    if (trigger.condition && !SIMPLE_CONDITION_RE.test(trigger.condition)) {
+      throw new Error('Record trigger condition uses an unsupported encoded-query condition subset');
+    }
+    if (trigger.inputs !== undefined && (!trigger.inputs || typeof trigger.inputs !== 'object' || Array.isArray(trigger.inputs))) throw new Error('Trigger inputs must be an object');
   }
-  if (trigger.inputs !== undefined && (!trigger.inputs || typeof trigger.inputs !== 'object' || Array.isArray(trigger.inputs))) throw new Error('Trigger inputs must be an object');
-  if (!Array.isArray(manifest.actions)) throw new Error('Flow manifest requires an actions array');
-  for (const [index, action] of manifest.actions.entries()) {
+  const actions = isSubflow && manifest.actions === undefined ? [] : manifest.actions;
+  if (!Array.isArray(actions)) throw new Error('Flow manifest requires an actions array');
+  for (const [index, action] of actions.entries()) {
     if (!action || typeof action !== 'object' || !String(action.type || '').trim()) throw new Error(`Action ${index + 1} requires type`);
     for (const key of Object.keys(action)) if (!['type', 'inputs', 'order', 'parent', 'parentOrder', 'parentUiId'].includes(key)) throw new Error(`Unsupported action field ${key}`);
     if (action.order !== undefined && (!Number.isInteger(action.order) || action.order < 1)) throw new Error('Action order must be a positive integer');
@@ -201,7 +219,7 @@ export function buildFlowProperties(manifest) {
   return {
     name: manifest.name,
     description: manifest.description || '',
-    type: 'flow',
+    type: manifest.type === 'subflow' ? 'subflow' : 'flow',
     status: 'draft',
     active: false,
     scope: manifest.scope,
@@ -459,33 +477,55 @@ export async function readCatalogItemVariables(sdk, instance, flowId, catalogIte
   };
 }
 
-export function buildFlowPatchMutation({ flowId, trigger, actions, flowLogicInserts = [], labelCacheInserts = [] }) {
-  const triggerInsert = {
-    flowSysId: trigger.flowSysId,
-    name: trigger.name,
-    type: trigger.type,
-    triggerType: trigger.triggerType,
-    triggerDefinitionId: trigger.triggerDefinitionId,
-    metadata: trigger.metadata,
-    inputs: trigger.inputs,
-  };
-  const actionInsert = actions.map(action => ({
-    actionTypeSysId: action.actionTypeSysId,
-    flowSysId: action.flowSysId,
-    generationSource: action.generationSource,
-    type: action.type,
-    order: action.order,
-    parent: action.parent,
-    uiUniqueIdentifier: action.uiUniqueIdentifier,
-    parentUiId: action.parentUiId,
-    metadata: action.metadata,
-    inputs: action.inputs,
-  }));
-  const extra = `${flowLogicInserts.length ? `, flowLogics: {insert: [${flowLogicInserts.map(gqlInputObject).join(', ')}]}` : ''}${labelCacheInserts.length ? `, labelCache: {insert: [${labelCacheInserts.map(gqlInputObject).join(', ')}]}` : ''}`;
-  const patch = `flowPatch: {flowId: ${gqlString(flowId)}, triggerInstances: {insert: [${gqlInputObject(triggerInsert)}]}, actions: {insert: [${actionInsert.map(gqlInputObject).join(', ')}]}${extra}}`;
-  // `triggerInstances.updates` is a leaf [String] on this schema; only `inserts`
-  // carries identities, and only for triggers does `inserts` lack a uiUniqueIdentifier.
-  return `mutation { global { snFlowDesigner { flow(${patch}) { triggerInstances { inserts { sysId } updates } actions { inserts { sysId uiUniqueIdentifier } } ${flowLogicInserts.length ? 'flowLogics { inserts { sysId uiUniqueIdentifier } }' : ''} } } } }`;
+export function buildFlowPatchMutation({ flowId, trigger, actions = [], flowLogicInserts = [], labelCacheInserts = [], inputInserts = [], outputInserts = [] }) {
+  const sections = [`flowId: ${gqlString(flowId)}`];
+  const selections = [];
+  if (trigger) {
+    const triggerInsert = {
+      flowSysId: trigger.flowSysId,
+      name: trigger.name,
+      type: trigger.type,
+      triggerType: trigger.triggerType,
+      triggerDefinitionId: trigger.triggerDefinitionId,
+      metadata: trigger.metadata,
+      inputs: trigger.inputs,
+    };
+    sections.push(`triggerInstances: {insert: [${gqlInputObject(triggerInsert)}]}`);
+    selections.push('triggerInstances { inserts { sysId } updates }');
+  }
+  if (inputInserts.length) {
+    sections.push(`inputs: {insert: [${inputInserts.map(gqlInputObject).join(', ')}]}`);
+    selections.push('inputs { inserts { sysId uiUniqueIdentifier } }');
+  }
+  if (outputInserts.length) {
+    sections.push(`outputs: {insert: [${outputInserts.map(gqlInputObject).join(', ')}]}`);
+    selections.push('outputs { inserts { sysId uiUniqueIdentifier } }');
+  }
+  if (actions.length) {
+    const actionInsert = actions.map(action => ({
+      actionTypeSysId: action.actionTypeSysId,
+      flowSysId: action.flowSysId,
+      generationSource: action.generationSource,
+      type: action.type,
+      order: action.order,
+      parent: action.parent,
+      uiUniqueIdentifier: action.uiUniqueIdentifier,
+      parentUiId: action.parentUiId,
+      metadata: action.metadata,
+      inputs: action.inputs,
+    }));
+    sections.push(`actions: {insert: [${actionInsert.map(gqlInputObject).join(', ')}]}`);
+    selections.push('actions { inserts { sysId uiUniqueIdentifier } }');
+  }
+  if (flowLogicInserts.length) {
+    sections.push(`flowLogics: {insert: [${flowLogicInserts.map(gqlInputObject).join(', ')}]}`);
+    selections.push('flowLogics { inserts { sysId uiUniqueIdentifier } }');
+  }
+  if (labelCacheInserts.length) {
+    sections.push(`labelCache: {insert: [${labelCacheInserts.map(gqlInputObject).join(', ')}]}`);
+  }
+  const patch = `flowPatch: {${sections.join(', ')}}`;
+  return `mutation { global { snFlowDesigner { flow(${patch}) { ${selections.join(' ')} } } } }`;
 }
 
 
@@ -649,6 +689,16 @@ const FLOW_LOGIC_DEFINITIONS = {
     order: 8,
     connectedTo: '',
     attributes: 'allow_children=false,allow_siblings=true,embedded_help_qualifier_name=wait_for_a_duration,has_static_outputs=true,pills_draggable_inside_block=true,pills_draggable_outside_block=true,',
+  },
+  'assign subflow outputs': {
+    id: 'df4e1945c3e232002841b63b12d3ae3e',
+    name: 'Assign Subflow Outputs',
+    type: 'ASSIGNSUBFLOWOUTPUTS',
+    description: 'Specify the data the subflow returns when it completes running. Use subflow output as data for a parent flow or as input for another process.',
+    compilationClass: 'com.glide.flow.compiler.logic_block.AssignSubflowOutputsCompiler',
+    order: 11,
+    connectedTo: '',
+    attributes: 'allow_children=false,allow_siblings=true,embedded_help_qualifier_name=assign_subflow_outputs,',
   }
 };
 
@@ -905,23 +955,25 @@ function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigg
   const returnedFlowId = stringValue(processflow.flowId || processflow.flow_id || processflow.sysId || processflow.sys_id);
   if (returnedFlowId && returnedFlowId !== flowId) throw new Error(`ProcessFlow read-back returned a different flow ID (${returnedFlowId})`);
 
-  const triggers = findArray(processflow, 'triggerInstances');
-  if (triggers.length !== 1) throw new Error(`ProcessFlow read-back returned ${triggers.length} trigger instances; expected one`);
-  const savedTrigger = triggers[0];
-  const savedTriggerId = findId(savedTrigger, ['sysId', 'sys_id', 'id', 'triggerId']);
-  const insertedTriggerId = findId(insertedTrigger || {}, ['sysId', 'sys_id', 'id']);
-  if (!insertedTriggerId) throw new Error('Flow trigger insert did not return a trigger identity');
-  if (savedTriggerId !== insertedTriggerId) throw new Error('Created trigger identity was not preserved in ProcessFlow read-back');
-  if (stringValue(savedTrigger.triggerDefinitionId || savedTrigger.trigger_definition_id) !== trigger.triggerDefinitionId) {
-    throw new Error(`Created trigger definition did not match the requested ${trigger.triggerDefinitionId}`);
+  if (trigger) {
+    const triggers = findArray(processflow, 'triggerInstances');
+    if (triggers.length !== 1) throw new Error(`ProcessFlow read-back returned ${triggers.length} trigger instances; expected one`);
+    const savedTrigger = triggers[0];
+    const savedTriggerId = findId(savedTrigger, ['sysId', 'sys_id', 'id', 'triggerId']);
+    const insertedTriggerId = findId(insertedTrigger || {}, ['sysId', 'sys_id', 'id']);
+    if (!insertedTriggerId) throw new Error('Flow trigger insert did not return a trigger identity');
+    if (savedTriggerId !== insertedTriggerId) throw new Error('Created trigger identity was not preserved in ProcessFlow read-back');
+    if (stringValue(savedTrigger.triggerDefinitionId || savedTrigger.trigger_definition_id) !== trigger.triggerDefinitionId) {
+      throw new Error(`Created trigger definition did not match the requested ${trigger.triggerDefinitionId}`);
+    }
+    if (stringValue(savedTrigger.type) !== trigger.type) throw new Error(`Created trigger type did not match the requested ${trigger.type}`);
+    const savedTriggerInputs = inputList(savedTrigger);
+    for (const expected of trigger.inputs) {
+      const actual = savedTriggerInputs.find(input => input.name === expected.name);
+      if (!actual || inputRawValue(actual) !== inputRawValue(expected)) throw new Error(`Created trigger ${expected.name} did not match the requested value in ProcessFlow read-back`);
+    }
+    assertPredicateMetadataMatches(savedTrigger.metadata, manifest.trigger.condition || '', 'Created trigger');
   }
-  if (stringValue(savedTrigger.type) !== trigger.type) throw new Error(`Created trigger type did not match the requested ${trigger.type}`);
-  const savedTriggerInputs = inputList(savedTrigger);
-  for (const expected of trigger.inputs) {
-    const actual = savedTriggerInputs.find(input => input.name === expected.name);
-    if (!actual || inputRawValue(actual) !== inputRawValue(expected)) throw new Error(`Created trigger ${expected.name} did not match the requested value in ProcessFlow read-back`);
-  }
-  assertPredicateMetadataMatches(savedTrigger.metadata, manifest.trigger.condition || '', 'Created trigger');
 
   const savedActions = findExistingActions(processflow);
   if (savedActions.length !== actionInstances.length) throw new Error(`ProcessFlow read-back returned ${savedActions.length} Actions; expected ${actionInstances.length}`);
@@ -1088,7 +1140,7 @@ function validateLogicManifest(manifest) {
     const labels = ['condition_name', 'conditionName', 'label'].filter(k => l[k] !== undefined);
     if (labels.some(k => typeof l[k] !== 'string') || new Set(labels.map(k => l[k])).size > 1) throw new Error('Conflicting or malformed condition label aliases');
     if (!['if', 'else if', 'do the following until'].includes(logicType) && (l.condition !== undefined || labels.length)) throw new Error('Condition fields are supported only on If, Else If, and Do the following until');
-    if (l.values !== undefined && logicType !== 'set flow variables') throw new Error('Assignment values are supported only on Set Flow Variables');
+    if (l.values !== undefined && !['set flow variables', 'assign subflow outputs'].includes(logicType)) throw new Error('Assignment values are supported only on Set Flow Variables and Assign Subflow Outputs');
     if (l.values && Object.values(l.values).some(v => typeof v !== 'string')) throw new Error('Assignment values must be strings (literal or supported pill reference)');
     if (l.inputs !== undefined && (!l.inputs || typeof l.inputs !== 'object' || Array.isArray(l.inputs))) throw new Error('Logic inputs must be an object');
     if (l.inputs && Object.values(l.inputs).some(v => v !== null && !['string', 'number', 'boolean'].includes(typeof v))) throw new Error('Logic input values must be scalar (string, number, or boolean)');
@@ -2136,6 +2188,7 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
     }
 
     const flowVarsArray = [];
+    const outputsToAssignArray = [];
     if (lType === 'set flow variables' && l.values) {
       for (const [varName, varVal] of Object.entries(l.values)) {
         const resolvedValue = resolveStepValue(varVal);
@@ -2143,6 +2196,17 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
         flowVarsArray.push({
           id: '',
           name: varName,
+          children: [],
+          displayValue: { value: '' },
+          value: { schemaless: false, schemalessValue: '', value: resolvedValue }
+        });
+      }
+    } else if (lType === 'assign subflow outputs' && l.values) {
+      for (const [outName, outVal] of Object.entries(l.values)) {
+        const resolvedValue = resolveStepValue(outVal);
+        collectPills(resolvedValue, uiUniqueIdentifier, outName);
+        outputsToAssignArray.push({
+          name: outName,
           children: [],
           displayValue: { value: '' },
           value: { schemaless: false, schemalessValue: '', value: resolvedValue }
@@ -2162,7 +2226,7 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
       definitionId: logicDef.id,
       type: 'flowlogic',
       inputs,
-      outputsToAssign: [],
+      outputsToAssign: outputsToAssignArray,
       ...(flowVarsArray.length ? { flowVariables: flowVarsArray } : {}),
       flowLogicDefinition: {
         id: logicDef.id,
@@ -2277,20 +2341,92 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
   const collectPills = (value, uiUniqueIdentifier, inputName) => {
     for (const match of String(value).matchAll(/\{\{([^}]+)\}\}/g)) pills.push({ name: match[1], uiUniqueIdentifier, inputName });
   };
-  const orderedManifest = { ...manifest, actions: manifest.actions.map((a, index) => ({ ...a, order: a.order ?? index + 1, inputs: a.inputs || {} })) };
-  // The trigger definition is needed before the actions are planned: a manifest
-  // that feeds a trigger output into an action input has to resolve that pill
-  // even though the trigger instance is not inserted until the patch below.
-  const triggerDefinition = await resolveTriggerDefinition(sdk, manifest.trigger.type);
-  const pendingTrigger = {
+  const isSubflow = String(manifest.type || 'flow').toLowerCase().trim() === 'subflow';
+  const manifestActions = manifest.actions || [];
+  const orderedManifest = { ...manifest, actions: manifestActions.map((a, index) => ({ ...a, order: a.order ?? index + 1, inputs: a.inputs || {} })) };
+  const subflowTypeMeta = (rawType) => {
+    const t = String(rawType || 'string').toLowerCase().trim();
+    const map = {
+      string: { type: 'string', label: 'String' },
+      integer: { type: 'integer', label: 'Integer' },
+      boolean: { type: 'boolean', label: 'True/False' },
+      choice: { type: 'choice', label: 'Choice' },
+      reference: { type: 'reference', label: 'Reference' },
+    };
+    return map[t] || { type: t, label: t.charAt(0).toUpperCase() + t.slice(1) };
+  };
+  const inputInserts = isSubflow ? (manifest.inputs || []).map((inp, idx) => {
+    const uid = idFactory();
+    const meta = subflowTypeMeta(inp.type);
+    const entry = {
+      label: inp.label || inp.name,
+      name: inp.name,
+      type: meta.type,
+      type_label: meta.label,
+      order: inp.order ?? idx + 1,
+      mandatory: Boolean(inp.mandatory),
+      readonly: Boolean(inp.readonly),
+      reference: inp.reference || '',
+      reference_display: inp.reference_display || '',
+      ref_qual: inp.ref_qual || '',
+      table: inp.table || '',
+      defaultValue: inp.defaultValue !== undefined ? String(inp.defaultValue) : '',
+      attributes: `sourceUiUniqueId=,sourceType=,sourceId=,uiUniqueId=${uid},`,
+    };
+    if (meta.type === 'choice' && Array.isArray(inp.choices) && inp.choices.length) {
+      entry.id = uid;
+      entry.hint = inp.hint || '';
+      entry.maxsize = inp.maxsize ?? 32;
+      entry.choiceOption = '3';
+      entry.columnName = '';
+      entry.choices = inp.choices.map((c, ci) => typeof c === 'string'
+        ? { label: c, order: ci + 1, value: c }
+        : { label: c.label || c.value, order: c.order ?? ci + 1, value: c.value });
+      entry.defaultChoices = entry.choices;
+      if (!entry.defaultValue) entry.defaultValue = entry.choices[0].value;
+    }
+    return entry;
+  }) : [];
+  const outputInserts = isSubflow ? (manifest.outputs || []).map((out, idx) => {
+    const uid = idFactory();
+    const meta = subflowTypeMeta(out.type);
+    const defaultVal = out.defaultValue !== undefined ? String(out.defaultValue) : '';
+    return {
+      label: out.label || out.name,
+      name: out.name,
+      type: meta.type,
+      type_label: meta.label,
+      order: out.order ?? idx + 1,
+      readonly: Boolean(out.readonly),
+      reference: out.reference || '',
+      reference_display: out.reference_display || '',
+      ref_qual: out.ref_qual || '',
+      choiceOption: '',
+      table: out.table || '',
+      defaultValue: defaultVal,
+      attributes: `sourceUiUniqueId=,sourceType=,sourceId=,uiUniqueId=${uid},`,
+      uiDisplayType: meta.type,
+      uiDisplayTypeLabel: meta.label,
+      value: defaultVal,
+    };
+  }) : [];
+  const triggerDefinition = isSubflow ? null : await resolveTriggerDefinition(sdk, manifest.trigger.type);
+  const pendingTrigger = isSubflow ? null : {
     name: triggerDefinition.name,
     trigger: true,
     outputs: await readTriggerOutputDefinitions(sdk, triggerDefinition.sysId),
   };
   await planManifestSteps({ manifest: orderedManifest, beforeDefinition: {}, existingActions: [], existingOrders: new Set(), actionUiMap: new Map(), logicUiMap: new Map(), pendingSteps, idFactory, sdk, instance, scope, flowId: '', actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, actionTargets: new Map(), changedActionInputs: new Map(), changes: [], collectPills });
   if (manifest.errorHandling !== undefined) await planErrorHandling({ sdk, instance, scope, flowId: '', beforeDefinition: {}, existingActions: [], actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, flowLogicUpdates: [], changes: [], idFactory, actionUiMap: new Map(), pendingSteps, changedActionInputs: new Map(), collectPills, errorHandlingInput: manifest.errorHandling });
+  const subflowInputPills = isSubflow ? inputInserts.map(inp => ({
+    name: `subflow.${inp.name}`,
+    label: `Input - ${inp.label}`,
+    type: inp.type,
+    baseType: inp.type,
+  })) : [];
   for (const pill of pills) {
-    const binding = resolvePillBinding({}, pill.name, '', [], [...pendingSteps, pendingTrigger]);
+    const subflowMatch = subflowInputPills.find(p => p.name === pill.name);
+    const binding = subflowMatch || resolvePillBinding({}, pill.name, '', [], pendingTrigger ? [...pendingSteps, pendingTrigger] : [...pendingSteps]);
     const previous = labelCacheInserts.find(e => e.name === pill.name);
     if (previous) {
       if (!previous.usedInstances.some(i => i.uiUniqueIdentifier === pill.uiUniqueIdentifier && i.inputName === pill.inputName)) previous.usedInstances.push({ uiUniqueIdentifier: pill.uiUniqueIdentifier, inputName: pill.inputName });
@@ -2321,18 +2457,18 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     // comes back empty), so the trigger is inserted by the same snFlowDesigner
     // patch as the actions. There is nothing to read back from the parent apart
     // from the flow identity.
-    const trigger = await buildCreateTrigger(sdk, flowId, manifest, triggerDefinition, options);
+    const trigger = isSubflow ? null : await buildCreateTrigger(sdk, flowId, manifest, triggerDefinition, options);
 
     for (const action of actionInstances) action.flowSysId = flowId;
     for (const logic of flowLogicInserts) logic.flowSysId = flowId;
 
     const patchResponse = await mutationContext('trigger_and_actions_patch', readUpdateSet, snapshots, () => sdk.request(`${instance}${GRAPHQL_ENDPOINT}`, {
       method: 'POST',
-      body: JSON.stringify({ query: buildFlowPatchMutation({ flowId, trigger, actions: actionInstances, flowLogicInserts, labelCacheInserts }), variables: {} }),
+      body: JSON.stringify({ query: buildFlowPatchMutation({ flowId, trigger, actions: actionInstances, flowLogicInserts, labelCacheInserts, inputInserts, outputInserts }), variables: {} }),
     }), updateSet => readUpdateSetCapture(sdk, updateSet, flowId));
-    assertGraphQLSuccess(patchResponse, 'Flow trigger/action patch');
-    const insertedTrigger = insertedTriggers(patchResponse)[0];
-    if (!insertedTrigger) throw new Error('Flow trigger insert returned no trigger identity');
+    assertGraphQLSuccess(patchResponse, isSubflow ? 'Subflow patch' : 'Flow trigger/action patch');
+    const insertedTrigger = isSubflow ? null : insertedTriggers(patchResponse)[0];
+    if (!isSubflow && !insertedTrigger) throw new Error('Flow trigger insert returned no trigger identity');
     const inserted = insertedActions(patchResponse);
     if (inserted.length !== actionInstances.length) throw new Error(`Flow action patch returned ${inserted.length} inserted action identities; expected ${actionInstances.length}`);
 
@@ -2371,10 +2507,10 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
       capturePollDelayMs: options.capturePollDelayMs ?? DEFAULT_CAPTURE_POLL_DELAY_MS,
     });
 
-    const triggerReadback = findArray(processflow, 'triggerInstances')[0] || {};
+    const triggerReadback = isSubflow ? null : (findArray(processflow, 'triggerInstances')[0] || {});
     return {
-      flow: { id: flowId, name: manifest.name, status: 'draft', active: false },
-      trigger: { ...triggerReadback, id: findId(triggerReadback, ['sysId', 'sys_id', 'id']) || findId(insertedTrigger, ['sysId', 'sys_id', 'id']) },
+      flow: { id: flowId, name: manifest.name, type: isSubflow ? 'subflow' : 'flow', status: 'draft', active: false },
+      trigger: isSubflow ? null : { ...triggerReadback, id: findId(triggerReadback, ['sysId', 'sys_id', 'id']) || findId(insertedTrigger || {}, ['sysId', 'sys_id', 'id']) },
       actions: inserted,
       processflow,
       definition_readback: { available: true, status: 'read_back', flow_id: flowId },
