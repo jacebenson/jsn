@@ -184,7 +184,8 @@ test('real CLI runs on a read-only profile with JSON, --get, human output and st
     const shown = await run(['reports', 'show', 'Open P1 by assignee', '--format', 'styled']);
     assert.match(shown.stdout, /Report \(read-only\)[\s\S]*Incident overview \[0+28\], on dashboard Service desk/);
     const before = calls.length;
-    for (const args of [['show', 'bad^name'], ['show'], ['list', '--table', 'BAD'], ['list', '--type', 'bar^x'], ['list', '--limit', '0'], ['list', '--typo'], ['run']]) {
+    for (const args of [['show', 'bad^name'], ['show'], ['list', '--table', 'BAD'], ['list', '--type', 'bar^x'], ['list', '--limit', '0'], ['list', '--typo'], ['run'],
+      ['create', '--title', 'x', '--table', 'incident', '--type', 'bar', '--group-by', 'priority'], ['create', '--title', 'x', '--table', 'incident', '--type', 'bar', '--group-by', 'priority', '--yes']]) {
       await assert.rejects(run(['reports', ...args, '--json']), undefined, JSON.stringify(args));
     }
     assert.equal(calls.length, before);

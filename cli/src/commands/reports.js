@@ -1,6 +1,15 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
+import { quoteShellArg } from '../helpers.js';
 import { listReports, showReport, formatReports } from '../reports.js';
+import { AGGREGATES, TYPES, planReport, writeReport } from '../reports-write.js';
+
+const VISIBLE = { me: 'you only', everyone: 'everyone', groups_and_users: 'the groups and users given' };
+const FLAGS = [['title', 'title'], ['table', 'table'], ['type', 'type'], ['filter', 'filter'], ['group-by', 'groupBy'], ['aggregate', 'aggregate'], ['field', 'field'], ['visible-to', 'visibleTo'], ['roles', 'roles'], ['groups', 'groups'], ['users', 'users']];
+const describeWrite = (plan) => {
+  const w = plan.write, shared = [...plan.shares.groups, ...plan.shares.users].map(who => who.name);
+  return `${w.type} report "${w.title}" on ${w.table}, ${w.aggregate === 'COUNT' ? 'count' : `${w.aggregate.toLowerCase()} of ${w.sumfield}`}${w.field ? ` by ${w.field}` : ''}; visible to ${VISIBLE[plan.visible_to]}${w.roles ? ` with a role in ${w.roles}` : ''}${shared.length ? ` (${shared.join(', ')})` : ''}`;
+};
 
 export function reportsCmd(wrap) {
   const respond = (app, data, mode, summary) => {
@@ -22,6 +31,42 @@ export function reportsCmd(wrap) {
         app.requireInstance();
         const data = await listReports(app.sdk, { table: argv.table, type: argv.type, owner: argv.owner, scope: argv.scope, limit: argv.limit, offset: argv.offset });
         respond(app, data, 'list', `${data.count} report(s)${data.pagination.has_more ? ', more available' : ''}`);
+      }),
+    }).command({ command: 'create', describe: 'Create a bar, pie, donut, list or single score report (preview unless --yes)',
+      builder: sub => sub.option('title', { type: 'string', demandOption: true, describe: 'Report title; must not be in use' })
+        .option('table', { type: 'string', demandOption: true, describe: 'Table the report reads, e.g. incident' })
+        .option('type', { type: 'string', demandOption: true, describe: `Report type: ${TYPES.join(', ')}` })
+        .option('filter', { type: 'string', describe: 'Encoded query the rows must match, e.g. active=true^priority=1' })
+        .option('group-by', { type: 'string', describe: 'Field whose values become the bars or slices; required for charts' })
+        .option('aggregate', { type: 'string', choices: Object.keys(AGGREGATES), describe: 'What each group shows (default count)' })
+        .option('field', { type: 'string', describe: 'Field to aggregate, with --aggregate other than count' })
+        .option('visible-to', { type: 'string', choices: ['me', 'everyone'], describe: 'Who can see it (default me)' })
+        .option('roles', { type: 'string', describe: 'With --visible-to everyone: comma-separated roles, one of which a user needs' })
+        .option('groups', { type: 'string', describe: 'Share with these comma-separated group names or sys_ids' })
+        .option('users', { type: 'string', describe: 'Share with these comma-separated user names or sys_ids' })
+        .option('yes', { type: 'boolean', default: false, describe: 'Write the report; without it, preview only' })
+        .epilogue([
+          'Writes sys_report, and one sys_report_users_groups row per group or user. Needs a write-enabled profile and a capture context (scope and update set); a read-only profile refuses it, preview included.',
+          'The title, table, fields, filter, roles, groups and users are all checked before the first write; any failure writes nothing. The preview and the result say how many rows the filter matches now.',
+          'Every row is read back; an unverified write exits 1.',
+          'Example: jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group --yes',
+        ].join('\n')),
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const plan = await planReport(app, Object.fromEntries(FLAGS.map(([flag, key]) => [key, argv[flag]])));
+        const update_set = app.mutationContext?.update_set ? { name: app.mutationContext.update_set.name, sys_id: app.mutationContext.update_set.sys_id } : null;
+        const rows = `its filter matches ${plan.matches} ${plan.write.table} row(s) now`;
+        if (!argv.yes) {
+          const rerun = ['jsn', 'reports', 'create', ...FLAGS.filter(([flag]) => argv[flag] !== undefined).flatMap(([flag]) => [`--${flag}`, quoteShellArg(String(argv[flag]))]), '--yes'].join(' ');
+          const data = { dry_run: true, ...plan, update_set, rerun };
+          Object.defineProperty(data, '_formatted', { value: `Preview: would create ${describeWrite(plan)}; ${rows}.\nRerun with --yes to write: ${rerun}`, enumerable: false });
+          return app.ok(data, { summary: `Preview: would create ${plan.write.type} report "${plan.write.title}"`, breadcrumbs: [{ action: 'create', cmd: rerun, description: 'Write this report' }] });
+        }
+        const result = await writeReport(app, plan);
+        const data = { ...result, ...plan, update_set };
+        Object.defineProperty(data, '_formatted', { value: `Created ${describeWrite(plan)} [${result.sys_id}]; ${rows}${update_set ? `; update set ${update_set.name}` : ''}.`, enumerable: false });
+        app.ok(data, { summary: `Created ${plan.write.type} report "${plan.write.title}" (${plan.matches} matching row(s))`,
+          breadcrumbs: [{ action: 'show', cmd: `jsn reports show ${result.sys_id}`, description: 'Read the new report back' }] });
       }),
     }).command({ command: 'show <report>', describe: 'Show one report: filter, group-by, aggregate and field, who it is shared with, and the Core UI pages and dashboards it sits on',
       builder: sub => sub.positional('report', { type: 'string', describe: 'Report title or 32-character sys_id' })

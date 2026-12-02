@@ -158,7 +158,7 @@ const DATA_COMMANDS = [
   { name: 'properties', alias: 'prop', desc: 'System properties' },
 
   { name: 'records', desc: 'Generic Table API (any table)' },
-  { name: 'reports', desc: 'Reports: filter, aggregate, sharing and pages (read-only)' },
+  { name: 'reports', desc: 'Reports: list, show and create' },
   { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];

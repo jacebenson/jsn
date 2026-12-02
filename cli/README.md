@@ -439,6 +439,8 @@ jsn reports list --table incident --type bar
 jsn reports list --owner admin --scope global --limit 20
 jsn reports show "Open Incidents by Assignment" --format styled
 jsn reports show <sys_id> --get data.sharing.visible_to
+jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group
+jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group --groups "Service Desk" --yes
 ```
 
 `list` reads `sys_report` with each report's table, type, group-by field,
@@ -451,6 +453,14 @@ Core UI homepages and dashboard tabs whose portal sections hold the report.
 Platform Analytics dashboards copy a report's settings into their own widgets
 and keep no link to it, so they are not listed. A 403 on any read fails the
 command rather than giving partial results.
+
+`create` writes a bar, horizontal_bar, pie, donut, semi_donut, list or
+single_score report. Without `--yes` it previews the record and how many rows
+the filter matches now, and writes nothing. It checks the title is unused, and
+the table, `--group-by` and `--field` columns, filter, roles, groups and users,
+before the first write. A new report is visible to you only; `--visible-to
+everyone` (with optional `--roles`) or `--groups` and `--users` share it. Every
+row is read back, and a write that does not read back exits 1.
 
 ## Find a REST API
 
