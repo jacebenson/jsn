@@ -1,4 +1,4 @@
-// CMDB commands — read-only CI lookup and relationship traversal.
+// CMDB commands — CI lookup, relationship traversal, and IRE reconciliation.
 //
 // relationship BFS walk modeled on @onlyflows/servicenow-mcp
 // relationships.ts (hand-rolled, zero extra deps — jsn's sdk already does
@@ -9,6 +9,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import {
   assertSafeExactMatch,
   buildQuerySuffix,
+  buildRerunCommand,
   formatCommandList,
   formatRecordForDisplay,
   getStringField,
@@ -16,6 +17,7 @@ import {
   resolveFieldsParam,
 } from '../helpers.js';
 import { errAmbiguous, errNotFound, errUsage } from '../errors.js';
+import { formatReconcileResult, loadReconcilePayload, reconcileCMDB } from '../cmdb-reconcile.js';
 
 import { cmdbSearchCmd } from './cmdb-search.js';
 
@@ -381,7 +383,7 @@ export function cmdbCmd(wrap) {
     // what is registered; the styled view is a side channel that JSON ignores.
     handler: wrap(async (argv, app) => {
       const subcommands = argv.subcommands || [];
-      const summary = 'Query the Configuration Management Database (CMDB): CI lookup and relationship traversal. Read-only.';
+      const summary = 'Query and reconcile the Configuration Management Database (CMDB): CI lookup, relationship traversal, and IRE reconciliation.';
       app.ok({
         command: 'cmdb',
         subcommands,
@@ -651,6 +653,64 @@ export function cmdbCmd(wrap) {
               summary: `${relationships.length} relationship(s) for ${rootName} (${rootClass}) — depth ${depth}, ${direction}`,
               breadcrumbs,
             });
+          }),
+        })
+        .command({
+          command: 'reconcile <payload>',
+          describe: 'Reconcile CIs through the Identification and Reconciliation Engine (IRE); preview by default',
+          builder: (y) => y
+            .strict()
+            .positional('payload', { type: 'string', describe: 'Path to an IRE JSON payload file' })
+            .option('source', { type: 'string', describe: 'CMDB data source name (sysparm_data_source)' })
+            .option('yes', { type: 'boolean', default: false, describe: 'Write CIs via POST /api/now/identifyreconcile; without it, previews via /query' })
+            .epilogue(
+              'jsn cmdb reconcile payload.json\n'
+              + 'jsn cmdb reconcile payload.json --source ServiceNow\n'
+              + 'jsn cmdb reconcile payload.json --source ServiceNow --yes\n'
+              + 'Without --yes, sends POST /api/now/identifyreconcile/query (nothing written).\n'
+              + 'With --yes, sends POST /api/now/identifyreconcile and reports written sys_ids. Any item or relation error exits non-zero.',
+            ),
+          handler: wrap(async (argv, app) => {
+            // Validate payload file and options before any network call.
+            if (argv.source !== undefined && !String(argv.source).trim()) {
+              throw errUsage('--source must be a non-empty data source name.');
+            }
+            const payload = loadReconcilePayload(argv.payload);
+            app.requireInstance();
+
+            const result = await reconcileCMDB(app.sdk, payload, {
+              source: argv.source,
+              yes: argv.yes === true,
+            });
+
+            const rerunTokens = ['cmdb', 'reconcile', argv.payload];
+            if (argv.source) rerunTokens.push('--source', String(argv.source).trim());
+            rerunTokens.push('--yes');
+            const rerun = result.dry_run ? buildRerunCommand(argv, { rerun: rerunTokens }) : null;
+
+            const data = { ...result, ...(rerun ? { rerun } : {}) };
+            Object.defineProperty(data, '_formatted', { value: formatReconcileResult(data), enumerable: false });
+
+            const erroredNames = data.errored_items.map((e) => e.label).join(', ');
+            let summary;
+            if (data.has_error) {
+              const prefix = data.dry_run ? 'IRE preview found errors' : 'IRE reconcile completed with errors';
+              const writtenPart = data.written && data.written_sys_ids.length > 0
+                ? `; written: ${data.written_sys_ids.join(', ')}`
+                : '';
+              summary = `${prefix}: ${erroredNames || 'unknown item'}${writtenPart}`;
+            } else if (data.dry_run) {
+              summary = `IRE preview: ${data.items.length} item(s) checked, 0 errors; nothing written`;
+            } else {
+              summary = `IRE reconcile: ${data.items.length} item(s) processed (${data.written_sys_ids.length} written), 0 errors`;
+            }
+
+            const breadcrumbs = data.dry_run && !data.has_error && rerun
+              ? [{ action: 'reconcile', cmd: rerun, description: 'Write CIs through IRE' }]
+              : [];
+
+            app.ok(data, { summary, breadcrumbs });
+            if (data.has_error) process.exitCode = 1;
           }),
         });
     },
