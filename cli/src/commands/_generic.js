@@ -6,7 +6,7 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
-import { unwrapSysId } from '../resolve-record.js';
+import { unwrapSysId, resolveSysId } from '../resolve-record.js';
 import { getCurrentUser, getCurrentApplication } from '../context.js';
 import { FormatAuto } from '../output.js';
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
@@ -116,14 +116,14 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
   };
   // A named flag sets one field; one with a reference table takes a name or sys_id and writes the raw sys_id.
   const fieldFlags = Object.entries(opts.fieldFlags || {});
-  const withFieldFlags = y => fieldFlags.reduce((y, [flag, { field, reference, ...spec }]) => y.option(flag, spec), y);
+  const withFieldFlags = y => fieldFlags.reduce((y, [flag, { field: _field, reference: _reference, ...spec }]) => y.option(flag, spec), y);
   const writePayload = async (argv, app) => {
     const data = buildRecordPayload(argv, { required: !fieldFlags.length });
     for (const [flag, { field, reference }] of fieldFlags) {
       if (argv[flag] === undefined) continue;
-      data[field] = reference ? unwrapSysId(await getRecord(app.sdk, { table: reference, identifier: argv[flag], matchField: 'name', displayValues: 'raw', resource: reference })) : argv[flag];
+      data[field] = reference ? await resolveSysId(app.sdk, { table: reference, identifier: argv[flag], matchField: 'name', displayValue: 'false', partial: false, resource: reference }) : argv[flag];
     }
-    if (!Object.keys(data).length) throw new Error(`Provide fields with ${fieldFlags.map(([flag]) => `--${flag}`).join(', ')}, -f name=value, or a JSON payload with --data/--data-file/--data-stdin`);
+    if (fieldFlags.length && !Object.keys(data).length) throw new Error(`Provide fields with ${fieldFlags.map(([flag]) => `--${flag}`).join(', ')}, -f name=value, or a JSON payload with --data/--data-file/--data-stdin`);
     return data;
   };
   const extraQuery = opts.extraQuery || '';

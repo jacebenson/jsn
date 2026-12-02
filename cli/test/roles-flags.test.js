@@ -58,6 +58,9 @@ describe('roles create and update named flags', () => {
     await assert.rejects(handler('create')({ app }), /--name/);
     await assert.rejects(handler('update')({ app, identifier: 'x_app.editor' }), /--name/);
     await assert.rejects(handler('create')({ app, name: 'x_app.editor', 'assignable-by': 'no_such_role' }), /no_such_role|not found/i);
+    roles[1].sys_id = '';
+    await assert.rejects(handler('create')({ app, name: 'x_app.editor', 'assignable-by': 'admin' }), /sys_id/);
+    roles[1].sys_id = ADMIN_ID;
     assert.equal(writes.length, 0);
   });
 
