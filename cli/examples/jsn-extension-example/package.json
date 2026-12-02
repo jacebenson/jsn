@@ -1,0 +1,12 @@
+{
+  "name": "jsn-extension-example",
+  "version": "0.1.0",
+  "description": "Example PATH-based extension for jsn (invoked as `jsn example`)",
+  "type": "module",
+  "bin": {
+    "jsn-example": "./bin/jsn-example.js"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

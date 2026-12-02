@@ -58,23 +58,25 @@ import { errUsage } from './errors.js';
 export function resolveSession(argv = {}, config) {
   const cfg = config || {};
   const profiles = { ...(cfg.profiles || {}) };
+  const envProfile = (process.env.JSN_PROFILE || '').trim() || null;
+  const requestedProfile = argv.profile || envProfile || null;
   // Explicitly selecting a globally saved profile must not select a project
   // shadow with the same name and a different destination.
-  if (argv.profile && cfg.credentialTrust?.profiles[argv.profile]) {
-    profiles[argv.profile] = cfg.credentialTrust.profiles[argv.profile];
+  if (requestedProfile && cfg.credentialTrust?.profiles[requestedProfile]) {
+    profiles[requestedProfile] = cfg.credentialTrust.profiles[requestedProfile];
   }
 
-  // --profile selects the active profile for this run. Unknown names are
-  // surfaced as data (unknownProfile) — the caller (cli.js middleware)
-  // decides how to render the guard exit; resolving must not throw because
-  // App is constructed before argv exists.
+  // --profile (or JSN_PROFILE from an extension) selects the active profile
+  // for this run. Unknown names are surfaced as data (unknownProfile) — the
+  // caller (cli.js middleware) decides how to render the guard exit; resolving
+  // must not throw because App is constructed before argv exists.
   let unknownProfile = null;
   let profileName = null;
-  if (argv.profile) {
-    if (profiles[argv.profile]) {
-      profileName = argv.profile;
+  if (requestedProfile) {
+    if (profiles[requestedProfile]) {
+      profileName = requestedProfile;
     } else {
-      unknownProfile = argv.profile;
+      unknownProfile = requestedProfile;
     }
   }
   if (!profileName) {
@@ -105,7 +107,7 @@ export function resolveSession(argv = {}, config) {
   let override = null;
   if (argv.instance) {
     override = normalizeInstanceURL(argv.instance) || null;
-  } else if (argv.profile && profile?.instance_url) {
+  } else if (requestedProfile && profile?.instance_url) {
     override = normalizeInstanceURL(profile.instance_url) || null;
   }
 
@@ -119,7 +121,7 @@ export function resolveSession(argv = {}, config) {
     domain: (profile && profile.domain) || '',
     readOnly: profile?.read_only === true,
     override,
-    profileExplicit: Boolean(argv.profile) && !unknownProfile,
+    profileExplicit: Boolean(requestedProfile) && !unknownProfile,
     unknownProfile,
   };
 }

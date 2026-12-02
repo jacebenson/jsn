@@ -164,6 +164,7 @@ export class LocalCLI {
    * script and as a hang to a human.
    */
   onParentDiscovery(fn) { this.parentDiscovery = fn; return this; }
+  onUnknownCommand(fn) { this.unknownCommandHandler = fn; return this; }
   demandCommand(count, message) { this.root.demand = { count, message }; return this; }
   help() { this.helpEnabled = true; return this; }
   /**
@@ -538,6 +539,22 @@ export class LocalCLI {
     const { path, commandArgs, discoveryConsumed } = this._findPath(this.args);
     const node = path.at(-1) || this.root;
     node.build();
+    const firstWordIndex = this.args.findIndex((arg, index) => !discoveryConsumed.has(index) && !arg.startsWith('-'));
+    const firstWord = firstWordIndex === -1 ? undefined : this.args[firstWordIndex];
+    if (this.unknownCommandHandler && !path.length && firstWord && !this._lookup(this.root.children, firstWord)) {
+      const preArgs = this.args.slice(0, firstWordIndex);
+      if (!preArgs.includes('--help') && !preArgs.includes('-h')
+        && !preArgs.includes('--version') && !preArgs.includes('-V')
+        && !preArgs.includes('--')) {
+        const handled = await this.unknownCommandHandler({
+          command: firstWord,
+          args: this.args.slice(firstWordIndex + 1),
+          preArgs,
+          globalOptions: this.parseGlobalOptions(preArgs) || {},
+        });
+        if (handled) return;
+      }
+    }
     if (commandArgs.includes('--help') || commandArgs.includes('-h')) { this._help(node, path.map((n) => n.name)); return; }
     // The root `--version` flag is answered here, before any command dispatch
     // or demand-command failure, so `jsn --version` is a one-line answer.
@@ -546,7 +563,6 @@ export class LocalCLI {
       process.stdout.write(`${this.versionText}\n`);
       return;
     }
-    const firstWord = this.args.find((arg, index) => !discoveryConsumed.has(index) && !arg.startsWith('-'));
     if (this.strictCmd && !path.length && firstWord && !this._lookup(this.root.children, firstWord)) {
       return this._fail(`Unknown command: ${firstWord}`);
     }
