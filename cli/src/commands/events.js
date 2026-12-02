@@ -221,26 +221,35 @@ export function eventsCmd(wrap) {
           if (argv.dryRun === true) {
             const preview = { ...plan, dry_run: true, writes_performed: false, context };
             attachFormatted(preview, formatFirePreview(plan));
-            app.ok(preview, { summary: `Dry run: ${plan.event.name} is registered; ${plan.consumers.script_actions.length} script action(s) and ${plan.consumers.notifications.length} notification(s) would run; nothing written` });
+            const active = rows => rows.filter(row => row.active === 'true').length;
+            app.ok(preview, { summary: `Dry run: ${plan.event.name} is registered; ${active(plan.consumers.script_actions)} active script action(s) and ${active(plan.consumers.notifications)} active notification(s) listen for it; nothing written` });
             return;
           }
 
+          // No rerun list: the hint repeats the typed command, so --parm1, --queue and --wait survive approval.
           await confirmAction(app, argv,
             `Fire ${plan.event.name} on ${plan.event.table} ${plan.event.record}? Its script actions run and its notifications can send email.`,
-            { destructive: false, rerun: ['events', 'fire', plan.event.name, '--table', plan.event.table, '--record', plan.event.record] });
+            { destructive: false });
 
           const result = await executeFire(app.sdk, plan, { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
-          if (argv.wait === true && result.events.length === 1) result.waited = await waitForEvent(app.sdk, result.events[0].sys_id, timeout);
+          if (result.status !== 'queued') throw errUsage(`The background script reported ${result.status}: the ${plan.event.table} record was not there when it ran. Nothing was queued.`);
+          if (argv.wait === true && result.events.length === 1) {
+            try {
+              result.waited = await waitForEvent(app.sdk, result.events[0].sys_id, timeout);
+            } catch (error) {
+              result.wait_error = error.message;
+            }
+          }
           const data = { ...plan, dry_run: false, ...result, context };
           attachFormatted(data, formatFireResult(data));
           const first = result.events[0];
           app.ok(data, {
             summary: result.verified
               ? `Queued ${plan.event.name} as ${first.sys_id} [${(result.waited || first).state}]`
-              : `${plan.event.name} was not confirmed queued (${result.status})`,
+              : `The script reported ${plan.event.name} queued, but no new sysevent row was found for this record`,
             ...(first ? { breadcrumbs: [{ action: 'show', cmd: `jsn events show ${first.sys_id}`, description: 'Timing, consumers and emails for this event' }] } : {}),
           });
-          if (!result.verified || (result.waited && result.waited.state !== 'processed')) process.exitCode = 1;
+          if (!result.verified || result.wait_error || (result.waited && result.waited.state !== 'processed')) process.exitCode = 1;
         }),
       })
       .demandCommand(1, 'Choose list, show, backlog, reprocess or fire'),

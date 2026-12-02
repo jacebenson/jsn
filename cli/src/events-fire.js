@@ -96,13 +96,14 @@ export async function waitForEvent(sdk, sysId, seconds, { sleep = ms => new Prom
   }
 }
 
-function consumerLines(consumers) {
-  const lines = [`SCRIPT ACTIONS THAT WILL RUN: ${consumers.script_actions.length}`];
+function consumerLines(consumers, table) {
+  const active = rows => rows.filter(row => row.active === 'true').length;
+  const lines = [`SCRIPT ACTIONS LISTENING: ${active(consumers.script_actions)} active of ${consumers.script_actions.length}`];
   if (!consumers.script_actions.length) lines.push('  (none)');
   for (const row of consumers.script_actions) lines.push(`  ${row.sys_id}  active=${row.active}${row.condition_script ? `  condition=${row.condition_script}` : ''}`);
-  lines.push('', `NOTIFICATIONS THAT WILL RUN (can send email): ${consumers.notifications.length}`);
+  lines.push('', `NOTIFICATIONS LISTENING (can send email): ${active(consumers.notifications)} active of ${consumers.notifications.length}`);
   if (!consumers.notifications.length) lines.push('  (none)');
-  for (const row of consumers.notifications) lines.push(`  ${row.name}  active=${row.active}  collection=${row.collection || '-'}`);
+  for (const row of consumers.notifications) lines.push(`  ${row.name}  active=${row.active}  collection=${row.collection || '-'}${row.collection && row.collection !== table ? ' (another table)' : ''}`);
   return lines;
 }
 
@@ -113,17 +114,17 @@ export function formatFirePreview(plan) {
     `parm1=${event.parm1 ?? ''}  parm2=${event.parm2 ?? ''}  queue=${event.queue ?? '(platform default)'}`,
     `Registered: ${registration.sys_id}  table=${registration.table || '-'}  queue=${registration.queue || '(default)'}`,
     '',
-    ...consumerLines(plan.consumers),
+    ...consumerLines(plan.consumers, event.table),
     '',
     'Nothing has been written.',
   ].join('\n')}\n`;
 }
 
 export function formatFireResult(data) {
-  if (data.status !== 'queued') return `Not queued: the background script reported ${data.status}.\n`;
   if (!data.events.length) return 'The script reported the event queued, but no new sysevent row for this record was found; check jsn events list.\n';
   const lines = data.events.map(event => `${event.sys_id}  ${event.name}  state=${event.state}  queue=${event.queue || '(default)'}  process_on=${event.process_on || '-'}`);
   if (data.events.length > 1) lines.push(`${data.events.length} new rows for this name and record: another caller fired it at the same time.`);
   if (data.waited) lines.push(`After waiting: state=${data.waited.state}  processed=${data.waited.processed || '-'}`);
+  if (data.wait_error) lines.push(`The event was queued, but following it failed: ${data.wait_error}`);
   return `${lines.join('\n')}\n`;
 }

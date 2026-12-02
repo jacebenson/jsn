@@ -18,7 +18,7 @@ const NEW_EVENT = 'c3'.repeat(16);
 const NAME = 'x_acme.order.dispatch';
 const queued = `${FIRE_RESULT_MARKER}{"status":"queued"}`;
 
-function makeSdk({ scriptOutput = queued, registered = true, recordExists = true, newRows = [NEW_EVENT], states = ['processed'] } = {}) {
+function makeSdk({ scriptOutput = queued, registered = true, recordExists = true, newRows = [NEW_EVENT], states = ['processed'], waitThrows = false } = {}) {
   const calls = [];
   const writes = [];
   let fired = false;
@@ -31,8 +31,9 @@ function makeSdk({ scriptOutput = queued, registered = true, recordExists = true
       const query = String(params.sysparm_query || '');
       if (table === 'sysevent_register') return registered ? [{ sys_id: 'd4'.repeat(16), event_name: NAME, table: 'x_acme_order', queue: '' }] : [];
       if (table === 'x_acme_order') return recordExists ? [{ sys_id: RECORD_ID }] : [];
-      if (table === 'sysevent_script_action') return [{ sys_id: 'e5'.repeat(16), event_name: NAME, active: 'true', condition_script: '' }];
+      if (table === 'sysevent_script_action') return [{ sys_id: 'e5'.repeat(16), event_name: NAME, active: 'true', condition_script: '' }, { sys_id: 'f6'.repeat(16), event_name: NAME, active: 'false', condition_script: '' }];
       if (table === 'sysevent_email_action') return [];
+      if (table === 'sysevent' && query.startsWith('sys_id=') && waitThrows) throw new Error('HTTP 502 from the load balancer');
       if (table === 'sysevent' && query.startsWith('sys_id=')) return [eventRow(NEW_EVENT, states.shift() ?? 'processed')];
       if (table === 'sysevent') return [eventRow(OLD_EVENT, 'processed'), ...(fired ? newRows.map(id => eventRow(id)) : [])];
       return [];
@@ -104,8 +105,9 @@ describe('events fire refusals write nothing', () => {
     await fireCommand().handler({ app, ...argv({ dryRun: true }) });
     assert.strictEqual(sdk.writes.length, 0);
     assert.strictEqual(app.lastOk.data.writes_performed, false);
-    assert.match(app.lastOk.data._formatted, /SCRIPT ACTIONS THAT WILL RUN: 1/);
+    assert.match(app.lastOk.data._formatted, /SCRIPT ACTIONS LISTENING: 1 active of 2/);
     assert.match(app.lastOk.data._formatted, /Nothing has been written/);
+    assert.match(app.lastOk.opts.summary, /1 active script action/);
   });
 });
 
@@ -132,7 +134,7 @@ describe('events fire script and result', () => {
     assert.deepStrictEqual(sdk.writes.map(entry => entry[0]), ['executeScript']);
   });
 
-  it('reports a queued event with no new row, and a missing record at run time, as failures', async () => {
+  it('reports a queued event with no new row as a failure, and refuses a record gone at run time', async () => {
     const app = appFor(makeSdk({ newRows: [] }));
     await fireCommand().handler({ app, ...argv({ force: true }) });
     assert.strictEqual(app.lastOk.data.verified, false);
@@ -140,8 +142,24 @@ describe('events fire script and result', () => {
     process.exitCode = 0;
 
     const gone = appFor(makeSdk({ scriptOutput: `${FIRE_RESULT_MARKER}{"status":"not_found"}` }));
-    await fireCommand().handler({ app: gone, ...argv({ force: true }) });
-    assert.match(gone.lastOk.opts.summary, /not confirmed queued \(not_found\)/);
+    await assert.rejects(fireCommand().handler({ app: gone, ...argv({ force: true }) }), /not there when it ran\. Nothing was queued/);
+    assert.strictEqual(gone.lastOk, undefined);
+  });
+
+  it('asks approval for the exact command typed, flags and all', async () => {
+    const sdk = makeSdk();
+    const input = argv({ parm1: 'hello', queue: 'acme' });
+    Object.defineProperty(input, '_rawArgs', { value: ['events', 'fire', NAME, '--table', 'x_acme_order', '--record', RECORD_ID, '--parm1', 'hello', '--queue', 'acme'] });
+    await assert.rejects(fireCommand().handler({ app: appFor(sdk), ...input, _rawArgs: input._rawArgs }), error => /--parm1 hello --queue acme --force/.test(error.hint));
+    assert.strictEqual(sdk.writes.length, 0);
+  });
+
+  it('still reports the queued event when following it fails', async () => {
+    const app = appFor(makeSdk({ waitThrows: true }));
+    await fireCommand().handler({ app, ...argv({ force: true, wait: true }) });
+    assert.strictEqual(app.lastOk.data.events[0].sys_id, NEW_EVENT);
+    assert.match(app.lastOk.data.wait_error, /502/);
+    assert.match(app.lastOk.data._formatted, /queued, but following it failed/);
     assert.strictEqual(process.exitCode, 1);
     process.exitCode = 0;
   });
