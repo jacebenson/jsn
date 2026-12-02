@@ -267,10 +267,12 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
               .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
               .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
               .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' });
-            return opts.createHelp ? command.epilogue(opts.createHelp) : command;
+            const extended = opts.createOptions ? opts.createOptions(command) : command;
+            return opts.createHelp ? extended.epilogue(opts.createHelp) : extended;
           },
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
+            if (opts.create) return opts.create(argv, app, recordData);
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
             app.ok(record, {
