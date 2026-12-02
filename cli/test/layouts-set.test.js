@@ -223,3 +223,45 @@ test('forms set and lists set are mutations, so a read-only profile refuses them
   assert.equal(isMutationCommand({ _: ['forms', 'show'] }), false);
   assert.equal(isMutationCommand({ _: ['lists', 'show'] }), false);
 });
+
+test('forms set refuses a field another section of the form already holds, and writes nothing', async () => {
+  const f = fixture();
+  await assert.rejects(formsSet({ table: 'incident', view: 'Default view', section: 'Notes', fields: 'category,short_description', yes: true }, f.app), /category already sits in another section/);
+  assert.equal(f.writes.length, 0);
+});
+
+test('forms set refuses a section caption that differs only in case, and writes nothing', async () => {
+  const f = fixture({ sections: [{ sys_id: id(10), name: 'incident', caption: 'Notes', view: 'Default view' }] });
+  await assert.rejects(formsSet({ table: 'incident', view: 'Default view', section: 'notes', fields: 'number', yes: true }, f.app), /--section "Notes"/);
+  assert.equal(f.writes.length, 0);
+});
+
+test('forms set refuses a section holding rows --fields cannot name, so they are never deleted', async () => {
+  const f = fixture({ elements: [
+    { sys_id: id(20), sys_ui_section: id(10), element: 'number', type: '', position: '0' },
+    { sys_id: id(22), sys_ui_section: id(10), element: id(60), type: 'annotation', position: '1' },
+  ] });
+  await assert.rejects(formsSet({ table: 'incident', view: 'Default view', section: '', fields: 'number', yes: true }, f.app), /annotation/);
+  assert.equal(f.writes.length, 0);
+});
+
+test('a fresh view gets the sys_ui_form a designer save makes, with the section linked to it', async () => {
+  const f = fixture({ sections: [], elements: [], forms: [], links: [] });
+  await formsSet({ table: 'incident', view: 'Default view', section: '', fields: 'number', yes: true }, f.app);
+  const creates = f.writes.filter(w => w.op === 'create');
+  assert.deepEqual(creates.map(w => w.table), ['sys_ui_form', 'sys_ui_section', 'sys_ui_form_section', 'sys_ui_element']);
+  assert.deepEqual(creates[2].data, { sys_ui_form: f.store.sys_ui_form[0].sys_id, sys_ui_section: f.store.sys_ui_section[0].sys_id, position: 0 });
+  assert.equal(f.app.lastOk.data.verified, true);
+});
+
+test('a create that answers without a sys_id is a failure, and the old rows stay', async () => {
+  const f = fixture();
+  const create = f.app.sdk.create;
+  f.app.sdk.create = async (table, data) => (data.element === 'short_description' ? null : create(table, data));
+  await listsSet({ table: 'incident', view: 'Default view', fields: 'number', yes: true }, f.app);
+  await formsSet({ table: 'incident', view: 'Default view', section: '', fields: 'number,short_description', yes: true }, f.app);
+  assert.equal(f.app.lastOk.data.verified, false);
+  assert.match(f.app.lastOk.data.failed[0].error, /without a sys_id/);
+  assert.deepEqual(f.app.lastOk.data.readback, ['number', 'category']);
+  assert.equal(process.exitCode, 1);
+});

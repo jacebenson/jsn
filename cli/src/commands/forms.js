@@ -2,9 +2,10 @@ import { getStringField, interactiveList, lookaheadLimit, cutList } from '../hel
 import { deferredFamilyDefinition } from '../command-families.js';
 
 import { createRecordMetadataReader } from '../metadata/records.js';
-import { checkNames, layoutTable, parseFields, previewOrWrite, readElements, readOwn, replaceElements, resolveView, single } from '../layouts.js';
+import { FORM_ELEMENT_TYPES, SPLITS, checkNames, layoutTable, parseFields, previewOrWrite, readElements, readOwn, replaceElements, resolveView, single } from '../layouts.js';
 import { rawFieldValue as raw } from '../query-parse.js';
 import { guardScope } from './_generic.js';
+import { errUsage } from '../errors.js';
 
 export function formatFormMetadata(metadata) {
   const lines = [`Form: ${metadata.table} → ${metadata.requested_view}`];
@@ -123,17 +124,29 @@ export function formsCmd(wrap) {
             const scope = `name=${table}^view=${view.sys_id}^sys_userISEMPTY`;
             const sections = await readOwn(app.sdk, 'sys_ui_section', scope, 'sys_ui_section');
             const section = single(sections.filter(row => raw(row.caption) === caption), `${table} sections captioned "${caption}"`);
+            const nearMiss = !section && sections.find(row => raw(row.caption).toLowerCase() === caption.toLowerCase());
+            if (nearMiss) throw errUsage(`${table} has a section captioned "${raw(nearMiss.caption)}" in this view, not "${caption}". Pass --section "${raw(nearMiss.caption)}" to change it. No layout was written.`);
             if (section) await guardScope(app.sdk, section);
             const form = single(await readOwn(app.sdk, 'sys_ui_form', scope, 'sys_ui_form'), `${table} forms for this view`);
             const formId = form ? raw(form.sys_id) : '';
+            // A fresh view gets the sys_ui_form a designer save makes; sections that exist without one are left as they are.
+            const newForm = !section && !formId && !sections.length;
             const links = !section && formId ? await readOwn(app.sdk, 'sys_ui_form_section', `sys_ui_form=${formId}`, 'sys_ui_form_section') : [];
             const sectionId = section ? raw(section.sys_id) : '';
             const old = section ? await readElements(app.sdk, 'sys_ui_element', 'sys_ui_section', sectionId) : [];
+            const kept = old.filter(row => !FORM_ELEMENT_TYPES.includes(row.type));
+            if (kept.length) throw errUsage(`This section holds ${kept.map(row => `${row.type} ${row.element}`).join(', ')}, which --fields cannot name, so replacing it would delete them. Change it in Form Builder. No layout was written.`);
+            const others = sections.filter(row => row !== section).map(row => raw(row.sys_id));
+            const elsewhere = others.length ? await app.sdk.listStrict('sys_ui_element', new URLSearchParams({
+              sysparm_query: `sys_ui_sectionIN${others.join(',')}^elementIN${names.join(',')}`, sysparm_fields: 'element', sysparm_limit: '1001', sysparm_display_value: 'false',
+            })) : [];
+            const twice = [...new Set(elsewhere.map(row => raw(row.element)).filter(name => !SPLITS.includes(name)))];
+            if (twice.length) throw errUsage(`${twice.join(', ')} already ${twice.length > 1 ? 'sit' : 'sits'} in another section of this form; a field goes on a form once. Take it out of that section first. No layout was written.`);
             const what = `${caption ? `section "${caption}"` : 'the main section'} of ${table}'s form`;
             const plan = {
               table, view: view.title || view.name || view.sys_id, view_sys_id: view.sys_id, section: caption, section_sys_id: sectionId || null,
               before: section ? old.map(row => row.element) : null, after: names,
-              creates: section ? [] : ['sys_ui_section', ...(formId ? ['sys_ui_form_section'] : [])],
+              creates: section ? [] : [...(newForm ? ['sys_ui_form'] : []), 'sys_ui_section', ...(formId || newForm ? ['sys_ui_form_section'] : [])],
               ...(sections.length ? {} : { note: `${table} has no form section of its own in this view, so it now shows an inherited or default-view form. Writing creates one with only this section.` }),
             };
             await previewOrWrite(app, argv, {
@@ -142,14 +155,18 @@ export function formsCmd(wrap) {
               show: `jsn forms show ${table} --view "${argv.view}"`,
               write: async (created) => {
                 let parent = sectionId;
+                const make = async (target, body) => {
+                  const id = raw((await app.sdk.create(target, body))?.sys_id);
+                  if (!id) throw new Error(`The new ${target} came back without a sys_id; no elements were written.`);
+                  created.push({ table: target, sys_id: id });
+                  return id;
+                };
                 if (!section) {
-                  parent = raw((await app.sdk.create('sys_ui_section', { name: table, view: view.sys_id, caption }))?.sys_id);
-                  if (!parent) throw new Error('The new sys_ui_section came back without a sys_id; no elements were written.');
-                  created.push({ table: 'sys_ui_section', sys_id: parent });
-                  if (formId) {
+                  const owner = newForm ? await make('sys_ui_form', { name: table, view: view.sys_id }) : formId;
+                  parent = await make('sys_ui_section', { name: table, view: view.sys_id, caption });
+                  if (owner) {
                     const position = links.reduce((max, link) => Math.max(max, Number(raw(link.position)) || 0), -1) + 1;
-                    const link = await app.sdk.create('sys_ui_form_section', { sys_ui_form: formId, sys_ui_section: parent, position });
-                    created.push({ table: 'sys_ui_form_section', sys_id: raw(link?.sys_id) });
+                    await make('sys_ui_form_section', { sys_ui_form: owner, sys_ui_section: parent, position });
                   }
                 }
                 return replaceElements(app.sdk, { table: 'sys_ui_element', parentField: 'sys_ui_section', parentId: parent, old, rows });

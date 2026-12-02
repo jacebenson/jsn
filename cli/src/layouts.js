@@ -10,6 +10,8 @@ import { rawFieldValue as raw } from './query-parse.js';
 import { loadHierarchy, tableName } from './table-behavior.js';
 
 export const SPLITS = ['.begin_split', '.split', '.end_split'];
+// What forms set writes: a field (no type), a split, a formatter. Annotations, embedded lists and charts it cannot name.
+export const FORM_ELEMENT_TYPES = ['', ...SPLITS, 'formatter'];
 const SEGMENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CAP = 1000;
 
@@ -103,9 +105,9 @@ export async function checkNames(sdk, table, names, { form = false } = {}) {
 
 /** One layout's element rows in order, refused when the read is capped. */
 export async function readElements(sdk, table, parentField, parentId) {
-  const rows = await read(sdk, table, `${parentField}=${parentId}^ORDERBYposition`, 'sys_id,element,position');
+  const rows = await read(sdk, table, `${parentField}=${parentId}^ORDERBYposition`, 'sys_id,element,type,position');
   if (rows.length > CAP) throw errUsage(`${table} has more than ${CAP} rows for this layout; refusing to replace it.`);
-  return rows.map(row => ({ sys_id: raw(row.sys_id), element: raw(row.element), position: Number(raw(row.position)) || 0 }))
+  return rows.map(row => ({ sys_id: raw(row.sys_id), element: raw(row.element), type: raw(row.type), position: Number(raw(row.position)) || 0 }))
     .sort((a, b) => a.position - b.position);
 }
 
@@ -119,8 +121,9 @@ export async function replaceElements(sdk, { table, parentField, parentId, old, 
   const failed = [];
   for (const [position, row] of rows.entries()) {
     try {
-      const created = await sdk.create(table, { [parentField]: parentId, ...row, position });
-      inserted.push({ sys_id: raw(created?.sys_id), element: row.element });
+      const sysId = raw((await sdk.create(table, { [parentField]: parentId, ...row, position }))?.sys_id);
+      if (!sysId) throw new Error('the created row came back without a sys_id');
+      inserted.push({ sys_id: sysId, element: row.element });
     } catch (error) { failed.push({ element: row.element, error: error.message || String(error) }); break; }
   }
   // A half-written layout would show beside the old one, so the rows that landed come out again.
