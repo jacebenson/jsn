@@ -12,5 +12,6 @@ export const fieldBehaviorHelp = [
   'ACL rows are evidence, not proof of effective access: operation, roles, conditions and scripts matter.',
   'Form behavior: jsn clientscripts list --table incident --query active=true --json',
   'Form policies: jsn uipolicies list --table incident --query active=true --json',
+  'Server data policies: jsn datapolicies list --table incident --query active=true --json',
   'Use the command help and show output to inspect the relevant records. Never bypass a business rule, ACL or other protection to make a symptom disappear.',
 ].join('\n');
