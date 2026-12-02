@@ -573,8 +573,9 @@ async function planCreate(app, argv) {
     }
   }
   if (argv.condition) await assertWriteQuery(app, { table, query: argv.condition, action: 'Notification create' });
+  let event;
   if (argv.event) {
-    const event = await resolveRecord(app.sdk, { table: 'sysevent_register', identifier: argv.event, matchField: 'event_name', identifierField: 'event_name',
+    event = await resolveRecord(app.sdk, { table: 'sysevent_register', identifier: argv.event, matchField: 'event_name', identifierField: 'event_name',
       fields: ['event_name', 'table'], displayValue: 'false', resource: 'registered event', partial: false });
     if (!inHierarchy(raw(event.table))) throw errUsage(`Event ${argv.event} is registered on ${raw(event.table)}, not ${table}.`);
   }
@@ -591,7 +592,8 @@ async function planCreate(app, argv) {
   return {
     name, collection: table, active: argv.active === true,
     generation_type: argv.event ? 'event' : 'engine',
-    ...(argv.event ? { event_name: argv.event } : {}),
+    // The registration's own spelling: the exact-match lookup ignores case.
+    ...(event ? { event_name: raw(event.event_name) } : {}),
     action_insert: on.includes('insert'), action_update: on.includes('update'),
     ...(argv.condition ? { condition: argv.condition } : {}),
     ...(userIds.length ? { recipient_users: userIds.join(',') } : {}),
@@ -642,7 +644,7 @@ function buildCreate(wrap) {
         summary: `Created ${state} notification "${write.name}" on ${write.collection}`,
         breadcrumbs: [
           { action: 'show', cmd: `jsn notifications show ${sysId}`, description: 'Inspect the new notification' },
-          ...(write.active ? [] : [{ action: 'activate', cmd: `jsn records update --table ${TABLE} ${sysId} -f active=true`, description: 'Activate it when ready to send' }]),
+          ...(write.active ? [] : [{ action: 'activate', cmd: `jsn records update --table ${TABLE} --sys-id ${sysId} -f active=true`, description: 'Activate it when ready to send' }]),
         ],
       });
     }),

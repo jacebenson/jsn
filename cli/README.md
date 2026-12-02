@@ -385,7 +385,9 @@ optional `--condition`), at least one recipient (`--users`, `--groups`, or
 registration, recipient fields, users, groups, template and condition are all
 checked before the write, and any failure writes nothing. A new notification
 can send email, so it is created inactive unless `--active` is given. The
-record is read back; `--dry-run` prints it and writes nothing.
+record is read back. Like other customization writes it needs a scope and
+update set selected (`--expect-scope` and `--expect-update-set` in scripts);
+`--dry-run` needs neither, prints the record and writes nothing.
 
 ## HTTP connections and their credentials
 

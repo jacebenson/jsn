@@ -52,7 +52,7 @@ function fixture() {
     },
     ok(value, options = {}) { data = value; meta = options; },
   };
-  return { writes, get data() { return data; }, get summary() { return meta.summary; },
+  return { writes, app, setStored: fn => { const create = app.sdk.create; app.sdk.create = async (...args) => fn(await create(...args)); }, get data() { return data; }, get summary() { return meta.summary; },
     run: args => handler({ name: 'Assigned to me', table: 'incident', users: undefined, ...args }, app) };
 }
 
@@ -127,4 +127,23 @@ test('rejected input writes nothing', async () => {
     await assert.rejects(f.run(args), message, JSON.stringify(args));
     assert.equal(f.writes.length, 0, JSON.stringify(args));
   }
+});
+
+test('a write the read-back cannot confirm exits nonzero after one write', async () => {
+  const noId = fixture();
+  noId.setStored(() => ({}));
+  await assert.rejects(noId.run(base), /no sys_id/);
+  assert.equal(noId.writes.length, 1);
+  const drifted = fixture();
+  drifted.setStored(row => Object.assign(row, { active: 'true' }));
+  await assert.rejects(drifted.run(base), /verification failed.*active/);
+  assert.equal(drifted.writes.length, 1);
+});
+
+test('the event name is written as registered, whatever case was typed', async () => {
+  const f = fixture();
+  f.app.sdk.list = (orig => async (table, params, opts) => table === 'sysevent_register' && params.get('sysparm_query') === 'event_name=Incident.Assigned'
+    ? [{ sys_id: id(60), event_name: 'incident.assigned', table: 'incident' }] : orig(table, params, opts))(f.app.sdk.list);
+  await f.run({ event: 'Incident.Assigned', fields: 'assigned_to', subject: 's', body: 'b' });
+  assert.equal(f.writes[0].body.event_name, 'incident.assigned');
 });
