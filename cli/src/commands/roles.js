@@ -45,7 +45,9 @@ const containedCommand = (wrap, action) => ({
   handler: wrap(async (argv, app) => {
     app.requireInstance();
     const data = await changeContainedRole(app.sdk, { action, role: argv.role, contained: argv.contained, yes: argv.yes });
-    if (data.rerun) data.rerun = buildRerunCommand(argv, { rerun: data.rerun });
+    // The preview already needed the capture context, so the rerun carries it.
+    const context = [['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet]].filter(([, value]) => value).flat();
+    if (data.rerun) data.rerun = buildRerunCommand(argv, { rerun: [...data.rerun, ...context] });
     if (data.verified === false) process.exitCode = 1;
     Object.defineProperty(data, '_formatted', { value: formatContainedRole(data), enumerable: false });
     app.ok(data, { summary: containedRoleSummary(data) });

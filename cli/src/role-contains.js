@@ -1,5 +1,5 @@
 import { errUsage, errUsageHint } from './errors.js';
-import { quoteShellArg } from './helpers.js';
+import { assertSafeExactMatch, quoteShellArg } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 import { countRoleHolders } from './role-holders.js';
 
@@ -28,8 +28,10 @@ async function readLinks(sdk, role, contained) {
 }
 
 export async function changeContainedRole(sdk, { action, role, contained, yes = false }) {
+  // Both identifiers are checked before the first request.
   for (const value of [role, contained]) {
     if (typeof value !== 'string' || !value.trim()) throw errUsage(`roles ${action} needs the role and the role it contains, each a name or sys_id. Nothing was written.`);
+    assertSafeExactMatch(value);
   }
   const adding = action === ADD;
   const parent = await resolveRole(sdk, role);

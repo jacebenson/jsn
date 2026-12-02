@@ -78,14 +78,22 @@ describe('roles add-contained and remove-contained', () => {
     ['a link that is already there', { role: 'x_acme.manager', contained: 'x_acme.user' }, /already contains x_acme\.user\. Nothing was written/, { links: [link] }],
     ['a role that does not exist', { role: 'x_acme.nobody', contained: 'x_acme.user' }, /not found/i],
     ['an encoded query for a name', { role: 'x_acme.manager^ORname=admin', contained: 'x_acme.user' }, /Unsafe identifier/],
+    ['an encoded query for the contained role', { role: 'x_acme.manager', contained: 'x_acme.user^ORname=admin' }, /Unsafe identifier/],
     ['an empty contained role', { role: 'x_acme.manager', contained: ' ' }, /needs the role and the role it contains/],
   ]) {
     it(`refuses ${label} with --yes and writes nothing`, async () => {
       const { calls, app } = fixture(options);
       await assert.rejects(add({ app, ...input, yes: true }), pattern);
       assert.deepEqual(writes(calls), []);
+      if (/encoded query|empty/.test(label)) assert.deepEqual(calls, [], 'refused before any request');
     });
   }
+
+  it('keeps the capture context in the rerun the preview prints', async () => {
+    const { app } = fixture();
+    await add({ app, role: 'x_acme.manager', contained: 'x_acme.user', expectScope: 'x_acme', expectUpdateSet: 'Acme roles' });
+    assert.match(app.lastOk.data.rerun, /--yes --expect-scope x_acme --expect-update-set 'Acme roles'/);
+  });
 
   it('refuses a link row that does not join the two roles, before any write', async () => {
     for (const row of [{ sys_id: LINK, role: USER, contains: USER }, { sys_id: LINK, role: MANAGER, contains: MANAGER }]) {
