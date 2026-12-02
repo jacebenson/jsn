@@ -396,18 +396,20 @@ any read fails the command rather than giving partial results.
 ```sh
 jsn schedules list --query "time_zoneISNOTEMPTY"
 jsn schedules show "8-5 weekdays excluding holidays" --format styled
-jsn schedules create -f name="Melbourne support" -f time_zone=Australia/Melbourne
-jsn schedules entries list "Melbourne support"
-jsn schedules entries add "Melbourne support" --name "Weekdays 9-5" --start "2026-12-07 09:00" --end "2026-12-07 17:00" --repeat weekdays
-jsn schedules entries add "AU holidays" --name "Christmas Day" --start 2026-12-25 --all-day --type exclude --repeat yearly
+jsn schedules create -f name="Berlin support" -f time_zone=Europe/Berlin
+jsn schedules entries list "Berlin support"
+jsn schedules entries add "Berlin support" --name "Weekdays 9-5" --start "2026-12-07 09:00" --end "2026-12-07 17:00" --repeat weekdays
+jsn schedules entries add "DE holidays" --name "Christmas Day" --start 2026-12-25 --all-day --type exclude --repeat yearly
 jsn schedules entries update <entry sys_id> --start "2026-12-07 08:30" --end "2026-12-07 17:30"
 ```
 
 `list`, `show`, `create`, `update` and `delete` work on `cmn_schedule` like any
 record command; `show` adds the schedule's entries and child schedules. A
-`time_zone` on create or update must be a zone id from the instance's own list
-(`sys_user` time zone choices), spelled exactly, since the platform reads an
-unknown id as GMT; an empty one makes the schedule floating.
+`time_zone` on create or update must be an active choice in the instance's own
+zone list (`sys_user` time zone choices), spelled exactly. The platform saves
+anything else as empty, with no error, which makes the schedule floating; out
+of the box only 25 zones are active, and no Australian one is. An empty
+`time_zone` makes the schedule floating on purpose.
 
 `entries` reads and writes `cmn_schedule_span`. Times are wall clock in the
 schedule's time zone, `YYYY-MM-DD HH:MM`, with no `Z` or offset, and are stored
@@ -415,8 +417,8 @@ the way the platform stores them (`20261207T090000`). Entries the platform's
 form saved in UTC (`20261206T220000Z`) are listed converted to the schedule's
 zone, with the stored value beside them. The Table API's display value is
 converted to the caller's session zone instead, so these commands never use it.
-`add` and `update` check every option before sending anything and read the
-entry back; `update` takes the entry's sys_id and rewrites `--start` and
+`add` and `update` check every option before sending anything, then read the
+saved entry back and compare it; `update` takes the entry's sys_id and rewrites `--start` and
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
 

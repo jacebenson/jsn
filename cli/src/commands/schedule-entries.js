@@ -4,7 +4,7 @@ import { listEntries, addEntry, updateEntry, formatEntries, checkTimeZone, REPEA
 import { FormatAuto, FormatStyled } from '../output.js';
 
 const TIMES = [
-  'Times are wall clock in the schedule\'s time zone, YYYY-MM-DD HH:MM[:SS], with no Z or offset: 09:00 on a Australia/Melbourne schedule is 09:00 in Melbourne, whatever zone you or the instance are in. A floating schedule (no time zone) is read in each user\'s own zone.',
+  'Times are wall clock in the schedule\'s time zone, YYYY-MM-DD HH:MM[:SS], with no Z or offset: 09:00 on a Europe/Berlin schedule is 09:00 in Berlin, whatever zone you or the instance are in. A floating schedule (no time zone) is read in each user\'s own zone.',
   'They are written as the platform stores them (20261207T090000) and read back. Entries the platform\'s form saved in UTC (ending in Z) are shown converted to the schedule\'s zone.',
 ].join('\n');
 const view = (app, data) => {
@@ -51,8 +51,8 @@ export function withScheduleEntries(command, wrap) {
         builder: sub => entryOptions(sub.strict().positional('schedule', { type: 'string', describe: 'Schedule name or sys_id' })).epilogue([TIMES,
           'Every option is checked before anything is sent; a refused entry writes nothing.',
           'Examples:',
-          '  jsn schedules entries add "Melbourne support" --name "Weekdays 9-5" --start "2026-12-07 09:00" --end "2026-12-07 17:00" --repeat weekdays',
-          '  jsn schedules entries add "AU holidays" --name "Christmas Day" --start 2026-12-25 --all-day --type exclude --repeat yearly',
+          '  jsn schedules entries add "Berlin support" --name "Weekdays 9-5" --start "2026-12-07 09:00" --end "2026-12-07 17:00" --repeat weekdays',
+          '  jsn schedules entries add "DE holidays" --name "Christmas Day" --start 2026-12-25 --all-day --type exclude --repeat yearly',
         ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();

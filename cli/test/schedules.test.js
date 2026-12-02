@@ -28,7 +28,7 @@ const tables = () => ({
     span(11, MEL, 'Form-saved', '20261206T220000Z', '20261207T060000Z', { repeat_type: 'weekly', days_of_week: '135', repeat_count: '2', repeat_until: '20271231' }),
     span(12, FLOAT, 'Monday-Friday 8-5', '20080707T080000', '20080707T170000', { repeat_type: 'weekdays' }),
   ],
-  sys_choice: [{ sys_id: id(30), value: 'Australia/Melbourne' }, { sys_id: id(31), value: 'GMT' }],
+  sys_choice: [{ sys_id: id(30), value: 'Australia/Melbourne', inactive: 'false' }, { sys_id: id(31), value: 'GMT', inactive: 'false' }, { sys_id: id(32), value: 'Asia/Tokyo', inactive: 'true' }],
 });
 function fixtureSdk(overrides = {}) {
   const data = { ...tables(), ...overrides };
@@ -44,8 +44,8 @@ function fixtureSdk(overrides = {}) {
       }
       return rows.slice(0, Number(params.get('sysparm_limit')));
     },
-    create: async (table, body) => { writes.push(['create', table, body]); return { sys_id: id(99), ...body }; },
-    update: async (table, sysId, body) => { writes.push(['update', table, sysId, body]); return { ...data.cmn_schedule_span.find(row => row.sys_id === sysId), ...body }; },
+    create: async (table, body) => { writes.push(['create', table, body]); const row = { ...span(99, '', '', '', ''), ...body }; data[table].push(row); return row; },
+    update: async (table, sysId, body) => { writes.push(['update', table, sysId, body]); return Object.assign(data[table].find(row => row.sys_id === sysId), body); },
   };
   return sdk;
 }
@@ -76,7 +76,7 @@ test('entries list reads raw values by the schedule\'s raw sys_id and shows each
   assert.deepEqual([formSaved.start.time, formSaved.end.time, formSaved.start.stored], ['2026-12-07 09:00:00', '2026-12-07 17:00:00', '20261206T220000Z']);
   assert.deepEqual([formSaved.repeat, formSaved.every, formSaved.days, formSaved.until], ['weekly', 2, ['mon', 'wed', 'fri'], '2027-12-31']);
   assert.equal(plain.until, null);
-  assert.match(formatEntries(data), /times in Australia\/Melbourne[\s\S]*Form-saved \[0+b\]: 2026-12-07 09:00:00 to 2026-12-07 17:00:00, repeats weekly every 2 on mon,wed,fri until 2027-12-31/);
+  assert.match(formatEntries(data), /times in Australia\/Melbourne[\s\S]*Form-saved \[0+b\]: 2026-12-07 09:00:00 \(stored 20261206T220000Z\) to 2026-12-07 17:00:00 \(stored 20261207T060000Z\), repeats weekly every 2 on mon,wed,fri until 2027-12-31/);
   assert.match(formatEntries(await listEntries(fixtureSdk(), FLOAT)), /times in floating/);
 });
 
@@ -143,17 +143,26 @@ test('add resolves the schedule, writes once with its raw sys_id and reads back;
   await assert.rejects(addEntry(refused, 'Nope', { name: 'x', start: '2026-12-07 09:00', end: '2026-12-07 17:00' }), /not found/);
   assert.equal(refused.writes.length, 0);
   assert.equal(refused.calls.length, 2, 'the bad time was refused before any request');
-  for (const reply of [null, {}, { sys_id: id(98), start_date_time: '20261207T080000', end_date_time: '20261207T170000', name: 'x', all_day: 'false', schedule: MEL }, { sys_id: id(97), name: 'x', all_day: 'false', start_date_time: '20261207T090000', end_date_time: '20261207T170000', schedule: { value: FLOAT } }]) {
+  for (const reply of [null, {}]) {
     const odd = fixtureSdk();
     odd.create = async () => reply;
-    await assert.rejects(addEntry(odd, MEL, { name: 'x', start: '2026-12-07 09:00', end: '2026-12-07 17:00' }), { code: 'malformed_response' }, JSON.stringify(reply));
+    await assert.rejects(addEntry(odd, MEL, { name: 'x', start: '2026-12-07 09:00', end: '2026-12-07 17:00' }), /may or may not have happened/, JSON.stringify(reply));
+  }
+  const lost = fixtureSdk();
+  lost.create = async (table, body) => ({ sys_id: id(98), ...body });
+  await assert.rejects(addEntry(lost, MEL, { name: 'x', start: '2026-12-07 09:00', end: '2026-12-07 17:00' }), /could not be read back/);
+  for (const saved of [{ start_date_time: '20261207T080000' }, { schedule: FLOAT }]) {
+    const odd = fixtureSdk();
+    const create = odd.create;
+    odd.create = async (table, body) => Object.assign(await create(table, body), saved);
+    await assert.rejects(addEntry(odd, MEL, { name: 'x', start: '2026-12-07 09:00', end: '2026-12-07 17:00' }), /reads back different (start_date_time|schedule)/, JSON.stringify(saved));
   }
 });
 
 test('update takes a sys_id, reads the entry and its schedule, then writes only the options given', async () => {
   const sdk = fixtureSdk();
   const data = await updateEntry(sdk, id(11), { start: '2026-12-07 08:30', end: '2026-12-07 17:30' });
-  assert.deepEqual(sdk.calls.map(call => [call.table, call.params.get('sysparm_query')]), [['cmn_schedule_span', `sys_id=${id(11)}`], ['cmn_schedule', `sys_id=${MEL}`]]);
+  assert.deepEqual(sdk.calls.map(call => [call.table, call.params.get('sysparm_query')]), [['cmn_schedule_span', `sys_id=${id(11)}`], ['cmn_schedule', `sys_id=${MEL}`], ['cmn_schedule_span', `sys_id=${id(11)}`]]);
   assert.deepEqual(sdk.writes, [['update', 'cmn_schedule_span', id(11), { all_day: 'false', start_date_time: '20261207T083000', end_date_time: '20261207T173000' }]]);
   assert.deepEqual([data.entry.start.time, data.entry.start.zone, data.entry.repeat], ['2026-12-07 08:30:00', 'Australia/Melbourne', 'weekly']);
   const refused = fixtureSdk();
@@ -173,19 +182,25 @@ test('a schedule time zone must be in the instance\'s list, spelled exactly; emp
   assert.equal(sdk.calls[0].params.get('sysparm_query'), 'name=sys_user^element=time_zone^value=Australia/Melbourne');
   await assert.rejects(checkTimeZone(sdk, 'australia/melbourne'), /did you mean Australia\/Melbourne\? Zone ids are case sensitive/);
   await assert.rejects(checkTimeZone(sdk, 'Mars/Olympus'), /not in the instance's time zone list/);
+  await assert.rejects(checkTimeZone(sdk, 'Asia/Tokyo'), error => /inactive choice on this instance, and the platform would save the schedule as floating/.test(error.message) && /inactive=false/.test(error.hint));
   await assert.rejects(checkTimeZone(sdk, 'GMT^ORvalue=x'), /zone id/);
 });
 
 test('schedules create and update check time_zone before writing', async () => {
   const commands = captureCommands(schedulesCmd(fn => fn));
+  let sdk;
   const run = async (verb, field) => {
-    const sdk = fixtureSdk();
+    sdk = fixtureSdk();
     sdk.get = sdk.list = async () => [tables().cmn_schedule[0]];
     await commands.find(c => c.command.startsWith(verb)).handler({ identifier: MEL, identifierField: 'sys_id', field }, { sdk, ok: () => {}, getEffectiveInstance: () => 'https://fixture.invalid' });
     return sdk.writes;
   };
   await assert.rejects(run('create', ['name=Melbourne', 'time_zone=Melbourne']), /not in the instance's time zone list/);
+  assert.equal(sdk.writes.length, 0);
   await assert.rejects(run('update', ['time_zone=australia/melbourne']), /case sensitive/);
+  assert.equal(sdk.writes.length, 0);
+  await assert.rejects(run('create', ['name=Tokyo', 'time_zone=Asia/Tokyo']), /inactive choice/);
+  assert.equal(sdk.writes.length, 0);
   assert.deepEqual(await run('create', ['name=Melbourne', 'time_zone=Australia/Melbourne']), [['create', 'cmn_schedule', { name: 'Melbourne', time_zone: 'Australia/Melbourne' }]]);
   assert.deepEqual(await run('create', ['name=Anywhere', 'time_zone=']), [['create', 'cmn_schedule', { name: 'Anywhere', time_zone: '' }]]);
   assert.ok(commands.some(c => c.command === 'entries'));
@@ -202,6 +217,7 @@ test('entry writes are mutations without capture context; schedule writes keep i
 
 test('real CLI: entries on JSON, --get, human output, a writable add, and zero writes on refusal or a read-only profile', async () => {
   const calls = [];
+  const store = fixtureSdk();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
     let body = '';
@@ -209,9 +225,9 @@ test('real CLI: entries on JSON, --get, human output, a writable add, and zero w
     calls.push({ method: req.method, pathname: url.pathname });
     res.setHeader('Content-Type', 'application/json');
     const table = url.pathname.split('/')[4];
-    if (req.method === 'POST' && table === 'cmn_schedule_span') return res.end(JSON.stringify({ result: { sys_id: id(99), ...JSON.parse(body) } }));
+    if (req.method === 'POST' && table === 'cmn_schedule_span') return res.end(JSON.stringify({ result: await store.create(table, JSON.parse(body)) }));
     if (!url.pathname.startsWith('/api/now/table/')) return res.end(JSON.stringify({ result: [] }));
-    res.end(JSON.stringify({ result: await fixtureSdk().listStrict(table, url.searchParams) }));
+    res.end(JSON.stringify({ result: await store.listStrict(table, url.searchParams) }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

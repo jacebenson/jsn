@@ -2,7 +2,7 @@
 // Entry times are Schedule Date/Time values: yyyyMMddTHHmmss is wall clock in the schedule's time zone
 // (floating when it has none), and a trailing Z is UTC, which the platform's own form writes. The Table
 // API's display value converts to the caller's session zone instead, so times here are always raw.
-import { errNotFound, errUsage } from './errors.js';
+import { errNotFound, errUsage, errUsageHint } from './errors.js';
 
 const SYS_ID = /^[0-9a-f]{32}$/;
 const SPAN = 'cmn_schedule_span';
@@ -24,14 +24,17 @@ async function read(sdk, table, query, fields, limit) {
   return rows;
 }
 
-/** A Java zone id the instance offers (sys_user.time_zone choices). Java reads an unknown id as GMT without an error. */
+/** An active sys_user.time_zone choice. The platform saves any other value, an inactive choice included, as empty: a floating schedule, with no error. */
 export async function checkTimeZone(sdk, zone) {
   if (zone === '') return;
-  if (typeof zone !== 'string' || !/^[A-Za-z0-9_+\-/]{1,64}$/.test(zone)) throw errUsage('time_zone must be a zone id such as Australia/Melbourne, or empty for a floating schedule. Nothing was written.');
-  const rows = await read(sdk, 'sys_choice', `name=sys_user^element=time_zone^value=${zone}`, 'sys_id,value', 5);
-  if (rows.some(row => raw(row.value) === zone)) return;
+  if (typeof zone !== 'string' || !/^[A-Za-z0-9_+\-/]{1,64}$/.test(zone)) throw errUsage('time_zone must be a zone id such as Europe/London, or empty for a floating schedule. Nothing was written.');
+  const rows = await read(sdk, 'sys_choice', `name=sys_user^element=time_zone^value=${zone}`, 'sys_id,value,inactive', 5);
+  const exact = rows.find(row => raw(row.value) === zone);
+  if (exact && raw(exact.inactive) !== 'true') return;
+  const active = 'jsn records list --table sys_choice --query "name=sys_user^element=time_zone^inactive=false" --columns value';
+  if (exact) throw errUsageHint(`time_zone ${zone} is an inactive choice on this instance, and the platform would save the schedule as floating. Nothing was written.`, `Activate the ${zone} choice for sys_user time_zone first, or use an active zone: ${active}`);
   const near = rows.map(row => raw(row.value)).filter(Boolean);
-  throw errUsage(`time_zone ${zone} is not in the instance's time zone list (sys_user time_zone choices)${near.length ? `; did you mean ${near.join(' or ')}? Zone ids are case sensitive` : ''}. Nothing was written.`);
+  throw errUsageHint(`time_zone ${zone} is not in the instance's time zone list (sys_user time_zone choices)${near.length ? `; did you mean ${near.join(' or ')}? Zone ids are case sensitive` : ''}. Nothing was written.`, `Active zones: ${active}`);
 }
 
 export async function resolveSchedule(sdk, identifier) {
@@ -148,19 +151,22 @@ export function entryPayload(options, { create }) {
   return data;
 }
 
-function readBack(written, data, scheduleId) {
+async function readBack(sdk, written, data, scheduleId) {
   if (!written || typeof written !== 'object' || !SYS_ID.test(raw(written.sys_id))) throw malformed('the write returned no entry sys_id, so it may or may not have happened; list the schedule\'s entries before retrying');
-  const differs = Object.keys(data).filter(key => raw(written[key]) !== data[key]);
-  if (scheduleId && raw(written.schedule) !== scheduleId) differs.push('schedule');
-  if (differs.length) throw malformed(`entry ${raw(written.sys_id)} was written but reads back different ${differs.join(', ')}`);
+  const id = raw(written.sys_id);
+  const [row] = await read(sdk, SPAN, `sys_id=${id}`, SPAN_FIELDS, 1);
+  if (!row || raw(row.sys_id) !== id) throw malformed(`entry ${id} was written but could not be read back`);
+  const differs = Object.keys(data).filter(key => raw(row[key]) !== data[key]);
+  if (raw(row.schedule) !== scheduleId) differs.push('schedule');
+  if (differs.length) throw malformed(`entry ${id} was written but reads back different ${differs.join(', ')}`);
+  return row;
 }
 
 export async function addEntry(sdk, identifier, options) {
   const data = entryPayload(options, { create: true });
   const schedule = await resolveSchedule(sdk, identifier);
-  const written = await sdk.create(SPAN, { ...data, schedule: schedule.sys_id });
-  readBack(written, data, schedule.sys_id);
-  return { schedule, entry: entry(written, schedule.time_zone) };
+  const row = await readBack(sdk, await sdk.create(SPAN, { ...data, schedule: schedule.sys_id }), data, schedule.sys_id);
+  return { schedule, entry: entry(row, schedule.time_zone) };
 }
 
 export async function updateEntry(sdk, id, options) {
@@ -170,12 +176,12 @@ export async function updateEntry(sdk, id, options) {
   if (!current) throw errNotFound('schedule entry', id);
   if (raw(current.sys_id) !== id) throw malformed(`${SPAN} returned a different record than ${id}`);
   const schedule = await resolveSchedule(sdk, raw(current.schedule));
-  const written = await sdk.update(SPAN, id, data);
-  readBack(written, data, schedule.sys_id);
-  return { schedule, entry: entry(written, schedule.time_zone) };
+  const row = await readBack(sdk, await sdk.update(SPAN, id, data), data, schedule.sys_id);
+  return { schedule, entry: entry(row, schedule.time_zone) };
 }
 
-const when = e => `${e.start.time ?? e.start.stored} to ${e.end.time ?? e.end.stored}${e.all_day ? ' (all day)' : ''}`;
+const stored = t => t.stored.endsWith('Z') ? ` (stored ${t.stored})` : '';
+const when = e => `${e.start.time ?? e.start.stored}${stored(e.start)} to ${e.end.time ?? e.end.stored}${stored(e.end)}${e.all_day ? ' (all day)' : ''}`;
 const repeats = e => e.repeat === 'none' ? '' : `, repeats ${e.repeat}${e.every > 1 ? ` every ${e.every}` : ''}${e.days ? ` on ${e.days.join(',')}` : ''}${e.until ? ` until ${e.until}` : ''}`;
 export function formatEntries(data) {
   const zone = data.schedule.time_zone || 'floating (each reader\'s own zone)';
