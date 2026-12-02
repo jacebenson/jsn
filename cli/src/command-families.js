@@ -803,7 +803,7 @@ const deferredFamilies = {
     },
     capabilities: {
       queryTable: "sc_cat_item",
-      mutationSubcommands: ["create", "order"],
+      mutationSubcommands: ["create", "order", "variables add"],
       mutationContextExemptSubcommands: ["order"],
       localPreviewSubcommands: ["order"],
     },

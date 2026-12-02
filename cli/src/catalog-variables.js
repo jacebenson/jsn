@@ -1,10 +1,13 @@
 import { resolveRecord } from './resolve-record.js';
-import { TYPE_NAMES } from './commands/catalog/enrich.js';
+import { TYPE_NAMES, LAYOUT_CODES } from './commands/catalog/enrich.js';
+import { ITEM_OPTION_TYPE_NAMES } from './helpers.js';
+import { errUsage } from './errors.js';
 
 const fields = {
   item_option_new: 'sys_id,name,question_text,type,order,mandatory,active,reference,use_reference_qualifier,reference_qual,reference_qual_condition,dynamic_ref_qual,list_table,lookup_table,choice_table,choice_field,cat_item,variable_set',
   io_set_item: 'sys_id,sc_cat_item,variable_set,variable_set.title,variable_set.internal_name,variable_set.type,order',
   question_choice: 'sys_id,question,value,text,order,inactive',
+  sys_db_object: 'sys_id,name',
 };
 const VARIABLE_LIMIT = 500;
 const SET_LIMIT = 50;
@@ -110,5 +113,120 @@ export function formatCatalogVariables(data) {
     data.choices.has_more && `More choices exist than the ${data.choices.count} read; any question may show fewer.`,
   ].filter(Boolean);
   if (more.length) lines.push('', ...more);
+  return lines.join('\n');
+}
+
+const NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+const TABLE = /^[a-z][a-z0-9_]*$/;
+// The field that names the table a variable points at, by type: reference and list collector.
+const TABLE_FIELD = { 8: 'reference', 21: 'list_table' };
+const norm = value => String(value).toLowerCase().replace(/[\s_-]/g, '');
+const TYPE_CODES = new Map([...Object.entries(ITEM_OPTION_TYPE_NAMES), ...Object.entries(TYPE_NAMES).map(([code, name]) => [norm(name), Number(code)])]);
+
+function typeCode(type) {
+  const code = /^\d+$/.test(String(type)) ? Number(type) : TYPE_CODES.get(norm(type));
+  if (!TYPE_NAMES[code]) throw errUsage(`Unknown --type ${type}. Use one of: ${Object.entries(TYPE_NAMES).filter(([c]) => !LAYOUT_CODES.has(Number(c))).map(([, name]) => name).join(', ')}.`);
+  if (LAYOUT_CODES.has(code)) throw errUsage(`--type ${type} is a layout entry, not a question; add containers, labels and macros on the catalog item form. Nothing written.`);
+  return code;
+}
+
+function parseChoices(list, code) {
+  if (list.length && !CHOICE_TYPES.has(code)) throw errUsage('--choice applies only to select_box and multiple_choice variables. Nothing written.');
+  const seen = new Set();
+  return list.map((entry, index) => {
+    const at = String(entry).indexOf('=');
+    const value = at > 0 ? String(entry).slice(0, at).trim() : '', text = at > 0 ? String(entry).slice(at + 1).trim() : '';
+    if (!value || !text) throw errUsage(`--choice ${entry}: expected value=label. Nothing written.`);
+    if (seen.has(value)) throw errUsage(`--choice ${value} is given twice. Nothing written.`);
+    seen.add(value);
+    return { value, text, order: String((index + 1) * 100), inactive: 'false' };
+  });
+}
+
+/**
+ * Add one variable to a catalog item, or to a variable set attached to it, with its choices.
+ * Every spec is checked and the item, set and table resolved before the first write; without
+ * yes it returns the plan. After writing it reads the variable and its choices back.
+ */
+export async function addCatalogVariable(sdk, { item, name, type, label, mandatory = false, choice = [], reference, order, set, yes = false }) {
+  if (!NAME.test(name || '')) throw errUsage('--name must start with a letter and hold only letters, digits and _; it is the variable name scripts and orders use. Nothing written.');
+  if (!String(label ?? '').trim()) throw errUsage('--label is required: the question the requester sees. Nothing written.');
+  const code = typeCode(type);
+  const choices = parseChoices(choice || [], code);
+  if (TABLE_FIELD[code] && !reference) throw errUsage('--reference <table> is required for a reference or list_collector variable. Nothing written.');
+  if (reference && !TABLE_FIELD[code]) throw errUsage('--reference applies only to reference and list_collector variables. Nothing written.');
+  if (reference && !TABLE.test(reference)) throw errUsage(`--reference ${reference} is not a table name. Nothing written.`);
+  if (order !== undefined && !(Number.isSafeInteger(order) && order >= 0)) throw errUsage('--order must be a whole number, 0 or more. Nothing written.');
+
+  const data = await readCatalogVariables(sdk, item);
+  if (data.variables.has_more || data.variable_sets.has_more || data.set_variables.has_more) throw errUsage('This item has more variables than one read returns, so a duplicate name cannot be ruled out. Nothing written.');
+  const sets = data.variable_sets.records;
+  let target = { table: 'sc_cat_item', sys_id: data.item.sys_id, name: data.item.name }, siblings = data.variables.records, parent = { cat_item: data.item.sys_id };
+  if (set !== undefined) {
+    const found = sets.filter(s => s.sys_id === String(set).toLowerCase() || s.internal_name === set || s.title === set);
+    const named = list => list.map(s => `${s.title} (${s.internal_name || s.sys_id})`).join(', ');
+    if (!found.length) throw errUsage(`Variable set ${set} is not attached to ${data.item.name}. Attached: ${named(sets) || 'none'}. Nothing written.`);
+    if (found.length > 1) throw errUsage(`More than one variable set on ${data.item.name} matches ${set}: ${named(found)}. Name it by sys_id. Nothing written.`);
+    target = { table: 'item_option_new_set', sys_id: found[0].sys_id, name: found[0].title };
+    siblings = found[0].variables;
+    parent = { variable_set: found[0].sys_id };
+  }
+  // Variable names share one namespace in an order's payload, across the item and every set on it.
+  const all = [...data.variables.records.map(v => [v, null]), ...sets.flatMap(s => s.variables.map(v => [v, s]))];
+  const twin = all.find(([v]) => v.name.toLowerCase() === name.toLowerCase());
+  if (twin) throw errUsage(`${data.item.name} already has a variable named ${twin[0].name}${twin[1] ? ` in set ${twin[1].title}` : ''}. Nothing written.`);
+  if (reference) {
+    const tables = await read(sdk, 'sys_db_object', `name=${reference}`, 2);
+    if (!tables.some(row => raw(row.name) === reference)) throw errUsage(`No table named ${reference} on this instance. Nothing written.`);
+  }
+  const orders = siblings.map(v => v.order).filter(Number.isFinite);
+  const record = { ...parent, name, question_text: String(label).trim(), type: String(code), order: String(order ?? (orders.length ? Math.max(...orders) + 100 : 100)), mandatory: String(Boolean(mandatory)), active: 'true',
+    ...(TABLE_FIELD[code] ? { [TABLE_FIELD[code]]: reference } : {}) };
+  const base = { item: data.item, target };
+  if (!yes) return { ...base, dry_run: true, variable: record, choices };
+
+  const failed = [];
+  let reply;
+  try { reply = await sdk.create('item_option_new', record); } catch (error) { failed.push({ variable: name, error: error.message || String(error) }); }
+  const id = raw(reply?.sys_id);
+  if (!SYS_ID.test(id)) {
+    if (!failed.length) failed.push({ variable: name, error: 'The insert returned no sys_id.' });
+    return { ...base, dry_run: false, variable: null, failed, mismatches: [], verified: false };
+  }
+  for (const entry of choices) {
+    try { await sdk.create('question_choice', { question: id, ...entry }); } catch (error) { failed.push({ choice: entry.value, error: error.message || String(error) }); }
+  }
+  const row = (await read(sdk, 'item_option_new', `sys_id=${id}`, 2)).find(r => raw(r.sys_id) === id);
+  const choiceRows = await read(sdk, 'question_choice', `question=${id}^ORDERBYorder`, CHOICE_LIMIT + 1);
+  const mismatches = [];
+  if (!row) mismatches.push('the variable did not read back');
+  else for (const [key, value] of Object.entries(record)) if (raw(row[key]) !== value) mismatches.push(`${key}: wrote ${value}, read ${raw(row[key])}`);
+  if (choiceRows.some(r => raw(r.question) !== id)) mismatches.push('question_choice returned choices of another question');
+  for (const entry of choices) {
+    const back = choiceRows.find(r => raw(r.value) === entry.value);
+    if (!back && !failed.some(f => f.choice === entry.value)) mismatches.push(`choice ${entry.value} did not read back`);
+    else if (back && text(back.text) !== entry.text) mismatches.push(`choice ${entry.value}: wrote label ${entry.text}, read ${text(back.text)}`);
+  }
+  const variable = row ? { ...variableRecord(row), choices: choiceRows.filter(r => raw(r.question) === id).map(r => ({ value: raw(r.value), label: text(r.text), order: number(r.order), inactive: raw(r.inactive) === 'true' })) } : null;
+  return { ...base, dry_run: false, variable: variable && { ...variable, sys_id: id }, failed, mismatches, verified: !failed.length && !mismatches.length };
+}
+
+export function formatCatalogVariableAdd(data) {
+  const where = data.target.table === 'sc_cat_item' ? data.item.name : `set ${data.target.name} on ${data.item.name}`;
+  if (data.dry_run) {
+    const v = data.variable;
+    const lines = [`Would add ${v.name} (${[TYPE_NAMES[v.type], v.mandatory === 'true' && 'mandatory'].filter(Boolean).join(', ')}) to ${where} at order ${v.order}`];
+    if (v.reference || v.list_table) lines.push(`  reference: ${v.reference || v.list_table}`);
+    if (data.choices.length) lines.push(`  choices: ${data.choices.map(c => `${c.value} (${c.text})`).join(', ')}`);
+    return lines.join('\n');
+  }
+  const v = data.variable;
+  if (!v) return `Add incomplete: the variable was not confirmed on ${where} (${data.failed.map(f => f.error).join('; ')}). It may have landed; check with: jsn catalogitems variables ${data.item.sys_id}`;
+  const head = `${data.verified ? 'Added' : 'Add incomplete: added'} ${v.name} (${[v.friendly_type, v.mandatory && 'mandatory'].filter(Boolean).join(', ')}) to ${where} at order ${v.order}: item_option_new ${v.sys_id}`;
+  const lines = [data.verified ? head : `${head}, but:`];
+  if (v.reference || v.list_table) lines.push(`  reference: ${v.reference || v.list_table}`);
+  if (v.choices.length) lines.push(`  choices: ${v.choices.map(c => `${c.value} (${c.label})`).join(', ')}`);
+  for (const f of data.failed) lines.push(`  choice ${f.choice} failed: ${f.error}`);
+  for (const m of data.mismatches) lines.push(`  ${m}`);
   return lines.join('\n');
 }

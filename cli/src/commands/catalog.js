@@ -1,10 +1,10 @@
-import { getStringField, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList } from '../helpers.js';
+import { getStringField, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList, buildRerunCommand } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { catalogOrderCommands } from './catalog-order.js';
 import { resolveSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { errUsage, errNotFoundHint } from '../errors.js';
 import { enrichCatalogItem, buildCatalogFormatted } from './catalog/enrich.js';
-import { readCatalogVariables, formatCatalogVariables } from '../catalog-variables.js';
+import { readCatalogVariables, formatCatalogVariables, addCatalogVariable, formatCatalogVariableAdd } from '../catalog-variables.js';
 
 export function catalogCmd(wrap) {
   return {
@@ -159,9 +159,41 @@ export function catalogCmd(wrap) {
         })
         .command({
           command: 'variables <item>',
-          describe: 'List every variable on an item, its variable sets\' too, with type, order, reference and choices',
+          // `variables <item>` reads; `variables add` is its mutation subcommand.
+          defaultPositionals: true,
+          usageText: 'Usage: jsn catalogitems variables <item> [options]',
+          describe: 'List every variable on an item, its variable sets\' too, with type, order, reference and choices; variables add <item> adds one',
           builder: (y) => y.strict()
-            .positional('item', { describe: 'Catalog item sys_id or exact name', type: 'string' }),
+            .positional('item', { describe: 'Catalog item sys_id or exact name', type: 'string' })
+            .command({
+              command: 'add <item>',
+              describe: 'Add a variable, with its choices, to an item or a variable set on it; previews without --yes',
+              builder: (a) => a.strict()
+                .positional('item', { describe: 'Catalog item sys_id or exact name', type: 'string' })
+                .option('name', { type: 'string', demandOption: true, describe: 'Variable name: a letter, then letters, digits or _' })
+                .option('type', { type: 'string', demandOption: true, describe: 'single_line_text, multi_line_text, select_box, multiple_choice, check_box, yes_no, reference, list_collector, date, date_time, email, ... or a type code' })
+                .option('label', { type: 'string', demandOption: true, describe: 'The question the requester sees' })
+                .option('mandatory', { type: 'boolean', default: false, describe: 'Require an answer' })
+                .option('choice', { type: 'string', array: true, describe: 'value=label for a select_box or multiple_choice; repeat in order' })
+                .option('reference', { type: 'string', describe: 'Table a reference or list_collector variable points at' })
+                .option('order', { type: 'number', describe: 'Form position; default 100 after the last variable in the item or set' })
+                .option('set', { type: 'string', describe: 'Add to this variable set on the item: title, internal name or sys_id' })
+                .option('yes', { type: 'boolean', default: false, describe: 'Write the variable; without it, show what would be written' })
+                .epilogue('Checks every option and resolves the item, set and table before writing anything, and refuses a name already used on the item or any of its sets. Then writes one item_option_new row and a question_choice row per --choice, reads them back, and exits nonzero unless all of it is there.'),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const data = await addCatalogVariable(app.sdk, { item: argv.item, name: argv.name, type: argv.type, label: argv.label, mandatory: argv.mandatory, choice: argv.choice, reference: argv.reference, order: argv.order, set: argv.set, yes: argv.yes });
+                if (data.dry_run) {
+                  data.rerun = buildRerunCommand(argv, { rerun: ['catalogitems', 'variables', 'add', argv.item, '--name', argv.name, '--type', argv.type, '--label', argv.label, ...(argv.mandatory ? ['--mandatory'] : []),
+                    ...(argv.choice || []).flatMap(c => ['--choice', c]), ...(argv.reference ? ['--reference', argv.reference] : []), '--order', data.variable.order, ...(argv.set ? ['--set', argv.set] : []), '--yes'] });
+                }
+                Object.defineProperty(data, '_formatted', { value: formatCatalogVariableAdd(data), enumerable: false });
+                const where = data.target.table === 'sc_cat_item' ? data.item.name : `set ${data.target.name} on ${data.item.name}`;
+                app.ok(data, { summary: data.dry_run ? `Preview: add ${argv.name} to ${where}; nothing written. Re-run with --yes to write it.`
+                  : data.verified ? `Added ${argv.name} to ${where}` : `Add incomplete: ${argv.name} on ${where} was not fully written or did not read back` });
+                if (!data.dry_run && !data.verified) process.exitCode = 1;
+              }),
+            }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const data = await readCatalogVariables(app.sdk, argv.item);

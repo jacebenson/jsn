@@ -19,7 +19,7 @@ export const CATALOG_API = '/api/sn_sc/servicecatalog/items';
 // Layout entries draw the form; they are not values a caller can send.
 // Codes are item_option_new.type on a live instance (11 label, 14 macro,
 // 17 macro with label, 19/20/24 containers, 23 html, 32 rich text label).
-const LAYOUT_CODES = new Set([11, 14, 17, 19, 20, 23, 24, 32]);
+export const LAYOUT_CODES = new Set([11, 14, 17, 19, 20, 23, 24, 32]);
 const LAYOUT_TYPES = new Set([
   'container_start', 'container_end', 'container_split',
   'label', 'rich_text_label', 'html', 'break', 'formatter',
