@@ -114,6 +114,18 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     const warnings = opts.writeWarnings?.(record) || [];
     return warnings.length ? { meta: { warnings } } : {};
   };
+  // A named flag sets one field; one with a reference table takes a name or sys_id and writes the raw sys_id.
+  const fieldFlags = Object.entries(opts.fieldFlags || {});
+  const withFieldFlags = y => fieldFlags.reduce((y, [flag, { field, reference, ...spec }]) => y.option(flag, spec), y);
+  const writePayload = async (argv, app) => {
+    const data = buildRecordPayload(argv, { required: !fieldFlags.length });
+    for (const [flag, { field, reference }] of fieldFlags) {
+      if (argv[flag] === undefined) continue;
+      data[field] = reference ? unwrapSysId(await getRecord(app.sdk, { table: reference, identifier: argv[flag], matchField: 'name', displayValues: 'raw', resource: reference })) : argv[flag];
+    }
+    if (!Object.keys(data).length) throw new Error(`Provide fields with ${fieldFlags.map(([flag]) => `--${flag}`).join(', ')}, -f name=value, or a JSON payload with --data/--data-file/--data-stdin`);
+    return data;
+  };
   const extraQuery = opts.extraQuery || '';
   const showSummary = opts.showSummary || ((record, id) => `${singular.charAt(0).toUpperCase() + singular.slice(1)}: ${getStringField(record, 'name') || id}`);
   const showBreadcrumbs = opts.showBreadcrumbs || ((record, id) => {
@@ -262,7 +274,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           command: 'create',
           describe: `Create a new ${singular}`,
           builder: (y) => {
-            const command = recordOptions(y, false)
+            const command = withFieldFlags(recordOptions(y, false))
               .option('data', { type: 'string', describe: 'JSON fields' })
               .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
               .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
@@ -270,7 +282,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             return opts.createHelp ? command.epilogue(opts.createHelp) : command;
           },
           handler: wrap(async (argv, app) => {
-            const recordData = buildRecordPayload(argv);
+            const recordData = await writePayload(argv, app);
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
             app.ok(record, {
@@ -286,7 +298,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         .command({
           command: 'update <identifier>',
           describe: `Update ${vowelArticle(singular)} ${singular}`,
-          builder: (y) => recordOptions(y, false)
+          builder: (y) => withFieldFlags(recordOptions(y, false))
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
@@ -299,7 +311,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             }
 
             const sysID = unwrapSysId(record);
-            const recordData = buildRecordPayload(argv);
+            const recordData = await writePayload(argv, app);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
             app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });

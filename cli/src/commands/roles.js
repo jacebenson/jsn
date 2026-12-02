@@ -33,6 +33,14 @@ const holdersCommand = wrap => ({
 export const rolesCmd = wrap => {
   const command = buildProfileCommand('roles', wrap, {
     extraSubcommands: [{ name: 'holders', description: 'Users holding a role by any path (read-only)' }],
+    fieldFlags: {
+      name: { field: 'name', type: 'string', describe: 'Role name; a scoped app prefixes its scope (x_app.editor)' },
+      description: { field: 'description', type: 'string', describe: 'Description' },
+      'elevated-privilege': { field: 'elevated_privilege', type: 'boolean', describe: 'Holders must elevate before the role applies; --no-elevated-privilege clears it' },
+      grantable: { field: 'grantable', type: 'boolean', describe: 'Can be granted to users and groups; --no-grantable clears it' },
+      'can-delegate': { field: 'can_delegate', type: 'boolean', describe: 'Can be delegated; --no-can-delegate clears it' },
+      'assignable-by': { field: 'assignable_by', reference: 'sys_user_role', type: 'string', describe: 'Role (name or sys_id) whose holders may assign this role' },
+    },
   });
   const baseBuilder = command.builder;
   command.builder = yargs => baseBuilder(yargs).command(holdersCommand(wrap));
