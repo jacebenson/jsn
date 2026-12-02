@@ -19,6 +19,7 @@ import { createFlowFromManifest, updateFlowFromManifest, readCurrentUpdateSet, r
 import { alignUpdateSetCapture } from '../context.js';
 import { assertMutationScope, assertMutationRecordScope } from '../intended-context.js';
 import { EXCLUDED_TRIGGER_TYPES, SUPPORTED_TRIGGER_TYPES, readTriggerCatalog, readTriggerInputDefinitions } from '../flow-triggers.js';
+import { listFlowTriggers, readFlowTrigger, createFlowTrigger, publishFlowTrigger } from '../flow-trigger-templates.js';
 import { testFlow } from '../flow-test.js';
 import { releaseOwnFlowSafeEdit } from '../flow-safe-edit.js';
 import { AppError, CodeAPI, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
@@ -719,6 +720,92 @@ export function flowsCmd(wrap) {
               breadcrumbs: [{ action: 'list', cmd: 'jsn flows list', description: 'List the remaining flows' }],
             });
           }),
+        })
+        .command({
+          command: 'triggers <action>',
+          describe: 'Manage Flow Designer reusable triggers (sys_hub_trigger_template)',
+          builder: ty => ty
+            .command({
+              command: 'list',
+              aliases: ['ls'],
+              describe: 'List Flow Designer reusable triggers',
+              builder: y => y
+                .option('query', { alias: 'q', type: 'string', default: '', describe: 'Encoded query' })
+                .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' }),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const rows = await listFlowTriggers(app.sdk, { query: argv.query, limit: argv.limit });
+                app.ok({ count: rows.length, triggers: rows }, {
+                  summary: `${rows.length} reusable trigger(s)`,
+                });
+              }),
+            })
+            .command({
+              command: 'show <identifier>',
+              aliases: ['get'],
+              describe: 'Show a Flow Designer reusable trigger by name or sys_id',
+              builder: y => y.positional('identifier', { type: 'string', describe: 'Trigger name or sys_id' }),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const trigger = await readFlowTrigger(app.sdk, app.getEffectiveInstance(), argv.identifier);
+                app.ok({ trigger }, {
+                  summary: `Trigger "${trigger.name}" (${trigger.id}) — ${trigger.state || 'unknown'}`,
+                });
+              }),
+            })
+            .command({
+              command: 'create',
+              describe: 'Create a Flow Designer reusable trigger from JSON manifest or flags',
+              builder: y => y
+                .option('data', { type: 'string', describe: 'Trigger manifest as inline JSON' })
+                .option('data-file', { type: 'string', describe: 'Read trigger manifest from a JSON file' })
+                .option('name', { type: 'string', describe: 'Trigger name' })
+                .option('type', { type: 'string', default: 'record_create', describe: 'Base trigger type (record_create, record_update, record_create_or_update)' })
+                .option('table', { type: 'string', describe: 'Target table name (used when --publish is set)' })
+                .option('condition', { type: 'string', default: '', describe: 'Encoded query condition' })
+                .option('scope', { type: 'string', default: 'global', describe: 'Application scope' })
+                .option('publish', { type: 'boolean', default: false, describe: 'Publish immediately after creation' }),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const dataFile = argv.dataFile ?? argv['data-file'];
+                let manifest;
+                if (argv.data || dataFile) {
+                  manifest = JSON.parse(dataFile ? fs.readFileSync(dataFile, 'utf8') : argv.data);
+                } else {
+                  manifest = {
+                    name: argv.name,
+                    type: argv.type,
+                    table: argv.table,
+                    condition: argv.condition,
+                    scope: argv.scope,
+                    publish: argv.publish,
+                  };
+                }
+                const trigger = await createFlowTrigger(app.sdk, app.getEffectiveInstance(), manifest);
+                app.ok({ trigger }, {
+                  summary: `${trigger.state === 'published' ? 'Created and published' : 'Created draft'} trigger "${trigger.name}" (${trigger.id})`,
+                });
+              }),
+            })
+            .command({
+              command: 'publish <identifier>',
+              describe: 'Publish a Flow Designer reusable trigger',
+              builder: y => y
+                .positional('identifier', { type: 'string', describe: 'Trigger name or sys_id' })
+                .option('table', { type: 'string', describe: 'Target table name' })
+                .option('condition', { type: 'string', describe: 'Encoded query condition' }),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const trigger = await publishFlowTrigger(app.sdk, app.getEffectiveInstance(), argv.identifier, {
+                  table: argv.table,
+                  condition: argv.condition,
+                });
+                app.ok({ trigger }, {
+                  summary: `Published trigger "${trigger.name}" (${trigger.id}) -> publishedTriggerId ${trigger.publishedTriggerId || 'unknown'}`,
+                });
+              }),
+            })
+            .demandCommand(1, 'Specify a triggers action: list, show, create, or publish'),
         })
         .epilogue('Run "jsn flows <command> --help" for details. In a terminal you can omit the target and pick\n'
           + `one; scripts use explicit identifiers and manifests.\nDocumentation: ${docLink('flows')}`);
