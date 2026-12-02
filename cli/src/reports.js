@@ -76,7 +76,8 @@ async function sharing(sdk, row) {
   let owner = null;
   if (visibleTo(user) === 'owner') {
     const users = await read(sdk, 'sys_user', `${SYS_ID.test(user) ? 'sys_id' : 'user_name'}=${user}^ORDERBYsys_id`, REPORT_FIELDS.owner, 2);
-    owner = users.length === 1 ? { sys_id: raw(users[0].sys_id), user_name: raw(users[0].user_name) || null, name: raw(users[0].name) || null } : { value: user, readable: false };
+    const match = users.length === 1 && (SYS_ID.test(user) ? raw(users[0].sys_id) === user : raw(users[0].user_name) === user);
+    owner = match ? { sys_id: raw(users[0].sys_id), user_name: raw(users[0].user_name) || null, name: raw(users[0].name) || null } : { value: user, readable: false };
   }
   return { visible_to: visibleTo(user), owner, roles: roles(row),
     users: kept.map(share => ref(share.user_id)).filter(Boolean), groups: kept.map(share => ref(share.group_id)).filter(Boolean), more: rows.length > LINK_LIMIT };
@@ -86,11 +87,12 @@ async function sharing(sdk, row) {
 async function placements(sdk, id) {
   const rows = await read(sdk, 'sys_portal_preferences', `name=sys_id^value=${id}^ORDERBYsys_id`, REPORT_FIELDS.placements, LINK_LIMIT + 1);
   if (rows.some(row => raw(row.value) !== id)) throw malformed(`a sys_portal_preferences row names another report than ${id}`);
-  const pages = [...new Map(rows.slice(0, LINK_LIMIT).map(row => ref(row['portal_section.page'])).filter(Boolean).map(page => [page.sys_id, page])).values()];
+  const kept = rows.slice(0, LINK_LIMIT).map(row => ref(row['portal_section.page']));
+  const pages = [...new Map(kept.filter(Boolean).map(page => [page.sys_id, page])).values()];
   const tabs = pages.length ? await read(sdk, 'pa_m2m_dashboard_tabs', `tab.pageIN${pages.map(page => page.sys_id).join(',')}^ORDERBYsys_id`, REPORT_FIELDS.tabs, LINK_LIMIT + 1) : [];
   if (tabs.some(tab => !pages.some(page => page.sys_id === raw(tab['tab.page'])))) throw malformed('a dashboard tab holds another page than the report\'s');
-  return { pages: pages.map(page => ({ page, dashboards: tabs.filter(tab => raw(tab['tab.page']) === page.sys_id).map(tab => ({ dashboard: ref(tab.dashboard), tab: ref(tab.tab) })) })),
-    more: rows.length > LINK_LIMIT || tabs.length > LINK_LIMIT };
+  return { pages: pages.map(page => ({ page, dashboards: tabs.slice(0, LINK_LIMIT).filter(tab => raw(tab['tab.page']) === page.sys_id).map(tab => ({ dashboard: ref(tab.dashboard), tab: ref(tab.tab) })) })),
+    unresolved: kept.filter(page => !page).length, more: rows.length > LINK_LIMIT || tabs.length > LINK_LIMIT };
 }
 
 export async function showReport(sdk, identifier) {
@@ -117,11 +119,12 @@ function showLines(r) {
     ...(r.trend ? [`  Trend: ${r.trend.field} per ${r.trend.interval || '(no interval)'}`] : []),
     ...(r.list_fields ? [`  List fields: ${r.list_fields.join(', ')}`] : []),
     ...(r.source ? [`  Report source: ${name(r.source.report_source)}`] : []),
-    ...(owner ? [`  Owner: ${owner}`] : []),
+    ...(owner ? [`  Visible only to: ${owner}`] : []),
     ...(s.visible_to === 'groups_and_users' ? [`  Groups: ${s.groups.map(name).join(', ') || '(none readable)'}`, `  Users: ${s.users.map(name).join(', ') || '(none readable)'}`]
       : s.users.length + s.groups.length ? [`  ${s.users.length + s.groups.length} user or group share row(s) are kept but do not apply while it is visible to ${VISIBLE[s.visible_to] || 'unknown'}`] : []),
     ...(s.more ? [`  More than ${LINK_LIMIT} share rows; only the first ${LINK_LIMIT} are shown.`] : []),
-    `  Core UI pages: ${p.pages.length ? '' : '(none)'}`.trimEnd(),
+    `  Core UI pages: ${p.pages.length ? '' : '(none readable; ACLs can hide homepage sections)'}`.trimEnd(),
+    ...(p.unresolved ? [`  ${p.unresolved} placement row(s) have no readable page`] : []),
     ...p.pages.map(({ page, dashboards }) => `    ${name(page)}${dashboards.length ? `, on dashboard ${dashboards.map(d => `${name(d.dashboard)} tab ${d.tab?.name || d.tab?.sys_id || '(none)'}`).join('; ')}` : ''}`),
     ...(p.more ? [`  More than ${LINK_LIMIT} placements; only the first ${LINK_LIMIT} are shown.`] : []),
     `  Created by ${r.created_by || 'unknown'}; updated ${r.updated_on || 'unknown'} (UTC)${r.published ? '; published' : ''}`];

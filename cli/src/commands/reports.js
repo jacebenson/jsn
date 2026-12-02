@@ -29,7 +29,7 @@ export function reportsCmd(wrap) {
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await showReport(app.sdk, argv.report);
-        respond(app, data, 'show', `${data.title}: ${data.type || 'no type'} on ${data.table || '(no table)'}, visible to ${data.sharing.visible_to || 'unknown'}, on ${data.placements.pages.length} Core UI page(s)`);
+        respond(app, data, 'show', `${data.title}: ${data.type || 'no type'} on ${data.table || '(no table)'}, visible to ${data.sharing.visible_to || 'unknown'}, on ${data.placements.pages.length} readable Core UI page(s)`);
       }),
     }),
   };

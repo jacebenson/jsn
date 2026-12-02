@@ -88,7 +88,7 @@ test('show gives the filter, aggregate, sharing and the Core UI pages and dashbo
     ['pa_m2m_dashboard_tabs', `tab.pageIN${PAGE}^ORDERBYsys_id`, REPORT_FIELDS.tabs, '101']]);
   assert.deepEqual(data.filter, { query: 'active=true^priority=1', text: 'Active = true .and. Priority = 1 - Critical' });
   assert.deepEqual(data.sharing, { visible_to: 'everyone', owner: null, roles: ['itil', 'admin'], users: [], groups: [], more: false });
-  assert.deepEqual(data.placements, { pages: [{ page: { sys_id: PAGE, name: 'Incident overview' }, dashboards: [{ dashboard: { sys_id: DASH, name: 'Service desk' }, tab: { sys_id: TAB, name: 'Incidents' } }] }], more: false },
+  assert.deepEqual(data.placements, { pages: [{ page: { sys_id: PAGE, name: 'Incident overview' }, dashboards: [{ dashboard: { sys_id: DASH, name: 'Service desk' }, tab: { sys_id: TAB, name: 'Incidents' } }] }], unresolved: 0, more: false },
     'two sections on one page give one page');
   const lines = formatReports(data, 'show').split('\n');
   for (const line of ['  Filter: Active = true .and. Priority = 1 - Critical (active=true^priority=1)', `    Incident overview [${PAGE}], on dashboard Service desk [${DASH}] tab Incidents`,
@@ -98,20 +98,27 @@ test('show gives the filter, aggregate, sharing and the Core UI pages and dashbo
   assert.deepEqual([shared.sharing.visible_to, shared.sharing.users, shared.sharing.groups, shared.list_fields, shared.placements.pages],
     ['groups_and_users', [{ sys_id: ADMIN, name: 'System Administrator' }], [{ sys_id: GROUP, name: 'Service Desk' }], ['number', 'short_description'], []]);
   const sharedLines = formatReports(shared, 'show').split('\n');
-  for (const line of [`  Groups: Service Desk [${GROUP}]`, `  Users: System Administrator [${ADMIN}]`, '  List fields: number, short_description', '  Core UI pages: (none)']) assert.ok(sharedLines.includes(line), line);
+  for (const line of [`  Groups: Service Desk [${GROUP}]`, `  Users: System Administrator [${ADMIN}]`, '  List fields: number, short_description', '  Core UI pages: (none readable; ACLs can hide homepage sections)']) assert.ok(sharedLines.includes(line), line);
+  const hidden = await showReport(fixtureSdk({ sys_portal_preferences: [{ ...tables.sys_portal_preferences[0], 'portal_section.page': field('') }] }), BAR);
+  assert.deepEqual([hidden.placements.pages, hidden.placements.unresolved], [[], 1], 'a section whose page cannot be read is counted, not dropped');
+  assert.ok(formatReports(hidden, 'show').split('\n').includes('  1 placement row(s) have no readable page'));
 
   const ownerSdk = fixtureSdk();
   const mine = await showReport(ownerSdk, 'My private trend');
   assert.deepEqual(ownerSdk.calls.map(call => [call.table, query(call)])[2], ['sys_user', `sys_id=${ADMIN}^ORDERBYsys_id`]);
   assert.deepEqual([mine.sharing.owner, mine.trend], [{ sys_id: ADMIN, user_name: 'admin', name: 'System Administrator' }, { field: 'opened_at', interval: 'week' }]);
   const mineLines = formatReports(mine, 'show').split('\n');
-  for (const line of [`  Owner: System Administrator (admin) [${ADMIN}]`, '  Trend: opened_at per week', '  1 user or group share row(s) are kept but do not apply while it is visible to its owner only']) assert.ok(mineLines.includes(line), line);
+  for (const line of [`  Visible only to: System Administrator (admin) [${ADMIN}]`, '  Trend: opened_at per week', '  1 user or group share row(s) are kept but do not apply while it is visible to its owner only']) assert.ok(mineLines.includes(line), line);
   const byName = fixtureSdk({ sys_report: [report(2, 'Old', { user: field('maint') })], sys_user: [] });
   const unreadable = await showReport(byName, id(2));
   assert.equal(query(byName.calls[2]), 'user_name=maint^ORDERBYsys_id');
   assert.deepEqual(unreadable.sharing.owner, { value: 'maint', readable: false });
-  assert.ok(formatReports(unreadable, 'show').split('\n').includes('  Owner: maint (no readable user)'));
+  assert.ok(formatReports(unreadable, 'show').split('\n').includes('  Visible only to: maint (no readable user)'));
 
+  const oldReport = fixtureSdk({ sys_report: [report(2, 'Old', { user: field('maint') })] });
+  const wrongUser = { listStrict: async (table, params) => table === 'sys_user' ? [{ sys_id: field(ADMIN), user_name: field('MAINT'), name: field('Other') }] : oldReport.listStrict(table, params) };
+  const other = await showReport(wrongUser, id(2));
+  assert.deepEqual(other.sharing.owner, { value: 'maint', readable: false }, 'a user the lookup did not ask for is never named as the owner');
   const score = await showReport(fixtureSdk(), id(4));
   assert.deepEqual([score.group_by, score.filter, score.aggregate.field], [null, null, 'caller_id']);
   assert.ok(formatReports(score, 'show').split('\n').includes('  Filter: (none: every row)'));
