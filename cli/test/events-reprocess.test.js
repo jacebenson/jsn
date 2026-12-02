@@ -135,8 +135,8 @@ function reprocessCommand() {
 describe('events reprocess declaration', () => {
   it('is a declared mutation that a read-only profile refuses, with a declared local preview', () => {
     const caps = collectCapabilities().get('events');
-    assert.deepStrictEqual(caps.mutationSubcommands, ['reprocess']);
-    assert.deepStrictEqual(caps.localPreviewSubcommands, ['reprocess']);
+    assert.deepStrictEqual(caps.mutationSubcommands, ['reprocess', 'fire']);
+    assert.deepStrictEqual(caps.localPreviewSubcommands, ['reprocess', 'fire']);
     assert.strictEqual(caps.mutationContext, 'operational');
     assert.ok(mutationPaths().some(path => path[0] === 'events' && path[1] === 'reprocess'));
     assert.ok(isMutationCommand({ _: ['events', 'reprocess', SOURCE_ID] }));
