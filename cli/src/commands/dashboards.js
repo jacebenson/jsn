@@ -1,6 +1,6 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listDashboards, showDashboard, formatDashboardList, formatDashboard } from '../dashboards.js';
-import { planDashboard, createDashboard } from '../dashboards-write.js';
+import { planDashboard, createDashboard, planWidget, addWidget, WIDGET_KINDS } from '../dashboards-write.js';
 import { quoteShellArg } from '../helpers.js';
 
 const formatted = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false, configurable: true });
@@ -70,6 +70,43 @@ export function dashboardsCmd(wrap) {
           app.ok(data, { summary: `Created dashboard "${plan.name}"; read back`, breadcrumbs: [{ action: 'show', cmd: `jsn dashboards show ${id}`, description: 'View the new dashboard' }] });
         }),
       })
-      .demandCommand(1, 'Specify a dashboards subcommand: list, show or create.'),
+      .command({
+        command: 'add-widget <dashboard>',
+        describe: 'Add a score, bar, donut or list widget over a table to a dashboard tab; previews unless --yes, then reads it back',
+        builder: y => y
+          .positional('dashboard', { type: 'string', describe: 'Dashboard sys_id or name' })
+          .option('type', { type: 'string', choices: WIDGET_KINDS, demandOption: true, describe: 'score (one number), bar or donut (grouped), list (records)' })
+          .option('table', { type: 'string', demandOption: true, describe: 'Table the widget reads, such as incident' })
+          .option('title', { type: 'string', demandOption: true, describe: 'Widget title' })
+          .option('filter', { type: 'string', describe: 'Encoded query the widget applies, such as active=true^priority=1' })
+          .option('tab', { type: 'string', describe: 'Tab name; needed when the dashboard has more than one' })
+          .option('metric', { type: 'string', describe: 'score, bar, donut: COUNT (default), SUM, AVG, MIN or MAX' })
+          .option('field', { type: 'string', describe: 'Number field for SUM, AVG, MIN or MAX' })
+          .option('group-by', { type: 'string', describe: 'bar, donut: field to group by' })
+          .option('columns', { type: 'string', describe: 'list: comma-separated fields, such as number,short_description' })
+          .option('width', { type: 'number', describe: 'Width on the 48-column grid (default 12 score, 24 bar or donut, 48 list)' })
+          .option('height', { type: 'number', describe: 'Height in grid rows (default 14 score, 16 others)' })
+          .option('yes', { type: 'boolean', default: false, describe: 'Write the widget; without it, only the preview' })
+          .epilogue([
+            'The widget goes below the lowest widget on the tab, at the left edge. It writes one par_dashboard_widget and adds it to the tab canvas\'s layout copy.',
+            'The tab, table, fields and filter are checked before anything is written. Without --yes nothing is written.',
+            'Example: jsn dashboards add-widget "Service desk" --type bar --table incident --filter active=true --group-by priority --title "Open by priority" --yes',
+          ].join('\n')),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const plan = await planWidget(app, argv);
+          const at = `tab "${plan.tab.name}" of "${plan.dashboard.name}" at ${plan.x},${plan.y} ${plan.w}x${plan.h}`;
+          if (!argv.yes) {
+            const data = { preview: true, dashboard: plan.dashboard, tab: plan.tab, widget: { type: plan.kind, component: plan.component, title: plan.title, x: plan.x, y: plan.y, w: plan.w, h: plan.h, component_props: plan.props } };
+            formatted(data, `Would add ${plan.kind} widget "${plan.title}" to ${at}.\nNothing written. Add --yes to write.`);
+            return app.ok(data, { summary: `Preview: would add widget "${plan.title}"; nothing written` });
+          }
+          const back = await addWidget(app.sdk, plan);
+          const data = { added: true, dashboard: back.dashboard, tab: plan.tab, widget: back.widget };
+          formatted(data, `Added ${plan.kind} widget "${plan.title}" [${back.widget.sys_id}] to ${at}; read back.`);
+          app.ok(data, { summary: `Added widget "${plan.title}"; read back`, breadcrumbs: [{ action: 'show', cmd: `jsn dashboards show ${plan.dashboard.sys_id}`, description: 'View the dashboard' }] });
+        }),
+      })
+      .demandCommand(1, 'Specify a dashboards subcommand: list, show, create or add-widget.'),
   };
 }

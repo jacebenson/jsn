@@ -485,6 +485,9 @@ jsn dashboards show "Incident Management"
 jsn dashboards show <sys_id> --json --get data.widgets.0.reads
 jsn dashboards create "Service desk" --tab "Open work" \
   --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards add-widget "Service desk" --type bar --table incident \
+  --filter "active=true" --group-by priority --title "Open by priority" \
+  --expect-scope global --expect-update-set "Dashboards" --yes
 ```
 
 `show` joins the dashboard's tabs, canvases and widgets (`par_dashboard`,
@@ -500,6 +503,14 @@ tab's canvas, the rows the Platform Analytics editor and the Fluent Dashboard
 API make. It previews unless `--yes`, refuses a name already in use before
 writing, and reads the four rows back; a step that fails names the rows
 already written and exits nonzero.
+
+`add-widget` places one widget below the lowest widget on a tab: a `score`
+(COUNT, or SUM, AVG, MIN or MAX of a number `--field`), a `bar` or `donut`
+grouped by `--group-by`, or a `list` of `--columns`, over `--table` with an
+optional `--filter`. The tab, table, fields and filter are checked before
+anything is written. It writes the widget row and adds the widget to the tab
+canvas's `layout` copy, then reads both back; a failed layout update names the
+widget row it left behind.
 
 ## Outbound REST calls
 

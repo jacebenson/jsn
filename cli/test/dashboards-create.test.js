@@ -139,7 +139,7 @@ test('real CLI: a read-only profile refuses create, preview included, before any
   const run = args => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, 'dashboards', ...args], { env, cwd: home, timeout: 20000 });
   const runAlias = args => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, 'dashboard', ...args], { env, cwd: home, timeout: 20000 });
   try {
-    for (const args of [['create', 'Service desk', '--json'], ['create', 'Service desk', '--yes', '--json'], ['--alias', 'create', 'Service desk', '--yes', '--json']]) {
+    for (const args of [['create', 'Service desk', '--json'], ['create', 'Service desk', '--yes', '--json'], ['--alias', 'create', 'Service desk', '--yes', '--json'], ['add-widget', 'Service desk', '--type', 'score', '--table', 'incident', '--title', 'P1', '--json']]) {
       const error = await (args[0] === '--alias' ? runAlias(args.slice(1)) : run(args)).then(() => null, e => e);
       assert.ok(error, JSON.stringify(args));
       assert.equal(JSON.parse(error.stdout).code, 'read_only', JSON.stringify(args));

@@ -204,6 +204,9 @@
     "activities": {
       "why": "playbooks activities searches Process Automation Designer activity definitions via the activity picker API; list and show read playbooks themselves, while actions manages Flow Designer actions rather than Playbook activities."
     },
+    "add-widget": {
+      "why": "dashboards add-widget places one widget on a dashboard tab, the way scan add-check adds one check to a suite; create would suggest a new dashboard, and add alone would not say what is added."
+    },
     "allow": {
       "why": "privileges allow sets one Restricted Caller Access request to Allowed, the status name the platform uses; approve would suggest an approval record, and update would hide which field changes."
     },
@@ -345,7 +348,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 520,
+    "total": 521,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -374,7 +377,7 @@
       "compare": 0,
       "connections": 2,
       "customizations": 6,
-      "dashboards": 3,
+      "dashboards": 4,
       "decisiontables": 6,
       "diff": 1,
       "docs": 6,
