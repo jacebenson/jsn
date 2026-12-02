@@ -556,7 +556,7 @@ export function atfCmd(wrap) {
         .command({
           command: 'suites',
           aliases: ['ls-suite'],
-          describe: 'List ATF test suites',
+          describe: 'List ATF test suites; suites create <name> makes one and adds tests to it',
           builder: (y) => y
             .option('query', { type: 'string', global: false, describe: 'Encoded query' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', global: false, describe: 'Comma-separated columns' })
