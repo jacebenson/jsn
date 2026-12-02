@@ -1,4 +1,5 @@
 import { accessAnalyzerCmd, deferredFamily, flowsCmd, workflowsCmd, midserversCmd, subscriptionsCmd, customizationsCmd, skippedUpdatesCmd, docsCmd, perfCmd } from './command-families.js';
+import { playbooksCmd } from './commands/playbooks.js';
 import { visibleCommandRegistry } from './command-audience.js';
 // Root CLI using the local yargs-compatible adapter
 
@@ -380,6 +381,7 @@ export function buildCLI() {
     .command(deferredFamily('cases', wrap))
     // AUTOMATION — Async
     .command(flowsCmd(wrap))
+    .command(playbooksCmd(wrap))
     .command(workflowsCmd(wrap))
     .command(accessAnalyzerCmd(wrap))
     .command(deferredFamily('actions', wrap))
