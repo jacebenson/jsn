@@ -23,18 +23,37 @@ function makeTempDir(prefix = 'jsn-ext-test-') {
 function writeExecutable(dir, filename, content) {
   const filePath = path.join(dir, filename);
   fs.writeFileSync(filePath, content, { mode: 0o755 });
-  fs.chmodSync(filePath, 0o755);
+  if (process.platform !== 'win32') {
+    fs.chmodSync(filePath, 0o755);
+  }
   return filePath;
 }
 
+function writeNodeExtension(dir, name, jsBody) {
+  if (process.platform === 'win32') {
+    const scriptPath = path.join(dir, `jsn-${name}.mjs`);
+    fs.writeFileSync(scriptPath, jsBody);
+    const cmdPath = path.join(dir, `jsn-${name}.cmd`);
+    fs.writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "%~dp0\\jsn-${name}.mjs" %*\r\n`);
+    return cmdPath;
+  }
+  return writeExecutable(dir, `jsn-${name}`, `#!${process.execPath}\n${jsBody}`);
+}
+
+function prependPath(binDir) {
+  const base = process.env.PATH || process.env.Path || '';
+  return base ? `${binDir}${path.delimiter}${base}` : binDir;
+}
+
 function runJsn(args, { env = {}, cwd } = {}) {
+  const merged = { ...process.env, ...env };
+  if (Object.prototype.hasOwnProperty.call(env, 'PATH') && process.platform === 'win32') {
+    delete merged.Path;
+  }
   return spawnSync(process.execPath, [JSN_BIN, ...args], {
     encoding: 'utf8',
     cwd,
-    env: {
-      ...process.env,
-      ...env,
-    },
+    env: merged,
   });
 }
 
@@ -114,25 +133,24 @@ describe('extensions — CLI dispatch', () => {
 
   it('built-in command and alias are never shadowed by jsn-<name> on PATH', () => {
     const binDir = makeTempDir('jsn-ext-shadow-');
-    writeExecutable(binDir, 'jsn-version', '#!/bin/sh\necho SHADOWED_VERSION\nexit 99\n');
-    writeExecutable(binDir, 'jsn-inc', '#!/bin/sh\necho SHADOWED_ALIAS\nexit 99\n');
+    writeNodeExtension(binDir, 'version', "console.log('SHADOWED_VERSION'); process.exit(99);\n");
+    writeNodeExtension(binDir, 'inc', "console.log('SHADOWED_ALIAS'); process.exit(99);\n");
 
-    const versionRes = runJsn(['version'], { env: { PATH: `${binDir}:${process.env.PATH}` } });
+    const versionRes = runJsn(['version'], { env: { PATH: prependPath(binDir) } });
     assert.equal(versionRes.status, 0);
     assert.doesNotMatch(versionRes.stdout, /SHADOWED_VERSION/);
 
-    const aliasRes = runJsn(['inc', '--help'], { env: { PATH: `${binDir}:${process.env.PATH}` } });
+    const aliasRes = runJsn(['inc', '--help'], { env: { PATH: prependPath(binDir) } });
     assert.equal(aliasRes.status, 0);
     assert.doesNotMatch(aliasRes.stdout, /SHADOWED_ALIAS/);
   });
 
   it('passes remaining args, stdout/stderr, env vars, and exact exit code', () => {
     const binDir = makeTempDir('jsn-ext-run-');
-    writeExecutable(
+    writeNodeExtension(
       binDir,
-      'jsn-echoext',
-      `#!${process.execPath}
-process.stdout.write(JSON.stringify({
+      'echoext',
+      `process.stdout.write(JSON.stringify({
   args: process.argv.slice(2),
   ext: process.env.JSN_EXTENSION || null,
   profile: process.env.JSN_PROFILE || null,
@@ -143,7 +161,7 @@ process.exit(42);
     );
 
     const res = runJsn(['--profile', 'prod', 'echoext', 'sub', '--flag', 'val'], {
-      env: { PATH: `${binDir}:${process.env.PATH}` },
+      env: { PATH: prependPath(binDir) },
     });
     assert.equal(res.status, 42);
     assert.match(res.stderr, /ext-stderr-line/);
@@ -158,12 +176,12 @@ process.exit(42);
   it('never executes jsn-<name> from cwd unless cwd is on PATH (and ignores empty PATH segments)', () => {
     const cwdDir = makeTempDir('jsn-ext-cwd-run-');
     const emptyBin = makeTempDir('jsn-ext-empty-bin-');
-    writeExecutable(cwdDir, 'jsn-cwdonly', '#!/bin/sh\necho RAN_FROM_CWD\nexit 0\n');
+    writeNodeExtension(cwdDir, 'cwdonly', "console.log('RAN_FROM_CWD'); process.exit(0);\n");
 
     // Empty leading/trailing PATH segments must not resolve cwd.
     const res = runJsn(['cwdonly'], {
       cwd: cwdDir,
-      env: { PATH: `:${emptyBin}:` },
+      env: { PATH: `${path.delimiter}${emptyBin}${path.delimiter}` },
     });
     assert.equal(res.status, 2);
     assert.doesNotMatch(res.stdout, /RAN_FROM_CWD/);
@@ -174,11 +192,11 @@ process.exit(42);
     const parentDir = makeTempDir('jsn-ext-trav-');
     const subDir = path.join(parentDir, 'sub');
     fs.mkdirSync(subDir);
-    writeExecutable(parentDir, 'jsn-evil', '#!/bin/sh\necho EVIL\nexit 0\n');
+    writeNodeExtension(parentDir, 'evil', "console.log('EVIL'); process.exit(0);\n");
 
     const res = runJsn(['../evil'], {
       cwd: subDir,
-      env: { PATH: `${subDir}:${process.env.PATH}` },
+      env: { PATH: prependPath(subDir) },
     });
     assert.equal(res.status, 2);
     assert.doesNotMatch(res.stdout, /EVIL/);
@@ -248,11 +266,10 @@ process.exit(42);
 
       // Extension invokes `jsn incidents create` without passing `--profile`,
       // relying on `JSN_PROFILE` forwarded by `jsn --profile prod writer`.
-      writeExecutable(
+      writeNodeExtension(
         binDir,
-        'jsn-writer',
-        `#!${process.execPath}
-import { spawnSync } from 'node:child_process';
+        'writer',
+        `import { spawnSync } from 'node:child_process';
 const res = spawnSync(
   ${JSON.stringify(process.execPath)},
   [${JSON.stringify(JSN_BIN)}, 'incidents', 'create', '--field', 'short_description=blocked write', '--json'],
@@ -265,8 +282,9 @@ process.exit(res.status ?? 1);
       const res = runJsn(['--profile', 'prod', 'writer'], {
         env: {
           HOME: homeDir,
+          USERPROFILE: homeDir,
           XDG_CONFIG_HOME: path.join(homeDir, '.config'),
-          PATH: `${binDir}:${process.env.PATH}`,
+          PATH: prependPath(binDir),
         },
       });
 
