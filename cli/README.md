@@ -195,6 +195,7 @@ unchanged. Read-only.
 ## Group membership
 
 ```sh
+jsn groups update "Service Desk" --manager beth.anglin --email desk@example.com
 jsn groupmembers list --query "group.name=Service Desk"
 jsn groupmembers add --group "Service Desk" --user abel.tuter,beth.anglin    # preview
 jsn groupmembers add --group "Service Desk" --user abel.tuter --yes
@@ -216,6 +217,10 @@ Child groups inherit a group's roles, so `grouproles add` previews the groups
 under the group and how many visible members of that tree would get the role;
 `--yes` writes the one `sys_group_has_role` row and reads it back, exiting 1 when
 the row is not there. A name two groups share is refused.
+
+`groups update` takes `--name`, `--manager`, `--description` and `--email`
+alongside `-f` and `--data`. `--manager` is matched exactly on `user_name` or
+sys_id and written as the raw sys_id; `--manager ""` clears it.
 ```sh
 jsn customizations revert --scope sn_hr_core
 jsn customizations revert --scope sn_hr_core --confirm <token>

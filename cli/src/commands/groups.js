@@ -1,7 +1,8 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList, quoteShellArg } from '../helpers.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { detailCount } from './_detail-count.js';
 import { deferredFamilyDefinition } from '../command-families.js';
+import { errUsage } from '../errors.js';
 
 export function groupsCmd(wrap) {
   return {
@@ -112,17 +113,25 @@ export function groupsCmd(wrap) {
           }),
         })
         .command({
-          command: 'update <name>',
+          command: 'update <identifier>',
           describe: 'Update a group by name or sys_id',
           builder: (y) => y
+            .option('name', { alias: 'n', type: 'string', describe: 'New group name' })
+            .option('manager', { type: 'string', describe: 'Manager user_name or sys_id; "" clears it' })
+            .option('description', { type: 'string', describe: 'Description' })
+            .option('email', { type: 'string', describe: 'Group email' })
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
           handler: wrap(async (argv, app) => {
-            const id = argv.name;
+            const id = argv.identifier;
             assertSafeExactMatch(id);
-            const recordData = buildRecordPayload(argv);
+            const recordData = buildRecordPayload(argv, { required: false });
+            for (const flag of ['name', 'manager', 'description', 'email']) if (argv[flag] !== undefined) recordData[flag] = argv[flag];
+            if (!Object.keys(recordData).length) throw errUsage('Nothing to update: pass --name, --manager, --description, --email, -f name=value or --data. Nothing written.');
+            if (recordData.name !== undefined && !String(recordData.name).trim()) throw errUsage('--name cannot be empty; a group needs a name. Nothing written.');
+            if (argv.manager) assertSafeExactMatch(argv.manager);
             const isSysID = id.length === 32 && /^[0-9a-fA-F]+$/.test(id);
             const params = new URLSearchParams();
             params.set('sysparm_query', isSysID ? `sys_id=${id}` : `name=${id}`);
@@ -133,11 +142,13 @@ export function groupsCmd(wrap) {
               throw new Error(`Group not found: ${id}`);
             }
             const sysID = getStringField(records[0], 'sys_id');
+            // The manager reference takes a raw sys_id; a user_name is looked up exactly and two matches are refused.
+            if (argv.manager) recordData.manager = unwrapSysId(await resolveRecord(app.sdk, { table: 'sys_user', identifier: argv.manager, matchField: 'user_name', resource: 'User', fields: ['user_name'], partial: false }));
             const updated = await app.sdk.update('sys_user_group', sysID, recordData);
             app.ok(updated, {
               summary: `Updated group ${id}`,
               breadcrumbs: [
-                { action: 'view', cmd: `jsn groups show ${id}`, description: `View the updated group` },
+                { action: 'view', cmd: `jsn groups show ${quoteShellArg(recordData.name ?? id)}`, description: `View the updated group` },
               ],
             });
           }),

@@ -47,6 +47,58 @@ describe('Groups handlers', () => {
   });
 });
 
+describe('groups update', () => {
+  const run = (argv, users = [{ sys_id: { value: 'u1', display_value: 'u1' }, user_name: 'beth.anglin' }]) => {
+    const calls = [];
+    const app = makeApp({ sdk: {
+      list: async (table, params) => { calls.push(['list', table, params.get('sysparm_query')]); return table === 'sys_user_group' ? [{ sys_id: 'g1' }] : users; },
+      update: async (...args) => { calls.push(['update', ...args]); return { sys_id: 'g1' }; },
+    } });
+    return { app, calls, done: findHandler(groupsCmd(wrapHandler), 'update')({ app, _: ['groups', 'update'], ...argv }) };
+  };
+
+  it('writes --name, --description, --email and the manager as a raw sys_id looked up by exact user_name', async () => {
+    const { app, calls, done } = run({ identifier: 'Team A', name: 'Team B', manager: 'beth.anglin', description: 'Desk', email: 'b@example.com', field: ['type=itil'] });
+    await done;
+    assert.deepStrictEqual(calls, [
+      ['list', 'sys_user_group', 'name=Team A'],
+      ['list', 'sys_user', 'user_name=beth.anglin'],
+      ['update', 'sys_user_group', 'g1', { type: 'itil', name: 'Team B', manager: 'u1', description: 'Desk', email: 'b@example.com' }],
+    ]);
+    assert.strictEqual(app.outputCalls[0].opts.breadcrumbs[0].cmd, "jsn groups show 'Team B'");
+  });
+
+  it('--manager "" clears the manager without a user lookup', async () => {
+    const { calls, done } = run({ identifier: 'Team A', manager: '' });
+    await done;
+    assert.deepStrictEqual(calls.at(-1), ['update', 'sys_user_group', 'g1', { manager: '' }]);
+    assert.strictEqual(calls.length, 2);
+  });
+
+  for (const [label, argv, message] of [
+    ['no change', {}, /Nothing to update/],
+    ['an empty --name', { name: ' ' }, /--name cannot be empty/],
+  ]) {
+    it(`refuses ${label} before any request`, async () => {
+      const { calls, done } = run({ identifier: 'Team A', ...argv });
+      await assert.rejects(done, { code: 'usage_error', message });
+      assert.deepStrictEqual(calls, []);
+    });
+  }
+
+  it('refuses a manager that matches no user and writes nothing', async () => {
+    const { calls, done } = run({ identifier: 'Team A', manager: 'nobody' }, []);
+    await assert.rejects(done, { code: 'not_found' });
+    assert.ok(!calls.some(([kind]) => kind === 'update'));
+  });
+
+  it('refuses a manager user_name two users share and writes nothing', async () => {
+    const { calls, done } = run({ identifier: 'Team A', manager: 'dup' }, [{ sys_id: 'u1' }, { sys_id: 'u2' }]);
+    await assert.rejects(done, { code: 'ambiguous' });
+    assert.ok(!calls.some(([kind]) => kind === 'update'));
+  });
+});
+
 describe('groups delete', () => {
   const run = (sdk, argv) => {
     const app = makeApp({ sdk });
