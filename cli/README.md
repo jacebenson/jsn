@@ -208,6 +208,12 @@ the group; `remove` deletes every row for the users, and `--yes` needs the
 preview without `--yes`, take up to 100 users, read the rows back, and exit
 nonzero unless every change is there.
 
+`groups update` takes `--name`, `--manager`, `--description` and `--email`
+alongside `-f` and `--data`. `--manager` is matched exactly on `user_name` or
+sys_id and written as the raw sys_id; `--manager ""` clears it.
+The four flags are read back after the write, and the command exits 1 naming
+any that did not take.
+
 ```sh
 jsn grouproles add --group "Service Desk" --role itil    # preview
 jsn grouproles add --group "Service Desk" --role itil --yes
@@ -217,10 +223,6 @@ Child groups inherit a group's roles, so `grouproles add` previews the groups
 under the group and how many visible members of that tree would get the role;
 `--yes` writes the one `sys_group_has_role` row and reads it back, exiting 1 when
 the row is not there. A name two groups share is refused.
-
-`groups update` takes `--name`, `--manager`, `--description` and `--email`
-alongside `-f` and `--data`. `--manager` is matched exactly on `user_name` or
-sys_id and written as the raw sys_id; `--manager ""` clears it.
 ```sh
 jsn customizations revert --scope sn_hr_core
 jsn customizations revert --scope sn_hr_core --confirm <token>

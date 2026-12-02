@@ -1,8 +1,10 @@
 import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList, quoteShellArg } from '../helpers.js';
-import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { detailCount } from './_detail-count.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
+
+const FLAGS = ['name', 'manager', 'description', 'email'];
 
 export function groupsCmd(wrap) {
   return {
@@ -128,7 +130,7 @@ export function groupsCmd(wrap) {
             const id = argv.identifier;
             assertSafeExactMatch(id);
             const recordData = buildRecordPayload(argv, { required: false });
-            for (const flag of ['name', 'manager', 'description', 'email']) if (argv[flag] !== undefined) recordData[flag] = argv[flag];
+            for (const flag of FLAGS) if (argv[flag] !== undefined) recordData[flag] = argv[flag];
             if (!Object.keys(recordData).length) throw errUsage('Nothing to update: pass --name, --manager, --description, --email, -f name=value or --data. Nothing written.');
             if (recordData.name !== undefined && !String(recordData.name).trim()) throw errUsage('--name cannot be empty; a group needs a name. Nothing written.');
             if (argv.manager) assertSafeExactMatch(argv.manager);
@@ -143,8 +145,16 @@ export function groupsCmd(wrap) {
             }
             const sysID = getStringField(records[0], 'sys_id');
             // The manager reference takes a raw sys_id; a user_name is looked up exactly and two matches are refused.
-            if (argv.manager) recordData.manager = unwrapSysId(await resolveRecord(app.sdk, { table: 'sys_user', identifier: argv.manager, matchField: 'user_name', resource: 'User', fields: ['user_name'], partial: false }));
+            if (argv.manager) recordData.manager = await resolveSysId(app.sdk, { table: 'sys_user', identifier: argv.manager, matchField: 'user_name', resource: 'User', partial: false });
             const updated = await app.sdk.update('sys_user_group', sysID, recordData);
+            // A field write ACL skips a field and still answers 200, so the named flags must read back as written.
+            const unapplied = FLAGS.filter(flag => argv[flag] !== undefined && (!updated || getStringField(updated, flag) !== String(recordData[flag])));
+            if (unapplied.length) {
+              process.exitCode = 1;
+              return app.ok({ group: sysID, requested: recordData, record: updated, verified: false, unapplied }, {
+                summary: `Update of group ${id} unconfirmed: ${unapplied.join(', ')} did not read back as written (a field write ACL can skip a field)`,
+              });
+            }
             app.ok(updated, {
               summary: `Updated group ${id}`,
               breadcrumbs: [

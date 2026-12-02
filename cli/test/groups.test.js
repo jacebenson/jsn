@@ -48,11 +48,11 @@ describe('Groups handlers', () => {
 });
 
 describe('groups update', () => {
-  const run = (argv, users = [{ sys_id: { value: 'u1', display_value: 'u1' }, user_name: 'beth.anglin' }]) => {
+  const run = (argv, users = [{ sys_id: { value: 'u1', display_value: 'u1' }, user_name: 'beth.anglin' }], update = data => ({ sys_id: 'g1', ...data })) => {
     const calls = [];
     const app = makeApp({ sdk: {
       list: async (table, params) => { calls.push(['list', table, params.get('sysparm_query')]); return table === 'sys_user_group' ? [{ sys_id: 'g1' }] : users; },
-      update: async (...args) => { calls.push(['update', ...args]); return { sys_id: 'g1' }; },
+      update: async (...args) => { calls.push(['update', ...args]); return update(args[2]); },
     } });
     return { app, calls, done: findHandler(groupsCmd(wrapHandler), 'update')({ app, _: ['groups', 'update'], ...argv }) };
   };
@@ -89,6 +89,23 @@ describe('groups update', () => {
   it('refuses a manager that matches no user and writes nothing', async () => {
     const { calls, done } = run({ identifier: 'Team A', manager: 'nobody' }, []);
     await assert.rejects(done, { code: 'not_found' });
+    assert.ok(!calls.some(([kind]) => kind === 'update'));
+  });
+
+  it('exits 1 naming a flag that did not read back as written, as when a field write ACL skips it', async () => {
+    const { app, done } = run({ identifier: 'Team A', manager: 'beth.anglin', email: 'b@example.com' }, undefined, data => ({ sys_id: 'g1', email: data.email, manager: 'old' }));
+    try {
+      await done;
+      assert.strictEqual(process.exitCode, 1);
+      const [{ data, opts }] = app.outputCalls;
+      assert.deepStrictEqual([data.verified, data.unapplied], [false, ['manager']]);
+      assert.match(opts.summary, /unconfirmed: manager did not read back/);
+    } finally { process.exitCode = 0; }
+  });
+
+  it('refuses a matched manager with no readable sys_id and writes nothing', async () => {
+    const { calls, done } = run({ identifier: 'Team A', manager: 'beth.anglin' }, [{ user_name: 'beth.anglin' }]);
+    await assert.rejects(done, /no readable sys_id/);
     assert.ok(!calls.some(([kind]) => kind === 'update'));
   });
 
