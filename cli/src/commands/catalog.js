@@ -185,7 +185,8 @@ export function catalogCmd(wrap) {
                 const data = await addCatalogVariable(app.sdk, { item: argv.item, name: argv.name, type: argv.type, label: argv.label, mandatory: argv.mandatory, choice: argv.choice, reference: argv.reference, order: argv.order, set: argv.set, yes: argv.yes });
                 if (data.dry_run) {
                   data.rerun = buildRerunCommand(argv, { rerun: ['catalogitems', 'variables', 'add', argv.item, '--name', argv.name, '--type', argv.type, '--label', argv.label, ...(argv.mandatory ? ['--mandatory'] : []),
-                    ...(argv.choice || []).flatMap(c => ['--choice', c]), ...(argv.reference ? ['--reference', argv.reference] : []), '--order', data.variable.order, ...(argv.set ? ['--set', argv.set] : []), '--yes'] });
+                    ...(argv.choice || []).flatMap(c => ['--choice', c]), ...(argv.reference ? ['--reference', argv.reference] : []), '--order', data.variable.order, ...(argv.set ? ['--set', argv.set] : []),
+                    ...[['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet], ['--expect-domain', argv.expectDomain]].filter(([, value]) => value).flat(), '--yes'] });
                 }
                 Object.defineProperty(data, '_formatted', { value: formatCatalogVariableAdd(data), enumerable: false });
                 const where = data.target.table === 'sc_cat_item' ? data.item.name : `set ${data.target.name} on ${data.item.name}`;

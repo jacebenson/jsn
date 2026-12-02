@@ -111,7 +111,7 @@ test('a set is named by title, internal name or sys_id; the variable goes in the
 test('every refusal comes before the first write, and a bad spec makes no request at all', async () => {
   const local = [
     [{ name: '9lives' }, /--name/], [{ name: 'has space' }, /--name/], [{ name: '' }, /--name/],
-    [{ label: '  ' }, /--label/], [{ type: 'bogus' }, /Unknown --type bogus/], [{ type: 'container_start' }, /layout/], [{ type: '11' }, /layout/],
+    [{ label: '  ' }, /--label/], [{ type: 'bogus' }, /Unknown --type bogus/], [{ type: 'lookup_select_box', choice: [] }, /lookup table/], [{ type: '18', choice: [] }, /lookup table/], [{ type: 'container_start' }, /layout/], [{ type: '11' }, /layout/],
     [{ type: 'string' }, /--choice applies only/], [{ choice: ['nolabel'] }, /value=label/], [{ choice: ['=Empty'] }, /value=label/], [{ choice: ['s=Small', 's=Again'] }, /twice/],
     [{ type: 'reference', choice: [] }, /--reference <table> is required/], [{ type: 'string', choice: [], reference: 'sys_user' }, /--reference applies only/],
     [{ type: 'reference', choice: [], reference: 'bad table' }, /--reference/], [{ order: -1 }, /--order/], [{ order: 1.5 }, /--order/], [{ order: Number.NaN }, /--order/],
@@ -154,6 +154,20 @@ test('a write that cannot be confirmed, a failed choice or a read-back mismatch 
   drift.create = async (table, body) => create(table, table === 'item_option_new' ? { ...body, mandatory: 'false' } : body);
   const changed = await addCatalogVariable(drift, spec({ yes: true, mandatory: true }));
   assert.deepEqual([changed.verified, changed.mismatches], [false, ['mandatory: wrote true, read false']]);
+  const order = fixtureSdk();
+  const createChoice = order.create;
+  order.create = async (table, body) => createChoice(table, table === 'question_choice' && body.value === 'l' ? { ...body, inactive: 'true' } : body);
+  const deactivated = await addCatalogVariable(order, spec({ yes: true }));
+  assert.deepEqual([deactivated.verified, deactivated.mismatches], [false, ['choice l: wrote Large, order 200, inactive false; read Large, order 200, inactive true']]);
+  const denied = fixtureSdk();
+  const before = denied.listStrict;
+  denied.listStrict = denied.list = async (table, params) => {
+    if (denied.writes.length && table === 'question_choice') throw Object.assign(new Error('Synthetic read denied'), { status: 403 });
+    return before(table, params);
+  };
+  const orphan = await addCatalogVariable(denied, spec({ yes: true }));
+  assert.deepEqual([orphan.verified, orphan.sys_id, orphan.mismatches], [false, id(0x900), ['read-back failed: Synthetic read denied']]);
+  assert.match(formatCatalogVariableAdd(orphan), new RegExp(`written as item_option_new ${id(0x900)}; check with: jsn catalogitems variables ${id(1)}$`));
   const gone = fixtureSdk();
   const read = gone.listStrict;
   gone.listStrict = gone.list = async (table, params) => (params.get('sysparm_query').startsWith('sys_id=') && table === 'item_option_new' ? [] : read(table, params));
@@ -166,8 +180,8 @@ test('the handler sets a nonzero exit for an unconfirmed add and builds the reru
   const add = findCommand(captureCommands(variables), 'add');
   assert.ok(add, 'variables add is nested under variables');
   const preview = makeApp({ sdk: fixtureSdk() });
-  await add.handler({ app: preview, item: 'Laptop request', name: 'size', type: 'select_box', label: 'Size', choice: ['s=Small'], mandatory: true, yes: false, _: ['catalogitems', 'variables', 'add'] }, preview);
-  assert.equal(preview.lastOk.data.rerun, "jsn catalogitems variables add 'Laptop request' --name size --type select_box --label Size --mandatory --choice s=Small --order 350 --yes");
+  await add.handler({ app: preview, item: 'Laptop request', name: 'size', type: 'select_box', label: 'Size', choice: ['s=Small'], mandatory: true, yes: false, expectScope: 'global', expectUpdateSet: 'Catalog work', _: ['catalogitems', 'variables', 'add'] }, preview);
+  assert.equal(preview.lastOk.data.rerun, "jsn catalogitems variables add 'Laptop request' --name size --type select_box --label Size --mandatory --choice s=Small --order 350 --expect-scope global --expect-update-set 'Catalog work' --yes");
   assert.match(preview.lastOk.opts.summary, /^Preview: add size to Laptop request; nothing written/);
   const failing = makeApp({ sdk: fixtureSdk({ onCreate: () => ({}) }) });
   const before = process.exitCode;

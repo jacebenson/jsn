@@ -125,7 +125,8 @@ const TYPE_CODES = new Map([...Object.entries(ITEM_OPTION_TYPE_NAMES), ...Object
 
 function typeCode(type) {
   const code = /^\d+$/.test(String(type)) ? Number(type) : TYPE_CODES.get(norm(type));
-  if (!TYPE_NAMES[code]) throw errUsage(`Unknown --type ${type}. Use one of: ${Object.entries(TYPE_NAMES).filter(([c]) => !LAYOUT_CODES.has(Number(c))).map(([, name]) => name).join(', ')}.`);
+  if (!TYPE_NAMES[code]) throw errUsage(`Unknown --type ${type}. Use one of: ${Object.entries(TYPE_NAMES).filter(([c]) => !LAYOUT_CODES.has(Number(c)) && Number(c) !== 18).map(([, name]) => name).join(', ')}.`);
+  if (code === 18) throw errUsage('--type lookup_select_box needs a lookup table and value field, which add does not set; add it on the catalog item form. Nothing written.');
   if (LAYOUT_CODES.has(code)) throw errUsage(`--type ${type} is a layout entry, not a question; add containers, labels and macros on the catalog item form. Nothing written.`);
   return code;
 }
@@ -196,8 +197,13 @@ export async function addCatalogVariable(sdk, { item, name, type, label, mandato
   for (const entry of choices) {
     try { await sdk.create('question_choice', { question: id, ...entry }); } catch (error) { failed.push({ choice: entry.value, error: error.message || String(error) }); }
   }
-  const row = (await read(sdk, 'item_option_new', `sys_id=${id}`, 2)).find(r => raw(r.sys_id) === id);
-  const choiceRows = await read(sdk, 'question_choice', `question=${id}^ORDERBYorder`, CHOICE_LIMIT + 1);
+  let row, choiceRows;
+  try {
+    row = (await read(sdk, 'item_option_new', `sys_id=${id}`, 2)).find(r => raw(r.sys_id) === id);
+    choiceRows = await read(sdk, 'question_choice', `question=${id}^ORDERBYorder`, CHOICE_LIMIT + 1);
+  } catch (error) {
+    return { ...base, dry_run: false, variable: null, sys_id: id, failed, mismatches: [`read-back failed: ${error.message || String(error)}`], verified: false };
+  }
   const mismatches = [];
   if (!row) mismatches.push('the variable did not read back');
   else for (const [key, value] of Object.entries(record)) if (raw(row[key]) !== value) mismatches.push(`${key}: wrote ${value}, read ${raw(row[key])}`);
@@ -205,7 +211,9 @@ export async function addCatalogVariable(sdk, { item, name, type, label, mandato
   for (const entry of choices) {
     const back = choiceRows.find(r => raw(r.value) === entry.value);
     if (!back && !failed.some(f => f.choice === entry.value)) mismatches.push(`choice ${entry.value} did not read back`);
-    else if (back && text(back.text) !== entry.text) mismatches.push(`choice ${entry.value}: wrote label ${entry.text}, read ${text(back.text)}`);
+    else if (back && (text(back.text) !== entry.text || raw(back.order) !== entry.order || raw(back.inactive) !== entry.inactive)) {
+      mismatches.push(`choice ${entry.value}: wrote ${entry.text}, order ${entry.order}, inactive ${entry.inactive}; read ${text(back.text)}, order ${raw(back.order)}, inactive ${raw(back.inactive)}`);
+    }
   }
   const variable = row ? { ...variableRecord(row), choices: choiceRows.filter(r => raw(r.question) === id).map(r => ({ value: raw(r.value), label: text(r.text), order: number(r.order), inactive: raw(r.inactive) === 'true' })) } : null;
   return { ...base, dry_run: false, variable: variable && { ...variable, sys_id: id }, failed, mismatches, verified: !failed.length && !mismatches.length };
@@ -221,7 +229,7 @@ export function formatCatalogVariableAdd(data) {
     return lines.join('\n');
   }
   const v = data.variable;
-  if (!v) return `Add incomplete: the variable was not confirmed on ${where} (${data.failed.map(f => f.error).join('; ')}). It may have landed; check with: jsn catalogitems variables ${data.item.sys_id}`;
+  if (!v) return `Add incomplete: the variable was not confirmed on ${where} (${[...data.failed.map(f => f.error), ...data.mismatches].join('; ')}). ${data.sys_id ? `It was written as item_option_new ${data.sys_id}` : 'It may have landed'}; check with: jsn catalogitems variables ${data.item.sys_id}`;
   const head = `${data.verified ? 'Added' : 'Add incomplete: added'} ${v.name} (${[v.friendly_type, v.mandatory && 'mandatory'].filter(Boolean).join(', ')}) to ${where} at order ${v.order}: item_option_new ${v.sys_id}`;
   const lines = [data.verified ? head : `${head}, but:`];
   if (v.reference || v.list_table) lines.push(`  reference: ${v.reference || v.list_table}`);
