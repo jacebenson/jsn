@@ -83,17 +83,28 @@ function getDefaultColumns(table) {
 
 // The Table API answers 200 and drops a field it will not write; say so, and
 // name the path that does write it, instead of leaving a half-built record.
-function reportNotPersisted(mismatches, { action, strict, writeMode, table }) {
+// A create has already allocated an identity, so the repair is an update of
+// that record — repeating the create would leave two.
+function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId }) {
   for (const mismatch of mismatches) {
     process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
   }
   if (mismatches.length && writeMode !== 'metadata') {
+    const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
     process.stderr.write(`⚠ ${table}: the Table API does not write ${mismatches.length} of these field(s). `
-      + `Retry with --write-mode metadata, which sends the record through the instance's XML import (no eval).\n`);
+      + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
+      + `(the write goes through the instance's XML import; no eval).\n`);
   }
   if (mismatches.length && strict) {
     throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);
   }
+}
+
+// The XML import writes in system context and skips business rules, so it is
+// an opt-in the caller must confirm, the same way `records import` asks for --yes.
+function confirmMetadataWrite(argv) {
+  if (argv.yes) return;
+  throw errUsage('--write-mode metadata writes in system context and skips business rules; pass --yes to confirm the write.');
 }
 
 const KNOWN_IDENTIFIER_FIELDS = {
@@ -486,8 +497,9 @@ export function recordsCmd(wrap) {
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
-            .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops' })
-            .epilogue('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. It needs the admin role and a UI session.'),
+            .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
+            .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
+            .epilogue('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. It needs the admin role, a UI session, and --yes.'),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const warnings = checkDerivedFields(argv.table, recordData);
@@ -495,11 +507,12 @@ export function recordsCmd(wrap) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
             if (argv['write-mode'] === 'metadata') {
+              confirmMetadataWrite(argv);
               const sysID = newRecordSysId();
-              await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData });
+              const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
+              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
               invalidateAfterMutation(app, argv.table);
-              const mismatches = await verifyWriteBack(app, argv.table, sysID, recordData);
-              reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'metadata', table: argv.table });
+              reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
               return app.ok(record, { summary: `Created record in ${argv.table} through the XML import` });
             }
@@ -507,7 +520,7 @@ export function recordsCmd(wrap) {
             invalidateAfterMutation(app, argv.table);
             const sysID = getStringField(record, 'sys_id');
             const mismatches = await verifyWriteBack(app, argv.table, sysID, recordData);
-            reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'table', table: argv.table });
+            reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: sysID });
             app.ok(record, { summary: `Created record in ${argv.table}` });
           }),
         })
@@ -524,8 +537,9 @@ export function recordsCmd(wrap) {
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
-            .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops' })
-            .epilogue('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends only the supplied fields through the XML import, which merges them into the existing record, so those fields land. It needs the admin role and a UI session.'),
+            .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
+            .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
+            .epilogue('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends only the supplied fields through the XML import, which merges them into the existing record, so those fields land. It needs the admin role, a UI session, and --yes.'),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const warnings = checkDerivedFields(argv.table, recordData);
@@ -535,18 +549,19 @@ export function recordsCmd(wrap) {
             const lookup = recordLookup(argv);
             const resolved = await getRecord(app.sdk, lookup);
             if (argv['write-mode'] === 'metadata') {
+              confirmMetadataWrite(argv);
               const sysID = unwrapSysId(resolved);
-              await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData });
+              const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
+              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
               invalidateAfterMutation(app, argv.table);
-              const mismatches = await verifyWriteBack(app, argv.table, sysID, recordData);
-              reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'metadata', table: argv.table });
+              reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
               return app.ok(record, { summary: `Updated record in ${argv.table} through the XML import` });
             }
             const record = await updateRecord(app.sdk, { table: argv.table, record: resolved, data: recordData });
             invalidateAfterMutation(app, argv.table);
             const mismatches = await verifyWriteBack(app, argv.table, unwrapSysId(resolved), recordData);
-            reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'table', table: argv.table });
+            reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: unwrapSysId(resolved) });
             app.ok(record, { summary: `Updated record in ${argv.table}` });
           }),
         })

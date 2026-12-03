@@ -616,7 +616,7 @@ Both fields land when the record is written through the instance's XML import,
 the servlet behind the UI's Import XML:
 
 ```bash
-jsn records create --table catalog_ui_policy_action --write-mode metadata \
+jsn records create --table catalog_ui_policy_action --write-mode metadata --yes \
   --data '{"ui_policy":"<policy_sys_id>","catalog_item":"<item_sys_id>",
            "catalog_variable":"IO:<variable_sys_id>","mandatory":"true","visible":"true"}'
 ```
@@ -626,9 +626,13 @@ requires every supplied value to read exactly as sent, then uploads it through
 the same transport as `jsn records import`. `update` sends only the fields you
 supply and merges them into the existing record.
 
-- The read-back is the evidence: jsn re-reads the record after the import and
-  exits nonzero unless every supplied field matches. The instance answers
-  success even when it loads nothing.
+- `--yes` confirms the write. The import runs in system context and skips
+  business rules, so it is never sent on a bare flag.
+- The read-back is the evidence: jsn re-reads the record after the import. The
+  instance answers success even when it loads nothing, so an import that the
+  re-read cannot find, or an upload that failed without the supplied values
+  landing, fails the command. A value that landed differently is a warning;
+  `--strict` is what turns any mismatch into a nonzero exit, in either mode.
 - The import writes in system context and skips business rules, so a field a
   before-rule normally derives is not derived here. Values you send are the
   values that land.
@@ -642,9 +646,14 @@ Table mode stays the default and still reports a dropped field:
 ```
 ⚠ field "ui_policy" was not persisted (sent: "...", got: "")
 ⚠ catalog_ui_policy_action: the Table API does not write 2 of these field(s).
-  Retry with --write-mode metadata, which sends the record through the
-  instance's XML import (no eval).
+  Repair this record with: jsn records update --table catalog_ui_policy_action
+  --sys-id <the id just created> --write-mode metadata (the write goes through
+  the instance's XML import; no eval).
 ```
+
+The advice after a create is an `update` of the record that create just made.
+Repeating the create would allocate a second identity and leave the first one
+half-built.
 
 `--strict` keeps exiting nonzero on any field the write-back check does not
 find, in either mode.

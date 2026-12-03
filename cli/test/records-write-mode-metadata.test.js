@@ -42,8 +42,10 @@ test('the generated document is refused when it would not say what was sent', ()
   const data = { short_description: 'value' };
   const xml = buildRecordXML({ table: 'incident', sysId: SYS_ID, data });
   const cases = [
-    [xml.replace('>value<', '><'), { table: 'incident' }, /dropped field|reads|does not parse/],
-    [xml.replace('>value<', '>other<'), { table: 'incident' }, /reads "short_description" back as "other"/],
+    [xml.replace('>value<', '><'), { table: 'incident' },
+      // an emptied element now parses as an empty value, so it is a mismatch, not a parse error
+      /does not carry field "short_description" faithfully|dropped field/],
+    [xml.replace('>value<', '>other<'), { table: 'incident' }, /does not carry field "short_description" faithfully/],
     [xml.replace(/<incident /, '<problem ').replace(/<\/incident>/, '</problem>'), { table: 'incident' }, /names problem/],
     [xml.replace(SYS_ID, 'f'.repeat(32)), { table: 'incident' }, /carries sys_id/],
     [xml.replace('>value<', '>value<extra>1</extra>').replace('</incident>', 'extra>'), { table: 'incident' }, /does not parse|added field/],
@@ -74,7 +76,7 @@ test('a generated sys_id is 32 lowercase hex characters', () => {
 // ─── command handlers ───
 
 // db: table -> [row]. upload: what the instance does with the file.
-function fixture({ db = {}, upload = 'apply', createResult = {}, listRows } = {}) {
+function fixture({ db = {}, upload = 'apply', createResult = {}, listRows, dropFields = false } = {}) {
   const commands = [];
   const builder = { command(c) { commands.push(c); return this; } };
   recordsCmd(fn => fn).builder(builder);
@@ -90,16 +92,18 @@ function fixture({ db = {}, upload = 'apply', createResult = {}, listRows } = {}
     rawRequest: async (url, opts = {}) => {
       if (opts.method === 'GET') return FORM;
       calls.posts.push({ url, opts });
-      if (upload === 'apply') {
+      if (upload === 'apply' || upload === 'apply-then-throw') {
         const xml = await opts.body.get('attachFile').text();
         for (const [, table, action, body] of xml.matchAll(/<(\w+) action="(\w+)">([\s\S]*?)<\/\1>/g)) {
           const field = name => body.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1];
           if (!tables.has(table)) tables.set(table, new Map());
           const id = field('sys_id');
           if (action === 'DELETE') tables.get(table).delete(id);
-          else tables.get(table).set(id, { ...(tables.get(table)?.get(id) || {}), ...Object.fromEntries(
+          // dropFields models a load that created the row but lost the values.
+          else tables.get(table).set(id, dropFields ? { sys_id: id } : { ...(tables.get(table)?.get(id) || {}), ...Object.fromEntries(
             [...body.matchAll(/<(\w+)>([\s\S]*?)<\/\1>/g)].map(([, n, v]) => [n, v])) });
         }
+        if (upload === 'apply-then-throw') throw new Error('socket hang up');
       }
       return '';
     },
@@ -149,7 +153,7 @@ const PAYLOAD = {
 
 test('create --write-mode metadata loads the record through sys_upload.do, not the Table API', async () => {
   const f = fixture();
-  await f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD), 'write-mode': 'metadata' });
+  await f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD), 'write-mode': 'metadata', yes: true });
   assert.equal(f.calls.creates, 0, 'the Table API must not be used');
   assert.equal(f.calls.posts.length, 1);
   assert.equal(f.calls.posts[0].url, 'https://example.service-now.com/sys_upload.do');
@@ -165,7 +169,7 @@ test('create --write-mode metadata loads the record through sys_upload.do, not t
 test('create --write-mode metadata fails when the import does not land the record', async () => {
   const f = fixture({ upload: 'noop' });
   await assert.rejects(
-    f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD), 'write-mode': 'metadata' }),
+    f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD), 'write-mode': 'metadata', yes: true }),
     /did not confirm the write/);
   assert.equal(f.data, undefined, 'a load the instance answered but did not apply is never reported as success');
 });
@@ -173,7 +177,7 @@ test('create --write-mode metadata fails when the import does not land the recor
 test('update --write-mode metadata sends only the supplied fields and keeps the rest', async () => {
   const f = fixture({ db: { catalog_ui_policy_action: [{ sys_id: SYS_ID, ...PAYLOAD, disabled: 'ignore', mandatory: 'true', order: '100' }] } });
   await f.run('update', { table: 'catalog_ui_policy_action', 'sys-id': SYS_ID,
-    data: JSON.stringify({ ui_policy: 'd'.repeat(32), visible: 'true' }), 'write-mode': 'metadata' });
+    data: JSON.stringify({ ui_policy: 'd'.repeat(32), visible: 'true' }), 'write-mode': 'metadata', yes: true });
   assert.equal(f.calls.updates, 0, 'the Table API must not be used');
   assert.equal(f.calls.posts.length, 1);
   const xml = await f.calls.posts[0].opts.body.get('attachFile').text();
@@ -188,7 +192,7 @@ test('the Table API path names the escape hatch when it drops a field', async ()
   const f = fixture({ createResult: { sys_id: SYS_ID, ui_policy: '', catalog_item: 'c'.repeat(32), catalog_variable: '' } });
   const stderr = await captureStderr(() => f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD) }));
   assert.match(stderr, /field "ui_policy" was not persisted/);
-  assert.match(stderr, /Retry with --write-mode metadata/);
+  assert.match(stderr, /Repair this record with: jsn records update/);
 });
 
 test('--strict still exits nonzero when the Table API drops a field', async () => {
@@ -203,4 +207,62 @@ test('writeRecordViaImport refuses a document the import cannot verify', async (
     listStrict: async () => [] };
   await assert.rejects(writeRecordViaImport(sdk, { table: 'incident', sysId: SYS_ID, data: { short_description: 'x' } }),
     /did not confirm the write/);
+});
+
+// ─── review findings ───
+
+test('metadata mode refuses the write without --yes and sends nothing', async () => {
+  const f = fixture();
+  await assert.rejects(
+    f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD), 'write-mode': 'metadata' }),
+    /writes in system context and skips business rules; pass --yes/);
+  assert.equal(f.calls.posts.length, 0, 'nothing may be uploaded before the confirmation');
+  assert.equal(f.calls.creates, 0);
+});
+
+test('a field cleared to an empty string round-trips as empty, not as missing', () => {
+  const data = { short_description: '', visible: 'false' };
+  const xml = buildRecordXML({ table: 'incident', sysId: SYS_ID, data });
+  const landed = verifyRecordXML(xml, { table: 'incident', sysId: SYS_ID, data });
+  assert.equal(landed.fields.short_description, '');
+});
+
+test('CRLF content survives the round trip that a parser would normalize away', () => {
+  const data = { short_description: 'line one\r\nline two' };
+  const xml = buildRecordXML({ table: 'incident', sysId: SYS_ID, data });
+  assert.match(xml, /line one&#13;\nline two/);
+  const landed = verifyRecordXML(xml, { table: 'incident', sysId: SYS_ID, data });
+  assert.equal(landed.fields.short_description, data.short_description);
+  // LF-only text is untouched.
+  const lf = buildRecordXML({ table: 'incident', sysId: SYS_ID, data: { short_description: 'a\nb' } });
+  assert.match(lf, /<short_description>a\nb<\/short_description>/);
+});
+
+test('an array-valued field is refused instead of being silently dropped', () => {
+  assert.throws(() => buildRecordXML({ table: 'incident', sysId: SYS_ID, data: { short_description: ['a', 'b'] } }),
+    /an array is not/);
+});
+
+test('an upload whose response was lost is reconciled by the value read-back', async () => {
+  const f = fixture({ upload: 'apply-then-throw' });
+  await f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD), 'write-mode': 'metadata', yes: true });
+  assert.equal(f.data.value.ui_policy, PAYLOAD.ui_policy, 'the re-read proves the load landed');
+  assert.match(f.data.meta.summary, /through the XML import/);
+});
+
+test('an upload error that the read-back does not confirm is a failure', async () => {
+  // The record is present but the supplied fields are not: the command must not
+  // call that success just because the importer's own check passed.
+  const f = fixture({ upload: 'apply-then-throw', db: {} , dropFields: true });
+  await assert.rejects(
+    f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD), 'write-mode': 'metadata', yes: true }),
+    /The XML upload failed .*does not confirm the supplied values/);
+  assert.equal(f.data, undefined);
+});
+
+test('the create repair advice updates the record it just made instead of creating another', async () => {
+  const f = fixture({ createResult: { sys_id: SYS_ID, ui_policy: '', catalog_item: 'c'.repeat(32) } });
+  const stderr = await captureStderr(() => f.run('create', { table: 'catalog_ui_policy_action', data: JSON.stringify(PAYLOAD) }));
+  assert.match(stderr, new RegExp(`Repair this record with: jsn records update --table catalog_ui_policy_action --sys-id ${SYS_ID} --write-mode metadata`));
+  assert.doesNotMatch(stderr, /jsn records create .*--write-mode metadata/);
 });
