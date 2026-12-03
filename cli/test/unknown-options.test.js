@@ -47,6 +47,7 @@ test('public executable refuses an undeclared option with zero requests', async 
     ['incidents update', '-f state=2 --number INC0000001', '--number', '<number>, --identifier-field, --data, --data-file, --data-stdin, --field'],
     ['tables audit disable', 'x_case --yes --field state', '--field', '<table>, --yes'],
     ['groupmembers list', '--group x', '--group', '--query, --columns, --limit'],
+    ['atf suites create', 'Smoke --limit 5', '--limit', '<name>, --test, --dry-run'],
     ['columns', '--table incident', '--table', 'list, show, create, update, delete, why'],
   ]) {
     const result = await run(`${command} ${args}`.split(' '));

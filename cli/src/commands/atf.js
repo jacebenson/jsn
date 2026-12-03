@@ -1,7 +1,7 @@
 // ATF (Automated Test Framework) commands — top-level `jsn atf`
 //
-// Reference: todo.md item 3. Execution is shipped here; generation
-// (`jsn atf create`) is the greenfield wedge tracked separately.
+// Reference: todo.md item 3. `atf create` (src/atf-create.js) authors a test
+// from the shape `atf steps` prints.
 //
 // Run endpoints are tried in order (see scheduleTestRun):
 //   1. POST /api/sn_cicd/tests/run_test       (modern CICD API — real path per
@@ -20,14 +20,16 @@
 // Run is a mutation (it schedules tests that act on records), so it's gated
 // by confirmAction + registered in MUTATION_COMMANDS for read-only profiles.
 
+import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
-  getStringField, interactiveList,
+  getStringField, interactiveList, parseDataArg,
   resolveFieldsParam, assertSafeExactMatch, confirmAction, lookaheadLimit, cutList,
 } from '../helpers.js';
 import { AppError, CodeForbidden, errUsage, errNotFound } from '../errors.js';
 import { assertResultId, readAtfResultDetail, formatAtfResult } from '../atf-results.js';
 import { readAtfSteps, formatAtfSteps } from '../atf-steps.js';
+import { normalizeAtfDefinition, planAtfCreate, executeAtfCreate, formatCreatePlan, formatCreateResult, planSuiteCreate, executeSuiteCreate, formatSuitePlan, formatSuiteResult } from '../atf-create.js';
 
 // run/run-suite schedule tests that act on records (top-level only).
 
@@ -554,11 +556,49 @@ export function atfCmd(wrap) {
         .command({
           command: 'suites',
           aliases: ['ls-suite'],
-          describe: 'List ATF test suites',
+          describe: 'List ATF test suites; suites create <name> makes one and adds tests to it',
           builder: (y) => y
-            .option('query', { type: 'string', describe: 'Encoded query' })
-            .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns' })
-            .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' }),
+            .option('query', { type: 'string', global: false, describe: 'Encoded query' })
+            .option('columns', { alias: ['c', 'fields'], type: 'string', global: false, describe: 'Comma-separated columns' })
+            .option('limit', { alias: 'l', type: 'number', default: 50, global: false, describe: 'Max records' })
+            .command({
+              command: 'create <name>',
+              describe: 'Create a suite and add tests to it in the order given',
+              builder: (p) => p.strict()
+                .positional('name', { describe: 'New suite name', type: 'string' })
+                .option('test', { type: 'array', string: true, describe: 'Test sys_id or exact name; repeat for each, in run order' })
+                .option('dry-run', { type: 'boolean', default: false, describe: 'Resolve the suite name and every test, print the plan; write nothing' })
+                .epilogue([
+                  'The suite name must be free and every test must match exactly one test; otherwise nothing is written.',
+                  'Tests run in the order given (member order 100, 200, ...). The suite is written in your selected scope and update set, then read back.',
+                  'Examples:',
+                  '  jsn atf suites create "Smoke" --test "Login works" --test "Logout works" --dry-run',
+                  '  jsn atf suites create "Smoke" --test 0a1b...  # then: jsn atf create --data-file t.json --suite "Smoke"',
+                ].join('\n')),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const plan = await planSuiteCreate(app.sdk, { name: argv.name, tests: argv.test ?? [] });
+                const context = { instance_url: app.getEffectiveInstance(), table: 'sys_atf_test_suite' };
+                if (argv.dryRun === true) {
+                  const preview = { dry_run: true, writes_performed: false, ...plan, context };
+                  Object.defineProperty(preview, '_formatted', { value: formatSuitePlan(plan), enumerable: false });
+                  return app.ok(preview, { summary: `Dry run: suite ${plan.suite.name} with ${plan.tests.length} test(s) passes the instance's checks; nothing written` });
+                }
+                const result = await executeSuiteCreate(app.sdk, plan);
+                const data = { dry_run: false, ...result, context };
+                Object.defineProperty(data, '_formatted', { value: formatSuiteResult(data), enumerable: false });
+                const id = result.suite.sys_id;
+                app.ok(data, {
+                  summary: result.verified ? `Created and read back suite ${plan.suite.name} (${id}) with ${result.tests.count} test(s)`
+                    : result.failure && id ? `Created suite ${id} with ${result.tests.count} of ${plan.tests.length} test(s), then failed at test ${result.failure.index + 1}: ${result.failure.error || 'no sys_id returned'}`
+                      : result.failure?.error ? `Nothing was created: the suite insert failed: ${result.failure.error}`
+                        : result.failure ? `The suite insert returned no sys_id, so it may or may not exist; look for suite ${plan.suite.name} before retrying`
+                        : `Created suite ${id}, but the readback differs: ${result.mismatches.join('; ')}`,
+                  ...(id ? { breadcrumbs: [{ action: 'tests', cmd: `jsn atf list --suite ${id}`, description: 'List its tests' }, { action: 'run', cmd: `jsn atf run-suite ${id}`, description: 'Run it' }] } : {}),
+                });
+                if (!result.verified) process.exitCode = 1;
+              }),
+            }),
           handler: wrap(async (argv, app) => {
             const columns = argv.columns ? argv.columns.split(',') : ['name', 'description', 'sys_updated_on'];
             const picked = await interactiveList({
@@ -661,6 +701,51 @@ export function atfCmd(wrap) {
             Object.defineProperty(data, '_formatted', { value: formatAtfSteps(data), enumerable: false });
             app.ok(data, { summary: `${data.test.name}: ${data.steps.count} step(s)` });
           }),
+        })
+        .command({
+          command: 'create',
+          describe: 'Create a test with its steps in order and their inputs, from JSON in the shape atf steps prints',
+          builder: (y) => y.strict()
+            .option('data-file', { type: 'string', describe: 'Test definition JSON file' })
+            .option('data', { type: 'string', describe: 'Test definition as JSON' })
+            .option('name', { type: 'string', describe: 'Test name, in place of the definition\'s' })
+            .option('suite', { type: 'string', describe: 'Also add the test to this suite (sys_id or exact name)' })
+            .option('dry-run', { type: 'boolean', default: false, describe: 'Check the definition against the instance and print the plan; write nothing' })
+            .epilogue([
+              'The definition is {"name", "description", "active", "steps": [{"step_config", "active", "description", "notes", "inputs"}]}.',
+              'step_config is a sys_atf_step_config sys_id or exact name; inputs is {"<input name>": "<value>"} or a list of {name, value}.',
+              'An input written {"file": "<path>"} is read from that file, relative to --data-file, so a server script step can keep its script in a .js file.',
+              'The output of "jsn atf steps <test> --full --json" is accepted as it is, so a test can be copied: pass --name for the new one.',
+              'Step configs, input names and mandatory inputs are checked against the instance first; a test name already in use is refused. Nothing is written then.',
+              'Steps are numbered 1, 2, 3 in the order given. The test is written in your selected scope and update set, then read back.',
+              'Examples:',
+              '  jsn atf create --data-file login-test.json --dry-run',
+              '  jsn atf steps "Login works" --full --json > login.json && jsn atf create --data-file login.json --name "Login works (copy)" --suite "Smoke"',
+            ].join('\n')),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            if (!argv['data-file'] && argv.data === undefined) throw errUsage('Give the test definition with --data-file or --data. Nothing was written.');
+            const baseDir = argv['data-file'] ? path.dirname(path.resolve(argv['data-file'])) : process.cwd();
+            const plan = await planAtfCreate(app.sdk, normalizeAtfDefinition(parseDataArg(argv), { name: argv.name, baseDir }), { suite: argv.suite });
+            const context = { instance_url: app.getEffectiveInstance(), table: 'sys_atf_test' };
+            if (argv.dryRun === true) {
+              const preview = { dry_run: true, writes_performed: false, ...plan, context };
+              Object.defineProperty(preview, '_formatted', { value: formatCreatePlan(plan), enumerable: false });
+              return app.ok(preview, { summary: `Dry run: ${plan.test.name} with ${plan.steps.length} step(s) passes the instance's checks; nothing written` });
+            }
+            const result = await executeAtfCreate(app.sdk, plan, { scope: app.mutationContext?.application_id });
+            const data = { dry_run: false, ...result, context };
+            Object.defineProperty(data, '_formatted', { value: formatCreateResult(data), enumerable: false });
+            const id = result.test.sys_id;
+            app.ok(data, {
+              summary: result.verified ? `Created and read back ${plan.test.name} (${id}) with ${result.steps.count} step(s)`
+                : result.failure && id ? `Created ${id} with ${result.steps.count} of ${plan.steps.length} step(s), then failed at ${result.failure.stage}: ${result.failure.error || 'no sys_id returned'}`
+                  : result.failure ? `Nothing was created: the test insert failed: ${result.failure.error || 'no sys_id returned'}`
+                    : `Created ${id}, but the readback differs: ${result.mismatches.join('; ')}`,
+              ...(id ? { breadcrumbs: [{ action: 'steps', cmd: `jsn atf steps ${id}`, description: 'Read the test back' }, { action: 'run', cmd: `jsn atf run ${id}`, description: 'Run it' }] } : {}),
+            });
+            if (!result.verified) process.exitCode = 1;
+          }),
         });
     },
     handler: (argv) => {
@@ -669,10 +754,12 @@ export function atfCmd(wrap) {
       console.log('Commands:');
       console.log('  list               List ATF tests (--suite <name> filters)');
       console.log('  suites             List ATF test suites');
+      console.log('  suites create      Create a suite and add tests to it in order');
       console.log('  run <test>         Run a test by sys_id or name (polls by default)');
       console.log('  run-suite <suite>  Run a suite by sys_id or name');
       console.log('  results <id>       Show a result and its steps (--logs adds log lines)');
       console.log('  steps <test>       List a test\'s steps and their inputs');
+      console.log('  create             Create a test with its steps and inputs from JSON');
       console.log('\nRun "jsn atf <command> --help" for details.');
       console.log('\nRun is a mutation: it schedules tests that act on records.');
       console.log('  Confirm when prompted, or pass --force / profile skip_confirmations.');

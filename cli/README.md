@@ -740,6 +740,9 @@ jsn atf results <result_sys_id>
 jsn atf results <suite_result_sys_id> --json
 jsn atf results <result_sys_id> --logs
 jsn atf steps "<test name>" --full
+jsn atf create --data-file login-test.json --dry-run
+jsn atf steps "<test name>" --full --json > copy.json && jsn atf create --data-file copy.json --name "<new name>" --suite "<suite>"
+jsn atf suites create "Smoke" --test "<test name>" --test <test_sys_id> --dry-run
 ```
 
 `atf run` and `run-suite` wait for the result by default and exit 1 when the
@@ -763,6 +766,28 @@ raw sys_ids.
 the inputs set on it from `sys_variable_value`, named by the input's element.
 A script input shows its first 20 lines; `--full` shows it whole. A name must
 match one test exactly; a shared name is refused with each sys_id.
+
+`atf create` makes a test from JSON in the same shape: a name and a list of
+steps, each a step config (sys_id or exact name) with its inputs by name. An
+input written `{"file": "check.js"}` is read from that file, relative to the
+definition, which suits a server script step. The output of
+`atf steps --full --json` is accepted as it is, so `--name` copies a test; an
+input that names an earlier step of the source test by sys_id, as
+`steps('<sys_id>')` does, is pointed at the new step. Before
+anything is written it refuses a test name already in use, an unknown or shared
+step config name, an input the config does not have and a mandatory input with
+no default left out; `--dry-run` stops there. The test, its steps (numbered in
+the order given) and their inputs are written in the selected scope and update
+set, as the step form saves them, and then read back; `--suite` also adds it to
+a suite. A failure part way reports the test and the steps it made, and exits 1.
+
+`atf suites create <name>` makes a `sys_atf_test_suite` and adds each `--test`
+(sys_id or exact name) to it in the order given, as member rows with order 100,
+200 and so on. It refuses a suite name already in use, a test it cannot find or
+that two tests share, and the same test given twice, with nothing written;
+`--dry-run` stops there. The suite is written in the selected scope and update
+set and read back with its members. A failure part way reports the suite and
+the tests it added, and exits 1.
 
 ## Work safely
 

@@ -827,12 +827,14 @@ const deferredFamilies = {
   "atf": {
     definition: {
       command: "atf [subcommand]",
-      describe: "Automated Test Framework (list, suites, run, results, steps)",
+      describe: "Automated Test Framework (list, suites, run, results, steps, create)",
     },
     capabilities: {
       queryTable: argv => argv._?.[1] === 'suites' ? 'sys_atf_test_suite' : 'sys_atf_test',
-      mutationContext: "operational",
-      mutationSubcommands: ["run", "run-suite"],
+      // Runs act on records; create writes test metadata, captured in the update set.
+      mutationContextExemptSubcommands: ["run", "run-suite"],
+      mutationSubcommands: ["run", "run-suite", "create", "suites create"],
+      localPreviewSubcommands: ["create", "suites create"],
     },
     module: "./commands/atf.js", exportName: "atfCmd",
   },
