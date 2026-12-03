@@ -10,6 +10,7 @@ import {
   REPROCESS_LIMIT_DEFAULT, REPROCESS_LIMIT_MAX,
   executeReprocess, formatReprocessPreview, formatReprocessResult, planReprocess,
 } from '../events-reprocess.js';
+import { executeFire, formatFirePreview, formatFireResult, planFire, waitForEvent } from '../events-fire.js';
 
 function attachFormatted(data, formatted) {
   // Non-enumerable so JSON/CSV keep the full envelope without the visual.
@@ -187,6 +188,70 @@ export function eventsCmd(wrap) {
           if (data.failure_count) process.exitCode = 1;
         }),
       })
-      .demandCommand(1, 'Choose list, show, backlog or reprocess'),
+      .command({
+        command: 'fire <name>',
+        describe: 'Queue a registered event against one record, as gs.eventQueue does, so its script actions and notifications run',
+        builder: y => y
+          .strict()
+          .positional('name', { type: 'string', describe: 'Event name as registered in sysevent_register' })
+          .option('table', { type: 'string', demandOption: true, describe: 'Table of the record the event is about' })
+          .option('record', { type: 'string', demandOption: true, describe: 'sys_id of that record (becomes current in script actions)' })
+          .option('parm1', { type: 'string', describe: 'event.parm1' })
+          .option('parm2', { type: 'string', describe: 'event.parm2' })
+          .option('queue', { type: 'string', describe: 'Event queue; leave out for the platform default' })
+          .option('dry-run', { type: 'boolean', default: false, describe: 'Print the registry entry and consumers; write nothing' })
+          .option('wait', { type: 'boolean', default: false, describe: 'Follow the new event until it leaves ready, up to --timeout seconds' })
+          .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait for the script, and for --wait' })
+          .epilogue([
+            'Calls gs.eventQueue(name, record, parm1, parm2[, queue]) in a background script, then finds the new sysevent row and prints it.',
+            'Refuses, writing nothing, an unregistered name or a record that does not exist.',
+            'The script actions and event notifications registered for the name run when the queue processes it, so this can send email.',
+            'A read-only profile is refused unless --dry-run is passed. In a non-interactive session, --force is required.',
+            'Examples:',
+            '  jsn events fire x_acme.order.dispatch --table x_acme_order --record 46f2c2a1b3c4d5e6f708192a3b4c5d6e --dry-run',
+            '  jsn events fire incident.commented --table incident --record 46f2c2a1b3c4d5e6f708192a3b4c5d6e --parm1 hello --force --wait',
+          ].join('\n')),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
+          if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was queued.');
+          const plan = await planFire(app.sdk, argv);
+          const context = { instance_url: app.getEffectiveInstance(), table: EVENT_TABLE };
+
+          if (argv.dryRun === true) {
+            const preview = { ...plan, dry_run: true, writes_performed: false, context };
+            attachFormatted(preview, formatFirePreview(plan));
+            const active = rows => rows.filter(row => row.active === 'true').length;
+            app.ok(preview, { summary: `Dry run: ${plan.event.name} is registered; ${active(plan.consumers.script_actions)} active script action(s) and ${active(plan.consumers.notifications)} active notification(s) listen for it; nothing written` });
+            return;
+          }
+
+          // No rerun list: the hint repeats the typed command, so --parm1, --queue and --wait survive approval.
+          await confirmAction(app, argv,
+            `Fire ${plan.event.name} on ${plan.event.table} ${plan.event.record}? Its script actions run and its notifications can send email.`,
+            { destructive: false });
+
+          const result = await executeFire(app.sdk, plan, { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
+          if (result.status !== 'queued') throw errUsage(`The background script reported ${result.status}: the ${plan.event.table} record was not there when it ran. Nothing was queued.`);
+          if (argv.wait === true && result.events.length === 1) {
+            try {
+              result.waited = await waitForEvent(app.sdk, result.events[0].sys_id, timeout);
+            } catch (error) {
+              result.wait_error = error.message;
+            }
+          }
+          const data = { ...plan, dry_run: false, ...result, context };
+          attachFormatted(data, formatFireResult(data));
+          const first = result.events[0];
+          app.ok(data, {
+            summary: result.verified
+              ? `Queued ${plan.event.name} as ${first.sys_id} [${(result.waited || first).state}]`
+              : `The script reported ${plan.event.name} queued, but no new sysevent row was found for this record`,
+            ...(first ? { breadcrumbs: [{ action: 'show', cmd: `jsn events show ${first.sys_id}`, description: 'Timing, consumers and emails for this event' }] } : {}),
+          });
+          if (!result.verified || result.wait_error || (result.waited && result.waited.state !== 'processed')) process.exitCode = 1;
+        }),
+      })
+      .demandCommand(1, 'Choose list, show, backlog, reprocess or fire'),
   };
 }

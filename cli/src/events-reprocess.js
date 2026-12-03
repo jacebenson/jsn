@@ -105,7 +105,7 @@ async function selectEvents(sdk, argv = {}) {
   };
 }
 
-async function loadConsumers(sdk, events) {
+export async function loadConsumers(sdk, events) {
   const allNames = [...new Set(events.map(event => event.name).filter(Boolean))];
   const names = allNames.filter(name => isQueryableEventName(name));
   const skippedNames = allNames.filter(name => !isQueryableEventName(name));
