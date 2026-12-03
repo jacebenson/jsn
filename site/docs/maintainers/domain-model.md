@@ -44,18 +44,13 @@ unavailable because the existing SDK does not provide a bounded distinct-user
 aggregate; role assignments must never be substituted for allocated/billable seats.
 See `cli/src/commands/subscriptions.js` and its tests for the report implementation.
 
-## Windows credential helper
+## Credential storage
 
-Windows credentials use one Credential Manager entry per username and instance.
-The bundled PowerShell helper is trusted static command text; request identities
-and secrets travel only on stdin, never in command arguments or interpolated code.
-Stock Windows defaults work without changing execution policy. Explicit enterprise
-policy, restrictive local policy, ConstrainedLanguage and Add-Type denial fail
-closed without alternate-host retries or automatic plaintext fallback.
-The source/protocol checks in `cli/test/windows-credential-store.test.js` enforce
-this security boundary: command text matches the bundled helper and policy checks
-precede native compilation and request consumption. Native Windows tests prove
-storage behavior separately.
+Credentials and short-lived UI session records are stored in user-private files
+under the global JSN config directory (`credentials/` and `sessions/`). On
+POSIX, leaf secret directories must be `0700` and secret files must be `0600`;
+symlinks, hard links, and group/world-writable paths fail closed with
+`credential_storage_error` and never fall back to unsafe paths.
 
 Helper failures may identify a closed setup/operation stage, such as policy
 query, console encoding or native compilation. Only literal allowlisted stage
@@ -252,13 +247,9 @@ never reused. Distinct profiles for one instance/username have distinct keys,
 so a save, load or clear for one never clobbers another. Storage is the same
 backend as the credentials through optional
 `loadSession`/`saveSession`/`deleteSession` methods on the credential store.
-The keyring uses the separate `servicenow-cli-session` service and a key
-namespace containing `:` (which sanitized credential keys cannot contain; on
-Windows the vault target therefore also differs). Plaintext session records
-live only in the private `sessions/` directory and only when
-`JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE=1` is explicitly set. There is no
-automatic plaintext fallback, and the keyring remains preferred when both are
-available. Environment-supplied credentials, supplied tokens and GCK
+Session records live in the user-private `sessions/` directory under the global
+JSN config directory, keyed by a SHA-256 hash of `(instance, username,
+profileName, authMethod)`. Environment-supplied credentials, supplied tokens and GCK
 credentials never write a cache record; a session opened by answering an MFA
 challenge is not persisted. OAuth persistence additionally requires a
 current-user probe proving the bootstrap produced an authenticated non-guest
@@ -276,9 +267,8 @@ success, command failure, cleanup failure, or SIGINT before exit, so no dead
 record remains. Session restoration only supplies headers; it never skips the
 existing MFA challenge or changes replay eligibility.
 
-Session reuse currently covers OS-keyring and explicitly opted-in plaintext
-storage only. A `bitwarden` credential profile continues to sign in per
-command; no vault session item is written.
+Session reuse covers user-private file storage. A `bitwarden` credential profile
+continues to sign in per command; no vault session item is written.
 
 OAuth refreshes an access token within five minutes of `expires_at` when a
 refresh token exists. A rotated refresh token is saved; a refresh response that

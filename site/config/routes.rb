@@ -25,9 +25,11 @@ Rails.application.routes.draw do
   get '/snbench/:run_key', to: 'snbench#show'
   post '/api/snbench/runs', to: 'snbench_ingest#create'
   get '/results', to: 'acceptance_results#index'
+  get '/results/tasks/*check_id', to: 'acceptance_results#task', format: false
   get '/results/:run_key', to: 'acceptance_results#show'
   post '/api/acceptance/runs', to: 'acceptance_ingest#create'
   get '/site.css', to: 'pages#stylesheet'
+  get '/guide.css', to: 'pages#guide_stylesheet'
   get '/docs-assets/marked.js', to: 'documentation#asset', defaults: { asset: 'marked' }
   get '/docs-assets/purify.js', to: 'documentation#asset', defaults: { asset: 'purify' }
   get '/docs-assets/markdown.js', to: 'documentation#asset', defaults: { asset: 'markdown' }

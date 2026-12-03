@@ -1,9 +1,7 @@
 ---
 title: When to use JSN
-description: Appropriate uses for JSN — and when to stay in the ServiceNow UI instead.
+subtitle: Appropriate uses for JSN — and when to stay in the ServiceNow UI instead.
 ---
-
-# When to use JSN
 
 JSN is a command-line interface for ServiceNow. Like any focused tool, it shines in some workflows and is the wrong tool for others.
 

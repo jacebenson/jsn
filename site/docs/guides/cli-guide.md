@@ -1,10 +1,7 @@
 ---
 title: CLI guide
+subtitle: Command discovery and everyday ServiceNow workflows from the terminal.
 ---
-
-The command surface, discovery paths, and conventions for working with ServiceNow from the terminal.
-
-## JSN CLI guide
 
 `jsn` is a command-line interface for ServiceNow. Use it standalone or with AI agents (Claude Code, OpenCode, Cursor, Copilot).
 
@@ -30,7 +27,7 @@ jsn incidents create --help # exact flags for a subcommand
 
 ```bash
 # Tickets & records
-jsn incidents list --query "priority=1^active=true" --fields number,short_description,state
+jsn incidents list --query "priority=1^active=true" --limit 20
 jsn incidents show INC0010001
 jsn records list --table sys_user --query "active=true" --limit 20
 jsn records create --table incident -f short_description="VPN down" -f urgency=2

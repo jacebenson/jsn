@@ -2,6 +2,9 @@ class PagesController < BrowserController
   def stylesheet
     send_file Rails.root.join('app/assets/stylesheets/site.css'), type: 'text/css', disposition: 'inline'
   end
+  def guide_stylesheet
+    send_file Rails.root.join('static/guide.css'), type: 'text/css', disposition: 'inline'
+  end
   def index
     @intro_video = FeatureVideo.find_by(slug: 'introduction')
     @features = Feature.all

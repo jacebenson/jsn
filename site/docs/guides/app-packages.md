@@ -16,6 +16,81 @@ jsn app pull --scope x_myco_app --dir ./my-app
 
 A project contains `app.yaml` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
 
+## Project & package format
+
+### `app.yaml`
+
+Every project starts with an `app.yaml` manifest at its root. `app.version` is required when `backend: package`:
+
+```yaml
+version: 1
+app:
+  name: Demo App
+  scope: x_myco_demo
+  sys_id: dddddddddddddddddddddddddddddddd
+  version: 1.0.0
+backend: package # or: update-set
+description: Demo application
+```
+
+### Record files (`records/<table>/`)
+
+Every record lives in a directory named after its ServiceNow table (`table` inside the file must match the directory name). Three file forms are supported:
+
+1. **Inline script record (`<slug>.js`)** — script body at the top, one blank line, then `export default` metadata. `script: LaptopUtils` binds the top-level symbol in the file (or use a relative path like `'./code/laptop-utils.js'`):
+
+```js
+var LaptopUtils = Class.create();
+LaptopUtils.prototype.isStandard = function (model) {
+  return model === 'ThinkPad';
+};
+
+export default {
+  sys_id: '22222222222222222222222222222222',
+  table: 'sys_script_include',
+  fields: { name: 'LaptopUtils', active: 'true' },
+  script: LaptopUtils,
+};
+```
+
+2. **JSON record (`<slug>.json`)** — data-only records or records with lifted script files under `code/`:
+
+```json
+{
+  "sys_id": "11111111111111111111111111111111",
+  "table": "sys_script",
+  "fields": { "name": "Demo Rule", "collection": "incident", "active": "true" },
+  "code": { "script": "./code/demo-rule.js" }
+}
+```
+
+Records may also include a one-level `children` array (`[{ sys_id, table, fields }]`) for child rows installed as a unit with the parent.
+
+3. **Deletion tombstone (`<slug>.deleted.json`)** — written by `jsn app remove`. Missing files are never treated as deletes; only a `.deleted.json` tombstone emits a `DELETE`:
+
+```json
+{
+  "sys_id": "22222222222222222222222222222222",
+  "table": "sys_script_include",
+  "deleted": true,
+  "name": "LaptopUtils"
+}
+```
+
+- Do not set `sys_scope` or `sys_update_name` manually — the builder generates both.
+
+### Built package archive (`.zip`)
+
+When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching ServiceNow's native "Install from file" layout:
+
+```text
+/package_inventory.csv          # format version (1.0.0) + <path>;<sha256> per file
+/scope/sys_app_<sys_id>.xml     # application record
+/update/<table>_<sys_id>.xml    # INSERT_OR_UPDATE record (or DELETE tombstone)
+```
+
+Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them.
+
 ## Building and removing records
 
 ```bash

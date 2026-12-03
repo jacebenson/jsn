@@ -1,9 +1,7 @@
 ---
 title: Quirks and Gotchas
-description: Known caveats, corporate network gotchas, and platform constraints when using JSN.
+subtitle: Known caveats, corporate network gotchas, and platform constraints when using JSN.
 ---
-
-# Quirks and Gotchas
 
 Every tool has sharp edges. Here are the ones most likely to bite you on a real work machine or enterprise ServiceNow instance.
 
@@ -28,7 +26,7 @@ ServiceNow tracks configuration changes in your current update set and applicati
 ## 4. Windows terminal and credential storage
 
 - On Windows, global npm binaries are `.cmd` shims (`jsn.cmd`, `npm.cmd`). Make sure your npm global bin directory is on `PATH`.
-- JSN stores credentials using the OS credential store where available; see the [Setup guide](/docs/setup/) for details.
+- JSN stores credentials in user-private files under your global JSN config directory (rejecting symlinks and unsafe permissions). For CI or secret managers, pass credentials via environment variables instead; see the [Setup guide](/docs/setup/).
 
 ## 5. Offline docs index vs. live instance
 
