@@ -19,7 +19,7 @@ export const CATALOG_API = '/api/sn_sc/servicecatalog/items';
 // Layout entries draw the form; they are not values a caller can send.
 // Codes are item_option_new.type on a live instance (11 label, 14 macro,
 // 17 macro with label, 19/20/24 containers, 23 html, 32 rich text label).
-const LAYOUT_CODES = new Set([11, 14, 17, 19, 20, 23, 24, 32]);
+export const LAYOUT_CODES = new Set([11, 14, 17, 19, 20, 23, 24, 32]);
 const LAYOUT_TYPES = new Set([
   'container_start', 'container_end', 'container_split',
   'label', 'rich_text_label', 'html', 'break', 'formatter',
@@ -32,7 +32,7 @@ export const REQUESTED_FOR = 31;
 // item_option_new.type code → the same friendly word the catalog API uses, so
 // the definition fallback and the API payload render identically. Codes taken
 // from this instance's type choices; unknown codes fall back to null.
-const TYPE_NAMES = {
+export const TYPE_NAMES = {
   1: 'yes_no', 2: 'multi_line_text', 3: 'multiple_choice', 4: 'numeric_scale',
   5: 'select_box', 6: 'single_line_text', 7: 'check_box', 8: 'reference',
   9: 'date', 10: 'date_time', 11: 'label', 14: 'macro', 16: 'wide_single_line_text',

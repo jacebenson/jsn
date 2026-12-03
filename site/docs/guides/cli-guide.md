@@ -1290,6 +1290,28 @@ preview and creates no catalog item. Its JSON reports the created record's sys_i
 `requested_item`, with its `number` and `table`, each null when the instance does not
 return it.
 
+`variables <item>` reads the definition alone, for building or checking an item:
+the item's own `item_option_new` rows, then each variable set attached through
+`io_set_item` with its title, internal name and whether it is single-row or
+multi-row. Each variable gives its name, question, type, order, mandatory and
+active flags, its reference, list or lookup table and reference qualifier where
+set, and the `question_choice` rows of a multiple choice or select box question.
+Unlike `show`, it lists inactive questions and layout entries, since their order
+places the rest. Each read is capped (500 item variables, 50 sets, 1,000 set
+variables, 1,000 choices) and its block says `has_more` when the cap cut it.
+
+`variables add <item> --name <name> --type <type> --label <question>` adds one
+variable, to the item or with `--set` to a variable set attached to it, named by
+title, internal name or sys_id. `--choice value=label` (repeatable, in order)
+gives a select box or multiple choice its `question_choice` rows; `--reference
+<table>` names a reference or list collector's table; `--mandatory` and
+`--order` set the rest, and the order defaults to 100 after the last variable in
+the item or set. Without `--yes` it prints the planned rows and writes nothing.
+Every option is checked, and the item, set and table resolved, before the first
+write; a name already used on the item or any of its sets is refused, since
+they share one payload. After writing it reads the variable and its choices
+back and exits nonzero if any part failed or differs.
+
 Orders use `order_now`, preserving catalog fulfillment rather than inserting an
 RITM directly. `order_now` returns the request (REQ); JSN then reads the request's
 items and reports `request_id`, `request_number` and `requested_items`

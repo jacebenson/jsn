@@ -732,7 +732,13 @@ separately and never blocks an order. `order` refuses a locally provable missing
 mandatory answer before the confirmation boundary and reports unknown names
 without blocking. `order_now` answers with the request (REQ); the requested item
 (RITM) identity is a follow-up read whose failure still reports the placed order
-and never triggers a resubmission.
+and never triggers a resubmission. `catalogitems variables` is the definition view
+for building items: it joins `item_option_new`, `io_set_item` and
+`question_choice` on raw sys_ids, refuses a row that points at another item, set
+or question, and reports each capped read's `has_more`. `catalogitems variables
+add` is a customization (it needs scope and update set context), refuses every
+invalid spec, an unattached or ambiguous set, an unknown table and a duplicate
+name before its first write, and verifies the variable and choices by read-back.
 
 ## Case views
 
