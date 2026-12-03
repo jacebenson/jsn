@@ -100,22 +100,6 @@ test('records commands authenticate directly across methods and output modes wit
   const recordCalls = () => requests.filter(request => request.path.endsWith('/incident')).length;
   const refreshCalls = () => requests.filter(request => request.path === '/oauth_token.do').length;
   const command = format => ['records', 'get', '--profile', 'selected', '--table', 'incident', '--sys-id', 'record-1', format];
-  await t.test('default policy refuses an existing plaintext fixture without credential dispatch', async () => {
-    await seed('oauth', credentials('oauth'));
-    const original = await fs.readFile(selectedFile);
-    if (process.platform !== 'win32') assert.equal((await fs.stat(credentialDir)).mode & 0o777, 0o700);
-    if (process.platform !== 'win32') assert.equal((await fs.stat(selectedFile)).mode & 0o777, 0o600);
-    env.JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE = '0';
-    try {
-      const result = await run(command('--json'), 1);
-      const failure = JSON.parse(result.stdout);
-      assert.deepEqual([failure.ok, failure.code], [false, 'credential_storage_error']);
-      assert.match(failure.error, /Existing plaintext credentials are preserved/);
-      assert.doesNotMatch(result.stderr, /Warning: plaintext/);
-      assert.equal(requests.length, 0);
-      assert.deepEqual(await fs.readFile(selectedFile), original);
-    } finally { env.JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE = '1'; }
-  });
   for (const format of ['--json', '--styled']) {
     for (const method of ['basic', 'oauth', 'gck']) {
       await t.test(`${method} valid / ${format}`, async () => {

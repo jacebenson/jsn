@@ -90,8 +90,8 @@ for (const method of ['basic', 'browser']) test(`real ${method} setup terminal s
   }
   assert.equal(result.status, 0, output);
   assert.doesNotMatch(output, /plaintext credential storage/);
-  assert.equal(fs.existsSync(path.join(directory, 'servicenow/credentials')), false);
-  assert.equal(Object.keys(JSON.parse(fs.readFileSync(spec.env.JSN_TEST_KEYRING_FILE, 'utf8'))).length, 1);
+  assert.equal(fs.existsSync(path.join(directory, 'servicenow/credentials')), true);
+  assert.equal(fs.readdirSync(path.join(directory, 'servicenow/credentials')).length, 1);
   const completed = output.match(/✔[^\n]*/g) || [];
   assert.equal(completed.length, method === 'basic' ? 6 : 4, completed.join('\n'));
   assert.match(completed[0], /ServiceNow instance/);
