@@ -17,16 +17,18 @@ const variables = [{ sys_id: TYPE, name: 'request_type', cat_item: ITEM }, { sys
 
 // rows: the policy's stored actions; tamper alters what the add script stores; deny makes the Table API delete throw;
 // sticky makes it a silent no-op; stuck makes the server-side delete one too.
-function fakeApp({ rows = [], tamper = null, deny = false, sticky = false, stuck = false } = {}) {
+// context: the verified capture context; failRead makes the action read-back after the add script throw.
+function fakeApp({ rows = [], tamper = null, deny = false, sticky = false, stuck = false, context, failRead = false } = {}) {
   const calls = [], scripts = [], deletes = [];
   let stored = rows.map(row => ({ ui_policy: POLICY, ...row }));
   const read = async (table, params) => {
     const query = params.get('sysparm_query');
     calls.push([table, query]);
-    if (table === 'catalog_ui_policy') return ['short_description=Asset tag for hardware', `sys_id=${POLICY}`].includes(query) ? [{ sys_id: POLICY, short_description: 'Asset tag for hardware', applies_to: 'item', catalog_item: ITEM, variable_set: '' }] : [];
+    if (table === 'catalog_ui_policy') return ['short_description=Asset tag for hardware', `sys_id=${POLICY}`].includes(query) ? [{ sys_id: POLICY, short_description: 'Asset tag for hardware', applies_to: 'item', catalog_item: ITEM, variable_set: '', ...(params.get('sysparm_fields')?.split(',').includes('sys_scope') ? { sys_scope: 'x_app' } : {}) }] : [];
     if (table === 'io_set_item') return [];
     if (table === 'item_option_new') return query === `cat_item=${ITEM}` ? variables : [];
     if (table === 'catalog_ui_policy_action') {
+      if (failRead && scripts.length) throw new Error('HTTP 500');
       const by = query.match(/^ui_policy=(\w+)(?:\^catalog_variable=(.+))?$/);
       if (by) return stored.filter(row => row.ui_policy === by[1] && (!by[2] || row.catalog_variable === by[2]));
       const ids = query.match(/^sys_idIN(.+)$/)?.[1].split(',') ?? [];
@@ -34,7 +36,7 @@ function fakeApp({ rows = [], tamper = null, deny = false, sticky = false, stuck
     }
     return [];
   };
-  const app = makeApp({ sdk: {
+  const app = makeApp({ ...(context ? { mutationContext: context } : {}), sdk: {
     list: read, listStrict: read,
     executeScript: async (script, scope) => {
       scripts.push([script, scope]);
@@ -91,10 +93,16 @@ describe('cataloguipolicies add-action', () => {
     assert.deepEqual(scripts, []);
   });
 
-  it('exits nonzero when the action reads back differently', async () => {
+  it('exits nonzero when the action reads back differently, or the read-back fails after the write', async () => {
     const { app } = fakeApp({ tamper: { mandatory: 'false' } });
     await add({ app, policy: 'Asset tag for hardware', variable: 'request_type', set: 'mandatory', yes: true, _: ['cataloguipolicies', 'add-action'] });
     assert.equal(app.lastOk.data.verified, false);
+    assert.equal(process.exitCode, 1);
+    process.exitCode = undefined;
+    const failed = fakeApp({ failRead: true });
+    await add({ app: failed.app, policy: 'Asset tag for hardware', variable: 'request_type', set: 'mandatory', yes: true, _: ['cataloguipolicies', 'add-action'] });
+    assert.equal(failed.app.lastOk.data.sys_id, id(200));
+    assert.match(failed.app.lastOk.data.mismatches[0], /readback failed: HTTP 500/);
     assert.equal(process.exitCode, 1);
   });
 });
@@ -129,9 +137,24 @@ describe('cataloguipolicies remove-action', () => {
     assert.deepEqual(stuck.app.lastOk.data.remaining, [assetAction.sys_id]);
     assert.equal(process.exitCode, 1);
     process.exitCode = undefined;
-    const { app, deletes } = fakeApp({ rows: [otherPolicyAction] });
+    const { app, deletes, scripts } = fakeApp({ rows: [otherPolicyAction] });
     await assert.rejects(remove({ app, policy: 'Asset tag for hardware', variable: 'asset_tag', yes: true }), /has no action on asset_tag/);
     assert.deepEqual(deletes, []);
+    assert.deepEqual(scripts, []);
+  });
+
+  it('both verbs refuse a bad variable name before any request, and a policy outside the verified scope before any write', async () => {
+    const bad = fakeApp({ rows: [assetAction] });
+    await assert.rejects(remove({ app: bad.app, policy: 'Asset tag for hardware', variable: 'asset_tag^ORx', yes: true }), /Nothing was written/);
+    assert.deepEqual([bad.calls, bad.scripts, bad.deletes], [[], [], []]);
+    for (const verb of [add, remove]) {
+      const { app, scripts, deletes } = fakeApp({ rows: verb === remove ? [assetAction] : [], context: { verified: true, application_id: 'global' } });
+      await assert.rejects(verb({ app, policy: 'Asset tag for hardware', variable: 'asset_tag', set: 'visible', yes: true }), /scope/);
+      assert.deepEqual([scripts, deletes], [[], []]);
+    }
+    const same = fakeApp({ rows: [assetAction], context: { verified: true, application_id: 'x_app' } });
+    await remove({ app: same.app, policy: 'Asset tag for hardware', variable: 'asset_tag', yes: true, _: ['cataloguipolicies', 'remove-action'] });
+    assert.equal(same.app.lastOk.data.verified, true);
   });
 
   it('are mutations', () => {

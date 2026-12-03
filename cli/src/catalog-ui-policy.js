@@ -8,6 +8,7 @@
 import { errUsage, errUsageHint } from './errors.js';
 import { assertSafeExactMatch, quoteShellArg } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
+import { assertMutationScope } from './intended-context.js';
 
 export const POLICY_RESULT_MARKER = 'JSN_CATALOG_UI_POLICY_RESULT:';
 const NOTHING = 'Nothing was written.';
@@ -206,12 +207,14 @@ export const showCommand = id => `jsn cataloguipolicies show ${quoteShellArg(id)
 // add-action and remove-action: one action on an existing policy, named by its variable.
 
 /** The policy, the item or set it applies to, the variable's IO:<sys_id> and its actions on that policy. */
-async function planActionChange(sdk, { policy, variable }) {
+async function planActionChange(sdk, { policy, variable, context }) {
   if (typeof policy !== 'string' || !policy.trim()) throw errUsage(`Name the policy by its short description or sys_id. ${NOTHING}`);
   assertSafeExactMatch(policy);
   if (!NAME.test(variable || '')) throw errUsage(`"${variable ?? ''}" is not a variable name. ${NOTHING}`);
   const record = await resolveRecord(sdk, { table: 'catalog_ui_policy', identifier: policy, matchField: 'short_description', resource: 'Catalog UI policy',
-    fields: ['short_description', 'applies_to', 'catalog_item', 'variable_set'], displayValue: 'false', partial: false });
+    fields: ['short_description', 'applies_to', 'catalog_item', 'variable_set', 'sys_scope'], displayValue: 'false', partial: false });
+  // The action is written or deleted in the selected scope, so it must be the policy's own.
+  assertMutationScope(context, record.sys_scope, 'Catalog UI policy');
   const set = raw(record.applies_to) === 'set';
   const target = { applies_to: set ? 'set' : 'item', field: set ? 'variable_set' : 'catalog_item', sys_id: raw(set ? record.variable_set : record.catalog_item), name: raw(record.short_description) };
   if (!target.sys_id) throw errUsage(`The policy names no ${set ? 'variable set' : 'catalog item'}, so its variables cannot be found. ${NOTHING}`);
@@ -221,20 +224,21 @@ async function planActionChange(sdk, { policy, variable }) {
   return { policy: { sys_id: policyId, short_description: target.name }, target, variable, catalog_variable: io, existing };
 }
 
-export async function addPolicyAction(sdk, { policy, variable, settings, yes = false, scope }) {
+export async function addPolicyAction(sdk, { policy, variable, settings, yes = false, scope, context }) {
   const action = parseSettings(settings, '--set');
-  const plan = await planActionChange(sdk, { policy, variable });
+  const plan = await planActionChange(sdk, { policy, variable, context });
   if (plan.existing.length) throw errUsageHint(`${plan.policy.short_description} already has an action on ${variable}. ${NOTHING}`, `jsn cataloguipolicies remove-action ${quoteShellArg(policy)} ${variable} removes it first.`);
   const row = { catalog_variable: plan.catalog_variable, [plan.target.field]: plan.target.sys_id, visible: action.visible, mandatory: action.mandatory, disabled: action.disabled, cleared: action.cleared };
   const base = { action: 'add-action', policy: plan.policy, variable, settings: describe(action), row };
   if (!yes) return { ...base, dry_run: true, rerun: ['cataloguipolicies', 'add-action', policy, variable, '--set', settings, '--yes'] };
   const made = parsePolicyOutput(await sdk.executeScript(buildPolicyScript({ policyId: plan.policy.sys_id, rows: [row] }), scope || 'global'));
-  const { mismatches } = await readBackActions(sdk, plan.policy.sys_id, [row]);
+  let mismatches;
+  try { ({ mismatches } = await readBackActions(sdk, plan.policy.sys_id, [row])); } catch (error) { mismatches = [`the readback failed: ${error.message}`]; }
   return { ...base, dry_run: false, sys_id: made.actions[0] ?? null, failure: made.failed, mismatches, verified: !made.failed && made.actions.length === 1 && !mismatches.length };
 }
 
-export async function removePolicyAction(sdk, { policy, variable, yes = false, scope }) {
-  const plan = await planActionChange(sdk, { policy, variable });
+export async function removePolicyAction(sdk, { policy, variable, yes = false, scope, context }) {
+  const plan = await planActionChange(sdk, { policy, variable, context });
   if (!plan.existing.length) throw errUsageHint(`${plan.policy.short_description} has no action on ${variable}. ${NOTHING}`, `${showCommand(plan.policy.sys_id)} lists its actions.`);
   const ids = plan.existing.map(row => unwrapSysId(row));
   const base = { action: 'remove-action', policy: plan.policy, variable, actions: ids };

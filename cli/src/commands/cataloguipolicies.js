@@ -71,7 +71,7 @@ const actionCommand = (wrap, action) => ({
   },
   handler: wrap(async (argv, app) => {
     app.requireInstance();
-    const options = { policy: argv.policy, variable: argv.variable, yes: argv.yes === true, scope: app.mutationContext?.application_id };
+    const options = { policy: argv.policy, variable: argv.variable, yes: argv.yes === true, scope: app.mutationContext?.application_id, context: app.mutationContext };
     const data = action === 'add-action' ? await addPolicyAction(app.sdk, { ...options, settings: argv.set }) : await removePolicyAction(app.sdk, options);
     if (!data.dry_run) invalidateAfterMutation(app, 'catalog_ui_policy_action');
     // The preview already needed the capture context, so the rerun carries it.
