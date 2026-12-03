@@ -138,7 +138,10 @@ const deferredFamilies = {
   privileges: profileFamily("privileges", "./commands/_simple.js", "privilegesCmd", { mutationSubcommands: ["allow"] }),
   uxscripts: profileFamily("uxscripts", "./commands/_simple.js", "uxscriptsCmd"),
   catalogscripts: profileFamily("catalogscripts", "./commands/_simple.js", "catalogscriptsCmd"),
-  cataloguipolicies: profileFamily("cataloguipolicies", "./commands/_simple.js", "cataloguipoliciesCmd"),
+  // `actions create` writes a catalog_ui_policy_action, so the read-only and
+  // intent guards must see it as a mutation even though it is nested.
+  cataloguipolicies: profileFamily("cataloguipolicies", "./commands/_simple.js", "cataloguipoliciesCmd",
+    { mutationSubcommands: ['actions create'] }),
   uipolicies: profileFamily("uipolicies", "./commands/_simple.js", "uipoliciesCmd"),
   datapolicies: profileFamily("datapolicies", "./commands/datapolicies.js", "datapoliciesCmd"),
   scriptactions: profileFamily("scriptactions", "./commands/_simple.js", "scriptactionsCmd"),

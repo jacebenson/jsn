@@ -13,6 +13,8 @@ import { withScheduleEntries, validateScheduleFields } from './schedule-entries.
 import { withEmailExtras } from './email-extra.js';
 import { withUserCriteriaCheck } from './usercriteria-check.js';
 import { withWidgetCreate } from './spwidgets-create.js';
+import { attachCatalogUiPolicyActionCommands } from './cataloguipolicies-actions.js';
+import { warnActivePolicyWithoutActions } from '../catalog-ui-policy.js';
 // Simple table-based commands — singular names passed for grammar
 // Default columns and aliases match the Go version exactly
 
@@ -189,4 +191,9 @@ export const uimacrosCmd = (wrap) => buildProfileCommand('uimacros', wrap);
 export const uxlistsCmd = (wrap) => buildProfileCommand('uxlists', wrap);
 export const uxapplicabilityCmd = (wrap) => buildProfileCommand('uxapplicability', wrap);
 export { uipoliciesCmd } from './uipolicies.js';
-export const cataloguipoliciesCmd = (wrap) => buildProfileCommand('cataloguipolicies', wrap);
+export const cataloguipoliciesCmd = (wrap) => buildProfileCommand('cataloguipolicies', wrap, {
+  // `actions` is the useful half of a catalog UI policy, and it cannot be written
+  // through the Table API, so it gets its own commands and its own guard.
+  extraCommands: y => attachCatalogUiPolicyActionCommands(y, wrap),
+  afterWrite: (record, app) => warnActivePolicyWithoutActions(app, record),
+});

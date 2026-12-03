@@ -658,6 +658,32 @@ half-built.
 `--strict` keeps exiting nonzero on any field the write-back check does not
 find, in either mode.
 
+### Catalog UI policy actions
+
+A catalog UI policy does nothing by itself; the behavior is in its
+`catalog_ui_policy_action` children, and the variable link has to be the item's
+`IO:<item_option_new sys_id>`. `jsn cataloguipolicies actions` does that
+plumbing, and always writes through the XML import because the Table API cannot
+set the parent link:
+
+```bash
+jsn cataloguipolicies actions list "Hide Software Vendor"
+jsn cataloguipolicies actions create "Hide Software Vendor" --variable software_vendor \
+  --visible false --mandatory "leave alone" --yes
+```
+
+`--variable` takes the variable name on the policy's item, its
+`IO:<sys_id>` form, or the bare sys_id. A name is resolved against that item, so
+the same name on another item cannot be linked by accident; an unknown name
+lists the variables the item does have. `--catalog-item` overrides the policy's
+own item. `--visible`, `--mandatory` and `--disabled` take `true`, `false`, or
+`leave alone` (stored as `ignore`).
+
+An active policy with no actions is not a harmless no-op: the service portal
+crashes evaluating it, so the item stops rendering. Activating one — through
+`cataloguipolicies create` or `update` — warns and names the command that adds an
+action. The warning is not a refusal; the next command may add the action.
+
 ## A field name the table does not have
 
 The instance accepts a field it does not have and writes nothing: no error, no
