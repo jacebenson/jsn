@@ -9,6 +9,7 @@ import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted
 import { errAPI, errUsage, errUsageHint } from '../errors.js';
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
+import { writeUnknownFieldWarnings } from '../field-check.js';
 import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
 import { watchRecord } from '../record-watch.js';
@@ -506,6 +507,7 @@ export function recordsCmd(wrap) {
             for (const w of warnings) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
+            await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
               const sysID = newRecordSysId();
@@ -546,6 +548,7 @@ export function recordsCmd(wrap) {
             for (const w of warnings) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
+            await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
             const lookup = recordLookup(argv);
             const resolved = await getRecord(app.sdk, lookup);
             if (argv['write-mode'] === 'metadata') {

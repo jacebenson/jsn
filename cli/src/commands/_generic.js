@@ -4,6 +4,7 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList } from '../helpers.js';
+import { writeUnknownFieldWarnings } from '../field-check.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
@@ -285,6 +286,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           handler: wrap(async (argv, app) => {
             const recordData = await writePayload(argv, app);
             await opts.validatePayload?.(recordData, app);
+            await writeUnknownFieldWarnings(app, table, recordData);
             if (opts.create) return opts.create(argv, app, recordData);
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
@@ -316,6 +318,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const sysID = unwrapSysId(record);
             const recordData = await writePayload(argv, app);
             await opts.validatePayload?.(recordData, app);
+            await writeUnknownFieldWarnings(app, table, recordData);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
             app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });

@@ -658,6 +658,29 @@ half-built.
 `--strict` keeps exiting nonzero on any field the write-back check does not
 find, in either mode.
 
+## A field name the table does not have
+
+The instance accepts a field it does not have and writes nothing: no error, no
+warning from the platform, and a command that does not compare the write back
+reports success. `-f condition=...` on `catalog_ui_policy` is the common case —
+the column is `conditions` — and it leaves a UI policy active with no condition,
+so it fires for every request instead of the one case someone described.
+
+`records create`, `records update` and the generated record commands (`jsn
+cataloguipolicies create`, and every other table command) check the supplied
+field names against the table's dictionary before the write and warn:
+
+```
+⚠ field "condition" is not a column on catalog_ui_policy (did you mean
+  "conditions"?); the instance drops it without error and the rest of the write
+  still applies
+```
+
+The check is advisory: it needs complete dictionary metadata, so a table or
+field the identity cannot read produces no warning rather than a refusal, and a
+write is never blocked on it. Metadata is cached for five minutes like query
+validation; `--refresh-metadata` forces a fresh read.
+
 ## Encoded-query validation
 
 User-supplied encoded `--query` values on table-resolvable public commands,
