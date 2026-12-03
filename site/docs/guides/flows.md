@@ -4,7 +4,7 @@ title: Flows and workflows
 
 Search, inspect, create, clone, and publish Flow Designer flows—and inspect legacy Workflow Editor definitions.
 
-## Flow Designer commands
+## Flow Designer interactive commands
 
 ```bash
 # List and inspect flows

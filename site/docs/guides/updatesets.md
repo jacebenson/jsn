@@ -39,7 +39,7 @@ jsn -p test updatesets commit "My Feature" --yes
 
 You can also retrieve from a configured remote update source (`jsn updatesets retrieve`) or move individual `sys_update_xml` entries between sets (`jsn updatesets move`).
 
-## Cross-instance diff
+## Cross-instance update-set diff
 
 Compare an update set's records against another profile before committing:
 

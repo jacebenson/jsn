@@ -65,3 +65,7 @@ jsn records watch --table incident --query "priority=1^active=true" --timeout 30
 - **Auth:** Uses your active profile's session/credentials. Requires read access to the target table and AMB access on the instance.
 - **Reconnects:** Automatically reconnects on transient drops and emits a `reconnected` event; events that occurred while disconnected are not replayed.
 - **Cancellation:** Press `Ctrl+C` (or send `SIGINT`/`SIGTERM`) to unsubscribe cleanly.
+
+## Optional SDK batch reads
+
+Read-only commands can batch related Table API lookups in a single request when the instance supports the ServiceNow Batch API (`/api/now/v1/batch`), falling back automatically to individual reads when unavailable.
