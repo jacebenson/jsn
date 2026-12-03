@@ -471,6 +471,19 @@ through one background script, then are read back; a failure or a difference
 exits 1. Without `--item` or `--variable-set`, `create` inserts `-f` and
 `--data` fields as before.
 
+```sh
+jsn cataloguipolicies add-action "Asset tag for hardware" serial_number --set visible,readonly --yes
+jsn cataloguipolicies remove-action "Asset tag for hardware" notes --yes
+```
+
+`add-action` adds one action to a policy, on a variable of its item or variable
+sets, with the same settings as `--action`; a variable that already has an
+action on the policy is refused. It writes through a background script, as
+`create` does. `remove-action` deletes the policy's action on that variable
+over the Table API, and server side if the row is still there. Each previews
+without `--yes`, reads back after writing, and exits 1 unless the read-back
+agrees.
+
 ## Outbound email notifications
 
 ```sh
