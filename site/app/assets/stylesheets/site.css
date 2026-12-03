@@ -169,3 +169,10 @@
 .chart-line.fail{stroke:#b84334}
 .chart-line.avg{stroke:#3c6e8f;stroke-dasharray:5 4}
 .chart-dot.avg{fill:#3c6e8f}
+
+/* Cleaner two-line Model & tool cell on /snbench ranked table. */
+.snbench-model-cell{display:flex;align-items:center;gap:7px}
+.snbench-model-cell img{flex:none;border-radius:3px}
+.snbench-model-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+.snbench-tool-pill{display:inline-flex;align-items:center;gap:5px;padding:1px 7px;background:#eef0e6;border:1px solid var(--line);border-radius:99px;font-size:11px;color:var(--ink)}
+.snbench-filters{position:sticky;top:0;z-index:20;background:var(--paper);padding:10px 0 12px;margin:12px 0 20px;border-bottom:1px solid var(--line);display:grid;gap:8px}

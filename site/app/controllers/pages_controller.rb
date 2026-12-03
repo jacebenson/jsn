@@ -5,6 +5,11 @@ class PagesController < BrowserController
   def guide_stylesheet
     send_file Rails.root.join('static/guide.css'), type: 'text/css', disposition: 'inline'
   end
+  def logo_asset
+    path = Rails.root.join('static/assets/logos', File.basename(params[:file].to_s))
+    return head :not_found unless path.file?
+    send_file path, type: 'image/svg+xml', disposition: 'inline'
+  end
   def index
     @intro_video = FeatureVideo.find_by(slug: 'introduction')
     @features = Feature.all
