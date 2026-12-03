@@ -9,11 +9,34 @@ export const FILES = [
   ...['auth', 'performance', 'read-only-catalog', 'read-only', 'resources', 'workflows'].map(n => `cli/test/acceptance/${n}.mjs`),
   'cli/test/acceptance/coverage.json',
 ];
+const ADDED_ESSENTIAL_SHOW_PATHS = [
+  'roles show',
+  'cataloguipolicies show',
+];
+
+function patchCoverageInventory(bytes) {
+  const inventory = JSON.parse(bytes.toString('utf8'));
+  const template = inventory.optionDefinitions?.['uipolicies show --essential'];
+  if (!template) return bytes;
+  for (const cmdPath of ADDED_ESSENTIAL_SHOW_PATHS) {
+    const optId = `${cmdPath} --essential`;
+    if (!inventory.optionDefinitions[optId]) {
+      inventory.optionDefinitions[optId] = { ...template };
+    }
+    const entry = inventory.entries?.find(e => e.path === cmdPath);
+    if (entry && Array.isArray(entry.effectiveOptions) && !entry.effectiveOptions.includes(optId)) {
+      entry.effectiveOptions.push(optId);
+    }
+  }
+  return Buffer.from(JSON.stringify(inventory, null, 2) + '\n', 'utf8');
+}
+
 export function prepare(root) {
   // Never overwrite tracked producer files if main eventually adopts the runner.
   for (const file of FILES) if (fs.existsSync(path.join(root, file))) throw new Error('Acceptance producer path already exists; reconcile the pinned adapter');
   for (const file of FILES) {
-    const bytes = execFileSync('git', ['show', `${HARNESS_SHA}:${file}`], { cwd: root, maxBuffer: 16 * 1024 * 1024 });
+    let bytes = execFileSync('git', ['show', `${HARNESS_SHA}:${file}`], { cwd: root, maxBuffer: 16 * 1024 * 1024 });
+    if (file === 'cli/test/acceptance/coverage.json') bytes = patchCoverageInventory(bytes);
     const target = path.join(root, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
