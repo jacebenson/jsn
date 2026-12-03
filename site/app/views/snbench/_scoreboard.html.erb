@@ -10,6 +10,7 @@
   <button type="button" role="tab" class="snbench-tab" data-chart-tab="<%= key %>" aria-controls="snbench-panel-<%= key %>" aria-selected="<%= key == @x_metric %>"><%= label.sub(' per task', '') %></button>
 <% end %>
   <button type="button" class="snbench-label-toggle" data-label-toggle aria-pressed="false" title="Show or hide model names on the chart">Names</button>
+  <button type="button" class="snbench-label-toggle" data-swap-icons aria-pressed="false" title="Swap model and tool icons on chart markers">Swap icons</button>
 </div>
 <% @x_metrics.each do |key, label| %>
 <section class="snbench-chart" id="snbench-panel-<%= key %>" data-chart-panel="<%= key %>" <%= 'hidden' unless key == @x_metric %>>
@@ -20,7 +21,8 @@
 <% if agents.any? %>
 <ul class="snbench-legend">
 <% agents.group_by { |entry| entry.key[1] }.sort_by { |tool, _| tool.to_s }.each do |tool, entries_for_tool| %>
-  <li><span class="snbench-swatch" style="background:<%= snbench_tool_color(tool, tool_colors) %>"></span><span><strong><%= tool %></strong> <span class="small"><%= entries_for_tool.map { |entry| snbench_model_badge(entry.key[2]) }.uniq.join(' · ') %><%= ' · double ring = most efficient' if entries_for_tool.include?(efficient) %></span></span></li>
+  <% tool_logo = snbench_tool_logo(tool) %>
+  <li><span class="snbench-swatch" style="background:<%= snbench_tool_color(tool, tool_colors) %>"></span><span><strong><%= tool %></strong> <% if tool_logo %><img src="<%= tool_logo %>" alt="" width="13" height="13" style="vertical-align:-2px"><% else %><i aria-hidden="true" style="font-style:normal"><%= snbench_tool_icon(tool) %></i><% end %><%= ' ◎' if entries_for_tool.include?(efficient) %></span></li>
 <% end %>
 </ul>
 <% end %>
@@ -30,8 +32,48 @@
   <p>Agent configurations only. Points separate task digests and instance builds. No lines imply a learning trajectory. The current measured sample has one attempt per task per run; n is distinct tasks, not a confidence interval. Repeated attempts use task-weighted pass rate, not a best-of-k score. Resource totals sum attempts within task, then average tasks. Partial coverage is not directly comparable. On narrow screens, scroll the charts and tables sideways.</p>
 </details>
 <h2>Ranked agent configurations</h2>
-<div class="results-table-wrap"><table class="results-table snbench-ranked"><thead><tr><th>MODEL / CONFIG</th><th>ACCURACY (pass rate)</th><th>SPEED (s/task)</th><th>TOKENS (out/task)</th><th>COST (USD/task)</th><th>STEPS</th></tr></thead><tbody>
-<% agents.each_with_index do |entry, index| %><tr><td><span class="snbench-swatch" style="background:<%= snbench_tool_color(entry.key[1], tool_colors) %>"></span> <%= entry.label %> <span class="badge">agent</span><br><small>tasks <%= entry.key[5] %> · <%= entry.summary.attempted %>/34 tasks covered</small><% entry.runs.each do |run| %><p><%= link_to run.run_id, "/snbench/#{run.run_id}" %></p><% end %></td><td><%= number_to_percentage(entry.score, precision: 1) %> (n=<%= entry.summary.attempted %>)<br><%= entry.runs.sum { |r| r.snbench_attempts.size } %> attempts</td><td><%= entry.per_task_total(:seconds)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:output)&.round(1) || 'unavailable' %></td><td><%= entry.per_task_total(:cost_usd)&.round(6) || 'unavailable' %></td><td><%= entry.per_task_total(:turns)&.round(1) || 'unavailable' %></td></tr><% end %>
+<div class="results-table-wrap"><table class="results-table snbench-ranked" data-rank-table><thead><tr>
+  <th>Model &amp; tool</th>
+  <th class="num"><button type="button" class="check-sort" data-rank-sort="score" data-rank-dir="desc">Pass rate <span aria-hidden="true">↕</span></button></th>
+  <th class="num"><button type="button" class="check-sort" data-rank-sort="time" data-rank-dir="asc">Avg time <span aria-hidden="true">↕</span></button></th>
+  <th class="num"><button type="button" class="check-sort" data-rank-sort="totaltime" data-rank-dir="asc">Total time <span aria-hidden="true">↕</span></button></th>
+  <th class="num"><button type="button" class="check-sort" data-rank-sort="output" data-rank-dir="asc">Avg output <span aria-hidden="true">↕</span></button></th>
+  <th class="num"><button type="button" class="check-sort" data-rank-sort="cost" data-rank-dir="asc">Avg cost <span aria-hidden="true">↕</span></button></th>
+  <th class="num" title="Average agent turns per task"><button type="button" class="check-sort" data-rank-sort="turns" data-rank-dir="asc">Avg turns <span aria-hidden="true">↕</span></button></th>
+</tr></thead><tbody>
+<% agents.each do |entry| %>
+  <% sec = entry.per_task_total(:seconds) %>
+  <% total_sec = sec ? (sec * entry.summary.attempted) : 0 %>
+  <% total_label = if total_sec >= 3600 then "#{(total_sec / 3600).floor}h #{((total_sec % 3600) / 60).round}m" elsif total_sec >= 60 then "#{(total_sec / 60).floor}m #{(total_sec % 60).round}s" elsif total_sec.positive? then "#{total_sec.round}s" end %>
+  <% out = entry.per_task_total(:output) %>
+  <% cost = entry.per_task_total(:cost_usd) %>
+  <% turns = entry.per_task_total(:turns) %>
+  <% primary_run = entry.runs.first %>
+  <% tool = entry.key[1] %>
+  <% model = entry.key[2] %>
+  <% runner = entry.key[3] %>
+  <% logo = snbench_vendor_logo(model) %>
+  <tr data-score="<%= entry.score %>" data-time="<%= sec || '' %>" data-totaltime="<%= total_sec.positive? ? total_sec : '' %>" data-output="<%= out || '' %>" data-cost="<%= cost || '' %>" data-turns="<%= turns || '' %>">
+    <td>
+      <div class="snbench-model-cell">
+        <% if logo %><img src="<%= logo %>" alt="" width="15" height="15"><% end %>
+        <strong><%= link_to (model.present? ? snbench_model_label(model) : entry.label), "/snbench/#{primary_run.run_id}" %></strong>
+      </div>
+      <div class="snbench-model-meta small">
+        <% tool_logo = snbench_tool_logo(tool) %>
+        <span class="snbench-tool-pill"><span class="snbench-swatch" style="background:<%= snbench_tool_color(tool, tool_colors) %>"></span><% if tool_logo %><img src="<%= tool_logo %>" alt="" width="12" height="12"><% else %><span aria-hidden="true"><%= snbench_tool_icon(tool) %></span><% end %><%= tool %></span>
+        <% if runner.present? %><span><%= runner %></span><% end %>
+        <span><%= entry.summary.attempted %> tasks<% if entry.runs.size > 1 %> · <%= entry.runs.size %> runs<% end %></span>
+      </div>
+    </td>
+    <td class="num"><strong><%= number_to_percentage(entry.score, precision: 0) %></strong></td>
+    <td class="num"><%= sec ? (sec >= 60 ? "#{(sec / 60).floor}m #{(sec % 60).round}s" : "#{sec.round}s") : '—' %></td>
+    <td class="num"><%= total_label || '—' %></td>
+    <td class="num"><%= out ? (out >= 1000 ? "#{(out / 1000.0).round(1)}k" : out.round.to_s) : '—' %></td>
+    <td class="num"><%= cost ? (cost == 0 ? '$0' : (cost < 0.01 ? "#{(cost * 100).round(1)}¢" : "$#{format('%.2f', cost)}")) : '—' %></td>
+    <td class="num"><%= turns ? turns.round : '—' %></td>
+  </tr>
+<% end %>
 </tbody></table></div>
 <details class="snbench-note"><summary>How the ranked table is counted</summary><p>ACCURACY is the task-weighted attempt pass rate (PASS@1). SPEED is mean seconds, TOKENS mean output tokens, COST mean USD, and STEPS mean agent turns, all per task. Pick the matching tab above to chart any of them. No confidence interval is claimed. Oracle and nop controls appear below, never in this ranking.</p></details>
 <script>
@@ -56,5 +98,42 @@
     toggle.setAttribute('aria-pressed', String(on));
     document.querySelectorAll('.snbench-marker-labels').forEach(group => { group.style.display = on ? 'inline' : 'none'; });
   });
+
+  const swapBtn = document.querySelector('[data-swap-icons]');
+  swapBtn?.addEventListener('click', () => {
+    const swapped = swapBtn.getAttribute('aria-pressed') !== 'true';
+    swapBtn.setAttribute('aria-pressed', String(swapped));
+    document.querySelectorAll('.snbench-icon-primary').forEach(g => { g.style.display = swapped ? 'none' : 'inline'; });
+    document.querySelectorAll('.snbench-icon-swapped').forEach(g => { g.style.display = swapped ? 'inline' : 'none'; });
+  });
+
+  const table = document.querySelector('[data-rank-table]');
+  const tbody = table?.querySelector('tbody');
+  if (tbody) {
+    const filterButtons = Array.from(document.querySelectorAll('[data-rank-filter]'));
+    filterButtons.forEach(btn => btn.addEventListener('click', () => {
+      const kind = btn.dataset.rankFilter, val = btn.dataset.rankValue;
+      filterButtons.forEach(b => { b.classList.toggle('active', b === btn); b.setAttribute('aria-pressed', String(b === btn)); });
+      Array.from(tbody.rows).forEach(row => {
+        row.hidden = !(kind === 'all' || row.dataset[kind] === val);
+      });
+    }));
+    let activeKey = null, dir = 'desc';
+    table.querySelectorAll('[data-rank-sort]').forEach(btn => btn.addEventListener('click', () => {
+      const key = btn.dataset.rankSort;
+      dir = activeKey === key ? (dir === 'asc' ? 'desc' : 'asc') : (btn.dataset.rankDir || 'asc');
+      activeKey = key;
+      const rows = Array.from(tbody.rows);
+      rows.sort((a, b) => {
+        const av = a.dataset[key] === '' ? null : Number(a.dataset[key]);
+        const bv = b.dataset[key] === '' ? null : Number(b.dataset[key]);
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return dir === 'asc' ? av - bv : bv - av;
+      });
+      rows.forEach(r => tbody.appendChild(r));
+    }));
+  }
 })();
 </script>

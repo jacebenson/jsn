@@ -169,11 +169,35 @@
     <% end %>
     <circle cx="<%= marker[:x].round(1) %>" cy="<%= marker[:y].round(1) %>" r="<%= marker[:entry] == efficient ? 12.5 : 11.5 %>" fill="#ffffff" stroke="<%= color %>" stroke-width="<%= marker[:entry] == efficient ? 3.0 : 2.2 %>"/>
     <% logo = snbench_vendor_logo(marker[:model]) %>
-    <% if logo %>
-      <image href="<%= logo %>" x="<%= (marker[:x] - 6.5).round(1) %>" y="<%= (marker[:y] - 6.5).round(1) %>" width="13" height="13" preserveAspectRatio="xMidYMid meet"/>
-    <% else %>
-      <text x="<%= marker[:x].round(1) %>" y="<%= (marker[:y] + 3).round(1) %>" text-anchor="middle" font-size="8.5" font-weight="700" fill="<%= color %>"><%= snbench_model_badge(marker[:model]) %></text>
-    <% end %>
+    <% tool_logo = snbench_tool_logo(marker[:tool]) %>
+    <% tool_icon = snbench_tool_icon(marker[:tool]) %>
+    <% bx = (marker[:x] + 9.5).round(1); by = (marker[:y] - 9.5).round(1) %>
+    <g class="snbench-icon-primary">
+      <% if logo %>
+        <image href="<%= logo %>" x="<%= (marker[:x] - 6.5).round(1) %>" y="<%= (marker[:y] - 6.5).round(1) %>" width="13" height="13" preserveAspectRatio="xMidYMid meet"/>
+      <% else %>
+        <text x="<%= marker[:x].round(1) %>" y="<%= (marker[:y] + 3).round(1) %>" text-anchor="middle" font-size="8.5" font-weight="700" fill="<%= color %>"><%= snbench_model_badge(marker[:model]) %></text>
+      <% end %>
+      <circle cx="<%= bx %>" cy="<%= by %>" r="6" fill="#ffffff" stroke="<%= color %>" stroke-width="1.2"/>
+      <% if tool_logo %>
+        <image href="<%= tool_logo %>" x="<%= (bx - 4).round(1) %>" y="<%= (by - 4).round(1) %>" width="8" height="8" preserveAspectRatio="xMidYMid meet"/>
+      <% else %>
+        <text x="<%= bx %>" y="<%= (by + 3).round(1) %>" text-anchor="middle" font-size="7.5"><%= tool_icon %></text>
+      <% end %>
+    </g>
+    <g class="snbench-icon-swapped" display="none">
+      <% if tool_logo %>
+        <image href="<%= tool_logo %>" x="<%= (marker[:x] - 6.5).round(1) %>" y="<%= (marker[:y] - 6.5).round(1) %>" width="13" height="13" preserveAspectRatio="xMidYMid meet"/>
+      <% else %>
+        <text x="<%= marker[:x].round(1) %>" y="<%= (marker[:y] + 4).round(1) %>" text-anchor="middle" font-size="11"><%= tool_icon %></text>
+      <% end %>
+      <circle cx="<%= bx %>" cy="<%= by %>" r="6" fill="#ffffff" stroke="<%= color %>" stroke-width="1.2"/>
+      <% if logo %>
+        <image href="<%= logo %>" x="<%= (bx - 4).round(1) %>" y="<%= (by - 4).round(1) %>" width="8" height="8" preserveAspectRatio="xMidYMid meet"/>
+      <% else %>
+        <text x="<%= bx %>" y="<%= (by + 2.5).round(1) %>" text-anchor="middle" font-size="6.5" font-weight="700" fill="<%= color %>"><%= snbench_model_badge(marker[:model]) %></text>
+      <% end %>
+    </g>
   </g>
 <% end %>
 </svg>

@@ -22,6 +22,24 @@ module SnbenchHelper
     tool.to_s.split(/[ (]/, 2).first.to_s
   end
 
+  def snbench_tool_logo(tool)
+    key = tool.to_s.downcase
+    return '/assets/logos/rust.svg?v=1' if key.include?('rust') || key.start_with?('sn')
+    return '/assets/logos/curl.svg?v=1' if key.include?('curl')
+    return '/assets/logos/servicenow.svg?v=1' if key.include?('now-sdk') || key.include?('servicenow')
+    nil
+  end
+
+  def snbench_tool_icon(tool)
+    key = tool.to_s.downcase
+    return '⚡' if key.start_with?('jsn')
+    return '🦀' if key.start_with?('sn') || key.include?('rust')
+    return '🌐' if key.include?('curl')
+    return '🔌' if key.include?('mcp')
+    return '🟢' if key.include?('now-sdk') || key.include?('servicenow')
+    '🛠'
+  end
+
   # Vendor marks live in site/static/assets/logos and are served from
   # /assets/logos at runtime. Models without a mark fall back to a two-letter
   # badge rather than inventing one.

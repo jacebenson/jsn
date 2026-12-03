@@ -30,6 +30,7 @@ Rails.application.routes.draw do
   post '/api/acceptance/runs', to: 'acceptance_ingest#create'
   get '/site.css', to: 'pages#stylesheet'
   get '/guide.css', to: 'pages#guide_stylesheet'
+  get '/assets/logos/:file', to: 'pages#logo_asset', constraints: { file: /[a-z0-9_-]+\.svg/ }, format: false
   get '/docs-assets/marked.js', to: 'documentation#asset', defaults: { asset: 'marked' }
   get '/docs-assets/purify.js', to: 'documentation#asset', defaults: { asset: 'purify' }
   get '/docs-assets/markdown.js', to: 'documentation#asset', defaults: { asset: 'markdown' }

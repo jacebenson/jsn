@@ -83,12 +83,11 @@ class SnbenchTest < Minitest::Test
     assert_equal 34, rows.size
     assert_equal SnbenchCatalog.tasks.map { |t| t['id'] }, rows.map { |r| r['data-task-id'] }
     query = rows.find { |r| r['data-task-id'] == 'query-filtered' }
-    assert_includes query.text, '0/1 (0.0%) · partial'
-    assert_includes query.text, 'Mean USD 0.001009'
-    assert_includes query.text, 'mean seconds 44.7'
-    assert_includes query.text, '4727.0 / 364.0'
-    assert_equal '-', rows.find { |r| r['data-task-id'] == 'app-install' }.css('td').first.text.strip
-    assert_includes doc.at_css('tfoot').text, '0.0 / 1 tasks'
+    assert_includes query.text, '0/1 (0%)'
+    assert_includes query.text, '0.1¢'
+    assert_includes query.text, '45s'
+    assert_equal '—', rows.find { |r| r['data-task-id'] == 'app-install' }.css('td').first.text.strip
+    assert_includes doc.at_css('tfoot').text, '0.0/1'
     get '/snbench/2026-11-23-aamb'
     assert_includes last_response.body, '0 attempts · partial'
     assert_includes last_response.body, 'shell executions'
@@ -109,8 +108,8 @@ class SnbenchTest < Minitest::Test
       assert_equal 200, last_response.status
       doc = Nokogiri::HTML(last_response.body)
       assert_equal 1, doc.css('[data-chart-panel]:not([hidden]) [data-marker]').size
-      assert_equal ['MODEL / CONFIG', 'ACCURACY (pass rate)', 'SPEED (s/task)', 'TOKENS (out/task)', 'COST (USD/task)', 'STEPS'], doc.css('.snbench-ranked th').map(&:text)
-      assert_includes doc.at_css('.snbench-ranked').text, '(n=1)'
+      assert_equal ['Model & tool', 'Pass rate', 'Avg time', 'Total time', 'Avg output', 'Avg cost', 'Avg turns'], doc.css('.snbench-ranked th').map { |th| th.text.sub(/\s*↕\z/, '').strip }
+      assert_includes doc.at_css('.snbench-ranked').text, '1 tasks'
     end
   end
 
@@ -222,7 +221,7 @@ class SnbenchTest < Minitest::Test
 
     get '/snbench', models: ['openrouter/openai/gpt-6-luna']
     doc = Nokogiri::HTML(last_response.body)
-    assert_equal ['openrouter/openai/gpt-6-luna'], doc.css('.snbench-ranked tbody tr').map { |row| row.at_css('td').text[/openrouter[^ ]*/] }.compact.uniq
+    assert_equal ['gpt-6-luna'], doc.css('.snbench-ranked tbody tr').map { |row| row.at_css('td a').text.strip }
     assert_equal 1, doc.css('[data-chart-panel="cost_usd"] [data-marker]').size
 
     get '/snbench', model_filter: '1'
