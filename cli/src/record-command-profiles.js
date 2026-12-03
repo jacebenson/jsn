@@ -74,7 +74,7 @@ export default {
   cataloguipolicies: { table: 'catalog_ui_policy', aliases: ['cataloguipolicy', 'cup'], columns: ['short_description', 'catalog_item', 'variable_set', 'active', 'sys_scope'],
     identifierField: 'short_description', options: { singular: 'catalog UI policy', scopeValidation: true },
     relationships: { essential: [{ name: 'actions', table: 'catalog_ui_policy_action', foreignKey: 'ui_policy', limit: 100, orderBy: 'order',
-      columns: ['variable', 'visible', 'mandatory', 'disabled', 'cleared', 'value_action'] }] } },
+      columns: ['variable', 'catalog_variable', 'visible', 'mandatory', 'disabled', 'cleared', 'value_action'] }] } },
   tables: { table: 'sys_db_object', aliases: ['table', 't'], columns: ['name', 'label', 'super_class', 'create_access_controls'],
     options: { singular: 'table', scopeValidation: true, showFields: ['name', 'label', 'super_class', 'create_access_controls', 'sys_scope', 'sys_created_on', 'sys_updated_on', 'sys_created_by', 'sys_updated_by', 'is_extendable'] } },
   incidents: { table: 'incident', aliases: ['incident', 'inc'], columns: ['number', 'short_description', 'priority', 'state', 'assigned_to'], kind: 'ticket',
