@@ -6,7 +6,7 @@ function atLeast(artifact, [major, minor, patch]) {
   return actual[0] > major || actual[0] === major && (actual[1] > minor || actual[1] === minor && actual[2] >= patch);
 }
 
-function versioned(artifact, minimum) {
+function versioned(artifact = { kind: 'checkout' }, minimum) {
   // The unversioned checkout is the candidate, not a historical npm artifact.
   if (artifact?.kind === 'checkout') return true;
   return atLeast(artifact, minimum);
@@ -50,7 +50,7 @@ function withNoEssentialShow(scenario) {
   };
 }
 
-export function adaptCatalog(scenarios, artifact) {
+export function adaptCatalog(scenarios, artifact = { kind: 'checkout' }) {
   let changed = false;
   const adapted = scenarios.map(s => {
     if (retiredCompletion(artifact) && s.id === 'local.completion') {
