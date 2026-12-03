@@ -28,6 +28,10 @@ async function create({ format = FormatJSON, verbose = true, get, fail = false, 
   if (get) output.setJqFilter(get);
   const record = { sys_id: 'created', ...payload };
   const sdk = new Proxy({}, { get(_target, method) {
+    // The unknown-field advisory reads the table dictionary before a write, so
+    // it answers "metadata not visible" here and makes no claim. These tests
+    // are about guidance output: the write itself must stay a single create.
+    if (method === 'list' || method === 'listStrict') return async () => [];
     return async (...args) => {
       calls.push([method, ...args]);
       assert.equal(method, 'create', 'guidance must not make extra SDK calls');
