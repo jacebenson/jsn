@@ -1337,6 +1337,15 @@ definition-management behavior.
 
 See the [Service Catalog API reference](https://www.servicenow.com/docs/r/api-reference/rest-apis/c_ServiceCatalogAPI.html).
 
+### Catalog client scripts
+
+`jsn catalogscripts create` and `update` take named flags: `--item` or
+`--variable-set`, `--type`, `--variable` (onChange only), `--ui-type` and
+`--script-file`. `--variable` resolves the name on the item, its attached
+variable sets, or the set, and stores `IO:<sys_id>`. Because the Table API drops
+that field, a write that sets it goes through a background script and the row is
+read back; a field that did not land exits 1.
+
 ### Viewing service and HR cases
 
 `jsn cases list`, `jsn cases show <number>` and `jsn cases search "<text>"` read

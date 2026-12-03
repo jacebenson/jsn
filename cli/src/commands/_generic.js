@@ -117,12 +117,12 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
   };
   // A named flag sets one field; one with a reference table takes a name or sys_id and writes the raw sys_id.
   const fieldFlags = Object.entries(opts.fieldFlags || {});
-  const withFieldFlags = y => fieldFlags.reduce((y, [flag, { field: _field, reference: _reference, ...spec }]) => y.option(flag, spec), y);
+  const withFieldFlags = y => fieldFlags.reduce((y, [flag, { field: _field, reference: _reference, matchField: _matchField, ...spec }]) => y.option(flag, spec), y);
   const writePayload = async (argv, app) => {
     const data = buildRecordPayload(argv, { required: !fieldFlags.length });
-    for (const [flag, { field, reference }] of fieldFlags) {
+    for (const [flag, { field, reference, matchField = 'name' }] of fieldFlags) {
       if (argv[flag] === undefined) continue;
-      data[field] = reference ? await resolveSysId(app.sdk, { table: reference, identifier: argv[flag], matchField: 'name', displayValue: 'false', partial: false, resource: reference }) : argv[flag];
+      data[field] = reference ? await resolveSysId(app.sdk, { table: reference, identifier: argv[flag], matchField, displayValue: 'false', partial: false, resource: reference }) : argv[flag];
     }
     if (fieldFlags.length && !Object.keys(data).length) throw new Error(`Provide fields with ${fieldFlags.map(([flag]) => `--${flag}`).join(', ')}, -f name=value, or a JSON payload with --data/--data-file/--data-stdin`);
     return data;
@@ -319,6 +319,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const recordData = await writePayload(argv, app);
             await opts.validatePayload?.(recordData, app);
             await writeUnknownFieldWarnings(app, table, recordData);
+            if (opts.update) return opts.update(argv, app, recordData, record);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
             app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });
