@@ -2,8 +2,6 @@
 title: Compare plugins and Store applications
 ---
 
-# Compare plugins and Store applications
-
 Use one command to report how to align the target instance to the source baseline:
 
 ```sh

@@ -4,6 +4,12 @@
       <p class="eyebrow">SERVICENOW CHANGES. READY TO SHIP.</p>
       <h1>It works.<br><em>Now make it shippable.</em></h1>
       <p class="intro-lead">A CLI for ServiceNow that fits the way your team already ships. Run one real change, from the first command to a completed update set.</p>
+      <ul class="intro-facts">
+        <li>Zero ServiceNow plugin or server install required</li>
+        <li>Offline ServiceNow docs search before you connect an instance</li>
+        <li>Update-set and application-scope aware by default</li>
+        <li>Built for humans (TTY) and AI agents (structured JSON)</li>
+      </ul>
       <div class="intro-actions">
         <a class="button" href="/docs/install/">Install JSN <span aria-hidden="true">→</span></a>
         <a class="quiet-link" href="#introduction">See how it works ↓</a>
@@ -25,6 +31,77 @@
       <p><span class="prompt">$</span> jsn records list --table incident --limit 2</p>
       <p class="terminal-comment">INC0010001 In progress Printer offline<br>INC0010002 New Network drive access</p>
       <p class="terminal-bottom"><span>FOUR COMMANDS</span><span>ABOUT A MINUTE</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="shell status-strip" aria-label="Release and verification status">
+  <div class="status-strip-inner">
+    <div class="status-item">
+      <span class="eyebrow">LATEST RELEASE</span>
+      <strong><%= @cli_version ? "v#{@cli_version}" : "npm @jacebenson/jsn" %></strong>
+      <a href="https://github.com/jacebenson/jsn/releases">Release notes ↗</a>
+    </div>
+    <div class="status-item">
+      <span class="eyebrow">PUBLIC ACCEPTANCE RUN</span>
+      <% if @latest_acceptance %>
+        <% verdict = @latest_acceptance.selected_verdict %>
+        <span class="badge <%= verdict == 'passed' ? 'pass' : (verdict == 'failed' ? 'fail' : 'block') %>"><%= verdict.capitalize %></span>
+        <span class="small"><%= @latest_acceptance.passed %> passed · <%= @latest_acceptance.received_at&.strftime('%Y-%m-%d') %></span>
+      <% else %>
+        <strong>Checked every release</strong>
+      <% end %>
+      <a href="/results">View ledger →</a>
+    </div>
+    <div class="status-item">
+      <span class="eyebrow">ENGINEERING RIGOR</span>
+      <strong>Safety guards &amp; dry-runs</strong>
+      <a href="/docs/safety/">How JSN stays safe →</a>
+    </div>
+  </div>
+</section>
+
+<section class="shell common-links" aria-label="Common links">
+  <div class="common-links-head">
+    <p class="eyebrow">COMMON LINKS</p>
+    <p class="small">Jump straight to reference docs, boundaries, and project status.</p>
+  </div>
+  <div class="common-links-grid">
+    <div>
+      <h3>Core &amp; Overview</h3>
+      <ul>
+        <li><a href="/docs/install/">Install JSN</a></li>
+        <li><a href="/docs/setup/">Setup &amp; Auth</a></li>
+        <li><a href="/docs/when-to-use/">When to use JSN</a></li>
+        <li><a href="/docs/quirks/">Quirks &amp; Gotchas</a></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Daily Workflows</h3>
+      <ul>
+        <li><a href="/docs/updatesets/">Update Sets</a></li>
+        <li><a href="/docs/records/">Records &amp; Queries</a></li>
+        <li><a href="/docs/flows/">Flows</a></li>
+        <li><a href="/docs/agents/">AI Agents &amp; Skills</a></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Reference</h3>
+      <ul>
+        <li><a href="/docs/cli-guide/">CLI Guide</a></li>
+        <li><a href="/docs/output/">Output &amp; JSON</a></li>
+        <li><a href="/docs/safety/">Safety &amp; Guards</a></li>
+        <li><a href="/documentation">ServiceNow Docs Search</a></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Project &amp; Proof</h3>
+      <ul>
+        <li><a href="/results">Acceptance Results</a></li>
+        <li><a href="/snbench">SNBench</a></li>
+        <li><a href="https://github.com/jacebenson/jsn/releases">Releases ↗</a></li>
+        <li><a href="https://github.com/jacebenson/jsn/issues">Bugs &amp; Issues ↗</a></li>
+      </ul>
     </div>
   </div>
 </section>
