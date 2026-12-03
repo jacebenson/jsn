@@ -195,6 +195,7 @@ unchanged. Read-only.
 ## Group membership
 
 ```sh
+jsn groups show "Service Desk"                     # the group, its members and its roles
 jsn groupmembers list --query "group.name=Service Desk"
 jsn groupmembers add --group "Service Desk" --user abel.tuter,beth.anglin    # preview
 jsn groupmembers add --group "Service Desk" --user abel.tuter --yes
@@ -216,6 +217,12 @@ Child groups inherit a group's roles, so `grouproles add` previews the groups
 under the group and how many visible members of that tree would get the role;
 `--yes` writes the one `sys_group_has_role` row and reads it back, exiting 1 when
 the row is not there. A name two groups share is refused.
+
+`groups show` reads the group's first 100 `sys_user_grmember` and
+`sys_group_has_role` rows by its raw sys_id and prints them under the record;
+row ACLs can hide rows, so an empty list does not prove the group has none.
+`--no-essential` skips both reads.
+
 ```sh
 jsn customizations revert --scope sn_hr_core
 jsn customizations revert --scope sn_hr_core --confirm <token>
