@@ -121,6 +121,7 @@ const deferredFamilies = {
   uiactions: profileFamily("uiactions", "./commands/_simple.js", "uiActionsCmd"),
   tables: profileFamily("tables", "./commands/_simple.js", "tablesCmd", {
     mutationSubcommands: AUDIT_MUTATION_PATHS,
+    mutationReadOnlyFlags: { create: ["dry-run"] },
   }),
   sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd"),
   spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create"] }),

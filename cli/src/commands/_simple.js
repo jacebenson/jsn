@@ -5,6 +5,7 @@ import { businessRuleWarnings } from '../business-rule-warnings.js';
 import { currentTestingGuidance } from '../preferences.js';
 import { withTableBehavior } from './table-behavior.js';
 import { withTableAudit } from './table-audit.js';
+import { tableCreateHooks } from '../table-create.js';
 import { withPrivilegeRequests } from './privilege-requests.js';
 import { withFixScriptRun } from './fixscript-run.js';
 import { withScheduledJobHealth } from './scheduled-job-health.js';
@@ -97,6 +98,7 @@ export const uiActionsCmd = (wrap) => buildProfileCommand('uiactions', wrap, inh
 // was dead code shadowing nothing. Deleted; the re-export is the behavior.
 
 export const tablesCmd = (wrap) => withTableAudit(withTableBehavior(buildProfileCommand('tables', wrap, {
+  ...tableCreateHooks,
   async onShow(record, app) {
     const tableName = getStringField(record, 'name');
     const [count, extChain] = await Promise.all([

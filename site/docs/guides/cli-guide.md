@@ -320,6 +320,7 @@ jsn rules list --table incident                # Rules on incident and the table
 jsn rules create --data-file rule.json         # Warns when an after rule never saves current or a script only declares functions
 jsn tables audit incident --field work_notes,priority # Audited or not, and why, for each (read-only)
 jsn tables audit exclude x_case priority       # Preview; --yes writes no_audit and re-reads the status
+jsn tables create -f name=u_kit --extends task --column u_size:integer:Size --dry-run # A table and its columns; without --dry-run writes and reads each back
 jsn restmessage logs "Payroll API" --status 5xx  # Recent outbound calls, newest first; credentials redacted
 jsn scheduledjobs health                       # Overdue, erroring and stuck triggers (read-only)
 jsn scheduledjobs why "Nightly sync"           # Why one job did not run (read-only)

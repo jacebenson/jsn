@@ -175,6 +175,25 @@ inherited list). Choice rows have no update name of their own: a change is
 captured through the set, whose update name is `sys_choice_<table>_<element>`,
 and the result names that set, its update name and the update set.
 
+## Create a table with its columns
+
+```sh
+jsn tables create -f name=u_asset_check -f label="Asset check" --extends task --column u_serial:string:Serial --dry-run
+jsn tables create -f name=u_asset_check -f label="Asset check" --column u_serial:string:Serial --expect-scope global --expect-update-set "My set"
+jsn tables create --data-file table.json --expect-scope x_acme_app --expect-update-set "My set"
+```
+
+Each `--column name:type[:label]` becomes a `sys_dictionary` row. A reference,
+choices or other dictionary fields go in a `columns` array in `--data` or
+`--data-file`, for example
+`{"name":"u_demo","columns":[{"name":"u_status","type":"choice","choices":["new","done"]},{"name":"u_owner","type":"reference","reference":"sys_user"}]}`;
+each choice becomes a `sys_choice` row. Before the first write jsn checks the
+names, that the table is new, that the parent is extendable, and that each type
+and referenced table exists; with the capture context verified, the name must
+carry the selected scope's prefix (`u_` in global). Inserts stop at the first
+failure, every record made is read back and listed, and a failure or a
+difference exits 1. `--dry-run` makes the checks and writes nothing.
+
 ## Record version history
 
 ```sh
