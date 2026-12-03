@@ -1,0 +1,122 @@
+// Named flags for `jsn catalogscripts create` and `update`, and the write behind them.
+//
+// The Table API drops cat_variable on a catalog_script_client insert or update
+// (it comes back empty), while a server-side GlideRecord write keeps it. So a
+// write that sets cat_variable goes through one background script, and the row
+// is read back; any field that did not land exits 1. Every other write stays on
+// the Table API, as the generic create and update do.
+
+import fs from 'node:fs';
+import { errUsage } from './errors.js';
+import { createRecord, updateRecord } from './records-engine.js';
+import { invalidateAfterMutation } from './query-validate.js';
+
+const TABLE = 'catalog_script_client';
+export const RESULT_MARKER = 'JSN_CATALOG_SCRIPT_RESULT:';
+const NOTHING = 'Nothing was written.';
+const UI_TYPES = { all: '10', desktop: '0', mobile: '1' };
+const raw = value => value && typeof value === 'object' ? String(value.value ?? '') : String(value ?? '');
+const lines = value => value.replace(/\r\n/g, '\n');
+
+export const catalogScriptFlags = {
+  name: { field: 'name', type: 'string', describe: 'Script name' },
+  item: { field: 'cat_item', reference: 'sc_cat_item', type: 'string', describe: 'Catalog item (name or sys_id); sets Applies to: A Catalog Item' },
+  'variable-set': { field: 'variable_set', reference: 'item_option_new_set', matchField: 'internal_name', type: 'string', describe: 'Variable set (internal name or sys_id); sets Applies to: A Variable Set' },
+  type: { field: 'type', type: 'string', choices: ['onLoad', 'onChange', 'onSubmit'], describe: 'When the script runs' },
+  variable: { field: 'cat_variable', type: 'string', describe: 'onChange only: the variable name on the item (or its variable sets) or on the set; stored as IO:<sys_id>' },
+  'ui-type': { field: 'ui_type', type: 'string', choices: Object.keys(UI_TYPES), describe: 'UI type: all, desktop or mobile (stored 10, 0, 1)' },
+  'script-file': { field: 'script', type: 'string', describe: 'Read the script from a file' },
+};
+
+export const catalogScriptHelp = '--variable writes through a background script, since the Table API drops cat_variable, then reads the row back and exits 1 if any field did not land.';
+
+async function resolveVariable(sdk, name, { item, set }, label) {
+  if (!/^[A-Za-z0-9_]+$/.test(name)) throw errUsage(`--variable takes a variable name (letters, digits, _). ${NOTHING}`);
+  let sets = [];
+  if (item) {
+    const links = await sdk.listStrict('io_set_item', new URLSearchParams({ sysparm_query: `sc_cat_item=${item}`, sysparm_fields: 'variable_set', sysparm_limit: '100', sysparm_display_value: 'false' }));
+    sets = links.map(link => raw(link.variable_set)).filter(Boolean);
+  }
+  const query = item ? `name=${name}^cat_item=${item}${sets.length ? `^ORvariable_setIN${sets.join(',')}` : ''}` : `name=${name}^variable_set=${set}`;
+  const rows = (await sdk.listStrict('item_option_new', new URLSearchParams({ sysparm_query: query, sysparm_fields: 'sys_id,name,cat_item,variable_set', sysparm_limit: '3', sysparm_display_value: 'false' })))
+    .filter(row => raw(row.name) === name && (item ? raw(row.cat_item) === item || sets.includes(raw(row.variable_set)) : raw(row.variable_set) === set));
+  if (!rows.length) throw errUsage(`No variable named ${name} on ${label}${item ? ' or its variable sets' : ''}. ${NOTHING}`);
+  if (rows.length > 1) throw errUsage(`${rows.length} variables named ${name} on ${label}: ${rows.map(row => raw(row.sys_id)).join(', ')}. ${NOTHING}`);
+  return `IO:${raw(rows[0].sys_id)}`;
+}
+
+// Turns the flag values into stored values. Reads only; throws before any write.
+async function prepare(argv, app, data, existing = {}) {
+  if (argv.item !== undefined && argv['variable-set'] !== undefined) throw errUsage(`Give --item or --variable-set, not both. ${NOTHING}`);
+  if (argv.item !== undefined) Object.assign(data, { applies_to: 'item', variable_set: '' });
+  if (argv['variable-set'] !== undefined) Object.assign(data, { applies_to: 'set', cat_item: '' });
+  if (argv['ui-type'] !== undefined) data.ui_type = UI_TYPES[argv['ui-type']];
+  if (argv['script-file'] !== undefined) {
+    try { data.script = fs.readFileSync(argv['script-file'], 'utf8'); }
+    catch (error) { throw errUsage(`--script-file: cannot read ${argv['script-file']} (${error.code || error.message}). ${NOTHING}`); }
+  }
+  if (argv.variable !== undefined) {
+    const type = data.type ?? raw(existing.type);
+    if (type !== 'onChange') throw errUsage(`--variable is for onChange scripts; this one is ${type || 'without a type'}. Add --type onChange. ${NOTHING}`);
+    const field = key => data[key] ?? raw(existing[key]);
+    const target = field('applies_to') === 'set' ? { set: field('variable_set') } : { item: field('cat_item') };
+    if (!target.item && !target.set) throw errUsage(`--variable needs --item or --variable-set. ${NOTHING}`);
+    const label = (target.item ? argv.item : argv['variable-set']) ?? target.item ?? target.set;
+    data.cat_variable = await resolveVariable(app.sdk, argv.variable, target, label);
+  }
+  return data;
+}
+
+function parseResult(output) {
+  const line = String(output ?? '').split(/\r?\n/).find(item => item.includes(RESULT_MARKER));
+  let parsed;
+  try { parsed = line && JSON.parse(line.slice(line.indexOf(RESULT_MARKER) + RESULT_MARKER.length)); } catch { parsed = null; }
+  if (!parsed || typeof parsed.sys_id !== 'string') throw new Error(`The background script returned no readable ${RESULT_MARKER} line, so the outcome is unknown; check ${TABLE} before running this again.`);
+  return parsed;
+}
+
+export function buildWriteScript(plan) {
+  const data = JSON.stringify(plan).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return `(function() {
+var plan = ${data};
+var out = { sys_id: '', error: '' };
+try {
+  var gr = new GlideRecord(plan.table);
+  if (plan.sys_id) { if (!gr.get(plan.sys_id)) out.error = 'no ' + plan.table + ' row ' + plan.sys_id; } else gr.initialize();
+  if (!out.error) {
+    for (var k in plan.fields) gr.setValue(k, plan.fields[k]);
+    out.sys_id = String((plan.sys_id ? gr.update() : gr.insert()) || '');
+    if (!out.sys_id) out.error = String(gr.getLastErrorMessage() || 'the write returned no sys_id');
+  }
+} catch (e) { out.error = String(e); }
+gs.print('${RESULT_MARKER}' + JSON.stringify(out));
+})();`;
+}
+
+async function serverWrite(app, sysId, fields) {
+  const made = parseResult(await app.sdk.executeScript(buildWriteScript({ table: TABLE, sys_id: sysId, fields }), app.mutationContext?.application_id || 'global'));
+  if (made.error) throw new Error(`The instance refused the write: ${made.error}`);
+  const [row = {}] = await app.sdk.listStrict(TABLE, new URLSearchParams({ sysparm_query: `sys_id=${made.sys_id}`, sysparm_fields: ['sys_id', ...Object.keys(fields)].join(','), sysparm_limit: '1', sysparm_display_value: 'false' }));
+  const mismatches = Object.entries(fields).filter(([key, value]) => lines(raw(row[key])) !== lines(String(value))).map(([field, sent]) => ({ field, sent, stored: row[field] ?? null }));
+  if (mismatches.length) process.exitCode = 1;
+  return { ...row, sys_id: made.sys_id, verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}) };
+}
+
+function finish(app, record, verb, id) {
+  invalidateAfterMutation(app, TABLE);
+  const bad = record.mismatches?.map(m => m.field).join(', ');
+  app.ok(record, { summary: bad ? `${verb} catalog script ${id}, but the read-back differs on ${bad}` : `${verb} catalog script ${id}` });
+}
+
+export async function createCatalogScript(argv, app, data) {
+  await prepare(argv, app, data);
+  const record = 'cat_variable' in data ? await serverWrite(app, '', data) : await createRecord(app.sdk, { table: TABLE, data });
+  finish(app, record, 'Created', data.name || raw(record.sys_id));
+}
+
+export async function updateCatalogScript(argv, app, data, existing) {
+  await prepare(argv, app, data, existing);
+  const sysId = raw(existing.sys_id);
+  const record = 'cat_variable' in data ? await serverWrite(app, sysId, data) : await updateRecord(app.sdk, { table: TABLE, record: { sys_id: sysId }, data });
+  finish(app, record, 'Updated', argv.identifier);
+}
