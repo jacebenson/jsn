@@ -597,6 +597,67 @@ not the entire operation. Platform payload/processing limits can still leave
 items unserviced; batching does not promise parallel transactions or atomicity.
 Successful earlier chunks may have been read if a later aggregate request fails.
 
+## Writing a field the Table API drops
+
+The Table API answers success and silently omits a field it will not write. Two
+conditions cause it: the field's write ACL denies the caller, and a choice field
+rejects the value. Neither returns an error, so the record is created or updated
+with that field empty.
+
+`catalog_ui_policy_action` hits both. `ui_policy` carries deny create and write
+field ACLs (`admin_overrides` off, granted to a role nobody holds), inherited
+from `sys_ui_policy_action`. `catalog_variable` is a choice field whose choice
+list is empty, so every `IO:<sys_id>` value is discarded and replaced with the
+field default. Assigning `ui_policy` from `jsn records create` or `update`
+therefore produces an orphan action with a blank policy, and the UI policy never
+evaluates in Service Portal.
+
+Both fields land when the record is written through the instance's XML import,
+the servlet behind the UI's Import XML:
+
+```bash
+jsn records create --table catalog_ui_policy_action --write-mode metadata --yes \
+  --data '{"ui_policy":"<policy_sys_id>","catalog_item":"<item_sys_id>",
+           "catalog_variable":"IO:<variable_sys_id>","mandatory":"true","visible":"true"}'
+```
+
+`--write-mode metadata` builds a one-record unload document, parses it back and
+requires every supplied value to read exactly as sent, then uploads it through
+the same transport as `jsn records import`. `update` sends only the fields you
+supply and merges them into the existing record.
+
+- `--yes` confirms the write. The import runs in system context and skips
+  business rules, so it is never sent on a bare flag.
+- The read-back is the evidence: jsn re-reads the record after the import. The
+  instance answers success even when it loads nothing, so an import that the
+  re-read cannot find, or an upload that failed without the supplied values
+  landing, fails the command. A value that landed differently is a warning;
+  `--strict` is what turns any mismatch into a nonzero exit, in either mode.
+- The import writes in system context and skips business rules, so a field a
+  before-rule normally derives is not derived here. Values you send are the
+  values that land.
+- It needs the admin role and a UI session; without them the command fails
+  before uploading anything.
+- Requires an update set like any other customization write (`--expect-scope`
+  and `--expect-update-set` when not interactive).
+
+Table mode stays the default and still reports a dropped field:
+
+```
+⚠ field "ui_policy" was not persisted (sent: "...", got: "")
+⚠ catalog_ui_policy_action: the Table API does not write 2 of these field(s).
+  Repair this record with: jsn records update --table catalog_ui_policy_action
+  --sys-id <the id just created> --write-mode metadata (the write goes through
+  the instance's XML import; no eval).
+```
+
+The advice after a create is an `update` of the record that create just made.
+Repeating the create would allocate a second identity and leave the first one
+half-built.
+
+`--strict` keeps exiting nonzero on any field the write-back check does not
+find, in either mode.
+
 ## Encoded-query validation
 
 User-supplied encoded `--query` values on table-resolvable public commands,
