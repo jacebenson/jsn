@@ -74,6 +74,7 @@ for (const method of ['basic', 'browser']) test(`real ${method} setup terminal s
     env: { ...BASE_ENV, ...fakeKeyringEnv(directory), XDG_CONFIG_HOME: directory, JSN_DATA_HOME: directory, XDG_CACHE_HOME: directory, TERM: 'xterm-256color', ...(method === 'browser' ? { NODE_OPTIONS: `--import=${pathToFileURL(path.resolve('test/support/setup-browser-fixture.js')).href}` } : {}) },
     columns: 120, timeout: 20,
     steps: [
+      { wait: 'How will AI use this connection? (0rwx.com)', send: '\r' },
       { wait: 'ServiceNow instance name or URL:', send: instance + '\r' },
       { wait: 'Profile name:', send: 'fixture\r' },
       { wait: 'Authentication method:', send: method === 'basic' ? '\x1b[B\x1b[B\r' : '\r' },
