@@ -19,7 +19,7 @@ import {
 } from '../src/auth/credential-store.js';
 
 function withTempConfig(fn) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-cred-store-'));
+  const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'jsn-cred-store-'));
   const prevXdg = process.env.XDG_CONFIG_HOME;
   const prevAppData = process.env.APPDATA;
   process.env.XDG_CONFIG_HOME = tmp;

@@ -45,12 +45,12 @@ function validate(w) {
     'Windows native credential manager lane must be present in ci.jobs.cli',
   );
   assert.match(commands(ci.jobs.cli), /npm test -- --test-shard=\$\{\{ matrix\.shard \}\}/);
-  assert.match(commands(ci.jobs.cli), /node --test test\/windows-credential-native\.test\.js/);
+  assert.match(commands(ci.jobs.cli), /node --test test\/credential-store\.test\.js/);
   // The Keychain backend (#571) can only be verified against a real
   // /usr/bin/security, so macOS gets a scoped job rather than the full suite,
   // which is not macOS-clean yet. The repository is public: the runner is free.
   assert.equal(ci.jobs['macos-keychain']['runs-on'], 'macos-latest');
-  assert.match(commands(ci.jobs['macos-keychain']), /node .*--test test\/macos-keychain\.test\.js/);
+  assert.match(commands(ci.jobs['macos-keychain']), /node .*--test test\/credential-store\.test\.js/);
   assert.equal(ci.jobs.site.uses, './.github/workflows/docs-site.yml');
   assert.equal(ci.jobs.site.needs, 'changes');
   assert.equal(ci.jobs.site.if, "needs.changes.outputs.site == 'true'");
