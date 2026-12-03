@@ -91,6 +91,9 @@ async function readCounts(sdk, query) {
   }
 }
 
+/** Distinct users holding a role by any path, from the Stats API; null with an error when it cannot say. */
+export const countRoleHolders = (sdk, roleSysId) => readCounts(sdk, holderQuery(roleSysId, false));
+
 async function loadBySysId(sdk, table, ids, fields) {
   const found = new Map();
   const unique = [...new Set(ids.filter(Boolean))];

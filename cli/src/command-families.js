@@ -127,7 +127,7 @@ const deferredFamilies = {
   uipages: profileFamily("uipages", "./commands/_simple.js", "uiPagesCmd"),
   appmenu: profileFamily("appmenu", "./commands/_simple.js", "appMenuCmd"),
   acls: profileFamily("acls", "./commands/_simple.js", "aclsCmd"),
-  roles: profileFamily("roles", "./commands/roles.js", "rolesCmd"),
+  roles: profileFamily("roles", "./commands/roles.js", "rolesCmd", { mutationSubcommands: ["add-contained", "remove-contained"], operations: { "add-contained": "create", "remove-contained": "delete" } }),
   usercriteria: profileFamily("usercriteria", "./commands/_simple.js", "usercriteriaCmd", { noImpersonateSubcommands: ["check"] }),
   properties: profileFamily("properties", "./commands/_simple.js", "propertiesCmd"),
   relationships: profileFamily("relationships", "./commands/_simple.js", "relationshipsCmd"),

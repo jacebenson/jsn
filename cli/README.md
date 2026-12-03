@@ -50,6 +50,29 @@ denied or malformed reply is an error, never an empty answer.
 from `sys_user_role_contains` on the role's raw sys_id (first 100, with
 `has_more`). Nested contains are not expanded; `--no-essential` skips the read.
 
+```sh
+jsn roles create --name x_app.editor --description "Edits app records" --grantable --assignable-by admin
+jsn roles update x_app.editor --elevated-privilege --no-can-delegate
+```
+
+`roles create` and `roles update` take `--name`, `--description`,
+`--elevated-privilege`, `--grantable`, `--can-delegate` and `--assignable-by`
+beside `-f` and `--data`; a flag not given is not sent. `--assignable-by` takes a
+role name or sys_id and writes its raw sys_id, refusing before the write when no
+role matches.
+
+```sh
+jsn roles add-contained x_acme.manager x_acme.user          # preview
+jsn roles add-contained x_acme.manager x_acme.user --yes
+jsn roles remove-contained x_acme.manager x_acme.user --yes
+```
+
+`add-contained` writes the one `sys_user_role_contains` row that makes the first
+role contain the second, and `remove-contained` deletes it. Without `--yes` each
+previews how many users hold the first role and so gain or lose the second. Both
+refuse a role containing itself, a link that is already there or not there, and
+exit nonzero unless the read-back agrees.
+
 ## Why a user cannot sign in
 
 ```sh
