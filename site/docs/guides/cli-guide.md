@@ -324,6 +324,8 @@ jsn tables create -f name=u_kit --extends task --column u_size:integer:Size --dr
 jsn restmessage logs "Payroll API" --status 5xx  # Recent outbound calls, newest first; credentials redacted
 jsn scheduledjobs health                       # Overdue, erroring and stuck triggers (read-only)
 jsn scheduledjobs why "Nightly sync"           # Why one job did not run (read-only)
+jsn schedules entries list "8-5 weekdays"      # Entries with times in the schedule's own time zone
+jsn schedules entries add "Berlin support" --name "Weekdays" --start "2026-12-07 09:00" --end "2026-12-07 17:00" --repeat weekdays  # Wall clock in the schedule's zone
 jsn updatesets set "My Feature"
 
 # Generic table access

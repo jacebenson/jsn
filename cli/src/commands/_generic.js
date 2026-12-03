@@ -284,6 +284,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           },
           handler: wrap(async (argv, app) => {
             const recordData = await writePayload(argv, app);
+            await opts.validatePayload?.(recordData, app);
             if (opts.create) return opts.create(argv, app, recordData);
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
@@ -314,6 +315,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
             const sysID = unwrapSysId(record);
             const recordData = await writePayload(argv, app);
+            await opts.validatePayload?.(recordData, app);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
             app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });

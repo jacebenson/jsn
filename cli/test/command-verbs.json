@@ -249,6 +249,9 @@
     "enable": {
       "why": "audit enable is the state-changing counterpart of the audit read; list/show only read saved evidence, and update would hide which table attribute changes."
     },
+    "entries": {
+      "why": "schedules entries groups a schedule's cmn_schedule_span rows, which the platform's form calls schedule entries; spans names the table rather than what people see, and list or show on schedules would read the schedule itself rather than its entries."
+    },
     "exclude": {
       "why": "audit exclude stops auditing one field; update writes a record payload, while this edits a dictionary attribute and needs its own path to be refused on read-only profiles."
     },
@@ -357,7 +360,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 529,
+    "total": 538,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -429,6 +432,7 @@
       "rules": 5,
       "scan": 22,
       "scheduledjobs": 7,
+      "schedules": 9,
       "scopes": 4,
       "scrapi": 5,
       "scriptactions": 5,
