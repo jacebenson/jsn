@@ -1,10 +1,11 @@
 import { SaxesParser } from 'saxes';
 import { deliverySummary, describeNotification, listNotificationBodies, notificationTrigger } from '../notifications.js';
-import { confirmAction, quoteShellArg } from '../helpers.js';
+import { confirmAction, quoteShellArg, verifyWriteBack } from '../helpers.js';
 import { errAPI, errUsage } from '../errors.js';
-import { displayValue, recordListParams } from '../records-engine.js';
+import { createRecord, displayValue, recordListParams } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
-import { queryDiagnostics, validateReadQuery } from '../query-validate.js';
+import { assertWriteQuery, invalidateAfterMutation, queryDiagnostics, validateReadQuery } from '../query-validate.js';
+import { readTableMetadata, resolveField } from '../query-metadata.js';
 
 const TABLE = 'sysevent_email_action';
 
@@ -542,6 +543,114 @@ async function finishCount(sdk, table, query, entry) {
   }
 }
 
+// ── create ─────────────────────────────────────────────────────────────────
+
+const RECIPIENT_TABLES = ['sys_user', 'sys_user_group'];
+const csv = value => value === undefined ? [] : String(value).split(',').map(item => item.trim()).filter(Boolean);
+
+// Every check reads; nothing is written until all of them pass.
+async function planCreate(app, argv) {
+  const name = String(argv.name ?? '').trim();
+  if (!name) throw errUsage('A nonempty notification name is required.');
+  const table = requireTable(argv.table);
+  const on = csv(argv.on);
+  if (Boolean(argv.event) === Boolean(on.length)) throw errUsage('Give exactly one trigger: --event or --on. --event names a registered event; --on takes insert, update or insert,update.');
+  if (on.some(action => !['insert', 'update'].includes(action))) throw errUsage('--on takes insert, update or insert,update.');
+  const fields = csv(argv.fields), users = csv(argv.users), groups = csv(argv.groups);
+  if (!fields.length && !users.length && !groups.length) throw errUsage('Give at least one recipient: --users, --groups or --fields.');
+  if (fields.some(field => field.includes('.'))) throw errUsage('--fields takes fields of the table itself; dot-walked recipient fields are not supported.');
+  if (argv.template !== undefined && (argv.subject !== undefined || argv.body !== undefined)) throw errUsage('Use --template, or --subject with --body, not both.');
+  if (argv.template === undefined && (!String(argv.subject ?? '').trim() || !String(argv.body ?? '').trim())) throw errUsage('Give --subject and --body, or --template <name|sys_id>.');
+
+  const metadata = await readTableMetadata(app.sdk, table);
+  if (metadata.state !== 'observed') throw errUsage(`Cannot verify table ${table}: ${metadata.reason || metadata.state}. Nothing was written.`);
+  const inHierarchy = owner => !owner || metadata.hierarchy.includes(owner);
+  for (const field of fields) {
+    const found = resolveField(metadata, table, field);
+    if (!found) throw errUsage(`${table} has no field ${field}.`);
+    if (found.type !== 'email' && !(['reference', 'glide_list'].includes(found.type) && RECIPIENT_TABLES.includes(found.reference))) {
+      throw errUsage(`${table}.${field} cannot hold a recipient: use a reference or list field to sys_user or sys_user_group, or an email field.`);
+    }
+  }
+  if (argv.condition) await assertWriteQuery(app, { table, query: argv.condition, action: 'Notification create' });
+  let event;
+  if (argv.event) {
+    event = await resolveRecord(app.sdk, { table: 'sysevent_register', identifier: argv.event, matchField: 'event_name', identifierField: 'event_name',
+      fields: ['event_name', 'table'], displayValue: 'false', resource: 'registered event', partial: false });
+    if (!inHierarchy(raw(event.table))) throw errUsage(`Event ${argv.event} is registered on ${raw(event.table)}, not ${table}.`);
+  }
+  const lookup = (target, matchField, resource) => identifier => resolveRecord(app.sdk, { table: target, identifier, matchField,
+    fields: [matchField, ...(target === 'sysevent_email_template' ? ['collection'] : [])], displayValue: 'false', resource, partial: false });
+  const userIds = [], groupIds = [];
+  for (const user of users) userIds.push(unwrapSysId(await lookup('sys_user', 'user_name', 'user')(user)));
+  for (const group of groups) groupIds.push(unwrapSysId(await lookup('sys_user_group', 'name', 'group')(group)));
+  let template;
+  if (argv.template !== undefined) {
+    template = await lookup('sysevent_email_template', 'name', 'email template')(String(argv.template));
+    if (!inHierarchy(raw(template.collection))) throw errUsage(`Template ${raw(template.name) || argv.template} is for ${raw(template.collection)}, not ${table}.`);
+  }
+  return {
+    name, collection: table, active: argv.active === true,
+    generation_type: argv.event ? 'event' : 'engine',
+    // The registration's own spelling: the exact-match lookup ignores case.
+    ...(event ? { event_name: raw(event.event_name) } : {}),
+    action_insert: on.includes('insert'), action_update: on.includes('update'),
+    ...(argv.condition ? { condition: argv.condition } : {}),
+    ...(userIds.length ? { recipient_users: userIds.join(',') } : {}),
+    ...(groupIds.length ? { recipient_groups: groupIds.join(',') } : {}),
+    ...(fields.length ? { recipient_fields: fields.join(',') } : {}),
+    ...(template ? { template: unwrapSysId(template) } : { subject: argv.subject, message_html: argv.body }),
+  };
+}
+
+function buildCreate(wrap) {
+  return {
+    command: 'create <name>',
+    describe: 'Create an email notification, inactive unless --active',
+    builder: y => y
+      .positional('name', { type: 'string', describe: 'Notification name' })
+      .option('table', { alias: 't', type: 'string', demandOption: true, describe: 'Table the notification is for (e.g. incident)' })
+      .option('event', { type: 'string', describe: 'Send when this registered event fires (sysevent_register)' })
+      .option('on', { type: 'string', describe: 'Send on record insert, update or insert,update' })
+      .option('condition', { type: 'string', describe: 'Encoded query the record must match (e.g. "priority=1")' })
+      .option('users', { type: 'string', describe: 'Comma-separated user names or sys_ids' })
+      .option('groups', { type: 'string', describe: 'Comma-separated group names or sys_ids' })
+      .option('fields', { type: 'string', describe: 'Comma-separated fields of the table holding users, groups or email addresses' })
+      .option('subject', { type: 'string', describe: 'Subject; ${field} placeholders allowed' })
+      .option('body', { type: 'string', describe: 'HTML body; ${field} and ${mail_script:name} allowed' })
+      .option('template', { type: 'string', describe: 'Existing email template name or sys_id, instead of --subject and --body' })
+      .option('active', { type: 'boolean', default: false, describe: 'Create it active; it can send email at once' })
+      .option('dry-run', { type: 'boolean', default: false, describe: 'Validate and print the record; write nothing' })
+      .epilogue([
+        'Writes sysevent_email_action. Needs a write-enabled profile and a capture context (scope and update set); --dry-run needs neither.',
+        'The table, event registration, recipient fields, users, groups, template and condition are all checked before the write; any failure writes nothing.',
+        'The record is read back; an unverified write exits 1.',
+        'Example: jsn notifications create "P1 assigned" --table incident --on insert,update --condition "priority=1" --fields assigned_to --subject \'P1 ${number}\' --body \'<p>${short_description}</p>\'',
+      ].join('\n')),
+    handler: wrap(async (argv, app) => {
+      app.requireInstance();
+      const write = await planCreate(app, argv);
+      const state = write.active ? 'active' : 'inactive';
+      if (argv['dry-run']) {
+        return app.ok({ dry_run: true, table: TABLE, write }, { summary: `Dry run: would create ${state} notification "${write.name}" on ${write.collection}` });
+      }
+      const created = await createRecord(app.sdk, { table: TABLE, data: write });
+      const sysId = unwrapSysId(created);
+      if (!sysId) throw errAPI(200, 'The write returned no sys_id. Inspect the instance before retrying.');
+      invalidateAfterMutation(app, TABLE);
+      const mismatches = await verifyWriteBack(app, TABLE, sysId, write);
+      if (mismatches.length) throw errAPI(200, `Write-back verification failed for ${TABLE}/${sysId}: ${mismatches.map(item => item.field).join(', ')}. The notification may exist; inspect it before retrying.`);
+      app.ok({ sys_id: sysId, verified: true, table: TABLE, write }, {
+        summary: `Created ${state} notification "${write.name}" on ${write.collection}`,
+        breadcrumbs: [
+          { action: 'show', cmd: `jsn notifications show ${sysId}`, description: 'Inspect the new notification' },
+          ...(write.active ? [] : [{ action: 'activate', cmd: `jsn records update --table ${TABLE} --sys-id ${sysId} -f active=true`, description: 'Activate it when ready to send' }]),
+        ],
+      });
+    }),
+  };
+}
+
 function buildPreview(wrap) {
   return {
     command: 'preview <notification> <table> <identifier>',
@@ -659,15 +768,17 @@ export function notificationsCmd(wrap) {
       .command(buildList(wrap))
       .command(buildShow(wrap))
       .command(buildWhy(wrap))
-      .command(buildPreview(wrap)),
+      .command(buildPreview(wrap))
+      .command(buildCreate(wrap)),
     handler: wrap(async (_argv, app) => {
-      app.ok({ commands: ['list', 'show', 'why', 'preview'], mutation: ['preview'] }, {
-        summary: 'Outbound email notifications (read-only; preview simulates and is refused by read-only profiles)',
+      app.ok({ commands: ['list', 'show', 'why', 'preview', 'create'], mutation: ['preview', 'create'] }, {
+        summary: 'Outbound email notifications (preview simulates and create writes; read-only profiles refuse both)',
         breadcrumbs: [
           { action: 'list', cmd: 'jsn notifications list', description: 'List outbound notifications' },
           { action: 'show', cmd: 'jsn notifications show <name|sys_id>', description: 'Inspect one notification' },
           { action: 'why', cmd: 'jsn notifications why <table> <number|sys_id> <user>', description: 'Explain delivery for a record and user' },
           { action: 'preview', cmd: 'jsn notifications preview <notification> <table> <number|sys_id>', description: 'Render through the platform simulator' },
+          { action: 'create', cmd: 'jsn notifications create <name> --table <table> --on insert --fields assigned_to --subject <text> --body <html>', description: 'Create an inactive notification' },
         ],
       });
     }),

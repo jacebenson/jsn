@@ -357,6 +357,8 @@ jsn notifications show "Incident opened and unassigned" --format styled
 jsn notifications show <sys_id> --get data._delivery
 jsn notifications why incident INC0010007 abel.tuter
 jsn notifications preview "Incident Opened and Unassigned" incident INC0010007
+jsn notifications create "P1 assigned" --table incident --on insert,update --condition "priority=1" --fields assigned_to --subject 'P1 ${number}' --body '<p>${short_description}</p>' --dry-run
+jsn notifications create "Incident assigned" --table incident --event incident.assigned --groups "Service Desk" --template "Branded"
 ```
 
 `list`, `show` and `why` read `sysevent_email_action` and never render or send
@@ -388,6 +390,18 @@ automation). It sends no email, and it reports `sys_email`, `sysevent` and
 `syslog_email` counts before and after the call so a write would be visible.
 Its answer contains no recipient rows and does not explain inclusion or
 exclusion; use `why` for that.
+
+`create <name>` writes one `sysevent_email_action` record. It needs a trigger
+(`--event` for a registered event, or `--on insert`, `update` or both, with an
+optional `--condition`), at least one recipient (`--users`, `--groups`, or
+`--fields` naming the table's reference, list or email fields), and either
+`--subject` with `--body` or an existing `--template`. The table, event
+registration, recipient fields, users, groups, template and condition are all
+checked before the write, and any failure writes nothing. A new notification
+can send email, so it is created inactive unless `--active` is given. The
+record is read back. Like other customization writes it needs a scope and
+update set selected (`--expect-scope` and `--expect-update-set` in scripts);
+`--dry-run` needs neither, prints the record and writes nothing.
 
 ## HTTP connections and their credentials
 
