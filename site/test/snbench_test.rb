@@ -55,7 +55,7 @@ class SnbenchTest < Minitest::Test
     assert_equal 200, last_response.status
     assert_includes last_response.body, '88.2%'
     assert_includes last_response.body, '100.0%'
-    assert_includes last_response.body, '0.0%'
+    assert_includes last_response.body, '0%'
     assert_includes last_response.body, '5 runs, 71 attempts, 34 distinct tasks'
     get '/snbench', track: 'agent', model: 'hermes-local/Qwen3.8-27B-UD-Q4_K_M', tool: 'jsn'
     assert_equal 200, last_response.status
@@ -64,7 +64,7 @@ class SnbenchTest < Minitest::Test
     refute_includes last_response.body, '/snbench/2026-11-23-cpsd'
     get '/snbench/2026-11-23-aamb'
     assert_equal 200, last_response.status
-    assert_includes last_response.body, '0.0%'
+    assert_includes last_response.body, '0%'
     run = SnbenchRun.find_by!(run_id: '2026-11-23-aamb')
     failing = run.snbench_attempts.first.checks.find { |c| !c['ok'] }
     assert_includes last_response.body, ERB::Util.html_escape(failing['what'])
@@ -89,10 +89,9 @@ class SnbenchTest < Minitest::Test
     assert_equal '—', rows.find { |r| r['data-task-id'] == 'app-install' }.css('td').first.text.strip
     assert_includes doc.at_css('tfoot').text, '0.0/1'
     get '/snbench/2026-11-23-aamb'
-    assert_includes last_response.body, '0 attempts · partial'
-    assert_includes last_response.body, 'shell executions'
-    assert_includes last_response.body, 'shell failures'
-    assert_includes last_response.body, 'Turns'
+    assert_includes last_response.body, '— not run'
+    assert_includes last_response.body, 'Shell:'
+    assert_includes last_response.body, 'Turns:'
   end
 
   def test_chart_ranking_and_per_task_resource_totals

@@ -1,18 +1,97 @@
 <section class="shell results">
-  <p><a href="/snbench">All snbench results</a></p>
-  <h1>snbench run <%= @run.run_id %></h1>
-  <% if @run.run_id == 'fixture-nop' %><p>Synthetic test fixture, not a measured nop run.</p><% end %>
-  <p><%= @run.tool %> <%= @run.tool_version %> · <%= @run.model.presence || 'no model' %> · <%= @run.agent_runner.presence || 'no agent runner' %> · <span class="badge"><%= @run.track %></span> · <%= @run.date.utc.iso8601 %></p>
-  <p><%= @summary.attempted %> tasks, <%= @run.snbench_attempts.size %> attempts. Pass rate: <strong class="snbench-rate"><%= number_to_percentage(@summary.mean(:pass) * 100, precision: 1) %></strong>. Attempts averaged within task, then tasks averaged. Mixed means at task level indicate both passes and failures.</p>
-  <p>Snapshot, not a guarantee. <a href="https://github.com/jacebenson/snbench">Source and benchmark rules</a>.</p>
-  <dl class="result-meta"><% %w[benchmark adapter budget_usd instance_build commit tasks_digest payload_digest].each do |key| %><dt><%= key.humanize %></dt><dd><%= @run[key] || 'unknown' %></dd><% end %></dl>
-  <div class="results-table-wrap"><table class="results-table"><thead><tr><th>Task / category</th><th>Pass / fail</th><th>Mean tokens in / out</th><th>Mean cost (USD)</th><th>Mean seconds</th><th>Failed checks / errors by attempt</th></tr></thead>
-  <tbody><% (SnbenchCatalog.tasks + @summary.tasks.keys.reject { |id| SnbenchCatalog.tasks.any? { |t| t['id'] == id } }.map { |id| { 'id' => id, 'category' => 'other' } }).each do |task_info| %>
-    <% task = task_info['id']; attempts = @summary.tasks.fetch(task, []) %>
-    <% if attempts.empty? %><tr data-task-id="<%= task %>"><td><%= task %> / <%= task_info['category'] %></td><td colspan="5">- · 0 attempts · partial</td></tr><% next; end %>
-    <% summary = SnbenchSummary.new(attempts) %>
-    <tr><td><%= task %> / <%= attempts.map(&:category).uniq.join(', ') %></td><td><%= attempts.count(&:passed) %> pass / <%= attempts.count { |a| !a.passed } %> fail · <%= attempts.size %> attempts<%= ' · partial' if attempts.size < SnbenchCatalog::FULL_ATTEMPTS %></td>
-    <td><%= summary.mean(:input)&.round(1) || 'unavailable' %> / <%= summary.mean(:output)&.round(1) || 'unavailable' %></td><td><%= summary.mean(:cost_usd)&.round(6) || 'unavailable' %></td><td><%= summary.mean(:seconds)&.round(2) || 'unavailable' %></td>
-    <td><% attempts.each do |attempt| %><details><summary>Attempt <%= attempt.attempt %>: <%= attempt.passed ? 'pass' : 'fail' %></summary><ul><% attempt.checks.reject { |check| check['ok'] }.each do |check| %><li><%= check['what'] %></li><% end %></ul><p><%= attempt.measurements['agent_error'] %></p><p>Tokens <%= attempt.metric(:input) || 'unavailable' %> / <%= attempt.metric(:output) || 'unavailable' %>; USD <%= attempt.metric(:cost_usd) || 'unavailable' %>; seconds <%= attempt.metric(:seconds) || 'unavailable' %></p><p>Turns <%= attempt.measurements['turns'] || 'unavailable' %>; shell executions <%= attempt.measurements['shell_executions'] || 'unavailable' %>; shell failures <%= attempt.measurements['shell_failures'] || 'unavailable' %></p><p>Reasoning/cache tokens: <%= attempt.measurements.fetch('tokens', {}).slice('reasoning', 'cache_read', 'cache_write').to_json %></p></details><% end %></td></tr>
-  <% end %></tbody></table></div>
+  <p><a href="/snbench" class="back">← All snbench results</a></p>
+  <% logo = snbench_vendor_logo(@run.model) %>
+  <% tool_logo = snbench_tool_logo(@run.tool) %>
+  <p class="eyebrow">SNBENCH RUN · <%= @run.run_id %></p>
+  <h1 style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <% if logo %><img src="<%= logo %>" alt="" width="30" height="30" style="border-radius:6px"><% end %>
+    <span><%= @run.model.present? ? snbench_model_label(@run.model) : @run.run_id %></span>
+  </h1>
+  <% if @run.run_id == 'fixture-nop' %><p class="notice">Synthetic test fixture, not a measured nop run.</p><% end %>
+  <p class="results-lead" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <span class="snbench-tool-pill">
+      <% if tool_logo %><img src="<%= tool_logo %>" alt="" width="12" height="12"><% else %><span aria-hidden="true"><%= snbench_tool_icon(@run.tool) %></span><% end %>
+      <%= @run.tool %> <%= @run.tool_version %>
+    </span>
+    <% if @run.agent_runner.present? %><span><%= @run.agent_runner %></span><% end %>
+    <span class="badge"><%= @run.track %></span>
+    <span class="small"><%= @run.date.utc.strftime('%Y-%m-%d %H:%M UTC') %></span>
+  </p>
+
+  <% avg_sec = @summary.mean(:seconds) %>
+  <% total_sec = avg_sec ? (avg_sec * @summary.attempted) : 0 %>
+  <% total_label = if total_sec >= 3600 then "#{(total_sec / 3600).floor}h #{((total_sec % 3600) / 60).round}m" elsif total_sec >= 60 then "#{(total_sec / 60).floor}m #{(total_sec % 60).round}s" elsif total_sec.positive? then "#{total_sec.round}s" else '—' end %>
+  <% avg_cost = @summary.mean(:cost_usd) %>
+  <div class="result-stats" style="grid-template-columns:repeat(5,minmax(0,1fr))">
+    <div class="stat"><span class="stat-num snbench-rate"><%= number_to_percentage(@summary.mean(:pass) * 100, precision: 1) %></span><span class="stat-label">Pass rate</span></div>
+    <div class="stat"><span class="stat-num"><%= @summary.attempted %></span><span class="stat-label">Tasks</span></div>
+    <div class="stat"><span class="stat-num"><%= total_label %></span><span class="stat-label">Total time</span></div>
+    <div class="stat"><span class="stat-num"><%= avg_sec ? "#{avg_sec.round}s" : '—' %></span><span class="stat-label">Avg time</span></div>
+    <div class="stat"><span class="stat-num"><%= avg_cost ? (avg_cost == 0 ? '$0' : (avg_cost < 0.01 ? "#{(avg_cost * 100).round(1)}¢" : "$#{format('%.2f', avg_cost)}")) : '—' %></span><span class="stat-label">Avg cost</span></div>
+  </div>
+
+  <h2>Tasks</h2>
+  <div class="results-table-wrap"><table class="results-table">
+    <thead>
+      <tr>
+        <th>Task</th>
+        <th>Status</th>
+        <th class="num">Time</th>
+        <th class="num">Cost</th>
+        <th class="num">Output</th>
+        <th>Attempts &amp; errors</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% (SnbenchCatalog.tasks + @summary.tasks.keys.reject { |id| SnbenchCatalog.tasks.any? { |t| t['id'] == id } }.map { |id| { 'id' => id, 'category' => 'other' } }).each do |task_info| %>
+        <% task = task_info['id']; attempts = @summary.tasks.fetch(task, []) %>
+        <% if attempts.empty? %>
+          <tr data-task-id="<%= task %>">
+            <td><strong><%= task %></strong><br><small><%= task_info['category'] %></small></td>
+            <td colspan="5" class="small">— not run</td>
+          </tr>
+          <% next %>
+        <% end %>
+        <% summary = SnbenchSummary.new(attempts) %>
+        <% passed_n = attempts.count(&:passed) %>
+        <% tone = passed_n == attempts.size ? 'pass' : (passed_n.zero? ? 'fail' : 'block') %>
+        <% status_label = attempts.size == 1 ? (passed_n == 1 ? '✓ pass' : '✗ fail') : "#{passed_n}/#{attempts.size}" %>
+        <% sec = summary.mean(:seconds); cost = summary.mean(:cost_usd); out = summary.mean(:output) %>
+        <tr data-task-id="<%= task %>">
+          <td><strong><%= task %></strong><br><small><%= attempts.map(&:category).uniq.join(', ') %></small></td>
+          <td><span class="badge <%= tone %>"><%= status_label %></span></td>
+          <td class="num"><%= sec ? "#{sec.round}s" : '—' %></td>
+          <td class="num"><%= cost ? (cost == 0 ? '$0' : (cost < 0.01 ? "#{(cost * 100).round(1)}¢" : "$#{format('%.2f', cost)}")) : '—' %></td>
+          <td class="num"><%= out ? (out >= 1000 ? "#{(out / 1000.0).round(1)}k" : out.round.to_s) : '—' %></td>
+          <td>
+            <% attempts.each do |attempt| %>
+              <details>
+                <summary>Attempt <%= attempt.attempt %>: <%= attempt.passed ? 'pass' : 'fail' %></summary>
+                <% failed_checks = attempt.checks.reject { |check| check['ok'] } %>
+                <% if failed_checks.any? %>
+                  <ul><% failed_checks.each do |check| %><li><%= check['what'] %></li><% end %></ul>
+                <% end %>
+                <% if attempt.measurements['agent_error'].present? %><p class="small"><%= attempt.measurements['agent_error'] %></p><% end %>
+                <p class="small">
+                  Turns: <%= attempt.measurements['turns'] || '—' %> ·
+                  Shell: <%= attempt.measurements['shell_executions'] || '—' %> (<%= attempt.measurements['shell_failures'] || 0 %> failed) ·
+                  Tokens in/out: <%= attempt.metric(:input) || '—' %> / <%= attempt.metric(:output) || '—' %>
+                </p>
+              </details>
+            <% end %>
+          </td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table></div>
+
+  <details class="results-methodology">
+    <summary>Run metadata &amp; digests</summary>
+    <dl class="result-meta" style="margin-top:14px">
+      <% %w[benchmark adapter budget_usd instance_build commit tasks_digest payload_digest].each do |key| %>
+        <dt><%= key.humanize %></dt><dd><%= @run[key] || 'unknown' %></dd>
+      <% end %>
+    </dl>
+    <p class="small">Snapshot, not a guarantee. <a href="https://github.com/jacebenson/snbench">Source and benchmark rules</a>.</p>
+  </details>
 </section>
