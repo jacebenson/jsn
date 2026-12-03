@@ -87,6 +87,19 @@ export async function resolveTarget(sdk, { item, variableSet }) {
 const actionRow = (target, action, variables) => ({ catalog_variable: `IO:${variableId(variables, action.variable, `--action ${action.variable}`)}`, [target.field]: target.sys_id,
   visible: action.visible, mandatory: action.mandatory, disabled: action.disabled, cleared: action.cleared });
 
+/** The name, and no field the flags own; returns the name. */
+export function checkPolicyPayload(payload) {
+  const name = raw(payload.short_description);
+  if (!name.trim() || /[\^\r\n]/.test(name)) throw errUsage(`Name the policy with --name (its short description, no ^). ${NOTHING}`);
+  for (const field of ['applies_to', 'catalog_item', 'variable_set', 'catalog_conditions', 'on_load', 'reverse_if_false']) {
+    if (payload[field] !== undefined) throw errUsage(`${field} comes from --item, --variable-set, --when, --no-on-load and --no-reverse here; leave it out of -f and --data. ${NOTHING}`);
+  }
+  // The script sets every field it is given, past the Table API's scope guard, so system fields are refused.
+  const system = Object.keys(payload).filter(field => field.startsWith('sys_'));
+  if (system.length) throw errUsage(`${system.join(', ')} cannot be set here; the policy takes your selected scope. ${NOTHING}`);
+  return name;
+}
+
 /** Grammar first, then the item or set, its variables and the name, all before any write. */
 export async function planPolicyCreate(sdk, { payload, item, variableSet, when, actions, onLoad = true, reverse = true }) {
   if ((item === undefined) === (variableSet === undefined)) throw errUsage(`Give exactly one of --item or --variable-set. ${NOTHING}`);
@@ -95,11 +108,7 @@ export async function planPolicyCreate(sdk, { payload, item, variableSet, when, 
   }
   const conditions = parseWhen(when);
   const wanted = parseActions(actions);
-  const name = raw(payload.short_description);
-  if (!name.trim() || /[\^\r\n]/.test(name)) throw errUsage(`Name the policy with --name (its short description, no ^). ${NOTHING}`);
-  for (const field of ['applies_to', 'catalog_item', 'variable_set', 'catalog_conditions', 'on_load', 'reverse_if_false']) {
-    if (payload[field] !== undefined) throw errUsage(`${field} comes from --item, --variable-set, --when, --no-on-load and --no-reverse here; leave it out of -f and --data. ${NOTHING}`);
-  }
+  const name = checkPolicyPayload(payload);
   const target = await resolveTarget(sdk, { item, variableSet });
   const variables = await readVariables(sdk, target);
   const same = await sdk.listStrict('catalog_ui_policy', new URLSearchParams({ sysparm_query: `${target.field}=${target.sys_id}^short_description=${name}`, sysparm_fields: 'sys_id', sysparm_limit: '1' }));

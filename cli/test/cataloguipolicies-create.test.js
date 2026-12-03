@@ -88,7 +88,8 @@ describe('cataloguipolicies create', () => {
 
   it('refuses anything outside the --when and --action forms before any request', async () => {
     for (const extra of [{ when: 'request_type=hardware^ORrequest_type=software' }, { when: 'request_type LIKE hard' }, { action: ['asset_tag'] }, { action: ['asset_tag:visible,hidden'] },
-      { action: ['asset_tag:shown'] }, { action: ['asset_tag:visible', 'asset_tag:mandatory'] }, { 'variable-set': 'Laptop bits' }, { item: undefined }]) {
+      { action: ['asset_tag:shown'] }, { action: ['asset_tag:visible', 'asset_tag:mandatory'] }, { 'variable-set': 'Laptop bits' }, { item: undefined },
+      { name: 'a^b' }, { field: ['catalog_item=x'] }, { field: ['sys_scope=x_other'] }]) {
       const { app, calls, scripts } = fakeApp();
       await assert.rejects(handler({ ...args(extra), app }), /Nothing was written/, JSON.stringify(extra));
       assert.deepEqual(calls, [], JSON.stringify(extra));
