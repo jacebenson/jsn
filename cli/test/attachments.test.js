@@ -57,9 +57,10 @@ test('standalone attachment CLI discovers, lists, transfers exact bytes and guar
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_)/i.test(key)));
   Object.assign(env, { XDG_CONFIG_HOME: directory, XDG_CACHE_HOME: directory, SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret',
     JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
+  const cliTimeout = process.platform === 'win32' ? 30000 : 15000;
   async function run(args, code = 0, profile = 'selected') {
     let result;
-    try { result = { ...await execute(process.execPath, [cli, '--profile', profile, ...args], { cwd: directory, env, timeout: 15000 }), code: 0 }; }
+    try { result = { ...await execute(process.execPath, [cli, '--profile', profile, ...args], { cwd: directory, env, timeout: cliTimeout }), code: 0 }; }
     catch (error) { result = error; }
     assert.equal(result.code, code, result.stderr || result.stdout);
     assert.ok(!(result.stdout + result.stderr).includes('fixture-secret'));
