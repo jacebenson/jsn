@@ -581,11 +581,16 @@ test('every rejection fails the CLI with exit 1 and leaves no artifact', (t) => 
     const out = path.join(root, 'artifact.xml');
     const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out], {
       encoding: 'utf8',
-      timeout: 20000,
+      timeout: process.platform === 'win32' ? 40000 : 20000,
       env: cliEnv(root),
     });
     assert.equal(run.status, 1, `${rejection.label}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
-    const failure = JSON.parse(run.stdout);
+    let failure;
+    try {
+      failure = JSON.parse(run.stdout);
+    } catch (error) {
+      assert.fail(`${rejection.label}: invalid JSON on stdout (${error.message})\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
+    }
     assert.deepEqual([failure.ok, failure.code], [false, 'invalid_project'], rejection.label);
     assert.match(failure.error, rejection.error, rejection.label);
     assert.match(failure.error, /^Invalid app project \(\d+ errors?\):/, rejection.label);

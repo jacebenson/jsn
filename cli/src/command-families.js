@@ -137,7 +137,7 @@ const deferredFamilies = {
   views: profileFamily("views", "./commands/_simple.js", "viewsCmd"),
   privileges: profileFamily("privileges", "./commands/_simple.js", "privilegesCmd", { mutationSubcommands: ["allow"] }),
   uxscripts: profileFamily("uxscripts", "./commands/_simple.js", "uxscriptsCmd"),
-  catalogscripts: profileFamily("catalogscripts", "./commands/_simple.js", "catalogscriptsCmd"),
+  catalogscripts: profileFamily("catalogscripts", "./commands/catalogscripts.js", "catalogscriptsCmd"),
   cataloguipolicies: profileFamily("cataloguipolicies", "./commands/_simple.js", "cataloguipoliciesCmd", { mutationSubcommands: ["add-action", "remove-action"], operations: { "add-action": "create", "remove-action": "delete" } }),
   uipolicies: profileFamily("uipolicies", "./commands/_simple.js", "uipoliciesCmd"),
   datapolicies: profileFamily("datapolicies", "./commands/datapolicies.js", "datapoliciesCmd"),

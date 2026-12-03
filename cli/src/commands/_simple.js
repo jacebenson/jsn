@@ -146,7 +146,6 @@ export const privilegesCmd = (wrap) => withPrivilegeRequests(buildProfileCommand
 }), wrap);
 export const uxscriptsCmd = (wrap) => buildProfileCommand('uxscripts', wrap);
 export { aliasesCmd } from './aliases.js';
-export const catalogscriptsCmd = (wrap) => buildProfileCommand('catalogscripts', wrap);
 
 // ── Automation: Async ──
 export const scriptactionsCmd = (wrap) => buildProfileCommand('scriptactions', wrap);

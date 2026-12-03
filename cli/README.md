@@ -814,6 +814,23 @@ first (`--limit`, default 20). `plans <name or sys_id>` shows one plan with its 
 the reason it failed. `failed` lists the failed and invalid items. Up to 1000 items are read; a
 longer plan is marked incomplete. It is a read and works on read-only profiles.
 
+## Catalog client scripts
+
+```sh
+jsn catalogscripts create --name "Clear asset tag" --item "Standard Laptop" --type onChange --variable request_type --ui-type all --script-file onchange.js
+jsn catalogscripts update "Clear asset tag" --variable asset_tag
+```
+
+`catalogscripts create` and `update` take `--name`, `--item` or `--variable-set`
+(a name, internal name or sys_id; each sets Applies to), `--type`
+(`onLoad`, `onChange`, `onSubmit`), `--variable`, `--ui-type` (`all`, `desktop`,
+`mobile`, stored as 10, 0, 1) and `--script-file`. `--variable` is for onChange
+scripts and names a variable on the item, on a variable set attached to it, or on
+the set; it is stored as `IO:<sys_id>`. The Table API drops that field, so a write
+that sets it runs as a background script, then reads the row back and exits 1 if
+any field did not land. Every name is resolved before the write; nothing is
+written when one fails.
+
 ## Choose output
 
 Use the default terminal view for people, `--csv` or `--tsv` for flat rows, and `--json` when scripts need pagination, context, or errors. CSV/TSV do not fetch more pages or preserve both reference IDs and labels. Pagination notices go to stderr only when more results are explicitly known; silence does not prove completeness. JSON retains reference objects only if the command has not already flattened them. See [output details](https://jsn.jace.pro/docs/output/).

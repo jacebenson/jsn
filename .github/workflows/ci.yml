@@ -127,8 +127,11 @@ jobs:
         if: matrix.lane == 'windows-credentials'
         run: node --test test/credential-store.test.js
       - name: Run CLI test suite
-        if: matrix.lane == 'suite'
+        if: matrix.lane == 'suite' && runner.os != 'Windows'
         run: npm test -- --test-shard=${{ matrix.shard }}
+      - name: Run CLI test suite (Windows)
+        if: matrix.lane == 'suite' && runner.os == 'Windows'
+        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=2
       - if: matrix.lint
         run: npm run lint
       - name: Verify npm package contents
