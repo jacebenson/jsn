@@ -13,12 +13,13 @@ const show = captureCommands(listsCmd(fn => fn)).find(c => c.command === 'show <
 
 function setup(views) {
   const calls = [];
-  const app = makeApp({ sdk: { list: async (table, params) => {
+  const list = async (table, params) => {
     calls.push({ table, query: params.get('sysparm_query') });
     if (table === 'sys_ui_view') return views;
     if (table === 'sys_ui_list') return [{ sys_id: { value: LAYOUT, display_value: LAYOUT }, view: { value: views[0]?.sys_id, display_value: views[0]?.title } }];
     return [{ element: 'number', position: '1' }, { element: 'short_description', position: '0' }];
-  } } });
+  };
+  const app = makeApp({ sdk: { list, listStrict: list } });
   return { app, calls };
 }
 

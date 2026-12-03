@@ -1,6 +1,8 @@
 import { getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { errAmbiguous, errNotFoundHint } from '../errors.js';
+import { checkNames, layoutTable, parseFields, previewOrWrite, readElements, readOwn, replaceElements, resolveView, single } from '../layouts.js';
+import { rawFieldValue as raw } from '../query-parse.js';
+import { guardScope } from './_generic.js';
 
 export function listsCmd(wrap) {
   return {
@@ -77,15 +79,7 @@ export function listsCmd(wrap) {
             const table = argv.table;
             const view = argv.view;
 
-            // Resolve view sys_id by sys_id, then name, then title; the default view's sys_id is "Default view" and its name is empty
-            const vp = new URLSearchParams();
-            vp.set('sysparm_limit', '10'); vp.set('sysparm_fields', 'sys_id,name,title');
-            vp.set('sysparm_query', `sys_id=${view}^ORname=${view}^ORtitle=${view}`);
-            const vr = await app.sdk.list('sys_ui_view', vp);
-            const matches = ['sys_id', 'name', 'title'].map(f => vr.filter(r => getStringField(r, f) === view)).find(m => m.length) || [];
-            if (matches.length > 1) throw errAmbiguous('view', matches.map(r => getStringField(r, 'name')));
-            const viewSysID = matches.length ? getStringField(matches[0], 'sys_id') : '';
-            if (!viewSysID) throw errNotFoundHint('view', view, 'See view names and titles with: jsn views list');
+            const viewSysID = (await resolveView(app.sdk, view)).sys_id;
 
             // Find the shared list layout: no personal layout, no related list
             const lp = new URLSearchParams();
@@ -96,6 +90,51 @@ export function listsCmd(wrap) {
             if (layouts.length === 0) throw new Error(`No list layout for ${table} view "${argv.view}"`);
             await showList(app, table, getStringField(layouts[0], 'view') || argv.view, getStringField(layouts[0], 'sys_id'));
           }),
+        })
+        .command({
+          command: 'set <table>',
+          describe: "Replace a list's columns for a view (preview unless --yes)",
+          builder: (y) => y
+            .positional('table', { type: 'string', describe: 'Table name (e.g. incident)' })
+            .option('fields', { type: 'string', demandOption: true, describe: 'Comma-separated columns, in order (dot-walks allowed)' })
+            .option('view', { type: 'string', default: 'Default view', describe: 'View name, title or sys_id' })
+            .option('yes', { type: 'boolean', default: false, describe: 'Write the columns; without it, preview only' })
+            .epilogue([
+              'Writes the shared list layout for the table and view: sys_ui_list_element rows, and the sys_ui_list itself when the view has none. Personal lists and related-list layouts are left alone. Needs a write-enabled profile and the capture context any customization write needs.',
+              'Every column is checked against the dictionary of the table and the tables it extends, and each dot-walk hop must be a reference, before anything is written.',
+              'The new rows go in first and the old ones are deleted only when every insert landed; the list is read back, and anything short of the order asked for exits 1.',
+              'Example: jsn lists set incident --fields "number,short_description,caller_id.email,state" --yes',
+            ].join('\n')),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const table = layoutTable(argv.table);
+            const names = parseFields(argv.fields);
+            const view = await resolveView(app.sdk, argv.view);
+            const rows = await checkNames(app.sdk, table, names);
+            const list = single(await readOwn(app.sdk, 'sys_ui_list', `name=${table}^view=${view.sys_id}^sys_userISEMPTY^parentISEMPTY`, 'sys_ui_list'), `${table} list layouts for this view`);
+            if (list) await guardScope(app.sdk, list);
+            const listId = list ? raw(list.sys_id) : '';
+            const old = list ? await readElements(app.sdk, 'sys_ui_list_element', 'list_id', listId) : [];
+            const plan = {
+              table, view: view.title || view.name || view.sys_id, view_sys_id: view.sys_id, list_sys_id: listId || null,
+              before: list ? old.map(row => row.element) : null, after: names, creates: list ? [] : ['sys_ui_list'],
+              ...(list ? {} : { note: `${table} has no list layout of its own in this view, so it now shows an inherited or default-view list. Writing creates one.` }),
+            };
+            await previewOrWrite(app, argv, {
+              plan, what: `${table}'s list`,
+              rerun: ['jsn', 'lists', 'set', table, '--view', argv.view, '--fields', names.join(','), '--yes'],
+              show: `jsn lists show ${table} --view "${argv.view}"`,
+              write: async (created) => {
+                let parent = listId;
+                if (!list) {
+                  parent = raw((await app.sdk.create('sys_ui_list', { name: table, view: view.sys_id }))?.sys_id);
+                  if (!parent) throw new Error('The new sys_ui_list came back without a sys_id; no columns were written.');
+                  created.push({ table: 'sys_ui_list', sys_id: parent });
+                }
+                return replaceElements(app.sdk, { table: 'sys_ui_list_element', parentField: 'list_id', parentId: parent, old, rows });
+              },
+            });
+          }),
         });
     },
     handler: () => {
@@ -104,6 +143,7 @@ export function listsCmd(wrap) {
       console.log('Commands:');
       console.log('  list [table]      List views (pick table if omitted)');
       console.log('  show <table>      Show list layout columns');
+      console.log('  set <table>       Replace a list layout\'s columns for a view');
     },
   };
 }

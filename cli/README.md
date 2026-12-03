@@ -194,6 +194,31 @@ carry the selected scope's prefix (`u_` in global). Inserts stop at the first
 failure, every record made is read back and listed, and a failure or a
 difference exits 1. `--dry-run` makes the checks and writes nothing.
 
+## Form and list layouts
+
+```sh
+jsn forms set incident --fields "number,caller_id,.split,state,priority"   # preview
+jsn forms set incident --section Notes --fields "work_notes,comments,activity.xml" --yes
+jsn lists set incident --view ess --fields "number,short_description,caller_id.email" --yes
+```
+
+`forms set` replaces one section of a table's form for a view (`--section`
+names it by caption; empty is the main section), and `lists set` replaces the
+shared list layout's columns. Other sections, personal lists and related-list
+layouts are left alone. Before anything is written, every name is checked
+against the dictionary of the table and the tables it extends, each dot-walk
+hop must be a reference, and formatters must be active `sys_ui_formatter` rows;
+splits are `.begin_split`, `.split` and `.end_split`. A field another section of
+the form already holds, a `--section` that matches a caption only in case, and
+a section holding annotations, charts or embedded lists (which `--fields` cannot
+name) are refused. Writes preview the before and after unless `--yes`, and need
+a write-enabled profile and the capture context any customization write needs.
+A new section (with its `sys_ui_form` link, and the form itself in a view that
+has none) or list is created when the view has none. The new element rows go in first and the old
+ones are deleted only when every insert landed (a failed insert takes the new
+rows out again), then the layout is read back; anything short of the order
+asked for exits 1.
+
 ## Record version history
 
 ```sh

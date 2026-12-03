@@ -565,6 +565,10 @@ const deferredFamilies = {
       aliases: ["form", "f"],
       describe: "Manage UI Forms",
     },
+    capabilities: {
+      // Layout rows are sys_metadata and captured through their section or list, so the customization default applies.
+      mutationSubcommands: ["set"],
+    },
     module: "./commands/forms.js", exportName: "formsCmd",
   },
   "lists": {
@@ -572,6 +576,10 @@ const deferredFamilies = {
       command: "lists [subcommand]",
       aliases: ["list-layout", "l"],
       describe: "List views for a table",
+    },
+    capabilities: {
+      // Layout rows are sys_metadata and captured through their section or list, so the customization default applies.
+      mutationSubcommands: ["set"],
     },
     module: "./commands/lists.js", exportName: "listsCmd",
   },

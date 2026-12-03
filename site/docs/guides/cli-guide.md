@@ -343,6 +343,8 @@ jsn columns list --table incident                                             # 
 jsn columns show incident.priority                                            # dictionary entry, audited or not and why, + choices; names the table they come from
 jsn choices list incident priority                                            # every choice set, owned or inherited, with its sys_choice update name
 jsn choices update incident priority 5 --set task --label Planning --yes      # a write previews without --yes and reads the row back
+jsn forms set incident --section Notes --fields "work_notes,.split,comments"   # one section's fields for a view; previews before/after without --yes
+jsn lists set incident --view ess --fields "number,caller_id.email,state"      # the shared list's columns for a view; checks every name first
 
 # Import sets: load rows into a staging table; each row is transformed as it loads
 jsn import load u_staging --file rows.csv                                   # preview: checks columns and transform maps, sends nothing
