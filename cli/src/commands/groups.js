@@ -1,8 +1,11 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList } from '../helpers.js';
-import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList, quoteShellArg } from '../helpers.js';
+import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { detailCount } from './_detail-count.js';
 import { enrichEssentialRecords } from '../essential-records.js';
 import { deferredFamilyDefinition } from '../command-families.js';
+import { errUsage } from '../errors.js';
+
+const FLAGS = ['name', 'manager', 'description', 'email'];
 
 const GROUP_CHILDREN = [
   { name: 'members', table: 'sys_user_grmember', foreignKey: 'group', orderBy: 'user.user_name', columns: ['user.user_name', 'user'] },
@@ -122,17 +125,25 @@ export function groupsCmd(wrap) {
           }),
         })
         .command({
-          command: 'update <name>',
+          command: 'update <identifier>',
           describe: 'Update a group by name or sys_id',
           builder: (y) => y
+            .option('name', { alias: 'n', type: 'string', describe: 'New group name' })
+            .option('manager', { type: 'string', describe: 'Manager user_name or sys_id; "" clears it' })
+            .option('description', { type: 'string', describe: 'Description' })
+            .option('email', { type: 'string', describe: 'Group email' })
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
           handler: wrap(async (argv, app) => {
-            const id = argv.name;
+            const id = argv.identifier;
             assertSafeExactMatch(id);
-            const recordData = buildRecordPayload(argv);
+            const recordData = buildRecordPayload(argv, { required: false });
+            for (const flag of FLAGS) if (argv[flag] !== undefined) recordData[flag] = argv[flag];
+            if (!Object.keys(recordData).length) throw errUsage('Nothing to update: pass --name, --manager, --description, --email, -f name=value or --data. Nothing written.');
+            if (recordData.name !== undefined && !String(recordData.name).trim()) throw errUsage('--name cannot be empty; a group needs a name. Nothing written.');
+            if (argv.manager) assertSafeExactMatch(argv.manager);
             const isSysID = id.length === 32 && /^[0-9a-fA-F]+$/.test(id);
             const params = new URLSearchParams();
             params.set('sysparm_query', isSysID ? `sys_id=${id}` : `name=${id}`);
@@ -143,11 +154,21 @@ export function groupsCmd(wrap) {
               throw new Error(`Group not found: ${id}`);
             }
             const sysID = getStringField(records[0], 'sys_id');
+            // The manager reference takes a raw sys_id; a user_name is looked up exactly and two matches are refused.
+            if (argv.manager) recordData.manager = await resolveSysId(app.sdk, { table: 'sys_user', identifier: argv.manager, matchField: 'user_name', resource: 'User', partial: false });
             const updated = await app.sdk.update('sys_user_group', sysID, recordData);
+            // A field write ACL skips a field and still answers 200, so the named flags must read back as written.
+            const unapplied = FLAGS.filter(flag => argv[flag] !== undefined && (!updated || getStringField(updated, flag) !== String(recordData[flag])));
+            if (unapplied.length) {
+              process.exitCode = 1;
+              return app.ok({ group: sysID, requested: recordData, record: updated, verified: false, unapplied }, {
+                summary: `Update of group ${id} unconfirmed: ${unapplied.join(', ')} did not read back as written (a field write ACL can skip a field)`,
+              });
+            }
             app.ok(updated, {
               summary: `Updated group ${id}`,
               breadcrumbs: [
-                { action: 'view', cmd: `jsn groups show ${id}`, description: `View the updated group` },
+                { action: 'view', cmd: `jsn groups show ${quoteShellArg(recordData.name ?? id)}`, description: `View the updated group` },
               ],
             });
           }),

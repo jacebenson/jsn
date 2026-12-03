@@ -200,6 +200,7 @@ jsn groupmembers list --query "group.name=Service Desk"
 jsn groupmembers add --group "Service Desk" --user abel.tuter,beth.anglin    # preview
 jsn groupmembers add --group "Service Desk" --user abel.tuter --yes
 jsn groupmembers remove --group "Service Desk" --user abel.tuter --expect-count 1 --yes
+jsn groups update "Service Desk" --manager beth.anglin --email desk@example.com
 ```
 
 `add` creates one `sys_user_grmember` row per user and skips users already in
@@ -207,6 +208,12 @@ the group; `remove` deletes every row for the users, and `--yes` needs the
 `--expect-count` its preview printed. Both match the group and users exactly,
 preview without `--yes`, take up to 100 users, read the rows back, and exit
 nonzero unless every change is there.
+
+`groups update` takes `--name`, `--manager`, `--description` and `--email`
+alongside `-f` and `--data`. `--manager` is matched exactly on `user_name` or
+sys_id and written as the raw sys_id; `--manager ""` clears it.
+The four flags are read back after the write, and the command exits 1 naming
+any that did not take.
 
 ```sh
 jsn grouproles add --group "Service Desk" --role itil    # preview
