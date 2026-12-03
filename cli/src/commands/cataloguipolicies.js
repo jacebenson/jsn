@@ -2,7 +2,7 @@ import { buildProfileCommand } from '../record-profiles.js';
 import { buildRerunCommand } from '../helpers.js';
 import { errUsage } from '../errors.js';
 import { invalidateAfterMutation } from '../query-validate.js';
-import { parseWhen, parseActions, planPolicyCreate, executePolicyCreate, formatPolicyPlan, policyCreateSummary, showCommand,
+import { parseWhen, parseActions, checkPolicyPayload, planPolicyCreate, executePolicyCreate, formatPolicyPlan, policyCreateSummary, showCommand,
   addPolicyAction, removePolicyAction, formatActionChange, actionChangeSummary } from '../catalog-ui-policy.js';
 
 // --item or --variable-set turns create into the guided path; without them -f/--data insert as before.
@@ -35,6 +35,7 @@ const createHooks = {
     if ((argv.item === undefined) === (argv['variable-set'] === undefined)) throw errUsage('Give exactly one of --item or --variable-set. Nothing was written.');
     parseWhen(argv.when);
     parseActions(argv.action);
+    checkPolicyPayload(payload);
   },
   async create(argv, app, payload, insert) {
     if (!guided(argv)) return insert(argv, app, payload);
