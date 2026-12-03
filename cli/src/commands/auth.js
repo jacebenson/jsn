@@ -1,4 +1,4 @@
-import { connectionPreferences, chooseConnectionPreferences } from '../setup-preferences.js';
+import { AI_ACCESS_LEVELS, aiAccessDefaults, normalizeAiAccess, connectionPreferences, chooseConnectionPreferences } from '../setup-preferences.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { detectCommandAudience } from '../command-audience.js';
 import { getEffectiveInstance, normalizeInstanceURL, saveConfig, setActiveProfile } from '../config.js';
@@ -438,14 +438,19 @@ export async function modifyProfile(app, argv = {}) {
   if (argv.reauth !== undefined && !['auto', 'confirm', 'never'].includes(argv.reauth)) {
     throw errUsage('--reauth must be auto, confirm, or never.');
   }
-  const explicitSettings = ['read-only', 'skip-confirmations', 'include-counts', 'reauth'].some(flag => argv[flag] !== undefined);
+  const explicitSettings = ['read-only', 'skip-confirmations', 'include-counts', 'reauth', 'ai-access'].some(flag => argv[flag] !== undefined);
   if (explicitSettings) {
     if (argv.domain !== undefined) throw errUsage('Set profile preferences and domain separately.');
-    const updated = await configureProfileOptions({ ...profile }, argv);
+    const aiLevel = argv['ai-access'] !== undefined ? normalizeAiAccess(argv['ai-access']) : null;
+    if (argv['ai-access'] !== undefined && !aiLevel) throw errUsage('--ai-access must be AI:0, AI:R, AI:W, or AI:X.');
+    const base = aiLevel ? { ...profile, ...aiAccessDefaults(aiLevel) } : { ...profile };
+    const updated = await configureProfileOptions(base, argv);
+    if (aiLevel) updated.ai_access = aiLevel;
     if (argv.reauth !== undefined) updated.reauth = argv.reauth;
     app.config.profiles[name] = updated;
     await saveConfig(app.config);
     app.ok({ profile: name, read_only: updated.read_only === true, confirm_deletes: updated.skip_confirmations !== true, include_counts: updated.include_counts !== false,
+      ...(updated.ai_access ? { ai_access: updated.ai_access } : {}),
       ...(argv.reauth !== undefined ? { reauth: updated.reauth } : {}) },
       { summary: `Settings saved for ${name}` });
     return;
@@ -1060,6 +1065,7 @@ export async function showAuthStatus(argv, app) {
       stale: daysSinceLastSeen > 7,
       default: name === app.config.defaultProfile,
       read_only: profile.read_only || false,
+      ...(profile.ai_access ? { ai_access: profile.ai_access } : {}),
       credential_store: profile.credential_store || 'keyring',
       skip_confirmations: profile.skip_confirmations || false,
       include_counts: profile.include_counts !== false,
@@ -1340,6 +1346,7 @@ export function authCmd(wrap) {
           command: 'modify [name]',
           describe: 'Change profile settings (read-only, counts, delete confirmations, domain)',
           builder: (sub) => sub
+            .option('ai-access', { type: 'string', choices: AI_ACCESS_LEVELS, describe: 'AI access level (0rwx.com): AI:0, AI:R, AI:W, or AI:X' })
             .option('read-only', { type: 'boolean', describe: 'Set read-only access (use --no-read-only to allow writes)' })
             .option('include-counts', { type: 'boolean', describe: 'Set result counts (use --no-include-counts to disable)' })
             .option('confirm-deletes', { type: 'boolean', describe: 'Set delete confirmations (use --no-confirm-deletes to disable)' })

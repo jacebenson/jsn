@@ -264,6 +264,16 @@ export function buildCLI() {
               hint: 'Switch to a write-enabled profile first:\n  jsn auth switch <name>',
             });
           }
+          const execCmd = (argv._[0] || '').toString();
+          const execSub = (argv._[1] || '').toString();
+          const isExecuteCmd = ['eval', 'rest', 'graphql'].includes(execCmd) || (execCmd === 'atf' && execSub === 'run') || (execCmd === 'app' && execSub === 'deploy');
+          if (app.session?.aiAccess === 'AI:W' && isExecuteCmd) {
+            guardExit(argv, {
+              code: 'ai_access_denied',
+              message: `Profile "${app.session.profileName}" is set to AI:W (write-only). Execution commands require AI:X.`,
+              hint: `Upgrade this profile to AI:X to allow execution:\n  jsn auth modify --profile ${app.session.profileName} --ai-access AI:X`,
+            });
+          }
           // Workflow preferences gate known JSN operations after the
           // read-only policy (which keeps precedence). --force/--yes cannot
           // bypass this: it is a preference, not a confirmation.

@@ -1,4 +1,4 @@
-import { configureGlobalDefaults, configureDocumentation, connectionPreferences } from '../setup-preferences.js';
+import { askAiAccess, aiAccessDefaults, configureGlobalDefaults, configureDocumentation, connectionPreferences } from '../setup-preferences.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { saveConfig } from '../config.js';
 import { select } from '../prompts.js';
@@ -111,7 +111,8 @@ export function setupCmd(wrap) {
       const profileNames = Object.keys(app.config.profiles || {});
       const firstSetup = !app.config.connectionDefaults;
       if (firstSetup) {
-        app.config.connectionDefaults = connectionPreferences(app.config);
+        const aiLevel = await askAiAccess('AI:R');
+        app.config.connectionDefaults = connectionPreferences(app.config, aiAccessDefaults(aiLevel));
         await saveConfig(app.config);
       }
       if (profileNames.length === 0 && firstSetup) {

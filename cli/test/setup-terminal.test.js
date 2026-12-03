@@ -74,6 +74,7 @@ for (const method of ['basic', 'browser']) test(`real ${method} setup terminal s
     env: { ...BASE_ENV, ...fakeKeyringEnv(directory), XDG_CONFIG_HOME: directory, JSN_DATA_HOME: directory, XDG_CACHE_HOME: directory, TERM: 'xterm-256color', ...(method === 'browser' ? { NODE_OPTIONS: `--import=${pathToFileURL(path.resolve('test/support/setup-browser-fixture.js')).href}` } : {}) },
     columns: 120, timeout: 20,
     steps: [
+      { wait: 'How will AI use this connection? (0rwx.com)', send: '\r' },
       { wait: 'ServiceNow instance name or URL:', send: instance + '\r' },
       { wait: 'Profile name:', send: 'fixture\r' },
       { wait: 'Authentication method:', send: method === 'basic' ? '\x1b[B\x1b[B\r' : '\r' },
@@ -93,12 +94,13 @@ for (const method of ['basic', 'browser']) test(`real ${method} setup terminal s
   assert.equal(fs.existsSync(path.join(directory, 'servicenow/credentials')), true);
   assert.equal(fs.readdirSync(path.join(directory, 'servicenow/credentials')).length, 1);
   const completed = output.match(/✔[^\n]*/g) || [];
-  assert.equal(completed.length, method === 'basic' ? 6 : 4, completed.join('\n'));
-  assert.match(completed[0], /ServiceNow instance/);
-  assert.match(completed[1], /Profile name/);
-  assert.match(completed[2], /Authentication method/);
-  assert.match(completed[3], /Accept defaults\? writes allowed · delete confirmations on · result totals on/);
-  if (method === 'basic') { assert.match(completed[4], /Username/); assert.match(completed[5], /Password/); }
+  assert.equal(completed.length, method === 'basic' ? 7 : 5, completed.join('\n'));
+  assert.match(completed[0], /How will AI use this connection/);
+  assert.match(completed[1], /ServiceNow instance/);
+  assert.match(completed[2], /Profile name/);
+  assert.match(completed[3], /Authentication method/);
+  assert.match(completed[4], /Accept defaults\? AI:R · read-only · delete confirmations on · result totals on/);
+  if (method === 'basic') { assert.match(completed[5], /Username/); assert.match(completed[6], /Password/); }
   assert.doesNotMatch(output, /Read-only connections|Use JSN-hosted|Use this profile by default/);
   const ending = output.slice(output.lastIndexOf(method === 'basic' ? '✔ Password:' : '✔ Accept defaults?')).split('\n').slice(1).filter(line => line.trim());
   assert.equal(ending.length, 2, ending.join('\n'));
@@ -107,9 +109,9 @@ for (const method of ['basic', 'browser']) test(`real ${method} setup terminal s
   assert.doesNotMatch(output, /Connection preset:|Verify this profile:|CREDENTIALS|Renew session:/);
   const config = JSON.parse(fs.readFileSync(path.join(directory, 'servicenow/config.json'), 'utf8'));
   assert.equal(config.default_profile, 'fixture');
-  assert.deepEqual(config.connection_defaults, { read_only: false, skip_confirmations: false, include_counts: true });
+  assert.deepEqual(config.connection_defaults, { read_only: true, skip_confirmations: false, include_counts: true, ai_access: 'AI:R' });
   assert.equal(config.docs, undefined);
-  assert.equal(config.profiles.fixture.read_only, false);
+  assert.equal(config.profiles.fixture.read_only, true);
   assert.equal(config.profiles.fixture.skip_confirmations, false);
   assert.equal(config.profiles.fixture.include_counts, true);
   assert.ok(requests.length > 0);
