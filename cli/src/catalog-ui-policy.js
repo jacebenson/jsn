@@ -233,8 +233,6 @@ export async function addPolicyAction(sdk, { policy, variable, settings, yes = f
   return { ...base, dry_run: false, sys_id: made.actions[0] ?? null, failure: made.failed, mismatches, verified: !made.failed && made.actions.length === 1 && !mismatches.length };
 }
 
-const DELETE_RESULT_MARKER = 'JSN_CATALOG_UI_POLICY_DELETE_RESULT:';
-
 export async function removePolicyAction(sdk, { policy, variable, yes = false, scope }) {
   const plan = await planActionChange(sdk, { policy, variable });
   if (!plan.existing.length) throw errUsageHint(`${plan.policy.short_description} has no action on ${variable}. ${NOTHING}`, `${showCommand(plan.policy.sys_id)} lists its actions.`);
@@ -249,13 +247,13 @@ export async function removePolicyAction(sdk, { policy, variable, yes = false, s
   if (remaining.length) {
     deletedBy = 'background_script';
     const data = JSON.stringify({ policy: plan.policy.sys_id, ids: remaining.map(row => unwrapSysId(row)) });
+    // The read-back below decides, so the script prints nothing.
     await sdk.executeScript(`(function() {
-var plan = ${data}, out = [];
+var plan = ${data};
 for (var i = 0; i < plan.ids.length; i++) {
   var a = new GlideRecord('catalog_ui_policy_action');
-  if (a.get(plan.ids[i]) && a.getValue('ui_policy') == plan.policy && a.deleteRecord()) out.push(plan.ids[i]);
+  if (a.get(plan.ids[i]) && a.getValue('ui_policy') == plan.policy) a.deleteRecord();
 }
-gs.print('${DELETE_RESULT_MARKER}' + JSON.stringify(out));
 })();`, scope || 'global');
     remaining = await left();
   }

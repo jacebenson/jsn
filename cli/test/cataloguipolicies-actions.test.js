@@ -38,8 +38,8 @@ function fakeApp({ rows = [], tamper = null, deny = false, sticky = false, stuck
     list: read, listStrict: read,
     executeScript: async (script, scope) => {
       scripts.push([script, scope]);
-      const plan = JSON.parse(script.match(/var plan = (.*?)(;|, out)/)[1]);
-      if (plan.ids) { if (!stuck) stored = stored.filter(row => !(plan.ids.includes(row.sys_id) && row.ui_policy === plan.policy)); return 'JSN_CATALOG_UI_POLICY_DELETE_RESULT:[]'; }
+      const plan = JSON.parse(script.match(/var plan = (.*?);\n/)[1]);
+      if (plan.ids) { if (!stuck) stored = stored.filter(row => !(plan.ids.includes(row.sys_id) && row.ui_policy === plan.policy)); return ''; }
       const made = plan.rows.map((row, index) => ({ sys_id: id(200 + index), ui_policy: plan.policy_id, ...row, ...(tamper ?? {}) }));
       stored.push(...made);
       return `JSN_CATALOG_UI_POLICY_RESULT:${JSON.stringify({ policy: plan.policy_id, actions: made.map(row => row.sys_id), failed: null })}`;
@@ -118,7 +118,7 @@ describe('cataloguipolicies remove-action', () => {
       const { app, scripts, stored } = fakeApp({ rows: [assetAction, otherPolicyAction], ...options });
       await remove({ app, policy: 'Asset tag for hardware', variable: 'asset_tag', yes: true, _: ['cataloguipolicies', 'remove-action'] });
       assert.equal(scripts.length, 1);
-      assert.deepEqual(JSON.parse(scripts[0][0].match(/var plan = (.*?), out/)[1]), { policy: POLICY, ids: [assetAction.sys_id] });
+      assert.deepEqual(JSON.parse(scripts[0][0].match(/var plan = (.*?);\n/)[1]), { policy: POLICY, ids: [assetAction.sys_id] });
       assert.deepEqual(stored().map(row => row.sys_id), [otherPolicyAction.sys_id]);
       assert.equal(app.lastOk.data.deleted_by, 'background_script');
       assert.equal(app.lastOk.data.verified, true);
