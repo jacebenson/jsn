@@ -123,7 +123,7 @@ const deferredFamilies = {
     mutationSubcommands: AUDIT_MUTATION_PATHS,
   }),
   sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd"),
-  spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd"),
+  spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create"] }),
   uipages: profileFamily("uipages", "./commands/_simple.js", "uiPagesCmd"),
   appmenu: profileFamily("appmenu", "./commands/_simple.js", "appMenuCmd"),
   acls: profileFamily("acls", "./commands/_simple.js", "aclsCmd"),

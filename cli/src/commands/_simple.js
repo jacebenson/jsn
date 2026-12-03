@@ -10,6 +10,7 @@ import { withFixScriptRun } from './fixscript-run.js';
 import { withScheduledJobHealth } from './scheduled-job-health.js';
 import { withEmailExtras } from './email-extra.js';
 import { withUserCriteriaCheck } from './usercriteria-check.js';
+import { withWidgetCreate } from './spwidgets-create.js';
 // Simple table-based commands — singular names passed for grammar
 // Default columns and aliases match the Go version exactly
 
@@ -116,7 +117,9 @@ export { columnsCmd } from './columns.js';
 // Read-only commands (Go only has list/show)
 export { importCmd } from './import.js';
 export const spPagesCmd = (wrap) => buildProfileCommand('sppages', wrap);
-export const spWidgetsCmd = (wrap) => buildProfileCommand('spwidgets', wrap);
+export const spWidgetsCmd = (wrap) => withWidgetCreate(buildProfileCommand('spwidgets', wrap, {
+  extraSubcommands: [{ name: 'create', description: 'Create a widget from files, with its Angular providers' }],
+}), wrap);
 export const uiPagesCmd = (wrap) => buildProfileCommand('uipages', wrap);
 export const appMenuCmd = (wrap) => buildProfileCommand('appmenu', wrap);
 
