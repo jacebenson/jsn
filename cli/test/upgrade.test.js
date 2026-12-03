@@ -71,6 +71,8 @@ for (const [current, requested, expected] of [
     const f = fixture(current, null);
     await assert.rejects(f.run({ channel: requested }), error => {
       assert.ok(error.hint.includes(`npm install -g @jacebenson/jsn@${expected}`));
+      assert.ok(error.hint.includes('npm install -g @jacebenson/jsn@latest'));
+      assert.ok(error.hint.includes('npm install -g @jacebenson/jsn@dev'));
       return true;
     });
     assert.deepEqual(f.installs, []);
