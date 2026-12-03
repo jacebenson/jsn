@@ -521,6 +521,14 @@ const deferredFamilies = {
     capabilities: { queryTable: "contract_sla", mutationSubcommands: [] },
     module: "./commands/slas.js", exportName: "slasCmd",
   },
+  "reports": {
+    definition: {
+      command: "reports [subcommand]",
+      describe: "Inspect, create and update reports (sys_report): what each counts, who can see it and where it is shown",
+    },
+    capabilities: { queryTable: "sys_report", mutationSubcommands: ["create", "update"] },
+    module: "./commands/reports.js", exportName: "reportsCmd",
+  },
   "restmessage": {
     definition: {
       command: "restmessage [subcommand]",

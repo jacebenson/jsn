@@ -318,6 +318,9 @@
     "revert": {
       "why": "records revert puts a record back to a saved sys_update_version through the platform's Revert to this version; update writes a payload the caller supplies, rollback undoes one eval run's own changes, and undelete restores a deleted copy."
     },
+    "reports": {
+      "why": "reports names the sys_report family the way slas names contract_sla; records list returns the raw row, and cannot say who a report is visible to or join the sys_report_users_groups shares and the pages that hold it."
+    },
     "runs": {
       "why": "import runs lists sys_import_set_run records (TH numbers) with their counts; list already lists import sets, and history reads one record's trail in approvals history rather than a table of transform runs."
     },
@@ -360,7 +363,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 542,
+    "total": 546,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -425,6 +428,7 @@
       "playbooks": 4,
       "records": 21,
       "relationships": 5,
+      "reports": 4,
       "requests": 5,
       "rest": 0,
       "restmessage": 6,

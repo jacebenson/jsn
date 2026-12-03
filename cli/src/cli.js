@@ -454,6 +454,7 @@ export function buildCLI() {
     .command(deferredFamily('cmdb', wrap))
     .command(deferredFamily('knowledge', wrap))
     .command(deferredFamily('records', wrap))
+    .command(deferredFamily('reports', wrap))
     .command(deferredFamily('attachments', wrap))
     .command(deferredFamily('transactions', wrap))
 

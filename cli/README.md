@@ -579,6 +579,43 @@ class is decided by that class, so only its condition strings are tested, and
 contract and service offering rules are not tested. It needs a profile that can
 run background scripts and tests at most 100 definitions.
 
+## Reports
+
+```sh
+jsn reports list --table incident --type bar
+jsn reports list --owner admin --scope global --limit 20
+jsn reports show "Open Incidents by Assignment" --format styled
+jsn reports show <sys_id> --get data.sharing.visible_to
+jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group
+jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group --groups "Service Desk" --yes
+jsn reports update "Open P1 by group" --filter "active=true^priorityIN1,2" --group-by category --yes
+```
+
+`list` reads `sys_report` with each report's table, type, group-by field,
+aggregate and its field, who it is visible to, required roles, scope and
+creator; `--table`, `--type`, `--owner` (the creator's user name) and `--scope`
+filter it. `show` takes a title or sys_id and adds the filter with its readable
+text, trend field, list fields, report source, the owner of a report visible
+only to its owner, the users and groups in `sys_report_users_groups`, and the
+Core UI homepages and dashboard tabs whose portal sections hold the report.
+Platform Analytics dashboards copy a report's settings into their own widgets
+and keep no link to it, so they are not listed. A 403 on any read fails the
+command rather than giving partial results.
+
+`create` writes a bar, horizontal_bar, pie, donut, semi_donut, list or
+single_score report. Without `--yes` it previews the record and how many rows
+the filter matches now, and writes nothing. It checks the title is unused, and
+the table, `--group-by` and `--field` columns, filter, roles, groups and users,
+before the first write. A new report is visible to you only; `--visible-to
+everyone` (with optional `--roles`) or `--groups` and `--users` share it. Every
+row is read back, and a write that does not read back exits 1.
+
+`update <report>` changes a report in place with the same flags, except
+`--table`, and writes only the fields that change; the preview lists each
+change. Sharing is left as it is unless `--visible-to`, `--roles`, `--groups`
+or `--users` is given, and `--groups` and `--users` replace the share rows. A
+stored dynamic filter or dot-walked group-by is kept as it is.
+
 ## Find a REST API
 
 ```sh
