@@ -33,8 +33,13 @@ const ESSENTIAL_SHOW_SCENARIOS = new Map([
 ]);
 
 function withNoEssentialShow(scenario) {
+  const bindings = scenario.coverageBindings;
+  const coverageBindings = bindings && typeof bindings === 'object'
+    ? Object.fromEntries(Object.entries(bindings).filter(([key]) => !key.endsWith(' show --essential')))
+    : bindings;
   return {
     ...scenario,
+    ...(bindings ? { coverageBindings } : {}),
     async run(ctx) {
       const wrapped = {
         ...ctx,
