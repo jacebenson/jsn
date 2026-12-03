@@ -62,7 +62,7 @@ test('show finds a policy by its short description and lists its actions in orde
   assert.equal(reads.length, 1);
   const params = new URLSearchParams(reads[0][2]);
   assert.equal(params.get('sysparm_query'), `ui_policy=${policy}^ORDERBYorder`);
-  assert.equal(params.get('sysparm_fields'), 'sys_id,variable,visible,mandatory,disabled,cleared,value_action');
+  assert.equal(params.get('sysparm_fields'), 'sys_id,variable,catalog_variable,visible,mandatory,disabled,cleared,value_action');
 });
 
 test('show prints the actions for people, and denied actions as unavailable rather than empty', () => {

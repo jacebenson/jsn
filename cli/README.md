@@ -447,9 +447,10 @@ jsn cataloguipolicies show "Asset tag for hardware"
 `cataloguipolicies` (aliases `cataloguipolicy`, `cup`) reads and writes
 `catalog_ui_policy`. `show` finds a policy by its short description and lists
 its actions from `catalog_ui_policy_action` in order, up to 100, joined on the
-policy's raw sys_id: each action's variable and whether it makes it visible,
-mandatory or read-only (`true`, `false`, or `ignore` for leave alone);
-`--no-essential` skips that read.
+policy's raw sys_id: each action's variable, by name and as the `IO:<sys_id>`
+stored in `catalog_variable`, and whether it makes it visible, mandatory or
+read-only (`true`, `false`, or `ignore` for leave alone); `--no-essential`
+skips that read.
 
 ## Outbound email notifications
 
