@@ -6,6 +6,8 @@ class PagesController < BrowserController
     @intro_video = FeatureVideo.find_by(slug: 'introduction')
     @features = Feature.all
     @videos = FeatureVideo.all.index_by(&:slug)
+    @latest_acceptance = AcceptanceRun.order(received_at: :desc, id: :desc).first
+    @cli_version = @latest_acceptance&.cli_version.presence
   end
   def feature
     @feature = Feature.find(params[:slug])

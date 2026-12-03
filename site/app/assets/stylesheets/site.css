@@ -97,3 +97,24 @@
 .snbench-label-toggle{margin-left:auto;font-size:12px;border:1px solid var(--line);background:#fffefb;border-radius:999px;padding:6px 12px;cursor:pointer;color:var(--muted)}.snbench-label-toggle[aria-pressed="true"]{border-color:#203c31;color:var(--ink)}
 .snbench-note{margin:0 0 18px;border:1px solid var(--line);border-radius:8px;padding:10px 14px;background:#fffefb}.snbench-note summary{cursor:pointer;font-size:13px;color:var(--muted)}.snbench-note[open] summary{margin-bottom:8px;color:var(--ink)}.snbench-note p{margin:8px 0 0;font-size:13px}
 .snbench-preview{border-left:3px solid #a34c13;background:#fdf6ee;padding:8px 12px;margin:0 0 16px;border-radius:4px}
+
+/* SQLite-inspired factual summary, release/acceptance strip, and Common Links directory. */
+.intro-facts{margin:0 0 24px;padding:0;list-style:none;display:grid;gap:6px;font-size:13.5px;color:#3d5347}
+.intro-facts li{position:relative;padding-left:18px}
+.intro-facts li::before{content:'✓';position:absolute;left:0;color:#548426;font-weight:700}
+.status-strip{margin-top:26px}
+.status-strip-inner{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:16px 20px;background:#fffefb;border:1px solid var(--line);border-radius:9px}
+.status-item{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;font-size:13px}
+.status-item .eyebrow{width:100%;font-size:9px;color:var(--muted)}
+.status-item a{font-size:12px;color:#426b39;text-decoration:none;border-bottom:1px solid #b9c9a9}
+.status-item a:hover{border-color:#426b39}
+.common-links{margin:26px auto 10px;padding:24px 26px;background:#eef0e6;border:1px solid var(--line);border-radius:10px}
+.common-links-head{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #d5ddd0}
+.common-links-head p{margin:0}
+.common-links-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}
+.common-links-grid h3{font-size:12px;letter-spacing:.4px;text-transform:uppercase;color:#465d50;margin:0 0 10px}
+.common-links-grid ul{list-style:none;margin:0;padding:0;display:grid;gap:7px;font-size:13.5px}
+.common-links-grid a{text-decoration:none;color:var(--ink)}
+.common-links-grid a:hover{text-decoration:underline;color:#426b39}
+@media(max-width:900px){.status-strip-inner{grid-template-columns:1fr}.common-links-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.common-links{padding:18px}.common-links-head{display:block}.common-links-grid{grid-template-columns:1fr}}

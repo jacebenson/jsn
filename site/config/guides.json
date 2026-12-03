@@ -1,6 +1,8 @@
 {
   "install": "guides/install.md",
   "setup": "guides/setup.md",
+  "when-to-use": "guides/when-to-use.md",
+  "quirks": "guides/quirks.md",
   "safety": "guides/safety.md",
   "preferences": "guides/preferences.md",
   "output": "guides/output.md",
