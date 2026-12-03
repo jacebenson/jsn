@@ -1,4 +1,8 @@
 import { describe, it, afterEach } from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { yargs } from '../src/cli-adapter.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +32,7 @@ fs.writeFileSync(scriptFile, "function onChange(control, oldValue, newValue, isL
 // dropVariable: the server write leaves cat_variable empty, as the Table API does.
 function fakeApp({ dropVariable = false, links = [[ITEM, SET]] } = {}) {
   const writes = [];
-  const rows = new Map([[CS, { sys_id: CS, name: 'Clear tag', cat_item: ITEM, variable_set: '', applies_to: 'item', type: 'onChange', cat_variable: '', ui_type: '10' }]]);
+  const rows = new Map([[CS, { sys_id: CS, name: 'Clear tag', cat_item: ITEM, variable_set: '', applies_to: 'item', type: 'onChange', cat_variable: `IO:${TYPE_VAR}`, ui_type: '10' }]]);
   const app = makeApp({ mutationContext: { application_id: 'global' }, sdk: {
     list: async (table, params) => {
       const query = params.get('sysparm_query');
@@ -79,6 +83,7 @@ describe('catalogscripts named flags', () => {
     const plain = fakeApp();
     await handler('create')({ app: plain.app, name: 'Load', item: 'Laptop', type: 'onLoad', 'ui-type': 'desktop' });
     assert.deepEqual(plain.writes, [['create', 'catalog_script_client', { name: 'Load', cat_item: ITEM, applies_to: 'item', variable_set: '', type: 'onLoad', ui_type: '0' }]]);
+    assert.equal(plain.app.lastOk.opts.breadcrumbs[0].cmd, 'jsn catalogscripts show Load');
 
     const set = fakeApp();
     await handler('create')({ app: set.app, name: 'Colour', 'variable-set': 'devices', type: 'onChange', variable: 'colour' });
@@ -102,7 +107,30 @@ describe('catalogscripts named flags', () => {
     await assert.rejects(handler('create')({ app, name: 'x', item: 'Laptop', type: 'onLoad', variable: 'request_type' }), /onChange/);
     await assert.rejects(handler('create')({ app, name: 'x', item: 'Laptop', type: 'onChange', variable: 'bag_size' }), /bag_size.*Laptop/s);
     await assert.rejects(handler('create')({ app, name: 'x', item: 'Laptop', type: 'onChange', variable: 'request_type', 'script-file': '/no/such/file.js' }), /script-file/);
+    await assert.rejects(handler('update')({ app, identifier: 'Clear tag', item: 'Laptop Bag' }), /give --variable/);
     assert.deepEqual(writes, []);
+  });
+
+  it('through the real parser, update takes --variable-set and --ui-type; a bad --ui-type is refused before anything runs', async () => {
+    const seen = [];
+    await yargs(['catalogscripts', 'update', 'Clear tag', '--variable-set', 'devices', '--variable', 'colour', '--ui-type', 'mobile']).command(catalogscriptsCmd(_fn => argv => { seen.push(argv); })).parse();
+    const { app, writes } = fakeApp();
+    await handler('update')({ ...seen[0], app });
+    assert.deepEqual(writes[0][1].fields, { variable_set: SET, applies_to: 'set', cat_item: '', cat_variable: `IO:${SET_VAR}`, ui_type: '1' });
+    const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+    const env = { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' };
+    const bad = await promisify(execFile)(process.execPath, [cli, 'catalogscripts', 'update', 'Clear tag', '--ui-type', 'bogus'], { env, timeout: 15000 }).then(() => null, error => error);
+    assert.ok(bad && bad.code !== 0, 'a bad --ui-type exits nonzero');
+    assert.match(`${bad.stdout}${bad.stderr}`, /ui-type/);
+  });
+
+  it('lists the flags in catalogscripts create and update help', async () => {
+    const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+    const env = { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' };
+    for (const verb of ['create', 'update']) {
+      const { stdout } = await promisify(execFile)(process.execPath, [cli, 'catalogscripts', verb, '--help'], { env, timeout: 15000 });
+      for (const flag of ['--name', '--item', '--variable-set', '--type', '--variable', '--ui-type', '--script-file']) assert.match(stdout, new RegExp(flag), `${verb} ${flag}`);
+    }
   });
 
   it('exits nonzero when the read-back does not show cat_variable', async () => {

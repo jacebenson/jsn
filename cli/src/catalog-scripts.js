@@ -23,7 +23,7 @@ export const catalogScriptFlags = {
   item: { field: 'cat_item', reference: 'sc_cat_item', type: 'string', describe: 'Catalog item (name or sys_id); sets Applies to: A Catalog Item' },
   'variable-set': { field: 'variable_set', reference: 'item_option_new_set', matchField: 'internal_name', type: 'string', describe: 'Variable set (internal name or sys_id); sets Applies to: A Variable Set' },
   type: { field: 'type', type: 'string', choices: ['onLoad', 'onChange', 'onSubmit'], describe: 'When the script runs' },
-  variable: { field: 'cat_variable', type: 'string', describe: 'onChange only: the variable name on the item (or its variable sets) or on the set; stored as IO:<sys_id>' },
+  variable: { field: 'cat_variable', type: 'string', describe: 'onChange only: the variable name on the item (or its variable sets) or on the set; stored as IO:<sys_id>, written through a background script and read back' },
   'ui-type': { field: 'ui_type', type: 'string', choices: Object.keys(UI_TYPES), describe: 'UI type: all, desktop or mobile (stored 10, 0, 1)' },
   'script-file': { field: 'script', type: 'string', describe: 'Read the script from a file' },
 };
@@ -50,6 +50,10 @@ async function prepare(argv, app, data, existing = {}) {
   if (argv.item !== undefined && argv['variable-set'] !== undefined) throw errUsage(`Give --item or --variable-set, not both. ${NOTHING}`);
   if (argv.item !== undefined) Object.assign(data, { applies_to: 'item', variable_set: '' });
   if (argv['variable-set'] !== undefined) Object.assign(data, { applies_to: 'set', cat_item: '' });
+  // A variable belongs to one item or set, so moving a script that watches one needs a new one.
+  if ((argv.item !== undefined || argv['variable-set'] !== undefined) && argv.variable === undefined && raw(existing.cat_variable)) {
+    throw errUsage(`This script watches ${raw(existing.cat_variable)}, a variable of its current item or set; give --variable to pick one on the new target. ${NOTHING}`);
+  }
   if (argv['ui-type'] !== undefined) data.ui_type = UI_TYPES[argv['ui-type']];
   if (argv['script-file'] !== undefined) {
     try { data.script = fs.readFileSync(argv['script-file'], 'utf8'); }
@@ -102,16 +106,17 @@ async function serverWrite(app, sysId, fields) {
   return { ...row, sys_id: made.sys_id, verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}) };
 }
 
-function finish(app, record, verb, id) {
+function finish(app, record, verb, id, extra = {}) {
   invalidateAfterMutation(app, TABLE);
   const bad = record.mismatches?.map(m => m.field).join(', ');
-  app.ok(record, { summary: bad ? `${verb} catalog script ${id}, but the read-back differs on ${bad}` : `${verb} catalog script ${id}` });
+  app.ok(record, { summary: bad ? `${verb} catalog script ${id}, but the read-back differs on ${bad}` : `${verb} catalog script ${id}`, ...extra });
 }
 
 export async function createCatalogScript(argv, app, data) {
   await prepare(argv, app, data);
   const record = 'cat_variable' in data ? await serverWrite(app, '', data) : await createRecord(app.sdk, { table: TABLE, data });
-  finish(app, record, 'Created', data.name || raw(record.sys_id));
+  const id = data.name || raw(record.sys_id);
+  finish(app, record, 'Created', id, { breadcrumbs: [{ action: 'show', cmd: `jsn catalogscripts show ${id}`, description: 'View the new catalog script' }] });
 }
 
 export async function updateCatalogScript(argv, app, data, existing) {
