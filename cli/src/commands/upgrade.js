@@ -1,16 +1,36 @@
 import { spawnSync } from 'node:child_process';
-import { deferredFamilyDefinition } from '../command-families.js';
+import { declareCapabilities } from '../capabilities.js';
 import { AppError, CodeAPI, CodeNetwork } from '../errors.js';
 import { checkLatest, getReleaseChannel, getVersion } from './version.js';
 import { collectUpgradePrep, prepSummary } from '../upgrade-prep.js';
 
-// `upgrade` (and its legacy `update` alias) carry no instance policy; both are
-// declared once in command-families.js.
+for (const name of ['upgrade', 'update']) {
+  declareCapabilities(name, { noInstance: true, skipDailyChecks: true });
+}
 
-function installPackage(args, { structured }) {
-  const result = spawnSync('npm', args, { stdio: structured ? 'pipe' : 'inherit', encoding: 'utf8' });
+function manualUpgradeHint(channel) {
+  const command = `npm install -g @jacebenson/jsn@${channel}`;
+  return [
+    `Run manually: ${command}`,
+    'Or switch channels:',
+    '  Stable: npm install -g @jacebenson/jsn@latest',
+    '  Dev:    npm install -g @jacebenson/jsn@dev',
+  ].join('\n');
+}
+
+function installPackage(args, { structured, channel = 'latest' }) {
+  const result = spawnSync('npm', args, {
+    stdio: structured ? 'pipe' : 'inherit',
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
   if (result.error || result.status !== 0) {
-    throw new AppError(CodeAPI, 'npm could not upgrade jsn.', 'Check npm installation permissions and connectivity, then retry.');
+    const detail = result.error?.message || result.stderr?.trim() || `exit code ${result.status}`;
+    throw new AppError(
+      CodeAPI,
+      `npm could not upgrade jsn (${detail}).`,
+      `Check npm installation permissions and connectivity, or update manually.\n${manualUpgradeHint(channel)}`,
+    );
   }
 }
 
@@ -39,7 +59,9 @@ function isNewer(candidate, installed) {
 
 export function upgradeCmd(wrap, { version = getVersion, check = checkLatest, install = installPackage } = {}) {
   return {
-    ...deferredFamilyDefinition('upgrade'),
+    command: 'upgrade',
+    aliases: ['update'],
+    describe: 'Upgrade jsn through npm (preserves the installed release channel)',
     builder: (y) => y
       .command({ command: 'prep', describe: 'Collect read-only platform and Store upgrade preparation evidence',
         builder: p => p
@@ -65,13 +87,19 @@ export function upgradeCmd(wrap, { version = getVersion, check = checkLatest, in
         return;
       }
       const latest = await check({ version: current, channel });
-      if (!latest) throw new AppError(CodeNetwork, 'Could not check the npm release channel.', `Check connectivity and retry, or install manually: ${command}`);
+      if (!latest) {
+        throw new AppError(
+          CodeNetwork,
+          'Could not check the npm release channel.',
+          `Check connectivity and retry, or update manually.\n${manualUpgradeHint(channel)}`,
+        );
+      }
       const switching = argv.channel && channel !== getReleaseChannel(current);
       if (!argv.force && !switching && !isNewer(latest, current)) {
         app.ok({ version: current, latest, channel, upToDate: true }, { summary: `jsn ${current} — no newer version available` });
         return;
       }
-      await install(args, { structured: Boolean(!process.stdout.isTTY || argv.json || argv.get || argv.format === 'json') });
+      await install(args, { structured: Boolean(!process.stdout.isTTY || argv.json || argv.get || argv.format === 'json'), channel });
       app.ok({ previousVersion: current, version: latest, channel, upgraded: true }, { summary: `Installed jsn from the ${channel} channel (registry version ${latest})` });
     }),
   };
