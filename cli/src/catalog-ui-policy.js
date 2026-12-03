@@ -6,7 +6,7 @@
 // the Table API.
 
 import { errUsage, errUsageHint } from './errors.js';
-import { quoteShellArg } from './helpers.js';
+import { assertSafeExactMatch, quoteShellArg } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 
 export const POLICY_RESULT_MARKER = 'JSN_CATALOG_UI_POLICY_RESULT:';
@@ -202,3 +202,77 @@ export function policyCreateSummary(plan, result) {
 }
 
 export const showCommand = id => `jsn cataloguipolicies show ${quoteShellArg(id)}`;
+
+// add-action and remove-action: one action on an existing policy, named by its variable.
+
+/** The policy, the item or set it applies to, the variable's IO:<sys_id> and its actions on that policy. */
+async function planActionChange(sdk, { policy, variable }) {
+  if (typeof policy !== 'string' || !policy.trim()) throw errUsage(`Name the policy by its short description or sys_id. ${NOTHING}`);
+  assertSafeExactMatch(policy);
+  if (!NAME.test(variable || '')) throw errUsage(`"${variable ?? ''}" is not a variable name. ${NOTHING}`);
+  const record = await resolveRecord(sdk, { table: 'catalog_ui_policy', identifier: policy, matchField: 'short_description', resource: 'Catalog UI policy',
+    fields: ['short_description', 'applies_to', 'catalog_item', 'variable_set'], displayValue: 'false', partial: false });
+  const set = raw(record.applies_to) === 'set';
+  const target = { applies_to: set ? 'set' : 'item', field: set ? 'variable_set' : 'catalog_item', sys_id: raw(set ? record.variable_set : record.catalog_item), name: raw(record.short_description) };
+  if (!target.sys_id) throw errUsage(`The policy names no ${set ? 'variable set' : 'catalog item'}, so its variables cannot be found. ${NOTHING}`);
+  const io = `IO:${variableId(await readVariables(sdk, target), variable, variable)}`;
+  const policyId = unwrapSysId(record);
+  const existing = await sdk.listStrict('catalog_ui_policy_action', new URLSearchParams({ sysparm_query: `ui_policy=${policyId}^catalog_variable=${io}`, sysparm_fields: 'sys_id,catalog_variable', sysparm_limit: '10', sysparm_display_value: 'false' }));
+  return { policy: { sys_id: policyId, short_description: target.name }, target, variable, catalog_variable: io, existing };
+}
+
+export async function addPolicyAction(sdk, { policy, variable, settings, yes = false, scope }) {
+  const action = parseSettings(settings, '--set');
+  const plan = await planActionChange(sdk, { policy, variable });
+  if (plan.existing.length) throw errUsageHint(`${plan.policy.short_description} already has an action on ${variable}. ${NOTHING}`, `jsn cataloguipolicies remove-action ${quoteShellArg(policy)} ${variable} removes it first.`);
+  const row = { catalog_variable: plan.catalog_variable, [plan.target.field]: plan.target.sys_id, visible: action.visible, mandatory: action.mandatory, disabled: action.disabled, cleared: action.cleared };
+  const base = { action: 'add-action', policy: plan.policy, variable, settings: describe(action), row };
+  if (!yes) return { ...base, dry_run: true, rerun: ['cataloguipolicies', 'add-action', policy, variable, '--set', settings, '--yes'] };
+  const made = parsePolicyOutput(await sdk.executeScript(buildPolicyScript({ policyId: plan.policy.sys_id, rows: [row] }), scope || 'global'));
+  const { mismatches } = await readBackActions(sdk, plan.policy.sys_id, [row]);
+  return { ...base, dry_run: false, sys_id: made.actions[0] ?? null, failure: made.failed, mismatches, verified: !made.failed && made.actions.length === 1 && !mismatches.length };
+}
+
+const DELETE_RESULT_MARKER = 'JSN_CATALOG_UI_POLICY_DELETE_RESULT:';
+
+export async function removePolicyAction(sdk, { policy, variable, yes = false, scope }) {
+  const plan = await planActionChange(sdk, { policy, variable });
+  if (!plan.existing.length) throw errUsageHint(`${plan.policy.short_description} has no action on ${variable}. ${NOTHING}`, `${showCommand(plan.policy.sys_id)} lists its actions.`);
+  const ids = plan.existing.map(row => unwrapSysId(row));
+  const base = { action: 'remove-action', policy: plan.policy, variable, actions: ids };
+  if (!yes) return { ...base, dry_run: true, rerun: ['cataloguipolicies', 'remove-action', policy, variable, '--yes'] };
+  // The Table API delete goes first; the ACLs that block writing an action's ui_policy may also refuse a delete, so a row still there goes server side.
+  let deletedBy = 'table_api';
+  for (const id of ids) { try { await sdk.delete('catalog_ui_policy_action', id); } catch { deletedBy = 'background_script'; } }
+  const left = () => sdk.listStrict('catalog_ui_policy_action', new URLSearchParams({ sysparm_query: `sys_idIN${ids.join(',')}`, sysparm_fields: 'sys_id', sysparm_limit: String(ids.length), sysparm_display_value: 'false' }));
+  let remaining = await left();
+  if (remaining.length) {
+    deletedBy = 'background_script';
+    const data = JSON.stringify({ policy: plan.policy.sys_id, ids: remaining.map(row => unwrapSysId(row)) });
+    await sdk.executeScript(`(function() {
+var plan = ${data}, out = [];
+for (var i = 0; i < plan.ids.length; i++) {
+  var a = new GlideRecord('catalog_ui_policy_action');
+  if (a.get(plan.ids[i]) && a.getValue('ui_policy') == plan.policy && a.deleteRecord()) out.push(plan.ids[i]);
+}
+gs.print('${DELETE_RESULT_MARKER}' + JSON.stringify(out));
+})();`, scope || 'global');
+    remaining = await left();
+  }
+  return { ...base, dry_run: false, deleted_by: deletedBy, remaining: remaining.map(row => unwrapSysId(row)), verified: !remaining.length };
+}
+
+export function formatActionChange(data) {
+  const adding = data.action === 'add-action';
+  if (data.dry_run) return [adding ? `Would add an action on ${data.variable} to ${data.policy.short_description}: ${data.settings}.` : `Would remove the action on ${data.variable} from ${data.policy.short_description}.`, '', `Run: ${data.rerun}`].join('\n');
+  if (data.verified) return adding ? `${data.policy.short_description} now makes ${data.variable} ${data.settings}.` : `${data.policy.short_description} no longer has an action on ${data.variable}.`;
+  return adding ? `The action on ${data.variable} did not read back as sent: ${data.failure ? `${data.failure.stage} failed: ${data.failure.error}` : data.mismatches.join('; ')}`
+    : `The action on ${data.variable} is still there after the delete: ${data.remaining.join(', ')}`;
+}
+
+export function actionChangeSummary(data) {
+  const adding = data.action === 'add-action';
+  if (data.dry_run) return `Dry run: would ${adding ? 'add' : 'remove'} the action on ${data.variable} ${adding ? 'to' : 'from'} ${data.policy.short_description}; nothing written`;
+  if (!data.verified) return `${adding ? 'Adding' : 'Removing'} the action on ${data.variable} not confirmed on read-back`;
+  return adding ? `Added the action on ${data.variable} to ${data.policy.short_description}` : `Removed the action on ${data.variable} from ${data.policy.short_description}`;
+}

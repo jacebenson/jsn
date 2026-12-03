@@ -2,7 +2,8 @@ import { buildProfileCommand } from '../record-profiles.js';
 import { buildRerunCommand } from '../helpers.js';
 import { errUsage } from '../errors.js';
 import { invalidateAfterMutation } from '../query-validate.js';
-import { parseWhen, parseActions, planPolicyCreate, executePolicyCreate, formatPolicyPlan, policyCreateSummary, showCommand } from '../catalog-ui-policy.js';
+import { parseWhen, parseActions, planPolicyCreate, executePolicyCreate, formatPolicyPlan, policyCreateSummary, showCommand,
+  addPolicyAction, removePolicyAction, formatActionChange, actionChangeSummary } from '../catalog-ui-policy.js';
 
 // --item or --variable-set turns create into the guided path; without them -f/--data insert as before.
 const guided = argv => ['item', 'variable-set', 'when', 'action'].some(flag => argv[flag] !== undefined);
@@ -55,4 +56,42 @@ const createHooks = {
   },
 };
 
-export const cataloguipoliciesCmd = wrap => buildProfileCommand('cataloguipolicies', wrap, createHooks);
+const actionCommand = (wrap, action) => ({
+  command: `${action} <policy> <variable>`,
+  describe: action === 'add-action' ? 'Add an action on one variable to a catalog UI policy; previews without --yes' : 'Remove a catalog UI policy\'s action on one variable; previews without --yes',
+  builder: y => {
+    y = y.strict()
+      .positional('policy', { type: 'string', describe: 'The policy: short description or sys_id' })
+      .positional('variable', { type: 'string', describe: 'The variable\'s name, on the policy\'s item or its variable sets' });
+    if (action === 'add-action') y = y.option('set', { type: 'string', demandOption: true, describe: 'Settings: visible or hidden, mandatory or optional, readonly or editable, clear; comma-separated' });
+    return y.option('yes', { type: 'boolean', default: false, describe: 'Write the change; without it, preview' })
+      .epilogue(action === 'add-action'
+        ? 'Writes one catalog_ui_policy_action through a background script, since the Table API cannot set its policy or variable, then reads it back and exits nonzero unless it matches.\nA variable that already has an action on the policy is refused; remove-action it first.'
+        : 'Deletes the action over the Table API, or through a background script when that leaves it, then reads back and exits nonzero unless it is gone.');
+  },
+  handler: wrap(async (argv, app) => {
+    app.requireInstance();
+    const options = { policy: argv.policy, variable: argv.variable, yes: argv.yes === true, scope: app.mutationContext?.application_id };
+    const data = action === 'add-action' ? await addPolicyAction(app.sdk, { ...options, settings: argv.set }) : await removePolicyAction(app.sdk, options);
+    if (!data.dry_run) invalidateAfterMutation(app, 'catalog_ui_policy_action');
+    // The preview already needed the capture context, so the rerun carries it.
+    const context = [['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet]].filter(([, value]) => value).flat();
+    if (data.rerun) data.rerun = buildRerunCommand(argv, { rerun: [...data.rerun, ...context] });
+    if (data.verified === false) process.exitCode = 1;
+    Object.defineProperty(data, '_formatted', { value: formatActionChange(data), enumerable: false });
+    app.ok(data, { summary: actionChangeSummary(data), breadcrumbs: [{ action: 'show', cmd: showCommand(data.policy.sys_id), description: 'The policy and its actions' }] });
+  }),
+});
+
+export const cataloguipoliciesCmd = wrap => {
+  const command = buildProfileCommand('cataloguipolicies', wrap, {
+    ...createHooks,
+    extraSubcommands: [
+      { name: 'add-action', description: 'Add an action on one variable, previewed first' },
+      { name: 'remove-action', description: 'Remove the action on one variable, previewed first' },
+    ],
+  });
+  const baseBuilder = command.builder;
+  command.builder = yargs => baseBuilder(yargs).command(actionCommand(wrap, 'add-action')).command(actionCommand(wrap, 'remove-action'));
+  return command;
+};
