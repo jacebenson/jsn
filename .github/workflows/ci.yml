@@ -123,25 +123,9 @@ jobs:
           cache: npm
           cache-dependency-path: cli/package-lock.json
       - run: npm ci
-      - name: Native Windows Credential Manager (production discovery from PowerShell 7)
+      - name: Windows file credential storage
         if: matrix.lane == 'windows-credentials'
-        shell: pwsh
-        env:
-          JSN_REQUIRE_WINDOWS_CREDENTIAL_TEST: '1'
-          JSN_TEST_WINDOWS_POWERSHELL: default
-        run: node --test test/windows-credential-native.test.js
-      - name: Native Windows Credential Manager (Windows PowerShell 5.1)
-        if: matrix.lane == 'windows-credentials'
-        env:
-          JSN_REQUIRE_WINDOWS_CREDENTIAL_TEST: '1'
-          JSN_TEST_WINDOWS_POWERSHELL: powershell.exe
-        run: node --test test/windows-credential-native.test.js
-      - name: Native Windows Credential Manager (PowerShell 7)
-        if: matrix.lane == 'windows-credentials'
-        env:
-          JSN_REQUIRE_WINDOWS_CREDENTIAL_TEST: '1'
-          JSN_TEST_WINDOWS_POWERSHELL: pwsh.exe
-        run: node --test test/windows-credential-native.test.js
+        run: node --test test/credential-store.test.js
       - name: Run CLI test suite
         if: matrix.lane == 'suite'
         run: npm test -- --test-shard=${{ matrix.shard }}
@@ -185,11 +169,8 @@ jobs:
           cache: npm
           cache-dependency-path: cli/package-lock.json
       - run: npm ci
-      # The only platform that can exercise the real `security` contract (#571).
-      # The full suite is not macOS-clean yet (symlinked /var, PTY driver), so
-      # this job runs the credential-storage suites and nothing else.
-      - name: Keychain store, read back, probe and delete
-        run: node --experimental-test-module-mocks --test test/macos-keychain.test.js test/credential-storage-preflight.test.js
+      - name: macOS file credential storage
+        run: node --test test/credential-store.test.js
 
   site:
     name: Website tests

@@ -80,7 +80,7 @@ async function runCLI(root, args, env) {
   return result.stdout;
 }
 
-for (const mode of ['keyring', 'plaintext']) {
+for (const mode of ['plaintext']) {
   test(`two CLI commands reuse one session in ${mode} mode`, { skip: mode === 'keyring' && process.platform !== 'linux' }, async () => {
     const { server, requests, instance } = await fixtureServer();
     const root = rootDir();
