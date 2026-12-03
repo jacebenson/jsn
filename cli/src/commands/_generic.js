@@ -290,6 +290,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             if (opts.create) return opts.create(argv, app, recordData);
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
+            await opts.afterWrite?.(record, app, argv);
             app.ok(record, {
               summary: `Created ${singular}`,
               breadcrumbs: [
@@ -321,6 +322,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             await writeUnknownFieldWarnings(app, table, recordData);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
+            await opts.afterWrite?.(updated, app, argv);
             app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });
           }),
         })
@@ -347,6 +349,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         });
     }
 
+    if (opts.extraCommands) y = opts.extraCommands(y);
     const help = [opts.help, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
     return help ? y.epilogue(help) : y;
   };
