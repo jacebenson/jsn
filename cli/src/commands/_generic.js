@@ -127,6 +127,18 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     if (fieldFlags.length && !Object.keys(data).length) throw new Error(`Provide fields with ${fieldFlags.map(([flag]) => `--${flag}`).join(', ')}, -f name=value, or a JSON payload with --data/--data-file/--data-stdin`);
     return data;
   };
+  const insertRecord = async (argv, app, recordData) => {
+    const record = await createRecord(app.sdk, { table, data: recordData });
+    invalidateAfterMutation(app, table);
+    app.ok(record, {
+      summary: `Created ${singular}`,
+      breadcrumbs: [
+        { action: 'show', cmd: `jsn ${name} show ${getStringField(record, 'name') || getStringField(record, 'sys_id')}`, description: `View the new ${singular}` },
+        ...(typeof opts.createBreadcrumbs === 'function' ? opts.createBreadcrumbs(argv, app) : opts.createBreadcrumbs || []),
+      ],
+      ...writeWarnings(record),
+    });
+  };
   const extraQuery = opts.extraQuery || '';
   const showSummary = opts.showSummary || ((record, id) => `${singular.charAt(0).toUpperCase() + singular.slice(1)}: ${getStringField(record, 'name') || id}`);
   const showBreadcrumbs = opts.showBreadcrumbs || ((record, id) => {
@@ -285,19 +297,10 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           },
           handler: wrap(async (argv, app) => {
             const recordData = await writePayload(argv, app);
-            await opts.validatePayload?.(recordData, app);
+            await opts.validatePayload?.(recordData, app, argv);
             await writeUnknownFieldWarnings(app, table, recordData);
-            if (opts.create) return opts.create(argv, app, recordData);
-            const record = await createRecord(app.sdk, { table, data: recordData });
-            invalidateAfterMutation(app, table);
-            app.ok(record, {
-              summary: `Created ${singular}`,
-              breadcrumbs: [
-                { action: 'show', cmd: `jsn ${name} show ${getStringField(record, 'name') || getStringField(record, 'sys_id')}`, description: `View the new ${singular}` },
-                ...(typeof opts.createBreadcrumbs === 'function' ? opts.createBreadcrumbs(argv, app) : opts.createBreadcrumbs || []),
-              ],
-              ...writeWarnings(record),
-            });
+            // A family's create hook gets the plain insert, for the payloads it leaves alone.
+            return opts.create ? opts.create(argv, app, recordData, insertRecord) : insertRecord(argv, app, recordData);
           }),
         })
         .command({
@@ -317,7 +320,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
             const sysID = unwrapSysId(record);
             const recordData = await writePayload(argv, app);
-            await opts.validatePayload?.(recordData, app);
+            await opts.validatePayload?.(recordData, app, argv);
             await writeUnknownFieldWarnings(app, table, recordData);
             if (opts.update) return opts.update(argv, app, recordData, record);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });

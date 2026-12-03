@@ -452,6 +452,25 @@ stored in `catalog_variable`, and whether it makes it visible, mandatory or
 read-only (`true`, `false`, or `ignore` for leave alone); `--no-essential`
 skips that read.
 
+```sh
+jsn cataloguipolicies create --item "Standard Laptop" --name "Asset tag for hardware" \
+  --when request_type=hardware --action asset_tag:visible,mandatory --yes
+```
+
+With `--item` or `--variable-set`, `create` writes a policy, its condition and
+its actions, naming variables by name; they are stored as `IO:<sys_id>`.
+`--when` takes `variable=value` or `variable!=value`, several joined by `^`, all
+of which must hold. Each `--action` is `variable:settings`, the settings drawn
+from `visible`/`hidden`, `mandatory`/`optional`, `readonly`/`editable` and
+`clear`; anything not named is left alone. The policy runs on load and reverses
+when false unless `--no-on-load` or `--no-reverse`. Anything outside those
+forms, an unknown or repeated variable, or a name the item already uses is
+refused before anything is written. Without `--yes` it previews. The Table API
+drops an action's policy and variable, so the policy and its actions go in
+through one background script, then are read back; a failure or a difference
+exits 1. Without `--item` or `--variable-set`, `create` inserts `-f` and
+`--data` fields as before.
+
 ## Outbound email notifications
 
 ```sh

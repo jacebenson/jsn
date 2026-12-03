@@ -188,4 +188,4 @@ export const uimacrosCmd = (wrap) => buildProfileCommand('uimacros', wrap);
 export const uxlistsCmd = (wrap) => buildProfileCommand('uxlists', wrap);
 export const uxapplicabilityCmd = (wrap) => buildProfileCommand('uxapplicability', wrap);
 export { uipoliciesCmd } from './uipolicies.js';
-export const cataloguipoliciesCmd = (wrap) => buildProfileCommand('cataloguipolicies', wrap);
+export { cataloguipoliciesCmd } from './cataloguipolicies.js';
