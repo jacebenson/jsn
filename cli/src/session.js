@@ -120,6 +120,7 @@ export function resolveSession(argv = {}, config) {
     username: (profile && profile.username) || null,
     domain: (profile && profile.domain) || '',
     readOnly: profile?.read_only === true,
+    aiAccess: profile?.ai_access || null,
     override,
     profileExplicit: Boolean(requestedProfile) && !unknownProfile,
     unknownProfile,
