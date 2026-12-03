@@ -102,7 +102,7 @@ jobs:
             label: windows credentials
             lane: windows-credentials
             lint: false
-    runs-on: ${{ matrix.os == 'windows-2022' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "local-windows"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'windows-2022' && fromJSON('["self-hosted", "local-windows"]') || matrix.os }}
     defaults:
       run:
         working-directory: cli
