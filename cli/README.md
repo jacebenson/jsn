@@ -677,6 +677,43 @@ rollback context `jsn eval rollback <execution>` undoes it. It does
 not start the platform's Run Fix Script worker, so no progress worker or fix
 script log is written, and it ignores the record's Unloadable setting:
 customizations the script writes are captured in the intended update set.
+
+## Platform Analytics dashboards
+
+```sh
+jsn dashboards list --query "active=true^nameLIKEincident"
+jsn dashboards show "Incident Management"
+jsn dashboards show <sys_id> --json --get data.widgets.0.reads
+jsn dashboards create "Service desk" --tab "Open work" \
+  --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards add-widget "Service desk" --type bar --table incident \
+  --filter "active=true" --group-by priority --title "Open by priority" \
+  --expect-scope global --expect-update-set "Dashboards" --yes
+```
+
+`show` joins the dashboard's tabs, canvases and widgets (`par_dashboard`,
+`par_dashboard_tab`, `par_dashboard_canvas`, `par_dashboard_widget`) and decodes
+each widget's stored props: the table and filter, or the indicator, that it
+reads, with its metrics and group-by fields, and the tables and fields a filter
+widget narrows. Widgets above the tabs are listed first. When a canvas's
+`layout` copy names widgets that have no row, or misses one that does, `show`
+says so. Indicators are shown by sys_id.
+
+`create` writes the dashboard, the canvas above its tabs, one tab and that
+tab's canvas, the rows the Platform Analytics editor and the Fluent Dashboard
+API make. It previews unless `--yes`, refuses a name already in use before
+writing, and reads the four rows back; a step that fails names the rows
+already written and exits nonzero.
+
+`add-widget` places one widget below the lowest widget on a tab: a `score`
+(COUNT, or SUM, AVG, MIN or MAX of a number `--field`), a `bar` or `donut`
+grouped by `--group-by`, or a `list` of `--columns`, over `--table` with an
+optional `--filter`. It takes the dashboard's exact name or sys_id, never a
+partial name. The tab, table, fields and filter are checked before anything is
+written. It writes the widget row and adds the widget to the tab
+canvas's `layout` copy, then reads both back; a failed layout update names the
+widget row it left behind.
+
 ## Outbound REST calls
 
 ```sh

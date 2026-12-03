@@ -207,6 +207,9 @@
     "add-contained": {
       "why": "roles add-contained writes one sys_user_role_contains row so a role contains another, the platform's Contains Roles list; add alone would read as adding a role, create would suggest a new role, and grouproles or userroles grant a role to a group or user, not to a role. It follows scan suites add-check."
     },
+    "add-widget": {
+      "why": "dashboards add-widget places one widget on a dashboard tab, the way scan add-check adds one check to a suite; create would suggest a new dashboard, and add alone would not say what is added."
+    },
     "allow": {
       "why": "privileges allow sets one Restricted Caller Access request to Allowed, the status name the platform uses; approve would suggest an approval record, and update would hide which field changes."
     },
@@ -227,6 +230,9 @@
     },
     "connections": {
       "why": "connections names the http_connection family the way aliases names sys_alias; list and show are its verbs, and aliases (a CRUD table command over sys_alias) cannot hold read-only connection verbs without mixing writes into a read-only view."
+    },
+    "dashboards": {
+      "why": "dashboards names the Platform Analytics dashboard noun (par_dashboard); workspaces shows only the dashboards attached to one experience and stops at widget names, and records leaves the four-table join and the widget props JSON to the caller, which is the work this family removes."
     },
     "datapolicies": {
       "why": "datapolicies names sys_data_policy2 the way uipolicies names sys_ui_policy; tables behavior and columns why only read data policies, and records create leaves out the scope guard and the rules on show."
@@ -363,7 +369,7 @@
   },
   "budgets": {
     "$comment": "Subcommand count per family. A budget is a ratchet, not a ban: when a new command earns its place, raise the number in the same diff and say why in the PR. Adding a family means adding its budget entry.",
-    "total": 546,
+    "total": 550,
     "families": {
       "access-analyzer": 4,
       "acls": 5,
@@ -392,6 +398,7 @@
       "compare": 0,
       "connections": 2,
       "customizations": 6,
+      "dashboards": 4,
       "datapolicies": 5,
       "decisiontables": 6,
       "diff": 1,

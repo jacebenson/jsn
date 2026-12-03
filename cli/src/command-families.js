@@ -846,6 +846,18 @@ const deferredFamilies = {
     },
     module: "./commands/atf.js", exportName: "atfCmd",
   },
+  "dashboards": {
+    definition: {
+      command: "dashboards [subcommand]",
+      aliases: ["dashboard"],
+      describe: "Platform Analytics dashboards: tabs, widgets and what each widget reads; create one, add widgets",
+    },
+    capabilities: {
+      queryTable: "par_dashboard",
+      mutationSubcommands: ["create", "add-widget"],
+    },
+    module: "./commands/dashboards.js", exportName: "dashboardsCmd",
+  },
   "workspaces": {
     definition: {
       command: "workspaces [subcommand]",
