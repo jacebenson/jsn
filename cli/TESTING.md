@@ -14,7 +14,6 @@ JSN follows an **outcome-based testing** strategy inspired by Matt Pocock and La
 
 3. **Keep high-signal safety & contract invariants.**
    - Always keep tests for:
-     - `command-verbs` vocabulary & subcommand budgets
      - Auth, credential storage, and read-only profile refusals
      - Mutation guards (`--yes` preview vs. write, scope/update-set verification)
      - Query safety & destructive action refusals

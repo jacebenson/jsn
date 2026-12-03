@@ -47,11 +47,12 @@ npm run lint
 
 Run focused tests first, then the full suite and lint before pushing. Keep the
 actual exit status; do not hide failures behind output-filtering pipelines.
-Use `node:test` and test observable behavior at the lowest useful layer.
-Inject fixture credentials/transports rather than using personal profiles or
-keyrings. Test failure paths and zero writes on rejection. Structural assertions
-need an explicit architectural rationale, not an incidental implementation detail.
-Do not delete coverage to meet a numeric test-count or size target.
+Use `node:test` and follow the **outcome-based testing** policy in `cli/TESTING.md`:
+- Write 1–5 failing **CLI-boundary outcome tests** first (Red → Green) before implementing.
+- Test observable CLI outcomes (exit code, stdout/JSON contract, and exact HTTP/SDK calls) rather than internal helper unit tests.
+- Inject fixture credentials/transports rather than using personal profiles or keyrings.
+- Always test failure paths, read-only/preview refusals, and zero writes on rejection.
+- Do not add post-hoc unit tests that merely mirror internal helper implementations.
 
 Live integration tests can create and delete instance records. They require
 explicit opt-in and a suitable target; the ordinary suite needs no instance.
