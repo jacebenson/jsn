@@ -7,12 +7,14 @@ import { rulesCmd, clientScriptsCmd, uiActionsCmd } from '../src/commands/_simpl
 import { App } from '../src/app.js';
 import { OutputWriter } from '../src/output.js';
 import { uipoliciesCmd } from '../src/commands/uipolicies.js';
+import { datapoliciesCmd } from '../src/commands/datapolicies.js';
 
 const FAMILIES = [
   { name: 'rules', build: rulesCmd, table: 'sys_script', target: 'collection', inherited: 'collectionINincident,task' },
   { name: 'uiactions', build: uiActionsCmd, table: 'sys_ui_action', target: 'table', inherited: 'tableINincident,task' },
   { name: 'clientscripts', build: clientScriptsCmd, table: 'sys_script_client', target: 'table', inherited: 'tableINincident,task^table=incident^ORapplies_extended=true' },
   { name: 'uipolicies', build: uipoliciesCmd, table: 'sys_ui_policy', target: 'table', inherited: 'tableINincident,task^table=incident^ORinherit=true' },
+  { name: 'datapolicies', build: datapoliciesCmd, table: 'sys_data_policy2', target: 'model_table', inherited: 'model_tableINincident,task^model_table=incident^ORinherit=true' },
 ];
 
 const CHILD = 'a'.repeat(32);
@@ -46,7 +48,7 @@ function appWith({ rows = [], hierarchy = HIERARCHY, inherited = [] } = {}) {
         calls.push({ table, query: params.get('sysparm_query'), ...(params.get('sysparm_query').includes('!=') ? { limit: params.get('sysparm_limit') } : {}) });
         if (inherited && params.get('sysparm_query').includes('!=')) {
           if (inherited instanceof Error) throw inherited;
-          return inherited.map(name => ({ sys_id: CHILD, collection: name, table: name }));
+          return inherited.map(name => ({ sys_id: CHILD, collection: name, table: name, model_table: name }));
         }
         if (table !== 'sys_db_object') throw new Error('fixture: no metadata');
         if (hierarchy instanceof Error) throw hierarchy;

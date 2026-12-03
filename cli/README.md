@@ -372,6 +372,27 @@ such as the admin role. Criteria scripts that read the session
 instead of `user_id` evaluate as you. Category and catalog criteria are not
 checked, and knowledge articles are not covered.
 
+## Data policies
+
+```sh
+jsn datapolicies list --table incident --query active=true
+jsn datapolicies show "Incident caller required"
+jsn datapolicies create -f short_description="Incident caller required" \
+  -f model_table=incident -f conditions="priority=1" \
+  --expect-scope global --expect-update-set "Incident policies"
+```
+
+`datapolicies` (aliases `datapolicy`, `dp`) reads and writes `sys_data_policy2`,
+the server-side policies that make fields mandatory or read-only. `list --table`
+includes the policies a table inherits from the tables it extends, as
+`uipolicies list --table` does. `show` finds a policy by its short description
+and lists its rules from `sys_data_policy_rule`, up to 100, joined on the
+policy's raw sys_id; `--no-essential` skips that read. A data policy is a
+customization, so `create`, `update` and `delete` need `--expect-scope` and
+`--expect-update-set`, and `update` and `delete` refuse a policy outside the
+current application scope. Rules are written with `jsn records create --table
+sys_data_policy_rule`.
+
 ## Outbound email notifications
 
 ```sh
