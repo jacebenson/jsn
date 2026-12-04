@@ -697,11 +697,13 @@ export class AuthManager {
     body.set('redirect_uri', REDIRECT_URI);
     body.set('code_verifier', pkce.code_verifier);
 
+    const timeout = this.httpClient?.timeout;
     const resp = await fetch(tokenURL, {
       redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: timeout ? AbortSignal.timeout(timeout) : undefined,
     });
 
     const text = await resp.text();
@@ -788,11 +790,13 @@ export class AuthManager {
     body.set('client_id', clientID);
     body.set('refresh_token', creds.refresh_token);
 
+    const timeout = this.httpClient?.timeout;
     const resp = await fetch(tokenURL, {
       redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: timeout ? AbortSignal.timeout(timeout) : undefined,
     });
 
     const responseText = typeof resp.text === 'function'
