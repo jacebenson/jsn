@@ -15,6 +15,15 @@ class SnbenchController < BrowserController
     elsif params[:model_filter].present?
       scope = scope.none
     end
+    @families = @filters['model'].group_by { |model| helpers.snbench_model_family(model) }
+    @selected_families = if params[:families].present? || params[:family_filter].present?
+      Array(params[:families]).reject(&:blank?).uniq
+    else
+      @families.keys
+    end
+    if params[:families].present? || params[:family_filter].present?
+      scope = scope.where(model: @selected_families.flat_map { |family| @families.fetch(family, []) })
+    end
     @runs = scope.order(date: :desc, run_id: :asc).to_a
     # Keep controls and incompatible tasksets/builds separate, even when filters are absent.
     @groups = @runs.group_by { |run| run.attributes.values_at('track', 'tool', 'model', 'agent_runner', 'benchmark', 'tasks_digest', 'instance_build') }

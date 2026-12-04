@@ -7,7 +7,7 @@ class SnbenchEntry
   def label = [key[1].presence || key[0], key[2], key[3]].compact.join(' / ')
   def score = summary.mean(:pass) * 100
   def per_task_total(metric)
-    values = summary.tasks.values.map do |attempts|
+    values = summary.metric_tasks(metric).values.map do |attempts|
       samples = attempts.map { |attempt| attempt.metric(metric) }
       samples.any?(&:nil?) ? nil : samples.sum.to_f
     end

@@ -175,6 +175,12 @@ are separate from oracle/nop controls and from other benchmark/task digests and
 instance builds. Attempts are averaged within task, then tasks have equal weight.
 Repeated runs contribute attempts to the same task. Fractional tasks passed is
 the sum of those task means. Missing measurements are shown as unavailable.
+Fixture setup failures remain in scores and total attempt time, but do not erase
+agent-resource averages for other tasks. Token, cost, turn and agent-time metrics
+exclude setup-failed attempts and expose task coverage; missing usage after an
+agent ran remains unknown, not zero. Existing snapshots need no data rewrite.
+The page has compact model-family and CLI filter rows. CLI pill borders use the
+same colors as the chart markers, replacing the redundant legend.
 
 From `site/`, after `bin/rails db:prepare`:
 

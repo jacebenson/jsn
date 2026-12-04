@@ -3,53 +3,41 @@
   <p>Jace Benson's benchmark of ServiceNow CLI tools and MCP servers. These results are a snapshot, not a guarantee. <a href="https://github.com/jacebenson/snbench">Benchmark source and rules</a>.</p>
   <p><%= @runs.size %> runs, <%= @attempt_count %> attempts, <%= @runs.flat_map { |r| r.snbench_attempts.map(&:task) }.uniq.size %> distinct tasks shown.
   <% if @runs.any? %>Data dates: <%= @runs.map(&:date).min.utc.to_date %> to <%= @runs.map(&:date).max.utc.to_date %> (UTC).<% end %></p>
+  <% filter_colors = snbench_tool_colors(@filters['tool']) %>
   <form method="get" action="/snbench" class="snbench-filters">
-    <% if params[:metric].present? %><input type="hidden" name="metric" value="<%= params[:metric] %>"><% end %>
-    <% if params[:models].present? %><input type="hidden" name="model_filter" value="1"><% end %>
-    <% if @filters['tool'].size > 1 %>
-      <div class="snbench-models" role="group" aria-label="Tools">
+    <input type="hidden" name="family_filter" value="1">
+    <% %w[metric track model model_filter].each do |key| %>
+      <% if params[key].present? %><input type="hidden" name="<%= key %>" value="<%= params[key] %>"><% end %>
+    <% end %>
+    <% Array(params[:models]).each do |model| %><input type="hidden" name="models[]" value="<%= model %>"><% end %>
+    <div class="snbench-models" role="group" aria-label="Model families">
+      <span class="snbench-filter-label">Models</span>
+      <% @families.keys.sort.each do |family| %>
+        <% logo = snbench_vendor_logo(family) %>
         <label class="snbench-chip">
-          <input type="radio" name="tool" value="" <%= 'checked' if params[:tool].blank? %> onchange="this.form.requestSubmit()">
-          <span>All tools</span>
+          <input type="checkbox" name="families[]" value="<%= family %>" <%= 'checked' if @selected_families.include?(family) %> onchange="this.form.requestSubmit()">
+          <% if logo %><img src="<%= logo %>" alt="" width="13" height="13"><% end %>
+          <span><%= snbench_family_label(family) %></span>
         </label>
-        <% @filters['tool'].each do |tool| %>
-          <% tool_logo = snbench_tool_logo(tool) %>
-          <label class="snbench-chip">
-            <input type="radio" name="tool" value="<%= tool %>" <%= 'checked' if params[:tool] == tool %> onchange="this.form.requestSubmit()">
-            <% if tool_logo %><img src="<%= tool_logo %>" alt="" width="13" height="13"><% else %><span aria-hidden="true"><%= snbench_tool_icon(tool) %></span><% end %>
-            <span><%= tool %></span>
-          </label>
-        <% end %>
-      </div>
-    <% end %>
-    <% if @filters['model'].size > 1 %>
-      <div class="snbench-models" role="group" aria-label="Models">
-        <% @filters['model'].each do |model| %>
-          <% logo = snbench_vendor_logo(model) %>
-          <label class="snbench-chip">
-            <input type="checkbox" name="models[]" value="<%= model %>" <%= 'checked' if @selected_models.include?(model) %> onchange="this.form.requestSubmit()">
-            <% if logo %><img src="<%= logo %>" alt="" width="13" height="13"><% end %>
-            <span><%= snbench_model_label(model) %></span>
-          </label>
-        <% end %>
-      </div>
-    <% end %>
-    <% if @filters['track'].size > 1 %>
-      <div class="snbench-models" role="group" aria-label="Tracks">
-        <label class="snbench-chip">
-          <input type="radio" name="track" value="" <%= 'checked' if params[:track].blank? %> onchange="this.form.requestSubmit()">
-          <span>All tracks</span>
+      <% end %>
+    </div>
+    <div class="snbench-models" role="group" aria-label="Tools">
+      <span class="snbench-filter-label">CLIs</span>
+      <label class="snbench-chip">
+        <input type="radio" name="tool" value="" <%= 'checked' if params[:tool].blank? %> onchange="this.form.requestSubmit()">
+        <span>All CLIs</span>
+      </label>
+      <% @filters['tool'].each do |tool| %>
+        <% tool_logo = snbench_tool_logo(tool) %>
+        <label class="snbench-chip" style="border-color:<%= snbench_tool_color(tool, filter_colors) %>">
+          <input type="radio" name="tool" value="<%= tool %>" <%= 'checked' if params[:tool] == tool %> onchange="this.form.requestSubmit()">
+          <% if tool_logo %><img src="<%= tool_logo %>" alt="" width="13" height="13"><% else %><span aria-hidden="true"><%= snbench_tool_icon(tool) %></span><% end %>
+          <span title="<%= tool %>"><%= snbench_cli_label(tool) %></span>
         </label>
-        <% @filters['track'].each do |track| %>
-          <label class="snbench-chip">
-            <input type="radio" name="track" value="<%= track %>" <%= 'checked' if params[:track] == track %> onchange="this.form.requestSubmit()">
-            <span><%= track %></span>
-          </label>
-        <% end %>
-      </div>
-    <% end %>
-    <% if params[:tool].present? || params[:track].present? || params[:models].present? || params[:model_filter].present? %>
-      <p class="small" style="margin:6px 0 0"><a href="/snbench">Reset filters</a></p>
+      <% end %>
+    </div>
+    <% if params[:tool].present? || params[:track].present? || params[:models].present? || params[:model].present? || params[:families].present? || params[:family_filter].present? || params[:model_filter].present? %>
+      <p class="small" style="margin:2px 0 0"><a href="/snbench">Reset filters</a></p>
     <% end %>
   </form>
   <% if @drafts_preview %>

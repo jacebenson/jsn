@@ -175,4 +175,13 @@
 .snbench-model-cell img{flex:none;border-radius:3px}
 .snbench-model-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
 .snbench-tool-pill{display:inline-flex;align-items:center;gap:5px;padding:1px 7px;background:#eef0e6;border:1px solid var(--line);border-radius:99px;font-size:11px;color:var(--ink)}
-.snbench-filters{position:sticky;top:0;z-index:20;background:var(--paper);padding:10px 0 12px;margin:12px 0 20px;border-bottom:1px solid var(--line);display:grid;gap:8px}
+.results .snbench-filters{position:sticky;top:0;z-index:20;background:var(--paper);padding:6px 0 8px;margin:8px 0 14px;border-bottom:1px solid var(--line);display:grid;gap:6px}
+/* Override generic results form/button rules only for benchmark controls. */
+.results .snbench-filters .snbench-chip{display:inline-flex;flex:none;width:max-content;max-width:100%;align-items:center;gap:5px;padding:3px 9px;min-height:28px;line-height:1.25;border-radius:999px}
+.results .snbench-chip:focus-within{outline:3px solid #548426;outline-offset:2px}
+.results .snbench-tab,.results .snbench-label-toggle{display:inline-flex;align-items:center;justify-content:center;padding:4px 10px;min-height:28px;line-height:1.25;font-size:12px;border-radius:999px;white-space:nowrap}
+.snbench-filter-row,.snbench-models,.snbench-tabs{gap:6px}
+.snbench-filter-row{margin-bottom:4px}
+.snbench-tabs{margin:14px 0 10px}
+.snbench-label-toggle+.snbench-label-toggle{margin-left:0}
+.snbench-filter-label{flex:none;min-width:46px;font-size:11px;font-weight:650;color:var(--muted)}
