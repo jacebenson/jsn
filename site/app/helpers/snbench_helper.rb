@@ -5,6 +5,11 @@ module SnbenchHelper
     #174e38 #a34c13 #2f5d8a #7a4b8f #8a6a1f #1f7a6b #8c3b4a #4c5d2a
   ].freeze
 
+  def snbench_coverage(entry, metric)
+    coverage = entry.summary.coverage(metric.to_sym)
+    "#{coverage[:measured]}/#{coverage[:total]} tasks measured"
+  end
+
   def snbench_color(index)
     SNBENCH_COLORS[index.to_i % SNBENCH_COLORS.size]
   end
@@ -20,6 +25,15 @@ module SnbenchHelper
   # Short harness name for labels: "sn (service-now)" reads as "sn".
   def snbench_tool_short(tool)
     tool.to_s.split(/[ (]/, 2).first.to_s
+  end
+
+  def snbench_cli_label(tool)
+    text = tool.to_s.downcase
+    return 'now-sdk' if text.include?('now-sdk')
+    return 'curl' if text.include?('curl')
+    return 'jsn' if text.start_with?('jsn')
+    return 'sn' if text.include?('rust') || text.start_with?('sn (')
+    tool
   end
 
   def snbench_tool_logo(tool)
@@ -63,6 +77,17 @@ module SnbenchHelper
     [/(ollama)/, 'ollama'],
     [/(perplexity|sonar)/, 'perplexity']
   ].freeze
+
+  def snbench_model_family(model)
+    slug = SNBENCH_VENDOR_PATTERNS.find { |pattern, _| model.to_s.downcase.match?(pattern) }&.last
+    return 'anthropic' if slug == 'claude'
+    slug || model.to_s.split('/').first.to_s
+  end
+
+  def snbench_family_label(family)
+    { 'qwen' => 'Qwen', 'deepseek' => 'DeepSeek', 'openai' => 'OpenAI',
+      'anthropic' => 'Anthropic', 'gemini' => 'Google', 'meta' => 'Meta' }.fetch(family, family.to_s.capitalize)
+  end
 
   def snbench_vendor_logo(model)
     key = model.to_s.downcase

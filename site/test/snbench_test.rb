@@ -161,9 +161,13 @@ class SnbenchTest < Minitest::Test
     ].each { |change| ingest(base.merge(change)) }
     get '/snbench'
     doc = Nokogiri::HTML(last_response.body)
-    chips = doc.css('.snbench-legend li').to_h do |chip|
-      [chip.text.strip.split.first, chip.at_css('.snbench-swatch')['style'][/#\h{6}/]]
-    end
+    assert_empty doc.css('.snbench-legend'), 'the filters replace the duplicate legend'
+    chips = doc.css('.snbench-filters [aria-label="Tools"] .snbench-chip').filter_map do |chip|
+      tool = chip.at_css('input')['value']
+      next if tool.empty?
+      assert_nil chip.at_css('.snbench-swatch'), 'CLI filters use border colour, not a separate dot'
+      [tool, chip['style'][/#\h{6}/]]
+    end.to_h
     assert_equal %w[curl jsn], chips.keys.sort
     refute_equal chips['jsn'], chips['curl'], 'different harnesses must not share a colour'
     %w[cost_usd output turns seconds].each do |metric|
@@ -214,9 +218,9 @@ class SnbenchTest < Minitest::Test
     ingest(base.merge('run_id' => 'pick-b', 'model' => 'openrouter/openai/gpt-6-luna'))
     get '/snbench'
     doc = Nokogiri::HTML(last_response.body)
-    chips = doc.css('.snbench-models .snbench-chip')
-    assert_equal 2, chips.size, 'each model gets a chip'
-    assert_equal %w[deepseek-flash gpt-6-luna], chips.map { |chip| chip.at_css('span').text.strip }.sort
+    chips = doc.css('[aria-label="Model families"] .snbench-chip')
+    assert_equal 2, chips.size, 'each family gets a chip'
+    assert_equal %w[DeepSeek OpenAI], chips.map { |chip| chip.at_css('span').text.strip }.sort
 
     get '/snbench', models: ['openrouter/openai/gpt-6-luna']
     doc = Nokogiri::HTML(last_response.body)

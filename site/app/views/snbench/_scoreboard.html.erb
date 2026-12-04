@@ -3,7 +3,7 @@
 </div>
 <h2>Score and resource use</h2>
 <% agents = @entries.select { |entry| entry.key[0] == 'agent' } %>
-<% tool_colors = snbench_tool_colors(agents.map { |entry| entry.key[1] }) %>
+<% tool_colors = snbench_tool_colors(@filters['tool']) %>
 <% efficient = agents.select { |entry| cost = entry.per_task_total(:cost_usd); cost && cost.positive? && entry.score.positive? }.min_by { |entry| entry.per_task_total(:cost_usd) / entry.score } %>
 <div class="snbench-tabs" role="tablist" aria-label="Chart dimension">
 <% @x_metrics.each do |key, label| %>
@@ -18,18 +18,10 @@
 </section>
 <% end %>
 <% if @x_fallback %><p class="notice">No configuration reports <%= @x_metrics[@x_fallback] %>; showing <%= @x_metrics[@x_metric] %> instead.</p><% end %>
-<% if agents.any? %>
-<ul class="snbench-legend">
-<% agents.group_by { |entry| entry.key[1] }.sort_by { |tool, _| tool.to_s }.each do |tool, entries_for_tool| %>
-  <% tool_logo = snbench_tool_logo(tool) %>
-  <li><span class="snbench-swatch" style="background:<%= snbench_tool_color(tool, tool_colors) %>"></span><span><strong><%= tool %></strong> <% if tool_logo %><img src="<%= tool_logo %>" alt="" width="13" height="13" style="vertical-align:-2px"><% else %><i aria-hidden="true" style="font-style:normal"><%= snbench_tool_icon(tool) %></i><% end %><%= ' ◎' if entries_for_tool.include?(efficient) %></span></li>
-<% end %>
-</ul>
-<% end %>
 <details class="snbench-method">
   <summary>How to read these charts</summary>
   <p>Colour marks the harness and the logo inside each marker marks the model. Every chart puts accuracy up and resource use to the right, so the best configuration is always the one nearest the top right corner. The resource axis is reversed for that reason: further right uses less. A configuration keeps its colour and name across all four charts. The double-ringed marker is the most efficient configuration: lowest reported USD per score point among entries with known cost. Zero reported cost is not a verified market price.</p>
-  <p>Agent configurations only. Points separate task digests and instance builds. No lines imply a learning trajectory. The current measured sample has one attempt per task per run; n is distinct tasks, not a confidence interval. Repeated attempts use task-weighted pass rate, not a best-of-k score. Resource totals sum attempts within task, then average tasks. Partial coverage is not directly comparable. On narrow screens, scroll the charts and tables sideways.</p>
+  <p>Agent configurations only. Points separate task digests and instance builds. No lines imply a learning trajectory. The current measured sample has one attempt per task per run; n is distinct tasks, not a confidence interval. Repeated attempts use task-weighted pass rate, not a best-of-k score. Resource totals sum attempts within task, then average tasks. Agent token, cost, and step averages exclude attempts that failed during fixture setup; coverage states how many tasks supplied measurements. Missing usage after agent execution remains unavailable, never zero. Scores and total elapsed time still include setup failures. Partial coverage is not directly comparable. On narrow screens, scroll the charts and tables sideways.</p>
 </details>
 <h2>Ranked agent configurations</h2>
 <div class="results-table-wrap"><table class="results-table snbench-ranked" data-rank-table><thead><tr>
@@ -69,9 +61,9 @@
     <td class="num"><strong><%= number_to_percentage(entry.score, precision: 0) %></strong></td>
     <td class="num"><%= sec ? (sec >= 60 ? "#{(sec / 60).floor}m #{(sec % 60).round}s" : "#{sec.round}s") : '—' %></td>
     <td class="num"><%= total_label || '—' %></td>
-    <td class="num"><%= out ? (out >= 1000 ? "#{(out / 1000.0).round(1)}k" : out.round.to_s) : '—' %></td>
-    <td class="num"><%= cost ? (cost == 0 ? '$0' : (cost < 0.01 ? "#{(cost * 100).round(1)}¢" : "$#{format('%.2f', cost)}")) : '—' %></td>
-    <td class="num"><%= turns ? turns.round : '—' %></td>
+    <td class="num"><%= out ? (out >= 1000 ? "#{(out / 1000.0).round(1)}k" : out.round.to_s) : '—' %><br><small><%= snbench_coverage(entry, :output) %></small></td>
+    <td class="num"><%= cost ? (cost == 0 ? '$0' : (cost < 0.01 ? "#{(cost * 100).round(1)}¢" : "$#{format('%.2f', cost)}")) : '—' %><br><small><%= snbench_coverage(entry, :cost_usd) %></small></td>
+    <td class="num"><%= turns ? turns.round : '—' %><br><small><%= snbench_coverage(entry, :turns) %></small></td>
   </tr>
 <% end %>
 </tbody></table></div>
