@@ -20,6 +20,7 @@ import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, AppError, CodeUsage, errUsageHint } from './errors.js';
 import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
+import { resolveHttpTimeout } from './http-timeout.js';
 import { dispatchExtension } from './extensions.js';
 
 // Command modules. Families register through command-families.js and load
@@ -132,6 +133,25 @@ export function buildCLI() {
       (argv) => {
         argv.app = app;
       },
+      // Resolve the HTTP budget once: --timeout > JSN_HTTP_TIMEOUT > defaults.
+      // Validated here so a bad value is a usage error, never a silent fallback.
+      // A command that declares its own --timeout (a poll or script budget)
+      // keeps it: the flag is not the HTTP knob there, so only the env applies.
+      (argv) => {
+        let ownsTimeout;
+        try {
+          ownsTimeout = cliInstance._findPath(hideBin(process.argv))
+            .path.some(node => node.options.has('timeout'));
+        } catch { ownsTimeout = false; }
+        try {
+          const resolved = resolveHttpTimeout(ownsTimeout ? undefined : argv.timeout);
+          app.setHttpTimeout(resolved ? resolved.ms : undefined);
+        } catch (err) {
+          // Only a rejected VALUE is a usage error; a real bug must surface.
+          if (err?.code !== 'usage_error') throw err;
+          guardExit(argv, { code: err.code, message: err.message, hint: err.hint });
+        }
+      },
     ])
     .options({
       'refresh-metadata': { type: 'boolean', describe: 'Refresh query metadata instead of reusing the five-minute cache' },
@@ -187,6 +207,10 @@ export function buildCLI() {
       'include-reference-links': { type: 'boolean', description: 'Include Table API reference links on reads' },
       impersonate: { type: 'string', description: 'Run this command as another user (user_name or sys_id) on a private session' },
       'impersonate-writes': { type: 'boolean', description: 'Allow a write under --impersonate once your user has approved it' },
+      timeout: {
+        type: 'string',
+        description: 'HTTP request budget in seconds for REST and auth requests (default 60; env JSN_HTTP_TIMEOUT); commands with their own --timeout keep that meaning',
+      },
       styled: {
         type: 'boolean',
         description: 'Force styled output even when piped',

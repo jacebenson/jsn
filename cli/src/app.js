@@ -25,6 +25,9 @@ export class App {
     this.config = cfg;
     this.output = new OutputWriter({ format: resolveFormat(cfg.format) });
     this.sdk = null;
+    // Resolved HTTP request budget in milliseconds. undefined keeps the
+    // SDK/auth defaults, so an unconfigured run behaves exactly as before.
+    this.httpTimeoutMs = undefined;
     // Back-compat field: flag-provided instance override (--instance /
     // --profile). Written by applySession only; mirrored on argv no longer.
     this._overrideInstance = null;
@@ -56,6 +59,17 @@ export class App {
     this.loadContext();
   }
 
+  /**
+   * Apply the resolved HTTP request budget (--timeout / JSN_HTTP_TIMEOUT).
+   * One policy, two clients: REST and auth/session checks must not drift.
+   * undefined leaves both at their built-in defaults.
+   */
+  setHttpTimeout(ms) {
+    this.httpTimeoutMs = ms;
+    this.auth?.setHttpTimeout?.(ms);
+    if (this.sdk) this.sdk.timeout = ms ?? this.sdk.timeout;
+  }
+
   /** Build (or rebuild) the SDK client for an instance + session. */
   _buildSdk(instance, session = this.session) {
     this.sdk = new SDKClient(instance, this.auth.createProfileProvider(instance, {
@@ -65,6 +79,7 @@ export class App {
       domain: session?.domain || '',
       includeReferenceLinks: this._authArgv?.includeReferenceLinks === true,
       username: session?.username || '',
+      timeout: this.httpTimeoutMs,
       recovery: createAuthRecovery({ app: this, session }),
       sessionCache: process.env.JSN_NO_SESSION_CACHE === '1' ? null : createSessionCache({
         store: this.auth.credentialStore,
@@ -85,6 +100,7 @@ export class App {
     return new SDKClient(instance, this.auth.createProfileProvider(instance, providerOptions), {
       domain: options.domain ?? profile.domain ?? '',
       username: options.username || '',
+      timeout: this.httpTimeoutMs,
       canInteract: () => canUsePicker(this, this._authArgv || {}),
     });
   }
