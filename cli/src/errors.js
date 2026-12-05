@@ -102,11 +102,30 @@ export function errRateLimit(retryAfter) {
   return error;
 }
 
+// Node's `fetch` only honours HTTP_PROXY/HTTPS_PROXY/NO_PROXY when the process
+// starts with NODE_USE_ENV_PROXY=1 (Node >= 24). Turning the variable on later
+// does nothing, so a proxy the user exported is silently ignored and the only
+// symptom is an opaque "fetch failed". The network error path is the one place
+// that can name the missing opt-in.
+const PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'];
+
+export function proxyEnvState(env = process.env) {
+  const configured = PROXY_ENV_KEYS.some((key) => String(env[key] ?? '').trim() !== '');
+  const optIn = /^(1|true|yes)$/i.test(String(env.NODE_USE_ENV_PROXY ?? '').trim());
+  return { configured, optIn };
+}
+
+export function proxyHint(env = process.env) {
+  const { configured, optIn } = proxyEnvState(env);
+  if (!configured || optIn) return '';
+  return ' HTTP_PROXY/HTTPS_PROXY is set but Node is not reading it: start jsn with NODE_USE_ENV_PROXY=1 to route requests through the proxy.';
+}
+
 export function errNetwork(cause) {
   return new AppError(
     CodeNetwork,
     `Network error: ${cause.message || cause}`,
-    'Check your internet connection and instance URL.',
+    `Check your internet connection and instance URL.${proxyHint()}`,
     0,
     cause
   );
@@ -459,9 +478,29 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
 }
 
 /**
+ * Node's `fetch` fails as a bare `TypeError: fetch failed` and hides the real
+ * code on `cause`. Commands that do not opt into SDK normalization would print
+ * that opaque line, which cannot tell a refused port from an ignored proxy.
+ * Anything carrying a transport code becomes the documented network error, so
+ * the connectivity advice — including the missing proxy opt-in — reaches the
+ * user. Timed-out requests keep their own error, which names the budget.
+ */
+const TRANSPORT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN']);
+
+function asNetworkError(err) {
+  if (!err || err instanceof AppError || err.resolution || err.timedOut) return err;
+  const transportCode = err?.cause?.code || err?.code;
+  if (TRANSPORT_CODES.has(transportCode) || /^fetch failed$/i.test(String(err.message || ''))) {
+    return errNetwork(err);
+  }
+  return err;
+}
+
+/**
  * Write + exit for a rendered error. Shared by wrap() and guardExit().
  */
-export function exitWithError(err, opts = {}) {
+export function exitWithError(rawErr, opts = {}) {
+  const err = asNetworkError(rawErr);
   const { app = null } = opts;
   const r = renderAppError(err, opts);
   if (r.appErr && app) {

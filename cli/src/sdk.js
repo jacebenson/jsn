@@ -393,7 +393,11 @@ export class SDKClient {
       } catch (err) {
         if (normalizeErrors) {
           if (err.name === 'AbortError') throw errTimeout(timeout);
-          if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || err.code === 'ETIMEDOUT') {
+          // `fetch` reports the transport failure as "fetch failed" and puts the
+          // real code on `cause`, so both levels are checked before blaming the
+          // connection or the proxy.
+          const transportCode = err?.cause?.code || err?.code;
+          if (transportCode === 'ECONNREFUSED' || transportCode === 'ENOTFOUND' || transportCode === 'ETIMEDOUT') {
             throw errNetwork(err);
           }
         }

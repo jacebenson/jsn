@@ -28,6 +28,16 @@ JSN_HTTP_TIMEOUT=180 jsn records list --table incident
 
 The flag beats the environment variable, which beats the built-in defaults (60s for REST, 30s for auth and browser-session checks). Values are whole seconds, 1 to 86400; anything else is a usage error before a request is sent. The budget covers the whole request including the body read. Node's `fetch` exposes no connect-only timeout, so there is no separate connect phase. Commands that take their own `--timeout` (ATF polling, scripts, `records watch`) keep that meaning, so set `JSN_HTTP_TIMEOUT` when you need both. See [setup and authentication](https://jsn.jace.pro/docs/setup/).
 
+### Behind a proxy
+
+`jsn` uses Node's global `fetch`, so a corporate proxy is enabled by the launch environment, not by jsn flags:
+
+```sh
+NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://proxy.corp.example:8080 jsn records list --table incident
+```
+
+Node 24+ reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` only when `NODE_USE_ENV_PROXY=1` is set before the process starts; setting it later does nothing. If a proxy is configured without that opt-in, the failed request's hint names it instead of printing a bare `fetch failed`. See [setup and authentication](https://jsn.jace.pro/docs/setup/).
+
 ## Read and discover
 
 ```sh
