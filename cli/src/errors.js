@@ -121,7 +121,8 @@ export function errTimeout(ms) {
   const error = new AppError(
     CodeNetwork,
     `The instance did not answer within ${formatTimeout(ms)}.`,
-    'It may still be working on the instance. Check the result before re-running a write.'
+    'It may still be working on the instance. Check the result before re-running a write. '
+      + 'Raise the request budget with --timeout <seconds> or JSN_HTTP_TIMEOUT; the budget covers the whole request, including the body read.'
   );
   // Callers that cancel, stop or reconcile after a timeout test this, not the wording.
   error.timedOut = true;
