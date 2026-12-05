@@ -567,7 +567,7 @@ export function flowsCmd(wrap) {
               + 'template_catalog_item and catalog_variables inputs. A published flow is edited as its working\n'
               + 'definition; the published snapshot and runtime pointers must stay unchanged, and the command\n'
               + 'fails loudly if they do not. A flow without write access is refused before any lock or\n'
-              + 'content write, naming the permission. Subflows still need Flow Designer. Never publishes or\n'
+              + 'content write, naming the permission. Subflows support inputs/outputs and Assign Subflow Outputs. Never publishes or\n'
               + 'executes; omitted values are preserved.\n'
               + 'Live schemas: `jsn flows schemas` and `jsn actions action-type-schema --id <actionTypeId>\n'
               + '--scope <scopeId>`.'),
