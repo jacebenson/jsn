@@ -8,6 +8,7 @@ import {
   resolvePillBinding,
   updateFlowFromManifest,
 } from '../src/flow-create.js';
+import { publishFlowLifecycle } from '../src/flow-publish.js';
 
 describe('subflow authoring', () => {
   it('validates subflow create manifest with inputs/outputs and no trigger', () => {
@@ -219,5 +220,50 @@ describe('subflow authoring', () => {
     assert.match(patchBody, /inputs: \{insert:.*delete: \["in-del"\]\}/);
     assert.match(patchBody, /outputs: \{insert:/);
     assert.match(patchBody, /labelCache: \{insert:.*subflow\.new_in.*Input - New In/);
+  });
+
+  it('publishes subflows via publishFlows (wfa_fluent) instead of ProcessFlow /snapshot', async () => {
+    const flowId = 'c'.repeat(32);
+    const snapshotId = 'd'.repeat(32);
+    const calls = [];
+    const sdk = {
+      async get(table, id) {
+        if (table === 'sys_hub_flow' && id === flowId) {
+          return { sys_id: { value: flowId }, scope: { value: 'global' }, type: { value: 'subflow' }, active: { value: 'true' }, master_snapshot: { value: snapshotId } };
+        }
+        return null;
+      },
+      async request(url, opts = {}) {
+        calls.push({ url, method: opts.method || 'GET' });
+        if (url.includes(`/processflow/flow/${flowId}`)) {
+          return { result: { data: { id: flowId, scope: 'global', type: 'subflow' } } };
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      },
+      async fetchResponse(url, opts = {}) {
+        calls.push({ url, method: opts.method || 'GET' });
+        if (url.includes('/api/now/wfa_fluent/activate_flows')) {
+          return {
+            ok: true,
+            status: 200,
+            async text() {
+              return JSON.stringify({
+                result: {
+                  summary: { total: 1, succeeded: 1, failed: 0 },
+                  results: [{ sys_id: flowId, status: 'success', message: 'Published successfully', isPublished: true, masterSnapshotId: snapshotId }],
+                },
+              });
+            },
+          };
+        }
+        throw new Error(`Unexpected fetchResponse: ${url}`);
+      },
+    };
+    const res = await publishFlowLifecycle(sdk, 'https://example.service-now.com', flowId);
+    assert.equal(res.flow_id, flowId);
+    assert.equal(res.active, true);
+    assert.equal(res.snapshot.masterSnapshotId, snapshotId);
+    assert.equal(res.via, 'wfa_fluent');
+    assert.ok(!calls.some(c => c.url.includes('/snapshot')), 'must not call /snapshot for subflows');
   });
 });
