@@ -43,7 +43,7 @@ const SIMPLE_CONDITION_RE = /^([A-Za-z_][A-Za-z0-9_.]*?)(STARTSWITH|ENDSWITH|NOT
 
 // Everything this partial-update contract still cannot do, whatever the
 // lifecycle state. Published edits reuse the same component rules.
-const DEFERRED_LIFECYCLE = ['publish/activation', 'subflows', 'flow variables'];
+const DEFERRED_LIFECYCLE = ['publish/activation', 'flow variables'];
 
 function supportedLifecycle(published) {
   return published
@@ -174,7 +174,7 @@ export function validateFlowManifest(manifest) {
   if (!['flow', 'subflow'].includes(flowType)) throw new Error(`Unsupported flow type "${manifest.type}"; expected "flow" or "subflow"`);
   const isSubflow = flowType === 'subflow';
   validateLogicManifest(manifest);
-  if (manifest.subflows !== undefined || manifest.subFlows !== undefined) throw new Error('Subflows are unsupported in this creation slice');
+  validateSubflowsManifest(manifest, { update: false });
   if (manifest.variables !== undefined || manifest.flowVariables !== undefined) throw new Error('Flow-variable lifecycle is unsupported in this creation slice');
   if (manifest.errorHandling !== undefined) validateErrorHandling(manifest.errorHandling);
   if (manifest.stages !== undefined) validateStages(manifest.stages);
@@ -477,7 +477,7 @@ export async function readCatalogItemVariables(sdk, instance, flowId, catalogIte
   };
 }
 
-export function buildFlowPatchMutation({ flowId, trigger, actions = [], flowLogicInserts = [], labelCacheInserts = [], inputInserts = [], outputInserts = [] }) {
+export function buildFlowPatchMutation({ flowId, trigger, actions = [], flowLogicInserts = [], subflowInserts = [], labelCacheInserts = [], inputInserts = [], outputInserts = [] }) {
   const sections = [`flowId: ${gqlString(flowId)}`];
   const selections = [];
   if (trigger) {
@@ -520,6 +520,10 @@ export function buildFlowPatchMutation({ flowId, trigger, actions = [], flowLogi
   if (flowLogicInserts.length) {
     sections.push(`flowLogics: {insert: [${flowLogicInserts.map(gqlInputObject).join(', ')}]}`);
     selections.push('flowLogics { inserts { sysId uiUniqueIdentifier } }');
+  }
+  if (subflowInserts.length) {
+    sections.push(`subflows: {insert: [${subflowInserts.map(gqlInputObject).join(', ')}]}`);
+    selections.push('subflows { inserts { sysId uiUniqueIdentifier } }');
   }
   if (labelCacheInserts.length) {
     sections.push(`labelCache: {insert: [${labelCacheInserts.map(gqlInputObject).join(', ')}]}`);
@@ -702,7 +706,7 @@ const FLOW_LOGIC_DEFINITIONS = {
   }
 };
 
-export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpdates = [], actionInserts = [], actionDeletes = [], flowVariableInserts = [], flowLogicInserts = [], flowLogicUpdates = [], flowLogicDeletes = [], labelCacheUpdates = [], labelCacheInserts = [], stageInserts = [], stageUpdates = [], inputInserts = [], inputUpdates = [], inputDeletes = [], outputInserts = [], outputUpdates = [], outputDeletes = [] }) {
+export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpdates = [], actionInserts = [], actionDeletes = [], flowVariableInserts = [], flowLogicInserts = [], flowLogicUpdates = [], flowLogicDeletes = [], subflowInserts = [], subflowUpdates = [], subflowDeletes = [], labelCacheUpdates = [], labelCacheInserts = [], stageInserts = [], stageUpdates = [], inputInserts = [], inputUpdates = [], inputDeletes = [], outputInserts = [], outputUpdates = [], outputDeletes = [] }) {
   const updates = [];
   if (triggerUpdates.length) updates.push(`triggerInstances: {update: [${triggerUpdates.map(gqlInputObject).join(', ')}]}`);
   const inputParts = [];
@@ -726,6 +730,11 @@ export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpd
   if (flowLogicUpdates.length) logicParts.push(`update: [${flowLogicUpdates.map(gqlInputObject).join(', ')}]`);
   if (flowLogicDeletes.length) logicParts.push(`delete: [${flowLogicDeletes.map(id => gqlString(id)).join(', ')}]`);
   if (logicParts.length) updates.push(`flowLogics: {${logicParts.join(', ')}}`);
+  const subflowParts = [];
+  if (subflowInserts.length) subflowParts.push(`insert: [${subflowInserts.map(gqlInputObject).join(', ')}]`);
+  if (subflowUpdates.length) subflowParts.push(`update: [${subflowUpdates.map(gqlInputObject).join(', ')}]`);
+  if (subflowDeletes.length) subflowParts.push(`delete: [${subflowDeletes.map(id => gqlString(id)).join(', ')}]`);
+  if (subflowParts.length) updates.push(`subflows: {${subflowParts.join(', ')}}`);
   const labelParts = [];
   if (labelCacheInserts.length) labelParts.push(`insert: [${labelCacheInserts.map(gqlInputObject).join(', ')}]`);
   if (labelCacheUpdates.length) labelParts.push(`update: [${labelCacheUpdates.map(gqlInputObject).join(', ')}]`);
@@ -744,6 +753,8 @@ export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpd
   if (actionInserts.length) returnFields.push('actions { inserts { sysId uiUniqueIdentifier } updates }');
   else returnFields.push('actions { updates }');
   if (flowLogicInserts.length) returnFields.push('flowLogics { inserts { sysId uiUniqueIdentifier } }');
+  if (subflowInserts.length) returnFields.push('subflows { inserts { sysId uiUniqueIdentifier } updates }');
+  else if (subflowUpdates.length) returnFields.push('subflows { updates }');
   if (flowVariableInserts.length) returnFields.push('flowVariables { inserts { sysId uiUniqueIdentifier } }');
   if (inputInserts.length || inputUpdates.length) returnFields.push('inputs { inserts { sysId uiUniqueIdentifier } updates }');
   if (outputInserts.length || outputUpdates.length) returnFields.push('outputs { inserts { sysId uiUniqueIdentifier } updates }');
@@ -1137,6 +1148,69 @@ function findExistingActions(definition) {
   return actionInstances.length ? actionInstances : findArray(definition, 'actions');
 }
 
+function findExistingSubflows(definition) {
+  const subFlowInstances = findArray(definition, 'subFlowInstances');
+  return subFlowInstances.length ? subFlowInstances : findArray(definition, 'subflows');
+}
+
+async function resolveSubflowDefinition(sdk, instance, identifier, scope) {
+  const raw = String(identifier || '').trim();
+  if (!raw) throw new Error('Subflow identifier must not be empty');
+  assertSafeExactMatch(raw);
+  const query = isSysId(raw) ? `sys_id=${raw}` : `name=${raw}^type=subflow`;
+  const records = await sdk.list('sys_hub_flow', new URLSearchParams({
+    sysparm_query: query,
+    sysparm_limit: '2',
+    sysparm_display_value: 'all',
+    sysparm_fields: 'sys_id,name,type,status,active,master_snapshot,latest_snapshot,sys_scope,scope',
+  }));
+  if (!records.length) throw new Error(`Subflow "${raw}" was not found`);
+  if (records.length > 1) throw new Error(`Subflow "${raw}" matched multiple records; specify its exact sys_id`);
+  const record = records[0];
+  if (stringValue(record.type).toLowerCase() !== 'subflow') {
+    throw new Error(`Record "${raw}" is a ${stringValue(record.type) || 'non-subflow'}, not a subflow`);
+  }
+  const sysId = stringValue(record.sys_id);
+  const subflowSysId = stringValue(record.master_snapshot) || sysId;
+  const subflowScope = stringValue(record.sys_scope) || stringValue(record.scope) || scope;
+  const definition = await readProcessFlow(sdk, instance, sysId, subflowScope);
+  const schema = Array.isArray(definition.flowInputs) ? definition.flowInputs : (Array.isArray(definition.inputs) ? definition.inputs : []);
+  return {
+    id: sysId,
+    subflowSysId,
+    name: stringValue(record.name) || raw,
+    schema,
+    definition,
+  };
+}
+
+function validateSubflowsManifest(manifest, { update = false } = {}) {
+  if (manifest.subflows !== undefined && manifest.subFlows !== undefined) {
+    throw new Error('Specify subflows or subFlows, not both');
+  }
+  const raw = manifest.subflows ?? manifest.subFlows;
+  if (raw === undefined) return;
+  if (!Array.isArray(raw)) throw new Error('Flow subflows must be an array');
+  const allowedKeys = new Set(['subflow', 'subflowSysId', 'inputs', 'order', 'parent', 'parentOrder', 'parentUiId', 'comment', 'waitForCompletion']);
+  for (const [index, sf] of raw.entries()) {
+    const where = `${update ? 'Update subflow' : 'Subflow'} ${index + 1}`;
+    if (!sf || typeof sf !== 'object' || Array.isArray(sf)) throw new Error(`${where} must be an object`);
+    for (const key of Object.keys(sf)) if (!allowedKeys.has(key)) throw new Error(`${where} field "${key}" is unsupported`);
+    const target = sf.subflow ?? sf.subflowSysId;
+    if (typeof target !== 'string' || !target.trim()) throw new Error(`${where} requires subflow (name or sys_id)`);
+    if (sf.order !== undefined && (!Number.isInteger(sf.order) || sf.order < 1)) throw new Error(`${where} order must be a positive integer`);
+    if (update && sf.order === undefined) throw new Error(`${where} requires a positive integer order`);
+    if (sf.inputs !== undefined && (!sf.inputs || typeof sf.inputs !== 'object' || Array.isArray(sf.inputs))) throw new Error(`${where} inputs must be an object`);
+    if (sf.comment !== undefined && typeof sf.comment !== 'string') throw new Error(`${where} comment must be a string`);
+    if (sf.waitForCompletion !== undefined && typeof sf.waitForCompletion !== 'boolean') throw new Error(`${where} waitForCompletion must be a boolean`);
+    for (const key of ['parent', 'parentOrder', 'parentUiId']) {
+      if (sf[key] !== undefined && !((typeof sf[key] === 'string' && sf[key].trim()) || (Number.isInteger(sf[key]) && sf[key] > 0))) {
+        throw new Error(`Malformed subflow ${key}`);
+      }
+    }
+  }
+}
+
 async function resolveExistingAction(sdk, actions, requested, index) {
   const actionType = await resolveActionType(sdk, requested.type);
   const requestedOrder = String(requested.order);
@@ -1189,8 +1263,8 @@ function validateLogicManifest(manifest) {
 
 export function validateFlowUpdateManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Flow update manifest must be a JSON object');
-  const allowed = new Set(['scope', 'trigger', 'actions', 'stages', 'stageTemplate', 'stageSet', 'flowVariables', 'variables', 'flowLogics', 'logic', 'deleteSteps', 'delete', 'deleteOrders', 'errorHandling', 'errorHandler', 'inputs', 'outputs', 'deleteInputs', 'deleteOutputs']);
-  for (const key of Object.keys(manifest)) if (!allowed.has(key)) throw new Error(`Flow update field "${key}" is unsupported; editable: trigger, action inputs, action inserts, step deletes, flow variables, flow logic, subflow inputs/outputs, stage placement`);
+  const allowed = new Set(['scope', 'trigger', 'actions', 'subflows', 'subFlows', 'stages', 'stageTemplate', 'stageSet', 'flowVariables', 'variables', 'flowLogics', 'logic', 'deleteSteps', 'delete', 'deleteOrders', 'errorHandling', 'errorHandler', 'inputs', 'outputs', 'deleteInputs', 'deleteOutputs']);
+  for (const key of Object.keys(manifest)) if (!allowed.has(key)) throw new Error(`Flow update field "${key}" is unsupported; editable: trigger, action inputs, action inserts, subflows, step deletes, flow variables, flow logic, subflow inputs/outputs, stage placement`);
   for (const field of ['inputs', 'outputs']) {
     if (manifest[field] !== undefined) {
       if (!Array.isArray(manifest[field])) throw new Error(`Flow update ${field} must be an array`);
@@ -1210,6 +1284,7 @@ export function validateFlowUpdateManifest(manifest) {
     }
   }
   validateLogicManifest(manifest);
+  validateSubflowsManifest(manifest, { update: true });
   if (manifest.scope !== undefined && !String(manifest.scope).trim()) throw new Error('Flow update scope must not be empty');
   if (manifest.trigger !== undefined) {
     if (!manifest.trigger || typeof manifest.trigger !== 'object' || Array.isArray(manifest.trigger)) throw new Error('Flow update trigger must be an object');
@@ -1231,7 +1306,7 @@ export function validateFlowUpdateManifest(manifest) {
       if (Object.keys(action.inputs).length === 0) throw new Error(`Update action ${index + 1} inputs must contain at least one changed value`);
     }
   }
-  if (manifest.trigger === undefined && manifest.actions === undefined && manifest.stages === undefined && manifest.stageTemplate === undefined && manifest.stageSet === undefined && manifest.flowVariables === undefined && manifest.variables === undefined && manifest.flowLogics === undefined && manifest.logic === undefined && manifest.deleteSteps === undefined && manifest.delete === undefined && manifest.deleteOrders === undefined && manifest.errorHandling === undefined && manifest.errorHandler === undefined && manifest.inputs === undefined && manifest.outputs === undefined && manifest.deleteInputs === undefined && manifest.deleteOutputs === undefined) throw new Error('Flow update manifest must specify trigger, actions and/or stages');
+  if (manifest.trigger === undefined && manifest.actions === undefined && manifest.subflows === undefined && manifest.subFlows === undefined && manifest.stages === undefined && manifest.stageTemplate === undefined && manifest.stageSet === undefined && manifest.flowVariables === undefined && manifest.variables === undefined && manifest.flowLogics === undefined && manifest.logic === undefined && manifest.deleteSteps === undefined && manifest.delete === undefined && manifest.deleteOrders === undefined && manifest.errorHandling === undefined && manifest.errorHandler === undefined && manifest.inputs === undefined && manifest.outputs === undefined && manifest.deleteInputs === undefined && manifest.deleteOutputs === undefined) throw new Error('Flow update manifest must specify trigger, actions, subflows and/or stages');
   if (manifest.stages !== undefined) validateStages(manifest.stages, { update: true });
   if (manifest.errorHandling !== undefined && manifest.errorHandler !== undefined) throw new Error('Specify errorHandling or errorHandler, not both');
   // Accepting the key without checking its shape would still insert the Try and
@@ -1714,10 +1789,10 @@ function labelCacheEntry({ name, label, type, baseType, usedInstances }) {
 
 function assertInsertedIdentities(response, definition, expected, kind, flowId) {
   if (!expected.length) return;
-  const field = kind === 'action' ? 'actions' : 'flowLogics';
+  const field = kind === 'action' ? 'actions' : kind === 'subflow' ? 'subflows' : 'flowLogics';
   let inserted = [];
   walk(response, object => { if (object[field]?.inserts) inserted = object[field].inserts; });
-  const saved = kind === 'action' ? findExistingActions(definition) : (definition.flowLogicInstances || definition.flowLogics || []);
+  const saved = kind === 'action' ? findExistingActions(definition) : kind === 'subflow' ? findExistingSubflows(definition) : (definition.flowLogicInstances || definition.flowLogics || []);
   for (const step of expected) {
     const matches = inserted.filter(s => s.uiUniqueIdentifier === step.uiUniqueIdentifier);
     const actual = saved.filter(s => stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier) === step.uiUniqueIdentifier);
@@ -1733,9 +1808,9 @@ function requestedContentMatches(actual, expected) {
   return isDeepStrictEqual(actual, expected);
 }
 
-function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDeletes, logicInserts, logicUpdates, logicDeletes) {
+function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDeletes, logicInserts, logicUpdates, logicDeletes, subflowInserts = [], subflowUpdates = [], subflowDeletes = []) {
   const surviving = (steps, updates, deletes) => steps.filter(s => !deletes.includes(stringValue(s.sysId || s.id || s.sys_id || s.uiUniqueIdentifier))).map(s => ({ ...s, ...updates.find(u => u.uiUniqueIdentifier === stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier)) }));
-  const steps = [...surviving(findExistingActions(before), actionUpdates, actionDeletes), ...surviving(before.flowLogicInstances || before.flowLogics || [], logicUpdates, logicDeletes), ...actionInserts, ...logicInserts];
+  const steps = [...surviving(findExistingActions(before), actionUpdates, actionDeletes), ...surviving(before.flowLogicInstances || before.flowLogics || [], logicUpdates, logicDeletes), ...surviving(findExistingSubflows(before), subflowUpdates, subflowDeletes), ...actionInserts, ...logicInserts, ...subflowInserts];
   const orders = new Set(), identities = new Set();
   for (const s of steps) {
     const ui = stringValue(s.uiUniqueIdentifier || s.ui_unique_identifier), order = String(s.order);
@@ -1765,13 +1840,13 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
 }
 
 function assertStepReadback(definition, expectedSteps, kind, flowId) {
-  const saved = kind === 'action' ? findExistingActions(definition) : (definition.flowLogicInstances || definition.flowLogics || []);
+  const saved = kind === 'action' ? findExistingActions(definition) : kind === 'subflow' ? findExistingSubflows(definition) : (definition.flowLogicInstances || definition.flowLogics || []);
   for (const expected of expectedSteps) {
     const matches = saved.filter(step => stringValue(step.uiUniqueIdentifier || step.ui_unique_identifier) === expected.uiUniqueIdentifier);
     if (matches.length !== 1) throw new Error(`Flow ${flowId} ${kind} ${expected.uiUniqueIdentifier} was not uniquely persisted`);
     const actual = matches[0];
     if (!findId(actual, ['sysId', 'id', 'sys_id'])) throw new Error(`Flow ${flowId} ${kind} has no persisted identity`);
-    for (const key of ['order', 'parent', 'parentUiId', 'connectedTo', 'definitionId', 'actionTypeSysId']) {
+    for (const key of ['order', 'parent', 'parentUiId', 'connectedTo', 'definitionId', 'actionTypeSysId', 'subflowSysId']) {
       if (expected[key] === undefined) continue;
       const value = key === 'actionTypeSysId'
         ? actionTypeIdOf(actual)
@@ -1793,6 +1868,11 @@ function assertStepReadback(definition, expectedSteps, kind, flowId) {
           // Read-side attributes are a map; GraphQL accepts their string form.
           metadata.parameter = Object.fromEntries(Object.entries(flowDesignParameter(metadata.parameter)).filter(([, v]) => v !== null));
           savedInput.parameter = flowDesignParameter(savedInput.parameter);
+          if (kind === 'subflow') {
+            // Subflow instances bind to master_snapshot whose parameter.id differs from the working subflow's flowInputs.id.
+            delete metadata.parameter.id;
+            delete savedInput.parameter.id;
+          }
         }
         if (found.length !== 1
           || !isDeepStrictEqual(inputRawValue(found[0]), inputRawValue(input))
@@ -2040,8 +2120,9 @@ async function planErrorHandling({ sdk, instance, scope, flowId, beforeDefinitio
     }
 }
 
-async function planManifestSteps({ manifest, beforeDefinition, existingActions, existingOrders, actionUiMap, logicUiMap, pendingSteps, idFactory, sdk, instance, scope, flowId, actionInserts, actionUpdates, flowLogicInserts, actionTargets, changedActionInputs, changes, collectPills }) {
+async function planManifestSteps({ manifest, beforeDefinition, existingActions, existingOrders, actionUiMap, logicUiMap, subflowUiMap = new Map(), pendingSteps, idFactory, sdk, instance, scope, flowId, actionInserts, actionUpdates, flowLogicInserts, subflowInserts = [], subflowUpdates = [], actionTargets, changedActionInputs, subflowTargets = new Map(), changedSubflowInputs = new Map(), changes, collectPills }) {
   const existingLogics = beforeDefinition.flowLogicInstances || beforeDefinition.flowLogics || [];
+  let existingSubflows = findExistingSubflows(beforeDefinition);
   const registry = new Map();
   const byUi = new Map();
   const register = (step, kind) => {
@@ -2057,7 +2138,7 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
     if (!ui || byUi.has(ui) || registry.has(order)) throw new Error(`Ambiguous step identity or order ${order}`);
     const entry = { ...step, uiUniqueIdentifier: ui, kind };
     registry.set(order, entry); byUi.set(ui, entry);
-    (kind === 'action' ? actionUiMap : logicUiMap).set(order, ui);
+    (kind === 'action' ? actionUiMap : kind === 'subflow' ? subflowUiMap : logicUiMap).set(order, ui);
     if (trailingOrder) actionUiMap.set(trailingOrder, ui);
     return entry;
   };
@@ -2069,7 +2150,7 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
     return [String(step.order), ui, id].some(value => deleteTargets.has(value));
   };
   const deletedUis = new Set();
-  for (const step of [...existingActions, ...existingLogics]) {
+  for (const step of [...existingActions, ...existingLogics, ...existingSubflows]) {
     if (!isDeleted(step)) continue;
     deletedUis.add(stringValue(step.uiUniqueIdentifier || step.ui_unique_identifier));
     const rawOrder = String(step.order ?? '');
@@ -2077,8 +2158,11 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
     const parts = rawOrder.split('➛');
     if (parts.length > 1) actionUiMap.delete(parts[parts.length - 1]);
     logicUiMap.delete(rawOrder);
+    subflowUiMap.delete(rawOrder);
   }
   existingActions = existingActions.filter(step => !isDeleted(step));
+  existingSubflows = existingSubflows.filter(step => !isDeleted(step));
+  const existingSubflowOrders = new Set(existingSubflows.map(step => String(step.order ?? '')));
   existingOrders = new Set(existingActions.flatMap(step => {
     const raw = String(step.order ?? '');
     const parts = raw.split('➛');
@@ -2086,6 +2170,7 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
   }));
   for (const step of existingActions) register(step, 'action');
   for (const step of existingLogics.filter(step => !isDeleted(step))) register(step, 'logic');
+  for (const step of existingSubflows) register(step, 'subflow');
   const logicSpecs = manifest.flowLogics || manifest.logic || [];
   for (const l of logicSpecs) {
     const type = String(l.type || l.name).toLowerCase().trim();
@@ -2144,7 +2229,7 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
       if ([...deletedUis].some(ui => match[1].startsWith(`${ui}.`))) throw new Error(`Absent deleted step reference ${match[0]}`);
     }
     return String(value).replace(/\{\{(?:step_)?(\d+)\.([^}]+)\}\}/g, (match, order, field) => {
-      const ui = actionUiMap.get(String(order)) || logicUiMap.get(String(order));
+      const ui = actionUiMap.get(String(order)) || logicUiMap.get(String(order)) || subflowUiMap.get(String(order));
       if (!ui) throw new Error(`Absent step reference ${match}`);
       return `{{${ui}.${field}}}`;
     });
@@ -2302,6 +2387,15 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
           { name: '__status__.code', parameter: { label: 'Error Status➛Code', type: 'integer' } }
         ]
       });
+    } else if (lType === 'for each') {
+      pendingSteps.push({
+        name: 'For Each',
+        order: String(l.order || logicIdx + 1),
+        uiUniqueIdentifier,
+        inputs: [
+          { name: 'item', parameter: { label: 'Record', type: 'reference' } }
+        ]
+      });
     }
 
     changes.push({ component: 'flowLogic', order: l.order, type: logicDef.name, input: 'insert', before: null, after: { parent: parentUiId, connectedTo } });
@@ -2360,6 +2454,93 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
     }
   }
 
+  const subflowSpecs = manifest.subflows || manifest.subFlows || [];
+  const subflowPlans = new Map();
+  for (const [index, sf] of subflowSpecs.entries()) {
+    const order = String(sf.order);
+    if (subflowPlans.has(order)) throw new Error(`Duplicate subflow entry for order ${sf.order}`);
+    const isInsert = !existingSubflowOrders.has(order);
+    if (isInsert) {
+      const target = sf.subflow ?? sf.subflowSysId;
+      const resolved = await resolveSubflowDefinition(sdk, instance, target, scope);
+      const uiUniqueIdentifier = idFactory();
+      const entry = register({ ...sf, uiUniqueIdentifier }, 'subflow');
+      const resolvedInputs = resolveStepInputs(sf.inputs);
+      const insertInputs = buildTypedInputs({ type: resolved.name, inputs: resolvedInputs }, resolved.schema);
+      pendingSteps.push({ ...entry, name: resolved.name, inputs: insertInputs });
+      const sfParent = resolveLink([sf.parentUiId, sf.parentOrder, sf.parent], 'parent', uiUniqueIdentifier);
+      subflowInserts.push({
+        subflowSysId: resolved.subflowSysId,
+        flowSysId: flowId,
+        generationSource: '',
+        type: 'subflow',
+        order,
+        parent: sfParent,
+        uiUniqueIdentifier,
+        parentUiId: sfParent,
+        comment: sf.comment || '',
+        inputs: insertInputs,
+        ...(sf.waitForCompletion !== undefined ? { waitForCompletion: { name: 'wait_for_completion', value: String(Boolean(sf.waitForCompletion)) } } : {}),
+      });
+      subflowPlans.set(order, { uiUniqueIdentifier, index });
+      changedSubflowInputs.set(uiUniqueIdentifier, new Set(Object.keys(sf.inputs || {})));
+      const insertInputByName = new Map(insertInputs.map(i => [i.name, i.value?.value]));
+      for (const [input, after] of Object.entries(sf.inputs || {})) {
+        const normalizedAfter = insertInputByName.has(input) ? insertInputByName.get(input) : after;
+        const resolvedAfter = typeof normalizedAfter === 'string' ? resolveStepPill(normalizedAfter) : normalizedAfter;
+        changes.push({ component: 'subflow', order: sf.order, type: resolved.name, input, before: null, after: resolvedAfter });
+        collectPills(resolvedAfter, uiUniqueIdentifier, input);
+      }
+    } else {
+      const existing = existingSubflows.find(s => String(s.order) === order);
+      if (!existing) throw new Error(`Subflow at order ${sf.order} was not found`);
+      const uiId = stringValue(existing.uiUniqueIdentifier || existing.ui_unique_identifier);
+      const existingId = findId(existing, ['sysId', 'id', 'sys_id']);
+      const resolvedInputs = resolveStepInputs(sf.inputs);
+      const updateInputs = inputList(existing).map(field => {
+        const hasChange = Object.prototype.hasOwnProperty.call(resolvedInputs, field.name);
+        const value = hasChange ? resolvedInputs[field.name] : inputRawValue(field);
+        return {
+          id: field.id || field.name,
+          name: field.name,
+          children: Array.isArray(field.children) ? field.children : [],
+          displayField: stringValue(field.displayField || field.display_field || ''),
+          scriptActive: Boolean(field.scriptActive),
+          ...(field.parameter ? { parameter: actionInputParameter(field) } : {}),
+          value: { schemaless: false, schemalessValue: '', value },
+          displayValue: { schemaless: false, schemalessValue: '', value },
+        };
+      });
+      const update = {
+        id: existingId,
+        subflowSysId: stringValue(existing.subflowSysId),
+        flowSysId: flowId,
+        generationSource: stringValue(existing.generationSource || ''),
+        type: 'subflow',
+        order,
+        parent: stringValue(existing.parent || ''),
+        uiUniqueIdentifier: uiId,
+        parentUiId: stringValue(existing.parentUiId || existing.parent || ''),
+        comment: sf.comment !== undefined ? sf.comment : stringValue(existing.comment || ''),
+        inputs: updateInputs,
+        ...(sf.waitForCompletion !== undefined ? { waitForCompletion: { name: 'wait_for_completion', value: String(Boolean(sf.waitForCompletion)) } } : {}),
+      };
+      if (['parent', 'parentOrder', 'parentUiId'].some(k => sf[k] !== undefined)) {
+        const parent = resolveLink([sf.parentUiId, sf.parentOrder, sf.parent], 'parent', uiId);
+        update.parent = parent; update.parentUiId = parent;
+      }
+      subflowUpdates.push(update);
+      subflowTargets.set(uiId, existing);
+      changedSubflowInputs.set(uiId, new Set(Object.keys(sf.inputs || {})));
+      subflowPlans.set(order, { existing: true, uiId });
+      for (const [input, after] of Object.entries(sf.inputs || {})) {
+        const resolvedAfter = typeof after === 'string' ? resolveStepPill(after) : after;
+        changes.push({ component: 'subflow', order: sf.order, type: sf.subflow || sf.subflowSysId, input, before: inputRawValue(inputList(existing).find(field => field.name === input)), after: resolvedAfter });
+        collectPills(resolvedAfter, uiId, input);
+      }
+    }
+  }
+
 }
 
 export async function createFlowFromManifest(sdk, instance, inputManifest, options = {}) {
@@ -2381,6 +2562,7 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
 
   const actionInstances = [];
   const flowLogicInserts = [];
+  const subflowInserts = [];
   const labelCacheInserts = [];
   const pendingSteps = [];
   const pills = [];
@@ -2389,7 +2571,13 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
   };
   const isSubflow = String(manifest.type || 'flow').toLowerCase().trim() === 'subflow';
   const manifestActions = manifest.actions || [];
-  const orderedManifest = { ...manifest, actions: manifestActions.map((a, index) => ({ ...a, order: a.order ?? index + 1, inputs: a.inputs || {} })) };
+  const manifestSubflows = manifest.subflows || manifest.subFlows || [];
+  const nextBaseOrder = manifestActions.length + (manifest.flowLogics || manifest.logic || []).length;
+  const orderedManifest = {
+    ...manifest,
+    actions: manifestActions.map((a, index) => ({ ...a, order: a.order ?? index + 1, inputs: a.inputs || {} })),
+    ...(manifestSubflows.length ? { subflows: manifestSubflows.map((sf, index) => ({ ...sf, order: sf.order ?? (nextBaseOrder + index + 1), inputs: sf.inputs || {} })) } : {}),
+  };
   const subflowTypeMeta = (rawType) => {
     const t = String(rawType || 'string').toLowerCase().trim();
     const map = {
@@ -2462,7 +2650,7 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     trigger: true,
     outputs: await readTriggerOutputDefinitions(sdk, triggerDefinition.sysId),
   };
-  await planManifestSteps({ manifest: orderedManifest, beforeDefinition: {}, existingActions: [], existingOrders: new Set(), actionUiMap: new Map(), logicUiMap: new Map(), pendingSteps, idFactory, sdk, instance, scope, flowId: '', actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, actionTargets: new Map(), changedActionInputs: new Map(), changes: [], collectPills });
+  await planManifestSteps({ manifest: orderedManifest, beforeDefinition: {}, existingActions: [], existingOrders: new Set(), actionUiMap: new Map(), logicUiMap: new Map(), subflowUiMap: new Map(), pendingSteps, idFactory, sdk, instance, scope, flowId: '', actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, subflowInserts, subflowUpdates: [], actionTargets: new Map(), changedActionInputs: new Map(), subflowTargets: new Map(), changedSubflowInputs: new Map(), changes: [], collectPills });
   if (manifest.errorHandling !== undefined) await planErrorHandling({ sdk, instance, scope, flowId: '', beforeDefinition: {}, existingActions: [], actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, flowLogicUpdates: [], changes: [], idFactory, actionUiMap: new Map(), pendingSteps, changedActionInputs: new Map(), collectPills, errorHandlingInput: manifest.errorHandling });
   const pendingWithSubflow = [
     ...pendingSteps,
@@ -2477,7 +2665,7 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     } else labelCacheInserts.push(labelCacheEntry({ name: pill.name, label: binding.label, type: binding.type, baseType: binding.type, usedInstances: { [pill.uiUniqueIdentifier]: [pill.inputName] } }));
   }
 
-  validateFinalStepPlan({}, actionInstances, [], [], flowLogicInserts, [], []);
+  validateFinalStepPlan({}, actionInstances, [], [], flowLogicInserts, [], [], subflowInserts, [], []);
 
   let parentResponse;
   try {
@@ -2505,10 +2693,11 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
 
     for (const action of actionInstances) action.flowSysId = flowId;
     for (const logic of flowLogicInserts) logic.flowSysId = flowId;
+    for (const sf of subflowInserts) sf.flowSysId = flowId;
 
     const patchResponse = await mutationContext('trigger_and_actions_patch', readUpdateSet, snapshots, () => sdk.request(`${instance}${GRAPHQL_ENDPOINT}`, {
       method: 'POST',
-      body: JSON.stringify({ query: buildFlowPatchMutation({ flowId, trigger, actions: actionInstances, flowLogicInserts, labelCacheInserts, inputInserts, outputInserts }), variables: {} }),
+      body: JSON.stringify({ query: buildFlowPatchMutation({ flowId, trigger, actions: actionInstances, flowLogicInserts, subflowInserts, labelCacheInserts, inputInserts, outputInserts }), variables: {} }),
     }), updateSet => readUpdateSetCapture(sdk, updateSet, flowId));
     assertGraphQLSuccess(patchResponse, isSubflow ? 'Subflow patch' : 'Flow trigger/action patch');
     const insertedTrigger = isSubflow ? null : insertedTriggers(patchResponse)[0];
@@ -2535,8 +2724,10 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted, stageInserts, inputInserts, outputInserts });
     assertStagesPlaced(processflow, stageInserts, flowId);
     assertInsertedIdentities(patchResponse, processflow, flowLogicInserts, 'logic', flowId);
+    assertInsertedIdentities(patchResponse, processflow, subflowInserts, 'subflow', flowId);
     assertStepReadback(processflow, actionInstances, 'action', flowId);
     assertStepReadback(processflow, flowLogicInserts, 'logic', flowId);
+    assertStepReadback(processflow, subflowInserts, 'subflow', flowId);
     for (const entry of labelCacheInserts) if (!readLabelCache(processflow).some(e => e.name === entry.name && e.label)) throw new Error(`Flow ${flowId} did not persist data pill ${entry.name}`);
     const { version } = await mutationContext('autosave_version', readUpdateSet, snapshots, () => createVerifiedFlowVersion(sdk, {
       instance, flowId, scope, type: 'Autosave', annotation: 'JSN flow create',
@@ -2562,7 +2753,7 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
       ...(captureContext ? { capture_context: captureContext } : {}),
       update_set_capture: updateSetCapture,
       update_set_mutations: snapshots,
-      lifecycle: { published: false, supported: ['draft', 'autosave'], deferred: ['publish/activation', 'subflows', 'flow variables'] },
+      lifecycle: { published: false, supported: ['draft', 'autosave'], deferred: DEFERRED_LIFECYCLE },
     };
   } catch (error) {
     // Creation is two-stage: the parent POST leaves a real draft behind when the
@@ -2651,8 +2842,8 @@ export function resolvePillBinding(definition, pillName, flowId, cache, pending 
     const field = inputList({ inputs: fields }).find(entry => stringValue(entry?.name) === name);
     if (!field) return null;
     return {
-      label: stringValue(field?.parameter?.label) || stringValue(field?.parameter?.name) || String(field?.name ?? ''),
-      type: stringValue(field?.parameter?.type),
+      label: stringValue(field?.parameter?.label) || stringValue(field?.label) || stringValue(field?.parameter?.name) || String(field?.name ?? ''),
+      type: stringValue(field?.parameter?.type) || stringValue(field?.type),
     };
   };
 
@@ -2678,7 +2869,7 @@ export function resolvePillBinding(definition, pillName, flowId, cache, pending 
     const matchesAlias = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}_\\d+$`).test(stepKey);
     if (!matchesAlias && stepKey !== uiId) continue;
     // Inputs and outputs both become draggable pills; look at each before failing.
-    const field = describe(step.inputs, fieldName) || describe(step.outputs, fieldName);
+    const field = describe(step.inputs, fieldName) || describe(step.outputs, fieldName) || describe(step.actionType?.outputs, fieldName);
     if (!field) continue;
     const prefix = step.trigger ? `Trigger - ${name}` : `${order} - ${name}`;
     return { label: `${prefix}➛${field.label}`, type: field.type };
@@ -2732,6 +2923,9 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
   const flowLogicInserts = [];
   const flowLogicUpdates = [];
   const flowLogicDeletes = [];
+  const subflowInserts = [];
+  const subflowUpdates = [];
+  const subflowDeletes = [];
   const labelCacheUpdates = [];
   let manifestStages = manifest.stages || [];
   if ((manifest.stageTemplate || manifest.stageSet) && manifestStages.length === 0) {
@@ -2742,6 +2936,8 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
   const stageUpdates = buildStageUpdates((manifest.stages || []).filter(stage => stage.stageId !== undefined));
   const changedActionInputs = new Map();
   const actionTargets = new Map();
+  const changedSubflowInputs = new Map();
+  const subflowTargets = new Map();
   const changes = [];
   let triggerUpdate;
   if (manifest.trigger !== undefined) {
@@ -2767,9 +2963,15 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
   const pendingSteps = [];
   const actionUiMap = new Map();
   const logicUiMap = new Map(); // order -> uiUniqueIdentifier
+  const subflowUiMap = new Map();
   for (const a of existingActions) {
     const ui = stringValue(a.uiUniqueIdentifier || a.ui_unique_identifier);
     if (a.order && ui) actionUiMap.set(String(a.order), ui);
+  }
+  const existingSubflows = findExistingSubflows(beforeDefinition);
+  for (const sf of existingSubflows) {
+    const ui = stringValue(sf.uiUniqueIdentifier || sf.ui_unique_identifier);
+    if (sf.order && ui) subflowUiMap.set(String(sf.order), ui);
   }
   // One input value can carry several pills; register every reference, not just
   // the first, or the later ones never reach label_cache and stay blank.
@@ -2785,7 +2987,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
     }
   };
 
-  await planManifestSteps({ manifest, beforeDefinition, existingActions, existingOrders, actionUiMap, logicUiMap, pendingSteps, idFactory, sdk, instance, scope, flowId, actionInserts, actionUpdates, flowLogicInserts, actionTargets, changedActionInputs, changes, collectPills });
+  await planManifestSteps({ manifest, beforeDefinition, existingActions, existingOrders, actionUiMap, logicUiMap, subflowUiMap, pendingSteps, idFactory, sdk, instance, scope, flowId, actionInserts, actionUpdates, flowLogicInserts, subflowInserts, subflowUpdates, actionTargets, changedActionInputs, subflowTargets, changedSubflowInputs, changes, collectPills });
 
   const savedStages = stageList(beforeDefinition);
   const savedStageById = new Map(savedStages.map(stage => [stringValue(stage.stageId || stage.stage_id), stage]));
@@ -2879,6 +3081,14 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
       if (deleteTargets.has(String(fl.order)) || deleteTargets.has(uiId) || deleteTargets.has(targetId)) {
         flowLogicDeletes.push(targetId);
         changes.push({ component: 'flowLogic', order: fl.order, type: fl.name, input: 'delete', before: targetId, after: null });
+      }
+    }
+    for (const sf of existingSubflows) {
+      const uiId = stringValue(sf.uiUniqueIdentifier || sf.ui_unique_identifier);
+      const targetId = stringValue(sf.sysId || sf.id || sf.sys_id || uiId);
+      if (deleteTargets.has(String(sf.order)) || deleteTargets.has(uiId) || deleteTargets.has(targetId)) {
+        subflowDeletes.push(targetId);
+        changes.push({ component: 'subflow', order: sf.order, type: sf.subFlow?.name || sf.subflowSysId, input: 'delete', before: targetId, after: null });
       }
     }
   }
@@ -3087,8 +3297,8 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
     }
   }
 
-  validateFinalStepPlan(beforeDefinition, actionInserts, actionUpdates, actionDeletes, flowLogicInserts, flowLogicUpdates, flowLogicDeletes);
-  if (triggerUpdates.length === 0 && actionUpdates.length === 0 && actionInserts.length === 0 && actionDeletes.length === 0 && flowVariableInserts.length === 0 && flowLogicInserts.length === 0 && flowLogicDeletes.length === 0 && stageInserts.length === 0 && stageUpdates.length === 0 && inputInserts.length === 0 && inputUpdates.length === 0 && inputDeletes.length === 0 && outputInserts.length === 0 && outputUpdates.length === 0 && outputDeletes.length === 0) throw new Error(`Flow ${flowId} update has no supported changes`);
+  validateFinalStepPlan(beforeDefinition, actionInserts, actionUpdates, actionDeletes, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, subflowInserts, subflowUpdates, subflowDeletes);
+  if (triggerUpdates.length === 0 && actionUpdates.length === 0 && actionInserts.length === 0 && actionDeletes.length === 0 && flowVariableInserts.length === 0 && flowLogicInserts.length === 0 && flowLogicDeletes.length === 0 && subflowInserts.length === 0 && subflowUpdates.length === 0 && subflowDeletes.length === 0 && stageInserts.length === 0 && stageUpdates.length === 0 && inputInserts.length === 0 && inputUpdates.length === 0 && inputDeletes.length === 0 && outputInserts.length === 0 && outputUpdates.length === 0 && outputDeletes.length === 0) throw new Error(`Flow ${flowId} update has no supported changes`);
   if (options.preview) return {
     preview: true,
     flow: { id: flowId, name: target.flowName, status: lifecycle.status, active: lifecycle.active },
@@ -3153,7 +3363,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
           throw new Error(`Flow ${flowId} stage registration did not confirm ${unconfirmed.join(', ')}; those stages may already be attached to the flow. Inspect it before retrying`);
         }
       }
-      const patchQuery = buildFlowUpdateMutation({ flowId, triggerUpdates, actionUpdates, actionInserts, actionDeletes, flowVariableInserts, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, labelCacheUpdates, labelCacheInserts, stageInserts, stageUpdates, inputInserts, inputUpdates, inputDeletes, outputInserts, outputUpdates, outputDeletes });
+      const patchQuery = buildFlowUpdateMutation({ flowId, triggerUpdates, actionUpdates, actionInserts, actionDeletes, flowVariableInserts, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, subflowInserts, subflowUpdates, subflowDeletes, labelCacheUpdates, labelCacheInserts, stageInserts, stageUpdates, inputInserts, inputUpdates, inputDeletes, outputInserts, outputUpdates, outputDeletes });
       const patchResponse = await mutationContext('trigger_and_actions_update', readUpdateSet, snapshots, () => sdk.request(`${instance}${GRAPHQL_ENDPOINT}`, {
         method: 'POST',
         body: JSON.stringify({ query: patchQuery, variables: {} }),
@@ -3163,13 +3373,16 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
       const processflow = await readProcessFlow(sdk, instance, flowId, scope);
       assertInsertedIdentities(patchResponse, processflow, actionInserts, 'action', flowId);
       assertInsertedIdentities(patchResponse, processflow, flowLogicInserts, 'logic', flowId);
+      assertInsertedIdentities(patchResponse, processflow, subflowInserts, 'subflow', flowId);
       assertStepReadback(processflow, [...actionInserts, ...actionUpdates], 'action', flowId);
       assertStepReadback(processflow, [...flowLogicInserts, ...flowLogicUpdates], 'logic', flowId);
+      assertStepReadback(processflow, [...subflowInserts, ...subflowUpdates], 'subflow', flowId);
       assertLogicPreserved(beforeDefinition, processflow, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, flowId);
       // Only requested values may differ. Preserve array order and opaque fields.
       // `stages` is compared separately below: a stage edit may touch specific
       // fields, while every stage the manifest did not name must stay identical.
-      const checkFields = ['subFlowInstances'];
+      const checkFields = [];
+      if (subflowInserts.length === 0 && subflowUpdates.length === 0 && subflowDeletes.length === 0) checkFields.push('subFlowInstances');
       if (inputInserts.length === 0 && inputUpdates.length === 0 && inputDeletes.length === 0) checkFields.push('flowInputs', 'inputs');
       if (outputInserts.length === 0 && outputUpdates.length === 0 && outputDeletes.length === 0) checkFields.push('flowOutputs', 'outputs');
       if (flowVariableInserts.length === 0) checkFields.push('flowVariables');
