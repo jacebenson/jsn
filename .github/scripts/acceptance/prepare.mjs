@@ -31,12 +31,21 @@ function patchCoverageInventory(bytes) {
   return Buffer.from(JSON.stringify(inventory, null, 2) + '\n', 'utf8');
 }
 
+// The bytes prepare() is expected to stage for one producer file: the pinned
+// historical bytes, with the reviewed coverage patch applied where it applies.
+// Callers that assert immutability must compare against this, not the raw
+// pinned blob, or the reviewed patch reads as corruption.
+export function expectedProducerBytes(file, cwd) {
+  let bytes = execFileSync('git', ['show', `${HARNESS_SHA}:${file}`], { cwd, maxBuffer: 16 * 1024 * 1024 });
+  if (file === 'cli/test/acceptance/coverage.json') bytes = patchCoverageInventory(bytes);
+  return bytes;
+}
+
 export function prepare(root) {
   // Never overwrite tracked producer files if main eventually adopts the runner.
   for (const file of FILES) if (fs.existsSync(path.join(root, file))) throw new Error('Acceptance producer path already exists; reconcile the pinned adapter');
   for (const file of FILES) {
-    let bytes = execFileSync('git', ['show', `${HARNESS_SHA}:${file}`], { cwd: root, maxBuffer: 16 * 1024 * 1024 });
-    if (file === 'cli/test/acceptance/coverage.json') bytes = patchCoverageInventory(bytes);
+    const bytes = expectedProducerBytes(file, root);
     const target = path.join(root, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
