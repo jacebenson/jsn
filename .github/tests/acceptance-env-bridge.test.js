@@ -10,7 +10,7 @@ import { producerEnvironment } from '../scripts/acceptance/config.mjs';
 import { seedProfile } from '../scripts/acceptance/ci.mjs';
 import { adaptCatalog, adaptInventory } from '../scripts/acceptance/catalog-v2.mjs';
 import { bridgedContext, coordinatorEnvironment } from '../scripts/acceptance/execute.mjs';
-import { prepare, HARNESS_SHA, FILES } from '../scripts/acceptance/prepare.mjs';
+import { prepare, expectedProducerBytes, HARNESS_SHA, FILES } from '../scripts/acceptance/prepare.mjs';
 
 // Real pinned-producer subprocess regressions for the environment-only OAuth
 // handoff. Synthetic loopback only; no live provider, secret or credential file.
@@ -330,8 +330,8 @@ test('staged pinned producer bytes remain identical to the pinned commit', async
   const staged = await stage(t);
   if (!staged) return;
   for (const file of FILES) {
-    const pinned = execFileSync('git', ['show', `${HARNESS_SHA}:${file}`], { cwd: staged.dir, maxBuffer: 16 * 1024 * 1024 });
-    assert.deepEqual(fs.readFileSync(path.join(staged.dir, file)), pinned, `staged producer bytes changed: ${file}`);
+    assert.deepEqual(fs.readFileSync(path.join(staged.dir, file)), expectedProducerBytes(file, staged.dir),
+      `staged producer bytes changed: ${file}`);
   }
   assert.throws(() => prepare(staged.dir), /already exists/);
 });

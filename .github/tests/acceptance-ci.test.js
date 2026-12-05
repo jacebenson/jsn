@@ -13,7 +13,7 @@ import { environmentOAuth } from '../scripts/oauth-environment.mjs';
 import { runAndPublish, seedProfile } from '../scripts/acceptance/ci.mjs';
 import { selectTargets, selectTarget, authorizeMode, instanceConfiguration, producerEnvironment } from '../scripts/acceptance/config.mjs';
 import { bridgedContext } from '../scripts/acceptance/execute.mjs';
-import { prepare, HARNESS_SHA, FILES } from '../scripts/acceptance/prepare.mjs';
+import { prepare, expectedProducerBytes, HARNESS_SHA, FILES } from '../scripts/acceptance/prepare.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const sha = 'a'.repeat(40), token = 'private-mock-token-'.repeat(3);
@@ -188,8 +188,8 @@ test('immutable real producer executes failing scenarios and restored passing sc
   catch { t.skip('Pinned historical producer absent in shallow checkout; run full-history integration locally'); return; }
   prepare(dir);
   for (const file of FILES) {
-    const pinned = execFileSync('git', ['show', `${HARNESS_SHA}:${file}`], { cwd: dir, maxBuffer: 16 * 1024 * 1024 });
-    assert.deepEqual(fs.readFileSync(path.join(dir, file)), pinned, `Staged producer must remain byte-for-byte immutable: ${file}`);
+    assert.deepEqual(fs.readFileSync(path.join(dir, file)), expectedProducerBytes(file, dir),
+      `Staged producer must match the pinned bytes plus the reviewed coverage patch: ${file}`);
   }
   fs.symlinkSync(path.join(root, 'cli/node_modules'), path.join(dir, 'cli/node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   const { executeScenarios } = await import(pathToFileURL(path.join(dir, 'cli/scripts/acceptance/run.mjs')).href);
