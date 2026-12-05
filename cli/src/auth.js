@@ -148,6 +148,16 @@ export class AuthManager {
   }
 
   /**
+   * Share the resolved HTTP request budget with session verification.
+   * Browser-session checks are real requests to the instance, so they follow
+   * the same knob as REST instead of keeping a private 30s constant. undefined
+   * restores the built-in default.
+   */
+  setHttpTimeout(ms) {
+    this.httpClient = { ...this.httpClient, timeout: ms ?? 30000 };
+  }
+
+  /**
    * The username for credential keying, from the resolved session identity.
    * Returns null when no profile is configured — callers fall back to bare
    * instance key for backward compatibility with legacy / no-profile usage.
@@ -687,11 +697,13 @@ export class AuthManager {
     body.set('redirect_uri', REDIRECT_URI);
     body.set('code_verifier', pkce.code_verifier);
 
+    const timeout = this.httpClient?.timeout;
     const resp = await fetch(tokenURL, {
       redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: timeout ? AbortSignal.timeout(timeout) : undefined,
     });
 
     const text = await resp.text();
@@ -778,11 +790,13 @@ export class AuthManager {
     body.set('client_id', clientID);
     body.set('refresh_token', creds.refresh_token);
 
+    const timeout = this.httpClient?.timeout;
     const resp = await fetch(tokenURL, {
       redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: timeout ? AbortSignal.timeout(timeout) : undefined,
     });
 
     const responseText = typeof resp.text === 'function'

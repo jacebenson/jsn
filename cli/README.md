@@ -17,6 +17,17 @@ Setup connects a named profile to your instance. Its default preset allows write
 
 For unreleased changes, use `npm install -g @jacebenson/jsn@dev`; see [channels and updates](https://github.com/jacebenson/jsn/blob/main/site/docs/maintainers/releases.md).
 
+### Slow instances and HTTP timeouts
+
+REST reads and auth/session checks share one request budget, so a slow instance or VPN gets one knob instead of two hidden constants:
+
+```sh
+jsn records list --table incident --timeout 180
+JSN_HTTP_TIMEOUT=180 jsn records list --table incident
+```
+
+The flag beats the environment variable, which beats the built-in defaults (60s for REST, 30s for auth and browser-session checks). Values are whole seconds, 1 to 86400; anything else is a usage error before a request is sent. The budget covers the whole request including the body read. Node's `fetch` exposes no connect-only timeout, so there is no separate connect phase. Commands that take their own `--timeout` (ATF polling, scripts, `records watch`) keep that meaning, so set `JSN_HTTP_TIMEOUT` when you need both. See [setup and authentication](https://jsn.jace.pro/docs/setup/).
+
 ## Read and discover
 
 ```sh
