@@ -99,6 +99,24 @@ export async function publishFlowLifecycle(sdk, instance, flowId) {
   if (!definition || typeof definition !== 'object') throw new Error(`Flow definition could not be read for ${flowId}`);
   const definitionScope = str(definition, 'scope');
   if (definitionScope && definitionScope !== scope) throw new Error(`Flow definition scope did not match saved flow ${flowId}`);
+  const flowType = (str(definition, 'type') || str(flowRecord, 'type')).toLowerCase();
+  if (flowType === 'subflow') {
+    const published = await publishFlows(sdk, [flowId], []);
+    const entry = published?.results?.[0];
+    if (!entry || entry.status !== 'success') {
+      throw new Error(`Subflow ${flowId} publish failed: ${entry?.errorMessage || entry?.message || 'unknown error'}`);
+    }
+    const activeFlow = sdk.get ? await sdk.get('sys_hub_flow', flowId) : null;
+    const active = String(activeFlow?.active?.value ?? activeFlow?.active ?? '').toLowerCase() === 'true';
+    return {
+      flow_id: flowId,
+      active,
+      snapshot: { masterSnapshotId: entry.masterSnapshotId || str(activeFlow, 'master_snapshot') },
+      version: null,
+      lifecycle: 'Activate/Publish',
+      via: published.via,
+    };
+  }
   const snapshot = await sdk.request(`${instance}${PROCESSFLOW_PATH}/${encodeURIComponent(flowId)}/snapshot`, {
     method: 'POST',
     body: JSON.stringify(definition),
