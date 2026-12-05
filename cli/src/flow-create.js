@@ -702,16 +702,18 @@ const FLOW_LOGIC_DEFINITIONS = {
   }
 };
 
-export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpdates = [], actionInserts = [], actionDeletes = [], flowVariableInserts = [], flowLogicInserts = [], flowLogicUpdates = [], flowLogicDeletes = [], labelCacheUpdates = [], labelCacheInserts = [], stageInserts = [], stageUpdates = [], inputInserts = [], inputUpdates = [], outputInserts = [], outputUpdates = [] }) {
+export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpdates = [], actionInserts = [], actionDeletes = [], flowVariableInserts = [], flowLogicInserts = [], flowLogicUpdates = [], flowLogicDeletes = [], labelCacheUpdates = [], labelCacheInserts = [], stageInserts = [], stageUpdates = [], inputInserts = [], inputUpdates = [], inputDeletes = [], outputInserts = [], outputUpdates = [], outputDeletes = [] }) {
   const updates = [];
   if (triggerUpdates.length) updates.push(`triggerInstances: {update: [${triggerUpdates.map(gqlInputObject).join(', ')}]}`);
   const inputParts = [];
   if (inputInserts.length) inputParts.push(`insert: [${inputInserts.map(gqlInputObject).join(', ')}]`);
   if (inputUpdates.length) inputParts.push(`update: [${inputUpdates.map(gqlInputObject).join(', ')}]`);
+  if (inputDeletes.length) inputParts.push(`delete: [${inputDeletes.map(id => gqlString(id)).join(', ')}]`);
   if (inputParts.length) updates.push(`inputs: {${inputParts.join(', ')}}`);
   const outputParts = [];
   if (outputInserts.length) outputParts.push(`insert: [${outputInserts.map(gqlInputObject).join(', ')}]`);
   if (outputUpdates.length) outputParts.push(`update: [${outputUpdates.map(gqlInputObject).join(', ')}]`);
+  if (outputDeletes.length) outputParts.push(`delete: [${outputDeletes.map(id => gqlString(id)).join(', ')}]`);
   if (outputParts.length) updates.push(`outputs: {${outputParts.join(', ')}}`);
   const actionParts = [];
   if (actionInserts.length) actionParts.push(`insert: [${actionInserts.map(gqlInputObject).join(', ')}]`);
@@ -743,6 +745,8 @@ export function buildFlowUpdateMutation({ flowId, triggerUpdates = [], actionUpd
   else returnFields.push('actions { updates }');
   if (flowLogicInserts.length) returnFields.push('flowLogics { inserts { sysId uiUniqueIdentifier } }');
   if (flowVariableInserts.length) returnFields.push('flowVariables { inserts { sysId uiUniqueIdentifier } }');
+  if (inputInserts.length || inputUpdates.length) returnFields.push('inputs { inserts { sysId uiUniqueIdentifier } updates }');
+  if (outputInserts.length || outputUpdates.length) returnFields.push('outputs { inserts { sysId uiUniqueIdentifier } updates }');
   returnFields.push('stages { inserts { sysId } }');
   return `mutation { global { snFlowDesigner { flow(${patch}) { ${returnFields.join(' ')} } } } }`;
 }
@@ -959,7 +963,7 @@ function assertStagesPlaced(processflow, stageInserts, flowId) {
   }
 }
 
-function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted }) {
+function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted, inputInserts = [], outputInserts = [] }) {
   const returnedFlowId = stringValue(processflow.flowId || processflow.flow_id || processflow.sysId || processflow.sys_id);
   if (returnedFlowId && returnedFlowId !== flowId) throw new Error(`ProcessFlow read-back returned a different flow ID (${returnedFlowId})`);
 
@@ -1002,6 +1006,22 @@ function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigg
     for (const expectedInput of expected.inputs) {
       const actualInput = savedInputs.find(input => input.name === expectedInput.name);
       if (!actualInput || !isDeepStrictEqual(inputRawValue(actualInput), inputRawValue(expectedInput))) throw new Error(`Created Action ${expected.uiUniqueIdentifier} input ${expectedInput.name} did not match the requested value`);
+    }
+  }
+  if (inputInserts.length) {
+    const savedInputs = processflow.inputs || processflow.flowInputs || [];
+    for (const expected of inputInserts) {
+      if (!savedInputs.some(inp => stringValue(inp?.name) === expected.name)) {
+        throw new Error(`Created Subflow ${flowId} did not persist input "${expected.name}" in ProcessFlow read-back`);
+      }
+    }
+  }
+  if (outputInserts.length) {
+    const savedOutputs = processflow.outputs || processflow.flowOutputs || [];
+    for (const expected of outputInserts) {
+      if (!savedOutputs.some(out => stringValue(out?.name) === expected.name)) {
+        throw new Error(`Created Subflow ${flowId} did not persist output "${expected.name}" in ProcessFlow read-back`);
+      }
     }
   }
 }
@@ -1169,7 +1189,7 @@ function validateLogicManifest(manifest) {
 
 export function validateFlowUpdateManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Flow update manifest must be a JSON object');
-  const allowed = new Set(['scope', 'trigger', 'actions', 'stages', 'stageTemplate', 'stageSet', 'flowVariables', 'variables', 'flowLogics', 'logic', 'deleteSteps', 'delete', 'deleteOrders', 'errorHandling', 'errorHandler', 'inputs', 'outputs']);
+  const allowed = new Set(['scope', 'trigger', 'actions', 'stages', 'stageTemplate', 'stageSet', 'flowVariables', 'variables', 'flowLogics', 'logic', 'deleteSteps', 'delete', 'deleteOrders', 'errorHandling', 'errorHandler', 'inputs', 'outputs', 'deleteInputs', 'deleteOutputs']);
   for (const key of Object.keys(manifest)) if (!allowed.has(key)) throw new Error(`Flow update field "${key}" is unsupported; editable: trigger, action inputs, action inserts, step deletes, flow variables, flow logic, subflow inputs/outputs, stage placement`);
   for (const field of ['inputs', 'outputs']) {
     if (manifest[field] !== undefined) {
@@ -1178,6 +1198,14 @@ export function validateFlowUpdateManifest(manifest) {
         if (!item || typeof item !== 'object' || Array.isArray(item) || !String(item.name || '').trim()) {
           throw new Error(`Flow update ${field} entry ${idx + 1} requires a non-empty name`);
         }
+      }
+    }
+  }
+  for (const field of ['deleteInputs', 'deleteOutputs']) {
+    if (manifest[field] !== undefined) {
+      const items = Array.isArray(manifest[field]) ? manifest[field] : [manifest[field]];
+      if (items.length === 0 || items.some(item => typeof item !== 'string' || !item.trim())) {
+        throw new Error(`Flow update ${field} must be a non-empty string or array of non-empty strings`);
       }
     }
   }
@@ -1203,7 +1231,7 @@ export function validateFlowUpdateManifest(manifest) {
       if (Object.keys(action.inputs).length === 0) throw new Error(`Update action ${index + 1} inputs must contain at least one changed value`);
     }
   }
-  if (manifest.trigger === undefined && manifest.actions === undefined && manifest.stages === undefined && manifest.stageTemplate === undefined && manifest.stageSet === undefined && manifest.flowVariables === undefined && manifest.variables === undefined && manifest.flowLogics === undefined && manifest.logic === undefined && manifest.deleteSteps === undefined && manifest.delete === undefined && manifest.deleteOrders === undefined && manifest.errorHandling === undefined && manifest.errorHandler === undefined && manifest.inputs === undefined && manifest.outputs === undefined) throw new Error('Flow update manifest must specify trigger, actions and/or stages');
+  if (manifest.trigger === undefined && manifest.actions === undefined && manifest.stages === undefined && manifest.stageTemplate === undefined && manifest.stageSet === undefined && manifest.flowVariables === undefined && manifest.variables === undefined && manifest.flowLogics === undefined && manifest.logic === undefined && manifest.deleteSteps === undefined && manifest.delete === undefined && manifest.deleteOrders === undefined && manifest.errorHandling === undefined && manifest.errorHandler === undefined && manifest.inputs === undefined && manifest.outputs === undefined && manifest.deleteInputs === undefined && manifest.deleteOutputs === undefined) throw new Error('Flow update manifest must specify trigger, actions and/or stages');
   if (manifest.stages !== undefined) validateStages(manifest.stages, { update: true });
   if (manifest.errorHandling !== undefined && manifest.errorHandler !== undefined) throw new Error('Specify errorHandling or errorHandler, not both');
   // Accepting the key without checking its shape would still insert the Try and
@@ -2436,15 +2464,13 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
   };
   await planManifestSteps({ manifest: orderedManifest, beforeDefinition: {}, existingActions: [], existingOrders: new Set(), actionUiMap: new Map(), logicUiMap: new Map(), pendingSteps, idFactory, sdk, instance, scope, flowId: '', actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, actionTargets: new Map(), changedActionInputs: new Map(), changes: [], collectPills });
   if (manifest.errorHandling !== undefined) await planErrorHandling({ sdk, instance, scope, flowId: '', beforeDefinition: {}, existingActions: [], actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, flowLogicUpdates: [], changes: [], idFactory, actionUiMap: new Map(), pendingSteps, changedActionInputs: new Map(), collectPills, errorHandlingInput: manifest.errorHandling });
-  const subflowInputPills = isSubflow ? inputInserts.map(inp => ({
-    name: `subflow.${inp.name}`,
-    label: `Input - ${inp.label}`,
-    type: inp.type,
-    baseType: inp.type,
-  })) : [];
+  const pendingWithSubflow = [
+    ...pendingSteps,
+    ...(pendingTrigger ? [pendingTrigger] : []),
+    ...(isSubflow ? [{ subflow: true, inputs: inputInserts }] : []),
+  ];
   for (const pill of pills) {
-    const subflowMatch = subflowInputPills.find(p => p.name === pill.name);
-    const binding = subflowMatch || resolvePillBinding({}, pill.name, '', [], pendingTrigger ? [...pendingSteps, pendingTrigger] : [...pendingSteps]);
+    const binding = resolvePillBinding({}, pill.name, '', [], pendingWithSubflow);
     const previous = labelCacheInserts.find(e => e.name === pill.name);
     if (previous) {
       if (!previous.usedInstances.some(i => i.uiUniqueIdentifier === pill.uiUniqueIdentifier && i.inputName === pill.inputName)) previous.usedInstances.push({ uiUniqueIdentifier: pill.uiUniqueIdentifier, inputName: pill.inputName });
@@ -2506,7 +2532,7 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
     }
 
     const processflow = await readProcessFlow(sdk, instance, flowId, scope);
-    verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted, stageInserts });
+    verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted, stageInserts, inputInserts, outputInserts });
     assertStagesPlaced(processflow, stageInserts, flowId);
     assertInsertedIdentities(patchResponse, processflow, flowLogicInserts, 'logic', flowId);
     assertStepReadback(processflow, actionInstances, 'action', flowId);
@@ -2608,6 +2634,19 @@ export function resolvePillBinding(definition, pillName, flowId, cache, pending 
   const stepKey = pillName.slice(0, separator);
   const remainder = pillName.slice(separator + 1);
   const fieldName = remainder.startsWith('__status__.') ? remainder : remainder.split('.')[0];
+  if (stepKey === 'subflow') {
+    const subflowInputs = [
+      ...(definition?.inputs || definition?.flowInputs || []),
+      ...pending.filter(p => p?.subflow === true).flatMap(p => p.inputs || []),
+    ];
+    const match = subflowInputs.find(inp => stringValue(inp?.name) === fieldName);
+    if (match) {
+      const baseLabel = stringValue(match.label) || stringValue(match.name) || fieldName;
+      const suffix = remainder.includes('.') ? `➛${remainder.slice(fieldName.length + 1)}` : '';
+      return { label: `Input - ${baseLabel}${suffix}`, type: stringValue(match.type) || 'string' };
+    }
+    return fail();
+  }
   const describe = (fields, name) => {
     const field = inputList({ inputs: fields }).find(entry => stringValue(entry?.name) === name);
     if (!field) return null;
@@ -2862,50 +2901,16 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
   }
   actionUpdates.splice(0, actionUpdates.length, ...mergedActionUpdates.values());
 
-  // Register every referenced pill so the canvas can draw it. Runs after every
-  // collection point (actions and logic blocks) so no reference is missed.
-  // Existing entries keep their label/type; a pill this flow has never seen gets
-  // a label resolved from its producing step.
-  const labelCacheInserts = [];
-  const existingLabelCache = readLabelCache(beforeDefinition);
-  const mergeUsedInstances = (existing, instances) => {
-    const merged = { ...(existing || {}) };
-    for (const { uiUniqueIdentifier, inputName } of instances) {
-      if (!merged[uiUniqueIdentifier]) merged[uiUniqueIdentifier] = [];
-      if (!merged[uiUniqueIdentifier].includes(inputName)) merged[uiUniqueIdentifier].push(inputName);
-    }
-    return merged;
-  };
-  for (const [pillName, instances] of pillToInstances.entries()) {
-    const existing = existingLabelCache.find(entry => entry.name === pillName);
-    const usedInstances = mergeUsedInstances(existing?.usedInstances, instances);
-    // An entry with no caption draws nothing, so a missing label is repaired
-    // rather than passed through; a missing type is filled in when resolvable.
-    let binding = null;
-    if (!existing?.label) {
-      binding = resolvePillBinding(beforeDefinition, pillName, flowId, existingLabelCache, pendingSteps);
-    } else if (!existing.type) {
-      try { binding = resolvePillBinding(beforeDefinition, pillName, flowId, existingLabelCache, pendingSteps); } catch { binding = null; }
-    }
-    if (existing) {
-      labelCacheUpdates.push(labelCacheEntry({
-        ...existing,
-        label: existing.label || binding?.label,
-        type: existing.type || binding?.type,
-        baseType: existing.baseType || binding?.type || existing.type,
-        usedInstances,
-      }));
-    } else {
-      labelCacheInserts.push(labelCacheEntry({ name: pillName, label: binding?.label, type: binding?.type, baseType: binding?.type, usedInstances }));
-    }
-  }
-  // Handle subflow inputs & outputs insert/update
+  // Handle subflow inputs & outputs insert/update/delete before pill resolution
+  // so newly added subflow inputs can be referenced as {{subflow.<name>}} pills.
   const inputInserts = [];
   const inputUpdates = [];
+  const inputDeletes = [];
   const outputInserts = [];
   const outputUpdates = [];
-  const existingInputs = beforeDefinition.inputs || [];
-  const existingOutputs = beforeDefinition.outputs || [];
+  const outputDeletes = [];
+  const existingInputs = beforeDefinition.inputs || beforeDefinition.flowInputs || [];
+  const existingOutputs = beforeDefinition.outputs || beforeDefinition.flowOutputs || [];
   for (const [idx, inp] of (manifest.inputs || []).entries()) {
     const existing = existingInputs.find(e => e.name === inp.name);
     if (existing) {
@@ -3024,9 +3029,66 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
       changes.push({ component: 'output', input: out.name, before: null, after: entry.defaultValue || entry.type });
     }
   }
+  const rawDeleteInputs = manifest.deleteInputs ? (Array.isArray(manifest.deleteInputs) ? manifest.deleteInputs : [manifest.deleteInputs]) : [];
+  for (const targetNameOrId of rawDeleteInputs) {
+    const existing = existingInputs.find(e => stringValue(e.name) === targetNameOrId || stringValue(e.id || e.sysId) === targetNameOrId);
+    if (!existing) throw new Error(`Flow ${flowId} has no subflow input "${targetNameOrId}" to delete`);
+    const targetId = stringValue(existing.id || existing.sysId);
+    if (!targetId) throw new Error(`Subflow input "${targetNameOrId}" has no id to delete`);
+    inputDeletes.push(targetId);
+    changes.push({ component: 'input', input: existing.name, before: targetId, after: null });
+  }
+  const rawDeleteOutputs = manifest.deleteOutputs ? (Array.isArray(manifest.deleteOutputs) ? manifest.deleteOutputs : [manifest.deleteOutputs]) : [];
+  for (const targetNameOrId of rawDeleteOutputs) {
+    const existing = existingOutputs.find(e => stringValue(e.name) === targetNameOrId || stringValue(e.id || e.sysId) === targetNameOrId);
+    if (!existing) throw new Error(`Flow ${flowId} has no subflow output "${targetNameOrId}" to delete`);
+    const targetId = stringValue(existing.id || existing.sysId);
+    if (!targetId) throw new Error(`Subflow output "${targetNameOrId}" has no id to delete`);
+    outputDeletes.push(targetId);
+    changes.push({ component: 'output', input: existing.name, before: targetId, after: null });
+  }
+
+  // Register every referenced pill so the canvas can draw it. Runs after every
+  // collection point (actions, logic blocks, and subflow inputs) so no reference is missed.
+  // Existing entries keep their label/type; a pill this flow has never seen gets
+  // a label resolved from its producing step.
+  const labelCacheInserts = [];
+  const existingLabelCache = readLabelCache(beforeDefinition);
+  const pendingForPills = inputInserts.length ? [...pendingSteps, { subflow: true, inputs: inputInserts }] : pendingSteps;
+  const mergeUsedInstances = (existing, instances) => {
+    const merged = { ...(existing || {}) };
+    for (const { uiUniqueIdentifier, inputName } of instances) {
+      if (!merged[uiUniqueIdentifier]) merged[uiUniqueIdentifier] = [];
+      if (!merged[uiUniqueIdentifier].includes(inputName)) merged[uiUniqueIdentifier].push(inputName);
+    }
+    return merged;
+  };
+  for (const [pillName, instances] of pillToInstances.entries()) {
+    const existing = existingLabelCache.find(entry => entry.name === pillName);
+    const usedInstances = mergeUsedInstances(existing?.usedInstances, instances);
+    // An entry with no caption draws nothing, so a missing label is repaired
+    // rather than passed through; a missing type is filled in when resolvable.
+    let binding = null;
+    if (!existing?.label) {
+      binding = resolvePillBinding(beforeDefinition, pillName, flowId, existingLabelCache, pendingForPills);
+    } else if (!existing.type) {
+      try { binding = resolvePillBinding(beforeDefinition, pillName, flowId, existingLabelCache, pendingForPills); } catch { binding = null; }
+    }
+    if (existing) {
+      labelCacheUpdates.push(labelCacheEntry({
+        ...existing,
+        label: existing.label || binding?.label,
+        type: existing.type || binding?.type,
+        baseType: existing.baseType || binding?.type || existing.type,
+        usedInstances,
+      }));
+    } else {
+      labelCacheInserts.push(labelCacheEntry({ name: pillName, label: binding?.label, type: binding?.type, baseType: binding?.type, usedInstances }));
+    }
+  }
 
   validateFinalStepPlan(beforeDefinition, actionInserts, actionUpdates, actionDeletes, flowLogicInserts, flowLogicUpdates, flowLogicDeletes);
-  if (triggerUpdates.length === 0 && actionUpdates.length === 0 && actionInserts.length === 0 && actionDeletes.length === 0 && flowVariableInserts.length === 0 && flowLogicInserts.length === 0 && flowLogicDeletes.length === 0 && stageInserts.length === 0 && stageUpdates.length === 0 && inputInserts.length === 0 && inputUpdates.length === 0 && outputInserts.length === 0 && outputUpdates.length === 0) throw new Error(`Flow ${flowId} update has no supported changes`);
+  if (triggerUpdates.length === 0 && actionUpdates.length === 0 && actionInserts.length === 0 && actionDeletes.length === 0 && flowVariableInserts.length === 0 && flowLogicInserts.length === 0 && flowLogicDeletes.length === 0 && stageInserts.length === 0 && stageUpdates.length === 0 && inputInserts.length === 0 && inputUpdates.length === 0 && inputDeletes.length === 0 && outputInserts.length === 0 && outputUpdates.length === 0 && outputDeletes.length === 0) throw new Error(`Flow ${flowId} update has no supported changes`);
   if (options.preview) return {
     preview: true,
     flow: { id: flowId, name: target.flowName, status: lifecycle.status, active: lifecycle.active },
@@ -3091,7 +3153,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
           throw new Error(`Flow ${flowId} stage registration did not confirm ${unconfirmed.join(', ')}; those stages may already be attached to the flow. Inspect it before retrying`);
         }
       }
-      const patchQuery = buildFlowUpdateMutation({ flowId, triggerUpdates, actionUpdates, actionInserts, actionDeletes, flowVariableInserts, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, labelCacheUpdates, labelCacheInserts, stageInserts, stageUpdates, inputInserts, inputUpdates, outputInserts, outputUpdates });
+      const patchQuery = buildFlowUpdateMutation({ flowId, triggerUpdates, actionUpdates, actionInserts, actionDeletes, flowVariableInserts, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, labelCacheUpdates, labelCacheInserts, stageInserts, stageUpdates, inputInserts, inputUpdates, inputDeletes, outputInserts, outputUpdates, outputDeletes });
       const patchResponse = await mutationContext('trigger_and_actions_update', readUpdateSet, snapshots, () => sdk.request(`${instance}${GRAPHQL_ENDPOINT}`, {
         method: 'POST',
         body: JSON.stringify({ query: patchQuery, variables: {} }),
@@ -3107,11 +3169,31 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
       // Only requested values may differ. Preserve array order and opaque fields.
       // `stages` is compared separately below: a stage edit may touch specific
       // fields, while every stage the manifest did not name must stay identical.
-      const checkFields = ['subFlowInstances', 'flowInputs', 'flowOutputs', 'inputs', 'outputs'];
+      const checkFields = ['subFlowInstances'];
+      if (inputInserts.length === 0 && inputUpdates.length === 0 && inputDeletes.length === 0) checkFields.push('flowInputs', 'inputs');
+      if (outputInserts.length === 0 && outputUpdates.length === 0 && outputDeletes.length === 0) checkFields.push('flowOutputs', 'outputs');
       if (flowVariableInserts.length === 0) checkFields.push('flowVariables');
       if (flowLogicInserts.length === 0 && flowLogicUpdates.length === 0 && flowLogicDeletes.length === 0) checkFields.push('flowLogicInstances');
       for (const field of checkFields) {
         if (!isDeepStrictEqual(beforeDefinition[field], processflow[field])) throw new Error(`Flow ${flowId} changed omitted ${field}; preservation failed`);
+      }
+      if (inputInserts.length || inputDeletes.length) {
+        const savedInputs = processflow.inputs || processflow.flowInputs || [];
+        for (const expected of inputInserts) {
+          if (!savedInputs.some(inp => stringValue(inp?.name) === expected.name)) throw new Error(`Flow ${flowId} did not persist inserted subflow input "${expected.name}"`);
+        }
+        for (const deletedId of inputDeletes) {
+          if (savedInputs.some(inp => stringValue(inp?.id || inp?.sysId) === deletedId)) throw new Error(`Flow ${flowId} did not delete subflow input ${deletedId}`);
+        }
+      }
+      if (outputInserts.length || outputDeletes.length) {
+        const savedOutputs = processflow.outputs || processflow.flowOutputs || [];
+        for (const expected of outputInserts) {
+          if (!savedOutputs.some(out => stringValue(out?.name) === expected.name)) throw new Error(`Flow ${flowId} did not persist inserted subflow output "${expected.name}"`);
+        }
+        for (const deletedId of outputDeletes) {
+          if (savedOutputs.some(out => stringValue(out?.id || out?.sysId) === deletedId)) throw new Error(`Flow ${flowId} did not delete subflow output ${deletedId}`);
+        }
       }
       if (stageInserts.length || stageUpdates.length) {
         const requestedStageIds = new Set([...stageInserts.map(stage => stage.stageId), ...stageUpdates.map(stage => stage.stageId)]);
