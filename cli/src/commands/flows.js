@@ -58,6 +58,7 @@ const FLOW_COMMANDS = [
   { name: 'publish [identifier]', description: 'Publish (activate) a flow, or a custom action with --action' },
   { name: 'test [identifier]', description: 'Execute a record-triggered flow against one record' },
   { name: 'clone [identifier]', description: 'Duplicate an inactive Draft flow using native Designer copy (alias: copy)' },
+  { name: 'subflows <action>', description: 'Create Flow Designer subflows (subflows create)' },
   { name: 'create', description: 'Create a draft flow: guided in a terminal, JSON manifest in scripts' },
   { name: 'update [identifier]', description: 'Update a draft, or a published flow whose definition reports write access (alias: edit)' },
   { name: 'doctor', description: 'Check whether this instance can publish flows at all' },
@@ -521,7 +522,8 @@ export function flowsCmd(wrap) {
               + 'For template_value inputs (e.g. Update Record `values` / "Fields"), supply either a ServiceNow\n'
               + 'encoded-query string ("work_notes=Note^description=Text") or a flat key-value object\n'
               + '({"work_notes": "Note", "description": "Text"}). Record-trigger data pills use\n'
-              + '`{{<TriggerName>_1.<output>}}` (for example `{{Created or Updated_1.current}}`).'),
+              + '`{{<TriggerName>_1.<output>}}` (for example `{{Created or Updated_1.current}}`).\n'
+              + 'To create a subflow, use `jsn flows subflows create`.'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const dataFile = argv.dataFile ?? argv['data-file'];
@@ -806,6 +808,59 @@ export function flowsCmd(wrap) {
               }),
             })
             .demandCommand(1, 'Specify a triggers action: list, show, create, or publish'),
+        })
+        .command({
+          command: 'subflows <action>',
+          describe: 'Create Flow Designer subflows (sys_hub_flow type=subflow)',
+          builder: sy => sy
+            .command({
+              command: 'create',
+              describe: 'Create a draft subflow from a JSON manifest (no trigger; supports inputs, outputs, and assign subflow outputs)',
+              builder: y => y
+                .option('data', { type: 'string', describe: 'Subflow manifest as inline JSON' })
+                .option('data-file', { type: 'string', describe: 'Read the subflow manifest from a JSON file' })
+                .option('scope', { type: 'string', describe: 'Application scope sys_id or global (used when manifest.scope is omitted)' })
+                .epilogue('Subflow manifests forbid `trigger` (hard error if present) and support optional `inputs` / `outputs`\n'
+                  + 'arrays (each entry needs `name`), `assign subflow outputs` actions (`values: {...}`), and\n'
+                  + '`{{subflow.<inputName>}}` input pills.\n'
+                  + 'Customization write: requires --expect-scope and --expect-update-set.'),
+              handler: wrap(async (argv, app) => {
+                app.requireInstance();
+                const dataFile = argv.dataFile ?? argv['data-file'];
+                if (!argv.data && !dataFile) {
+                  throw errUsage('Provide a subflow manifest with --data <json> or --data-file <path>.');
+                }
+                let manifest;
+                try {
+                  const raw = dataFile ? fs.readFileSync(dataFile, 'utf8') : argv.data;
+                  manifest = JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw);
+                } catch (error) {
+                  throw new Error(`Invalid subflow manifest JSON: ${error.message}`, { cause: error });
+                }
+                if (manifest.type !== undefined && String(manifest.type).toLowerCase() !== 'subflow') {
+                  throw errUsage(`jsn flows subflows create only accepts type "subflow" (got "${manifest.type}").`);
+                }
+                manifest = {
+                  ...manifest,
+                  type: 'subflow',
+                  ...(manifest.scope === undefined && argv.scope ? { scope: argv.scope } : {}),
+                };
+                assertMutationScope(app.mutationContext, manifest.scope, 'Subflow creation manifest');
+                const result = await createFlowFromManifest(app.sdk, app.getEffectiveInstance(), manifest, {
+                  readUpdateSet: () => readCurrentUpdateSet(app.sdk),
+                  ensureCapture: intended => alignUpdateSetCapture(app.sdk, intended),
+                });
+                const captureNote = result.update_set_capture && result.update_set_capture.status !== 'captured'
+                  && (result.update_set_capture.available || result.update_set_capture.verification_failed)
+                  ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
+                  : '';
+                app.ok({ ...result }, {
+                  summary: `Created draft subflow "${result.flow.name}" (${result.flow.id}) without activation${captureNote}`,
+                  breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft subflow' }],
+                });
+              }),
+            })
+            .demandCommand(1, 'Specify a subflows action: create'),
         })
         .epilogue('Run "jsn flows <command> --help" for details. In a terminal you can omit the target and pick\n'
           + `one; scripts use explicit identifiers and manifests.\nDocumentation: ${docLink('flows')}`);
