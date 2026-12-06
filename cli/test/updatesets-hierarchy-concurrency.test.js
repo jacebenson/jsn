@@ -45,8 +45,13 @@ function tableFixture({ records, childrenOf, failFor = new Set(), latencyMs = 5,
       inFlight -= 1;
     }
   }
+  async function aggregate(table, options) {
+    requests.push({ table, query: options.query, groupBy: options.groupBy });
+    if (payloadError) throw new Error(payloadError);
+    return payload.length ? { groups: [{ stats: { count: String(payload.length) }, groupby_fields: [{ field: 'type', value: '' }] }] } : [];
+  }
   return {
-    app: { sdk: { list }, getEffectiveInstance: () => 'https://dev.service-now.com' },
+    app: { sdk: { list, aggregate }, getEffectiveInstance: () => 'https://dev.service-now.com' },
     requests,
     get maxInFlight() { return maxInFlight; },
   };
@@ -183,7 +188,8 @@ describe('update set hierarchy reads', () => {
     const detail = await formatUpdateSetDetail(ok.app, record(root, 'Root set'));
     assert.deepEqual(detail.children, [{ name: 'b.xml', type: '?' }, { name: 'a.xml', type: '?' }]);
     assert.deepEqual(detail.hierarchy.map(row => row.name), ['Root set', 'Alpha']);
-    assert.equal(ok.requests.filter(request => request.table === 'sys_update_xml').length, 1);
+    // One member list and one grouped count.
+    assert.equal(ok.requests.filter(request => request.table === 'sys_update_xml').length, 2);
     // One record refetch, then one children list per reachable parent.
     assert.deepEqual(
       ok.requests.filter(request => request.table === 'sys_update_set').map(request => request.query).sort(),
@@ -197,6 +203,8 @@ describe('update set hierarchy reads', () => {
     assert.deepEqual(degraded.children, []);
     assert.deepEqual(degraded.hierarchy.map(row => row.name), ['Root set', 'Alpha']);
     assert.ok(degraded._formatted.includes('Update set hierarchy:'));
-    assert.ok(degraded._formatted.includes('Updates:   0'));
+    // A failed member read is never shown as an empty set.
+    assert.ok(degraded._formatted.includes('Updates:   not read'));
+    assert.equal(degraded.total, null);
   });
 });

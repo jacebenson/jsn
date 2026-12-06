@@ -634,62 +634,67 @@ export async function formatUpdateSetDetail(app, record) {
   const updated = getStringField(full, 'sys_updated_on') || '';
   const description = getStringField(full, 'description');
 
-  // Child updates: filename only, newest first by sys_updated_on.
-  // Also group by element type (sys_class_name) and flag risky types for
-  // pre-promotion review (update-set members that can clobber prod).
+  // Child updates: filename only, newest first by sys_updated_on, at most
+  // MEMBER_LIMIT of them. The total and the per-type counts come from one
+  // grouped Stats request over the whole set. `type` is the class label
+  // sys_update_xml stores; risky labels flag members that can clobber prod.
+  const MEMBER_LIMIT = 500;
   const RISKY_TYPES = new Set([
-    'sys_script',            // business rules
-    'sys_script_include',    // script includes
-    'sys_script_client',     // client scripts
-    'sys_security_acl',      // ACLs / access controls
-    'sys_ui_action',         // UI actions
-    'sys_process_flow',      // flows
-    'sys_flow',              // flow definitions
-    'sys_hub_flow',          // flow definitions (flow-designer)
-    'sys_script_trigger',    // workflow/script triggers
-    'sys_script_email_event',// email notifications/actions
-    'sys_script_queue',      // scheduled jobs
-    'sys_script_widget',
+    'Business Rule',   // sys_script
+    'Script Include',  // sys_script_include
+    'Client Script',   // sys_script_client
+    'Access Control',  // sys_security_acl
+    'UI Action',       // sys_ui_action
+    'Flow Formatter',  // sys_process_flow
+    'Flow',            // sys_hub_flow
   ]);
   let children = [];
-  const byType = {};
-  const risky = [];
+  let byType = {};
+  let risky = [];
+  let total = null;
+  let riskyCount = null;
+  let memberError = null;
+  const warnings = [];
 
-  const readPayload = async () => {
-    try {
-      const params = new URLSearchParams();
-      params.set('sysparm_query', `update_set=${sysID}^ORDERBYDESCsys_updated_on`);
-      params.set('sysparm_limit', '500');
-      params.set('sysparm_fields', 'name,sys_updated_on,sys_class_name');
-      const updates = await app.sdk.list('sys_update_xml', params);
-      if (Array.isArray(updates)) {
-        for (const u of updates) {
-          const name = getStringField(u, 'name');
-          if (!name) continue;
-          // sys_class_name is often empty on dev; fall back to the element-type
-          // prefix baked into the update name (e.g. sys_security_acl_<sysid32>).
-          let type = getStringField(u, 'sys_class_name');
-          if (!type) {
-            const m = /^(sys_[a-z_]+?)_[0-9a-f]{32}$/i.exec(name);
-            type = m ? m[1] : '?';
-          }
-          children.push({ name, type });
-          if (type && type !== '?') byType[type] = (byType[type] || 0) + 1;
-          if (type && RISKY_TYPES.has(type)) risky.push(name);
-        }
-      }
-    } catch {
-      // children are best-effort — a broken query shouldn't kill the display
-    }
-  };
+  const params = new URLSearchParams();
+  params.set('sysparm_query', `update_set=${sysID}^ORDERBYDESCsys_updated_on`);
+  params.set('sysparm_limit', String(MEMBER_LIMIT));
+  params.set('sysparm_fields', 'name,type');
+  // Either member read failing leaves the counts unknown, never zero.
+  const memberRead = async read => { try { return await read(); } catch (error) { memberError ??= error; return null; } };
 
-  // The member payload and the set hierarchy are independent read-only reads of
+  // The member reads and the set hierarchy are independent read-only reads of
   // an already-resolved record; neither decides a write, so they share the
   // bounded pool and each keeps its own failure behavior.
-  const [, hierarchyData] = await boundedReads([
-    readPayload,
+  const [updates, counted, hierarchyData] = await boundedReads([
+    () => memberRead(() => app.sdk.list('sys_update_xml', params)),
+    () => memberRead(() => app.sdk.aggregate('sys_update_xml', { query: `update_set=${sysID}`, groupBy: 'type' })),
     () => buildUpdateSetHierarchy(app, full),
   ], (task) => task());
+
+  if (!memberError) {
+    for (const u of updates || []) {
+      const name = getStringField(u, 'name');
+      if (!name) continue;
+      const type = getStringField(u, 'type') || '?';
+      children.push({ name, type });
+      if (RISKY_TYPES.has(type)) risky.push(name);
+    }
+    // An empty set answers `{ result: [] }`, which the SDK returns as the bare array.
+    const groups = Array.isArray(counted) ? counted : counted?.groups || [];
+    const counts = groups.map(group => [group?.groupby_fields?.[0]?.value || '?', String(group?.stats?.count ?? '')]);
+    total = counts.reduce((sum, [, count]) => sum + Number(count), 0);
+    if (counts.some(([, count]) => !/^\d+$/.test(count)) || total < children.length) memberError = new Error('the Stats API gave no usable count');
+    else {
+      byType = Object.fromEntries(counts.map(([type, count]) => [type, Number(count)]));
+      riskyCount = counts.reduce((sum, [type, count]) => sum + (RISKY_TYPES.has(type) ? Number(count) : 0), 0);
+      if (total > children.length) warnings.push(`Listed the newest ${children.length} of ${total} updates; the counts cover all ${total}. List the rest: jsn records list --table sys_update_xml --query "update_set=${sysID}^ORDERBYDESCsys_updated_on" --fields name,type --offset ${children.length}`);
+    }
+  }
+  if (memberError) {
+    children = []; byType = {}; risky = []; total = null; riskyCount = null;
+    warnings.push(`Update set members were not read: ${memberError.message}`);
+  }
 
   const lines = [];
   lines.push(`Update set: ${name}`);
@@ -701,18 +706,20 @@ export async function formatUpdateSetDetail(app, record) {
   if (description) lines.push(`  Description: ${description}`);
   lines.push(...renderUpdateSetHierarchy(hierarchyData.hierarchy, hierarchyData.cycleIds, hierarchyData.missingParents));
   lines.push('Payload / update XML:');
-  lines.push(`  Updates:   ${children.length}`);
+  lines.push(`  Updates:   ${total ?? 'not read'}`);
+  for (const warning of warnings) lines.push(`  Warning:   ${warning}`);
   lines.push(`  Note:      ${DATA_RECORDS_NOTE}`);
   const typeEntries = Object.entries(byType).sort((a, b) => b[1] - a[1]);
   if (typeEntries.length > 0) {
     lines.push(`  By type:  ${typeEntries.map(([t, n]) => `${t}×${n}`).join(', ')}`);
   }
-  if (risky.length > 0) {
-    lines.push(`  ⚠️ Risky:  ${risky.length} (business rules, ACLs, client scripts, flows, ...)`);
+  if (riskyCount > 0) {
+    lines.push(`  ⚠️ Risky:  ${riskyCount} (business rules, ACLs, client scripts, flows, ...)`);
     for (const r of risky.slice(0, 10)) {
       lines.push(`    ⚠️ ${r}`);
     }
-    if (risky.length > 10) lines.push(`    … and ${risky.length - 10} more`);
+    const shown = Math.min(risky.length, 10);
+    if (riskyCount > shown) lines.push(`    … and ${riskyCount - shown} more`);
   }
   for (const c of children) {
     lines.push(`    ${c.name}`);
@@ -778,10 +785,13 @@ export async function formatUpdateSetDetail(app, record) {
     hierarchy_cycles: hierarchyData.cycleIds,
     hierarchy_missing_parents: hierarchyData.missingParents,
     note: DATA_RECORDS_NOTE,
+    total,
+    truncated: total !== null && total > children.length,
     children,
     by_type: byType,
-    risky_count: risky.length,
+    risky_count: riskyCount,
     risky,
+    ...(warnings.length ? { warnings } : {}),
     link,
     _formatted: lines.join('\n'),
     hints,
