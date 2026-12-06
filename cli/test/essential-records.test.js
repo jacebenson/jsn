@@ -84,7 +84,7 @@ test('real CLI UI-policy show emits one JSON envelope with actions; human and ex
     if (url.pathname === '/angular.do') { res.end('{}'); return; }
     if (url.pathname.endsWith('/sys_ui_policy_action')) {
       if (denied) { res.writeHead(403); res.end('{"error":"provider-private-secret"}'); return; }
-      res.end(JSON.stringify({ result: [{ sys_id: 'action1', field_name: { value: 'caller_id', display_value: 'Caller' }, mandatory: { value: 'true', display_value: 'true' } }] })); return;
+      res.end(JSON.stringify({ result: [{ sys_id: 'action1', field: { value: 'caller_id', display_value: 'caller_id' }, mandatory: { value: 'true', display_value: 'true' }, disabled: { value: 'ignore', display_value: 'Leave alone' } }] })); return;
     }
     res.end(JSON.stringify({ result: [{ sys_id: id, short_description: 'Fixture policy' }] }));
   });
@@ -103,7 +103,10 @@ test('real CLI UI-policy show emits one JSON envelope with actions; human and ex
   assert.equal(result.data._essential.actions.loaded, 1); assert.equal(result.data._essential.actions.records[0].sys_id, 'action1');
   const childReads = requests.filter(url => url.pathname.endsWith('/sys_ui_policy_action'));
   assert.equal(childReads.length, 1); assert.equal(childReads[0].searchParams.get('sysparm_limit'), '101');
-  assert.equal(childReads[0].searchParams.get('sysparm_query'), `ui_policy=${id}^ORDERBYorder`);
+  // sys_ui_policy_action names the field in `field` and read-only in `disabled`; it has no order column.
+  assert.equal(childReads[0].searchParams.get('sysparm_query'), `ui_policy=${id}^ORDERBYfield`);
+  assert.equal(childReads[0].searchParams.get('sysparm_fields'), 'sys_id,field,table,mandatory,visible,disabled,cleared');
+  assert.equal(result.data._essential.actions.records[0].field.value, 'caller_id');
   assert.equal(JSON.parse(await run(['--get', 'data._essential.actions.records.0.sys_id'])), 'action1');
   assert.match(await run(['--styled']), /Essential: actions \(1 loaded\)/);
   const before = requests.filter(url => url.pathname.endsWith('/sys_ui_policy_action')).length;
