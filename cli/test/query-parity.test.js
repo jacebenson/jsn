@@ -205,6 +205,12 @@ test('a sorted list ends its sort on sys_id, in the last key\'s direction, so ti
   assert.equal(sent(['tickets', 'list'], 'task'), 'ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
   assert.equal(sent(['cmdb', 'list', '-q', 'ORDERBYname', '--offset', '10'], 'cmdb_ci'), 'ORDERBYname^ORDERBYsys_id');
   assert.equal(sent(['cmdb', 'list'], 'cmdb_ci'), null);
+  // ^^ is a literal caret: sort words inside a value neither add a sort nor stand in for the sys_id key.
+  for (const [query, expected] of [
+    ['nameLIKEa^^ORDERBYname', 'nameLIKEa^^ORDERBYname'],
+    ['nameLIKEa^^ORDERBYsys_id^ORDERBYname', 'nameLIKEa^^ORDERBYsys_id^ORDERBYname^ORDERBYsys_id'],
+    ['nameLIKEa^^^ORDERBYDESCname', 'nameLIKEa^^^ORDERBYDESCname^ORDERBYDESCsys_id'],
+  ]) assert.equal(sent(['cmdb', 'list', '-q', query], 'cmdb_ci'), expected, query);
   assert.equal(sent(['properties', 'list'], 'sys_properties'), 'ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
 });
 
