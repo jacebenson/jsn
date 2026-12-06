@@ -52,7 +52,7 @@ export function formatUpdateSetLabel(r) {
 export async function resolveUpdateSetByName(app, name) {
   assertSafeExactMatch(name);
   const params = new URLSearchParams();
-  params.set('sysparm_query', `name=${name}`);
+  params.set('sysparm_query', /^[0-9a-f]{32}$/i.test(name) ? `sys_id=${name}` : `name=${name}`);
   params.set('sysparm_limit', '50');
   params.set('sysparm_display_value', 'all');
   params.set('sysparm_fields', 'sys_id,name,application,state');
@@ -395,6 +395,13 @@ async function fetchUpdateSetById(app, sysID) {
   const records = await app.sdk.list('sys_update_set', params);
   return Array.isArray(records) && records.length > 0 ? records[0] : null;
 }
+
+/** The set selected before a switch, by its record name; switching back uses the sys_id because every application has its own "Default". */
+async function previousUpdateSet(app, effective) {
+  const record = await fetchUpdateSetById(app, effective.sys_id);
+  return { name: record ? getStringField(record, 'name') : effective.name, sys_id: effective.sys_id };
+}
+const switchBack = previous => ({ action: 'set', cmd: `jsn updatesets set ${previous.sys_id}`, description: `Switch back to "${previous.name}", the update set that was current before, when done` });
 
 /** Completion refuses duplicate names rather than guessing a mutation target. */
 async function resolveCompletionTarget(app, name) {
@@ -1279,7 +1286,8 @@ export function updateSetsCmd(wrap) {
         })
         .command({
           command: 'set [name]',
-          describe: 'Set the current update set (interactive picker with scope when run bare)',
+          describe: 'Set the current update set by name or sys_id (interactive picker with scope when run bare)',
+          builder: (y) => y.positional('name', { type: 'string', describe: 'Update set name or sys_id' }),
           handler: wrap(async (argv, app) => {
             let name = argv.name;
             let sysID = null;
@@ -1301,6 +1309,7 @@ export function updateSetsCmd(wrap) {
             }
             if (!sysID) {
               const resolved = await resolveUpdateSetByName(app, name);
+              name = getStringField(resolved, 'name') || name; // a sys_id argument reports the set's name
               sysID = getStringField(resolved, 'sys_id');
               updateSetApp = resolved.application;
               stateRaw = String(resolved.state?.value ?? resolved.state ?? '').toLowerCase();
@@ -1310,10 +1319,12 @@ export function updateSetsCmd(wrap) {
             }
             // The picker refuses a PUT naming the set it already has selected
             // (400 "Cannot set update set as current"), so that case is a no-op.
-            if ((await readEffectiveUpdateSet(app.sdk)).sys_id === sysID) {
-              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
+            const effective = await readEffectiveUpdateSet(app.sdk);
+            if (effective.sys_id === sysID) {
+              app.ok({ update_set: name, sys_id: sysID, already_current: true, previous_update_set: { name, sys_id: sysID }, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
               return;
             }
+            const previous = await previousUpdateSet(app, effective);
             const userSysID = await requireCurrentUserSysId(app.sdk);
             // Scope selection can reset the session's capture set. Select the
             // scope first, then the requested set, and verify both picker writes.
@@ -1326,7 +1337,10 @@ export function updateSetsCmd(wrap) {
             }
             await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, note: DATA_RECORDS_NOTE }, { summary: `Current update set: ${name}${scopeNote}\n${DATA_RECORDS_NOTE}` });
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: DATA_RECORDS_NOTE }, {
+              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${DATA_RECORDS_NOTE}`,
+              breadcrumbs: [switchBack(previous)],
+            });
           }),
         })
         .command({
@@ -1387,11 +1401,12 @@ export function updateSetsCmd(wrap) {
             let scopeSysID;
             if (argv.scope !== undefined) {
               if (!String(argv.scope).trim()) throw errUsage('Scope must not be empty');
-              const scope = await resolveScope(app.sdk, argv.scope);
-              scopeSysID = unwrapSysId(scope);
-              const userSysID = await requireCurrentUserSysId(app.sdk);
-              await setCurrentApplication(app.sdk, userSysID, scopeSysID);
+              scopeSysID = unwrapSysId(await resolveScope(app.sdk, argv.scope));
             }
+            // Read before the scope switch, which can change the capture set. It
+            // only informs the result, so an unreadable picker does not block creation.
+            const previous = await readEffectiveUpdateSet(app.sdk).then(effective => previousUpdateSet(app, effective)).catch(() => null);
+            if (scopeSysID) await setCurrentApplication(app.sdk, await requireCurrentUserSysId(app.sdk), scopeSysID);
             const record = await app.sdk.create('sys_update_set', {
               name,
               description: argv.description || name,
@@ -1411,8 +1426,9 @@ export function updateSetsCmd(wrap) {
               selectionNote = `; not selected as current: ${error.message}. Run jsn updatesets set "${name}"`;
             }
 
-            app.ok(record, {
-              summary: `Created update set: ${name}${selectionNote}`,
+            const back = !selectionNote && previous;
+            app.ok(back ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd } : record, {
+              summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}`,
               breadcrumbs: [
                 {
                   action: 'set',
@@ -1424,6 +1440,7 @@ export function updateSetsCmd(wrap) {
                   cmd: `jsn updatesets complete "${name}"`,
                   description: 'Mark as complete when done',
                 },
+                ...(back ? [switchBack(previous)] : []),
               ],
             });
           }),

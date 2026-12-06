@@ -20,6 +20,8 @@ jsn records aggregate --table incident --query "active=true" --count
 
 `--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows.
 
+A sorted list ends its sort on `sys_id`, in the direction of your last sort key, so rows that tie on your sort keep one order from page to page.
+
 Lists print date-times as display values in the signed-in user's time zone. When those are not UTC, the output carries a warning naming the offset (for example `UTC-08:00`); pass `--display-values raw` for the stored UTC values.
 
 ## Creating, updating, and deleting

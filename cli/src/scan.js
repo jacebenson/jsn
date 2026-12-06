@@ -31,8 +31,8 @@ export async function scanList(sdk, table, { limit = 50, offset = 0, fields, que
   return sdk.listStrict(table, params);
 }
 
-export async function resolveScanRecord(sdk, table, identifier, matchField = 'name') {
-  const record = await getRecord(sdk, { table, identifier, matchField, displayValues: 'raw', resource: table });
+export async function resolveScanRecord(sdk, table, identifier, matchField = 'name', { partial } = {}) {
+  const record = await getRecord(sdk, { table, identifier, matchField, displayValues: 'raw', resource: table, partial });
   if (table !== 'scan_check') return record;
   const subtype = String(raw(record.sys_class_name) || '');
   if (!Object.values(CHECK_TABLES).includes(subtype)) return record;
@@ -158,7 +158,7 @@ export async function scanStatus(sdk, id, { allowInitializing = false } = {}) {
 }
 
 async function resolveSuite(sdk, identifier) {
-  const suite = await resolveScanRecord(sdk, 'scan_check_suite', identifier);
+  const suite = await resolveScanRecord(sdk, 'scan_check_suite', identifier, 'name', { partial: false });
   if (!active(suite)) throw errUsage('The selected suite is inactive or its active state is unreadable. Activate it explicitly first.');
   return unwrapSysId(suite);
 }

@@ -162,7 +162,8 @@ describe('Users command', () => {
     });
 
     for (const [identifier, expectedError, expectedCalls] of [
-      ['ghost', { code: 'not_found', message: 'User not found: ghost' }, ['list', 'list', 'list', 'list']],
+      // A read tries user_name, sys_id, then sys_id prefix and suffix; a write stops after the two exact lookups.
+      ['ghost', { code: 'not_found', message: 'User not found: ghost' }, name === 'show' ? ['list', 'list', 'list', 'list'] : ['list', 'list']],
       ['x^OR1=1', /Unsafe identifier/, []],
     ]) {
       it(`${name} rejects ${identifier === 'ghost' ? 'not-found' : 'unsafe'} identifiers without mutating`, async () => {
@@ -291,6 +292,9 @@ describe('users roles', () => {
     await handler('roles')({ app, identifier: 'beth.anglin', why: true });
     assert.equal(app.lastOk.data.roles[0].paths.length, 5);
     assert.ok(app.lastOk.data._formatted.endsWith('  contained: c > r\n  and 2 more: jsn users roles beth.anglin --why --role r'));
+    const spaced = fixture({ users: [{ ...userRow, user_name: field('Beth Anglin') }], reply: { result: { user_name: 'Beth Anglin', from_role: ['/a/r', '/b/r', '/c/r', '/d/r'], from_group: [] } } });
+    await handler('roles')({ app: spaced.app, identifier: 'Beth Anglin', why: true });
+    assert.ok(spaced.app.lastOk.data._formatted.endsWith("  and 1 more: jsn users roles 'Beth Anglin' --why --role r"));
   });
 
   it('--why --role keeps that role, every path, and says plainly when no path reaches it', async () => {

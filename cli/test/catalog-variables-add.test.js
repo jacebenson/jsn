@@ -149,6 +149,12 @@ test('a write that cannot be confirmed, a failed choice or a read-back mismatch 
   const partial = await addCatalogVariable(choiceFails, spec({ yes: true }));
   assert.deepEqual([partial.verified, partial.failed], [false, [{ choice: 'l', error: 'Synthetic insert denied' }]]);
   assert.deepEqual(partial.variable.choices.map(c => c.value), ['s']);
+  // A choice whose create came back empty is judged by the read-back, so one that landed is confirmed.
+  const quiet = fixtureSdk();
+  const store = quiet.create;
+  quiet.create = async (table, body) => { const row = await store(table, body); return table === 'question_choice' && body.value === 'l' ? null : row; };
+  const landed = await addCatalogVariable(quiet, spec({ yes: true }));
+  assert.deepEqual([landed.verified, landed.failed, landed.mismatches], [true, [], []]);
   const drift = fixtureSdk();
   const create = drift.create;
   drift.create = async (table, body) => create(table, table === 'item_option_new' ? { ...body, mandatory: 'false' } : body);

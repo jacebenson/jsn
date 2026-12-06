@@ -56,7 +56,7 @@ export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_
     attempts.push(resolution);
     if (records.length > 1) {
       const error = new AppError(CodeAmbiguous, `Multiple ${resource || 'records'} found matching ${mode} ${field}: ${identifier}`,
-        'Use a longer/full sys_id or select the exact human field with --identifier-field <field>.');
+        `Use ${partial ? 'a longer/full' : 'the full'} sys_id or select the exact human field with --identifier-field <field>.`);
       error.resolution = { ...resolution, attempts };
       throw error;
     }
@@ -76,7 +76,7 @@ export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_
     if (record) return record;
   }
   const error = errNotFound(resource || matchField, identifier);
-  error.hint = 'No accessible record matched. Check the table/ACLs, supply a full or longer sys_id, or use --identifier-field <field> for an exact human identifier.';
+  error.hint = `No accessible record matched. Check the table/ACLs, supply a full${partial ? ' or longer' : ''} sys_id, or use --identifier-field <field> for an exact human identifier.`;
   error.resolution = { ...attempts.at(-1), attempts };
   throw error;
 }

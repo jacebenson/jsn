@@ -37,7 +37,7 @@ export function withFixScriptRun(command, wrap) {
       .epilogue(EPILOGUE),
     handler: wrap(async (argv, app) => {
       app.requireInstance();
-      const record = await getRecord(app.sdk, { table: 'sys_script_fix', identifier: argv.identifier, matchField: 'name', resource: 'fix script', fields: ['name', 'script', 'sys_scope', 'record_for_rollback', 'unloadable'], displayValues: 'raw' });
+      const record = await getRecord(app.sdk, { table: 'sys_script_fix', identifier: argv.identifier, matchField: 'name', resource: 'fix script', fields: ['name', 'script', 'sys_scope', 'record_for_rollback', 'unloadable'], displayValues: 'raw', partial: false });
       const sysId = unwrapSysId(record), name = raw(record.name), script = raw(record.script);
       // A Global record stores an empty sys_scope; the verified context names it 'global'.
       const scope = raw(record.sys_scope) || 'global';

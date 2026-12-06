@@ -31,7 +31,7 @@ async function readRows(sdk, table, ids, fields) {
 export async function planRevert(sdk, { table, identifier, identifierField, version } = {}) {
   if (version !== undefined && !ID.test(String(version))) throw errUsage('--version must be the 32-character sys_id of a sys_update_version row; list them with jsn records versions.');
   if (table === 'sys_choice') throw errUsage('A choice is saved as part of its field\'s choice list, so revert the list instead: jsn records revert sys_choice_set <sys_id>, where the list\'s name and element match the choice\'s.');
-  const record = await resolveRecord(sdk, { table, identifier, identifierField, fields: ['sys_update_name', 'sys_class_name'], resource: 'Record' });
+  const record = await resolveRecord(sdk, { table, identifier, identifierField, fields: ['sys_update_name', 'sys_class_name'], resource: 'Record', partial: false });
   const sysId = unwrapSysId(record);
   if (!ID.test(sysId)) throw malformed('The matched record has no readable sys_id; check field ACLs before retrying.');
   // Read back from the record's own class: a parent table does not return a child class's columns.

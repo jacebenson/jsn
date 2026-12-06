@@ -4,20 +4,16 @@ import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg } from '../helpers.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
 import { getCurrentUser, getCurrentApplication } from '../context.js';
 import { FormatAuto } from '../output.js';
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { declareCapabilities } from '../capabilities.js';
-
-function vowelArticle(word) {
-  const first = word.charAt(0).toLowerCase();
-  return first === 'a' || first === 'e' || first === 'i' || first === 'o' || first === 'u' ? 'an' : 'a';
-}
+import { article, plural, listExample } from '../profile-command-definitions.js';
 
 function buildHints(name, singular, readOnly) {
   const crumbs = [];
@@ -25,7 +21,7 @@ function buildHints(name, singular, readOnly) {
     crumbs.push({
       action: 'create',
       cmd: `jsn ${name} create -f name=value`,
-      description: `Create ${vowelArticle(singular)} ${singular}`,
+      description: `Create ${article(singular)} ${singular}`,
     });
   }
   crumbs.push({
@@ -141,7 +137,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     app.ok(record, {
       summary: `Created ${singular}`,
       breadcrumbs: [
-        { action: 'show', cmd: `jsn ${name} show ${getStringField(record, 'name') || getStringField(record, 'sys_id')}`, description: `View the new ${singular}` },
+        { action: 'show', cmd: `jsn ${name} show ${quoteShellArg(getStringField(record, 'name') || getStringField(record, 'sys_id'))}`, description: `View the new ${singular}` },
         ...(typeof opts.createBreadcrumbs === 'function' ? opts.createBreadcrumbs(argv, app) : opts.createBreadcrumbs || []),
       ],
       ...writeWarnings(record),
@@ -155,8 +151,8 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     ];
     if (!readOnly) {
       crumbs.unshift(
-        { action: 'delete', cmd: `jsn ${name} delete ${id}`, description: `Delete this ${singular}` },
-        { action: 'update', cmd: `jsn ${name} update ${id} -f name=value`, description: `Update this ${singular}` }
+        { action: 'delete', cmd: `jsn ${name} delete ${quoteShellArg(id)}`, description: `Delete this ${singular}` },
+        { action: 'update', cmd: `jsn ${name} update ${quoteShellArg(id)} -f name=value`, description: `Update this ${singular}` }
       );
     }
     return crumbs;
@@ -167,15 +163,14 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
       .command({
         command: 'list',
         aliases: ['ls'],
-        describe: opts.listDescribe || `List ${name}`,
+        describe: opts.listDescribe || `List ${plural(singular)}`,
         builder: (y) => {
           const options = opts.listOptions ? opts.listOptions(recordOptions(y)) : recordOptions(y);
           const command = options
-            .option('query', { type: 'string', describe: 'Encoded query (e.g. "nameLIKEincident" or "active=true^priority=1")' })
-            .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "name,label,super_class")' })
+            .option('query', { type: 'string', describe: 'Encoded query' })
+            .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns' })
             .option('limit', { alias: 'l', type: 'number', ...(opts.listLimit || { default: 50, describe: 'Max records' }) });
-          const help = [opts.help, opts.listHelp, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
-          return help ? command.epilogue(help) : command;
+          return command.epilogue([listExample(name, defaultColumns), opts.help, opts.listHelp, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n'));
         },
         handler: wrap(async (argv, app) => {
           const query = argv.query || '';
@@ -200,7 +195,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const picked = await interactiveList({
               app, table, singular, columns: [labelField, 'sys_scope'], limit, query: constrainedQuery,
               labelField,
-              message: `Select ${vowelArticle(singular)} ${singular}`,
+              message: `Select ${article(singular)} ${singular}`,
               formatLabel: label,
             });
             if (picked === undefined || picked === null) return; // cancelled, or table is empty
@@ -212,7 +207,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             app.ok(record, {
               summary: `${singular.charAt(0).toUpperCase() + singular.slice(1)}: ${recordName}`,
               breadcrumbs: [
-                ...(readOnly ? [] : [{ action: 'update', cmd: `jsn ${name} update ${recordName} -f name=value`, description: `Update this ${singular}` }]),
+                ...(readOnly ? [] : [{ action: 'update', cmd: `jsn ${name} update ${quoteShellArg(recordName)} -f name=value`, description: `Update this ${singular}` }]),
                 { action: 'list', cmd: `jsn ${name} list`, description: `Back to all ${name}` },
               ],
               ...(details ? { details } : {}),
@@ -222,7 +217,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit: limit > 0 ? (Math.max(limit, filter.limit || 0) + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: q });
+          const params = recordListParams({ limit: limit > 0 ? (Math.max(limit, filter.limit || 0) + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: sysIdTieBreak(q) });
           const read = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
           const rows = filter.select ? filter.select(read) : read;
           const { records, cut, more } = cutList(rows, limit);
@@ -257,7 +252,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
       .command({
         command: opts.resolveIdentifier && !opts.identifierRequired ? 'show [identifier]' : 'show <identifier>',
         aliases: ['get'],
-        describe: opts.showDescribe || `Show ${vowelArticle(singular)} ${singular} by name or sys_id`,
+        describe: opts.showDescribe || `Show ${article(singular)} ${singular} by name or sys_id`,
         builder: y => {
           const command = relatedListOptions(fieldOption(recordOptions(y)));
           return opts.relationships?.essential?.length ? command.option('essential', { type: 'boolean', default: true,
@@ -314,7 +309,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         })
         .command({
           command: 'update <identifier>',
-          describe: `Update ${vowelArticle(singular)} ${singular}`,
+          describe: `Update ${article(singular)} ${singular}`,
           builder: (y) => {
             const command = withFieldFlags(recordOptions(y, false))
               .option('data', { type: 'string', describe: 'JSON fields' })
@@ -325,7 +320,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           },
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular });
+            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, partial: false });
             if (scopeValidation) {
               await guardScope(app.sdk, record);
             }
@@ -342,11 +337,11 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         })
         .command({
           command: 'delete <identifier>',
-          describe: `Delete ${vowelArticle(singular)} ${singular}`,
+          describe: `Delete ${article(singular)} ${singular}`,
           builder: (y) => recordOptions(y, false).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular });
+            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, partial: false });
             if (scopeValidation) {
               await guardScope(app.sdk, record);
             }
@@ -363,15 +358,14 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         });
     }
 
-    const help = [opts.help, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n');
-    return help ? y.epilogue(help) : y;
+    return y.epilogue([listExample(name, defaultColumns), opts.help, extraQuery ? constrainedQueryHelp(extraQuery) : ''].filter(Boolean).join('\n'));
   };
 
   return {
     ...(opts.definition || {
       command: `${name} [subcommand]`,
       aliases: aliases || [],
-      describe: opts.describe || `Manage ${name} (e.g. "${name} list --query nameLIKEincident")`,
+      describe: opts.describe || `Manage ${plural(singular)}`,
     }),
     discovery: {
       table,

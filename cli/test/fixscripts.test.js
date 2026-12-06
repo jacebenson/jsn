@@ -205,7 +205,7 @@ for (const [label, args, env, code, message, readsNothing] of [
 test('a Global fix script (empty sys_scope) runs in the verified global scope', async () => {
   // Global records store an empty sys_scope; comparing '' to 'global' refused every one.
   let handler;
-  fixscriptsCmd(fn => fn).builder({ command(definition) { if (definition.command?.startsWith('run ')) handler = definition.handler; return this; } });
+  fixscriptsCmd(fn => fn).builder({ command(definition) { if (definition.command?.startsWith('run ')) handler = definition.handler; return this; }, epilogue() { return this; } });
   const seen = [];
   const app = { requireInstance() {}, mutationContext: { verified: true, application_id: 'global' }, config: {}, session: {},
     ok(data) { seen.push(data); },
@@ -218,7 +218,7 @@ test('a Global fix script (empty sys_scope) runs in the verified global scope', 
 
 test('Ctrl-C while a fix script runs aborts the signal given to the instance call, and the handler is removed after', async () => {
   let handler;
-  fixscriptsCmd(fn => fn).builder({ command(definition) { if (definition.command?.startsWith('run ')) handler = definition.handler; return this; } });
+  fixscriptsCmd(fn => fn).builder({ command(definition) { if (definition.command?.startsWith('run ')) handler = definition.handler; return this; }, epilogue() { return this; } });
   assert.equal(typeof handler, 'function');
   const before = process.listenerCount('SIGINT');
   const write = process.stderr.write;

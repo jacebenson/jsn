@@ -56,7 +56,7 @@ test('AI:W profile blocks execution commands (eval) with ai_access_denied', () =
   const { env } = makeEnv({
     demo: { instance_url: 'https://demo.service-now.com', auth_method: 'basic', read_only: false, ai_access: 'AI:W' },
   });
-  const blocked = runJsn(['--profile', 'demo', 'eval', 'gs.info("hi")', '--json'], env);
+  const blocked = runJsn(['--profile', 'demo', 'eval', '--script', 'gs.info("hi")', '--json'], env);
   assert.notEqual(blocked.status, 0);
   assert.match(blocked.stdout + blocked.stderr, /ai_access_denied|AI:W/i);
 });
@@ -65,7 +65,7 @@ test('AI:X profile does not block execution commands on ai_access_denied', () =>
   const { env } = makeEnv({
     demo: { instance_url: 'https://demo.service-now.com', auth_method: 'basic', read_only: false, ai_access: 'AI:X' },
   });
-  const res = runJsn(['--profile', 'demo', 'eval', 'gs.info("hi")', '--json'], env);
+  const res = runJsn(['--profile', 'demo', 'eval', '--script', 'gs.info("hi")', '--json'], env);
   assert.doesNotMatch(res.stdout + res.stderr, /ai_access_denied/i);
 });
 
