@@ -1,5 +1,5 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
@@ -496,7 +496,7 @@ export function recordsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
@@ -537,7 +537,7 @@ export function recordsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
@@ -824,7 +824,7 @@ export function recordsCmd(wrap) {
             .option('set', { type: 'string', describe: 'JSON object of fields to set' })
             .option('data-file', { type: 'string', describe: 'Read the fields to set from a JSON file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read the fields to set as JSON from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('dry-run', { type: 'boolean', default: true, describe: 'Preview the count + a sample without mutating (default)' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })

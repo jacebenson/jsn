@@ -33,7 +33,7 @@ jsn records update --table incident --sys-id 0123456789abcdef0123456789abcdef -f
 jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --yes
 ```
 
-Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules).
+Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. `-f field=@notes.txt` reads one value from a file, and `-f field=@@text` sends a literal `@text`. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules).
 
 ### Bulk updates
 
