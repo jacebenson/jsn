@@ -197,6 +197,23 @@ test('flows why human output is rendered only for terminal formats', async () =>
   assert.match(envelope().data._formatted, /FLOW WHY/);
 });
 
+test('flows why lists executions with the raw UTC start and run time in seconds', async () => {
+  const field = (value, display = value) => ({ value, display_value: display });
+  const context = { sys_id: field('4'.repeat(32)), name: field('Facilities flow'), state: field('COMPLETE', 'Complete'), sys_created_on: field('2026-11-29 00:10:21', '2026-11-28 16:10:21'), run_time: field('11198', '11,198'), error_message: field('') };
+  for (const make of [jsonApp, styledApp]) {
+    const sdk = flowFixture();
+    sdk.listStrict = async (table, params) => table === 'sys_flow_context' ? [context] : sdk.list(table, params);
+    sdk.aggregateCount = async () => 1;
+    const { app, envelope } = make(sdk);
+    const why = captureCommands(flowsCmd(fn => fn)).find(command => command.command === 'why <identifier>');
+    await why.handler({ identifier: FLOW, record: [`incident:${ID}`] }, app);
+    const { data } = envelope();
+    assert.equal(data.executions.latest[0].created_on, '2026-11-29 00:10:21');
+    assert.equal(data.executions.latest[0].run_time, '11198');
+    if (make === styledApp) assert.match(data._formatted, /2026-11-29 00:10:21 UTC Complete 11\.198s/);
+  }
+});
+
 function pipelineFixture() {
   return fakeSdk({
     tables: {

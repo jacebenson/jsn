@@ -258,21 +258,21 @@ export function flowsCmd(wrap) {
             })
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "state=WAITING" or "source_record=<sys_id>")' })
             .option('record', { type: 'string', describe: 'Only executions for this source record sys_id' })
-            .option('since', { type: 'string', describe: 'Only contexts created on or after this timestamp' })
-            .option('until', { type: 'string', describe: 'Only contexts created on or before this timestamp' })
+            .option('since', { type: 'string', describe: 'Only contexts created on or after a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
+            .option('until', { type: 'string', describe: 'Only contexts created on or before a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max executions' })
             .option('summary', { type: 'boolean', default: false, describe: 'Return local counts and duration metrics by flow' })
             .option('active', { type: 'boolean', default: false, describe: 'Only unfinished executions: queued, in progress, continue sync, waiting, paused or debugging' })
             .option('all', { type: 'boolean', default: false, describe: 'Compatibility flag; all states are now shown by default' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            const fields = await discoverFlowContextFields(app.sdk);
             const query = buildFlowContextQuery({
               record: argv.record,
               since: argv.since,
               until: argv.until,
               query: [argv.active && 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG', argv.query].filter(Boolean).join('^'),
             });
+            const fields = await discoverFlowContextFields(app.sdk);
             const params = new URLSearchParams();
             params.set('sysparm_query', query);
             // --summary measures a sample and says so; only the plain list can be cut.
