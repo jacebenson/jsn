@@ -1,0 +1,241 @@
+// `jsn app convert` — a Now SDK (Fluent) project's built XML into a jsn app
+// project (issue #922).
+//
+// The fixtures under test/fixtures/fluent-build are the files `now-sdk build`
+// (SDK 4.14.2) actually wrote for a two-record Fluent app: its sys_app row, a
+// system property and a Script Include. They are copied into a temporary
+// project per test, so nothing here reads or writes an instance.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { readAppProject } from '../src/app-project.js';
+import {
+  listBuildXML, modelFromBuild, normalizeBareAttributes, parseRecordXML,
+  planFluentConversion, readFluentConfig,
+} from '../src/app-convert.js';
+import { planProjectFiles } from '../src/app-pull.js';
+import { cliEnv } from './support/app-project-fixtures.js';
+
+const CLI = path.resolve('bin/jsn.js');
+const FIXTURE = path.resolve('test/fixtures/fluent-build');
+const APP_SYS_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const INCLUDE_SYS_ID = '2067e4026f5f4766af30f627091c1540';
+
+function tempDir(t, label) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jsn-app-convert-${label}-`));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A copy of the real build output, in a fresh project directory. */
+function fluentProject(t, label = 'project') {
+  const root = tempDir(t, label);
+  const project = path.join(root, 'fluent-app');
+  // The fixture keeps the built files under `dist-app` because the repository
+  // ignores any `dist/` directory; the test puts them where a build leaves them.
+  fs.mkdirSync(path.join(project, 'dist'), { recursive: true });
+  fs.copyFileSync(path.join(FIXTURE, 'now.config.json'), path.join(project, 'now.config.json'));
+  fs.cpSync(path.join(FIXTURE, 'dist-app'), path.join(project, 'dist', 'app'), { recursive: true });
+  return project;
+}
+
+function convert(t, args, env) {
+  return spawnSync(process.execPath, [CLI, 'app', 'convert', ...args], {
+    encoding: 'utf8',
+    env: env ?? cliEnv(path.dirname(args[0] ?? '.')),
+  });
+}
+
+test('converts a real build output into a project the reader accepts', (t) => {
+  const project = fluentProject(t);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.data.scope, 'x_snc_probe');
+  assert.equal(payload.data.app, 'Probe App');
+  assert.equal(payload.data.sys_id, APP_SYS_ID);
+  assert.deepEqual(payload.data.by_table, { sys_module: 1, sys_properties: 1, sys_script_include: 1 });
+
+  const read = readAppProject(out);
+  assert.equal(read.app.name, 'Probe App');
+  assert.equal(read.app.scope, 'x_snc_probe');
+  assert.equal(read.app.sys_id, APP_SYS_ID);
+  assert.equal(read.records.length, 3);
+  // The property and the Script Include keep the sys_id the SDK assigned, so a
+  // deploy updates the row the Fluent build created rather than a second copy.
+  const include = read.records.find(record => record.table === 'sys_script_include');
+  assert.equal(include.sys_id, INCLUDE_SYS_ID);
+  assert.equal(include.fields.name, 'ProbeUtils');
+  assert.equal(include.fields.api_name, 'x_snc_probe.ProbeUtils');
+});
+
+test('lifts a script column into code/ and keeps it out of fields', (t) => {
+  const project = fluentProject(t);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.equal(result.status, 0, result.stderr);
+  const read = readAppProject(out);
+  const include = read.records.find(record => record.table === 'sys_script_include');
+  const lifted = include.code.script;
+  assert.match(lifted.path, /^code\/sys_script_include\//);
+  assert.equal(include.fields.script, undefined);
+  assert.match(lifted.text, /var ProbeUtils = Class\.create\(\);/);
+  assert.match(lifted.text, /hello: function \(\) \{ return 'hi'; \}/);
+  // The file on disk is the same bytes the record carries.
+  assert.equal(fs.readFileSync(path.join(out, lifted.path), 'utf8'), lifted.text);
+});
+
+test('drops the fields the build rebuilds from identity', (t) => {
+  const project = fluentProject(t);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  assert.equal(convert(t, [project, '--out', out]).status, 0);
+  const read = readAppProject(out);
+  for (const record of read.records) {
+    assert.equal(record.fields.sys_update_name, undefined, record.table);
+    assert.equal(record.fields.sys_scope, undefined, record.table);
+    assert.equal(record.fields.sys_id, undefined, record.table);
+  }
+});
+
+test('a bare attribute the SDK writes is read as true, not refused as XML', () => {
+  const xml = '<?xml version="1.0"?><record_update table="sys_app">'
+    + '<sys_app action="INSERT_OR_UPDATE" apply_defaults><sys_id>' + APP_SYS_ID
+    + '</sys_id><name>Probe App</name></sys_app></record_update>';
+  const parsed = parseRecordXML(xml);
+  assert.equal(parsed.records.length, 1);
+  assert.equal(parsed.records[0].table, 'sys_app');
+  assert.equal(parsed.records[0].values.get('name'), 'Probe App');
+  // A quoted value that looks like a bare attribute is left alone.
+  assert.match(normalizeBareAttributes('<a b="c" d>'), /b="c" d="true"/);
+});
+
+test('a record element with no sys_id is refused, not written blind', () => {
+  const xml = '<record_update table="sys_properties"><sys_properties>'
+    + '<name>x.probe</name></sys_properties></record_update>';
+  const parsed = parseRecordXML(xml);
+  const config = { scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' };
+  assert.throws(
+    () => modelFromBuild(parsed.records, config),
+    /no sys_id/,
+  );
+});
+
+test('a field that nests elements is refused by name instead of blanked', (t) => {
+  const root = tempDir(t, 'nested');
+  const project = path.join(root, 'fluent-app');
+  fs.mkdirSync(path.join(project, 'dist', 'app', 'update'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', 'sys_ui_section_x.xml'),
+    '<record_update table="sys_ui_section"><sys_ui_section action="INSERT_OR_UPDATE">'
+    + `<sys_id>${'b'.repeat(32)}</sys_id><name>section</name>`
+    + '<sys_ui_element action="INSERT_OR_UPDATE"><sys_id>' + 'c'.repeat(32) + '</sys_id>'
+    + '<element>short_description</element></sys_ui_element></sys_ui_section></record_update>');
+  assert.throws(
+    () => planFluentConversion({ dir: project }),
+    /nest elements/,
+  );
+});
+
+test('two files for one record are refused rather than one silently winning', (t) => {
+  const root = tempDir(t, 'duplicate');
+  const project = path.join(root, 'fluent-app');
+  const update = path.join(project, 'dist', 'app', 'update');
+  fs.mkdirSync(update, { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  const one = '<record_update table="sys_properties"><sys_properties>'
+    + `<sys_id>${'d'.repeat(32)}</sys_id><name>x.probe</name></sys_properties></record_update>`;
+  fs.writeFileSync(path.join(update, 'a.xml'), one);
+  fs.writeFileSync(path.join(update, 'b.xml'), one);
+  assert.throws(
+    () => planFluentConversion({ dir: project }),
+    /appears twice/,
+  );
+});
+
+test('an unbuilt project is refused with the command that produces the XML', (t) => {
+  const root = tempDir(t, 'unbuilt');
+  const project = path.join(root, 'fluent-app');
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  assert.throws(
+    () => planFluentConversion({ dir: project }),
+    /now-sdk build/,
+  );
+});
+
+test('a directory that is not a Now SDK project is refused by name', (t) => {
+  const project = tempDir(t, 'not-fluent');
+  assert.throws(
+    () => readFluentConfig(project),
+    /No now\.config\.json/,
+  );
+});
+
+test('--out inside the SDK project is refused', (t) => {
+  const project = fluentProject(t);
+  const result = convert(t, [project, '--out', path.join(project, 'converted')]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr + result.stdout, /inside the Now SDK project/);
+});
+
+test('--dry-run reports the conversion and writes nothing', (t) => {
+  const project = fluentProject(t);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const result = convert(t, [project, '--out', out, '--dry-run']);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.data.dry_run, true);
+  assert.equal(payload.data.records, 3);
+  assert.equal(fs.existsSync(out), false);
+});
+
+test('a second run over its own output is a no-op, not a rewrite', (t) => {
+  const project = fluentProject(t);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  assert.equal(convert(t, [project, '--out', out]).status, 0);
+  const second = convert(t, [project, '--out', out]);
+  assert.equal(second.status, 0, second.stderr);
+  const payload = JSON.parse(second.stdout);
+  assert.equal(payload.data.written, 0);
+  assert.equal(payload.data.removed, 0);
+});
+
+test('the plan writes app.yaml, records/ and code/ in the pull layout', (t) => {
+  const project = fluentProject(t);
+  const config = readFluentConfig(project);
+  assert.deepEqual(config, { scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' });
+  const conversion = planFluentConversion({ dir: project });
+  const plan = planProjectFiles({ app: conversion.app, records: conversion.records });
+  assert.match(plan.appYaml, /name: Probe App/);
+  assert.ok([...plan.files.keys()].every(location => (
+    location.startsWith('records/') || location.startsWith('code/')
+  )));
+  assert.equal(conversion.skipped.length, 0);
+  assert.equal(listBuildXML(conversion.buildRoot).length, 4);
+});
+
+test('the converted project builds without an instance', (t) => {
+  const project = fluentProject(t);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  assert.equal(convert(t, [project, '--out', out]).status, 0);
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', path.join(out, 'build.xml')], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const payload = JSON.parse(built.stdout);
+  assert.equal(payload.data.updates, 3);
+  assert.equal(payload.data.written_to_instance, false);
+  const xml = fs.readFileSync(path.join(out, 'build.xml'), 'utf8');
+  assert.match(xml, /x_snc_probe\.ProbeUtils/);
+  assert.match(xml, /x_snc_probe\.probe\.enabled/);
+});
