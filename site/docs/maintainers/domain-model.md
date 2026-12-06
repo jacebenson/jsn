@@ -561,7 +561,10 @@ commands accept explicit `--display-values raw|display|both`; omitted preserves
 existing reference representation. No engine operation spawns another CLI.
 List commands warn when date-time display values are not UTC (`zoneWarnings`);
 the offset comes from the raw value beside each display value, so it costs no
-request.
+request. `--since` on `logs list`, `events list`, `events backlog` and `email queue`
+goes through `logSinceClause`: `30m`, `2h` and `7d` count back exactly
+(`RELATIVEGE`, days as `dayofweek`, since `@day@` matches no row), and a date is
+compared as UTC, as any zone-less date literal in an encoded query is.
 
 > Replaced: ~12 divergent hand-rolled "query by identifier, throw if empty"
 > copies across `_ticket.js`, `users.js`, `tickets.js`, `_generic.js`,

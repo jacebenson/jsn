@@ -7,7 +7,8 @@ import { zoneWarnings } from '../records-engine.js';
 
 // syslog.level stores these numbers; the names are its choice labels.
 const LOG_LEVELS = { trace: -2, debug: -1, information: 0, warning: 1, error: 2, fatal: 3 };
-const SINCE_UNITS = { m: 'minute', h: 'hour', d: 'day' };
+// RELATIVE queries spell days dayofweek; @day@ matches no row.
+const SINCE_UNITS = { m: 'minute', h: 'hour', d: 'dayofweek' };
 const ABSOLUTE_SINCE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/;
 
 export function logSinceClause(since) {

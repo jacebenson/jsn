@@ -22,12 +22,13 @@ export function withEmailExtras(command, wrap) {
       builder: (y) => y
         .option('since', {
           type: 'string', default: '7d',
-          describe: 'Count window: relative (24h, 7d, 4w, 1m) or absolute date (YYYY-MM-DD[ HH:MM[:SS]])',
+          describe: 'Count window: relative (30m, 24h, 7d, 4w) or absolute date (YYYY-MM-DD[ HH:MM[:SS]])',
         })
         .epilogue([
           'Read-only: Stats API aggregates over the whole window, plus bounded Table API reads for the oldest send-ready row, switches and mail accounts.',
           'Counts are provider aggregates, never a sample of one page. A table that cannot be read is reported as unavailable, not as zero.',
           'send-ready rows accumulate when outbound mail is off (glide.email.smtp.active=false).',
+          'A --since date is compared as UTC, and m is minutes, as on logs list.',
           'Run "jsn email why <sys_id>" to explain one message.',
         ].join('\n')),
       handler: wrap(async (argv, app) => {
