@@ -32,10 +32,10 @@ const job = (over = {}) => ({ sys_id: both(JOB), name: both('Nightly sync'), act
   run_type: both(over.run_type ?? 'daily'), run_start: both('2026-01-01 00:00:00'), conditional: both(over.conditional ?? 'false'), sys_class_name: both('sysauto_script') });
 const node = (system_id, status = 'online') => ({ system_id: both(system_id), status: both(status) });
 
-function fixtureSdk(tables, { timeout = 60000 } = {}) {
+function fixtureSdk(tables) {
   const calls = [];
   const cancels = [];
-  return { calls, cancels, timeout, baseURL: 'https://fixture.invalid', async listStrict(table, params, opts = {}) {
+  return { calls, cancels, baseURL: 'https://fixture.invalid', async listStrict(table, params, opts = {}) {
     calls.push({ table, params: Object.fromEntries(params), opts });
     const value = tables[table];
     if (value instanceof Error) throw value;
@@ -106,7 +106,7 @@ test('health keeps the five finished checks when the long-run scan times out, an
   assert.equal(data.partial, true);
   assert.deepEqual([data.nodes.length, data.overdue.items.length, data.erroring.items.length, data.dead_node.items.length, data.inactive_run_as.items.length], [2, 1, 1, 2, 1]);
   assert.equal(data.long_running.items, null, 'a timed-out check has no items, so it cannot read as none found');
-  assert.equal(data.long_running.not_read, 'Timed out: syslog_transaction gave no answer in 20s, so runs over an hour are unknown. Cancel sent to the instance: sent (Transaction cancelled).');
+  assert.equal(data.long_running.not_read, 'Timed out: syslog_transaction gave no answer in 20s, so runs over an hour are unknown. Cancel sent to the instance: sent (Transaction cancelled). Pass --timeout <seconds> to wait longer.');
   assert.equal(data.flagged, 5);
   const text = formatSchedulerHealth(data);
   assert.match(text, /Scheduler runs over an hour, last 7 days \(not read\)\n {4}Timed out: syslog_transaction gave no answer in 20s/);
@@ -119,13 +119,12 @@ test('health keeps the five finished checks when the long-run scan times out, an
   assert.match(formatSchedulerHealth(quiet), /^Nothing flagged in the checks that finished; runs over an hour were not read\.$/m);
 });
 
-test('health waits for the long-run scan at most 20s, or the request budget when that is shorter', async () => {
-  const short = fixtureSdk(healthWorld(), { timeout: 5000 });
-  await readSchedulerHealth(short, { now: NOW });
-  assert.deepEqual(short.calls.map(call => call.opts.timeout), [undefined, undefined, undefined, undefined, undefined, 5000]);
-  const long = fixtureSdk(healthWorld(), { timeout: 120000 });
-  await readSchedulerHealth(long, { now: NOW });
-  assert.equal(long.calls.at(-1).opts.timeout, 20000);
+test('health waits 20s for the long-run scan by default, and the budget it is given otherwise, shorter or longer', async () => {
+  for (const [scanTimeout, expected] of [[undefined, 20000], [5000, 5000], [120000, 120000]]) {
+    const sdk = fixtureSdk(healthWorld());
+    await readSchedulerHealth(sdk, { now: NOW, scanTimeout });
+    assert.deepEqual(sdk.calls.map(call => call.opts.timeout), [undefined, undefined, undefined, undefined, undefined, expected]);
+  }
 });
 
 test('health drops a dead-node row the server returned for a node group or a live node', async () => {
@@ -349,7 +348,7 @@ test('real CLI: a stalled syslog_transaction scan leaves five checks reported, t
     assert.equal(data.partial, true);
     assert.deepEqual([data.nodes.length, data.overdue.items.length, data.erroring.items.length, data.dead_node.items.length, data.inactive_run_as.items.length], [2, 1, 1, 2, 1]);
     assert.equal(data.long_running.items, null);
-    assert.match(data.long_running.not_read, /^Timed out: syslog_transaction gave no answer in 1s, so runs over an hour are unknown\. Cancel sent to the instance: sent \(Transaction cancelled\)\.$/);
+    assert.match(data.long_running.not_read, /^Timed out: syslog_transaction gave no answer in 1s, so runs over an hour are unknown\. Cancel sent to the instance: sent \(Transaction cancelled\)\. Pass --timeout <seconds> to wait longer\.$/);
     assert.equal(data.flagged, 5);
     assert.match(JSON.parse(await partial(['health', '--get', 'summary', '--timeout', '1'])), /^Scheduler health: 5 flagged \(.*, runs over an hour not read \(timed out\)\)$/);
     const count = pathname => calls.filter(call => call.pathname === pathname).length;

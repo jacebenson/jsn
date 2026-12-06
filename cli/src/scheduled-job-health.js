@@ -11,7 +11,7 @@ import { errUsage, errNotFoundHint, formatTimeout } from './errors.js';
 export const NODE_GROUPS = ['ALL NODES', 'ACTIVE NODES', 'PRIMARY NODES'];
 export const OVERDUE_MINUTES = 60;
 export const LONG_RUN_MS = 3600000;
-// syslog_transaction holds hundreds of thousands of rows a week, so its scan gets the wide-scan limit.
+// syslog_transaction holds hundreds of thousands of rows a week, so its scan waits the wide-scan limit unless --timeout says otherwise.
 export const LONG_SCAN_TIMEOUT = 20000;
 const STARTUP = '9';
 const DISABLED = '2';
@@ -86,8 +86,7 @@ function longRun(row) {
 }
 
 // A timed-out scan is reported as not read (items null, never an empty list) so the five other checks survive it.
-async function readLongRuns(sdk, limit) {
-  const timeout = Math.min(sdk.timeout || LONG_SCAN_TIMEOUT, LONG_SCAN_TIMEOUT);
+async function readLongRuns(sdk, limit, timeout) {
   try {
     return await bounded(sdk, 'syslog_transaction', LONG_QUERY, LONG_FIELDS, limit, longRun, { timeout });
   } catch (error) {
@@ -99,7 +98,7 @@ async function readLongRuns(sdk, limit) {
         const message = /<message text="([^"]*)"/.exec(await response.text())?.[1]?.trim();
         return message ? `sent (${message})` : 'sent';
       }, failure => `failed (${failure.message})`);
-    return { items: null, truncated: false, not_read: `Timed out: syslog_transaction gave no answer in ${formatTimeout(timeout)}, so runs over an hour are unknown. Cancel sent to the instance: ${cancel}.` };
+    return { items: null, truncated: false, not_read: `Timed out: syslog_transaction gave no answer in ${formatTimeout(timeout)}, so runs over an hour are unknown. Cancel sent to the instance: ${cancel}. Pass --timeout <seconds> to wait longer.` };
   }
 }
 
@@ -112,7 +111,7 @@ function pinnedToDeadNode(item, live) {
   return Boolean(item.system_id) && !NODE_GROUPS.includes(item.system_id) && !live.includes(item.system_id) && !item.parent && item.trigger_type !== STARTUP;
 }
 
-export async function readSchedulerHealth(sdk, { limit = 20, now = Date.now() } = {}) {
+export async function readSchedulerHealth(sdk, { limit = 20, now = Date.now(), scanTimeout = LONG_SCAN_TIMEOUT } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw errUsage('--limit must be an integer from 1 to 500.');
   const nodes = await readNodes(sdk);
   const live = liveNodes(nodes);
@@ -130,7 +129,7 @@ export async function readSchedulerHealth(sdk, { limit = 20, now = Date.now() } 
   dead.items = dead.items.filter(item => pinnedToDeadNode(item, live));
   const runAs = await bounded(sdk, 'sysauto_script', 'active=true^run_as.active=false^ORDERBYname', JOB_FIELDS, limit,
     row => ({ sys_id: raw(row, 'sys_id'), name: raw(row, 'name'), run_as: raw(row, 'run_as'), run_as_name: display(row, 'run_as'), run_type: raw(row, 'run_type') }));
-  const long = await readLongRuns(sdk, limit);
+  const long = await readLongRuns(sdk, limit, scanTimeout);
   // A trigger can be overdue, erroring and on a dead node at once; count it once.
   const flagged = new Set([overdue, erroring, dead].flatMap(part => part.items.map(item => item.sys_id))).size + runAs.items.length + (long.items?.length ?? 0);
   return { nodes, overdue_minutes: OVERDUE_MINUTES, long_run_ms: LONG_RUN_MS, limit, overdue, erroring, dead_node: dead, inactive_run_as: runAs, long_running: long, flagged, ...(long.items ? {} : { partial: true }) };

@@ -12,7 +12,7 @@ const HEALTH_EPILOGUE = [
   'Erroring: state Error or Permanent Error, or a recorded error count.',
   'Dead node: a parent trigger pinned to a node that sys_cluster_state does not show online. The scheduled jobs dashboard counts only missing nodes as stuck; an offline node is flagged here too.',
   'Inactive user: active jobs whose Run as user is inactive. Long runs: scheduler rows in syslog_transaction over 3,600,000 ms in the last 7 days.',
-  `The long-run scan waits at most ${LONG_SCAN_TIMEOUT / 1000}s (less when --timeout is shorter), then is cancelled on the instance; the other checks are still shown, the long-run check is marked not read, and the command exits 1.`,
+  `The long-run scan waits ${LONG_SCAN_TIMEOUT / 1000}s, or --timeout when given, then is cancelled on the instance; the other checks are still shown, the long-run check is marked not read, and the command exits 1.`,
 ].join('\n');
 const WHY_EPILOGUE = [
   READ_ONLY,
@@ -43,7 +43,7 @@ export function withScheduledJobHealth(command, wrap) {
         .epilogue(HEALTH_EPILOGUE),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
-        const data = await readSchedulerHealth(app.sdk, { limit: argv.limit });
+        const data = await readSchedulerHealth(app.sdk, { limit: argv.limit, scanTimeout: app.httpTimeoutMs ?? LONG_SCAN_TIMEOUT });
         if (data.partial) process.exitCode = 1;
         app.ok(view(app, data, formatSchedulerHealth), {
           summary: `Scheduler health: ${data.flagged} flagged (${data.overdue.items.length} overdue, ${data.erroring.items.length} erroring, ${data.dead_node.items.length} on a dead node, ${data.inactive_run_as.items.length} inactive Run as, ${data.long_running.items ? `${data.long_running.items.length} over an hour` : 'runs over an hour not read (timed out)'})`,
