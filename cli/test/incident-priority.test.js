@@ -12,7 +12,7 @@ const RULES = [[1, 1, 1, 100], [1, 2, 2, 200], [1, 3, 3, 300], [2, 1, 2, 400], [
 
 const command = (module, name) => findCommand(captureSubcommands(module(wrapHandler)), name);
 
-function fixture({ rules = RULES, stored } = {}) {
+function fixture({ rules = RULES, stored, current = {} } = {}) {
   const calls = [], writes = [];
   const sdk = {
     listStrict: async (table, params) => {
@@ -20,7 +20,7 @@ function fixture({ rules = RULES, stored } = {}) {
       const priority = params.get('sysparm_query').match(/priority=(\d+)/)[1];
       return rules.filter(rule => rule.priority === priority);
     },
-    list: async (table, params) => { calls.push({ table, query: params.get('sysparm_query') }); return [{ sys_id: 'inc-sys-id', number: 'INC0010023' }]; },
+    list: async (table, params) => { calls.push({ table, query: params.get('sysparm_query') }); return [{ sys_id: 'inc-sys-id', number: 'INC0010023', ...current }]; },
     create: async (table, body) => { writes.push({ table, body }); return { sys_id: 'new-id', number: 'INC0010099', priority: stored ?? null, ...body }; },
     update: async (table, id, body) => { writes.push({ table, id, body }); return { sys_id: id, number: 'INC0010023', priority: stored ?? null, ...body }; },
   };
@@ -46,12 +46,21 @@ describe('incident priority goes through the priority lookup', () => {
     assert.deepEqual(pinned.writes[0].body, { impact: '2', short_description: 'VPN down', urgency: '1' });
   });
 
-  it('update --priority resolves the pair, then the number, and writes impact and urgency', async () => {
+  it('update --priority reads the incident, then the pair, and writes impact and urgency', async () => {
     const f = fixture({ stored: '3' });
     await command(incidentsCmd, 'update').handler({ app: f.app, number: 'INC0010023', priority: '3', field: ['impact=2'] });
-    assert.equal(f.calls[0].table, 'dl_u_priority');
+    assert.deepEqual(f.calls.map(call => call.table), ['incident', 'dl_u_priority']);
     assert.deepEqual(f.writes, [{ table: 'incident', id: 'inc-sys-id', body: { impact: '2', urgency: '2' } }]);
     assert.match(f.app.lastOk.opts.summary, /^Updated incidents INC0010023\. Priority 3 comes from impact 2, urgency 2/);
+  });
+
+  it('update keeps the incident\'s current pair when it gives the priority, else its impact', async () => {
+    for (const [current, priority, body] of [[{ impact: { value: '2', display_value: '2 - Medium' }, urgency: { value: '1', display_value: '1 - High' } }, '2', { impact: '2', urgency: '1' }],
+      [{ impact: '2', urgency: '2' }, '2', { impact: '2', urgency: '1' }], [{ impact: '3', urgency: '1' }, '4', { impact: '3', urgency: '2' }], [{ impact: '3', urgency: '3' }, '3', { impact: '3', urgency: '1' }]]) {
+      const f = fixture({ stored: priority, current });
+      await command(incidentsCmd, 'update').handler({ app: f.app, number: 'INC0010023', priority });
+      assert.deepEqual(f.writes[0].body, body, `${JSON.stringify(current)} to priority ${priority}`);
+    }
   });
 
   it('refuses priority in -f or --data before any read or write', async () => {
@@ -85,11 +94,13 @@ describe('incident priority goes through the priority lookup', () => {
     }
     const empty = fixture({ rules: [] });
     await assert.rejects(command(incidentsCmd, 'update').handler({ app: empty.app, number: 'INC0010023', priority: '1' }), /No active rule/);
-    assert.deepEqual(empty.calls.map(call => call.table), ['dl_u_priority'], 'no number lookup after the refusal');
+    assert.deepEqual(empty.calls.map(call => call.table), ['incident', 'dl_u_priority']);
     assert.equal(empty.writes.length, 0);
-    const word = fixture();
-    await assert.rejects(command(incidentsCmd, 'create').handler({ app: word.app, description: 'VPN down', priority: 'high' }), /--priority must be a number/);
-    assert.deepEqual([word.calls, word.writes], [[], []]);
+    for (const name of ['create', 'update']) {
+      const word = fixture();
+      await assert.rejects(command(incidentsCmd, name).handler({ app: word.app, description: 'VPN down', number: 'INC0010023', priority: 'high' }), { message: /^--priority must be a number such as 1, got "high"\.$/ });
+      assert.deepEqual([word.calls, word.writes], [[], []], `${name} sends nothing`);
+    }
   });
 
   it('never reports success when the stored priority is not the one asked for', async () => {
@@ -116,6 +127,6 @@ describe('incident priority goes through the priority lookup', () => {
   it('shows --priority on the real incidents update help', () => {
     const result = spawnSync(process.execPath, ['bin/jsn.js', 'incidents', 'update', '--help'], { encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' } });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /--priority +Priority \(1-5\) from the instance's priority lookup; writes impact and urgency/);
+    assert.match(result.stdout, /--priority +Priority such as 1, from the instance's priority lookup; writes impact and\s+urgency/);
   });
 });

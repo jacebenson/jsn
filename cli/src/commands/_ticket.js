@@ -6,12 +6,12 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
-import { resolveSysId } from '../resolve-record.js';
+import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
-import { refuseDirectPriority, applyPriority, checkStoredPriority } from '../priority-lookup.js';
+import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
 
-const priorityHelp = 'Priority (1-5) from the instance\'s priority lookup; writes impact and urgency';
+const priorityHelp = 'Priority such as 1, from the instance\'s priority lookup; writes impact and urgency';
 
 export function buildTicketCommands(table, displayName, alias, defaultColumns, stateMap, iconFn, wrap, opts = {}) {
   // Ticket-style CRUD: list/show are reads; create/update/delete mutate.
@@ -183,7 +183,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.description) recordData.short_description = argv.description;
-            if (opts.priorityLookup) refuseDirectPriority(recordData, table);
+            if (opts.priorityLookup) checkPriorityInput(recordData, table, argv.priority);
             else if (argv.priority) recordData.priority = argv.priority;
             if (!recordData.short_description) {
               throw new Error('short_description is required (use --description, -f short_description=..., or --data)');
@@ -214,10 +214,10 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const number = argv.number;
             const priority = opts.priorityLookup ? argv.priority : undefined;
             const recordData = buildRecordPayload(argv, { required: priority === undefined });
-            if (opts.priorityLookup) refuseDirectPriority(recordData, table);
-            const lookup = priority !== undefined ? await applyPriority(app.sdk, priority, recordData) : null;
-            const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName });
-            const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
+            if (opts.priorityLookup) checkPriorityInput(recordData, table, priority);
+            const current = await resolveRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName, fields: priority === undefined ? ['sys_id'] : ['sys_id', 'impact', 'urgency'] });
+            const lookup = priority !== undefined ? await applyPriority(app.sdk, priority, recordData, current) : null;
+            const updated = await updateRecord(app.sdk, { table, record: current, data: recordData });
             invalidateAfterMutation(app, table);
             const summary = `Updated ${displayName} ${number}`;
             if (lookup) checkStoredPriority(updated, lookup, summary);
