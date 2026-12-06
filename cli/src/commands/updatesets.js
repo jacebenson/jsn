@@ -10,7 +10,6 @@ import { resolveRuntimePreferences, renderUpdateSetName, currentTestingGuidance 
 import { FormatAuto } from '../output.js';
 import { getCurrentApplication, getCurrentUpdateSet, readEffectiveUpdateSet, requireCurrentUserSysId, setCurrentApplication, setCurrentUpdateSet } from '../context.js';
 import { errAPI, errUsage, errConfirmationRequired } from '../errors.js';
-import { createRecord } from '../records-engine.js';
 import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS } from '../update-set-apply.js';
@@ -1393,12 +1392,12 @@ export function updateSetsCmd(wrap) {
               const userSysID = await requireCurrentUserSysId(app.sdk);
               await setCurrentApplication(app.sdk, userSysID, scopeSysID);
             }
-            const record = await createRecord(app.sdk, { table: 'sys_update_set', data: {
+            const record = await app.sdk.create('sys_update_set', {
               name,
               description: argv.description || name,
               state: 'in progress',
               ...(scopeSysID ? { application: scopeSysID } : {}),
-            } });
+            });
 
             // Auto-set as current update set
             const sysID = record?.sys_id?.value || record?.sys_id;

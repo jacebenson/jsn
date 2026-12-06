@@ -2,7 +2,6 @@ import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExac
 import { deferredFamilyDefinition } from '../command-families.js';
 import { requireCurrentUserSysId, setCurrentApplication } from '../context.js';
 import { unwrapSysId } from '../resolve-record.js';
-import { createRecord } from '../records-engine.js';
 
 /**
  * Resolve a scope identifier to a single sys_scope record.
@@ -208,11 +207,11 @@ export function scopesCmd(wrap) {
             if (existing.length > 0) {
               throw new Error(`Scope '${scope}' already exists. Use a different name or --scope flag.`);
             }
-            const record = await createRecord(app.sdk, { table: 'sys_scope', data: {
+            const record = await app.sdk.create('sys_scope', {
               name: argv.name,
               scope,
               short_description: argv.name,
-            } });
+            });
             app.ok(record, {
               summary: `Created scope: ${scope}`,
               breadcrumbs: [{
