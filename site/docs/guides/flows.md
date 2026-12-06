@@ -20,9 +20,9 @@ jsn flows publish "My Flow"
 jsn flows clone "Source Flow" --name "New Flow"
 ```
 
-`publish` and `clone` ask first in a terminal; with no terminal, add `--force` once the change is approved.
+`executions` matches the flow name recorded on each run; when names repeat or a flow was renamed, filter on `--query "flow=<flow sys_id>"`. `publish` and `clone` ask first in a terminal. With no terminal, add `--force` once the change is approved, and name the selected scope and update set with `--expect-scope` and `--expect-update-set`.
 
-Use `jsn actions` to inspect Flow Designer actions and `jsn flows subflows create` to create a subflow.
+Use `jsn actions` to inspect Flow Designer actions; `jsn flows show` also inspects subflows.
 
 ## Flow definition search
 

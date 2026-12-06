@@ -59,7 +59,7 @@ jsn cataloguipolicies show "When Is email active is True"
 
 - **Output:** `--json` for machine-readable output, `--fields a,b,c` to limit columns, `--get data.sys_id` to extract a single value. See [Output formats](/docs/output/).
 - **Profiles:** `-p <profile>` targets a specific instance profile.
-- **Safety:** Confirmation differs by command (`--execute`, `--force`, `--yes` or a `--confirm` token); each command's `--help` names its own. Read-only profiles block all writes. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
+- **Safety:** Confirmation differs by command (`--execute`, `--force`, `--yes` or a `--confirm` token). Read-only profiles block all writes. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
 
 ### Guides
 

@@ -31,7 +31,7 @@ jsn updatesets export "My Feature" --out my-feature.xml
 
 # Import and preview on target profile
 jsn -p test updatesets import my-feature.xml --yes
-jsn -p test updatesets preview "My Feature"
+jsn -p test updatesets preview "My Feature" --yes
 
 # Commit after reviewing preview results
 jsn -p test updatesets commit "My Feature" --yes

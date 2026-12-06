@@ -10,7 +10,7 @@ Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_
 
 ## Preview before writing
 
-Writes do not share one preview or confirmation flag; each command's `--help` names its own. `records bulk` previews until you pass `--execute`:
+Writes do not share one preview or confirmation flag. `records bulk` previews until you pass `--execute`:
 
 ```bash
 # Preview only (writes nothing)
