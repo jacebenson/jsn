@@ -8,10 +8,10 @@ Author, build, validate, and install source-controlled ServiceNow application pr
 
 ```bash
 # Initialize a new app project
-jsn app init --dir ./my-app
+jsn app init --dir ./my-app --name "My App" --scope x_myco_app --sys-id <sys_id>
 
 # Or pull an existing application from your instance
-jsn app pull --scope x_myco_app --dir ./my-app
+jsn app pull x_myco_app --dir ./my-app
 ```
 
 A project contains `app.yaml` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
@@ -98,7 +98,7 @@ Rows on tables that do not extend `sys_metadata` are automatically wrapped as `s
 jsn app build --dir ./my-app --out ./my-app.xml
 
 # Remove a record from the project (writes a tombstone)
-jsn app remove --dir ./my-app --target sys_script/my_rule
+jsn app remove sys_script/my_rule --dir ./my-app
 ```
 
 ## Four rules for clean installs

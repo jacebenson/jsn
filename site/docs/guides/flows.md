@@ -10,17 +10,19 @@ Search, inspect, create, clone, and publish Flow Designer flows—and inspect le
 # List and inspect flows
 jsn flows list --query "active=true"
 jsn flows show "My Flow"
-jsn flows executions "My Flow" --limit 10
+jsn flows executions --query "name=My Flow" --limit 10
 
-# Create or publish a flow (previews without --yes)
-jsn flows create --manifest flow.json --yes
-jsn flows publish "My Flow" --yes
+# Create a draft flow, then publish it
+jsn flows create --data-file flow.json
+jsn flows publish "My Flow"
 
 # Clone an inactive Draft flow
-jsn flows clone "Source Flow" --name "New Flow" --yes
+jsn flows clone "Source Flow" --name "New Flow"
 ```
 
-Use `jsn flowactions` and `jsn subflows` to inspect Flow Designer actions and subflows.
+`publish` and `clone` ask first in a terminal; with no terminal, add `--force` once the change is approved.
+
+Use `jsn actions` to inspect Flow Designer actions and `jsn flows subflows create` to create a subflow.
 
 ## Flow definition search
 
@@ -38,7 +40,7 @@ Results are cached per profile and respect your ServiceNow user's read permissio
 When a flow does not trigger as expected:
 
 1. Check `jsn flows show "<name>"` to confirm `active=true`, `status=published`, and the trigger table/condition.
-2. Check `jsn flows executions "<name>" --limit 10` for recent runs and error states.
+2. Check `jsn flows executions --query "name=<name>" --limit 10` for recent runs and error states.
 3. Check the flow's `sys_scope` and whether the triggering record actually matched the trigger condition.
 
 ## Legacy Workflow Editor (read-only)
