@@ -162,7 +162,8 @@ describe('Users command', () => {
     });
 
     for (const [identifier, expectedError, expectedCalls] of [
-      ['ghost', { code: 'not_found', message: 'User not found: ghost' }, ['list', 'list', 'list', 'list']],
+      // A read tries user_name, sys_id, then sys_id prefix and suffix; a write stops after the two exact lookups.
+      ['ghost', { code: 'not_found', message: 'User not found: ghost' }, name === 'show' ? ['list', 'list', 'list', 'list'] : ['list', 'list']],
       ['x^OR1=1', /Unsafe identifier/, []],
     ]) {
       it(`${name} rejects ${identifier === 'ghost' ? 'not-found' : 'unsafe'} identifiers without mutating`, async () => {

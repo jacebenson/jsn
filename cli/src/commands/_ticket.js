@@ -217,7 +217,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const priority = opts.priorityLookup ? argv.priority : undefined;
             const recordData = buildRecordPayload(argv, { required: priority === undefined });
             if (opts.priorityLookup) checkPriorityInput(recordData, table, priority);
-            const current = await resolveRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName, fields: priority === undefined ? ['sys_id'] : ['sys_id', 'impact', 'urgency'] });
+            const current = await resolveRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName, fields: priority === undefined ? ['sys_id'] : ['sys_id', 'impact', 'urgency'], partial: false });
             const lookup = priority !== undefined ? await applyPriority(app.sdk, priority, recordData, current) : null;
             const updated = await updateRecord(app.sdk, { table, record: current, data: recordData });
             invalidateAfterMutation(app, table);
@@ -239,7 +239,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
           handler: wrap(async (argv, app) => {
             const number = argv.number;
             await confirmDelete(app, argv, `Delete ${displayName} ${number}`);
-            const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName });
+            const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName, partial: false });
             await deleteRecord(app.sdk, { table, record: { sys_id: sysID } });
             invalidateAfterMutation(app, table);
             app.ok({ number, message: `${displayName.charAt(0).toUpperCase() + displayName.slice(1)} deleted` }, {

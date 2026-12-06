@@ -187,7 +187,7 @@ async function removeRowHint(app, argv, lookup) {
   const [name, { removeRow } = {}] = [...collectCapabilities()].find(([, caps]) => caps.removeRow && caps.queryTable === argv.table) || [];
   if (!name) return '';
   const only = Object.entries(removeRow.only || {});
-  const row = await getRecord(app.sdk, { ...lookup, displayValues: 'raw', fields: [...removeRow.flags, ...only.map(([field]) => field)] }).catch(() => null);
+  const row = await getRecord(app.sdk, { ...lookup, partial: false, displayValues: 'raw', fields: [...removeRow.flags, ...only.map(([field]) => field)] }).catch(() => null);
   const values = removeRow.flags.map(flag => getStringField(row, flag));
   if (!values.every(isSysId) || only.some(([field, value]) => getStringField(row, field) !== value)) return '';
   const cmd = buildRerunCommand(argv, { rerun: [name, removeRow.subcommand, ...removeRow.flags.flatMap((flag, i) => [`--${flag}`, values[i]])] });
@@ -547,7 +547,7 @@ export function recordsCmd(wrap) {
           describe: 'Update an existing record',
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
-            .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
+            .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
             .option('data', { type: 'string', describe: 'JSON fields' })
@@ -566,7 +566,7 @@ export function recordsCmd(wrap) {
             }
             await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
             const lookup = recordLookup(argv);
-            const resolved = await getRecord(app.sdk, lookup);
+            const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
               const sysID = unwrapSysId(resolved);
@@ -589,7 +589,7 @@ export function recordsCmd(wrap) {
           describe: 'Delete a record',
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
-            .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
+            .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
@@ -599,7 +599,7 @@ export function recordsCmd(wrap) {
               if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
               throw error;
             });
-            const sysID = await deleteRecord(app.sdk, lookup);
+            const sysID = await deleteRecord(app.sdk, { ...lookup, partial: false });
             invalidateAfterMutation(app, argv.table);
             app.ok({ message: 'Record deleted', table: argv.table, sys_id: sysID }, { summary: `Deleted record from ${argv.table}` });
           }),

@@ -29,7 +29,7 @@ export function catalogCmd(wrap) {
             if (argv.variables) {
               let varsObj;
               try { varsObj = JSON.parse(argv.variables); } catch { throw new Error('--variables must be valid JSON'); }
-              const itemSysID = await resolveSysId(app.sdk, { table: 'sc_cat_item', identifier: argv.name, matchField: 'name', resource: 'Catalog item' });
+              const itemSysID = await resolveSysId(app.sdk, { table: 'sc_cat_item', identifier: argv.name, matchField: 'name', resource: 'Catalog item', partial: false });
               const endpoint = `${app.sdk.baseURL}/api/sn_sc/servicecatalog/items/${itemSysID}/submit_producer`;
               const result = await app.sdk.request(endpoint, { method: 'POST', body: JSON.stringify({ variables: varsObj }) });
               const { sys_id: recordID, number, table } = result?.result || {};
