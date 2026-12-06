@@ -50,6 +50,8 @@ Inspect the bundled skill with `jsn skill show`, then use `jsn skill install` to
 
 ## Development and contributing
 
+Contributions are PR-gated. See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, setup, test commands, and the review and release policy.
+
 ```sh
 npm --prefix cli ci
 npm test
