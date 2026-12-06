@@ -4,6 +4,7 @@ import { detailCount } from './_detail-count.js';
 import { enrichEssentialRecords } from '../essential-records.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
+import { createRecord, updateRecord } from '../records-engine.js';
 
 const FLAGS = ['name', 'manager', 'description', 'email'];
 
@@ -115,7 +116,7 @@ export function groupsCmd(wrap) {
             if (!recordData.name) {
               throw new Error('name is required (use --name or --data)');
             }
-            const record = await app.sdk.create('sys_user_group', recordData);
+            const record = await createRecord(app.sdk, { table: 'sys_user_group', data: recordData });
             app.ok(record, {
               summary: `Created group ${getStringField(record, 'name')}`,
               breadcrumbs: [
@@ -156,7 +157,7 @@ export function groupsCmd(wrap) {
             const sysID = getStringField(records[0], 'sys_id');
             // The manager reference takes a raw sys_id; a user_name is looked up exactly and two matches are refused.
             if (argv.manager) recordData.manager = await resolveSysId(app.sdk, { table: 'sys_user', identifier: argv.manager, matchField: 'user_name', resource: 'User', partial: false });
-            const updated = await app.sdk.update('sys_user_group', sysID, recordData);
+            const updated = await updateRecord(app.sdk, { table: 'sys_user_group', record: { sys_id: sysID }, data: recordData });
             // A field write ACL skips a field and still answers 200, so the named flags must read back as written.
             const unapplied = FLAGS.filter(flag => argv[flag] !== undefined && (!updated || getStringField(updated, flag) !== String(recordData[flag])));
             if (unapplied.length) {

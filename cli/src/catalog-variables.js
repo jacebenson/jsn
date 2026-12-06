@@ -1,7 +1,7 @@
 import { resolveRecord } from './resolve-record.js';
 import { TYPE_NAMES, LAYOUT_CODES } from './commands/catalog/enrich.js';
 import { ITEM_OPTION_TYPE_NAMES } from './helpers.js';
-import { CodeEmptyResult, errUsage } from './errors.js';
+import { errUsage } from './errors.js';
 
 const fields = {
   item_option_new: 'sys_id,name,question_text,type,order,mandatory,active,reference,use_reference_qualifier,reference_qual,reference_qual_condition,dynamic_ref_qual,list_table,lookup_table,choice_table,choice_field,cat_item,variable_set',
@@ -195,8 +195,7 @@ export async function addCatalogVariable(sdk, { item, name, type, label, mandato
     return { ...base, dry_run: false, variable: null, failed, mismatches: [], verified: false };
   }
   for (const entry of choices) {
-    // A choice that came back empty is judged by the read-back below.
-    try { await sdk.create('question_choice', { question: id, ...entry }); } catch (error) { if (error.code !== CodeEmptyResult) failed.push({ choice: entry.value, error: error.message || String(error) }); }
+    try { await sdk.create('question_choice', { question: id, ...entry }); } catch (error) { failed.push({ choice: entry.value, error: error.message || String(error) }); }
   }
   let row, choiceRows;
   try {

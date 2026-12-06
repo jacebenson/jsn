@@ -92,3 +92,18 @@ test('a 204 delete stays a success, and a create that returns its record is unch
     assert.equal(JSON.parse(created.stdout).data.sys_id, 'c'.repeat(32));
   });
 });
+
+// scopes create and updatesets create use the same createRecord; their customization guard needs more instance than this.
+test('every command that prints the record it wrote refuses an empty reply', async () => {
+  await withInstance(() => [202, ''], async run => {
+    for (const args of [['tickets', 'create', '-f', 'short_description=x'], ['tickets', 'update', 'INC0010001', '-f', 'short_description=y'],
+      ['incidents', 'update', 'INC0010001', '-f', 'short_description=y', '--force'], ['groups', 'create', '--name', 'snb-x'], ['groups', 'update', 'snb-x', '--description', 'y'],
+      ['users', 'create', '--username', 'snb.x'], ['users', 'update', 'snb.x', '-f', 'title=y']]) {
+      const result = await run([...args, '--yes', '--force', '--json']);
+      assert.equal(result.code, 1, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
+      const out = JSON.parse(result.stdout);
+      assert.equal(out.code, 'empty_result', `${args.join(' ')}: ${result.stdout}`);
+      assert.equal(out.ok, false);
+    }
+  });
+});

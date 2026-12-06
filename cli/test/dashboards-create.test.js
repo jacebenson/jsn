@@ -12,6 +12,8 @@ import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-c
 import { dashboardsCmd } from '../src/commands/dashboards.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { errAPI } from '../src/errors.js';
+import { addWidget, widgetProps } from '../src/dashboards-write.js';
+import { SDKClient } from '../src/sdk.js';
 import { makeApp } from './support/app-test-helpers.js';
 import { captureCommands, findHandler, wrapHandler } from './support/command-test-helpers.js';
 
@@ -152,4 +154,25 @@ test('real CLI: a read-only profile refuses create, preview included, before any
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('add-widget whose layout update comes back empty is judged by its read-back', async () => {
+  const f = fixture();
+  f.rows.par_dashboard.push({ sys_id: id(21), name: 'Service desk', active: 'true' });
+  f.rows.par_dashboard_tab.push({ sys_id: id(23), dashboard: id(21), name: 'Open work', canvas: id(24), order: '100' });
+  f.rows.par_dashboard_canvas.push({ sys_id: id(24), dashboard: id(21), layout: '[]' });
+  // The real client's update, with the instance landing the write and answering with no body.
+  const sdk = new SDKClient('https://dev00000.service-now.com', { getAuthHeader: () => 'Basic x' });
+  Object.assign(sdk, { listStrict: f.app.sdk.listStrict, create: f.app.sdk.create });
+  sdk.request = async (endpoint, { method, body }) => {
+    const [table, sysId] = new URL(endpoint).pathname.split('/').slice(-2);
+    f.calls.push([method, table, sysId]);
+    Object.assign(f.rows[table].find(row => row.sys_id === sysId), JSON.parse(body));
+    return null;
+  };
+  const props = widgetProps('score', { table: 'incident', filter: 'active=true', title: 'P1', metric: 'COUNT' });
+  const plan = { dashboard: { sys_id: id(21) }, tab: { name: 'Open work' }, canvas: id(24), layout: [], kind: 'score', component: id(9), title: 'P1', props, x: 0, y: 0, w: 12, h: 8 };
+  const result = await addWidget(sdk, plan);
+  assert.equal(result.widget.canvas_id, id(24));
+  assert.deepEqual(f.calls.filter(call => call[0] === 'PUT').map(call => call[1]), ['par_dashboard_canvas']);
 });

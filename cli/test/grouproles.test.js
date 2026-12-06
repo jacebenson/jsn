@@ -4,7 +4,6 @@ import { groupRolesCmd } from '../src/commands/grouproles.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { makeApp } from './support/app-test-helpers.js';
 import { captureCommands, findHandler, wrapHandler } from './support/command-test-helpers.js';
-import { errNoRecord } from '../src/errors.js';
 
 const add = findHandler(captureCommands(groupRolesCmd(wrapHandler)), 'add');
 const id = c => c.repeat(32);
@@ -33,7 +32,7 @@ function fixture({ groups = 1, granted = false, reply = 'row', persists = true, 
       if (table === 'sys_user_grmember') return members.map(([user, group]) => ({ user, group }));
       return [];
     },
-    create: async (table, data) => { calls.push(['create', table, data]); created = true; if (!reply) throw errNoRecord(`the create on ${table}`); return { sys_id: id('8'), group: field(GROUP), role: field(ROLE) }; },
+    create: async (table, data) => { calls.push(['create', table, data]); created = true; return reply && { sys_id: id('8'), group: field(GROUP), role: field(ROLE) }; },
   };
   return { calls, app: makeApp({ sdk }) };
 }

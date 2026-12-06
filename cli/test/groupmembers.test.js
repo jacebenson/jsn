@@ -13,7 +13,6 @@ import { groupMembersCmd } from '../src/commands/groupmembers.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { makeApp } from './support/app-test-helpers.js';
 import { captureCommands, findHandler, wrapHandler } from './support/command-test-helpers.js';
-import { errNoRecord } from '../src/errors.js';
 
 const commands = captureCommands(groupMembersCmd(wrapHandler));
 const [add, remove] = ['add', 'remove'].map(name => findHandler(commands, name));
@@ -48,8 +47,7 @@ function fixture(rows = [], { createError = {}, deleteError = {}, keepDeleted = 
       calls.push(['create', table, data]);
       if (createError[data.user]) throw createError[data.user];
       if (!dropCreated) state.push(member(String(state.length + 100).padStart(32, 'c'), data.user));
-      if (dropCreated) throw errNoRecord(`the create on ${table}`);
-      return { sys_id: 'x' };
+      return dropCreated ? null : { sys_id: 'x' };
     },
     delete: async (table, rowId) => {
       calls.push(['delete', table, rowId]);

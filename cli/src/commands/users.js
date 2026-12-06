@@ -5,6 +5,7 @@ import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-role
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
 import { basicAuthReport, formatBasicAuthReport } from '../basic-auth-report.js';
 import { errUsage } from '../errors.js';
+import { createRecord, updateRecord } from '../records-engine.js';
 
 export function usersCmd(wrap) {
   return {
@@ -157,7 +158,7 @@ export function usersCmd(wrap) {
             if (!recordData.user_name) {
               throw new Error('user_name is required (use --username or --data)');
             }
-            const record = await app.sdk.create('sys_user', recordData);
+            const record = await createRecord(app.sdk, { table: 'sys_user', data: recordData });
             app.ok(record, {
               summary: `Created user ${getStringField(record, 'user_name')}`,
               breadcrumbs: [
@@ -178,7 +179,7 @@ export function usersCmd(wrap) {
             const id = argv.identifier;
             const recordData = buildRecordPayload(argv);
             const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User' });
-            const updated = await app.sdk.update('sys_user', sysID, recordData);
+            const updated = await updateRecord(app.sdk, { table: 'sys_user', record: { sys_id: sysID }, data: recordData });
             app.ok(updated, {
               summary: `Updated user ${id}`,
               breadcrumbs: [

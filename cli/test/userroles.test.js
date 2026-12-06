@@ -9,7 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
-import { errNoRecord } from '../src/errors.js';
 import { userRolesCmd } from '../src/commands/userroles.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { makeApp } from './support/app-test-helpers.js';
@@ -47,10 +46,10 @@ function fixture(rows = [], { createError = {}, deleteError = {}, keepDeleted = 
     create: async (table, data) => {
       calls.push(['create', table, data]);
       if (createError[data.user]) throw createError[data.user];
-      if (raced.includes(data.user)) { state.push(grant(id('9'), data.user, false)); throw errNoRecord(`the create on ${table}`); } // another grant landed first; the platform aborts ours silently
+      if (raced.includes(data.user)) { state.push(grant(id('9'), data.user, false)); return null; } // another grant landed first; the platform aborts ours silently
       // Some instances answer a create with the record they sent, without a sys_id.
       if (replyNoId.includes(data.user)) { state.push(grant(id('8'), data.user, false)); return { user: data.user, role: data.role }; }
-      if (silent.includes(data.user)) throw errNoRecord(`the create on ${table}`);
+      if (silent.includes(data.user)) return null;
       if (!dropCreated) state.push(grant(String(state.length + 100).padStart(32, 'c'), data.user, false));
       return { sys_id: 'x' };
     },

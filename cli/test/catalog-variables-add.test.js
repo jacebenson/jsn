@@ -15,7 +15,6 @@ import { operationOf } from '../src/capabilities.js';
 import { captureCommands, findCommand, wrapHandler } from './support/command-test-helpers.js';
 import { makeApp } from './support/app-test-helpers.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
-import { errNoRecord } from '../src/errors.js';
 
 const id = n => n.toString(16).padStart(32, '0');
 const field = (value, display = value) => ({ value, display_value: display });
@@ -153,7 +152,7 @@ test('a write that cannot be confirmed, a failed choice or a read-back mismatch 
   // A choice whose create came back empty is judged by the read-back, so one that landed is confirmed.
   const quiet = fixtureSdk();
   const store = quiet.create;
-  quiet.create = async (table, body) => { const row = await store(table, body); if (table === 'question_choice' && body.value === 'l') throw errNoRecord(`the create on ${table}`); return row; };
+  quiet.create = async (table, body) => { const row = await store(table, body); return table === 'question_choice' && body.value === 'l' ? null : row; };
   const landed = await addCatalogVariable(quiet, spec({ yes: true }));
   assert.deepEqual([landed.verified, landed.failed, landed.mismatches], [true, [], []]);
   const drift = fixtureSdk();

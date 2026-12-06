@@ -1,4 +1,4 @@
-import { CodeEmptyResult, errUsage } from './errors.js';
+import { errUsage } from './errors.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 
@@ -67,7 +67,7 @@ export async function addGroupRole(sdk, { group, role, yes = false }) {
   const r = await resolveTarget(sdk, 'sys_user_role', role, 'Role');
   if ((await readGrant(sdk, g, r)).length > 0) throw new Error(`Role ${role} is already assigned to group ${group}`);
   if (yes) {
-    const record = await sdk.create('sys_group_has_role', { group: g.sys_id, role: r.sys_id }).catch(error => { if (error.code === CodeEmptyResult) return null; throw error; });
+    const record = await sdk.create('sys_group_has_role', { group: g.sys_id, role: r.sys_id });
     // The read-back decides: a create that returned nothing counts only if its row is there.
     return { dry_run: false, group: g, role: r, record, verified: (await readGrant(sdk, g, r)).length > 0 };
   }
