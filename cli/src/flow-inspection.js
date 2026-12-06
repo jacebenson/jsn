@@ -748,7 +748,7 @@ async function formatSubFlowStep(stepNum, pad, subFlow, ctx) {
 
   ctx.visited.add(subflowSysId);
   try {
-    const subInspection = normalizeInspection(await ctx.sdk.inspectFlow(subflowSysId));
+    const subInspection = normalizeInspection(await ctx.sdk.inspectFlow(subflowSysId, { stepsOnly: true }));
     const subCtx = { ...ctx, depth: depth - 1 };
     const subLines = await formatFlowStructure(subInspection, subCtx);
     if (subLines.length === 0) {
