@@ -1,7 +1,7 @@
 // `scheduledjobs health` and `scheduledjobs why <job>`: read-only scheduler
 // diagnosis over sys_trigger. The profile's other verbs stay CRUD on sysauto_script.
 
-import { readSchedulerHealth, explainScheduledJob, formatSchedulerHealth, formatScheduledJobWhy, OVERDUE_MINUTES } from '../scheduled-job-health.js';
+import { readSchedulerHealth, explainScheduledJob, formatSchedulerHealth, formatScheduledJobWhy, OVERDUE_MINUTES, LONG_SCAN_TIMEOUT } from '../scheduled-job-health.js';
 import { FormatAuto, FormatStyled } from '../output.js';
 
 const READ_ONLY = 'This reads only, with GET requests, and never runs, recovers or changes a job.';
@@ -12,6 +12,7 @@ const HEALTH_EPILOGUE = [
   'Erroring: state Error or Permanent Error, or a recorded error count.',
   'Dead node: a parent trigger pinned to a node that sys_cluster_state does not show online. The scheduled jobs dashboard counts only missing nodes as stuck; an offline node is flagged here too.',
   'Inactive user: active jobs whose Run as user is inactive. Long runs: scheduler rows in syslog_transaction over 3,600,000 ms in the last 7 days.',
+  `The long-run scan waits at most ${LONG_SCAN_TIMEOUT / 1000}s (less when --timeout is shorter), then is cancelled on the instance; the other checks are still shown, the long-run check is marked not read, and the command exits 1.`,
 ].join('\n');
 const WHY_EPILOGUE = [
   READ_ONLY,
@@ -43,8 +44,9 @@ export function withScheduledJobHealth(command, wrap) {
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await readSchedulerHealth(app.sdk, { limit: argv.limit });
+        if (data.partial) process.exitCode = 1;
         app.ok(view(app, data, formatSchedulerHealth), {
-          summary: `Scheduler health: ${data.flagged} flagged (${data.overdue.items.length} overdue, ${data.erroring.items.length} erroring, ${data.dead_node.items.length} on a dead node, ${data.inactive_run_as.items.length} inactive Run as, ${data.long_running.items.length} over an hour)`,
+          summary: `Scheduler health: ${data.flagged} flagged (${data.overdue.items.length} overdue, ${data.erroring.items.length} erroring, ${data.dead_node.items.length} on a dead node, ${data.inactive_run_as.items.length} inactive Run as, ${data.long_running.items ? `${data.long_running.items.length} over an hour` : 'runs over an hour not read (timed out)'})`,
           breadcrumbs: [{ action: 'show', cmd: 'jsn scheduledjobs why "<name>"', description: 'Explain why one job did not run' }],
         });
       }),

@@ -960,6 +960,14 @@ that marks it truncated:
 - **Long runs**: `syslog_transaction` scheduler rows over 3,600,000 ms in the
   last 7 days.
 
+The long-run scan is the slow one: on dev485581 `syslog_transaction` held
+277,989 rows for 7 days and the scan took 10 to 19 s of a 12 to 23 s run. It
+waits at most 20 s, or less when `--timeout` is shorter, the limit `records
+references` gives a wide count. When it passes, jsn sends
+`cancel_my_transaction.do` in its UI session and still reports the five
+lists that finished; the long-run list has `items: null` and a `not_read`
+reason, never an empty list, and the result is marked `partial` and exits 1.
+
 An empty `sys_cluster_state` read is refused before any trigger is read: it is
 an ACL-filtered read, and judging nodes from it would call every pinned job dead.
 
