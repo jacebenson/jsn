@@ -96,30 +96,29 @@ async function withCli(test) {
   }
 }
 
-const notPersisted = (table, id, action, lines) => [
-  ...lines.map(([field, sent, got]) => `⚠ field "${field}" was not persisted (sent: "${sent}", got: "${got}")`),
-  `⚠ ${table}: the Table API does not write ${lines.length} of these field(s). ${action === 'create' ? 'Repair this record with' : 'Retry with'}: jsn records update --table ${table} --sys-id ${id} --write-mode metadata (the write goes through the instance's XML import; no eval).`,
-  '',
-].join('\n');
+const fieldLines = lines => lines.map(([field, sent, got]) => `⚠ field "${field}" was not persisted (sent: "${sent}", got: "${got}")\n`).join('');
+// records and table families also offer the XML import; ticket, user and group writes are operational data and do not.
+const notPersisted = (table, id, action, lines) => fieldLines(lines)
+  + `⚠ ${table}: the Table API does not write ${lines.length} of these field(s). ${action === 'create' ? 'Repair this record with' : 'Retry with'}: jsn records update --table ${table} --sys-id ${id} --write-mode metadata (the write goes through the instance's XML import; no eval).\n`;
 
 describe('ticket, user and group writes check what the instance stored', () => {
-  it('a ticket update the instance answers with a dropped and a kept field warns exactly as records update does', () => withCli(async (run) => {
+  it('a ticket update the instance answers with a dropped and a kept field warns with the lines records update prints', () => withCli(async (run) => {
     const payload = ['-f', 'asigned_to=beth.anglin', '-f', 'state=Fixed'];
     const ticket = await run(['incidents', 'update', 'INC0010001', ...payload]);
     const records = await run(['records', 'update', '--table', 'incident', '--sys-id', INC, ...payload]);
-    assert.equal(ticket.stderr, notPersisted('incident', INC, 'update', [['asigned_to', 'beth.anglin', ''], ['state', 'Fixed', '2']]));
+    const lines = [['asigned_to', 'beth.anglin', ''], ['state', 'Fixed', '2']];
+    assert.equal(ticket.stderr, fieldLines(lines));
     // records update also names a column the table does not have, when it can read the dictionary.
-    assert.ok(records.stderr.endsWith(ticket.stderr), records.stderr);
+    assert.ok(records.stderr.endsWith(notPersisted('incident', INC, 'update', lines)), records.stderr);
     assert.equal(ticket.code, 0);
     assert.deepEqual(Object.keys(ticket.json), ['ok', 'data']);
     assert.deepEqual(ticket.json.data, records.json.data);
     assert.deepEqual(ticket.calls.filter(call => call.method !== 'GET').length, 1);
   }));
 
-  it('a ticket create names the repair of the record it made', () => withCli(async (run, fake) => {
+  it('a ticket create warns on a field the new record did not keep', () => withCli(async (run) => {
     const result = await run(['incidents', 'create', '--description', 'VPN down', '-f', 'state=Fixed']);
-    const made = fake.db.incident.at(-1).sys_id;
-    assert.equal(result.stderr, notPersisted('incident', made, 'create', [['state', 'Fixed', '1']]));
+    assert.equal(result.stderr, fieldLines([['state', 'Fixed', '1']]));
     assert.equal(result.code, 0);
     assert.equal(result.json.data.number, 'INC0010002');
   }));
@@ -152,13 +151,14 @@ describe('ticket, user and group writes check what the instance stored', () => {
 
   it('a user update, a user create and a group create the instance answers with an empty reference warn', () => withCli(async (run, fake) => {
     const update = await run(['users', 'update', 'abel.tuter', '-f', 'manager=Nobody Atall']);
-    assert.equal(update.stderr, notPersisted('sys_user', ABEL, 'update', [['manager', 'Nobody Atall', '']]));
+    assert.equal(update.stderr, fieldLines([['manager', 'Nobody Atall', '']]));
     assert.equal(update.code, 0);
     assert.equal(update.json.data.user_name, 'abel.tuter');
     const user = await run(['users', 'create', '--username', 'new.user', '-f', 'manager=Nobody Atall']);
-    assert.equal(user.stderr, notPersisted('sys_user', fake.db.sys_user.at(-1).sys_id, 'create', [['manager', 'Nobody Atall', '']]));
+    assert.equal(user.stderr, fieldLines([['manager', 'Nobody Atall', '']]));
+    assert.equal(fake.db.sys_user.at(-1).user_name, 'new.user');
     const group = await run(['groups', 'create', '--name', 'Payroll', '--manager', 'Nobody Atall']);
-    assert.equal(group.stderr, notPersisted('sys_user_group', fake.db.sys_user_group.at(-1).sys_id, 'create', [['manager', 'Nobody Atall', '']]));
+    assert.equal(group.stderr, fieldLines([['manager', 'Nobody Atall', '']]));
     assert.equal(group.code, 0);
     const named = await run(['groups', 'create', '--name', 'Facilities', '--manager', 'Beth Anglin']);
     assert.equal(named.stderr, '');

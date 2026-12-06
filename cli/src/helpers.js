@@ -375,12 +375,14 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
 // The Table API answers 200 and drops a field it will not write; say so, and
 // name the path that does write it, instead of leaving a half-built record.
 // A create has already allocated an identity, so the repair is an update of
-// that record — repeating the create would leave two.
+// that record — repeating the create would leave two. Only a Table API caller
+// that passes writeMode 'table' offers the XML import, which skips business
+// rules: ticket, user and group writes are operational data.
 export function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId }) {
   for (const mismatch of mismatches) {
     process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
   }
-  if (mismatches.length && writeMode !== 'metadata') {
+  if (mismatches.length && writeMode === 'table') {
     const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
     process.stderr.write(`⚠ ${table}: the Table API does not write ${mismatches.length} of these field(s). `
       + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
