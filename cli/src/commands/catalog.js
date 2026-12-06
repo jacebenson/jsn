@@ -93,11 +93,11 @@ export function catalogCmd(wrap) {
           describe: 'List catalog items',
           builder: (y) => y
             .option('limit', { alias: 'l', type: 'number', default: 50 })
-            .option('category', { type: 'string' })
+            .option('category', { type: 'string', describe: 'Only items whose category title contains this text' })
             .option('query', { type: 'string', describe: 'Encoded query (e.g. active=true)' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            const query = argv.query || (argv.category ? `category.titleLIKE${argv.category}` : '');
+            const query = [argv.category && `category.titleLIKE${argv.category}`, argv.query].filter(Boolean).join('^');
 
             const picked = await interactiveList({
               app,
