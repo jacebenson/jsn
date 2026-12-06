@@ -15,7 +15,7 @@ jsn records get --table incident --sys-id 0123456789abcdef0123456789abcdef
 jsn records get --table incident --identifier INC0010001 --identifier-field number
 
 # Count matching records
-jsn records count --table incident --query "active=true"
+jsn records aggregate --table incident --query "active=true" --count
 ```
 
 `--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows.
@@ -43,10 +43,10 @@ Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloa
 ### Bulk updates
 
 ```bash
-jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --yes
+jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --execute
 ```
 
-Without `--yes`, `bulk` previews the matching count and changes without writing.
+Without `--execute`, `bulk` previews the matching count and changes without writing. `--execute` asks first; with no terminal, add `--force` once the write is approved.
 
 ## Watching a ServiceNow record
 

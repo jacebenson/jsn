@@ -36,30 +36,30 @@ jsn records watch --table incident --identifier INC0010001 --timeout 300 --json
 
 # Update sets & scripts
 jsn updatesets list --query "state=in progress"
-jsn updatesets use "My Feature"
+jsn updatesets set "My Feature"
 jsn eval --script "gs.info('hello')"
 jsn logs follow
 
 # Flows & catalog
 jsn flows list --query "active=true"
-jsn catalog list
+jsn catalogitems list
 jsn cataloguipolicies show "When Is email active is True"
 ```
 
 ### Command families
 
-- **Work & ITSM** — `incidents`, `changes`, `problems`, `tasks`, `requests`, `reqitems`, `sctasks`, `knowledge`, `cmdb`, `surveys`, `slas`
-- **Data** — `records` (`list`, `get`, `create`, `update`, `delete`, `count`, `bulk`, `watch`), `attachments` (`list`, `download`, `upload`), `diff record`, `tables`, `columns`, `includes`, `import` (`list`, `show`, `load`, `transform`, `runs`, `maps`), `logs` (`list`, `show`, `follow`), `snippets` (`save`, `run`), `users`, `groups`
-- **Development** — `updatesets`, `scripts`, `businessrules`, `scriptincludes`, `scriptactions`, `scheduledjobs`, `restmessages`, `restapis`, `eval`, `graphql`, `atf`, `app`
+- **Work & ITSM** — `incidents`, `changes`, `tasks`, `requests`, `knowledge`, `cmdb`, `slas`
+- **Data** — `records` (`list`, `get`, `create`, `update`, `delete`, `aggregate`, `bulk`, `watch`), `attachments` (`list`, `download`, `upload`), `diff record`, `tables`, `columns`, `includes`, `import` (`list`, `show`, `load`, `transform`, `runs`, `maps`), `logs` (`list`, `show`, `follow`), `snippets` (`save`, `run`), `users`, `groups`
+- **Development** — `updatesets`, `rules`, `scriptactions`, `scheduledjobs`, `restmessage`, `scrapi`, `eval`, `graphql`, `atf`, `app`
 - **User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `datapolicies`, `catalogscripts`, `cataloguipolicies`, `uiactions`, `workspaces`
-- **Catalog & Automation** — `catalog`, `catalogvars`, `flows`, `flowactions`, `subflows`, `notifications`, `events`
-- **Access & Platform** — `acls`, `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `instances`
+- **Catalog & Automation** — `catalogitems` (`list`, `show`, `variables`), `flows`, `actions`, `notifications`, `events`
+- **Access & Platform** — `acls`, `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `auth`
 
 ### Output, profiles & safety
 
 - **Output:** `--json` for machine-readable output, `--fields a,b,c` to limit columns, `--get data.sys_id` to extract a single value. See [Output formats](/docs/output/).
 - **Profiles:** `-p <profile>` targets a specific instance profile.
-- **Safety:** Destructive or high-impact mutations preview by default and require `--yes` to execute. Read-only profiles block all writes. A word beyond the arguments a command takes stops it before anything is sent to the instance, so quote a name that has spaces: `jsn groups show "Network CAB Managers"`. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
+- **Safety:** Destructive or high-impact mutations preview by default and require `--yes` to execute; other commands confirm differently (`--execute`, `--force` or a `--confirm` token). Read-only profiles block all writes. A word beyond the arguments a command takes stops it before anything is sent to the instance, so quote a name that has spaces: `jsn groups show "Network CAB Managers"`. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
 
 ### Guides
 

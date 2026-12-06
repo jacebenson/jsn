@@ -13,10 +13,10 @@ jsn updatesets show "My Feature"
 
 # Create and select an update set
 jsn updatesets create --name "My Feature" --scope global
-jsn updatesets use "My Feature"
+jsn updatesets set "My Feature"
 
-# Complete an update set (previews without --yes)
-jsn updatesets complete "My Feature" --yes
+# Complete an update set with completion notes
+jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 ```
 
 `create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; run it when the work is done.
@@ -32,8 +32,8 @@ Export, upload, preview, and commit an update set between instances:
 jsn updatesets export "My Feature" --out my-feature.xml
 
 # Import and preview on target profile
-jsn -p test updatesets import --file my-feature.xml --yes
-jsn -p test updatesets preview "My Feature"
+jsn -p test updatesets import my-feature.xml --yes
+jsn -p test updatesets preview "My Feature" --yes
 
 # Commit after reviewing preview results
 jsn -p test updatesets commit "My Feature" --yes
