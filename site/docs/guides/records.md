@@ -20,6 +20,8 @@ jsn records count --table incident --query "active=true"
 
 `--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows.
 
+Lists print date-times as display values in the signed-in user's time zone. When those are not UTC, the output carries a warning naming the offset (for example `UTC-08:00`); pass `--display-values raw` for the stored UTC values.
+
 ## Creating, updating, and deleting
 
 ```bash
@@ -29,8 +31,9 @@ jsn records create --table incident -f short_description="VPN down" -f urgency=2
 # Update a record
 jsn records update --table incident --sys-id 0123456789abcdef0123456789abcdef -f state=2
 
-# Delete a record (previews without --yes)
-jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --yes
+# Delete a record (asks first; with no terminal, refuses until your user approves --force).
+# On a group membership or direct role row, the refusal names groupmembers remove or userroles remove, which preview first.
+jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --force
 ```
 
 Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules).

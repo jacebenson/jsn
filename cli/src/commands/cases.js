@@ -8,7 +8,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { constrainQuery } from '../constrained-query.js';
 import { AppError, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
 import { buildQuerySuffix, formatCommandList, formatRecordForDisplay, getStringField, quoteShellArg, resolveFieldsParam } from '../helpers.js';
-import { getRecord, listRecords, recordListParams } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 
  // read-only: no mutating subcommands
@@ -100,6 +100,8 @@ async function listCases(app, argv, resolved, query) {
     throw caseReadError(resolved.table, error);
   }
   const displayRecords = fields && !argv.displayValues ? records.map(r => formatRecordForDisplay(r, columns)) : records;
+  const diagnostics = queryDiagnostics(verdict);
+  const warnings = [...zoneWarnings(records), ...(diagnostics.warnings || [])];
   const breadcrumbs = [
     { action: 'search', cmd: `jsn cases search "<text>"${argv.hr ? ' --hr' : ''}`, description: 'Search cases' },
   ];
@@ -118,7 +120,8 @@ async function listCases(app, argv, resolved, query) {
     records: displayRecords,
     pagination: { limit: argv.limit, offset: argv.offset, hasMore: records.length === argv.limit },
     context: { instance_url: app.getEffectiveInstance() },
-    ...queryDiagnostics(verdict),
+    ...diagnostics,
+    ...(warnings.length ? { warnings } : {}),
   }, { summary: `${records.length} ${resolved.table}(s)`, breadcrumbs });
 }
 

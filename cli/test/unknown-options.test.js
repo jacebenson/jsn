@@ -44,7 +44,7 @@ test('public executable refuses an undeclared option with zero requests', async 
   for (const [command, args, option, takes] of [
     ['incidents delete', 'INC0000001 --force --dry-run', '--dry-run', '<number>, --identifier-field, --force'],
     ['incidents create', '--description x --dry-run', '--dry-run', '--identifier-field, --description, --priority, --data, --data-file, --data-stdin, --field'],
-    ['incidents update', '-f state=2 --number INC0000001', '--number', '<number>, --identifier-field, --data, --data-file, --data-stdin, --field'],
+    ['incidents update', '-f state=2 --number INC0000001', '--number', '<number>, --identifier-field, --priority, --data, --data-file, --data-stdin, --field'],
     ['tables audit disable', 'x_case --yes --field state', '--field', '<table>, --yes'],
     ['groupmembers list', '--group x', '--group', '--query, --columns, --limit'],
     ['atf suites create', 'Smoke --limit 5', '--limit', '<name>, --test, --dry-run'],

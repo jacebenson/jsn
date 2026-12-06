@@ -29,6 +29,7 @@ jsn incidents create --help # exact flags for a subcommand
 # Tickets & records
 jsn incidents list --query "priority=1^active=true" --limit 20
 jsn incidents show INC0010001
+jsn incidents create -d "VPN down" --priority 2   # writes the impact and urgency that give priority 2
 jsn records list --table sys_user --query "active=true" --limit 20
 jsn records create --table incident -f short_description="VPN down" -f urgency=2
 jsn records watch --table incident --identifier INC0010001 --timeout 300 --json

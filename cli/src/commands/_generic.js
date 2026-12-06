@@ -1,11 +1,12 @@
-import { CodeNotFound } from '../errors.js';
+import fs from 'node:fs';
+import { CodeNotFound, errUsage } from '../errors.js';
 import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP } from '../helpers.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
 import { getCurrentUser, getCurrentApplication } from '../context.js';
@@ -115,13 +116,20 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     const warnings = opts.writeWarnings?.(record) || [];
     return warnings.length ? { meta: { warnings } } : {};
   };
-  // A named flag sets one field; one with a reference table takes a name or sys_id and writes the raw sys_id.
-  const fieldFlags = Object.entries(opts.fieldFlags || {});
-  const withFieldFlags = y => fieldFlags.reduce((y, [flag, { field: _field, reference: _reference, matchField: _matchField, ...spec }]) => y.option(flag, spec), y);
+  // A named flag sets one field; one with a reference table takes a name or sys_id and writes the raw sys_id,
+  // and a file flag reads the field from a file, byte for byte.
+  const fieldFlags = Object.entries({ ...(opts.scriptFile ? { 'script-file': { field: 'script', file: true, type: 'string', describe: 'Read the script from a file, byte for byte' } } : {}), ...opts.fieldFlags });
+  const withFieldFlags = y => fieldFlags.reduce((y, [flag, { field: _field, reference: _reference, matchField: _matchField, file: _file, ...spec }]) => y.option(flag, spec), y);
   const writePayload = async (argv, app) => {
     const data = buildRecordPayload(argv, { required: !fieldFlags.length });
-    for (const [flag, { field, reference, matchField = 'name' }] of fieldFlags) {
+    for (const [flag, { field, reference, matchField = 'name', file }] of fieldFlags) {
       if (argv[flag] === undefined) continue;
+      if (file && field in data) throw errUsage(`Give --${flag} or ${field} in -f/--data, not both. Nothing was written.`);
+      if (file) {
+        try { data[field] = fs.readFileSync(argv[flag], 'utf8'); }
+        catch (error) { throw errUsage(`--${flag}: cannot read ${argv[flag]} (${error.code || error.message}). Nothing was written.`); }
+        continue;
+      }
       data[field] = reference ? await resolveSysId(app.sdk, { table: reference, identifier: argv[flag], matchField, displayValue: 'false', partial: false, resource: reference }) : argv[flag];
     }
     if (fieldFlags.length && !Object.keys(data).length) throw new Error(`Provide fields with ${fieldFlags.map(([flag]) => `--${flag}`).join(', ')}, -f name=value, or a JSON payload with --data/--data-file/--data-stdin`);
@@ -226,6 +234,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             ...(await filter.warnings || []),
             ...(records.length ? [] : filter.whenEmpty || []),
             ...(cut.warnings || []),
+            ...zoneWarnings(records),
             ...(diagnostics.warnings || []),
           ];
           app.ok({
@@ -291,7 +300,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
               .option('data', { type: 'string', describe: 'JSON fields' })
               .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
               .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-              .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' });
+              .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP });
             const extended = opts.createOptions ? opts.createOptions(command) : command;
             return opts.createHelp ? extended.epilogue(opts.createHelp) : extended;
           },
@@ -306,11 +315,14 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         .command({
           command: 'update <identifier>',
           describe: `Update ${vowelArticle(singular)} ${singular}`,
-          builder: (y) => withFieldFlags(recordOptions(y, false))
-            .option('data', { type: 'string', describe: 'JSON fields' })
-            .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
-            .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
+          builder: (y) => {
+            const command = withFieldFlags(recordOptions(y, false))
+              .option('data', { type: 'string', describe: 'JSON fields' })
+              .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
+              .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
+              .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP });
+            return opts.updateHelp ? command.epilogue(opts.updateHelp) : command;
+          },
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular });

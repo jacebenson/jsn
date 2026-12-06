@@ -386,6 +386,8 @@ export class OutputWriter {
           ? `; next offset ${page.offset + page.limit}` : '';
         this.errorWriter.write(`${label} pagination: returned ${count}${total} records${unknown}; more available${nextOffset}.\n`);
       }
+      // Only the time zone warning is about the cells above; writeResult prints query-validation warnings and --out lists its own.
+      if (!data.query_validation && !this.outFile) for (const warning of data.warnings || []) if (/^Date-times \(/.test(warning)) this.errorWriter.write(`Warning: ${warning}\n`);
     } else {
       this.writeDelimitedTable([data], delimiter, escape);
     }

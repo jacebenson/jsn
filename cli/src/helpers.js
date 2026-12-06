@@ -723,6 +723,8 @@ export function parseDataArg(argv) {
   }
 }
 
+export const FIELD_PAIR_HELP = 'Set a field as name=value; repeatable. name=@file reads the value from a file; name=@@text sends @text';
+
 /**
  * Parse repeatable -f/--field name=value options.
  * Values remain strings, including empty values and values containing '='.

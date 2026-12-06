@@ -1,12 +1,13 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord } from '../records-engine.js';
+import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
-import { errAPI, errUsage, errUsageHint } from '../errors.js';
+import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
+import { collectCapabilities } from '../capabilities.js';
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
@@ -180,6 +181,19 @@ function recordLookup(argv, { allowPositional = false } = {}) {
     displayValues: argv.displayValues, resource: 'Record' };
 }
 
+// The command that owns this table's rows (removeRow in command-families.js), built from the
+// row's raw values so a refused delete offers a path that previews first. '' when none applies.
+async function removeRowHint(app, argv, lookup) {
+  const [name, { removeRow } = {}] = [...collectCapabilities()].find(([, caps]) => caps.removeRow && caps.queryTable === argv.table) || [];
+  if (!name) return '';
+  const only = Object.entries(removeRow.only || {});
+  const row = await getRecord(app.sdk, { ...lookup, displayValues: 'raw', fields: [...removeRow.flags, ...only.map(([field]) => field)] }).catch(() => null);
+  const values = removeRow.flags.map(flag => getStringField(row, flag));
+  if (!values.every(isSysId) || only.some(([field, value]) => getStringField(row, field) !== value)) return '';
+  const cmd = buildRerunCommand(argv, { rerun: [name, removeRow.subcommand, ...removeRow.flags.flatMap((flag, i) => [`--${flag}`, values[i]])] });
+  return `${argv.table} rows have their own command, which previews before it writes:\n  ${cmd}\nShow your user its preview, then run the --yes command it prints once they approve.\n`;
+}
+
 export function recordsCmd(wrap) {
   return {
     ...deferredFamilyDefinition('records'),
@@ -208,6 +222,7 @@ export function recordsCmd(wrap) {
               'Records are at data.records; fields are directly on each record (e.g. record.number).',
               'Array only: jsn records list --table incident --get data.records',
               'Discover fields with: jsn columns list --table incident',
+              'Date-times print in the user\'s time zone (a warning names the offset); --display-values raw prints them in UTC.',
             ].join('\n')),
           handler: wrap(async (argv, app) => {
             const table = argv.table;
@@ -298,6 +313,7 @@ export function recordsCmd(wrap) {
             const warnings = [
               ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
               ...auditHint(table, query, columns),
+              ...zoneWarnings(records),
               ...(diagnostics.warnings || []),
             ];
             app.ok({
@@ -496,7 +512,7 @@ export function recordsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
@@ -537,7 +553,7 @@ export function recordsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
@@ -579,7 +595,10 @@ export function recordsCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const lookup = recordLookup(argv);
-            await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`);
+            await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`).catch(async (error) => {
+              if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
+              throw error;
+            });
             const sysID = await deleteRecord(app.sdk, lookup);
             invalidateAfterMutation(app, argv.table);
             app.ok({ message: 'Record deleted', table: argv.table, sys_id: sysID }, { summary: `Deleted record from ${argv.table}` });
@@ -824,7 +843,7 @@ export function recordsCmd(wrap) {
             .option('set', { type: 'string', describe: 'JSON object of fields to set' })
             .option('data-file', { type: 'string', describe: 'Read the fields to set from a JSON file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read the fields to set as JSON from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('dry-run', { type: 'boolean', default: true, describe: 'Preview the count + a sample without mutating (default)' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })

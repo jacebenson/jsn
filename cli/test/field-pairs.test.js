@@ -193,7 +193,7 @@ describe('repeated -f survives the real CLI parser', () => {
       const result = await run(['incidents', 'update', 'INC0010023',
         '-f', 'state=2',
         '-f', 'short_description=VPN down for 3 users',
-        '-f', 'priority=1']);
+        '-f', 'urgency=1']);
       assert.equal(result.status, 0, result.stderr);
 
       const put = requests.find((entry) => entry.method === 'PUT');
@@ -201,8 +201,15 @@ describe('repeated -f survives the real CLI parser', () => {
       assert.deepEqual(JSON.parse(put.body), {
         state: '2',
         short_description: 'VPN down for 3 users',
-        priority: '1',
+        urgency: '1',
       });
+
+      // Incident priority is derived from impact and urgency, so a direct write is refused unsent.
+      const writes = requests.filter((entry) => entry.method !== 'GET').length;
+      const refused = await run(['incidents', 'update', 'INC0010023', '-f', 'priority=1', '--json']);
+      assert.equal(refused.status, 2, refused.stderr);
+      assert.match(JSON.parse(refused.stdout).error, /^priority on incident is set from impact and urgency/);
+      assert.equal(requests.filter((entry) => entry.method !== 'GET').length, writes);
     } finally {
       server.close();
     }

@@ -70,7 +70,9 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
     if (error?.hint) throw error;
     throw contextFailure(`Cannot verify capture context: ${error.message}`);
   }
-  if (app.session?.username && context.user.user_name !== app.session.username) throw contextFailure('Current user differs from the selected profile.');
+  // SN_USERNAME/SN_PASSWORD sign in as their own user even when the profile names another.
+  const signedIn = app.session?.username && app.auth.signInUsername();
+  if (signedIn && context.user.user_name !== signedIn) throw contextFailure('Current user differs from the user the selected credentials sign in as.');
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
   if (context.application_id !== context.update_set.application_id) fail('Selected scope and update set belong to different applications.');
   if (!['in progress', 'in_progress'].includes(context.update_set.state.toLowerCase())) fail('Selected capture update set is not in progress.');

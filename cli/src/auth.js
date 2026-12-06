@@ -287,6 +287,18 @@ export class AuthManager {
     return normalizeAuthMethod(creds.auth_method, '') || 'unavailable';
   }
 
+  /**
+   * The user the selected credentials sign in as, in getCredentialsFor() order,
+   * without reading stored credentials. Environment Basic credentials name
+   * their own user; a supplied token's user is unknown, so it keeps the profile's.
+   */
+  signInUsername(instance = this.identity.getEffectiveInstance(), options = {}) {
+    const method = this._selectedMethod(options);
+    const envToken = (method === 'unconfigured' || method === 'oauth') && process.env.SERVICENOW_OAUTH_TOKEN;
+    const envBasic = !envToken && (method === 'unconfigured' || method === 'basic') && getBasicAuthFromEnv(instance);
+    return envBasic ? envBasic.username : this._usernameForOptions(options);
+  }
+
   probeUnavailable(code) {
     return probeFailure(code, 'not_attempted');
   }
