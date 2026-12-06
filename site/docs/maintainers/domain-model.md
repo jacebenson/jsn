@@ -282,8 +282,10 @@ Browser profiles persist `reauth: auto | confirm | never`; missing means
 `canUsePicker`. The interactive `confirm` prompt defaults to Yes; explicitly
 declining keeps the browser closed and does not replay the rejected command.
 OAuth refreshes the selected credential identity; Basic never
-renews. HTTP 401 is `auth_error` with status and recovery guidance, HTTP 403 is
-`forbidden` with ACL/role guidance. Neither exposes provider bodies.
+renews. HTTP 401 is `auth_error` with status and recovery guidance and never
+shows the body. HTTP 403 is `forbidden` with the redacted platform reason and
+ACL/role guidance, except a business rule abort or a data policy refusal, which
+names the rule or the policy and leaves the ACL and elevation advice out.
 
 ### Elevated roles
 

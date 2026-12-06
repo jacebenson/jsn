@@ -228,7 +228,7 @@ export function errAPI(status, msg, context = {}) {
     // asserting the first explanation.
     const reason = platformReason(msg);
     // A business rule abort and a data policy are the table's own logic, not an ACL, and no role elevation lifts them.
-    const rule = /aborted by Business Rule '([^'^]+)/.exec(reason)?.[1];
+    const rule = /aborted by Business Rule '(.+?)\^[0-9a-f]{32}'/.exec(reason)?.[1];
     if (rule) {
       const table = /against file '(\w+)'/.exec(reason)?.[1];
       return new AppError(CodeForbidden, `Refused by business rule "${rule}" (HTTP 403): ${reason}`,
