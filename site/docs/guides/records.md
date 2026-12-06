@@ -20,6 +20,8 @@ jsn records count --table incident --query "active=true"
 
 `--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows.
 
+Lists print date-times as display values in the signed-in user's time zone. When those are not UTC, the output carries a warning naming the offset (for example `UTC-08:00`); pass `--display-values raw` for the stored UTC values.
+
 ## Creating, updating, and deleting
 
 ```bash

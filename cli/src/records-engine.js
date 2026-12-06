@@ -11,6 +11,25 @@ export function displayValue(mode, fallback = 'all') {
   return values[mode];
 }
 
+const DATE_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+const clock = text => /\d{1,2}:\d{2}:\d{2}/.exec(text)?.[0].padStart(8, '0');
+const utcMinutes = text => Date.parse(`${text.replace(' ', 'T')}Z`) / 60000;
+const utcOffset = minutes => `UTC${minutes < 0 ? '-' : '+'}${String(Math.floor(Math.abs(minutes) / 60)).padStart(2, '0')}:${String(Math.abs(minutes) % 60).padStart(2, '0')}`;
+
+// Rows read with display values 'all' carry the raw UTC value beside the display value in the user's zone, so the offset costs no request.
+// shortcut: a UTC user with a 12-hour time format reads as not UTC in the afternoon; parse AM/PM if that user turns up.
+export function zoneWarnings(rows, utc = 'Pass --display-values raw for UTC.') {
+  const fields = new Set(), offsets = new Set();
+  for (const row of rows) for (const [field, cell] of Object.entries(row || {})) {
+    const value = cell?.value, shown = cell?.display_value;
+    if (!DATE_TIME.test(value) || typeof shown !== 'string' || !clock(shown) || clock(shown) === clock(value)) continue;
+    fields.add(field);
+    if (DATE_TIME.test(shown)) offsets.add(utcMinutes(shown) - utcMinutes(value));
+  }
+  if (!fields.size) return [];
+  return [`Date-times (${[...fields].join(', ')}) are display values in the user's time zone${offsets.size ? ` (${[...offsets].map(utcOffset).join(', ')})` : ''}, not UTC. ${utc}`];
+}
+
 export function recordListParams({ limit, offset, query, fields, displayValue: representation = 'all' } = {}) {
   const params = new URLSearchParams({ sysparm_display_value: representation });
   if (limit !== undefined) params.set('sysparm_limit', String(limit));

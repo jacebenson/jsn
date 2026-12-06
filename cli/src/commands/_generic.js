@@ -6,7 +6,7 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP } from '../helpers.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
 import { getCurrentUser, getCurrentApplication } from '../context.js';
@@ -234,6 +234,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             ...(await filter.warnings || []),
             ...(records.length ? [] : filter.whenEmpty || []),
             ...(cut.warnings || []),
+            ...zoneWarnings(records),
             ...(diagnostics.warnings || []),
           ];
           app.ok({
