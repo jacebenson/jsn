@@ -374,7 +374,7 @@ export async function loginWizard(app, argv = {}, { concise = false } = {}) {
 // Say which side failed, so a sleeping or failing instance is not read as a wrong password.
 function basicCheckError(instanceURL, error) {
   if (isTerminalAuthError(error)) return error;
-  if (error?.code === CodeAuth) return errAuthHint(`${instanceURL} rejected the username or password. Nothing was saved.`, 'Check the username and password, then run jsn auth login --basic again.');
+  if (error?.code === CodeAuth) return errAuthHint(`${instanceURL} refused the sign-in. Nothing was saved.`, 'Check the username and password, and that the account is active, not locked out and allowed to use Basic auth, then run jsn auth login --basic again.');
   return new AppError(error instanceof AppError ? error.code : CodeAPI, `Could not check the password on ${instanceURL}: ${String(error?.message || error).replace(/\.$/, '')}. Nothing was saved.`,
     error?.hint || 'Check that the instance is awake and reachable, then run jsn auth login --basic again.', error?.status || 0, error);
 }
@@ -713,8 +713,10 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
     // Check the password with the credentials in hand; loginWithPassword stores them only after this resolves.
     const verify = async creds => {
       app.sdk = app.getSDKForProfile(instanceURL, { authMethod: 'basic', username: creds.username, profileName: target.name ?? null, profile: targetProfile, credentials: creds });
-      try { verifiedUser = await app.sdk.getCurrentUser({ touchLastSeen: false }); }
-      catch (error) { throw basicCheckError(instanceURL, error); }
+      try {
+        verifiedUser = await app.sdk.getCurrentUser({ touchLastSeen: false });
+        if (!verifiedUser?.user_name) throw new Error('the instance did not return the signed-in user');
+      } catch (error) { throw basicCheckError(instanceURL, error); }
     };
     let credentials;
     try {
@@ -759,31 +761,33 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
   }
 
   // Verify auth by fetching current user; Basic was checked before it was stored.
-  let username = useBasic ? verifiedUser?.user_name || verifiedUser?.name || '' : '';
-  if (!useBasic) try {
-    const activeName = app.config.activeProfile || app.config.defaultProfile;
-    const activeProfile = app.config.profiles?.[activeName];
-    const activeInstance = app.getEffectiveInstance?.() || activeProfile?.instance_url || '';
-    const activeUsername = activeProfile?.username || '';
-    const activeMethod = activeProfile?.auth_method || '';
-    const targetMethod = useGck ? 'gck' : 'oauth';
-    const targetDiffers = instanceURL !== activeInstance
-      || targetUsername !== activeUsername
-      || targetMethod !== activeMethod;
-    if (!app.sdk || targetDiffers) {
-      app.sdk = app.getSDKForProfile
-        ? app.getSDKForProfile(instanceURL, {
-          authMethod: targetMethod,
-          username: targetUsername,
-          profileName: target.name ?? null,
-          profile: targetProfile,
-        })
-        : app.sdk;
+  let username = (useBasic && verifiedUser?.user_name) || '';
+  if (!useBasic) {
+    try {
+      const activeName = app.config.activeProfile || app.config.defaultProfile;
+      const activeProfile = app.config.profiles?.[activeName];
+      const activeInstance = app.getEffectiveInstance?.() || activeProfile?.instance_url || '';
+      const activeUsername = activeProfile?.username || '';
+      const activeMethod = activeProfile?.auth_method || '';
+      const targetMethod = useGck ? 'gck' : 'oauth';
+      const targetDiffers = instanceURL !== activeInstance
+        || targetUsername !== activeUsername
+        || targetMethod !== activeMethod;
+      if (!app.sdk || targetDiffers) {
+        app.sdk = app.getSDKForProfile
+          ? app.getSDKForProfile(instanceURL, {
+            authMethod: targetMethod,
+            username: targetUsername,
+            profileName: target.name ?? null,
+            profile: targetProfile,
+          })
+          : app.sdk;
+      }
+      const user = await app.sdk.getCurrentUser();
+      username = user?.user_name || user?.name || '';
+    } catch {
+      // Non-fatal — token is saved, just couldn't verify
     }
-    const user = await app.sdk.getCurrentUser();
-    username = user?.user_name || user?.name || '';
-  } catch {
-    // Non-fatal — token is saved, just couldn't verify
   }
 
   // Basic/GCK auth establishes the target identity before the

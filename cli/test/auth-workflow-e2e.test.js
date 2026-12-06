@@ -131,7 +131,7 @@ it('Basic and OAuth CLI workflows preserve credentials, settings, defaults, PKCE
   }
 });
 
-it('Basic login saves nothing when the instance rejects the password, is asleep or is down', async () => {
+it('Basic login saves nothing when the instance refuses the sign-in, is asleep, is down or names no user', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-auth-basic-check-'));
   const goodAuth = `Basic ${Buffer.from('basic-user:fixture-password').toString('base64')}`;
   let mode = 'up';
@@ -141,6 +141,7 @@ it('Basic login saves nothing when the instance rejects the password, is asleep 
     requests++;
     if (mode === 'asleep') { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end('<html><head><title>Instance Hibernating page</title></head><body>Your instance is hibernating.</body></html>'); return; }
     if (mode === 'down') { response.writeHead(503, { 'Content-Type': 'text/html' }); response.end('<html><head><title>503</title></head><body>down</body></html>'); return; }
+    if (mode === 'empty') { response.writeHead(200, { 'Content-Type': 'application/json' }); response.end('{}'); return; }
     response.setHeader('Content-Type', 'application/json');
     if (request.headers.authorization !== goodAuth) { response.writeHead(401); response.end('{"error":{"message":"User Not Authenticated"},"status":"failure"}'); return; }
     response.end(JSON.stringify({ result: request.url.startsWith('/api/now/table/sys_user?') ? [{ sys_id: 'fixture-id', user_name: 'basic-user', name: 'basic-user' }] : [] }));
@@ -166,9 +167,10 @@ it('Basic login saves nothing when the instance rejects the password, is asleep 
   };
   try {
     for (const [name, password, code, message] of [
-      ['up', 'wrong-password', 'auth_error', /rejected the username or password/],
+      ['up', 'wrong-password', 'auth_error', /refused the sign-in/],
       ['asleep', 'fixture-password', 'api_error', /Could not check the password/],
       ['down', 'fixture-password', 'api_error', /Could not check the password/],
+      ['empty', 'fixture-password', 'api_error', /did not return the signed-in user/],
     ]) {
       mode = name;
       const result = await login(password);
