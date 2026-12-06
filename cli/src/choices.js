@@ -45,16 +45,22 @@ export function assertChoiceTarget(table, element) {
 /**
  * Resolve `<table>.<element>` to the sys_dictionary row that defines it,
  * walking the table hierarchy so an inherited column resolves to its parent's
- * row. `identifier` only appears in the error text.
+ * row. `identifier` only appears in the error text. `collections` reads every
+ * field of the column's rows and of each table's collection row, display
+ * values 'all', and returns them as `rows`, so `columns show` reads the
+ * dictionary once for its record, its choices and its audit verdict.
  */
-export async function resolveChoiceColumn(sdk, { table, element, identifier }) {
+export async function resolveChoiceColumn(sdk, { table, element, identifier, collections = false }) {
   const target = { table: String(table ?? '').toLowerCase(), element: String(element ?? '').toLowerCase() };
   assertChoiceTarget(target.table, target.element);
   const hierarchy = await loadHierarchy(sdk, target.table).then(
     (nodes) => nodes.map((node) => node.name),
     (err) => { throw err.code === CodeUsage ? errNotFoundHint('column', identifier, err.message) : err; });
-  const rows = await read(sdk, 'sys_dictionary', `nameIN${hierarchy.join(',')}^element=${target.element}`,
-    'sys_id,name,element,choice,choice_table,choice_field,sys_scope', hierarchy.length + 1);
+  const rows = collections
+    ? await sdk.listStrict('sys_dictionary', new URLSearchParams({ sysparm_query: `nameIN${hierarchy.join(',')}^elementISEMPTY^ORelement=${target.element}`,
+      sysparm_limit: String(2 * hierarchy.length + 1), sysparm_display_value: 'all' }))
+    : await read(sdk, 'sys_dictionary', `nameIN${hierarchy.join(',')}^element=${target.element}`,
+      'sys_id,name,element,choice,choice_table,choice_field,sys_scope', hierarchy.length + 1);
   const row = hierarchy
     .map((name) => rows.find((r) => rawChoiceValue(r?.name) === name && rawChoiceValue(r?.element).toLowerCase() === target.element))
     .find(Boolean);
@@ -62,7 +68,7 @@ export async function resolveChoiceColumn(sdk, { table, element, identifier }) {
     throw errNotFoundHint('column', identifier,
       `No accessible sys_dictionary entry for ${target.element} on ${hierarchy.join(', ')}. List columns with: jsn columns list --query "nameIN${hierarchy.join(',')}"`);
   }
-  return { ...target, columnTable: rawChoiceValue(row.name), dictionary: row, hierarchy };
+  return { ...target, columnTable: rawChoiceValue(row.name), dictionary: row, hierarchy, ...(collections ? { rows } : {}) };
 }
 
 /**

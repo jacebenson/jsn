@@ -848,8 +848,11 @@ to `sys_audit` and `sys_audit_delete` for one table, from bounded GET reads: the
 chain, every `sys_dictionary` row of the table and its ancestors, and three
 `sys_properties`. A read returning more than 2000 rows is refused, not half used.
 One field's verdict is `data.field`; several are `data.fields`. `jsn columns show`
-reuses the read for its `_audit` block, which carries an `error` instead of a
-verdict when the read fails.
+reuses the layer for its `_audit` block, which carries an `error` instead of a
+verdict when a read fails. It passes its own `sys_dictionary` read instead (the
+chain's collection rows and that column's rows, also its record): the verdict is
+whole, the lists over every column cover only those rows, and the 2000-row refusal
+does not apply.
 
 - **Table audit** is the Audit tick on the table's own collection row. It does
   not inherit; an audited ancestor is named so the gap is visible.
