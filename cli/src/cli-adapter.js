@@ -258,6 +258,12 @@ export class LocalCLI {
     argv[camel(actual)] = argv[actual];
     for (const alias of names(spec?.alias)) argv[alias] = argv[actual];
   }
+  // What a refusal names: the command's own arguments, subcommands and options.
+  _takes(path) {
+    const { definition, children, options: own } = path.at(-1) || this.root;
+    const subcommands = children.filter(child => !child.definition.hidden && !positionSpec(child.name).length).map(child => child.name);
+    return [...(subcommands.length && !definition.defaultPositionals ? [] : definition.command.trim().split(/\s+/).slice(1)), ...subcommands, ...[...own.values()].filter(spec => !spec.hidden).map(spec => `--${spec.name}`)];
+  }
   _parseOptions(args, path, opts = {}) {
     const options = this._optionConfig(path);
     const defs = {};
@@ -286,9 +292,7 @@ export class LocalCLI {
       }
       if (opts.validate !== false && !Object.hasOwn(defs, key) && (path.some(node => node.strict) || this.strictOpts && !UNDECLARED_OK.has(key))) {
         const typed = parsed.tokens.find(token => token.name === key).rawName;
-        const { definition, children, options: own } = path.at(-1) || this.root;
-        const subcommands = children.filter(child => !child.definition.hidden && !positionSpec(child.name).length).map(child => child.name);
-        const takes = [...(subcommands.length && !definition.defaultPositionals ? [] : definition.command.trim().split(/\s+/).slice(1)), ...subcommands, ...[...own.values()].filter(spec => !spec.hidden).map(spec => `--${spec.name}`)];
+        const takes = this._takes(path);
         this._fail(`Unknown option: ${typed}${takes.length ? `. This command takes ${takes.join(', ')}.` : ''}`);
         return null;
       }
@@ -600,8 +604,10 @@ export class LocalCLI {
     }
     for (const spec of specs) if (spec.demandOption && argv[spec.name] === undefined) return this._fail(`Missing required argument: --${spec.name}`);
     for (const pos of positions) if (pos.required && argv[pos.name] === undefined) return this._fail(`Missing required argument: ${pos.name}`);
-    if (path.some(commandNode => commandNode.strict) && positionalIndex < parsed.positionals.length) {
-      return this._fail(`Unexpected argument: ${parsed.positionals[positionalIndex]}`);
+    // An unquoted name with spaces arrives as extra words; dropping them acted on another record.
+    if (extraPositionals.length && (path.some(commandNode => commandNode.strict) || this.strictCmd && !node.definition.extraPositionals)) {
+      const last = positions.at(-1), takes = this._takes(path);
+      return this._fail(`Unexpected argument${extraPositionals.length > 1 ? 's' : ''}: ${extraPositionals.join(' ')}. This command takes ${takes.length ? takes.join(', ') : 'no arguments'}.${last ? ` Quote a value that has spaces: "${[argv[last.name], ...extraPositionals].join(' ')}".` : ''}`);
     }
     for (const middleware of this.middlewares) await middleware(argv);
     for (const commandNode of path) for (const middleware of commandNode.middlewares) await middleware(argv);
