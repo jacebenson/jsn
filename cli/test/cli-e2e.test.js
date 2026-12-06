@@ -71,6 +71,19 @@ describe('CLI adapter production probes', () => {
     assert.doesNotMatch(result.stderr, /Unhandled ['"]error['"] event|EPIPE/);
   });
 
+  it('delivers the whole root --json surface through a pipe before exiting', { skip: process.platform === 'win32' }, () => {
+    const result = spawnSync('bash', ['-o', 'pipefail', '-c', 'node "$1" --json | cat', '_', CLI], {
+      encoding: 'utf-8',
+      cwd: path.resolve('.'),
+      env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
+    });
+    assert.strictEqual(result.status, 0, result.stderr);
+    const { data } = JSON.parse(result.stdout);
+    // Under one pipe buffer (64 KiB) a premature exit loses nothing, so the check would prove nothing.
+    assert.ok(Buffer.byteLength(result.stdout) > 65536, `only ${Buffer.byteLength(result.stdout)} bytes`);
+    assert.ok(data.commands.some(c => c.name === 'records'));
+  });
+
   it('parses boolean equals syntax in the real binary', () => {
     const result = spawnSync(process.execPath, [CLI, 'version', '--json=false', '--verbose'], {
       encoding: 'utf-8',

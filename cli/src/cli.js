@@ -610,7 +610,8 @@ export function buildCLI() {
           } catch (discoveryError) {
             exitWithError(discoveryError, { app });
           }
-          process.exit(process.exitCode ?? 0);
+          // Return, never process.exit: a pipe takes stdout asynchronously, and exiting here cut the surface at 64 KiB.
+          return;
         }
         // Human terminals always get the compact local home. Machine and
         // non-interactive discovery retain their existing reference output.
@@ -621,7 +622,7 @@ export function buildCLI() {
             cliInstance.commandRegistry({ summaries: true, shallow: true }), config, formatArgv);
           process.stdout.write(renderHelp(config, registry, { full: formatArgv?.allCommands === true }) + '\n');
         }
-        process.exit(0);
+        return;
       }
       // Every other failure here (unknown command, missing required argument,
       // invalid choice/number) is a usage failure. Route it through the same
