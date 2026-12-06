@@ -14,7 +14,7 @@ const SCOPE = 'b'.repeat(32);
 const fixture = { id: ID, scope: SCOPE, inputs: [], outputs: [{ name: 'response' }], steps: [{ cid: 'synthetic', inputs: [{ name: 'script', value: 'outputs.response = "echo";' }] }] };
 function commands() {
   const collected = [];
-  const y = { command(c) { collected.push(c); return this; } };
+  const y = { command(c) { collected.push(c); return this; }, epilogue() { return this; } };
   actionsCmd(fn => fn).builder(y);
   return new Map(collected.map(c => [c.command.split(' ')[0], c]));
 }

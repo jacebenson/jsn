@@ -15,7 +15,7 @@ const payload = { name: 'Fixture', script: '/* do not infer methods */\nthrow ne
 
 function createHandler(command) {
   let create;
-  const builder = { command(definition) { if (definition.command === 'create') create = definition.handler; return this; } };
+  const builder = { command(definition) { if (definition.command === 'create') create = definition.handler; return this; }, epilogue() { return this; } };
   command.builder(builder);
   assert.equal(typeof create, 'function');
   return create;
