@@ -24,6 +24,7 @@
 // Precedence (pinned by test/session.test.js — preserve exactly):
 //   --instance flag > --profile reference > active profile >
 //   default profile > legacy bare instanceURL
+// --instance alone also selects the one saved profile with that URL.
 //
 // When both explicit selectors are supplied, they must resolve to the same
 // normalized instance; otherwise the command fails with a usage error.
@@ -34,7 +35,7 @@
 
 import { normalizeInstanceURL } from './config.js';
 import { extractProfileName } from './helpers.js';
-import { errUsage } from './errors.js';
+import { errUsage, errUsageHint } from './errors.js';
 
 /**
  * Resolve the composite session from parsed argv flags + loaded config.
@@ -43,6 +44,8 @@ import { errUsage } from './errors.js';
  * @param {object} [argv] — anything with optional { instance, profile }
  *   (a yargs argv, or a hand-built { instance, profile } shape)
  * @param {object} config — the loaded config (from loadConfig())
+ * @param {object} [options] — { matchInstance: false } keeps the active profile
+ *   for --instance (commands that pick their own profile, such as auth login)
  * @returns {{
  *   instance: string,        // effective instance URL ('' when unresolved)
  *   profileName: string|null,// active profile name after flags
@@ -51,15 +54,17 @@ import { errUsage } from './errors.js';
  *   domain: string,          // domain-separation sys_id ('' = no scoping)
  *   readOnly: boolean,       // profile.read_only === true (the armed guard)
  *   override: string|null,   // normalized flag override URL, null when none
- *   profileExplicit: boolean,// true when --profile named the active profile
+ *   profileExplicit: boolean,// true when --profile, JSN_PROFILE or --instance chose the profile
  *   unknownProfile: string|null, // set when --profile named no known profile
  * }}
  */
-export function resolveSession(argv = {}, config) {
+export function resolveSession(argv = {}, config, { matchInstance = true } = {}) {
   const cfg = config || {};
   const profiles = { ...(cfg.profiles || {}) };
   const envProfile = (process.env.JSN_PROFILE || '').trim() || null;
-  const requestedProfile = argv.profile || envProfile || null;
+  // A globally saved profile wins over a project one of the same name, as for --profile below.
+  const requestedProfile = argv.profile || envProfile
+    || (matchInstance ? profileForInstance(argv.instance, { ...profiles, ...cfg.credentialTrust?.profiles }, cfg.activeProfile || cfg.defaultProfile) : null);
   // Explicitly selecting a globally saved profile must not select a project
   // shadow with the same name and a different destination.
   if (requestedProfile && cfg.credentialTrust?.profiles[requestedProfile]) {
@@ -125,6 +130,18 @@ export function resolveSession(argv = {}, config) {
     profileExplicit: Boolean(requestedProfile) && !unknownProfile,
     unknownProfile,
   };
+}
+
+// --instance alone selects the profile saved for that instance, as --profile
+// would, so its read-only flag, limits and name apply. With none saved, or the
+// active profile already there, the active profile stays.
+function profileForInstance(instance, profiles, active) {
+  if (!instance) return null;
+  const url = normalizeInstanceURL(instance);
+  const names = Object.keys(profiles).filter(name => normalizeInstanceURL(profiles[name]?.instance_url) === url);
+  if (!names.length || names.includes(active)) return null;
+  if (names.length > 1) throw errUsageHint(`Several saved profiles use ${url}: ${names.join(', ')}.`, 'Choose one with --profile <name>.');
+  return names[0];
 }
 
 /**

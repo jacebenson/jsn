@@ -113,11 +113,40 @@ describe('resolveSession — precedence matrix', () => {
     assert.strictEqual(s.instance, 'https://dev99999.service-now.com');
   });
 
-  it('--instance alone leaves the active profile intact', () => {
-    const s = resolveSession({ instance: PROD }, twoProfileCfg());
-    assert.strictEqual(s.instance, PROD);
+  it('--instance with no saved profile leaves the active profile intact', () => {
+    const s = resolveSession({ instance: 'https://other.service-now.com' }, twoProfileCfg());
+    assert.strictEqual(s.instance, 'https://other.service-now.com');
     assert.strictEqual(s.profileName, 'dev');
+    assert.strictEqual(s.readOnly, true);
     assert.strictEqual(s.profileExplicit, false);
+  });
+
+  it('--instance alone selects the profile saved for that instance, as --profile would', () => {
+    const s = resolveSession({ instance: PROD + '/' }, twoProfileCfg());
+    assert.deepStrictEqual({ ...s, profile: undefined }, { ...resolveSession({ profile: 'prod' }, twoProfileCfg()), profile: undefined });
+    assert.strictEqual(s.profileName, 'prod');
+    assert.strictEqual(s.readOnly, false);
+    assert.strictEqual(s.domain, 'abc123');
+    const cfg = twoProfileCfg();
+    cfg.activeProfile = 'prod';
+    assert.strictEqual(resolveSession({ instance: DEV }, cfg).readOnly, true);
+  });
+
+  it('--instance matches the globally saved profile, not a project one of the same name', () => {
+    const cfg = twoProfileCfg();
+    cfg.credentialTrust = { profiles: { prod: { instance_url: PROD, read_only: true } } };
+    cfg.profiles.prod = { instance_url: 'https://elsewhere.service-now.com' };
+    const s = resolveSession({ instance: PROD }, cfg);
+    assert.strictEqual(s.profileName, 'prod');
+    assert.strictEqual(s.readOnly, true);
+  });
+
+  it('--instance shared by several saved profiles keeps the active one, or asks for --profile', () => {
+    const cfg = twoProfileCfg();
+    cfg.profiles.devAdmin = { instance_url: DEV };
+    assert.strictEqual(resolveSession({ instance: DEV }, cfg).profileName, 'dev');
+    cfg.activeProfile = 'prod';
+    assert.throws(() => resolveSession({ instance: DEV }, cfg), { code: 'usage_error', message: `Several saved profiles use ${DEV}: dev, devAdmin.`, hint: 'Choose one with --profile <name>.' });
   });
 
   it('unknown --profile is surfaced as data, not thrown (cli.js renders the guard)', () => {

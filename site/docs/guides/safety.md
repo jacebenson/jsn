@@ -8,6 +8,8 @@ How `jsn` prevents accidental writes, enforces scope/update-set context, and gat
 
 Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_only": true`). Any mutating command against a read-only profile is blocked before making a write request.
 
+`--instance <url>` without `--profile` uses the profile saved for that URL, so its read-only flag applies and errors name it. When several saved profiles use the URL, pass `--profile`. An instance with no saved profile keeps the default profile's settings.
+
 ## Preview before writing
 
 High-impact and bulk mutations preview what they will change by default and require `--yes` to execute:
