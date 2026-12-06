@@ -336,7 +336,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
   if (!sysID || !sentData || typeof sentData !== 'object') return mismatches;
 
   let fields = Object.keys(sentData).filter(f => f !== 'sys_id' && !f.startsWith('sys_') && !JOURNAL_ELEMENTS.includes(f));
-  if (reply && typeof reply === 'object') fields = fields.filter(f => !matchesPersisted(normalizeSupplied(sentData[f]), reply[f]));
+  if (reply && typeof reply === 'object') fields = fields.filter(f => !(Object.hasOwn(reply, f) && matchesPersisted(normalizeSupplied(sentData[f]), reply[f])));
   if (fields.length === 0) return mismatches;
 
   let persisted;

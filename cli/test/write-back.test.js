@@ -168,7 +168,7 @@ describe('ticket, user and group writes check what the instance stored', () => {
 
 describe('generic factory writes check what the instance stored', () => {
   const commands = captureCommands(buildDevCmd('writebackwidgets', 'x_writeback_widget', [], ['name', 'active'], fn => fn));
-  const fixture = stored => {
+  const fixture = (stored, omit) => {
     const reads = [];
     const app = makeApp({ sdk: {
       list: async (table, params) => {
@@ -177,7 +177,7 @@ describe('generic factory writes check what the instance stored', () => {
         return [{ sys_id: { value: 'w'.repeat(32), display_value: 'w'.repeat(32) }, name: { value: 'Gauge', display_value: 'Gauge' }, ...Object.fromEntries(Object.entries(stored).map(([k, v]) => [k, { value: v, display_value: v }])) }];
       },
       create: async (table, body) => ({ sys_id: 'w'.repeat(32), ...body, ...stored }),
-      update: async (table, id, body) => ({ sys_id: id, name: 'Gauge', ...body, ...stored }),
+      update: async (table, id, body) => { const reply = { sys_id: id, name: 'Gauge', ...body, ...stored }; delete reply[omit]; return reply; },
     } });
     return { app, reads };
   };
@@ -201,5 +201,12 @@ describe('generic factory writes check what the instance stored', () => {
     const clean = fixture({});
     assert.equal(await stderrOf(() => findHandler(commands, 'update')({ identifier: 'Gauge', field: ['active=false'] }, clean.app)), '');
     assert.equal(clean.reads.length, 1, 'only the lookup of the record to update');
+  });
+
+  it('a field the reply leaves out is read back, not taken as stored', async () => {
+    const omitted = fixture({ active: 'true' }, 'active');
+    const err = await stderrOf(() => findHandler(commands, 'update')({ identifier: 'Gauge', field: ['active='] }, omitted.app));
+    assert.equal(err, notPersisted('x_writeback_widget', 'w'.repeat(32), 'update', [['active', '', 'true']]));
+    assert.equal(omitted.reads.at(-1), 'sys_id,active');
   });
 });
