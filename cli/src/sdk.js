@@ -3,7 +3,7 @@
 import { batchRead } from './sdk-batch.js';
 import { tableReadParams } from './table-read-params.js';
 import { gunzipSync } from 'node:zlib';
-import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errTimeout, errUsage } from './errors.js';
+import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errNotJSON, errTimeout, errUsage } from './errors.js';
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
 import { canPrompt, getStringField } from './helpers.js';
 import { errMfaRequired, errMfaRejected, isTerminalAuthError } from './errors.js';
@@ -633,6 +633,8 @@ export class SDKClient {
           ? Number(count) : undefined;
       }
       if (resp.status === 204 || body === '') return null;
+      let parsed;
+      try { parsed = JSON.parse(body); } catch { throw errNotJSON(resp.status, body, this._forbiddenContext(requestOptions)); }
 
       // Preserve read-only credential-write suppression and the existing empty-body behavior.
       try {
@@ -641,7 +643,7 @@ export class SDKClient {
           this.authProvider.touchLastSeen(this.baseURL);
         }
       } catch { /* non-fatal */ }
-      return JSON.parse(body);
+      return parsed;
     }), { stateful });
   }
 
