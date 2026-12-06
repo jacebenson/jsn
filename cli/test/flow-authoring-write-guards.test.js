@@ -25,29 +25,35 @@ const WRITES = [
 ];
 const CONTROL = ['flows', 'create', '--data', '{"name":"F","scope":"global","trigger":{"type":"record_create","table":"incident"},"actions":[]}'];
 
-// Answers the reads these commands and the capture-context guard make (scope Global, update set Feature).
-function answer(method, url) {
+const SCOPES = [{ sys_id: 'global', scope: 'global', name: 'Global' }, { sys_id: 'f'.repeat(32), scope: 'x_app', name: 'App' }, { sys_id: 'e'.repeat(32), scope: 'x_other', name: 'Other' }];
+const [, xApp, xOther] = SCOPES;
+
+// Answers the reads these commands and the capture-context guard make: the selected
+// application is `current`, its update set Feature, and the reusable trigger lives in Global.
+function answer(method, url, current) {
   const p = url.pathname, q = url.searchParams.get('sysparm_query') || '';
   if (p === '/api/now/table/sys_user') return [{ sys_id: user, user_name: 'fixture' }];
-  if (p === '/api/now/table/sys_user_preference') return [{ value: q.includes('apps.current_app') ? 'global' : set, user }];
-  if (p.startsWith('/api/now/table/sys_scope')) return p.endsWith('/global') ? { sys_id: 'global', scope: 'global', name: 'Global' } : [q.includes('x_other') ? { sys_id: 'e'.repeat(32), scope: 'x_other', name: 'Other' } : { sys_id: 'global', scope: 'global', name: 'Global' }];
-  if (p.startsWith('/api/now/table/sys_update_set')) { const row = { sys_id: set, name: 'Feature', application: 'global', state: 'in progress' }; return p.endsWith(set) ? row : [row]; }
-  if (p === '/api/now/ui/concoursepicker/application') return { current: 'global' };
+  if (p === '/api/now/table/sys_user_preference') return [{ value: q.includes('apps.current_app') ? current.sys_id : set, user }];
+  if (p.startsWith('/api/now/table/sys_scope/')) return SCOPES.find(scope => p.endsWith(`/${scope.sys_id}`));
+  if (p === '/api/now/table/sys_scope') return SCOPES.filter(scope => q === `sys_id=${scope.sys_id}` || q.startsWith(`scope=${scope.scope}^`));
+  if (p.startsWith('/api/now/table/sys_update_set')) { const row = { sys_id: set, name: 'Feature', application: current.sys_id, state: 'in progress' }; return p.endsWith(set) ? row : [row]; }
+  if (p === '/api/now/ui/concoursepicker/application') return { current: current.sys_id };
   if (p === '/api/now/ui/concoursepicker/updateset') return { current: { sysId: set } };
   if (p === '/api/now/table/sys_hub_trigger_template') return [{ sys_id: trigger, name: 'On incident', state: 'draft' }];
+  if (p === `/api/now/table/sys_hub_trigger_template/${trigger}`) return { sys_id: trigger, name: 'On incident', sys_scope: 'global' };
   if (p === '/api/now/table/sys_pd_process_definition') return [{ sys_id: 'c'.repeat(32), label: 'PB', name: 'pb' }];
   if (method === 'GET' && p === `/api/now/hub/trigger/${trigger}`) return { data: { id: trigger, name: 'On incident', state: 'draft', type: 'record_create' } };
   return undefined;
 }
 
-async function fixture(readOnly) {
+async function fixture(readOnly, current = SCOPES[0]) {
   const calls = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
     calls.push({ method: req.method, pathname: url.pathname });
     res.setHeader('Content-Type', 'application/json');
     if (url.pathname === '/angular.do') { res.setHeader('Set-Cookie', 'JSESSIONID=fixture; Path=/'); res.setHeader('X-UserToken-Response', 'fixture-token'); return res.end('{}'); }
-    const result = answer(req.method, url);
+    const result = answer(req.method, url, current);
     if (result === undefined) { res.statusCode = 404; return res.end(JSON.stringify({ error: { message: `No fixture for ${req.method} ${url.pathname}` } })); }
     res.end(JSON.stringify({ result }));
   });
@@ -146,6 +152,31 @@ test('a playbook or trigger aimed at another scope than the proven one is refuse
       assert.equal(refused.code, 2, args.join(' '));
       assert.match(JSON.parse(refused.stdout).error, /transaction scope differs from verified intended scope/, args.join(' '));
     }
+    // A manifest names its own scope; it is held to the proven one the same way.
+    for (const args of [['playbooks', 'create', '--data', JSON.stringify({ label: 'PB', scope: xOther.sys_id })], ['flows', 'triggers', 'create', '--data', JSON.stringify({ name: 'T1', scope: xOther.sys_id })]]) {
+      const refused = await run([...args, '--expect-scope', 'global', '--expect-update-set', 'Feature']);
+      assert.equal(refused.code, 2, args.join(' '));
+      assert.match(JSON.parse(refused.stdout).error, /manifest scope is unknown or differs from verified intended scope/, args.join(' '));
+    }
     assert.deepEqual(writes(calls), []);
+  } finally { await close(); }
+});
+
+test('in a scoped application, a manifest in that scope gets through, while Global defaults and a Global trigger are refused', async () => {
+  const { calls, run, close } = await fixture(false, xApp);
+  const expect = ['--expect-scope', 'x_app', '--expect-update-set', 'Feature'];
+  try {
+    for (const [args, first] of [[['playbooks', 'create', '--data', JSON.stringify({ label: 'PB', scope: xApp.sys_id })], '/api/now/graphql'], [['flows', 'triggers', 'create', '--data', JSON.stringify({ name: 'T1', scope: xApp.sys_id })], '/api/now/hub/trigger']]) {
+      const before = calls.length;
+      await run([...args, ...expect]);
+      assert.equal(writes(calls.slice(before))[0]?.pathname, first, args.join(' '));
+    }
+    const before = calls.length;
+    for (const args of [['playbooks', 'create', '--label', 'PB'], ['flows', 'triggers', 'create', '--name', 'T1'], ['flows', 'triggers', 'publish', trigger, '--table', 'incident']]) {
+      const refused = await run([...args, ...expect]);
+      assert.equal(refused.code, 2, args.join(' '));
+      assert.match(JSON.parse(refused.stdout).error, /scope is unknown or differs from verified intended scope/, args.join(' '));
+    }
+    assert.deepEqual(writes(calls.slice(before)), []);
   } finally { await close(); }
 });
