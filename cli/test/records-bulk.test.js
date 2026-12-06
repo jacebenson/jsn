@@ -214,3 +214,22 @@ test('bulk takes the payload options its own error names, one at a time', async 
     if (failure === one) assert.equal(refused.failures[0], one); else assert.match(refused.failures[0], failure);
   }
 });
+
+test('bulk --dry-run wins over --execute: the plain preview, zero writes', async () => {
+  const bulk = async (...args) => {
+    const f = fixture(), failures = [];
+    await yargs(['records', 'bulk', '--table', 'incident', '--query', 'priority=1', '-f', 'state=2', ...args]).strictOptions()
+      .command(recordsCmd(handler => argv => handler(argv, f.app))).fail(message => failures.push(message)).parse().catch(error => failures.push(error.message));
+    return { failures, ok: f.app.lastOk, writes: f.writes, reads: f.reads };
+  };
+  const preview = await bulk();
+  assert.equal(preview.ok.data.dry_run, true);
+  for (const args of [['--execute', '--force', '--dry-run'], ['--dry-run', '--execute', '--force'], ['--execute', '--dry-run']]) {
+    const run = await bulk(...args);
+    assert.deepEqual([run.failures, run.writes, run.reads, run.ok], [[], [], preview.reads, preview.ok], args.join(' '));
+  }
+  for (const args of [['--execute', '--force'], ['--no-dry-run', '--force']]) {
+    const run = await bulk(...args);
+    assert.deepEqual([run.failures, run.writes.length, run.ok.data.updated], [[], 2, 2], args.join(' '));
+  }
+});
