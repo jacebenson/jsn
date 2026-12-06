@@ -25,7 +25,7 @@ function listFilterOptions(y) {
     .option('queue', { type: 'string', describe: "Only this event queue; pass --queue '' for the default queue" })
     .option('table', { type: 'string', describe: 'Only events raised for this table' })
     .option('record', { type: 'string', describe: 'Only events for this record sys_id; needs --table' })
-    .option('since', { type: 'string', describe: 'Only events created since this date/time or relative span (24h, 7d)' })
+    .option('since', { type: 'string', describe: 'Only events created since this date/time or relative span (30m, 24h, 7d)' })
     .option('limit', { alias: 'l', type: 'number', default: 20, describe: 'Maximum events to return (1-500)' });
 }
 
@@ -41,6 +41,7 @@ export function eventsCmd(wrap) {
           'Reads the Events [sysevent] table. The platform rotates it to another shard roughly daily and keeps about a week, so an older event may not be listed.',
           'States: ready (queued), processed, error, transferred (rotated to another shard; the active copy is the one processed).',
           '--record is the sys_id of a record on --table (sysevent.instance).',
+          'Listed times are in the user\'s time zone, and --since takes UTC; a warning names the offset when they differ. 30m, 2h and 7d count back exactly, as on logs list.',
           'Examples:',
           '  jsn events list --name flow.fire --state error --limit 20',
           "  jsn events list --queue '' --since 24h",
@@ -104,6 +105,7 @@ export function eventsCmd(wrap) {
           .epilogue([
             'Counts events by queue and state over the window, then asks the instance clock which ready events have a passed process_on (overdue) and which are still scheduled.',
             'A ready event with a future process_on is waiting on purpose, not stuck; it is reported separately from overdue ones.',
+            'Printed times are in the user\'s time zone, and --since takes UTC; a warning names the offset when they differ.',
             'Processors are sys_trigger jobs whose script calls GlideEventManager for the queue or whose job name names it; matched_by records which evidence was used.',
           ].join('\n')),
         handler: wrap(async (argv, app) => {

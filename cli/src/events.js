@@ -5,12 +5,14 @@
 // event's processing second. This module reports that absence instead of
 // inventing a cause.
 //
-// `process_on` and `sys_created_on` are instance-local wall-clock values. Every
-// comparison against "now" is therefore left to the platform
-// (javascript:gs.nowDateTime()) so a client clock or timezone cannot turn a
-// scheduled event into a false backlog.
+// `process_on` and `sys_created_on` are stored and compared in UTC. Every
+// comparison against "now" is left to the platform (javascript:gs.nowNoTZ(),
+// the UTC now; gs.nowDateTime() is the user's display time) so a client clock
+// or timezone cannot turn a scheduled event into a false backlog.
 
 import { errNotFound, errUsage } from './errors.js';
+import { logSinceClause } from './commands/logs.js';
+import { zoneWarnings } from './records-engine.js';
 
 export const EVENT_TABLE = 'sysevent';
 export const EVENT_REGISTRY_TABLE = 'sysevent_register';
@@ -19,6 +21,7 @@ export const EVENT_NOTIFICATION_TABLE = 'sysevent_email_action';
 export const EVENT_EMAIL_LOG_TABLE = 'sys_email_log';
 export const EVENT_STATES = ['ready', 'processed', 'error', 'transferred'];
 export const BACKLOG_DEFAULT_SINCE = '7d';
+const SINCE_UTC = '--since takes UTC.';
 export const EVENT_FIELDS = [
   'sys_id', 'name', 'queue', 'state', 'table', 'instance', 'parm1', 'parm2',
   'user_name', 'user_id', 'uri', 'process_on', 'processed', 'processing_duration',
@@ -64,26 +67,6 @@ function assertQueryValue(value, label) {
   return text;
 }
 
-/**
- * Turn --since into an encoded-query term. A relative value (24h, 7d) is
- * delegated to the platform's own clock; an absolute value is passed through
- * unchanged so it keeps the instance's timezone semantics.
- */
-export function sinceClause(since, { field = 'sys_created_on' } = {}) {
-  const value = String(since ?? '').trim();
-  if (!value) return '';
-  const relative = value.match(/^(\d+)([hd])$/i);
-  if (relative) {
-    const amount = Math.max(1, Number(relative[1]));
-    const unit = relative[2].toLowerCase() === 'h' ? 'hours' : 'days';
-    return `${field}>=javascript:gs.${unit}AgoStart(${amount})`;
-  }
-  if (!/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/.test(value)) {
-    throw errUsage('--since must be a date/time (2026-11-26 or "2026-11-26 10:00:00") or a relative span such as 24h or 7d.');
-  }
-  return `${field}>=${value.replace('T', ' ')}`;
-}
-
 function tableName(value) {
   const table = String(value || '').trim();
   if (!/^[a-z][a-z0-9_]{0,79}$/i.test(table)) throw errUsage('--table must be a lower-case table name.');
@@ -93,7 +76,7 @@ function tableName(value) {
 /** Build the encoded query for `events list` filters. */
 export function buildEventQuery(filters = {}) {
   const parts = [];
-  const since = sinceClause(filters.since);
+  const since = logSinceClause(filters.since);
   if (since) parts.push(since);
   if (filters.name) parts.push(`name=${assertQueryValue(filters.name, '--name')}`);
   if (filters.state) {
@@ -180,13 +163,15 @@ export async function listEvents(sdk, options = {}) {
     }),
     sdk.aggregateCount(EVENT_TABLE, filter),
   ]);
-  const rows = Array.isArray(records) ? records.map(projectEvent) : [];
+  const rows = Array.isArray(records) ? records : [];
+  const warnings = zoneWarnings(rows, SINCE_UTC);
   return {
     query,
     limit,
     total_matching: total,
     has_more: total > rows.length,
-    records: rows,
+    records: rows.map(projectEvent),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 
@@ -321,12 +306,12 @@ export function isQueryableEventName(name) {
 
 /** The three "has process_on passed?" questions, asked on the instance clock. */
 export function backlogQueries(since = BACKLOG_DEFAULT_SINCE) {
-  const window = sinceClause(since || BACKLOG_DEFAULT_SINCE) || sinceClause(BACKLOG_DEFAULT_SINCE);
+  const window = logSinceClause(since || BACKLOG_DEFAULT_SINCE);
   return {
     window,
     ready: `${window}^state=ready`,
-    overdue: `${window}^state=ready^process_on<=javascript:gs.nowDateTime()`,
-    scheduled: `${window}^state=ready^process_on>javascript:gs.nowDateTime()`,
+    overdue: `${window}^state=ready^process_on<=javascript:gs.nowNoTZ()`,
+    scheduled: `${window}^state=ready^process_on>javascript:gs.nowNoTZ()`,
     unscheduled: `${window}^state=ready^process_onISEMPTY`,
   };
 }
@@ -471,8 +456,10 @@ export async function getBacklog(sdk, options = {}) {
     // a scheduled job with "Event" in its name is not evidence about a queue.
     .filter(job => job.queues.length > 0);
 
+  const warnings = zoneWarnings([...oldestOverdue, ...nextScheduled], SINCE_UTC);
   return {
     window: { since, query: queries.window },
+    ...(warnings.length ? { warnings } : {}),
     counts,
     totals: {
       by_state: byState,
@@ -517,6 +504,7 @@ export function formatEventList(data) {
   }
   if (data.records.length === 0) lines.push('(no events matched)');
   lines.push('', `${data.records.length} of ${data.total_matching} matching event(s)${data.has_more ? '; more exist' : ''}.`);
+  for (const warning of data.warnings || []) lines.push(`Warning: ${warning}`);
   return `${lines.join('\n')}\n`;
 }
 
@@ -598,5 +586,6 @@ export function formatBacklog(data) {
     }
   }
   lines.push('', data.ready.interpretation);
+  for (const warning of data.warnings || []) lines.push(`Warning: ${warning}`);
   return `${lines.join('\n')}\n`;
 }
