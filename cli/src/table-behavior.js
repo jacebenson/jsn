@@ -261,15 +261,19 @@ export function normalizeCategories(input) {
   return categories;
 }
 
+// One request dot-walks super_class this many tables up; a deeper chain, or a parent the walk could not read, is read from there.
+const CHAIN_PREFIXES = Array.from({ length: 8 }, (_, level) => 'super_class.'.repeat(level));
+const CHAIN_FIELDS = CHAIN_PREFIXES.flatMap(prefix => ['sys_id', 'name', 'label', 'super_class'].map(field => prefix + field)).join(',');
+
 export async function loadHierarchy(sdk, requested) {
   const nodes = [];
   const seen = new Set();
   let query = `name=${requested}`;
-  for (let depth = 0; depth < 32; depth++) {
+  while (nodes.length < 32) {
     const rows = await sdk.listStrict('sys_db_object', new URLSearchParams({
       sysparm_query: query,
       sysparm_limit: '1',
-      sysparm_fields: 'sys_id,name,label,super_class,sys_scope',
+      sysparm_fields: CHAIN_FIELDS,
       sysparm_display_value: 'all',
     }));
     if (!rows.length) {
@@ -277,15 +281,20 @@ export async function loadHierarchy(sdk, requested) {
         'Check the table name and the account\'s access to sys_db_object.');
     }
     const row = rows[0];
-    const name = text(row, 'name');
-    if (!TABLE_NAME.test(name) || seen.has(name)) {
-      throw new Error(`Invalid or cyclic table hierarchy while resolving ${requested}.`);
+    let parent;
+    for (const prefix of CHAIN_PREFIXES) {
+      const name = text(row, `${prefix}name`);
+      if (prefix && !name) break;
+      if (!TABLE_NAME.test(name) || seen.has(name)) {
+        throw new Error(`Invalid or cyclic table hierarchy while resolving ${requested}.`);
+      }
+      seen.add(name);
+      nodes.push({ name, sys_id: text(row, `${prefix}sys_id`), label: text(row, `${prefix}label`) || undefined });
+      parent = rawValue(row, `${prefix}super_class`);
+      if (!parent) return nodes;
+      if (!SAFE_SYS_ID.test(String(parent))) throw new Error(`Invalid parent table reference while resolving ${requested}.`);
+      if (nodes.length === 32) break;
     }
-    seen.add(name);
-    nodes.push({ name, sys_id: text(row, 'sys_id'), label: text(row, 'label') || undefined });
-    const parent = rawValue(row, 'super_class');
-    if (!parent) return nodes;
-    if (!SAFE_SYS_ID.test(String(parent))) throw new Error(`Invalid parent table reference while resolving ${requested}.`);
     query = `sys_id=${parent}`;
   }
   throw new Error(`Table hierarchy exceeds 32 levels: ${requested}`);
