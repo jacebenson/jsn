@@ -116,7 +116,7 @@ describe('operation guard middleware', () => {
     let result = run(['records', 'create', '--table', 'incident', '--data', '{}', '--json']);
     assert.equal(result.status, 1);
     assert.equal(JSON.parse(result.stdout).code, 'operation_denied');
-    result = run(['records', 'update', 'abc', '--table', 'incident', '--data', '{}', '--json']);
+    result = run(['records', 'update', '--sys-id', 'abc', '--table', 'incident', '--data', '{}', '--json']);
     assert.equal(result.status, 1);
     assert.equal(JSON.parse(result.stdout).code, 'operation_denied');
   });
