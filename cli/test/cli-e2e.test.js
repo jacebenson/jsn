@@ -72,11 +72,14 @@ describe('CLI adapter production probes', () => {
   });
 
   it('delivers the whole root --json surface through a pipe before exiting', { skip: process.platform === 'win32' }, () => {
+    // An empty config: a cached basic audience on the developer's profile would shrink the surface.
+    const config = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-pipe-'));
     const result = spawnSync('bash', ['-o', 'pipefail', '-c', 'node "$1" --json | cat', '_', CLI], {
       encoding: 'utf-8',
       cwd: path.resolve('.'),
-      env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
+      env: { ...process.env, XDG_CONFIG_HOME: config, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
     });
+    fs.rmSync(config, { recursive: true, force: true });
     assert.strictEqual(result.status, 0, result.stderr);
     const { data } = JSON.parse(result.stdout);
     // Under one pipe buffer (64 KiB) a premature exit loses nothing, so the check would prove nothing.
