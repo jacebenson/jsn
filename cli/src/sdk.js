@@ -3,7 +3,7 @@
 import { batchRead } from './sdk-batch.js';
 import { tableReadParams } from './table-read-params.js';
 import { gunzipSync } from 'node:zlib';
-import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errNotJSON, errTimeout, errUsage } from './errors.js';
+import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errNoRecord, errNotJSON, errTimeout, errUsage } from './errors.js';
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
 import { canPrompt, getStringField } from './helpers.js';
 import { errMfaRequired, errMfaRejected, isTerminalAuthError } from './errors.js';
@@ -738,7 +738,8 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return withoutPasswordHash(result?.result || null);
+    if (!result?.result) throw errNoRecord(`the create on ${table}`);
+    return withoutPasswordHash(result.result);
   }
 
   async update(table, sysID, data) {
@@ -749,7 +750,8 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return withoutPasswordHash(result?.result || null);
+    if (!result?.result) throw errNoRecord(`the update of ${table} ${sysID}`);
+    return withoutPasswordHash(result.result);
   }
 
   async delete(table, sysID) {

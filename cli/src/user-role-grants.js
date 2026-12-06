@@ -1,4 +1,4 @@
-import { errUsage } from './errors.js';
+import { CodeEmptyResult, errUsage } from './errors.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 
@@ -63,9 +63,11 @@ export async function addUserRoles(sdk, { role, user, yes = false }) {
       // Only an empty reply means the platform refused the insert (a duplicate
       // direct row). A reply that merely omits sys_id still created the row, so
       // calling that "already held" would report our own grant as pre-existing.
-      const reply = await sdk.create(TABLE, { user: u.sys_id, role: t.role.sys_id });
-      if (!reply) empty.add(u.sys_id);
-    } catch (error) { failed.push({ ...u, error: error.message || String(error) }); }
+      await sdk.create(TABLE, { user: u.sys_id, role: t.role.sys_id });
+    } catch (error) {
+      if (error.code === CodeEmptyResult) empty.add(u.sys_id);
+      else failed.push({ ...u, error: error.message || String(error) });
+    }
   }
   const now = new Set(direct(await readRows(sdk, t.role.sys_id, grant.map(u => u.sys_id))).map(r => raw(r.user)));
   const tried = grant.filter(u => !failed.some(f => f.sys_id === u.sys_id));

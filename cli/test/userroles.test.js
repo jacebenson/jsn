@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
+import { errNoRecord } from '../src/errors.js';
 import { userRolesCmd } from '../src/commands/userroles.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { makeApp } from './support/app-test-helpers.js';
@@ -46,10 +47,10 @@ function fixture(rows = [], { createError = {}, deleteError = {}, keepDeleted = 
     create: async (table, data) => {
       calls.push(['create', table, data]);
       if (createError[data.user]) throw createError[data.user];
-      if (raced.includes(data.user)) { state.push(grant(id('9'), data.user, false)); return null; } // another grant landed first; the platform aborts ours silently
+      if (raced.includes(data.user)) { state.push(grant(id('9'), data.user, false)); throw errNoRecord(`the create on ${table}`); } // another grant landed first; the platform aborts ours silently
       // Some instances answer a create with the record they sent, without a sys_id.
       if (replyNoId.includes(data.user)) { state.push(grant(id('8'), data.user, false)); return { user: data.user, role: data.role }; }
-      if (silent.includes(data.user)) return null;
+      if (silent.includes(data.user)) throw errNoRecord(`the create on ${table}`);
       if (!dropCreated) state.push(grant(String(state.length + 100).padStart(32, 'c'), data.user, false));
       return { sys_id: 'x' };
     },
@@ -297,8 +298,11 @@ describe('userroles', () => {
       let result = [];
       if (url.pathname === '/api/now/table/sys_user_role' && q === 'name=itil') result = [{ sys_id: field(ROLE), name: field('itil') }];
       else if (url.pathname === '/api/now/table/sys_user' && q === 'user_name=beth.anglin') result = [{ sys_id: field(BETH), user_name: field('beth.anglin') }];
+      else if (url.pathname === '/api/now/table/sys_user' && q === 'user_name=abel.tuter') result = [{ sys_id: field(ABEL), user_name: field('abel.tuter') }];
+      // Another grant lands first, and the platform answers our duplicate insert with an empty reply.
+      else if (url.pathname === '/api/now/table/sys_user_has_role' && req.method === 'POST' && calls.at(-1).body.user === ABEL) { rows.push(grant(id('8'), ABEL, false)); return res.end(); }
       else if (url.pathname === '/api/now/table/sys_user_has_role' && req.method === 'POST') { rows.push(grant(id('9'), BETH, false)); result = { sys_id: id('9') }; }
-      else if (url.pathname === '/api/now/table/sys_user_has_role') result = rows;
+      else if (url.pathname === '/api/now/table/sys_user_has_role') result = q.includes('userIN') ? rows.filter(r => q.split('userIN')[1].split(/[,^]/).includes(r.user.value)) : rows;
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ result }));
     });
@@ -326,6 +330,9 @@ describe('userroles', () => {
       assert.deepEqual(posts().map(c => c.body), [{ user: BETH, role: ROLE }]);
       const listed = JSON.parse((await run(['list', '--get', 'data.count'])).stdout);
       assert.equal(listed, 1);
+      const raced = await run(['add', '--role', 'itil', '--user', 'abel.tuter', '--yes', '--json']);
+      assert.deepEqual(JSON.parse(raced.stdout).data.skipped, [{ sys_id: ABEL, user_name: 'abel.tuter', reason: 'holds_directly' }]);
+      assert.deepEqual(JSON.parse(raced.stdout).data.failed, []);
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

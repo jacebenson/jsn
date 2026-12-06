@@ -1,4 +1,4 @@
-import { errUsage } from './errors.js';
+import { CodeEmptyResult, errUsage } from './errors.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 
@@ -57,7 +57,7 @@ export async function addGroupMembers(sdk, { group, user, yes = false }) {
   const failed = [];
   for (const u of add) {
     try { await sdk.create(TABLE, { group: t.group.sys_id, user: u.sys_id }); }
-    catch (error) { failed.push({ ...u, error: error.message || String(error) }); }
+    catch (error) { if (error.code !== CodeEmptyResult) failed.push({ ...u, error: error.message || String(error) }); }
   }
   // The read-back decides: a create that returned nothing counts only if its row is there.
   const now = new Set((await readRows(sdk, t.group.sys_id, add.map(u => u.sys_id))).map(r => raw(r.user)));
