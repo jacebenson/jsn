@@ -40,6 +40,8 @@ jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --
 
 Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules).
 
+`records create` and `update` warn on stderr when a field sent was not stored (`--strict` exits non-zero). Ticket, `users`, `groups create` and table family create and update print the same per-field warning, except families with their own write path, such as `catalogscripts` and the guided `cataloguipolicies create`. Work notes and comments are not compared, since they read back as the whole journal, and neither are `sys_` fields such as `sys_scope`.
+
 ### Bulk updates
 
 ```bash
