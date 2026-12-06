@@ -492,6 +492,33 @@ test('an expired wait retains the tracker and does not cancel or resubmit', asyn
   assert.equal(f.requests.filter(r => r.url.includes('/app/install')).length, 0);
 });
 
+test('an install or update wait that expires keeps the tracker, sends nothing more and exits 1; a verified one does not', async () => {
+  const previous = process.exitCode;
+  try {
+    for (const operation of ['install', 'update']) {
+      process.exitCode = undefined;
+      const installed = operation === 'update';
+      const f = fixture({ detail: { ...DETAIL, isInstalled: String(installed), version: installed ? '1.0.0' : '' },
+        progress: [{ percent_complete: 40, status: '1', status_label: 'Running' }] });
+      f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: installed ? '1.0.0' : '' });
+      await f.run([operation, 'x_demo_app', '--version', '2.0.0', '--force', '--wait', '--timeout', '1', '--poll-interval', '0']);
+      const { data, meta } = f.output[0];
+      assert.equal(data.wait_timed_out, true);
+      assert.equal(data.tracker_id, TRACKER);
+      assert.equal(meta.summary, `${installed ? 'Update' : 'Installation'} ${TRACKER}: still running after 1s (40%); not verified`);
+      assert.equal(f.dispatches().length, 1);
+      assert.equal(process.exitCode, 1, `${operation} must exit 1`);
+    }
+    process.exitCode = undefined;
+    const f = fixture({ progress: [{ percent_complete: 100, status: '2', status_label: 'Complete' }],
+      onDispatch: () => { f.rows('sys_store_app')[0].version = '2.0.0'; } });
+    f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '', active: 'true' });
+    await f.run(['install', 'x_demo_app', '--version', '2.0.0', '--force', '--wait', '--timeout', '30', '--poll-interval', '0']);
+    assert.equal(f.output[0].data.succeeded, true);
+    assert.equal(process.exitCode, undefined);
+  } finally { process.exitCode = previous; }
+});
+
 test('update defaults to the reported latest version, refuses no-ops and dispatches the update endpoint', async () => {
   const f = fixture();
   f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '1.0.0', active: 'true', install_date: '2025-01-02 03:04:05' });
