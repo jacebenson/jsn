@@ -233,7 +233,9 @@ export function scanCmd(wrap) {
           }
           const breadcrumbs = executionHints(data);
           if (data.terminal && !data.reusable_target) breadcrumbs.push(hint('rerun', 'jsn scan run --help', 'Choose a target for another scan'));
-          report(app, argv, data, { summary: `Scan ${data.execution_id}: ${data.status}${data.wait_timed_out ? ' (still running; wait timed out)' : ''}`, breadcrumbs });
+          const ended = ['failed', 'cancelled'].includes(data.status);
+          report(app, argv, data, { summary: `Scan ${data.execution_id}: ${data.status}${ended && data.message ? ` (${data.message})` : ''}${data.wait_timed_out ? ' (still running; wait timed out)' : ''}`, breadcrumbs });
+          if (ended || data.wait_timed_out) process.exitCode = 1;
         }) })
       .command({ command: 'status <id>', describe: 'Read scan execution progress',
         handler: wrap(async (argv, app) => {
