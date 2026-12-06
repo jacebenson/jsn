@@ -1,6 +1,7 @@
 // Structured error types with code, message, and optional hint.
 
 import { elevationHint } from './security-authoring.js';
+import { quoteShellArg } from './helpers.js';
 
 export const CodeUsage = 'usage_error';
 export const CodeNotFound = 'not_found';
@@ -228,6 +229,17 @@ export function errAPI(status, msg, context = {}) {
     // in the reason the instance sends with them. Surface it instead of
     // asserting the first explanation.
     const reason = platformReason(msg);
+    // A business rule abort and a data policy are the table's own logic, not an ACL, and no role elevation lifts them.
+    const rule = /aborted by Business Rule '(.+?)\^[0-9a-f]{32}'/.exec(reason)?.[1];
+    if (rule) {
+      const table = /against file '(\w+)'/.exec(reason)?.[1];
+      return new AppError(CodeForbidden, `Refused by business rule "${rule}" (HTTP 403): ${reason}`,
+        `The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list${table ? ` --table ${table}` : ''} --query ${quoteShellArg(`name=${rule}`)}. The id after ^ in the reply is not the rule's sys_id.`, 403);
+    }
+    if (reason.includes('Data Policy Exception')) {
+      return new AppError(CodeForbidden, `Refused by a data policy (HTTP 403): ${reason}`,
+        'A data policy refused the write; this is not an ACL or a login problem. Supply the mandatory fields it names, or leave out the read-only ones, then retry. The policies: jsn datapolicies list --table <table> --query active=true', 403);
+    }
     const base = reason
       ? 'An ACL/role, a cross-scope access policy and a field-level restriction can all refuse this way; the platform reason above says which one did. Nothing here says the login is wrong.'
       : 'This is an authorization/ACL/role problem, not a login problem. Check access to this endpoint.';
