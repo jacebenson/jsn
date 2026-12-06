@@ -376,7 +376,7 @@ test('an unknown workspace path fails with not_found, never an empty shell', asy
   const f = await fixture(t);
   const result = await f.run(['workspaces', 'show', 'not-a-workspace']);
   assert.equal(result.exitCode, 1);
-  // not_found renders as human prose on stderr, like every other family.
+  // not_found renders like every other failure: an envelope on stdout in JSON mode, prose on stderr otherwise.
   assert.match(`${result.stdout}${result.stderr}`, /not_found/);
   assert.match(`${result.stdout}${result.stderr}`, /workspace path not found: not-a-workspace/);
 });

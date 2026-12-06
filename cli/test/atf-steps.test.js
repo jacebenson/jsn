@@ -168,7 +168,7 @@ test('real CLI lists steps on a read-only profile, and rejects bad input before 
     assert.equal(JSON.parse(get.stdout), '3.1');
     const none = await run(['atf', 'steps', id(99), '--json']).catch(error => error);
     assert.equal(none.code, 1);
-    assert.match(none.stderr, /not_found/);
+    assert.equal(JSON.parse(none.stdout).code, 'not_found');
     const before = calls.length;
     for (const args of [['a^ORname=b'], ['Synthetic*'], [id(1), '--typo']]) {
       await assert.rejects(run(['atf', 'steps', ...args, '--json']), undefined, JSON.stringify(args));

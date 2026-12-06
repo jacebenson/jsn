@@ -419,7 +419,7 @@ test('real CLI shows the tree read-only with JSON, --get, human output and stric
     // jsn compare and jsn store compare take no id, so a stray one is refused rather than ignored.
     for (const args of [['compare'], ['store', 'compare']]) await assert.rejects(run([...args, 'com.example.a', '--source', 'fixture', '--target', 'fixture', '--json']), error => error.code === 2, JSON.stringify(args));
     assert.equal(calls.length, before);
-    await assert.rejects(run(['plugins', 'show', 'com.example.absent', '--json']), error => error.code === 1 && /Error \(not_found\): Plugin not found: com\.example\.absent[\s\S]*does not show it is absent or inactive/.test(error.stderr));
+    await assert.rejects(run(['plugins', 'show', 'com.example.absent', '--json']), error => error.code === 1 && JSON.parse(error.stdout).code === 'not_found' && /^Plugin not found: com\.example\.absent$/.test(JSON.parse(error.stdout).error) && /does not show it is absent or inactive/.test(JSON.parse(error.stdout).hint));
     const installBefore = calls.length;
     await assert.rejects(run(['plugins', 'install', 'com.example.root', '--json']), error => error.code !== 0 && /read.only/i.test(error.stderr + error.stdout));
     assert.equal(calls.length, installBefore);

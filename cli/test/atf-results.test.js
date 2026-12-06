@@ -229,7 +229,7 @@ test('real CLI shows a result with its steps on a read-only profile, and rejects
     assert.match(deniedHuman.stdout + deniedHuman.stderr, /may not read sys_atf_test_result_step \(HTTP 403\)/);
     const none = await run(['atf', 'results', id(99), '--json']).catch(error => error);
     assert.equal(none.code, 1);
-    assert.match(none.stderr, /not_found/);
+    assert.equal(JSON.parse(none.stdout).code, 'not_found');
     const before = calls.length;
     for (const args of [['bad'], [`${id(1)}^NQ`], [id(1), '--typo']]) {
       await assert.rejects(run(['atf', 'results', ...args, '--json']), undefined, JSON.stringify(args));

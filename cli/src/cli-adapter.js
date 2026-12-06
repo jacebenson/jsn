@@ -577,6 +577,7 @@ export class LocalCLI {
     // Preserve raw CLI tokens non-enumerably so confirmation hints can reconstruct
     // the exact invocation without losing flags or positional arguments.
     Object.defineProperty(argv, '_rawArgs', { value: [...this.args], enumerable: false, configurable: true });
+    Object.defineProperty(argv, '_positionals', { value: parsed.positionals, enumerable: false, configurable: true });
     // A parent command's own children are registry-derived, so a default
     // handler can list exactly what is registered instead of repeating a
     // hand-written list that drifts (see the records parent, which advertised
