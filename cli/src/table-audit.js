@@ -38,9 +38,13 @@ const raw = (row, field) => {
 };
 const list = value => String(value || '').split(',').map(item => item.trim()).filter(Boolean);
 
-async function read(sdk, table, query, fields) {
-  const rows = await sdk.listStrict(table, new URLSearchParams({ sysparm_query: query, sysparm_fields: fields, sysparm_limit: String(MAX_ROWS + 1) }));
+function wellFormed(rows, table) {
   if (rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) throw Object.assign(new Error(`Malformed table response for ${table}`), { code: 'malformed_response' });
+  return rows;
+}
+
+async function read(sdk, table, query, fields) {
+  const rows = wellFormed(await sdk.listStrict(table, new URLSearchParams({ sysparm_query: query, sysparm_fields: fields, sysparm_limit: String(MAX_ROWS + 1) })), table);
   if (rows.length > MAX_ROWS) throw errUsage(`More than ${MAX_ROWS} ${table} rows apply to this table; audit status was not computed.`);
   return rows;
 }
@@ -63,7 +67,9 @@ function fieldVerdict(data, row) {
 }
 
 // `fields` gives several verdicts as data.fields; `hierarchy` is the table and its parents when the caller has read them.
-export async function readTableAudit(sdk, table, { field, fields = field === undefined ? [] : [field], hierarchy } = {}) {
+// `dictionary` is the chain's collection rows and the asked fields' rows when the caller has read them: the verdicts
+// are whole, but the lists over every column (excluded, included, encrypted, disagreements) then cover only those rows.
+export async function readTableAudit(sdk, table, { field, fields = field === undefined ? [] : [field], hierarchy, dictionary } = {}) {
   if (typeof table !== 'string' || !NAME.test(table)) throw errUsage('Provide a table name (letters, digits and underscores).');
   if (fields.some(name => typeof name !== 'string' || !NAME.test(name))) throw errUsage('--field must be a column name (letters, digits and underscores).');
   const names = hierarchy || (await loadHierarchy(sdk, table)).map(node => node.name);
@@ -73,7 +79,7 @@ export async function readTableAudit(sdk, table, { field, fields = field === und
   const attributeName = new Map(definitions.map(row => [raw(row, 'sys_id'), raw(row, 'name')]).filter(([, name]) => AUDIT_ATTRIBUTES.includes(name)));
   const links = attributeName.size ? await read(sdk, 'sys_schema_attribute_m2m', `attributeIN${[...attributeName.keys()].join(',')}^schema.${chain}`, 'sys_id,schema,attribute,value') : [];
   // Every row in the chain: CMDB child tables carry their own rows for inherited columns.
-  const rows = (await read(sdk, 'sys_dictionary', chain, 'sys_id,name,element,internal_type,audit,attributes')).filter(row => names.includes(raw(row, 'name')));
+  const rows = (dictionary ? wellFormed(dictionary, 'sys_dictionary') : await read(sdk, 'sys_dictionary', chain, 'sys_id,name,element,internal_type,audit,attributes')).filter(row => names.includes(raw(row, 'name')));
   const properties = new Map((await read(sdk, 'sys_properties', `nameIN${PROPERTIES.join(',')}`, 'name,value')).map(row => [raw(row, 'name'), raw(row, 'value')]));
   // A stock instance carries glide.sys.audit_inserts; none at all is an ACL-filtered read, not proof the defaults apply.
   if (!properties.size) throw errUsage('No audit properties were readable in sys_properties (reading them needs admin); audit status was not computed.');
