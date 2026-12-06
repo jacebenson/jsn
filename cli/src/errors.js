@@ -1,6 +1,7 @@
 // Structured error types with code, message, and optional hint.
 
 import { elevationHint } from './security-authoring.js';
+import { quoteShellArg } from './helpers.js';
 
 export const CodeUsage = 'usage_error';
 export const CodeNotFound = 'not_found';
@@ -72,6 +73,13 @@ export function errNotFound(resource, identifier) {
 
 export function errNotFoundHint(resource, identifier, hint) {
   return new AppError(CodeNotFound, `${resource} not found: ${identifier}`, hint);
+}
+
+// A guessed table name is the usual cause; the longest word of the guess is the best search term.
+// Only letters and digits reach the command, so it stays safe to run whatever the name held.
+export function unknownTableHint(table) {
+  const word = String(table).split(/[^a-z0-9]+/i).reduce((a, b) => (b.length > a.length ? b : a), '');
+  return `Find the table by name or label: jsn tables list --query "nameLIKE${word}^ORlabelLIKE${word}" --columns name,label`;
 }
 
 export function errAuth(msg) {
@@ -221,6 +229,17 @@ export function errAPI(status, msg, context = {}) {
     // in the reason the instance sends with them. Surface it instead of
     // asserting the first explanation.
     const reason = platformReason(msg);
+    // A business rule abort and a data policy are the table's own logic, not an ACL, and no role elevation lifts them.
+    const rule = /aborted by Business Rule '(.+?)\^[0-9a-f]{32}'/.exec(reason)?.[1];
+    if (rule) {
+      const table = /against file '(\w+)'/.exec(reason)?.[1];
+      return new AppError(CodeForbidden, `Refused by business rule "${rule}" (HTTP 403): ${reason}`,
+        `The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list${table ? ` --table ${table}` : ''} --query ${quoteShellArg(`name=${rule}`)}. The id after ^ in the reply is not the rule's sys_id.`, 403);
+    }
+    if (reason.includes('Data Policy Exception')) {
+      return new AppError(CodeForbidden, `Refused by a data policy (HTTP 403): ${reason}`,
+        'A data policy refused the write; this is not an ACL or a login problem. Supply the mandatory fields it names, or leave out the read-only ones, then retry. The policies: jsn datapolicies list --table <table> --query active=true', 403);
+    }
     const base = reason
       ? 'An ACL/role, a cross-scope access policy and a field-level restriction can all refuse this way; the platform reason above says which one did. Nothing here says the login is wrong.'
       : 'This is an authorization/ACL/role problem, not a login problem. Check access to this endpoint.';
@@ -272,8 +291,34 @@ export function errAPI(status, msg, context = {}) {
       // Not valid JSON, use original message
     }
   }
+  // "Invalid table <name>" stays first in the message: domains.js and perf-capture.js match on it.
+  const table = status === 400 && /^Invalid table ([\w-]+)/.exec(displayMsg)?.[1];
+  if (table) return new AppError(CodeAPI, `API error (status 400): Invalid table ${table}: no table has that name on this instance.`, unknownTableHint(table), 400);
 
   return new AppError(CodeAPI, `API error (status ${status}): ${displayMsg}`, hint, status);
+}
+
+// A successful status whose body is not JSON: a sleeping PDI, a proxy or
+// sign-in page, or a reply cut short. Never echo the page itself.
+export function errNotJSON(status, body, context = {}) {
+  const next = context.mutation ? ' Confirm whether the write applied before re-running it.' : ' Then re-run the command.';
+  if (!HTML_ERROR_PAGE_RE.test(body)) {
+    return new AppError(CodeAPI, `The instance reply is not valid JSON (HTTP ${status}, ${Buffer.byteLength(body)} bytes).`, `The reply was cut short or is not JSON.${context.mutation ? next : ' Re-run the command.'}`, status);
+  }
+  const page = `The instance answered with a web page, not JSON (HTTP ${status})`;
+  if (/hibernat/i.test(body)) {
+    return new AppError(CodeAPI, `${page}: it is hibernating.`, `Wake it at https://developer.servicenow.com; it takes a few minutes.${next}`, status);
+  }
+  const title = /<title[^>]*>([^<]*)</i.exec(body)?.[1].replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 80);
+  return new AppError(CodeAPI, `${page}${title ? `: "${title}"` : ''}.`,
+    `The instance is asleep, signed out, or behind a proxy or sign-in page. Open it in a browser to see which; if it asks you to sign in, run jsn auth login.${next}`, status);
+}
+
+// The Table API answers a create or update with the record. None back (an
+// empty 2xx, or a 202 from a busy session) means the write is unconfirmed.
+export function errNoRecord(what) {
+  return new AppError(CodeEmptyResult, `The instance sent back no record for ${what}.`,
+    'It may not have run: a busy session can answer HTTP 202 with no body and skip the request. Check the record before re-running.');
 }
 
 export function errAmbiguous(resource, matches) {
@@ -351,7 +396,8 @@ export function isErrorCode(err, code) {
  * guardError checked argv.format; 'usage' vs 'usage_error' disagreed).
  *
  * Exit-code contract (observable behavior, pinned by tests):
- *   not_found              → 1   stderr, "Error (not_found): …" + identifier hint
+ *   not_found              → 1   JSON envelope on stdout in JSON mode, else stderr
+ *                                "Error (not_found): …" + identifier hint
  *   extraction_not_found   → 1   JSON envelope on stdout in JSON mode, else stderr
  *   usage / usage_error    → 2   JSON envelope on stdout in JSON mode
  *                                (machine consumers), else stderr "Error (usage): …"
@@ -424,12 +470,15 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
   }
 
   if (code === CodeNotFound) {
-    let text = `Error (${code}): ${err.message}\n`;
     // A command that knows why the identifier missed says so; the generic line
-    // is only the fallback (it used to replace every command-specific hint, and
-    // interpolated the subcommand name as if it were the identifier).
-    if (err.hint) text += `\nHint: ${err.hint}\n`;
-    else if (identifier) text += `\nHint: The identifier "${identifier}" was not found. Check the name or sys_id.\n`;
+    // is only the fallback (it used to replace every command-specific hint).
+    const hint = err.hint || (identifier ? `The identifier "${identifier}" was not found. Check the name or sys_id.` : '');
+    if (resolveJsonMode(app, argv) && app) {
+      err.hint = hint; // app.err() writes the envelope from the error itself
+      return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
+    }
+    let text = `Error (${code}): ${err.message}\n`;
+    if (hint) text += `\nHint: ${hint}\n`;
     return { stream: 'stderr', text, exitCode: 1 };
   }
 

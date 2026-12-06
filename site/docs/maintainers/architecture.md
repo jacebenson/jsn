@@ -110,6 +110,14 @@ production writers retain the exact object returned by `loadConfig()`.
 `cli/test/config-trust-persistence.test.js` covers this boundary through real CLI
 subprocesses, synthetic Basic/OAuth credentials, and loopback sinks.
 
+Only a missing config file is a fresh start. A global or project config file that
+exists but cannot be read, does not parse, or is not a JSON object stops every
+command that uses instance configuration, with the file's path and the parser's
+message. It is never read as "no profiles" (which dropped read-only flags), and
+`saveConfig()` never writes over it. `--help`, `--version` and `jsn docs` are the
+only bypass: they never use a profile, and docs has no config write, so they stay
+usable while the file is repaired. `cli/test/config-parse-error.test.js` covers this.
+
 ### CI validation ownership
 
 Website asset preparation and preview belong to the private root npm commands,
@@ -816,6 +824,10 @@ A supplied token keeps its one-request Bearer path and opens the same session la
 once, only after a read is refused with `Failed API level ACL Validation`; it is never
 used to replay a mutation and is never persisted. One `get_user` with a Bearer header
 opens a session for a supplied token in the same single request.
+
+**Updated 2026-12-06:** a Basic sign-in answered by a 500, 502, 503 or 504 page that is
+not JSON is sent once more after 200 ms, with an empty cookie jar, before the `get_user`
+fallback. A 401 or any JSON reply is never resent, so a refused password is posted once.
 
 ### Table audit status extends `tables` (2026-11-25)
 

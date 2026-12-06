@@ -1,0 +1,212 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
+import { buildDevCmd } from '../src/commands/_generic.js';
+import { captureCommands, findHandler } from './support/command-test-helpers.js';
+import { makeApp } from './support/app-test-helpers.js';
+
+const INC = '1'.repeat(32), ABEL = 'a'.repeat(32), BETH = 'b'.repeat(32);
+const STATES = { 1: 'New', 2: 'In Progress', 6: 'Resolved' };
+const REFERENCES = new Set(['assigned_to', 'manager']);
+const JOURNALS = new Set(['work_notes', 'comments']);
+
+// A fake instance that answers writes the way the Table API does: 200 and the stored record, with an unknown
+// field dropped, a state that is neither a choice value nor its label kept as it was, a reference name that
+// matches no user stored empty, and a journal entry kept apart and read back with an empty raw value.
+function instance() {
+  const db = {
+    incident: [{ sys_id: INC, number: 'INC0010001', state: '2', assigned_to: '', short_description: 'Printer', work_notes: '', comments: '' }],
+    sys_user: [{ sys_id: ABEL, user_name: 'abel.tuter', name: 'Abel Tuter', manager: '' }, { sys_id: BETH, user_name: 'beth.anglin', name: 'Beth Anglin', manager: '' }],
+    sys_user_group: [],
+  };
+  const defaults = { incident: { state: '1', assigned_to: '', short_description: '', work_notes: '', comments: '' }, sys_user: { user_name: '', name: '', manager: '' }, sys_user_group: { name: '', manager: '' } };
+  const journal = [], calls = [];
+  const display = (field, value) => field === 'state' ? STATES[value] ?? value : REFERENCES.has(field) ? db.sys_user.find(user => user.sys_id === value)?.name ?? '' : value;
+  const store = (row, sent) => {
+    for (const [field, value] of Object.entries(sent)) {
+      if (JOURNALS.has(field)) { journal.push(value); continue; }
+      if (!Object.hasOwn(row, field)) continue;
+      if (field === 'state') { const code = /^\d+$/.test(value) ? value : Object.keys(STATES).find(key => STATES[key] === value); if (code) row.state = code; continue; }
+      if (REFERENCES.has(field)) { row[field] = db.sys_user.find(user => user.sys_id === value || user.name === value)?.sys_id ?? ''; continue; }
+      row[field] = value;
+    }
+    return row;
+  };
+  const matches = (row, query) => !query || query.split('^').filter(part => part && !part.startsWith('ORDERBY')).every(part => {
+    const [field, value] = part.replace(/^OR/, '').split('=');
+    return String(row[field] ?? '') === value;
+  });
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const url = new URL(req.url, 'http://fixture.invalid');
+      const send = result => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ result })); };
+      const named = /^name=(\w+)$/.exec(url.searchParams.get('sysparm_query') || '')?.[1];
+      // records update checks that the table is an operational one before it writes.
+      if (url.pathname === '/api/now/table/sys_db_object' && db[named]) return send([{ sys_id: 'd'.repeat(32), name: named, super_class: '', sys_scope: 'global', sys_package: 'global', sys_class_name: 'sys_db_object' }]);
+      const m = /^\/api\/now\/table\/(incident|sys_user|sys_user_group)(?:\/(\w+))?$/.exec(url.pathname);
+      if (!m) return send([]);
+      const [, table, id] = m;
+      const fields = url.searchParams.get('sysparm_fields');
+      calls.push({ method: req.method, table, ...(fields ? { fields } : {}) });
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      if (req.method === 'POST') {
+        const row = store({ sys_id: String(db[table].length + 2).repeat(32).slice(0, 32), ...(table === 'incident' ? { number: 'INC0010002' } : {}), ...defaults[table] }, body);
+        db[table].push(row);
+        return send(row);
+      }
+      if (req.method === 'PUT' || req.method === 'PATCH') return send(store(db[table].find(row => row.sys_id === id), body));
+      const all = url.searchParams.get('sysparm_display_value') === 'all';
+      const rows = db[table].filter(row => (!id || row.sys_id === id) && matches(row, url.searchParams.get('sysparm_query')))
+        .map(row => Object.fromEntries(Object.entries(row).filter(([field]) => !fields || fields.split(',').includes(field))
+          .map(([field, value]) => [field, all ? { value: JOURNALS.has(field) ? '' : value, display_value: JOURNALS.has(field) ? journal.map(note => `2026-12-06 10:00:00 - Fixture (Work notes)\n${note}\n\n`).join('') : display(field, value) } : value])));
+      return send(id ? rows[0] : rows);
+    });
+  });
+  return { server, db, journal, calls };
+}
+
+async function withCli(test) {
+  const fake = instance();
+  fake.server.listen(0, '127.0.0.1');
+  await once(fake.server, 'listening');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-write-back-')));
+  fs.mkdirSync(path.join(dir, 'servicenow'));
+  fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${fake.server.address().port}`, auth_method: 'basic' } } }));
+  const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
+  const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+  const run = args => new Promise(resolve => {
+    const before = fake.calls.length;
+    execFile(process.execPath, [...loopbackCredentialArgs, cli, ...args, '--json'], { env, cwd: dir, timeout: 20000 }, (error, stdout, stderr) =>
+      resolve({ code: error ? error.code : 0, stdout, stderr, json: stdout ? JSON.parse(stdout) : null, calls: fake.calls.slice(before) }));
+  });
+  try { await test(run, fake); }
+  finally {
+    fake.server.closeAllConnections();
+    await new Promise(resolve => fake.server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const fieldLines = lines => lines.map(([field, sent, got]) => `⚠ field "${field}" was not persisted (sent: "${sent}", got: "${got}")\n`).join('');
+// records and table families also offer the XML import; ticket, user and group writes are operational data and do not.
+const notPersisted = (table, id, action, lines) => fieldLines(lines)
+  + `⚠ ${table}: the Table API does not write ${lines.length} of these field(s). ${action === 'create' ? 'Repair this record with' : 'Retry with'}: jsn records update --table ${table} --sys-id ${id} --write-mode metadata (the write goes through the instance's XML import; no eval).\n`;
+
+describe('ticket, user and group writes check what the instance stored', () => {
+  it('a ticket update the instance answers with a dropped and a kept field warns with the lines records update prints', () => withCli(async (run) => {
+    const payload = ['-f', 'asigned_to=beth.anglin', '-f', 'state=Fixed'];
+    const ticket = await run(['incidents', 'update', 'INC0010001', ...payload]);
+    const records = await run(['records', 'update', '--table', 'incident', '--sys-id', INC, ...payload]);
+    const lines = [['asigned_to', 'beth.anglin', ''], ['state', 'Fixed', '2']];
+    assert.equal(ticket.stderr, fieldLines(lines));
+    // records update also names a column the table does not have, when it can read the dictionary.
+    assert.ok(records.stderr.endsWith(notPersisted('incident', INC, 'update', lines)), records.stderr);
+    assert.equal(ticket.code, 0);
+    assert.deepEqual(Object.keys(ticket.json), ['ok', 'data']);
+    assert.deepEqual(ticket.json.data, records.json.data);
+    assert.deepEqual(ticket.calls.filter(call => call.method !== 'GET').length, 1);
+  }));
+
+  it('a ticket create warns on a field the new record did not keep', () => withCli(async (run) => {
+    const result = await run(['incidents', 'create', '--description', 'VPN down', '-f', 'state=Fixed']);
+    assert.equal(result.stderr, fieldLines([['state', 'Fixed', '1']]));
+    assert.equal(result.code, 0);
+    assert.equal(result.json.data.number, 'INC0010002');
+  }));
+
+  it('a clean write reads nothing back; a choice label that landed is confirmed with one read', () => withCli(async (run) => {
+    const clean = await run(['incidents', 'update', 'INC0010001', '-f', 'state=6', '-f', 'short_description=Printer jammed']);
+    assert.equal(clean.stderr, '');
+    assert.deepEqual(clean.calls.map(call => call.method), ['GET', 'PUT']);
+    const created = await run(['incidents', 'create', '--description', 'VPN down']);
+    assert.equal(created.stderr, '');
+    assert.deepEqual(created.calls.map(call => call.method), ['POST']);
+    const label = await run(['incidents', 'update', 'INC0010001', '-f', 'state=Resolved']);
+    assert.equal(label.stderr, '');
+    assert.deepEqual(label.calls.map(call => [call.method, call.fields]), [['GET', 'sys_id'], ['PUT', undefined], ['GET', 'sys_id,state']]);
+  }));
+
+  it('a work note or comment gives no false warning on records update or the ticket commands', () => withCli(async (run, fake) => {
+    for (const args of [
+      ['records', 'update', '--table', 'incident', '--sys-id', INC, '-f', 'work_notes=Called the user, no answer'],
+      ['incidents', 'update', 'INC0010001', '-f', 'work_notes=Second call'],
+      ['incidents', 'create', '--description', 'VPN down', '-f', 'comments=We are looking'],
+    ]) {
+      const result = await run(args);
+      assert.equal(result.stderr, '', args.join(' '));
+      assert.equal(result.code, 0, args.join(' ') + result.stdout);
+      assert.ok(!result.calls.some(call => call.fields?.includes('work_notes') || call.fields?.includes('comments')), args.join(' '));
+    }
+    assert.deepEqual(fake.journal, ['Called the user, no answer', 'Second call', 'We are looking']);
+  }));
+
+  it('a user update, a user create and a group create the instance answers with an empty reference warn', () => withCli(async (run, fake) => {
+    const update = await run(['users', 'update', 'abel.tuter', '-f', 'manager=Nobody Atall']);
+    assert.equal(update.stderr, fieldLines([['manager', 'Nobody Atall', '']]));
+    assert.equal(update.code, 0);
+    assert.equal(update.json.data.user_name, 'abel.tuter');
+    const user = await run(['users', 'create', '--username', 'new.user', '-f', 'manager=Nobody Atall']);
+    assert.equal(user.stderr, fieldLines([['manager', 'Nobody Atall', '']]));
+    assert.equal(fake.db.sys_user.at(-1).user_name, 'new.user');
+    const group = await run(['groups', 'create', '--name', 'Payroll', '--manager', 'Nobody Atall']);
+    assert.equal(group.stderr, fieldLines([['manager', 'Nobody Atall', '']]));
+    assert.equal(group.code, 0);
+    const named = await run(['groups', 'create', '--name', 'Facilities', '--manager', 'Beth Anglin']);
+    assert.equal(named.stderr, '');
+    assert.equal(fake.db.sys_user_group.at(-1).manager, BETH);
+  }));
+});
+
+describe('generic factory writes check what the instance stored', () => {
+  const commands = captureCommands(buildDevCmd('writebackwidgets', 'x_writeback_widget', [], ['name', 'active'], fn => fn));
+  const fixture = (stored, omit) => {
+    const reads = [];
+    const app = makeApp({ sdk: {
+      list: async (table, params) => {
+        if (table !== 'x_writeback_widget') return [];
+        reads.push(params.get('sysparm_fields'));
+        return [{ sys_id: { value: 'w'.repeat(32), display_value: 'w'.repeat(32) }, name: { value: 'Gauge', display_value: 'Gauge' }, ...Object.fromEntries(Object.entries(stored).map(([k, v]) => [k, { value: v, display_value: v }])) }];
+      },
+      create: async (table, body) => ({ sys_id: 'w'.repeat(32), ...body, ...stored }),
+      update: async (table, id, body) => { const reply = { sys_id: id, name: 'Gauge', ...body, ...stored }; delete reply[omit]; return reply; },
+    } });
+    return { app, reads };
+  };
+  const stderrOf = async fn => {
+    const write = process.stderr.write, lines = [];
+    process.stderr.write = chunk => { lines.push(String(chunk)); return true; };
+    try { await fn(); } finally { process.stderr.write = write; }
+    return lines.join('');
+  };
+
+  it('update and create warn on a field the reply shows was kept, and a clean write reads nothing back', async () => {
+    const id = 'w'.repeat(32);
+    const kept = fixture({ active: 'true' });
+    const updateErr = await stderrOf(() => findHandler(commands, 'update')({ identifier: 'Gauge', field: ['active=false'] }, kept.app));
+    assert.equal(updateErr, notPersisted('x_writeback_widget', id, 'update', [['active', 'false', 'true']]));
+    assert.equal(kept.app.lastOk.data.active, 'true');
+    const created = fixture({ active: 'true' });
+    const createErr = await stderrOf(() => findHandler(commands, 'create')({ field: ['name=Dial', 'active=false'] }, created.app));
+    assert.equal(createErr, notPersisted('x_writeback_widget', id, 'create', [['active', 'false', 'true']]));
+    assert.deepEqual(created.reads, ['sys_id,active']);
+    const clean = fixture({});
+    assert.equal(await stderrOf(() => findHandler(commands, 'update')({ identifier: 'Gauge', field: ['active=false'] }, clean.app)), '');
+    assert.equal(clean.reads.length, 1, 'only the lookup of the record to update');
+  });
+
+  it('a field the reply leaves out is read back, not taken as stored', async () => {
+    const omitted = fixture({ active: 'true' }, 'active');
+    const err = await stderrOf(() => findHandler(commands, 'update')({ identifier: 'Gauge', field: ['active='] }, omitted.app));
+    assert.equal(err, notPersisted('x_writeback_widget', 'w'.repeat(32), 'update', [['active', '', 'true']]));
+    assert.equal(omitted.reads.at(-1), 'sys_id,active');
+  });
+});

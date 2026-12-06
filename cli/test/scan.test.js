@@ -214,14 +214,43 @@ test('result errors, missing counts and truncation remain distinct from zero fin
   assert.equal(result.truncated.checks, true);
 });
 
-test('an expired wait preserves the execution id without cancellation or resubmission', async () => {
-  const f = fixture();
-  f.rows('sys_execution_tracker')[0].state = '1';
-  await f.run(['run', '--record', TARGET, '--table', 'sys_script_include', '--wait', '--timeout', '1', '--force']);
-  assert.equal(f.output.at(-1).data.execution_id, ID);
-  assert.equal(f.output.at(-1).data.wait_timed_out, true);
-  assert.equal(f.output.at(-1).data.terminal, false);
-  assert.equal(f.requests.length, 1);
+test('an expired wait preserves the execution id without cancellation or resubmission, and exits 1', async () => {
+  const previous = process.exitCode;
+  try {
+    process.exitCode = undefined;
+    const f = fixture();
+    f.rows('sys_execution_tracker')[0].state = '1';
+    await f.run(['run', '--record', TARGET, '--table', 'sys_script_include', '--wait', '--timeout', '1', '--force']);
+    assert.equal(f.output.at(-1).data.execution_id, ID);
+    assert.equal(f.output.at(-1).data.wait_timed_out, true);
+    assert.equal(f.output.at(-1).data.terminal, false);
+    assert.match(f.output.at(-1).meta.summary, /wait timed out/);
+    assert.equal(f.requests.length, 1);
+    assert.equal(process.exitCode, 1);
+  } finally { process.exitCode = previous; }
+});
+
+test('a scan that ends failed or cancelled exits 1 with the tracker reason; a successful scan does not', async () => {
+  const previous = process.exitCode;
+  try {
+    for (const [state, status] of [['3', 'failed'], ['4', 'cancelled']]) {
+      process.exitCode = undefined;
+      const f = fixture();
+      Object.assign(f.rows('sys_execution_tracker')[0], { state, message: 'Scan failed: script error in check' });
+      await f.run(['run', '--record', TARGET, '--table', 'sys_script_include', '--wait', '--force']);
+      const { data, meta } = f.output.at(-1);
+      assert.equal(data.status, status);
+      assert.equal(meta.summary, `Scan ${ID}: ${status} (Scan failed: script error in check)`);
+      assert.equal(f.requests.length, 1);
+      assert.equal(process.exitCode, 1, `${status} must exit 1`);
+    }
+    process.exitCode = undefined;
+    const f = fixture();
+    await f.run(['run', '--record', TARGET, '--table', 'sys_script_include', '--wait', '--force']);
+    assert.equal(f.output.at(-1).data.status, 'successful');
+    assert.equal(f.output.at(-1).meta.summary, `Scan ${ID}: successful`);
+    assert.equal(process.exitCode, undefined);
+  } finally { process.exitCode = previous; }
 });
 
 test('initializing trackers are tolerated only when waiting for a dispatched scan', async () => {

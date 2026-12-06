@@ -282,8 +282,10 @@ Browser profiles persist `reauth: auto | confirm | never`; missing means
 `canUsePicker`. The interactive `confirm` prompt defaults to Yes; explicitly
 declining keeps the browser closed and does not replay the rejected command.
 OAuth refreshes the selected credential identity; Basic never
-renews. HTTP 401 is `auth_error` with status and recovery guidance, HTTP 403 is
-`forbidden` with ACL/role guidance. Neither exposes provider bodies.
+renews. HTTP 401 is `auth_error` with status and recovery guidance and never
+shows the body. HTTP 403 is `forbidden` with the redacted platform reason and
+ACL/role guidance, except a business rule abort or a data policy refusal, which
+names the rule or the policy and leaves the ACL and elevation advice out.
 
 ### Elevated roles
 
@@ -551,8 +553,12 @@ explicit `identifierField` disambiguation (including legacy/nonhex sys_ids),
 exact lookup followed by sys_id prefix then suffix. Each query requests at most
 two rows; multiple matches fail with `ambiguous`, zero with `not_found`. Errors
 carry machine-readable `resolution` metadata. Explicit human fields never use
-partial matching. `isSysId` remains a 32-hex precedence heuristic, not a claim
-that other values cannot be sys_ids. Commands do "resolve → mutate → report."
+partial matching. Writes and runs pass `partial: false` for the record they
+change, delete, submit, copy or execute, and for the parent a create lands on,
+so a name or number that matches nothing is `not_found` instead of a record
+whose sys_id starts or ends with it. Reads keep the partial fallback. `isSysId`
+remains a 32-hex precedence heuristic, not a claim that other values cannot be
+sys_ids. Commands do "resolve → mutate → report."
 
 `src/records-engine.js` supplies shared in-process list/get/create/update/delete
 operations. Generic records, ticket and table factories call this engine while
@@ -561,7 +567,10 @@ commands accept explicit `--display-values raw|display|both`; omitted preserves
 existing reference representation. No engine operation spawns another CLI.
 List commands warn when date-time display values are not UTC (`zoneWarnings`);
 the offset comes from the raw value beside each display value, so it costs no
-request.
+request. `--since` on `logs list`, `events list`, `events backlog` and `email queue`
+goes through `logSinceClause`: `30m`, `2h` and `7d` count back exactly
+(`RELATIVEGE`, days as `dayofweek`, since `@day@` matches no row), and a date is
+compared as UTC, as any zone-less date literal in an encoded query is.
 
 > Replaced: ~12 divergent hand-rolled "query by identifier, throw if empty"
 > copies across `_ticket.js`, `users.js`, `tickets.js`, `_generic.js`,
@@ -646,7 +655,12 @@ credentials and flags?" — effective instance URL, active profile (name +
 `read_only`/`skip_confirmations` flags), username for credential keying.
 
 `src/session.js` owns session resolution and application. Commands can select
-an instance or profile without mutating the saved active profile.
+an instance or profile without mutating the saved active profile. `--instance`
+alone selects the one globally saved profile with that URL, as `--profile`
+would; a project config cannot pick the account. The active profile stays when
+it already has that URL or none does, and several matches are a usage error.
+Commands outside the mutation guard (auth, setup) pick their own profile for an
+instance argument.
 
 The provider's authenticated HTTP session is separate from this local identity.
 Concurrent requests on one SDK client share session initialization; failed
@@ -678,8 +692,11 @@ parameters. `--include-reference-links` omits that default; explicit provider
 parameters from metadata and inspection callers still take precedence. Write
 requests are unchanged. Counted list pagination adds boolean `hasMore`, derived
 from offset, limit and total without another request. Unknown totals omit it.
-CSV and TSV share flat-row projection and stderr-only pagination notices when
-`hasMore` is explicitly true. TSV uses real tab separators and LF record endings;
+CSV and TSV share flat-row projection and stderr-only notices: a pagination line
+when `hasMore` or `has_more` is explicitly true, then each `data.warnings` entry
+once, leaving out the list-cut warning the pagination line repeats. Markdown
+prints the same warnings on stderr. An empty list prints a header row from
+`data.columns`, `sys_id` first; without columns it prints nothing. TSV uses real tab separators and LF record endings;
 backslash, tab, LF and CR inside headers/cells are backslash-escaped in one pass.
 These scalar formats prefer display labels over IDs and collapse null/missing
 cells to empty strings; use JSON for retained structure and metadata.
@@ -836,8 +853,11 @@ to `sys_audit` and `sys_audit_delete` for one table, from bounded GET reads: the
 chain, every `sys_dictionary` row of the table and its ancestors, and three
 `sys_properties`. A read returning more than 2000 rows is refused, not half used.
 One field's verdict is `data.field`; several are `data.fields`. `jsn columns show`
-reuses the read for its `_audit` block, which carries an `error` instead of a
-verdict when the read fails.
+reuses the layer for its `_audit` block, which carries an `error` instead of a
+verdict when a read fails. It passes its own `sys_dictionary` read instead (the
+chain's collection rows and that column's rows, also its record): the verdict is
+whole, the lists over every column cover only those rows, and the 2000-row refusal
+does not apply.
 
 - **Table audit** is the Audit tick on the table's own collection row. It does
   not inherit; an audited ancestor is named so the gap is visible.
@@ -959,6 +979,15 @@ that marks it truncated:
   inactive.
 - **Long runs**: `syslog_transaction` scheduler rows over 3,600,000 ms in the
   last 7 days.
+
+The long-run scan is the slow one: on dev485581 `syslog_transaction` held
+277,989 rows for 7 days and the scan took 10 to 19 s of a 12 to 23 s run. It
+waits 20 s by default, the limit `records references` gives a wide count, or
+the `--timeout` budget when one is given. When it passes, jsn sends
+`cancel_my_transaction.do` in its UI session and still reports the five
+lists that finished; the long-run list has `items: null` and a `not_read`
+reason, never an empty list, that says `--timeout` waits longer; the result is
+marked `partial` and exits 1.
 
 An empty `sys_cluster_state` read is refused before any trigger is read: it is
 an ACL-filtered read, and judging nodes from it would call every pinned job dead.

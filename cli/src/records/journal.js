@@ -4,8 +4,6 @@ import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 
 const JOURNAL = 'sys_journal_field';
 const FIELDS = 'sys_id,element_id,name,element,value,sys_created_on,sys_created_by';
-// Journal fields the platform writes that are useful to read back by name.
-export const JOURNAL_ELEMENTS = ['comments', 'work_notes'];
 
 // Display labels are presentation only; timestamps and authors are joins, so
 // they use raw values and the caller renders the display name separately.

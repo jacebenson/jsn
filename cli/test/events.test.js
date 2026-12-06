@@ -12,7 +12,7 @@ import { eventsCmd } from '../src/commands/events.js';
 import {
   BACKLOG_DEFAULT_SINCE, NO_ERROR_REASON, backlogQueries, buildEventQuery, describeEvent,
   formatBacklog, formatEventDetail, formatEventList, getBacklog, isQueryableEventName, jobMatch, listEvents,
-  normalizeCounts, sinceClause,
+  normalizeCounts,
 } from '../src/events.js';
 
 const NOW = '2026-11-26 12:00:00';
@@ -60,9 +60,9 @@ function applyEventQuery(rows, query) {
     else if (term.startsWith('queue=')) out = out.filter(row => row.queue === term.slice(6));
     else if (term.startsWith('name=')) out = out.filter(row => row.name === term.slice(5));
     else if (term.startsWith('sys_id=')) out = out.filter(row => row.sys_id === term.slice(7).toLowerCase());
-    else if (term.startsWith('sys_created_on>=')) continue; // window is the provider's clock
-    else if (term === 'process_on<=javascript:gs.nowDateTime()') out = out.filter(row => row.process_on && row.process_on <= NOW);
-    else if (term === 'process_on>javascript:gs.nowDateTime()') out = out.filter(row => row.process_on && row.process_on > NOW);
+    else if (term.startsWith('sys_created_on>=') || term.startsWith('sys_created_onRELATIVEGE@')) continue; // window is the provider's clock
+    else if (term === 'process_on<=javascript:gs.nowNoTZ()') out = out.filter(row => row.process_on && row.process_on <= NOW);
+    else if (term === 'process_on>javascript:gs.nowNoTZ()') out = out.filter(row => row.process_on && row.process_on > NOW);
     else if (term === 'process_onISEMPTY') out = out.filter(row => !row.process_on);
     else throw new Error(`fixture does not understand query term: ${term}`);
   }
@@ -178,9 +178,7 @@ describe('events list filtering', () => {
     assert.strictEqual(buildEventQuery({}), '');
     assert.throws(() => buildEventQuery({ record: 'a'.repeat(32) }), /--record needs --table/);
     assert.throws(() => buildEventQuery({ state: 'ready;drop' }), /--state/);
-    assert.throws(() => sinceClause('yesterday'), /--since/);
-    assert.strictEqual(sinceClause('7d'), 'sys_created_on>=javascript:gs.daysAgoStart(7)');
-    assert.strictEqual(sinceClause('24h'), 'sys_created_on>=javascript:gs.hoursAgoStart(24)');
+    assert.throws(() => buildEventQuery({ since: 'yesterday' }), /--since/);
   });
 
   it('renders a compact table and an honest fetched-of-matching line', () => {
@@ -309,9 +307,9 @@ describe('events backlog', () => {
 
   it('asks the platform which ready events are overdue and which are scheduled', () => {
     const queries = backlogQueries('7d');
-    assert.strictEqual(queries.overdue, 'sys_created_on>=javascript:gs.daysAgoStart(7)^state=ready^process_on<=javascript:gs.nowDateTime()');
-    assert.strictEqual(queries.scheduled, 'sys_created_on>=javascript:gs.daysAgoStart(7)^state=ready^process_on>javascript:gs.nowDateTime()');
-    assert.strictEqual(queries.unscheduled, 'sys_created_on>=javascript:gs.daysAgoStart(7)^state=ready^process_onISEMPTY');
+    assert.strictEqual(queries.overdue, 'sys_created_onRELATIVEGE@dayofweek@ago@7^state=ready^process_on<=javascript:gs.nowNoTZ()');
+    assert.strictEqual(queries.scheduled, 'sys_created_onRELATIVEGE@dayofweek@ago@7^state=ready^process_on>javascript:gs.nowNoTZ()');
+    assert.strictEqual(queries.unscheduled, 'sys_created_onRELATIVEGE@dayofweek@ago@7^state=ready^process_onISEMPTY');
     assert.strictEqual(backlogQueries(BACKLOG_DEFAULT_SINCE).overdue, queries.overdue);
   });
 

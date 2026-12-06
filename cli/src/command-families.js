@@ -31,7 +31,7 @@ export const flowsCmdDefinition = {
   aliases: ['flow'],
   describe: 'Manage Flow Designer flows',
 };
-declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings'] });
+declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings', 'triggers create', 'triggers publish', 'subflows create'] });
 export const flowsCmd = wrap => ({ ...flowsCmdDefinition, load: () => require('./commands/flows.js').flowsCmd(wrap) });
 
 export const workflowsCmdDefinition = {
@@ -451,7 +451,7 @@ const deferredFamilies = {
     definition: {
       command: "columns [subcommand]",
       aliases: ["column", "col"],
-      describe: "Manage columns (e.g. \"columns list --query nameLIKEincident\")",
+      describe: "Manage columns",
     },
     capabilities: {
       mutationContext: "table",
@@ -485,7 +485,7 @@ const deferredFamilies = {
     definition: {
       command: "import [subcommand]",
       aliases: ["imports", "imp"],
-      describe: "Manage import (e.g. \"import list --query nameLIKEincident\")",
+      describe: "Manage import sets",
     },
     capabilities: {
       mutationContext: "operational",
@@ -498,7 +498,7 @@ const deferredFamilies = {
     definition: {
       command: "aliases [subcommand]",
       aliases: ["alias", "als"],
-      describe: "Manage aliases (e.g. \"aliases list --query nameLIKEincident\")",
+      describe: "Manage aliases",
     },
     capabilities: {
       mutationContext: "table",
@@ -535,7 +535,7 @@ const deferredFamilies = {
     definition: {
       command: "restmessage [subcommand]",
       aliases: ["rm", "restmsg"],
-      describe: "Manage restmessage (e.g. \"restmessage list --query nameLIKEincident\")",
+      describe: "Manage REST messages",
     },
     capabilities: {
       mutationContext: "table",
@@ -548,7 +548,7 @@ const deferredFamilies = {
     definition: {
       command: "soapmessages [subcommand]",
       aliases: ["soapmsg"],
-      describe: "Manage soapmessages (e.g. \"soapmessages list --query nameLIKEincident\")",
+      describe: "Manage SOAP messages",
     },
     capabilities: {
       mutationContext: "table",

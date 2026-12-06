@@ -19,7 +19,7 @@ import { createFlowFromManifest, updateFlowFromManifest, readCurrentUpdateSet, r
 import { alignUpdateSetCapture } from '../context.js';
 import { assertMutationScope, assertMutationRecordScope } from '../intended-context.js';
 import { EXCLUDED_TRIGGER_TYPES, SUPPORTED_TRIGGER_TYPES, readTriggerCatalog, readTriggerInputDefinitions } from '../flow-triggers.js';
-import { listFlowTriggers, readFlowTrigger, createFlowTrigger, publishFlowTrigger } from '../flow-trigger-templates.js';
+import { listFlowTriggers, readFlowTrigger, resolveFlowTriggerId, createFlowTrigger, publishFlowTrigger } from '../flow-trigger-templates.js';
 import { testFlow } from '../flow-test.js';
 import { releaseOwnFlowSafeEdit } from '../flow-safe-edit.js';
 import { AppError, CodeAPI, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
@@ -271,7 +271,7 @@ export function flowsCmd(wrap) {
               record: argv.record,
               since: argv.since,
               until: argv.until,
-              query: argv.query || (argv.active ? 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG' : ''),
+              query: [argv.active && 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG', argv.query].filter(Boolean).join('^'),
             });
             const params = new URLSearchParams();
             params.set('sysparm_query', query);
@@ -361,7 +361,7 @@ export function flowsCmd(wrap) {
                 table: argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow',
                 identifier,
                 matchField: 'name',
-                resource: argv.action ? 'Custom action' : 'Flow',
+                resource: argv.action ? 'Custom action' : 'Flow', partial: false,
               }));
 
             await assertMutationRecordScope(app, argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow', sysID);
@@ -405,6 +405,7 @@ export function flowsCmd(wrap) {
         })
         .command({
           command: 'why <identifier>',
+          extraPositionals: true, // `--record <table> <id>`: the id arrives as an extra word
           describe: 'Say why a flow did not run for one record (read-only)',
           builder: (y) => y
             .option('record', {
@@ -420,15 +421,15 @@ export function flowsCmd(wrap) {
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             if (!argv.record) throw errUsage('--record is required: pass --record <table>:<number|sys_id> (or --record "<table> <number|sys_id>").');
+            const rawRecord = Array.isArray(argv.record) ? argv.record : [argv.record];
+            const extra = argv._extraPositionals || [];
+            const bareTable = rawRecord.length === 1 && typeof rawRecord[0] === 'string' && !/[:\s]/.test(rawRecord[0]);
+            const recordInput = bareTable && extra.length === 1 ? [rawRecord[0], extra[0]] : argv.record;
+            // After `--record <table> <id>` the last word is the record id, not part of the flow name.
+            const stray = bareTable ? extra.slice(0, -1) : extra;
+            if (stray.length) throw errUsage(`Unexpected argument${stray.length > 1 ? 's' : ''}: ${stray.join(' ')}. Quote a flow name that has spaces: "${[argv.identifier, ...stray].join(' ')}".`);
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
-            const rawRecord = Array.isArray(argv.record) ? argv.record : [argv.record];
-            const recordInput = rawRecord.length === 1
-              && typeof rawRecord[0] === 'string'
-              && !/[:\s]/.test(rawRecord[0])
-              && argv._extraPositionals?.length === 1
-              ? [rawRecord[0], argv._extraPositionals[0]]
-              : argv.record;
             const record = parseRecordArgument(recordInput);
             const data = await flowWhy(app.sdk, {
               flowIdentifier: identifier,
@@ -497,7 +498,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             if (app.mutationContext?.verified) {
-              const source = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow' });
+              const source = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false });
               assertMutationScope(app.mutationContext, source.sys_scope, 'Flow clone source');
             }
             const plan = await prepareFlowClone(app.sdk, app.getEffectiveInstance(), identifier, { ...argv, interactive: canUsePicker(app, argv) });
@@ -589,7 +590,7 @@ export function flowsCmd(wrap) {
               throw new Error(`Invalid flow update manifest JSON: ${error.message}`, { cause: error });
             }
             if (!argv.preview && app.mutationContext?.verified) {
-              const target = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow' });
+              const target = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false });
               assertMutationScope(app.mutationContext, target.sys_scope, 'Flow update target');
               if (manifest.scope !== undefined) assertMutationScope(app.mutationContext, manifest.scope, 'Flow update manifest');
             }
@@ -628,7 +629,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const sysID = unwrapSysId(await resolveRecord(app.sdk, {
-              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow',
+              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false,
             }));
             await confirmDesignerMutation(argv, app, `Release your Flow Designer safe-edit session on flow ${identifier}? If this flow is open in Flow Designer, that editor's next save will fail.`);
             const result = await releaseOwnFlowSafeEdit(app.sdk, app.getEffectiveInstance(), sysID);
@@ -662,7 +663,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const table = argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow';
-            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'] });
+            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'], partial: !Object.keys(requested).length });
             const flow = { sys_id: unwrapSysId(record), name: getStringField(record, 'name'), type: argv.action ? 'action' : (getStringField(record, 'type').toLowerCase() || 'flow'), table };
             const data = await setFlowSettings(app.sdk, { flow, requested, write: argv.yes, rerunFlags: argv.action ? ['--action'] : [] });
             Object.defineProperty(data, '_formatted', { value: formatFlowSettings(data), enumerable: false });
@@ -679,7 +680,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const sysID = unwrapSysId(await resolveRecord(app.sdk, {
-              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow',
+              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false,
             }));
             const [flow] = await app.sdk.list('sys_hub_flow', new URLSearchParams({
               sysparm_query: `sys_id=${sysID}`,
@@ -765,7 +766,7 @@ export function flowsCmd(wrap) {
                 .option('type', { type: 'string', default: 'record_create', describe: 'Base trigger type (record_create, record_update, record_create_or_update)' })
                 .option('table', { type: 'string', describe: 'Target table name (used when --publish is set)' })
                 .option('condition', { type: 'string', default: '', describe: 'Encoded query condition' })
-                .option('scope', { type: 'string', default: 'global', describe: 'Application scope' })
+                .option('scope', { type: 'string', describe: 'Application scope (default: global)' })
                 .option('publish', { type: 'boolean', default: false, describe: 'Publish immediately after creation' }),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();
@@ -783,6 +784,8 @@ export function flowsCmd(wrap) {
                     publish: argv.publish,
                   };
                 }
+                // An explicit --scope is the transaction scope the guard proved; a manifest or the Global default is checked here.
+                if (argv.data || dataFile || argv.scope === undefined) assertMutationScope(app.mutationContext, manifest.scope || 'global', 'Trigger manifest');
                 const trigger = await createFlowTrigger(app.sdk, app.getEffectiveInstance(), manifest);
                 app.ok({ trigger }, {
                   summary: `${trigger.state === 'published' ? 'Created and published' : 'Created draft'} trigger "${trigger.name}" (${trigger.id})`,
@@ -798,7 +801,9 @@ export function flowsCmd(wrap) {
                 .option('condition', { type: 'string', describe: 'Encoded query condition' }),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();
-                const trigger = await publishFlowTrigger(app.sdk, app.getEffectiveInstance(), argv.identifier, {
+                const id = await resolveFlowTriggerId(app.sdk, argv.identifier);
+                await assertMutationRecordScope(app, 'sys_hub_trigger_template', id);
+                const trigger = await publishFlowTrigger(app.sdk, app.getEffectiveInstance(), id, {
                   table: argv.table,
                   condition: argv.condition,
                 });
@@ -822,8 +827,7 @@ export function flowsCmd(wrap) {
                 .option('scope', { type: 'string', describe: 'Application scope sys_id or global (used when manifest.scope is omitted)' })
                 .epilogue('Subflow manifests forbid `trigger` (hard error if present) and support optional `inputs` / `outputs`\n'
                   + 'arrays (each entry needs `name`), `assign subflow outputs` actions (`values: {...}`), and\n'
-                  + '`{{subflow.<inputName>}}` input pills.\n'
-                  + 'Customization write: requires --expect-scope and --expect-update-set.'),
+                  + '`{{subflow.<inputName>}}` input pills.'),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();
                 const dataFile = argv.dataFile ?? argv['data-file'];

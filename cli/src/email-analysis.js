@@ -14,6 +14,7 @@
 //   labelled unconfirmed; they are never presented as the reason.
 
 import { errNotFound, errUsage } from './errors.js';
+import { logSinceClause } from './commands/logs.js';
 
 // sys_choice records for sys_email.type on a stock instance. Present values
 // come back from the aggregate; these only drive the "zero in window" list.
@@ -27,38 +28,20 @@ export const EMAIL_TYPES = [
   'received-ignored',
 ];
 
-const WINDOW_UNITS = { h: 'hoursAgo', d: 'daysAgo', w: 'weeksAgo', m: 'monthsAgo' };
-
 /**
- * Translate `--since` into an encoded query. Relative windows are evaluated
- * by ServiceNow (`javascript:gs.daysAgo(7)`), so the CLI does not have to
- * guess the instance time zone. Absolute dates are passed through and are
- * interpreted in the instance system time zone.
+ * Translate `--since` into an encoded query with the logs list parser, so m is
+ * minutes and a date is compared as UTC, as any zone-less literal in a query is.
+ * Relative windows are evaluated by ServiceNow, not the CLI clock.
  */
 export function parseEmailWindow(since = '7d', now = new Date()) {
-  if (since === undefined || since === null || String(since).trim() === '') {
-    throw errUsage('--since needs a date (YYYY-MM-DD[ HH:MM[:SS]]) or a relative window like 24h, 7d, 4w, 1m.');
-  }
-  const raw = String(since).trim();
-  const relative = /^(\d+)([hdwm])$/.exec(raw);
-  if (relative) {
-    const amount = Number(relative[1]);
-    if (!Number.isSafeInteger(amount) || amount < 1) {
-      throw errUsage('--since relative windows must be a positive number followed by h, d, w or m (e.g. 24h, 7d).');
-    }
-    const unit = relative[2];
-    // gs.weeksAgo does not exist on every release; days are universal.
-    const query = unit === 'w'
-      ? `sys_created_on>=javascript:gs.daysAgo(${amount * 7})`
-      : `sys_created_on>=javascript:gs.${WINDOW_UNITS[unit]}(${amount})`;
-    return { since: raw, kind: 'relative', unit, amount, query,
-      resolution: 'evaluated by ServiceNow relative to request time', computed_at: now.toISOString() };
-  }
-  if (/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/.test(raw)) {
-    return { since: raw, kind: 'absolute', query: `sys_created_on>=${raw.replace('T', ' ')}`,
-      resolution: 'absolute timestamp, interpreted in the instance system time zone', computed_at: now.toISOString() };
-  }
-  throw errUsage('--since must be a date (YYYY-MM-DD[ HH:MM[:SS]]) or a relative window like 24h, 7d, 4w, 1m.');
+  const raw = String(since ?? '').trim();
+  const relative = /^(\d+)([mhdw])$/i.exec(raw);
+  // logs list has no weeks; a week is seven days.
+  const query = logSinceClause(relative?.[2].toLowerCase() === 'w' ? `${Number(relative[1]) * 7}d` : raw);
+  return relative
+    ? { since: raw, kind: 'relative', unit: relative[2].toLowerCase(), amount: Number(relative[1]), query,
+      resolution: 'evaluated by ServiceNow relative to request time', computed_at: now.toISOString() }
+    : { since: raw, kind: 'absolute', query, resolution: 'absolute timestamp, compared as UTC', computed_at: now.toISOString() };
 }
 
 /** Unwrap display-value envelopes; returns the raw value. */

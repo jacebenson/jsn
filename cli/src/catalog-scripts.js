@@ -7,6 +7,7 @@
 // the Table API, as the generic create and update do.
 
 import { errUsage } from './errors.js';
+import { quoteShellArg } from './helpers.js';
 import { createRecord, updateRecord } from './records-engine.js';
 import { invalidateAfterMutation } from './query-validate.js';
 
@@ -110,7 +111,7 @@ export async function createCatalogScript(argv, app, data) {
   await prepare(argv, app, data);
   const record = 'cat_variable' in data ? await serverWrite(app, '', data) : await createRecord(app.sdk, { table: TABLE, data });
   const id = data.name || raw(record.sys_id);
-  finish(app, record, 'Created', id, { breadcrumbs: [{ action: 'show', cmd: `jsn catalogscripts show ${id}`, description: 'View the new catalog script' }] });
+  finish(app, record, 'Created', id, { breadcrumbs: [{ action: 'show', cmd: `jsn catalogscripts show ${quoteShellArg(id)}`, description: 'View the new catalog script' }] });
 }
 
 export async function updateCatalogScript(argv, app, data, existing) {

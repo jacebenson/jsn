@@ -70,7 +70,7 @@ function queueFixture(overrides = {}) {
       'sys_email:min': { stats: { count: '12', min: { sys_created_on: '2026-11-01 10:00:00' } } },
       ...overrides.aggregates,
     },
-    counts: { 'sys_email:sys_created_on>=javascript:gs.daysAgo(7)': 16, ...overrides.counts },
+    counts: { 'sys_email:sys_created_onRELATIVEGE@dayofweek@ago@7': 16, ...overrides.counts },
     lists: {
       'sys_email:type=send-ready^ORDERBYsys_created_on': [{
         sys_id: 'c'.repeat(32), type: 'send-ready', state: 'ready', mailbox: 'outbox',
@@ -90,17 +90,17 @@ function queueFixture(overrides = {}) {
 
 describe('email window parsing', () => {
   it('translates relative windows to server-evaluated encoded queries', () => {
-    assert.equal(parseEmailWindow('24h').query, 'sys_created_on>=javascript:gs.hoursAgo(24)');
-    assert.equal(parseEmailWindow('7d').query, 'sys_created_on>=javascript:gs.daysAgo(7)');
-    assert.equal(parseEmailWindow('2w').query, 'sys_created_on>=javascript:gs.daysAgo(14)');
-    assert.equal(parseEmailWindow('1m').query, 'sys_created_on>=javascript:gs.monthsAgo(1)');
+    assert.equal(parseEmailWindow('24h').query, 'sys_created_onRELATIVEGE@hour@ago@24');
+    assert.equal(parseEmailWindow('7d').query, 'sys_created_onRELATIVEGE@dayofweek@ago@7');
+    assert.equal(parseEmailWindow('2w').query, 'sys_created_onRELATIVEGE@dayofweek@ago@14');
+    assert.equal(parseEmailWindow('30m').query, 'sys_created_onRELATIVEGE@minute@ago@30');
     assert.equal(parseEmailWindow('7d').kind, 'relative');
   });
 
-  it('passes absolute dates through with the instance time-zone caveat', () => {
+  it('passes absolute dates through and says they are compared as UTC', () => {
     const window = parseEmailWindow('2026-11-01');
     assert.equal(window.query, 'sys_created_on>=2026-11-01');
-    assert.match(window.resolution, /instance system time zone/);
+    assert.equal(window.resolution, 'absolute timestamp, compared as UTC');
     assert.equal(parseEmailWindow('2026-11-01 08:30').query, 'sys_created_on>=2026-11-01 08:30');
   });
 
@@ -136,7 +136,7 @@ describe('queue composition', () => {
         port: '587', from: 'noreply@example.com', enable_tls: 'true', enable_ssl: 'false', connection_security: 'TLS',
         servicenow_configured: 'true' }],
     }, counts: {
-      'sys_email:sys_created_on>=javascript:gs.daysAgo(7)': 16,
+      'sys_email:sys_created_onRELATIVEGE@dayofweek@ago@7': 16,
       'sys_email_account:': 2,
       'sys_email_account:active=true': 1,
     } });
@@ -181,7 +181,7 @@ describe('queue composition', () => {
 
   it('never infers a total from the by-type groups', async () => {
     const { sdk } = queueFixture({ failures: {
-      'count:sys_email:sys_created_on>=javascript:gs.daysAgo(7)': 403,
+      'count:sys_email:sys_created_onRELATIVEGE@dayofweek@ago@7': 403,
     } });
     const data = await buildEmailQueue(sdk, { since: '7d', now: new Date('2026-11-12T10:00:00Z') });
     assert.equal(data.total, null);

@@ -20,7 +20,7 @@ JSN authenticates as your ServiceNow user. If a table, field, or REST endpoint i
 ## 3. Update sets and application scope matter
 
 ServiceNow tracks configuration changes in your current update set and application scope.
-- Check your active update set before mutating configuration records (`jsn updatesets current`).
+- Check your active update set before mutating configuration records (`jsn auth status --context`).
 - Operational records (like incidents) are not captured in update sets; configuration records are.
 
 ## 4. Windows terminal and credential storage

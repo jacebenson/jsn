@@ -19,7 +19,8 @@ function fixture({ current = OTHER, picker = null } = {}) {
       async list(table, params) {
         calls.push({ table, query: params.get('sysparm_query') });
         if (table === 'sys_update_set') {
-          return [{ sys_id: { value: TARGET, display_value: TARGET }, name: { value: 'Feature', display_value: 'Feature' }, application: { value: 'global', display_value: 'Global' }, state: { value: 'in progress', display_value: 'In progress' } }];
+          const [id, name] = params.get('sysparm_query') === `sys_id=${OTHER}` ? [OTHER, 'Default'] : [TARGET, 'Feature'];
+          return [{ sys_id: { value: id, display_value: id }, name: { value: name, display_value: name }, application: { value: 'global', display_value: 'Global' }, state: { value: 'in progress', display_value: 'In progress' } }];
         }
         if (table === 'sys_user') return [{ sys_id: 'user' }];
         return [];
@@ -34,7 +35,7 @@ function fixture({ current = OTHER, picker = null } = {}) {
           if (body.sysId === current) throw errAPI(400, ALREADY_CURRENT);
           current = body.sysId;
         }
-        return { result: { current: { sysId: current, name: current === TARGET ? 'Feature [Global]' : 'Other [Global]' } } };
+        return { result: { current: { sysId: current, name: current === TARGET ? 'Feature [Global]' : 'Default [Global]' } } };
       },
       async create(table, data) { calls.push({ create: table, data }); return { sys_id: 'row', ...data }; },
       async update(table, id, data) { calls.push({ update: table, id, data }); return { sys_id: id, ...data }; },
@@ -55,6 +56,8 @@ it('returns ok without writing when the named set is already current', async () 
   assert.deepEqual(writes(f.calls), []);
   assert.equal(f.output().data.sys_id, TARGET);
   assert.equal(f.output().data.already_current, true);
+  assert.deepEqual(f.output().data.previous_update_set, { name: 'Feature', sys_id: TARGET });
+  assert.equal(f.output().data.switch_back, undefined);
   assert.match(f.output().summary, /already current/);
 });
 
@@ -67,6 +70,24 @@ it('still switches scope and set when another set is current', async () => {
   ]);
   assert.equal(f.output().data.already_current, false);
   assert.match(f.output().summary, /^Current update set: Feature/);
+});
+
+it('names the set that was current before and how to switch back to it', async () => {
+  const f = fixture({ current: OTHER });
+  await f.command.handler({ name: 'Feature' }, f.app);
+  // By sys_id: every application has its own "Default".
+  assert.deepEqual(f.output().data.previous_update_set, { name: 'Default', sys_id: OTHER });
+  assert.equal(f.output().data.switch_back, `jsn updatesets set ${OTHER}`);
+  assert.deepEqual(f.output().breadcrumbs.map(b => b.cmd), [`jsn updatesets set ${OTHER}`]);
+  assert.match(f.output().summary, /was "Default"/);
+});
+
+it('selects a set named by its sys_id', async () => {
+  const f = fixture({ current: OTHER });
+  await f.command.handler({ name: TARGET }, f.app);
+  assert.ok(f.calls.some(call => call.table === 'sys_update_set' && call.query === `sys_id=${TARGET}`));
+  assert.deepEqual(writes(f.calls).at(-1), { picker: 'updateset', method: 'PUT', body: { sysId: TARGET } });
+  assert.equal(f.output().data.update_set, 'Feature');
 });
 
 it('never reports success when the current set cannot be read', async () => {

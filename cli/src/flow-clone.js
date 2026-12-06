@@ -355,7 +355,7 @@ async function assertUnusedName(sdk, scope, name) {
 export async function prepareFlowClone(sdk, instance, identifier, options = {}) {
   try {
     assertSafeExactMatch(identifier);
-    const record = await resolveRecord(sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', fields: ['sys_scope', 'name', 'active', 'status'] });
+    const record = await resolveRecord(sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', fields: ['sys_scope', 'name', 'active', 'status'], partial: false });
     const id = unwrapSysId(record), scope = raw(record.sys_scope);
     if (!isSysId(id) || !(scope === 'global' || isSysId(scope))) refuse('Unreadable native source scope or identity');
     const source = await readProcessFlow(sdk, instance, id, scope);

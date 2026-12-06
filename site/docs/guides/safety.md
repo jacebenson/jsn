@@ -6,38 +6,45 @@ How `jsn` prevents accidental writes, enforces scope/update-set context, and gat
 
 ## Read-only profiles
 
-Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_only": true`). Any mutating command against a read-only profile is blocked before making a write request.
+Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_only": true`). Any mutating command against a read-only profile is blocked before making a write request. If `config.json` stops parsing after a hand edit, `jsn` exits 2 with the file's path and the parser's position until it is fixed; jsn never reads it as "no profiles" or writes over it. `--help`, `--version` and `jsn docs` still work because they never use the profiles.
+
+`--instance <url>` without `--profile` uses the profile saved in your global configuration for that URL, so its read-only flag applies and errors name it. When several saved profiles use the URL, pass `--profile`. An instance with no saved profile, or one the active profile already targets, keeps the active profile's settings. `jsn auth` and `jsn setup` treat an instance argument as their own and keep the active profile.
 
 ## Preview before writing
 
-High-impact and bulk mutations preview what they will change by default and require `--yes` to execute:
+Writes do not share one preview or confirmation flag. `records bulk` previews until you pass `--execute`:
 
 ```bash
 # Preview only (writes nothing)
 jsn records bulk --table incident --query "active=true^priority=5" -f priority=4
 
-# Execute the write
-jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --yes
+# Execute the write (asks first; with no terminal, add --force once approved)
+jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --execute
 ```
+
+- `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--force`. On a profile with confirmations turned off (`jsn auth modify <profile> --no-confirm-deletes`), none of them, nor `records bulk --execute`, needs `--force`. `store install` and `store update` preview with `--dry-run`.
+- `updatesets import`, `preview` and `commit` take `--yes`.
+- `skipped-updates process` and `customizations revert` take the `--confirm <token>` their preview prints.
 
 ## Update-set and scope capture checks
 
 Before writing developer artifacts (scripts, business rules, UI policies, catalog scripts, etc.), `jsn` verifies your active scope and update set so changes are not accidentally captured in `Default` or the wrong scope.
 
-Use `jsn updatesets use "<name>"` to select your target update set before making development changes.
+Use `jsn updatesets set "<name>"` to select your target update set before making development changes.
 
 ## Skipped update review
 
 When an upgrade or update-set commit skips a record, review and resolve it with confirmation tokens:
 
 ```bash
-jsn updatesets skipped list
-jsn updatesets skipped show <sys_id>
-jsn updatesets skipped resolve <sys_id> --action revert --confirm <token>
+jsn skipped-updates list
+jsn skipped-updates review <sys_id>
+jsn skipped-updates preview --ids <sys_id> --action revert
+jsn skipped-updates process --ids <sys_id> --action revert --confirm <token>
 ```
 
 Review the preview output first, then pass the returned confirmation token to apply the selected resolution.
 
 ## Preferences & operation policies
 
-You can configure per-operation policies (`allow`, `confirm`, `deny`) and AI agent presets (`AI:0`, `AI:R`, `AI:W`, `AI:X`) in your preferences. See [Preferences](/docs/preferences/) and [AI agents](/docs/agents/).
+Preferences turn off the create, update and delete operations JSN classifies (`operations.create`, `operations.update`, `operations.delete`); `records bulk` is not classified, so `operations.update false` does not stop it. AI agent presets (`AI:0`, `AI:R`, `AI:W`, `AI:X`) are set per profile, for example `jsn auth modify <profile> --ai-access AI:R`. See [Preferences](/docs/preferences/) and [AI agents](/docs/agents/).
