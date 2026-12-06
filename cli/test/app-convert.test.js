@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { SaxesParser } from 'saxes';
 import { readAppProject } from '../src/app-project.js';
 import {
   listBuildXML, modelFromBuild, normalizeBareAttributes, parseRecordXML,
@@ -290,7 +291,13 @@ test('a build with CDATA script text and a multiword label converts and builds, 
     });
   assert.equal(built.status, 0, built.stderr || built.stdout);
   const xml = fs.readFileSync(artifact, 'utf8');
-  // The envelope parses (malformed XML would have thrown before this point).
+  // The built envelope parses: an injected attribute or a split label would
+  // surface here as well as in the script assertion below.
+  const parser = new SaxesParser();
+  const parseErrors = [];
+  parser.on('error', error => parseErrors.push(error.message));
+  parser.write(xml).close();
+  assert.deepEqual(parseErrors, []);
   assert.match(xml, /<sys_update_xml action="INSERT_OR_UPDATE">/);
   // The script body is escaped, never rewritten into an attribute value.
   assert.doesNotMatch(xml, /disabled=&(amp;)?quot;true/);
