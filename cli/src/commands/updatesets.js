@@ -657,7 +657,9 @@ export async function formatUpdateSetDetail(app, record) {
   const warnings = [];
 
   const params = new URLSearchParams();
-  params.set('sysparm_query', `update_set=${sysID}^ORDERBYDESCsys_updated_on`);
+  // sys_id breaks sys_updated_on ties, so the hint's next page starts where this one stops.
+  const memberQuery = `update_set=${sysID}^ORDERBYDESCsys_updated_on^ORDERBYsys_id`;
+  params.set('sysparm_query', memberQuery);
   params.set('sysparm_limit', String(MEMBER_LIMIT));
   params.set('sysparm_fields', 'name,type');
   // Either member read failing leaves the counts unknown, never zero.
@@ -681,14 +683,14 @@ export async function formatUpdateSetDetail(app, record) {
       if (RISKY_TYPES.has(type)) risky.push(name);
     }
     // An empty set answers `{ result: [] }`, which the SDK returns as the bare array.
-    const groups = Array.isArray(counted) ? counted : counted?.groups || [];
-    const counts = groups.map(group => [group?.groupby_fields?.[0]?.value || '?', String(group?.stats?.count ?? '')]);
+    const groups = Array.isArray(counted) ? counted : counted?.groups;
+    const counts = (groups || []).map(group => [group?.groupby_fields?.[0]?.value || '?', String(group?.stats?.count ?? '')]);
     total = counts.reduce((sum, [, count]) => sum + Number(count), 0);
-    if (counts.some(([, count]) => !/^\d+$/.test(count)) || total < children.length) memberError = new Error('the Stats API gave no usable count');
+    if (!Array.isArray(groups) || counts.some(([, count]) => !/^\d+$/.test(count)) || total < children.length) memberError = new Error('the Stats API gave no usable count');
     else {
       byType = Object.fromEntries(counts.map(([type, count]) => [type, Number(count)]));
       riskyCount = counts.reduce((sum, [type, count]) => sum + (RISKY_TYPES.has(type) ? Number(count) : 0), 0);
-      if (total > children.length) warnings.push(`Listed the newest ${children.length} of ${total} updates; the counts cover all ${total}. List the rest: jsn records list --table sys_update_xml --query "update_set=${sysID}^ORDERBYDESCsys_updated_on" --fields name,type --offset ${children.length}`);
+      if (total > children.length) warnings.push(`Listed the newest ${children.length} of ${total} updates; the counts cover all ${total}. List the next ${MEMBER_LIMIT}: jsn records list --table sys_update_xml --query "${memberQuery}" --fields name,type --offset ${children.length} --limit ${MEMBER_LIMIT}`);
     }
   }
   if (memberError) {

@@ -16,13 +16,14 @@ import { fileURLToPath } from 'node:url';
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 const id = x => x.repeat(32);
-const BIG = id('a'), SMALL = id('b');
+const BIG = id('a'), SMALL = id('b'), EMPTY = id('c');
 
 // Member rows by set; `type` is the label sys_update_xml stores (dev485581, 6 Dec 2026).
 const members = (count, type, table, offset = 0) => Array.from({ length: count }, (_, i) => ({ name: `${table}_${String(i + offset).padStart(32, '0')}`, type }));
 const sets = {
   [BIG]: { name: 'Big', rows: [...members(900, 'Business Rule', 'sys_script'), ...members(400, 'System Property', 'sys_properties'), ...members(115, 'Catalog Item', 'sc_cat_item')] },
   [SMALL]: { name: 'Small', rows: [...members(2, 'Business Rule', 'sys_script'), ...members(1, 'Catalog Item', 'sc_cat_item')] },
+  [EMPTY]: { name: 'Empty', rows: [] },
 };
 
 async function withFixture(fn, { stats } = {}) {
@@ -81,7 +82,8 @@ test('a set of 1,415 reports the true total and per-type counts and says the lis
     assert.equal(data.children.length, 500);
     assert.equal(data.truncated, true);
     assert.match(data.warnings.join('\n'), /newest 500 of 1415 updates/);
-    assert.match(data.warnings.join('\n'), /--offset 500/);
+    assert.match(data.warnings.join('\n'), /ORDERBYDESCsys_updated_on\^ORDERBYsys_id" --fields name,type --offset 500 --limit 500/);
+    assert.ok(memberReads(requests).some(r => r.query.endsWith('^ORDERBYDESCsys_updated_on^ORDERBYsys_id')), 'the listed page breaks ties by sys_id');
     // One bounded list and one grouped count; nothing pages through the set.
     assert.deepEqual(memberReads(requests).map(r => [r.path, r.limit, r.groupBy]).sort(), [
       ['/api/now/stats/sys_update_xml', null, 'type'],
@@ -109,20 +111,32 @@ test('a small set lists every member with matching counts and no notice', async 
   });
 });
 
+test('an empty set counts zero', async () => {
+  await withFixture(async ({ run }) => {
+    const { data } = JSON.parse((await run('updatesets', 'show', 'Empty', '--json')).stdout);
+    assert.equal(data.total, 0);
+    assert.equal(data.truncated, false);
+    assert.equal(data.warnings, undefined);
+  });
+});
+
 for (const [label, stats] of [
   ['a failed count', { status: 500, body: { error: { message: 'fixture stats failure' } } }],
   ['a count reply with no groups', { body: { result: {} } }],
+  ['an ungrouped count reply', { body: { result: { stats: { count: '7' } } } }],
 ]) {
-  test(`${label} is reported as not read, never as a total`, async () => {
-    await withFixture(async ({ run }) => {
-      const { data } = JSON.parse((await run('updatesets', 'show', 'Small', '--json')).stdout);
-      assert.equal(data.total, null);
-      assert.equal(data.risky_count, null);
-      assert.deepEqual(data.by_type, {});
-      assert.match(data.warnings.join('\n'), /members were not read/);
-      const human = await run('updatesets', 'show', 'Small', '--format', 'styled');
-      assert.doesNotMatch(human.stdout, /Updates: +\d/);
-      assert.match(human.stdout, /Updates: +not read/);
-    }, { stats });
-  });
+  for (const set of ['Small', 'Empty']) {
+    test(`${label} on the ${set.toLowerCase()} set is reported as not read, never as a total`, async () => {
+      await withFixture(async ({ run }) => {
+        const { data } = JSON.parse((await run('updatesets', 'show', set, '--json')).stdout);
+        assert.equal(data.total, null);
+        assert.equal(data.risky_count, null);
+        assert.deepEqual(data.by_type, {});
+        assert.match(data.warnings.join('\n'), /members were not read/);
+        const human = await run('updatesets', 'show', set, '--format', 'styled');
+        assert.doesNotMatch(human.stdout, /Updates: +\d/);
+        assert.match(human.stdout, /Updates: +not read/);
+      }, { stats });
+    });
+  }
 }
