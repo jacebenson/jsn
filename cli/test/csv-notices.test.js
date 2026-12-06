@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { OutputWriter } from '../src/output.js';
 
 const RULES = [{ sys_id: 'a1', name: 'One, first', active: 'true' }, { sys_id: 'a2', name: 'Two', active: 'false' }, { sys_id: 'a3', name: 'Three', active: 'true' }];
 const ROLES = [1, 2, 3].map(n => ({ sys_id: `r${n}`, user: { value: `u${n}`, display_value: `User ${n}` }, role: { value: `x${n}`, display_value: `role${n}` },
@@ -79,4 +80,19 @@ test('an empty list prints a header of the requested or default columns', t => {
   assert.equal(run([], ['records', 'list', '--table', 'incident', '--columns', 'number,sys_id,state', '--no-count', '--csv']).stdout, 'sys_id,number,state\n');
   // Every field was asked for, so no header can be named.
   assert.equal(run([], ['records', 'list', '--table', 'incident', '--columns', '*', '--no-count', '--csv']).stdout, '');
+});
+
+test('a terminal --out save and a Markdown JSON block do not repeat a notice', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-csv-notices-out-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const capture = (format, data, opts = {}, file) => {
+    let stderr = '';
+    const output = new OutputWriter({ format, writer: { isTTY: true, write: () => {} }, errorWriter: { write: text => { stderr += text; } } });
+    if (file) output.setOutFile(path.join(directory, file));
+    output.ok(data, opts);
+    return stderr;
+  };
+  const cut = { records: [{ name: 'One' }], pagination: { limit: 1, hasMore: true }, warnings: ['Only the first 1 records are listed; raise --limit for the rest.', 'Other.'] };
+  assert.equal(capture('csv', cut, {}, 'cut.csv'), 'CSV pagination: returned 1 records; total unknown; more available.\nWarning: Other.\n');
+  assert.equal(capture('markdown', { name: 'One', warnings: ['In the block.'] }, { meta: { warnings: ['Meta.'] } }), 'Warning: Meta.\n');
 });

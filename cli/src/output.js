@@ -87,6 +87,8 @@ const DEFAULT_COLUMN_WIDTHS = {
 };
 
 const warningText = warning => warning?.message ?? (typeof warning === 'string' ? warning : JSON.stringify(warning));
+// cutList's warning, which the CSV/TSV pagination line already says.
+const isCutWarning = warning => /^Only the first \d+ records are listed;/.test(warning);
 
 // Minimal ANSI colors — replaces chalk (only used for error/hint styling,
 // which is already TTY-gated by callers).
@@ -187,7 +189,7 @@ export class OutputWriter {
       for (const row of saved.sample || (saved.fields ? [saved.fields] : [])) this.writer.write(`  ${JSON.stringify(row)}\n`);
       // Only the styled view printed warnings already; CSV, TSV and Markdown leave them to this list.
       const shown = this.effectiveFormat() === FormatStyled && !this.jqFilter ? (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] : [];
-      for (const warning of new Set([...(saved.warnings || []), ...(opts.meta?.warnings || [])])) if (!shown.includes(warning)) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
+      for (const warning of new Set([...(saved.warnings || []), ...(opts.meta?.warnings || [])])) if (!shown.includes(warning) && !(this.cutShown && isCutWarning(warning))) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
       return;
     }
     const { notice, context, meta } = opts;
@@ -315,12 +317,14 @@ export class OutputWriter {
       this.writer.write(opts.summary + '\n\n');
     }
 
+    let block = false;
     if (Array.isArray(data)) {
       this.writeMarkdownTable(data);
     } else if (data && typeof data === 'object') {
       if (Array.isArray(data.records) && data.records.length > 0) {
         this.writeMarkdownTable(data.records);
       } else {
+        block = true;
         this.writer.write('```json\n');
         this.writer.write(JSON.stringify(data, null, 2));
         this.writer.write('\n```\n');
@@ -328,7 +332,8 @@ export class OutputWriter {
     } else {
       this.writer.write(String(data) + '\n');
     }
-    this.writeWarnings(data, opts);
+    // The JSON block already carries data.warnings.
+    this.writeWarnings(block ? {} : data, opts);
 
     if (opts.breadcrumbs && opts.breadcrumbs.length > 0) {
       this.writer.write('\n### Hints\n');
@@ -404,8 +409,8 @@ export class OutputWriter {
     } else {
       this.writeDelimitedTable([data], delimiter, escape);
     }
-    // The pagination line already says the list was cut.
-    this.writeWarnings(data, opts, warning => cut && /^Only the first \d+ records are listed;/.test(warning));
+    this.cutShown = cut;
+    this.writeWarnings(data, opts, warning => cut && isCutWarning(warning));
   }
 
   writeCSVTable(rows) {
