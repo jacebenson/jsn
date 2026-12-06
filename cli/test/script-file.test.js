@@ -66,7 +66,7 @@ describe('--script-file on the script families', () => {
     assert.deepEqual(writes, [['create', 'sys_script_fix', { name: 'Fix', script: SCRIPT }]]);
   });
 
-  it('refuses a missing file, or a script also given in -f or --data, and writes nothing', async () => {
+  it('refuses a missing file, a script also given in -f or --data, or an empty payload, and writes nothing', async () => {
     for (const [name, command, table] of families) {
       const { app, writes } = fakeApp(table);
       const update = findHandler(captureCommands(command(wrapHandler)), 'update');
@@ -74,6 +74,8 @@ describe('--script-file on the script families', () => {
       await assert.rejects(update({ app, identifier: 'Fix', 'script-file': path.join(dir, 'missing.js') }), /--script-file: cannot read .*missing\.js \(ENOENT\)\. Nothing was written\./, name);
       await assert.rejects(update({ app, identifier: 'Fix', 'script-file': file, field: ['script=other'] }), /Give --script-file or script in -f\/--data, not both\. Nothing was written\./, name);
       await assert.rejects(create({ app, data: '{"name":"Fix","script":"other"}', 'script-file': file }), /not both/, name);
+      // A family with named flags refuses an empty payload, as roles and catalogscripts already did.
+      await assert.rejects(create({ app, data: '{}' }), /Provide fields with --script-file,/, name);
       assert.deepEqual(writes, [], name);
     }
   });
