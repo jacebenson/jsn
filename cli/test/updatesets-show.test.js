@@ -1,8 +1,23 @@
 // updatesets show reads the set once: the name lookup asks for every field the detail prints.
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { formatUpdateSetDetail, updateSetsCmd } from '../src/commands/updatesets.js';
 import { captureCommands } from './support/command-test-helpers.js';
+
+// The detail's testing guidance reads the global jsn config, so point it at an empty folder.
+let root;
+const saved = {};
+before(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-updatesets-show-'));
+  for (const key of ['HOME', 'XDG_CONFIG_HOME']) { saved[key] = process.env[key]; process.env[key] = path.join(root, key); }
+});
+after(() => {
+  for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 const SET = '1'.repeat(32);
 const cell = value => ({ value, display_value: value });
