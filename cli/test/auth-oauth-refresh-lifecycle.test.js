@@ -12,8 +12,8 @@ async function tokenServer(handler) {
     const form = new URLSearchParams(Buffer.concat(chunks).toString());
     calls.push(form);
     const result = handler(form, calls.length);
-    response.writeHead(result.status || 200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify(result.body));
+    response.writeHead(result.status || 200, { 'content-type': result.html ? 'text/html' : 'application/json' });
+    response.end(result.html ?? JSON.stringify(result.body));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -135,5 +135,28 @@ test('a refresh response with no access token is rejected instead of saved', asy
     });
     await assert.rejects(auth.getCredentialsFor(instance, 'alice', { authMethod: 'oauth' }), /returned no access token/);
     assert.equal(saves.length, 0);
+  } finally { server.close(); }
+});
+
+test('a web page in place of the token reply says the instance is asleep, not to sign in again', async () => {
+  const { server, calls, instance } = await tokenServer(() => ({
+    html: '<!DOCTYPE html><html><head><title>Instance Hibernating page</title></head><body>Your instance is hibernating</body></html>',
+  }));
+  try {
+    const { auth, saves } = manager(instance, {
+      auth_method: 'oauth', access_token: 'old-access', refresh_token: 'old-refresh', expires_at: Math.floor(Date.now() / 1000) - 1,
+    });
+    await assert.rejects(
+      auth.getCredentialsFor(instance, 'alice', { authMethod: 'oauth' }),
+      error => {
+        assert.equal(error.code, 'api_error');
+        assert.equal(error.message, 'The instance answered with a web page, not JSON (HTTP 200): it is hibernating.');
+        assert.match(error.hint, /developer\.servicenow\.com/);
+        assert.doesNotMatch(`${error.message} ${error.hint}`, /jsn auth login/);
+        return true;
+      },
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(saves.length, 0, 'the stored refresh token is kept for when the instance wakes');
   } finally { server.close(); }
 });

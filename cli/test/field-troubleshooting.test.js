@@ -20,7 +20,7 @@ test('fixed factory filters remain present for literal user AND clauses, orderin
       sdk: { list: async (table, params) => { if (table !== 'sys_db_object' && table !== 'sys_dictionary') calls.push([table, params.get('sysparm_query')]); return []; } },
       output: { getFormat: () => 'json' }, getEffectiveInstance: () => 'https://fixture.invalid', ok() {},
     });
-    assert.deepEqual(calls, [['sys_script', `${expected}^collection=sys_user^active=true^ORDERBYDESCsys_updated_on`]]);
+    assert.deepEqual(calls, [['sys_script', `${expected}^collection=sys_user^active=true^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id`]]);
   }
 });
 test('NQ, OR and dynamic clauses cannot bypass a constrained view and fail before transport', async () => {

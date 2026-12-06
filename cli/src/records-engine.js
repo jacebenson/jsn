@@ -1,7 +1,7 @@
 // In-process CRUD transport shared by generic and specialized commands.
 // Policy (confirmation, scope, payload and output shape) stays with callers.
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
-import { errUsage } from './errors.js';
+import { errNoRecord, errUsage } from './errors.js';
 import { tableReadParams } from './table-read-params.js';
 
 export function displayValue(mode, fallback = 'all') {
@@ -30,6 +30,14 @@ export function zoneWarnings(rows, utc = 'Pass --display-values raw for UTC.') {
   return [`Date-times (${[...fields].join(', ')}) are display values in the user's time zone${offsets.size ? ` (${[...offsets].map(utcOffset).join(', ')})` : ''}, not UTC. ${utc}`];
 }
 
+// Rows tied on every sort key can come back in a different order on each page, so one repeats and another is skipped.
+// A sorted query ends on sys_id in its last key's direction, so an index on that key can still serve the sort; an unsorted one is left as the instance orders it.
+export function sysIdTieBreak(query = '') {
+  const keys = [...query.matchAll(/(?:^|(?<!\^)(?:\^\^)*\^)ORDERBY(DESC)?([^^]*)/g)]; // ^^ is a literal caret, so only an odd run of carets starts a clause
+  if (!keys.length || keys.some(k => k[2] === 'sys_id')) return query;
+  return `${query.replace(/\^+$/, r => r.length % 2 ? r.slice(1) : r)}^ORDERBY${keys.at(-1)[1] || ''}sys_id`;
+}
+
 export function recordListParams({ limit, offset, query, fields, displayValue: representation = 'all' } = {}) {
   const params = new URLSearchParams({ sysparm_display_value: representation });
   if (limit !== undefined) params.set('sysparm_limit', String(limit));
@@ -49,8 +57,12 @@ export function getRecord(sdk, options) {
   return resolveRecord(sdk, { ...options, displayValue: displayValue(options.displayValues, options.displayValue || 'all') });
 }
 
-export function createRecord(sdk, { table, data }) {
-  return sdk.create(table, data);
+// These print the record the write sent back, so no record back is an error. A caller
+// that judges a write by reading it back calls sdk.create/update directly and gets null.
+export async function createRecord(sdk, { table, data }) {
+  const record = await sdk.create(table, data);
+  if (!record) throw errNoRecord(`the create on ${table}`);
+  return record;
 }
 
 function mutationId(record) {
@@ -61,7 +73,10 @@ function mutationId(record) {
 
 export async function updateRecord(sdk, { table, data, record, ...lookup }) {
   const resolved = record || await getRecord(sdk, { table, ...lookup });
-  return sdk.update(table, mutationId(resolved), data);
+  const id = mutationId(resolved);
+  const updated = await sdk.update(table, id, data);
+  if (!updated) throw errNoRecord(`the update of ${table} ${id}`);
+  return updated;
 }
 
 export async function deleteRecord(sdk, { table, record, ...lookup }) {

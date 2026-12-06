@@ -169,7 +169,7 @@ it('persists new basic logins under the returned username and keeps it on the pr
       config: { ...mockApp.config, profiles: {} },
       auth,
       isInteractive: () => false,
-      getSDKForProfile: () => ({ getCurrentUser: async () => null, listStrict: async () => [] }),
+      getSDKForProfile: () => ({ getCurrentUser: async () => ({ user_name: 'new-admin' }), listStrict: async () => [] }),
       sdk: null,
       ok: () => {},
     };

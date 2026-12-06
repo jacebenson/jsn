@@ -45,7 +45,11 @@ function writePayload(dir, filename, content) {
 
 async function startMockServer(handler) {
   const requests = [];
+  const requestStarts = [];
   const server = http.createServer((req, res) => {
+    // Record the dispatch before the body is read: a client that aborts on its
+    // own timeout can still have reached the server, and a write must count.
+    requestStarts.push({ method: req.method, url: req.url });
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
@@ -58,6 +62,7 @@ async function startMockServer(handler) {
   return {
     baseURL: `http://127.0.0.1:${port}`,
     requests,
+    requestStarts,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
@@ -307,32 +312,42 @@ describe('cmdb reconcile — preview vs write and error handling', () => {
   });
 
   it('never retries a timed-out write', async () => {
-    let ireAttempts = 0;
     const server = await startMockServer((req, res) => {
       if (req.url.startsWith('/api/now/identifyreconcile')) {
-        ireAttempts += 1;
-        // Hold connection open longer than SDK timeout
-        setTimeout(() => {
+        // Hold the connection open far longer than the SDK timeout.
+        const hold = setTimeout(() => {
           if (!res.writableEnded) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ result: { items: [] } }));
           }
-        }, 500);
+        }, 5000);
+        // Never keep the test process alive waiting for a client that gave up.
+        hold.unref?.();
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ result: [] }));
     });
+    const ireStarts = () => server.requestStarts
+      .filter((r) => r.url.startsWith('/api/now/identifyreconcile') && !r.url.startsWith('/api/now/identifyreconcile/query'))
+      .length;
     try {
       const sdk = new SDKClient(server.baseURL, {
         getCredentials: async () => ({ auth_method: 'oauth', access_token: 'test-token' }),
-      }, { timeout: 80 });
+      }, { timeout: 1000 });
       await assert.rejects(
         () => reconcileCMDB(sdk, { items: [{ className: 'cmdb_ci_linux_server', values: { name: 'web-01' } }] }, { yes: true }),
       );
-      // Wait briefly to confirm no delayed retry occurs
-      await new Promise((r) => setTimeout(r, 150));
-      assert.equal(ireAttempts, 1, 'timed-out POST write must never be retried');
+      // A slow runner can take longer than the timeout to dispatch the request,
+      // so wait for the write to arrive before counting it.
+      const deadline = Date.now() + 5000;
+      while (ireStarts() === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(ireStarts(), 1, 'the timed-out write must have reached the server exactly once');
+      // Wait to confirm no delayed retry occurs
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(ireStarts(), 1, 'timed-out POST write must never be retried');
     } finally {
       await server.close();
     }

@@ -4,7 +4,7 @@ import os from 'node:os';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import { globalConfigPath } from '../config.js';
+import { globalConfigPath, readConfigFile } from '../config.js';
 import { declareCapabilities } from '../capabilities.js';
 import { canUsePicker } from '../helpers.js';
 
@@ -97,12 +97,7 @@ function readBundledSkill() {
 // ── Skill config helpers — read/write skillLocation / skillVersion / skillLastChecked ──
 
 function loadSkillConfig() {
-  try {
-    const raw = fs.readFileSync(globalConfigPath(), 'utf-8');
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
+  return readConfigFile(globalConfigPath()) || {};
 }
 
 function saveSkillConfig(updates) {

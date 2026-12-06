@@ -8,7 +8,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { constrainQuery } from '../constrained-query.js';
 import { AppError, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
 import { buildQuerySuffix, formatCommandList, formatRecordForDisplay, getStringField, quoteShellArg, resolveFieldsParam } from '../helpers.js';
-import { getRecord, listRecords, recordListParams, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 
  // read-only: no mutating subcommands
@@ -92,7 +92,7 @@ async function listCases(app, argv, resolved, query) {
   // Only the handler knows the table, so its verdict replaces the unresolved one reached before it ran.
   const verdict = app.queryValidation = await validateReadQuery(app, { table: resolved.table, query, refresh: argv['refresh-metadata'] });
   const ordered = query ? `${query}^ORDERBYDESCsys_updated_on` : 'ORDERBYDESCsys_updated_on';
-  const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: ordered });
+  const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: sysIdTieBreak(ordered) });
   let records;
   try {
     records = await listRecords(app.sdk, { table: resolved.table, params, displayValues: argv.displayValues });

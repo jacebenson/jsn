@@ -121,7 +121,7 @@ export function groupsCmd(wrap) {
             app.ok(record, {
               summary: `Created group ${getStringField(record, 'name')}`,
               breadcrumbs: [
-                { action: 'view', cmd: `jsn groups show ${getStringField(record, 'name')}`, description: `View the new group` },
+                { action: 'view', cmd: `jsn groups show ${quoteShellArg(getStringField(record, 'name'))}`, description: `View the new group` },
               ],
             });
           }),

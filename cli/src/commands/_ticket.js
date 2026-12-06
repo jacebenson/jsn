@@ -4,12 +4,13 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Used by incidents, changes, requests, tasks, and most dev subcommands
 
 import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP, verifyWriteBack, reportNotPersisted } from '../helpers.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
 import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
+import { article, plural, listExample } from '../profile-command-definitions.js';
 
 const priorityHelp = 'Priority such as 1, from the instance\'s priority lookup; writes impact and urgency';
 
@@ -20,6 +21,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
   if (!opts.definition) {
     declareCapabilities(displayName, { queryTable: table, mutationContext: 'operational', mutationSubcommands: ['create', 'update', 'delete'] });
   }
+  const singular = opts.singular || displayName;
   return {
     ...(opts.definition || {
       command: `${displayName} [subcommand]`,
@@ -32,12 +34,14 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
         .command({
           command: 'list',
           aliases: ['ls'],
-          describe: `List ${table}`,
+          describe: `List ${plural(singular)}`,
           builder: (y) => recordOptions(y)
-            .option('query', { type: 'string', describe: 'Encoded query (e.g. "nameLIKEincident" or "active=true")' })
-            .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "number,short_description")' })
+            .option('query', { type: 'string', describe: 'Encoded query' })
+            .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns' })
             .option('limit', { alias: 'l', type: 'number', default: 20, describe: 'Max records' })
-            .option('offset', { alias: 'o', type: 'number', default: 0, describe: 'Offset for pagination' }),
+            .option('offset', { alias: 'o', type: 'number', default: 0, describe: 'Offset for pagination' })
+            // Every ticket table extends task, so active=true filters each of them.
+            .epilogue(listExample(displayName, defaultColumns, true)),
           handler: wrap(async (argv, app) => {
             const query = argv.query || '';
             const verdict = await validateReadQuery(app, { table, query, refresh: argv['refresh-metadata'] });
@@ -96,7 +100,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
 
             const fields = resolveFieldsParam(columns);
             const q = query ? query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
-            const params = recordListParams({ limit, offset, fields, query: q });
+            const params = recordListParams({ limit, offset, fields, query: sysIdTieBreak(q) });
 
             const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
@@ -148,7 +152,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
         .command({
           command: 'show <number>',
           aliases: ['get'],
-          describe: `Show a specific ${displayName}`,
+          describe: `Show a specific ${singular}`,
           builder: y => {
             const command = relatedListOptions(fieldOption(recordOptions(y)));
             return opts.relationships?.essential?.length ? command.option('essential', { type: 'boolean', default: true, describe: 'Fetch declared essential children; use --no-essential to skip' }) : command;
@@ -174,7 +178,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
         })
         .command({
           command: 'create',
-          describe: `Create a new ${displayName}`,
+          describe: `Create a new ${singular}`,
           builder: (y) => recordOptions(y, false)
             .option('description', { alias: 'd', type: 'string', describe: 'Short description' })
             .option('priority', { type: 'string', describe: opts.priorityLookup ? priorityHelp : 'Priority (1-5)' })
@@ -208,7 +212,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
         })
         .command({
           command: 'update <number>',
-          describe: `Update a ${displayName}`,
+          describe: `Update ${article(singular)} ${singular}`,
           builder: (y) => (opts.priorityLookup ? recordOptions(y, false).option('priority', { type: 'string', describe: priorityHelp }) : recordOptions(y, false))
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
@@ -219,7 +223,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const priority = opts.priorityLookup ? argv.priority : undefined;
             const recordData = buildRecordPayload(argv, { required: priority === undefined });
             if (opts.priorityLookup) checkPriorityInput(recordData, table, priority);
-            const current = await resolveRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName, fields: priority === undefined ? ['sys_id'] : ['sys_id', 'impact', 'urgency'] });
+            const current = await resolveRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName, fields: priority === undefined ? ['sys_id'] : ['sys_id', 'impact', 'urgency'], partial: false });
             const lookup = priority !== undefined ? await applyPriority(app.sdk, priority, recordData, current) : null;
             const updated = await updateRecord(app.sdk, { table, record: current, data: recordData });
             invalidateAfterMutation(app, table);
@@ -238,12 +242,12 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
         })
         .command({
           command: 'delete <number>',
-          describe: `Delete a ${displayName}`,
+          describe: `Delete ${article(singular)} ${singular}`,
           builder: (y) => recordOptions(y, false).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const number = argv.number;
             await confirmDelete(app, argv, `Delete ${displayName} ${number}`);
-            const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName });
+            const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName, partial: false });
             await deleteRecord(app.sdk, { table, record: { sys_id: sysID } });
             invalidateAfterMutation(app, table);
             app.ok({ number, message: `${displayName.charAt(0).toUpperCase() + displayName.slice(1)} deleted` }, {

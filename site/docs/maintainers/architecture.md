@@ -110,6 +110,14 @@ production writers retain the exact object returned by `loadConfig()`.
 `cli/test/config-trust-persistence.test.js` covers this boundary through real CLI
 subprocesses, synthetic Basic/OAuth credentials, and loopback sinks.
 
+Only a missing config file is a fresh start. A global or project config file that
+exists but cannot be read, does not parse, or is not a JSON object stops every
+command that uses instance configuration, with the file's path and the parser's
+message. It is never read as "no profiles" (which dropped read-only flags), and
+`saveConfig()` never writes over it. `--help`, `--version` and `jsn docs` are the
+only bypass: they never use a profile, and docs has no config write, so they stay
+usable while the file is repaired. `cli/test/config-parse-error.test.js` covers this.
+
 ### CI validation ownership
 
 Website asset preparation and preview belong to the private root npm commands,

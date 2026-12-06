@@ -1,7 +1,7 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
+import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
@@ -167,7 +167,7 @@ async function removeRowHint(app, argv, lookup) {
   const [name, { removeRow } = {}] = [...collectCapabilities()].find(([, caps]) => caps.removeRow && caps.queryTable === argv.table) || [];
   if (!name) return '';
   const only = Object.entries(removeRow.only || {});
-  const row = await getRecord(app.sdk, { ...lookup, displayValues: 'raw', fields: [...removeRow.flags, ...only.map(([field]) => field)] }).catch(() => null);
+  const row = await getRecord(app.sdk, { ...lookup, partial: false, displayValues: 'raw', fields: [...removeRow.flags, ...only.map(([field]) => field)] }).catch(() => null);
   const values = removeRow.flags.map(flag => getStringField(row, flag));
   if (!values.every(isSysId) || only.some(([field, value]) => getStringField(row, field) !== value)) return '';
   const cmd = buildRerunCommand(argv, { rerun: [name, removeRow.subcommand, ...removeRow.flags.flatMap((flag, i) => [`--${flag}`, values[i]])] });
@@ -244,7 +244,7 @@ export function recordsCmd(wrap) {
 
             // Text/table fallback (or sys-id direct lookup)
             const fields = resolveFieldsParam(columns);
-            const params = recordListParams({ limit: argv['sys-id'] ? 1 : argv.limit, offset: argv.offset, fields, query });
+            const params = recordListParams({ limit: argv['sys-id'] ? 1 : argv.limit, offset: argv.offset, fields, query: sysIdTieBreak(query) });
             const responseMetadata = {};
             const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues, responseMetadata });
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
@@ -527,7 +527,7 @@ export function recordsCmd(wrap) {
           describe: 'Update an existing record',
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
-            .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
+            .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
             .option('data', { type: 'string', describe: 'JSON fields' })
@@ -546,7 +546,7 @@ export function recordsCmd(wrap) {
             }
             await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
             const lookup = recordLookup(argv);
-            const resolved = await getRecord(app.sdk, lookup);
+            const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
               const sysID = unwrapSysId(resolved);
@@ -569,7 +569,7 @@ export function recordsCmd(wrap) {
           describe: 'Delete a record',
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
-            .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
+            .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
@@ -579,7 +579,7 @@ export function recordsCmd(wrap) {
               if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
               throw error;
             });
-            const sysID = await deleteRecord(app.sdk, lookup);
+            const sysID = await deleteRecord(app.sdk, { ...lookup, partial: false });
             invalidateAfterMutation(app, argv.table);
             app.ok({ message: 'Record deleted', table: argv.table, sys_id: sysID }, { summary: `Deleted record from ${argv.table}` });
           }),
@@ -824,7 +824,7 @@ export function recordsCmd(wrap) {
             .option('data-file', { type: 'string', describe: 'Read the fields to set from a JSON file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read the fields to set as JSON from stdin' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
-            .option('dry-run', { type: 'boolean', default: true, describe: 'Preview the count + a sample without mutating (default)' })
+            .option('dry-run', { type: 'boolean', describe: 'Preview the count + a sample without mutating (default), even with --execute' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation (with --execute)' })
@@ -835,10 +835,8 @@ export function recordsCmd(wrap) {
             // Validate the complete original filter before confirmation, count or any write.
             await assertWriteQuery(app, { table: argv.table, query: argv.query, refresh: argv['refresh-metadata'] });
             const set = buildRecordPayload({ ...argv, data: argv.set }, { data: '--set' });
-            if (!argv['dry-run'] && !argv.execute) {
-              argv.execute = true; // explicit --no-dry-run implies execute intent
-            }
-            const dryRun = argv['dry-run'] && !argv.execute;
+            // No default, so a typed --dry-run wins over --execute and --no-dry-run implies --execute.
+            const dryRun = argv['dry-run'] ?? !argv.execute;
             if (!dryRun && (!Number.isSafeInteger(argv.limit) || argv.limit < 1)) throw errUsage('--limit must be a positive safe integer.');
             const count = await app.sdk.aggregateCount(argv.table, argv.query, { strict: true });
 

@@ -19,6 +19,8 @@ jsn updatesets use "My Feature"
 jsn updatesets complete "My Feature" --yes
 ```
 
+`create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; run it when the work is done.
+
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
 
 ## Transfer an update set
@@ -41,8 +43,8 @@ You can also retrieve from a configured remote update source (`jsn updatesets re
 
 ## Cross-instance update-set diff
 
-Compare an update set's records against another profile before committing:
+Compare the update sets one profile captured with what another profile has retrieved and committed. Contents are compared only for sets the target has committed:
 
 ```bash
-jsn updatesets diff "My Feature" --target prod
+jsn updatesets diff --source dev --target prod
 ```

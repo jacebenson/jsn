@@ -42,7 +42,7 @@ test('list detects the readable case application and never assumes one product t
   });
   await run('list')(argv({ columns: 'number,short_description', app }), app);
   assert.deepEqual(calls.map(c => c.table), [CSM, HR, HR]);
-  assert.equal(calls[2].params.get('sysparm_query'), 'ORDERBYDESCsys_updated_on');
+  assert.equal(calls[2].params.get('sysparm_query'), 'ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
   assert.equal(calls[2].params.get('sysparm_fields'), 'sys_id,number,short_description');
   assert.equal(calls[2].params.get('sysparm_limit'), '20');
   assert.deepEqual({ table: app.lastOk.data.table, application: app.lastOk.data.application, source: app.lastOk.data.table_source },
@@ -129,14 +129,14 @@ test('show surfaces denied access and a missing case distinctly', async () => {
 test('search builds a bounded number/description query and rejects query separators', async () => {
   const { app, calls } = setup(() => [CASE]);
   await run('search')(argv({ text: 'printer', app }), app);
-  assert.equal(calls.at(-1).params.get('sysparm_query'), 'numberLIKEprinter^ORshort_descriptionLIKEprinter^ORDERBYDESCsys_updated_on');
+  assert.equal(calls.at(-1).params.get('sysparm_query'), 'numberLIKEprinter^ORshort_descriptionLIKEprinter^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
   const bad = setup(() => []);
   await assert.rejects(run('search')(argv({ text: 'printer^active=true', app: bad.app }), bad.app), /\^/);
   assert.equal(bad.calls.length, 0);
   await assert.rejects(run('search')(argv({ text: '  ', app: bad.app }), bad.app), /nonempty/);
   const narrowed = setup(() => [CASE]);
   await run('search')(argv({ text: 'printer', query: 'active=true', app: narrowed.app }), narrowed.app);
-  assert.equal(narrowed.calls.at(-1).params.get('sysparm_query'), 'numberLIKEprinter^ORshort_descriptionLIKEprinter^active=true^ORDERBYDESCsys_updated_on');
+  assert.equal(narrowed.calls.at(-1).params.get('sysparm_query'), 'numberLIKEprinter^ORshort_descriptionLIKEprinter^active=true^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
   for (const query of ['active=true^NQstate=1', 'ORstate=1']) await assert.rejects(run('search')(argv({ text: 'printer', query, app: bad.app }), bad.app), /literal AND filters/);
   assert.equal(bad.calls.length, 0);
 });
