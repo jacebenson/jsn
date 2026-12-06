@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-documentation-browser",
+ "header": "DOCS BROWSER",
+ "title": "jsn \u00b7 Docs Browser \u2014 walkthrough (v1)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-documentation-browser. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn docs search \"Flow Designer\" --limit 4",
+   "hold": 8.0,
+   "vo": "One query, ranked docs, with the path you need to cite."
+  },
+  {
+   "cmd": "jsn docs search \"Flow Designer\" --limit 4 --json --get data",
+   "hold": 8.0,
+   "vo": "The same result comes back as JSON when a script needs it."
+  }
+ ]
+}

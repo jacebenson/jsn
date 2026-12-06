@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-record-tools",
+ "header": "RECORD TOOLS",
+ "title": "jsn \u00b7 Record Tools \u2014 walkthrough (v1)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-record-tools. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn records aggregate --table incident --count",
+   "hold": 8.0,
+   "vo": "Count, attach, and inspect without loading a full list."
+  },
+  {
+   "cmd": "jsn records inspect incident INC0000060",
+   "hold": 8.0,
+   "vo": "Inspect one record and see what else acts on it."
+  }
+ ]
+}

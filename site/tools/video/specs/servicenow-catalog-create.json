@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-catalog-create",
+ "header": "CATALOG ITEMS",
+ "title": "jsn \u00b7 Catalog Items \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-catalog-create. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn catalogitems create --name \"Demo JSN Router\" --short-description \"Demo item from the walkthrough\" --variable \"model:string:Model\" --json --get data.sys_id",
+   "hold": 8.0,
+   "vo": "One command creates the catalog item and its variables together."
+  },
+  {
+   "cmd": "jsn catalogitems list --query \"name=Demo JSN Router\" -c name,short_description,active --format styled",
+   "hold": 8.0,
+   "vo": "Ask for it back by name and it is on the instance."
+  }
+ ]
+}

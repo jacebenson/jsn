@@ -1,0 +1,23 @@
+{
+ "slug": "safe-servicenow-record-deletion-cli",
+ "header": "DELETE SAFELY",
+ "title": "jsn \u00b7 Delete Safely \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/safe-servicenow-record-deletion-cli. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn records list --table incident --query \"number=INC0010013\" -c number,short_description --format styled",
+   "hold": 7.0,
+   "vo": "Here is a real incident before deletion: one record, one number."
+  },
+  {
+   "cmd": "jsn records delete --table incident --identifier INC0010013 --identifier-field number --force --json",
+   "hold": 7.0,
+   "vo": "Delete takes the number, and returns the record it removed."
+  },
+  {
+   "cmd": "jsn records list --table incident --query \"number=INC0010013\" -c number --format styled",
+   "hold": 7.0,
+   "vo": "Read it again: the record is gone. Without force it asks first."
+  }
+ ]
+}

@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-flow-debugging-cli",
+ "header": "FLOW DEBUG",
+ "title": "jsn \u00b7 Flow Debug \u2014 walkthrough (v1)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-flow-debugging-cli. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn flows doctor",
+   "hold": 8.0,
+   "vo": "Check flow executions and the health of the flows themselves."
+  },
+  {
+   "cmd": "jsn flows doctor --json --get data",
+   "hold": 8.0,
+   "vo": "The same result comes back as JSON when a script needs it."
+  }
+ ]
+}

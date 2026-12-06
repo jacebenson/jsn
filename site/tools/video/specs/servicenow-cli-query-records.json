@@ -1,0 +1,23 @@
+{
+ "slug": "servicenow-cli-query-records",
+ "header": "QUERY RECORDS",
+ "title": "jsn \u00b7 Query records \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-cli-query-records. Real jsn output against a ServiceNow PDI: list incidents with chosen columns, filter with an encoded query, and pull the same data as JSON for scripts.",
+ "beats": [
+  {
+   "cmd": "jsn records list --table incident --limit 4 -c number,short_description,priority --format styled",
+   "hold": 8.0,
+   "vo": "Seventy two incidents in this instance. One command lists four, with only the columns you asked for."
+  },
+  {
+   "cmd": "jsn records list --table incident --query \"priority=1\" --limit 3 -c number,short_description --format styled",
+   "hold": 8.0,
+   "vo": "Add a query and jsn sends it to ServiceNow as written: priority one, three rows."
+  },
+  {
+   "cmd": "jsn records list --table incident --query \"priority=1\" --limit 2 --json --get data.records",
+   "hold": 8.0,
+   "vo": "And the same data comes back as JSON when a script needs it."
+  }
+ ]
+}
