@@ -1791,7 +1791,7 @@ export class SDKClient {
       }
       const endpoint = `${this.baseURL}/angular.do`;
       const cookieJar = new Map();
-      const loginResult = await this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
+      const signIn = () => this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -1803,7 +1803,16 @@ export class SDKClient {
       }, cookieJar, async response => ({
         ...parseLoginStatus(await response.text()),
         headerToken: response.headers.get('x-usertoken-response') || '',
+        httpStatus: response.status,
       }));
+      let loginResult = await signIn();
+      // A 5xx page with no login status never judged the password: sign in once more, with a fresh jar
+      // so a cookie pinning the failing node is not sent back. A 401 or a refusal is never resent.
+      if (RETRYABLE_GATEWAY_STATUSES.has(loginResult?.httpStatus) && !loginResult.status) {
+        cookieJar.clear();
+        await new Promise(resolve => setTimeout(resolve, Math.min(SERVER_ERROR_RETRY_DELAY_MS, this.transientRetryDelayMs)));
+        loginResult = await signIn();
+      }
       challenged = loginResult?.status === 'mfa_code_required';
       if (challenged) {
         this._mfaRecognized = true;
