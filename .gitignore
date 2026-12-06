@@ -67,8 +67,3 @@ docs/_site/
 /.backup*/
 /.local*/
 .hermes/
-
-# video pipeline working files
-site/tools/video/work/
-site/tools/video/**/__pycache__/
-*.pyc
