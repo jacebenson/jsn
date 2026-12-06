@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<record_update table="sys_properties">
+  <sys_properties action="INSERT_OR_UPDATE" apply_defaults="true">
+    <sys_id>9549991de17d44fe98e4d1bfc9a27e0b</sys_id>
+    <sys_scope display_value="x_snc_probe">a1b2c3d4e5f60718293a4b5c6d7e8f90</sys_scope>
+    <sys_update_name>sys_properties_9549991de17d44fe98e4d1bfc9a27e0b</sys_update_name>
+    <choices/>
+    <description>Probe flag</description>
+    <ignore_cache>false</ignore_cache>
+    <is_private>false</is_private>
+    <name>x_snc_probe.probe.enabled</name>
+    <read_roles/>
+    <suffix>probe.enabled</suffix>
+    <type>boolean</type>
+    <value>false</value>
+    <write_roles/>
+  </sys_properties>
+</record_update>

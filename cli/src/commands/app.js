@@ -48,6 +48,7 @@ import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-
 import { deployAppPackage } from '../app-deploy.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
+import { planFluentConversion } from '../app-convert.js';
 import {
   applyProjectPlan, planProjectFiles, pullApplication, readProjectGrouping,
 } from '../app-pull.js';
@@ -499,6 +500,79 @@ export function appCmd(wrap) {
             breadcrumbs: [
               { action: 'pull', cmd: pullCommand, description: 'Download an existing application into this project' },
               { action: 'build', cmd: buildCommand, description: 'Build the local project into a deployable artifact' },
+            ],
+          });
+        }),
+      })
+      .command({
+        command: 'convert <dir>',
+        describe: 'Convert a Now SDK (Fluent) project\'s build output into a jsn app project (never contacts an instance)',
+        builder: b => b
+          .positional('dir', { type: 'string', describe: 'Now SDK project directory (the one holding now.config.json)' })
+          .option('out', { type: 'string', describe: 'Directory to write the jsn project to (default: <dir>-jsn)' })
+          .option('xml-dir', { type: 'string', describe: 'Directory holding the built XML (default: <dir>/dist/app)' })
+          .option('force', { type: 'boolean', describe: 'Write into a directory that already holds a project or other files' })
+          .option('dry-run', { type: 'boolean', describe: 'Report what would be written without touching the directory' })
+          .epilogue('Reads the XML that "now-sdk build" wrote under dist/app and the project\'s now.config.json.\n'
+            + 'No instance is contacted and the SDK is never run: run "now-sdk build" first.\n'
+            + 'The result is the same project layout "jsn app pull" writes — app.yaml, records/ and code/ —\n'
+            + 'so "jsn app build" and "jsn app deploy" work on it unchanged.\n'
+            + 'Script columns are lifted into code/; sys_update_name and sys_scope are rebuilt by the build,\n'
+            + 'so they are not carried over.\n'
+            + 'Example: jsn app convert ./my-fluent-app --out ./my-jsn-app'),
+        handler: wrap(async (argv, app) => {
+          const source = path.resolve(argv.dir ?? '.');
+          const out = path.resolve(argv.out ?? `${source}-jsn`);
+          if (out === source || out.startsWith(`${source}${path.sep}`)) {
+            throw errUsage(`--out ${out} is inside the Now SDK project: the converted project would be `
+              + 'scanned as build output on the next convert. Choose a directory outside it.',
+            'Pass --out with a path outside the SDK project.');
+          }
+          const dryRun = argv['dry-run'] === true;
+          const conversion = planFluentConversion({ dir: source, xmlDir: argv['xml-dir'] });
+          const plan = planProjectFiles(
+            { app: conversion.app, records: conversion.records },
+            { backend: 'update-set' },
+          );
+          const applied = applyProjectPlan(out, plan, { force: argv.force === true, dryRun });
+          const codeFiles = [...plan.files.keys()].filter(location => location.startsWith('code/')).length;
+          const byTable = {};
+          for (const record of conversion.records) byTable[record.table] = (byTable[record.table] ?? 0) + 1;
+          const buildCommand = `jsn app build --dir ${quoteShellArg(out)}`;
+          const deployCommand = `jsn app deploy --dir ${quoteShellArg(out)}`;
+          app.ok({
+            source,
+            build_output: conversion.buildRoot,
+            dir: out,
+            app: conversion.app.name,
+            scope: conversion.app.scope,
+            sys_id: conversion.app.sys_id,
+            records: conversion.records.length,
+            by_table: byTable,
+            code_files: codeFiles,
+            written: applied.written.length,
+            removed: applied.removed.length,
+            unchanged: applied.unchanged,
+            skipped: conversion.skipped,
+            dry_run: dryRun,
+            written_to_instance: false,
+            next_commands: [buildCommand, deployCommand],
+          }, {
+            summary: [
+              `Converted app "${conversion.app.name}" (${conversion.app.scope}) into ${out}`
+                + `${dryRun ? ' — dry run, nothing was written' : ''}`,
+              `  ${conversion.records.length} records, ${codeFiles} code files, from ${conversion.buildRoot}`,
+              ...Object.keys(byTable).sort().map(table => `    ${table}: ${byTable[table]}`),
+              ...(conversion.skipped.length
+                ? [`  ${conversion.skipped.length} record(s) skipped (not application records)`]
+                : []),
+              'Nothing was written to any instance. Next:',
+              `  ${buildCommand}   # build the converted project`,
+              `  ${deployCommand}  # deploy it to the selected instance`,
+            ].join('\n'),
+            breadcrumbs: [
+              { action: 'build', cmd: buildCommand, description: 'Build the converted project into a deployable artifact' },
+              { action: 'deploy', cmd: deployCommand, description: 'Deploy the converted project' },
             ],
           });
         }),
