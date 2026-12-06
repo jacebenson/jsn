@@ -6,6 +6,7 @@ import { updateSetsCmd } from '../src/commands/updatesets.js';
 function fixture({ missing = false, denied = false, ineffective = false, selectionDenied = false } = {}) {
   const calls = [];
   let currentScope = 'global';
+  let currentSet = 'previous-set';
   let appPreference = '';
   let output;
   const app = {
@@ -15,6 +16,7 @@ function fixture({ missing = false, denied = false, ineffective = false, selecti
         calls.push({ table, query: params.get('sysparm_query') });
         if (table === 'sys_user') return [{ sys_id: 'user' }];
         if (table === 'sys_user_preference') return appPreference ? [{ sys_id: 'app-preference', value: appPreference }] : [];
+        if (table === 'sys_update_set') return [{ sys_id: { value: 'previous-set', display_value: 'previous-set' }, name: { value: 'Default', display_value: 'Default' } }];
         if (table === 'sys_scope' && !missing) {
           return [{ sys_id: { value: 'scope-id', display_value: 'Workspace' }, scope: 'sn_sow' }];
         }
@@ -29,7 +31,8 @@ function fixture({ missing = false, denied = false, ineffective = false, selecti
           return { result: { current: currentScope } };
         }
         if (selectionDenied) throw new Error('set denied');
-        return { result: { current: { sysId: 'created-set' } } };
+        if (options.method === 'PUT') currentSet = JSON.parse(options.body).sysId;
+        return { result: { current: { sysId: currentSet } } };
       },
       async create(table, data) {
         calls.push({ create: table, data });
@@ -63,6 +66,8 @@ it('resolves and verifies scope before creating, then selects the new set', asyn
   await f.command.handler({ name: 'Feature', scope: 'sn_sow' }, f.app);
   const operations = f.calls.filter(call => call.picker || call.create);
   assert.deepEqual(operations, [
+    // Read before the scope switch, which can change the capture set.
+    { picker: 'updateset', method: 'GET', body: undefined },
     { picker: 'application', method: 'PUT', body: { app_id: 'scope-id' } },
     { picker: 'application', method: 'GET', body: undefined },
     // The selection is saved for the next invocation too, so the set is
@@ -73,6 +78,10 @@ it('resolves and verifies scope before creating, then selects the new set', asyn
     { picker: 'updateset', method: 'GET', body: undefined },
   ]);
   assert.equal(f.output().data.sys_id, 'created-set');
+  assert.deepEqual(f.output().data.previous_update_set, { name: 'Default', sys_id: 'previous-set' });
+  assert.equal(f.output().data.switch_back, 'jsn updatesets set previous-set');
+  assert.ok(f.output().breadcrumbs.some(b => b.cmd === 'jsn updatesets set previous-set'));
+  assert.match(f.output().summary, /was "Default"/);
 });
 
 for (const [options, scope, message] of [
@@ -86,7 +95,9 @@ for (const [options, scope, message] of [
   it(`refuses creation for scope ${JSON.stringify(scope)} with ${JSON.stringify(options)}`, async () => {
     const f = fixture(options);
     await assert.rejects(() => f.command.handler({ name: 'Feature', scope }, f.app), message);
-    assert.equal(f.calls.some(call => call.create || call.picker === 'updateset'), false);
+    assert.equal(f.calls.some(call => call.create || (call.picker === 'updateset' && call.method === 'PUT')), false);
+    // A scope refused as input sends nothing at all.
+    if (!Object.keys(options).length) assert.equal(f.calls.length, 0);
     assert.equal(f.output(), undefined);
   });
 }
@@ -103,4 +114,5 @@ it('reports successful creation separately from failed update-set selection', as
   await f.command.handler({ name: 'Feature', scope: 'sn_sow' }, f.app);
   assert.equal(f.output().data.sys_id, 'created-set');
   assert.match(f.output().summary, /not selected as current: set denied/);
+  assert.equal(f.output().data.switch_back, undefined);
 });

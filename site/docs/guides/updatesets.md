@@ -19,6 +19,8 @@ jsn updatesets use "My Feature"
 jsn updatesets complete "My Feature" --yes
 ```
 
+`create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; run it when the work is done.
+
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
 
 ## Transfer an update set
