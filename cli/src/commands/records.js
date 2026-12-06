@@ -191,7 +191,7 @@ async function removeRowHint(app, argv, lookup) {
   const values = removeRow.flags.map(flag => getStringField(row, flag));
   if (!values.every(isSysId) || only.some(([field, value]) => getStringField(row, field) !== value)) return '';
   const cmd = buildRerunCommand(argv, { rerun: [name, removeRow.subcommand, ...removeRow.flags.flatMap((flag, i) => [`--${flag}`, values[i]])] });
-  return `${argv.table} rows have their own command, which previews before it writes:\n  ${cmd}\nThen run the --yes command it prints.\n`;
+  return `${argv.table} rows have their own command, which previews before it writes:\n  ${cmd}\nShow your user its preview, then run the --yes command it prints once they approve.\n`;
 }
 
 export function recordsCmd(wrap) {

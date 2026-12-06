@@ -48,7 +48,7 @@ test('records delete on a group membership refuses, names groupmembers remove fo
   assert.equal(error.message, `Delete record from sys_user_grmember (${ROW}) — confirmation required. Pass --force only after your user approves this operation.`);
   assert.equal(error.hint, 'sys_user_grmember rows have their own command, which previews before it writes:\n'
     + `  jsn groupmembers remove --group ${GROUP} --user ${USER} --profile dev\n`
-    + 'Then run the --yes command it prints.\n'
+    + 'Show your user its preview, then run the --yes command it prints once they approve.\n'
     + 'This is a destructive action. Ask your user to approve this exact command, then re-run:\n'
     + `  jsn records delete --profile dev --force`);
   assert.deepEqual(f.reads, [{ table: 'sys_user_grmember', sysparm_query: `sys_id=${ROW}`, sysparm_limit: '2',
@@ -70,12 +70,17 @@ test('records delete on a direct user role names userroles remove; an inherited 
   assert.deepEqual(inherited.deletes, []);
 });
 
-test('records delete keeps the plain refusal, with no read, on a table no command owns, and when the row cannot be read', async () => {
+test('records delete keeps the plain refusal on a table no command owns (no read), a blank reference, and a row it cannot read', async () => {
   const other = fixture([{ sys_id: ROW }]);
   const error = await refusal(other, { table: 'incident' });
   assert.equal(error.hint, 'This is a destructive action. Ask your user to approve this exact command, then re-run:\n  jsn records delete --force');
   assert.deepEqual(other.reads, []);
   assert.deepEqual(other.deletes, []);
+
+  // A blank reference (a field ACL, an orphan row) cannot build the command.
+  const blank = fixture([{ sys_id: ROW, group: '', user: ref(USER) }]);
+  assert.match((await refusal(blank, { table: 'sys_user_grmember' })).hint, /^This is a destructive action\./);
+  assert.deepEqual(blank.deletes, []);
 
   const denied = fixture([], { failRead: true });
   const plain = await refusal(denied, { table: 'sys_user_grmember' });
