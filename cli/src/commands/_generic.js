@@ -4,7 +4,7 @@ import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg } from '../helpers.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
@@ -141,7 +141,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     app.ok(record, {
       summary: `Created ${singular}`,
       breadcrumbs: [
-        { action: 'show', cmd: `jsn ${name} show ${getStringField(record, 'name') || getStringField(record, 'sys_id')}`, description: `View the new ${singular}` },
+        { action: 'show', cmd: `jsn ${name} show ${quoteShellArg(getStringField(record, 'name') || getStringField(record, 'sys_id'))}`, description: `View the new ${singular}` },
         ...(typeof opts.createBreadcrumbs === 'function' ? opts.createBreadcrumbs(argv, app) : opts.createBreadcrumbs || []),
       ],
       ...writeWarnings(record),
@@ -155,8 +155,8 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     ];
     if (!readOnly) {
       crumbs.unshift(
-        { action: 'delete', cmd: `jsn ${name} delete ${id}`, description: `Delete this ${singular}` },
-        { action: 'update', cmd: `jsn ${name} update ${id} -f name=value`, description: `Update this ${singular}` }
+        { action: 'delete', cmd: `jsn ${name} delete ${quoteShellArg(id)}`, description: `Delete this ${singular}` },
+        { action: 'update', cmd: `jsn ${name} update ${quoteShellArg(id)} -f name=value`, description: `Update this ${singular}` }
       );
     }
     return crumbs;
@@ -212,7 +212,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             app.ok(record, {
               summary: `${singular.charAt(0).toUpperCase() + singular.slice(1)}: ${recordName}`,
               breadcrumbs: [
-                ...(readOnly ? [] : [{ action: 'update', cmd: `jsn ${name} update ${recordName} -f name=value`, description: `Update this ${singular}` }]),
+                ...(readOnly ? [] : [{ action: 'update', cmd: `jsn ${name} update ${quoteShellArg(recordName)} -f name=value`, description: `Update this ${singular}` }]),
                 { action: 'list', cmd: `jsn ${name} list`, description: `Back to all ${name}` },
               ],
               ...(details ? { details } : {}),

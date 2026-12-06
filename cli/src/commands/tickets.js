@@ -36,7 +36,7 @@ export function ticketsCmd(wrap) {
               ...(diagnostics.warnings || []),
             ];
             const breadcrumbs = [
-              { action: 'create', cmd: 'jsn tickets create -f short_description=New ticket', description: 'Create a new ticket' },
+              { action: 'create', cmd: 'jsn tickets create -f "short_description=New ticket"', description: 'Create a new ticket' },
             ];
             if (records.length === argv.limit) {
               breadcrumbs.push({

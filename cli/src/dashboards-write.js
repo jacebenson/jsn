@@ -172,7 +172,7 @@ export async function addWidget(sdk, plan) {
   } catch { /* fall back to planned layout if fresh read is unavailable */ }
   const nextLayout = currentLayout.some(item => item?.sys_id === row.sys_id) ? currentLayout : [...currentLayout, entry];
   try { await sdk.update('par_dashboard_canvas', plan.canvas, { layout: JSON.stringify(nextLayout) }); }
-  catch (error) { throw errAPI(200, `${where}, but the tab's layout was not updated (${error.message}), so the dashboard may not show it. Delete it with jsn records delete --table par_dashboard_widget ${row.sys_id}, or add it to canvas ${plan.canvas}'s layout.`); }
+  catch (error) { throw errAPI(200, `${where}, but the tab's layout was not updated (${error.message}), so the dashboard may not show it. Delete it with jsn records delete --table par_dashboard_widget --sys-id ${row.sys_id}, or add it to canvas ${plan.canvas}'s layout.`); }
   const back = await showDashboard(sdk, plan.dashboard.sys_id, { widgets: 500 }).catch(error => { throw errAPI(200, `${where} but did not read back: ${error.message}`); });
   const widget = back.widgets.find(item => item.sys_id === row.sys_id);
   const canvas = back.canvases.find(item => item.sys_id === plan.canvas);

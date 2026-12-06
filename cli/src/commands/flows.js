@@ -405,6 +405,7 @@ export function flowsCmd(wrap) {
         })
         .command({
           command: 'why <identifier>',
+          extraPositionals: true, // `--record <table> <id>`: the id arrives as an extra word
           describe: 'Say why a flow did not run for one record (read-only)',
           builder: (y) => y
             .option('record', {
@@ -420,15 +421,15 @@ export function flowsCmd(wrap) {
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             if (!argv.record) throw errUsage('--record is required: pass --record <table>:<number|sys_id> (or --record "<table> <number|sys_id>").');
+            const rawRecord = Array.isArray(argv.record) ? argv.record : [argv.record];
+            const extra = argv._extraPositionals || [];
+            const bareTable = rawRecord.length === 1 && typeof rawRecord[0] === 'string' && !/[:\s]/.test(rawRecord[0]);
+            const recordInput = bareTable && extra.length === 1 ? [rawRecord[0], extra[0]] : argv.record;
+            // After `--record <table> <id>` the last word is the record id, not part of the flow name.
+            const stray = bareTable ? extra.slice(0, -1) : extra;
+            if (stray.length) throw errUsage(`Unexpected argument${stray.length > 1 ? 's' : ''}: ${stray.join(' ')}. Quote a flow name that has spaces: "${[argv.identifier, ...stray].join(' ')}".`);
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
-            const rawRecord = Array.isArray(argv.record) ? argv.record : [argv.record];
-            const recordInput = rawRecord.length === 1
-              && typeof rawRecord[0] === 'string'
-              && !/[:\s]/.test(rawRecord[0])
-              && argv._extraPositionals?.length === 1
-              ? [rawRecord[0], argv._extraPositionals[0]]
-              : argv.record;
             const record = parseRecordArgument(recordInput);
             const data = await flowWhy(app.sdk, {
               flowIdentifier: identifier,

@@ -37,7 +37,7 @@ jsn records watch --table incident --identifier INC0010001 --timeout 300 --json
 # Update sets & scripts
 jsn updatesets list --query "state=in progress"
 jsn updatesets use "My Feature"
-jsn eval "gs.info('hello')"
+jsn eval --script "gs.info('hello')"
 jsn logs follow
 
 # Flows & catalog
@@ -59,7 +59,7 @@ jsn cataloguipolicies show "When Is email active is True"
 
 - **Output:** `--json` for machine-readable output, `--fields a,b,c` to limit columns, `--get data.sys_id` to extract a single value. See [Output formats](/docs/output/).
 - **Profiles:** `-p <profile>` targets a specific instance profile.
-- **Safety:** Destructive or high-impact mutations preview by default and require `--yes` to execute. Read-only profiles block all writes. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
+- **Safety:** Destructive or high-impact mutations preview by default and require `--yes` to execute. Read-only profiles block all writes. A word beyond the arguments a command takes stops it before anything is sent to the instance, so quote a name that has spaces: `jsn groups show "Network CAB Managers"`. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
 
 ### Guides
 

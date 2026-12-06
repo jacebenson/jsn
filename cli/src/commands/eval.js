@@ -12,7 +12,7 @@ import { previewRollback, runRollback } from '../eval-rollback.js';
 export function evalCmd(wrap) {
   return {
     ...deferredFamilyDefinition('eval'),
-    defaultPositionals: true, // a stray positional still reaches the handler's own error, as before rollback existed
+    defaultPositionals: true, // a stray word is refused as an extra argument, not reported as an unknown subcommand
     describe: 'Execute background scripts on the instance (--repl for interactive mode)',
     builder: (yargs) => {
       return yargs
