@@ -101,7 +101,8 @@ function wrap(handler) {
       // All error rendering goes through the unified renderer in
       // src/errors.js — exit codes, stream choice, and the JSON envelope
       // for confirmation_required live there, not here.
-      const identifier = argv._.slice(1).join(' ') || argv.id || argv.name || argv.sysID || '';
+      // argv._ holds only the command words; the identifier is the last word the user gave.
+      const identifier = argv._positionals?.at(-1) || argv.id || argv.name || argv.sysID || '';
       exitWithError(err, { app: argv.app, argv, identifier });
     }
   };

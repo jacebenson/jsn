@@ -396,7 +396,8 @@ export function isErrorCode(err, code) {
  * guardError checked argv.format; 'usage' vs 'usage_error' disagreed).
  *
  * Exit-code contract (observable behavior, pinned by tests):
- *   not_found              → 1   stderr, "Error (not_found): …" + identifier hint
+ *   not_found              → 1   JSON envelope on stdout in JSON mode, else stderr
+ *                                "Error (not_found): …" + identifier hint
  *   extraction_not_found   → 1   JSON envelope on stdout in JSON mode, else stderr
  *   usage / usage_error    → 2   JSON envelope on stdout in JSON mode
  *                                (machine consumers), else stderr "Error (usage): …"
@@ -469,12 +470,15 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
   }
 
   if (code === CodeNotFound) {
-    let text = `Error (${code}): ${err.message}\n`;
     // A command that knows why the identifier missed says so; the generic line
-    // is only the fallback (it used to replace every command-specific hint, and
-    // interpolated the subcommand name as if it were the identifier).
-    if (err.hint) text += `\nHint: ${err.hint}\n`;
-    else if (identifier) text += `\nHint: The identifier "${identifier}" was not found. Check the name or sys_id.\n`;
+    // is only the fallback (it used to replace every command-specific hint).
+    const hint = err.hint || (identifier ? `The identifier "${identifier}" was not found. Check the name or sys_id.` : '');
+    if (resolveJsonMode(app, argv) && app) {
+      err.hint = hint; // app.err() writes the envelope from the error itself
+      return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
+    }
+    let text = `Error (${code}): ${err.message}\n`;
+    if (hint) text += `\nHint: ${hint}\n`;
     return { stream: 'stderr', text, exitCode: 1 };
   }
 
