@@ -1,7 +1,7 @@
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildQuerySuffix, resolveFieldsParam, buildRecordPayload, FIELD_PAIR_HELP, confirmDelete } from '../helpers.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 import { resolveSysId } from '../resolve-record.js';
 
@@ -24,7 +24,7 @@ export function ticketsCmd(wrap) {
             const fields = resolveFieldsParam(columns);
             const verdict = await validateReadQuery(app, { table: 'task', query: argv.query || '' });
             const q = argv.query ? argv.query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
-            const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: q });
+            const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: sysIdTieBreak(q) });
             const records = await listRecords(app.sdk, { table: 'task', params, displayValues: argv.displayValues });
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
             const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;

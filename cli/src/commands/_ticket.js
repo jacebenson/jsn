@@ -4,7 +4,7 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Used by incidents, changes, requests, tasks, and most dev subcommands
 
 import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP } from '../helpers.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
@@ -96,7 +96,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
 
             const fields = resolveFieldsParam(columns);
             const q = query ? query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
-            const params = recordListParams({ limit, offset, fields, query: q });
+            const params = recordListParams({ limit, offset, fields, query: sysIdTieBreak(q) });
 
             const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
