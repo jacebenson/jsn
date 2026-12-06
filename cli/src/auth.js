@@ -311,7 +311,7 @@ export class AuthManager {
 
   createProfileProvider(instance, options = {}) {
     return {
-      getCredentials: () => this.getCredentialsFor(instance, options.username, options),
+      getCredentials: () => options.credentials || this.getCredentialsFor(instance, options.username, options),
       touchLastSeen: () => this.touchLastSeen(instance, options),
     };
   }
@@ -572,9 +572,10 @@ export class AuthManager {
   /**
    * Authenticate with basic auth via environment variables.
    * Reads SN_USERNAME/SN_PASSWORD (or SN_<INSTANCE>_USERNAME/SN_<INSTANCE>_PASSWORD).
-   * Stores the basic auth credentials so they persist across sessions.
+   * Stores the basic auth credentials so they persist across sessions; when
+   * verify is given it runs first, and a throw stores nothing.
    */
-  async loginWithPassword(instanceURL, username = this._activeUsername(), suppliedCredentials) {
+  async loginWithPassword(instanceURL, username = this._activeUsername(), suppliedCredentials, verify) {
     instanceURL = normalizeInstanceURL(instanceURL);
     assertCredentialTransport(instanceURL);
     const envCreds = getBasicAuthFromEnv(instanceURL);
@@ -602,6 +603,7 @@ export class AuthManager {
     if (username && creds.username !== username) {
       throw errAuth('The Basic credentials do not match the selected profile user. Use matching credentials or create a new named profile.');
     }
+    if (verify) await verify(creds);
     this.saveCredentials(instanceURL, creds, creds.username);
     return creds;
   }
