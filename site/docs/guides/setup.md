@@ -17,9 +17,8 @@ jsn setup
 ### Manage profiles
 
 ```bash
-jsn instances list            # list configured profiles
-jsn instances use prod        # switch active default profile
-jsn auth status               # check current session and credentials
+jsn auth status               # list configured profiles and check their credentials
+jsn auth switch prod          # switch active default profile
 jsn auth login                # refresh credentials or re-authenticate
 ```
 
@@ -30,12 +29,12 @@ Pass `-p <profile>` to any command to target a specific instance without changin
 To avoid storing credentials on disk (for CI or secret-manager injection), supply credentials via environment variables:
 
 ```bash
-export SN_INSTANCE_URL="https://dev12345.service-now.com"
+export SERVICENOW_INSTANCE_URL="https://dev12345.service-now.com"
 export SN_USERNAME="admin"
 export SN_PASSWORD="..."
 ```
 
-For OAuth, set `SN_CLIENT_ID`, `SN_CLIENT_SECRET`, and `SN_AUTH_METHOD=oauth`. For Bitwarden or other secret managers, inject those variables per-command rather than storing plaintext secrets in shell history.
+For OAuth, set `SERVICENOW_OAUTH_TOKEN` to an access token in place of the username and password; it is used when the profile has no auth method set or uses OAuth. For Bitwarden or other secret managers, inject those variables per-command rather than storing plaintext secrets in shell history.
 
 ### Slow instances and HTTP timeouts
 
@@ -71,6 +70,6 @@ NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://proxy.corp.example:8080 jsn records list
 - **Credential storage:** Credentials and short-lived sessions are stored per profile in user-private files (`0700` directory, `0600` files on POSIX) under your global JSN config directory; symlinks and world/group-writable paths are rejected.
 - **Profile isolation:** Switching profiles never reuses another profile's token or cookies.
 - **No silent fallback:** If your configured auth method (OAuth, Basic, or browser session) fails, `jsn` stops and reports the error instead of silently falling back to another method.
-- **Read-only diagnostics:** `jsn auth status` and `jsn instances list` never mutate instance records or credentials.
+- **Read-only diagnostics:** `jsn auth status` never mutates instance records or credentials.
 - **Browser login:** `jsn auth login --browser` imports a verified browser session for the selected account.
 - **TOTP / MFA:** Basic auth accounts with TOTP challenges prompt for the one-time code interactively when needed.
