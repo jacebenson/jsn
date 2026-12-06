@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-snippets",
+ "header": "SNIPPETS",
+ "title": "jsn \u00b7 Snippets \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-snippets. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn snippets save demo-active --table incident --query \"active=true\" --limit 5",
+   "hold": 8.0,
+   "vo": "Save a query once, under a name you will remember."
+  },
+  {
+   "cmd": "jsn snippets run demo-active",
+   "hold": 8.0,
+   "vo": "Then run it by name against whatever profile is active."
+  }
+ ]
+}

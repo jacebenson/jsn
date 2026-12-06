@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-performance-capture-cli",
+ "header": "PERFORMANCE",
+ "title": "jsn \u00b7 Performance \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-performance-capture-cli. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn perf capture --label baseline",
+   "hold": 9.0,
+   "vo": "Capture a read only performance snapshot and label it."
+  },
+  {
+   "cmd": "jsn perf list --format styled",
+   "hold": 8.0,
+   "vo": "The snapshot is saved, so you can compare it against a later run."
+  }
+ ]
+}

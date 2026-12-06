@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-schema-platform-metadata",
+ "header": "SCHEMA",
+ "title": "jsn \u00b7 Schema \u2014 walkthrough (v1)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-schema-platform-metadata. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn tables list --limit 3 --format styled",
+   "hold": 8.0,
+   "vo": "Start from the table list."
+  },
+  {
+   "cmd": "jsn columns list --query name=incident --limit 5 --format styled",
+   "hold": 8.0,
+   "vo": "Then read the columns a table actually has."
+  }
+ ]
+}

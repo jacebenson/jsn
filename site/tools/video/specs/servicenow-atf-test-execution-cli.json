@@ -1,0 +1,22 @@
+{
+ "slug": "servicenow-atf-test-execution-cli",
+ "header": "ATF TESTS",
+ "title": "jsn \u00b7 Atf Tests \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-atf-test-execution-cli. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn atf list --limit 3 --format styled",
+   "hold": 7.0,
+   "vo": "List the ATF tests with their state."
+  },
+  {
+   "cmd": "jsn atf run 052e804c53b0220002c6435723dc34d1",
+   "hold": 10.0,
+   "vo": "Run one by sys id and read the result without opening the browser.",
+   "keys": [
+    "y",
+    "Enter"
+   ]
+  }
+ ]
+}

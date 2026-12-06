@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-update-set-cli",
+ "header": "UPDATE SETS",
+ "title": "jsn \u00b7 Update Sets \u2014 walkthrough (v1)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-update-set-cli. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn updatesets list --limit 3 --format styled",
+   "hold": 8.0,
+   "vo": "Every update set, with state and scope."
+  },
+  {
+   "cmd": "jsn updatesets show \"NullEdge Pass\"",
+   "hold": 8.0,
+   "vo": "Inspect the members and risky items before you ship."
+  }
+ ]
+}

@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-transaction-summaries",
+ "header": "TRANSACTIONS",
+ "title": "jsn \u00b7 Transactions \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-transaction-summaries. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn transactions",
+   "hold": 9.0,
+   "vo": "Response times grouped by transaction type, so the slow one stands out."
+  },
+  {
+   "cmd": "jsn transactions --json --get data",
+   "hold": 8.0,
+   "vo": "The same result comes back as JSON when a script needs it."
+  }
+ ]
+}

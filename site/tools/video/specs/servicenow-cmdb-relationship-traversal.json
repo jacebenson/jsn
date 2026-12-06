@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-cmdb-relationship-traversal",
+ "header": "CMDB GRAPH",
+ "title": "jsn \u00b7 Cmdb Graph \u2014 walkthrough (v2)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-cmdb-relationship-traversal. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn cmdb relationships --ci \"ThinkStation S20\" --depth 2",
+   "hold": 10.0,
+   "vo": "Start at one CI and walk its relationships. Direction, type and depth are yours to set."
+  },
+  {
+   "cmd": "jsn cmdb relationships --ci \"ThinkStation S20\" --depth 2 --json --get data",
+   "hold": 8.0,
+   "vo": "The same result comes back as JSON when a script needs it."
+  }
+ ]
+}

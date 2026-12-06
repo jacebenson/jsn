@@ -1,0 +1,18 @@
+{
+ "slug": "servicenow-documentation-search-cli",
+ "header": "DOCS SEARCH",
+ "title": "jsn \u00b7 Docs Search \u2014 walkthrough (v1)",
+ "description": "Feature walkthrough for jsn.jace.pro/features/servicenow-documentation-search-cli. Real jsn output against a ServiceNow PDI. Narration is synthetic (Kokoro).",
+ "beats": [
+  {
+   "cmd": "jsn docs search \"GlideRecord\" --limit 4",
+   "hold": 8.0,
+   "vo": "Search the ServiceNow documentation without leaving the terminal."
+  },
+  {
+   "cmd": "jsn docs show \"api-reference/server-api-reference/c_GlideRecordAPI.md\"",
+   "hold": 8.0,
+   "vo": "Open the exact page the result points at."
+  }
+ ]
+}
