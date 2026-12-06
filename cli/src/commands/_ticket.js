@@ -6,9 +6,12 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
-import { resolveSysId } from '../resolve-record.js';
+import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
+import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
+
+const priorityHelp = 'Priority such as 1, from the instance\'s priority lookup; writes impact and urgency';
 
 export function buildTicketCommands(table, displayName, alias, defaultColumns, stateMap, iconFn, wrap, opts = {}) {
   // Ticket-style CRUD: list/show are reads; create/update/delete mutate.
@@ -172,7 +175,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
           describe: `Create a new ${displayName}`,
           builder: (y) => recordOptions(y, false)
             .option('description', { alias: 'd', type: 'string', describe: 'Short description' })
-            .option('priority', { type: 'string', describe: 'Priority (1-5)' })
+            .option('priority', { type: 'string', describe: opts.priorityLookup ? priorityHelp : 'Priority (1-5)' })
             .option('data', { type: 'string', describe: 'JSON data for additional fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
@@ -180,14 +183,19 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.description) recordData.short_description = argv.description;
-            if (argv.priority) recordData.priority = argv.priority;
+            if (opts.priorityLookup) checkPriorityInput(recordData, table, argv.priority);
+            else if (argv.priority) recordData.priority = argv.priority;
             if (!recordData.short_description) {
               throw new Error('short_description is required (use --description, -f short_description=..., or --data)');
             }
+            const lookup = opts.priorityLookup && argv.priority !== undefined ? await applyPriority(app.sdk, argv.priority, recordData) : null;
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
+            const summary = `Created ${displayName} ${getStringField(record, 'number')}`;
+            if (lookup) checkStoredPriority(record, lookup, summary);
             app.ok(record, {
-              summary: `Created ${displayName} ${getStringField(record, 'number')}`,
+              summary: lookup ? `${summary}. ${lookup.notice}` : summary,
+              ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [
                 { action: 'view', cmd: `jsn ${alias} show ${getStringField(record, 'number')}`, description: `View the new ${displayName}` },
               ],
@@ -197,19 +205,25 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
         .command({
           command: 'update <number>',
           describe: `Update a ${displayName}`,
-          builder: (y) => recordOptions(y, false)
+          builder: (y) => (opts.priorityLookup ? recordOptions(y, false).option('priority', { type: 'string', describe: priorityHelp }) : recordOptions(y, false))
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const number = argv.number;
-            const recordData = buildRecordPayload(argv);
-            const sysID = await resolveSysId(app.sdk, { table, identifier: number, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'number', resource: displayName });
-            const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
+            const priority = opts.priorityLookup ? argv.priority : undefined;
+            const recordData = buildRecordPayload(argv, { required: priority === undefined });
+            if (opts.priorityLookup) checkPriorityInput(recordData, table, priority);
+            const current = await resolveRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName, fields: priority === undefined ? ['sys_id'] : ['sys_id', 'impact', 'urgency'] });
+            const lookup = priority !== undefined ? await applyPriority(app.sdk, priority, recordData, current) : null;
+            const updated = await updateRecord(app.sdk, { table, record: current, data: recordData });
             invalidateAfterMutation(app, table);
+            const summary = `Updated ${displayName} ${number}`;
+            if (lookup) checkStoredPriority(updated, lookup, summary);
             app.ok(updated, {
-              summary: `Updated ${displayName} ${number}`,
+              summary: lookup ? `${summary}. ${lookup.notice}` : summary,
+              ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [
                 { action: 'view', cmd: `jsn ${alias} show ${number}`, description: `View the updated ${displayName}` },
               ],
