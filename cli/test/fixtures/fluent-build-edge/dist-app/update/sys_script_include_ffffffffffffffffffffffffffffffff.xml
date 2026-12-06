@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<record_update table="sys_script_include">
+  <sys_script_include action="INSERT_OR_UPDATE" apply_defaults>
+    <sys_id>ffffffffffffffffffffffffffffffff</sys_id>
+    <sys_scope display_value="Edge App">eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee</sys_scope>
+    <sys_update_name>sys_script_include_ffffffffffffffffffffffffffffffff</sys_update_name>
+    <active>true</active>
+    <api_name>x_snc_edge.EdgeUtils</api_name>
+    <created_by display_value="My Probe App">0123456789abcdef0123456789abcdef</created_by>
+    <name>EdgeUtils</name>
+    <script><![CDATA[var template = "<input disabled>";
+var label = "<a display_value=\"My Probe App\" apply_defaults>";
+function render() { return template + label; }]]></script>
+  </sys_script_include>
+</record_update>
