@@ -40,27 +40,27 @@ function conditionJoin(term, metadata, table) {
   const text = at => at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['=', 'ISEMPTY', 'ISNOTEMPTY'].includes(term.operator));
   const amp = !text(value.indexOf('&')), words = !text(value.search(/\s(?:and|or)\s/i));
   if (!amp && !words) return null;
-  let field = '';
+  let field = '', left = false;
   const joiners = [];
   const corrected = term.raw.replace(JOIN, (found, word, sorted, filtered) => {
-    const name = sorted || filtered; if (!(word ? words : amp) || !resolveField(metadata, table, name)) return found;
+    const name = sorted || filtered; if (!(word ? words : amp) || !resolveField(metadata, table, name)) { left ||= Boolean(word); return found; }
     field ||= name; joiners.push(word?.toUpperCase() || '&'); return /^or$/i.test(word) && !sorted ? '^OR' : '^';
   });
-  return field ? { field, joiners, corrected } : null;
+  return field ? { field, joiners, corrected, left } : null;
 }
 
 // The whole query with each joined clause corrected: a clause on its own would widen what it was narrowing.
-function joinHint(parsed, joined, joiners) {
+function joinHint(parsed, joined, joiners, kept) {
   let query = '', at = 0;
   for (const term of parsed.terms) {
     const start = parsed.original.indexOf(term.raw, at);
     query += parsed.original.slice(at, start) + (joined.get(term) ?? term.raw);
     at = start + term.raw.length;
   }
-  const left = [...joined.values()].some(clause => clause.includes('&'));
+  const left = kept || [...joined.values()].some(clause => clause.includes('&'));
   // ^OR binds tighter than ^, so a corrected a AND b OR c would mean a and (b or c).
-  const mixed = joiners.has('AND') && joiners.has('OR');
-  const run = mixed ? ': a^b^ORc means a and (b or c), and (a and b) or c needs ^NQ' : left ? ', not &, and leave out anything that is not a condition on a field of this table' : `: ${query}${parsed.original.slice(at)}`;
+  const mixed = (joiners.has('AND') || joiners.has('&')) && joiners.has('OR');
+  const run = mixed ? ': a^b^ORc means a and (b or c), and (a and b) or c needs ^NQ' : left ? `, not ${[...joiners].join(' or ')}, and leave out anything that is not a condition on a field of this table` : `: ${query}${parsed.original.slice(at)}`;
   return `Join conditions with ^${joiners.has('OR') ? ' (^OR for either one)' : ''}${run}. To match text that contains ${[...joiners].join(' or ')}, list with the part before it and pick records by sys_id.`;
 }
 
@@ -99,6 +99,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
   let state = parsed.terms.some(term => term.kind === 'unsupported') ? 'unsupported' : 'valid';
   const diagnostics = [...parsed.diagnostics];
   const metadataByTable = new Map(), joined = new Map(), joiners = new Set();
+  let kept = false;
   const load = async name => {
     if (metadataByTable.has(name)) return metadataByTable.get(name);
     if (refresh) metaCache.refresh(name);
@@ -168,7 +169,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
         const joiner = join.joiners[0];
         diagnostics.push({ code: joiner === '&' ? 'ampersand_join' : 'and_or_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
           message: `"${term.raw}" joins conditions with ${joiner}, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
-        joined.set(term, join.corrected); join.joiners.forEach(item => joiners.add(item));
+        joined.set(term, join.corrected); join.joiners.forEach(item => joiners.add(item)); kept ||= join.left;
         continue;
       }
       if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN'].includes(term.operator)) {
@@ -218,7 +219,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
       }
     }
   }
-  for (const item of diagnostics) if (['ampersand_join', 'and_or_join'].includes(item.code)) item.hint = joinHint(parsed, joined, joiners);
+  for (const item of diagnostics) if (['ampersand_join', 'and_or_join'].includes(item.code)) item.hint = joinHint(parsed, joined, joiners, kept);
   return { state, table, query: parsed.original, diagnostics, terms: parsed.terms, limits: LIMITS,
     identity: { principal_verified: Boolean(identity.principal), cache: metaCache.persistent ? 'disk' : 'memory' },
     metadata: Object.fromEntries([...metadataByTable].map(([name, value]) => [name, { state: value.state, reason: value.reason || '' }])) };
