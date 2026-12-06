@@ -99,14 +99,16 @@ export function eventsCmd(wrap) {
       })
       .command({
         command: 'backlog',
-        describe: 'Count events by queue and state, separate overdue from scheduled, and show each queue\'s processor (read-only)',
+        describe: 'Count events by queue and state, separate stuck (overdue) ready events from scheduled ones, and show each queue\'s processor (read-only)',
         builder: y => y
           .option('since', { type: 'string', default: BACKLOG_DEFAULT_SINCE, describe: `Window over event creation, as a date/time or relative span (default ${BACKLOG_DEFAULT_SINCE})` })
+          .option('queue', { type: 'string', describe: "Only this event queue; pass --queue '' for the default queue" })
           .epilogue([
             'Counts events by queue and state over the window, then asks the instance clock which ready events have a passed process_on (overdue) and which are still scheduled.',
             'A ready event with a future process_on is waiting on purpose, not stuck; it is reported separately from overdue ones.',
             'Printed times are in the user\'s time zone, and --since takes UTC; a warning names the offset when they differ.',
             'Processors are sys_trigger jobs whose script calls GlideEventManager for the queue or whose job name names it; matched_by records which evidence was used.',
+            'Example: jsn events backlog --queue text_index --since 24h',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();

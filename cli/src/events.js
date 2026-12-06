@@ -305,8 +305,8 @@ export function isQueryableEventName(name) {
 }
 
 /** The three "has process_on passed?" questions, asked on the instance clock. */
-export function backlogQueries(since = BACKLOG_DEFAULT_SINCE) {
-  const window = logSinceClause(since ?? BACKLOG_DEFAULT_SINCE);
+export function backlogQueries(since = BACKLOG_DEFAULT_SINCE, queue) {
+  const window = buildEventQuery({ since: since ?? BACKLOG_DEFAULT_SINCE, queue });
   return {
     window,
     ready: `${window}^state=ready`,
@@ -379,7 +379,8 @@ export const PROCESSOR_JOB_QUERY = 'scriptLIKEGlideEventManager^ORnameLIKEEvent'
 
 export async function getBacklog(sdk, options = {}) {
   const since = options.since ?? BACKLOG_DEFAULT_SINCE;
-  const queries = backlogQueries(since);
+  const queries = backlogQueries(since, options.queue);
+  const oneQueue = options.queue !== undefined && options.queue !== null;
   const eventPage = (query, limit = 1) => sdk.list(EVENT_TABLE, {
     sysparm_query: `${query}^ORDERBYprocess_on`,
     sysparm_fields: EVENT_FIELDS,
@@ -410,7 +411,7 @@ export async function getBacklog(sdk, options = {}) {
     byQueue.set(row.queue, (byQueue.get(row.queue) || 0) + row.count);
   }
 
-  const processors = [...byQueue.keys()].sort().map(queue => {
+  const processors = (oneQueue ? [String(options.queue)] : [...byQueue.keys()].sort()).map(queue => {
     const matches = (processorJobs || [])
       .map(job => ({ job, matchedBy: jobMatch(job, queue) }))
       .filter(({ matchedBy }) => matchedBy);
@@ -454,7 +455,7 @@ export async function getBacklog(sdk, options = {}) {
     }))
     // Only jobs that actually name a queue are worth reporting as unmatched;
     // a scheduled job with "Event" in its name is not evidence about a queue.
-    .filter(job => job.queues.length > 0);
+    .filter(job => !oneQueue && job.queues.length > 0);
 
   const warnings = zoneWarnings([...oldestOverdue, ...nextScheduled, ...(processorJobs || [])], SINCE_UTC);
   return {
