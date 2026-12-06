@@ -72,11 +72,11 @@ describe('CLI adapter production probes', () => {
   });
 
   it('delivers the whole root --json surface through a pipe before exiting', { skip: process.platform === 'win32' }, () => {
-    // An empty config: a cached basic audience on the developer's profile would shrink the surface.
+    // An empty config and working directory: a cached basic audience on a global or project profile would shrink the surface.
     const config = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-pipe-'));
     const result = spawnSync('bash', ['-o', 'pipefail', '-c', 'node "$1" --json | cat', '_', CLI], {
       encoding: 'utf-8',
-      cwd: path.resolve('.'),
+      cwd: config,
       env: { ...process.env, XDG_CONFIG_HOME: config, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
     });
     fs.rmSync(config, { recursive: true, force: true });
