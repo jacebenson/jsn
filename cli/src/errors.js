@@ -1,6 +1,7 @@
 // Structured error types with code, message, and optional hint.
 
 import { elevationHint } from './security-authoring.js';
+import { quoteShellArg } from './helpers.js';
 
 export const CodeUsage = 'usage_error';
 export const CodeNotFound = 'not_found';
@@ -75,8 +76,9 @@ export function errNotFoundHint(resource, identifier, hint) {
 }
 
 // A guessed table name is the usual cause; the longest word of the guess is the best search term.
+// Only letters and digits reach the command, so it stays safe to run whatever the name held.
 export function unknownTableHint(table) {
-  const word = String(table).split('_').reduce((a, b) => (b.length > a.length ? b : a), '');
+  const word = String(table).split(/[^a-z0-9]+/i).reduce((a, b) => (b.length > a.length ? b : a), '');
   return `Find the table by name or label: jsn tables list --query "nameLIKE${word}^ORlabelLIKE${word}" --columns name,label`;
 }
 
@@ -232,7 +234,7 @@ export function errAPI(status, msg, context = {}) {
     if (rule) {
       const table = /against file '(\w+)'/.exec(reason)?.[1];
       return new AppError(CodeForbidden, `Refused by business rule "${rule}" (HTTP 403): ${reason}`,
-        `The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list${table ? ` --table ${table}` : ''} --query "name=${rule}". The id after ^ in the reply is not the rule's sys_id.`, 403);
+        `The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list${table ? ` --table ${table}` : ''} --query ${quoteShellArg(`name=${rule}`)}. The id after ^ in the reply is not the rule's sys_id.`, 403);
     }
     if (reason.includes('Data Policy Exception')) {
       return new AppError(CodeForbidden, `Refused by a data policy (HTTP 403): ${reason}`,
@@ -290,7 +292,7 @@ export function errAPI(status, msg, context = {}) {
     }
   }
   // "Invalid table <name>" stays first in the message: domains.js and perf-capture.js match on it.
-  const table = status === 400 && /^Invalid table (\w+)/.exec(displayMsg)?.[1];
+  const table = status === 400 && /^Invalid table ([\w-]+)/.exec(displayMsg)?.[1];
   if (table) return new AppError(CodeAPI, `API error (status 400): Invalid table ${table}: no table has that name on this instance.`, unknownTableHint(table), 400);
 
   return new AppError(CodeAPI, `API error (status ${status}): ${displayMsg}`, hint, status);

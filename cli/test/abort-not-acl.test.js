@@ -10,11 +10,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
+// A rule name may hold any character a shell treats specially.
+const awkward = 'Don\'t close "open" $tasks `x` \\ yet';
 // The 403 bodies the Table API sends when a write is refused.
 const refusals = {
   cmn_schedule_span: { message: 'Operation Failed', detail: "Operation against file 'cmn_schedule_span' was aborted by Business Rule 'Schedule Item validate^ff824c63c3f0935068353eec050131b8'. Business Rule Stack:Schedule Item validate" },
   sys_atf_test_suite_test: { message: 'Operation Failed', detail: 'Data Policy Exception: The following fields are mandatory: Test suite' },
-  change_request: { message: 'Operation Failed', detail: "Operation against file 'change_request' was aborted by Business Rule 'Don't close with open tasks^0123456789abcdef0123456789abcdef'. Business Rule Stack:Don't close with open tasks" },
+  change_request: { message: 'Operation Failed', detail: `Operation against file 'change_request' was aborted by Business Rule '${awkward}^0123456789abcdef0123456789abcdef'. Business Rule Stack:${awkward}` },
   incident: { message: 'Operation Failed', detail: 'ACL Exception Insert Failed due to security constraints' },
 };
 
@@ -48,13 +50,14 @@ test('real CLI names a business rule abort or a data policy refusal, and keeps t
   try {
     assert.deepEqual(await create('cmn_schedule_span'), { ok: false, code: 'forbidden', status: 403,
       error: `Refused by business rule "Schedule Item validate" (HTTP 403): Operation Failed: ${refusals.cmn_schedule_span.detail}`,
-      hint: 'The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list --table cmn_schedule_span --query "name=Schedule Item validate". The id after ^ in the reply is not the rule\'s sys_id.' });
+      hint: 'The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list --table cmn_schedule_span --query \'name=Schedule Item validate\'. The id after ^ in the reply is not the rule\'s sys_id.' });
     assert.deepEqual(await create('sys_atf_test_suite_test'), { ok: false, code: 'forbidden', status: 403,
       error: 'Refused by a data policy (HTTP 403): Operation Failed: Data Policy Exception: The following fields are mandatory: Test suite',
       hint: 'A data policy refused the write; this is not an ACL or a login problem. Supply the mandatory fields it names, or leave out the read-only ones, then retry. The policies: jsn datapolicies list --table <table> --query active=true' });
     const quoted = await create('change_request');
-    assert.equal(quoted.error.split(' (HTTP 403)')[0], 'Refused by business rule "Don\'t close with open tasks"');
-    assert.match(quoted.hint, / --query "name=Don't close with open tasks"\. /);
+    assert.equal(quoted.error.split(' (HTTP 403)')[0], `Refused by business rule "${awkward}"`);
+    // One single-quoted argument, so a shell passes the name through unchanged.
+    assert.ok(quoted.hint.includes(` --query 'name=Don'\\''t close "open" $tasks \`x\` \\ yet'. `), quoted.hint);
     const acl = await create('incident');
     assert.equal(acl.error, 'Access forbidden (HTTP 403): Operation Failed: ACL Exception Insert Failed due to security constraints');
     assert.match(acl.hint, /^An ACL\/role, a cross-scope access policy and a field-level restriction can all refuse this way;.*jsn elevate enable <role>/);
