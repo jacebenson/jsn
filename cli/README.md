@@ -721,7 +721,7 @@ widgets stay with `jsn records`.
 
 ```sh
 jsn fixscripts list --query "nameLIKEimpact"
-jsn fixscripts create -f name="Lower incident impact" -f script=@fix.js \
+jsn fixscripts create -f name="Lower incident impact" --script-file fix.js \
   --expect-scope global --expect-update-set "Data fixes"
 jsn fixscripts show "Lower incident impact" --field script --out fix-stored.js
 jsn fixscripts run "Lower incident impact" \
@@ -731,7 +731,10 @@ jsn fixscripts run "Lower incident impact" \
 A fix script (`sys_script_fix`) is a customization record, so `create`, `update`
 and `delete` need `--expect-scope` and `--expect-update-set` from the task, as
 other customization writes do, and the platform captures the record in that
-update set. `-f script=@fix.js` reads the body from a file. Creating a fix
+update set. `--script-file fix.js` sends the file byte for byte; the script
+families (`includes`, `rules`, `asyncrules`, `b4rules`, `clientscripts`,
+`uiactions`, `uxscripts`, `scriptactions`, `scheduledjobs`, `email`,
+`catalogscripts`) all take it on `create` and `update`. Creating a fix
 script does not run it; the platform runs one on its own only when an
 application that holds it is installed or upgraded.
 

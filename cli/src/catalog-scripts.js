@@ -6,7 +6,6 @@
 // is read back; any field that did not land exits 1. Every other write stays on
 // the Table API, as the generic create and update do.
 
-import fs from 'node:fs';
 import { errUsage } from './errors.js';
 import { createRecord, updateRecord } from './records-engine.js';
 import { invalidateAfterMutation } from './query-validate.js';
@@ -25,7 +24,6 @@ export const catalogScriptFlags = {
   type: { field: 'type', type: 'string', choices: ['onLoad', 'onChange', 'onSubmit'], describe: 'When the script runs' },
   variable: { field: 'cat_variable', type: 'string', describe: 'onChange only: the variable name on the item (or its variable sets) or on the set; stored as IO:<sys_id>, written through a background script and read back' },
   'ui-type': { field: 'ui_type', type: 'string', choices: Object.keys(UI_TYPES), describe: 'UI type: all, desktop or mobile (stored 10, 0, 1)' },
-  'script-file': { field: 'script', type: 'string', describe: 'Read the script from a file' },
 };
 
 export const catalogScriptHelp = '--variable writes through a background script, since the Table API drops cat_variable, then reads the row back and exits 1 if any field did not land.';
@@ -55,10 +53,6 @@ async function prepare(argv, app, data, existing = {}) {
     throw errUsage(`This script watches ${raw(existing.cat_variable)}, a variable of its current item or set; give --variable to pick one on the new target. ${NOTHING}`);
   }
   if (argv['ui-type'] !== undefined) data.ui_type = UI_TYPES[argv['ui-type']];
-  if (argv['script-file'] !== undefined) {
-    try { data.script = fs.readFileSync(argv['script-file'], 'utf8'); }
-    catch (error) { throw errUsage(`--script-file: cannot read ${argv['script-file']} (${error.code || error.message}). ${NOTHING}`); }
-  }
   if (argv.variable !== undefined) {
     const type = data.type ?? raw(existing.type);
     if (type !== 'onChange') throw errUsage(`--variable is for onChange scripts; this one is ${type || 'without a type'}. Add --type onChange. ${NOTHING}`);

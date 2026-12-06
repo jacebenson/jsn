@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, quoteShellArg, buildRerunCommand, confirmDelete } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, quoteShellArg, buildRerunCommand, confirmDelete } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
@@ -148,7 +148,7 @@ export function usersCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data for additional fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.username) recordData.user_name = argv.username;
@@ -173,7 +173,7 @@ export function usersCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const recordData = buildRecordPayload(argv);

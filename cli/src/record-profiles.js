@@ -36,7 +36,7 @@ export function validateRecordProfiles(profiles) {
     if (!['dev', 'ticket'].includes(profile.kind || 'dev')) throw new Error(`Invalid factory kind for ${profile.name}.`);
     if (!['raw', 'display', 'both'].includes(profile.output?.references) || !['display', 'full'].includes(profile.output?.listProjection)) throw new Error(`Invalid output preferences for ${profile.name}.`);
     if (!profile.options || typeof profile.options !== 'object' || Array.isArray(profile.options)) throw new Error(`Invalid factory options for ${profile.name}.`);
-    for (const key of ['readOnly', 'scopeValidation']) {
+    for (const key of ['readOnly', 'scopeValidation', 'scriptFile']) {
       if (profile.options[key] !== undefined && typeof profile.options[key] !== 'boolean') throw new Error(`Invalid ${key} option for ${profile.name}.`);
     }
     for (const kind of ['essential', 'supplementary']) {

@@ -172,7 +172,7 @@ for (const [label, args, env, code] of [
 }
 
 test('public provider rejection has one failed create and no success guidance', () => {
-  const result = run(['includes', 'create', '--data', '{}', ...intent, '--force', '--json', '--verbose'], { FIXTURE_REJECT: '1' });
+  const result = run(['includes', 'create', '--data', '{"name":"Fixture"}', ...intent, '--force', '--json', '--verbose'], { FIXTURE_REJECT: '1' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /ACL refused/);
   assert.equal(result.stdout, '');
