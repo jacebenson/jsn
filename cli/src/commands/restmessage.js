@@ -6,7 +6,7 @@ import { FormatAuto, FormatStyled } from '../output.js';
 import { readRestMessageLogs, formatRestMessageLogs } from '../restmessage-logs.js';
 
 export const restmessageCmd = (wrap) => withLogs(buildDevCmd('restmessage', 'sys_rest_message', [],
-  ['name', 'endpoint', 'active', 'sys_scope'], wrap, {
+  ['name', 'rest_endpoint', 'authentication_type', 'sys_scope'], wrap, {
     definition: deferredFamilyDefinition('restmessage'),
     singular: 'REST message',
     scopeValidation: true,
