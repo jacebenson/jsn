@@ -130,3 +130,69 @@ it('Basic and OAuth CLI workflows preserve credentials, settings, defaults, PKCE
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+it('Basic login saves nothing when the instance rejects the password, is asleep or is down', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-auth-basic-check-'));
+  const goodAuth = `Basic ${Buffer.from('basic-user:fixture-password').toString('base64')}`;
+  let mode = 'up';
+  let requests = 0;
+  const server = http.createServer(async (request, response) => {
+    for await (const chunk of request) void chunk;
+    requests++;
+    if (mode === 'asleep') { response.writeHead(200, { 'Content-Type': 'text/html' }); response.end('<html><head><title>Instance Hibernating page</title></head><body>Your instance is hibernating.</body></html>'); return; }
+    if (mode === 'down') { response.writeHead(503, { 'Content-Type': 'text/html' }); response.end('<html><head><title>503</title></head><body>down</body></html>'); return; }
+    response.setHeader('Content-Type', 'application/json');
+    if (request.headers.authorization !== goodAuth) { response.writeHead(401); response.end('{"error":{"message":"User Not Authenticated"},"status":"failure"}'); return; }
+    response.end(JSON.stringify({ result: request.url.startsWith('/api/now/table/sys_user?') ? [{ sys_id: 'fixture-id', user_name: 'basic-user', name: 'basic-user' }] : [] }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const instance = `http://127.0.0.1:${server.address().port}`;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SN_') && !key.startsWith('SERVICENOW_')));
+  Object.assign(env, { HOME: directory, XDG_CONFIG_HOME: directory, PATH: '', JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE: '1', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', SN_USERNAME: 'basic-user' });
+  const login = async (password, target = ['--name', 'basic', '--make-default']) => {
+    let output;
+    try { output = { ...await execute(process.execPath, [...credentialFixtureArgs, cli, 'auth', 'login', instance, ...target, '--basic', '--json'], { cwd: directory, env: { ...env, SN_PASSWORD: password }, timeout: 15000 }), code: 0 }; }
+    catch (error) { output = error; }
+    assert.doesNotMatch(output.stdout + output.stderr, /fixture-password|wrong-password/);
+    return { code: output.code, body: JSON.parse(output.stdout) };
+  };
+  // Everything a login can persist: the profile and the credential file.
+  const saved = async () => {
+    const files = {};
+    for (const name of ['config.json', ...(await fs.readdir(path.join(directory, 'servicenow/credentials')).catch(() => [])).map(entry => `credentials/${entry}`)]) {
+      files[name] = await fs.readFile(path.join(directory, 'servicenow', name), 'utf8').catch(() => null);
+    }
+    return files;
+  };
+  try {
+    for (const [name, password, code, message] of [
+      ['up', 'wrong-password', 'auth_error', /rejected the username or password/],
+      ['asleep', 'fixture-password', 'api_error', /Could not check the password/],
+      ['down', 'fixture-password', 'api_error', /Could not check the password/],
+    ]) {
+      mode = name;
+      const result = await login(password);
+      assert.equal(result.code, 1, `${name}: ${JSON.stringify(result.body)}`);
+      assert.equal(result.body.ok, false);
+      assert.equal(result.body.code, code, name);
+      assert.match(result.body.error, message);
+      assert.match(result.body.error, /Nothing was saved/);
+      assert.deepEqual(await saved(), { 'config.json': null }, `${name} saved a profile or credential`);
+    }
+    mode = 'up'; requests = 0;
+    const good = await login('fixture-password');
+    assert.equal(good.code, 0);
+    assert.deepEqual({ authenticated: good.body.data.authenticated, username: good.body.data.username, profile: good.body.data.profile }, { authenticated: true, username: 'basic-user', profile: 'basic' });
+    assert.ok(requests > 0);
+    const before = await saved();
+    assert.equal(JSON.parse(before['config.json']).profiles.basic.username, 'basic-user');
+    assert.equal(Object.keys(before).length, 2, 'one credential file');
+    // A mistyped password on an existing profile keeps the working credential.
+    const wrong = await login('wrong-password', ['--profile', 'basic']);
+    assert.equal(wrong.code, 1, JSON.stringify(wrong.body));
+    assert.deepEqual(await saved(), before);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});

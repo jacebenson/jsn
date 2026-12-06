@@ -2,7 +2,7 @@ import { AI_ACCESS_LEVELS, aiAccessDefaults, normalizeAiAccess, connectionPrefer
 import { deferredFamilyDefinition } from '../command-families.js';
 import { detectCommandAudience } from '../command-audience.js';
 import { getEffectiveInstance, normalizeInstanceURL, saveConfig, setActiveProfile } from '../config.js';
-import { errUsage, errUsageHint, errConfirmationRequired } from '../errors.js';
+import { AppError, CodeAPI, CodeAuth, errAuthHint, errUsage, errUsageHint, errConfirmationRequired, isTerminalAuthError } from '../errors.js';
 import { canUsePicker, formatCommandList, quoteShellArg } from '../helpers.js';
 import process from 'node:process';
 import { readFile } from 'node:fs/promises';
@@ -371,6 +371,14 @@ export async function loginWizard(app, argv = {}, { concise = false } = {}) {
   return { instanceURL: instance, profileName: result.profile, loggedIn: result.authenticated };
 }
 
+// Say which side failed, so a sleeping or failing instance is not read as a wrong password.
+function basicCheckError(instanceURL, error) {
+  if (isTerminalAuthError(error)) return error;
+  if (error?.code === CodeAuth) return errAuthHint(`${instanceURL} rejected the username or password. Nothing was saved.`, 'Check the username and password, then run jsn auth login --basic again.');
+  return new AppError(error instanceof AppError ? error.code : CodeAPI, `Could not check the password on ${instanceURL}: ${String(error?.message || error).replace(/\.$/, '')}. Nothing was saved.`,
+    error?.hint || 'Check that the instance is awake and reachable, then run jsn auth login --basic again.', error?.status || 0, error);
+}
+
 function suggestedProfileName(instance) {
   return instance.replace(/https?:\/\//, '').replace(/\.service-now\.com.*/, '').replace(/[^a-zA-Z0-9]/g, '-');
 }
@@ -695,24 +703,29 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
   }
   // --basic (with --password as a compatibility alias): authenticate
   // with basic auth from env vars and persist it for this profile.
+  let verifiedUser;
   if (useGck) {
     const credentials = (argv.browser || (!argv.gck && !capturedHeaders))
       ? await loginUsingBrowser(app, instanceURL, argv, targetUsername || null)
       : await app.auth.loginWithGck(instanceURL, argv.headersFile !== undefined ? await readBrowserSessionFile(argv.headersFile) : argv.headers || await readBrowserSessionInput(), targetUsername || null);
     targetUsername = credentials?.username || targetUsername;
   } else if (useBasic) {
+    // Check the password with the credentials in hand; loginWithPassword stores them only after this resolves.
+    const verify = async creds => {
+      app.sdk = app.getSDKForProfile(instanceURL, { authMethod: 'basic', username: creds.username, profileName: target.name ?? null, profile: targetProfile, credentials: creds });
+      try { verifiedUser = await app.sdk.getCurrentUser({ touchLastSeen: false }); }
+      catch (error) { throw basicCheckError(instanceURL, error); }
+    };
     let credentials;
     try {
-      credentials = argv._basicCredentials
-        ? await app.auth.loginWithPassword(instanceURL, targetUsername || null, argv._basicCredentials)
-        : await app.auth.loginWithPassword(instanceURL, targetUsername || null);
+      credentials = await app.auth.loginWithPassword(instanceURL, targetUsername || null, argv._basicCredentials, verify);
     } catch (error) {
       if (!interactive || argv._basicCredentials || error.code !== 'auth_error') throw error;
       const { input, password } = await import('../prompts.js');
       const username = targetUsername || await input({ message: 'Username:', validate: value => value.trim() ? true : 'A username is required' });
       credentials = await app.auth.loginWithPassword(instanceURL, targetUsername || null, {
         username, password: await password({ message: 'Password:' }),
-      });
+      }, verify);
     }
     // A new profile has no configured username yet. The auth
     // manager saves env/stored credentials under creds.username;
@@ -745,15 +758,15 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
     await app.auth.login(instanceURL, targetUsername || null);
   }
 
-  // Verify auth by fetching current user
-  let username = '';
-  try {
+  // Verify auth by fetching current user; Basic was checked before it was stored.
+  let username = useBasic ? verifiedUser?.user_name || verifiedUser?.name || '' : '';
+  if (!useBasic) try {
     const activeName = app.config.activeProfile || app.config.defaultProfile;
     const activeProfile = app.config.profiles?.[activeName];
     const activeInstance = app.getEffectiveInstance?.() || activeProfile?.instance_url || '';
     const activeUsername = activeProfile?.username || '';
     const activeMethod = activeProfile?.auth_method || '';
-    const targetMethod = useGck ? 'gck' : useBasic ? 'basic' : 'oauth';
+    const targetMethod = useGck ? 'gck' : 'oauth';
     const targetDiffers = instanceURL !== activeInstance
       || targetUsername !== activeUsername
       || targetMethod !== activeMethod;
