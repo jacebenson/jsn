@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { readDependencyTree, formatPluginTree, TREE_LIMITS, listPlans, showPlan, formatPlan, formatPlans } from '../src/plugins.js';
 import { pluginsCmd } from '../src/commands/plugins.js';
 import { isMutationCommand } from '../src/mutations.js';
-import { errAPI, errNetwork } from '../src/errors.js';
+import { errAPI, errNetwork, errNotJSON } from '../src/errors.js';
 import { compareInstanceInventory } from '../src/instance-inventory.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
@@ -283,6 +283,7 @@ test('install --yes never reports a rejected, failed, unreadable or unverified a
     ['plugin_activation_unknown', { activation: errAPI(500, 'snow_adc') }],
     ['plugin_activation_unknown', { activation: errNetwork(new Error('Request timed out')) }],
     ['plugin_activation_unknown', { activation: new TypeError('fetch failed') }],
+    ['plugin_activation_unknown', { activation: errNotJSON(200, '{"result":{"links"', { mutation: true }) }],
     ['api_error', { activation: errAPI(404, 'Plugin ID is not valid') }],
     ['plugin_activation_failed', { progress: ['3'] }],
     ['plugin_activation_failed', { progress: ['3'], readback: () => { throw forbidden(); } }],
@@ -419,7 +420,7 @@ test('real CLI shows the tree read-only with JSON, --get, human output and stric
     // jsn compare and jsn store compare take no id, so a stray one is refused rather than ignored.
     for (const args of [['compare'], ['store', 'compare']]) await assert.rejects(run([...args, 'com.example.a', '--source', 'fixture', '--target', 'fixture', '--json']), error => error.code === 2, JSON.stringify(args));
     assert.equal(calls.length, before);
-    await assert.rejects(run(['plugins', 'show', 'com.example.absent', '--json']), error => error.code === 1 && /Error \(not_found\): Plugin not found: com\.example\.absent[\s\S]*does not show it is absent or inactive/.test(error.stderr));
+    await assert.rejects(run(['plugins', 'show', 'com.example.absent', '--json']), error => error.code === 1 && JSON.parse(error.stdout).code === 'not_found' && /^Plugin not found: com\.example\.absent$/.test(JSON.parse(error.stdout).error) && /does not show it is absent or inactive/.test(JSON.parse(error.stdout).hint));
     const installBefore = calls.length;
     await assert.rejects(run(['plugins', 'install', 'com.example.root', '--json']), error => error.code !== 0 && /read.only/i.test(error.stderr + error.stdout));
     assert.equal(calls.length, installBefore);

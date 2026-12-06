@@ -9,20 +9,20 @@ Inspect installed and available ServiceNow Store applications and manage updates
 ```bash
 # List Store applications
 jsn store list
-jsn store list --query "installed=true"
+jsn store list --tab installed
 
 # Inspect one application and its available versions
 jsn store show "Flow Designer"
-jsn store versions "Flow Designer"
 
-# Install, update, or repair (previews without --yes)
-jsn store install <app_id> --version <version> --yes
-jsn store update <app_id> --version <version> --yes
+# Preview, then install or update (asks first; with no terminal, add --force once approved)
+jsn store install <app_id> --version <version> --dry-run
+jsn store install <app_id> --version <version>
+jsn store update <app_id> --version <version>
 ```
 
 ## Permissions & notes
 
 - Requires an admin account with access to the ServiceNow Application Manager / App Client APIs.
-- Read commands (`list`, `show`, `versions`) are safe on read-only profiles.
-- Lifecycle mutations (`install`, `update`, `repair`, `uninstall`) preview by default and require `--yes` to start the platform job.
+- Read commands (`list`, `search`, `show`, `status`, `compare`) are safe on read-only profiles.
+- Lifecycle mutations (`install`, `update`) ask before they start the platform job; `--dry-run` reports the intended operation and sends nothing.
 - Availability of specific Store apps depends on your instance's entitlements and Store connectivity.

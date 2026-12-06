@@ -7,7 +7,7 @@ import yargs, { hideBin } from './cli-adapter.js';
 import process from 'node:process';
 import path from 'node:path';
 import fs from 'node:fs';
-import { loadConfig, globalConfigDir } from './config.js';
+import { loadConfig, globalConfigDir, createConfig } from './config.js';
 import { App } from './app.js';
 import { resolveSession, applySession } from './session.js';
 import { renderHelp, renderTips } from './help.js';
@@ -101,7 +101,8 @@ function wrap(handler) {
       // All error rendering goes through the unified renderer in
       // src/errors.js — exit codes, stream choice, and the JSON envelope
       // for confirmation_required live there, not here.
-      const identifier = argv._.slice(1).join(' ') || argv.id || argv.name || argv.sysID || '';
+      // argv._ holds only the command words; the identifier is the last word the user gave.
+      const identifier = argv._positionals?.at(-1) || argv.id || argv.name || argv.sysID || '';
       exitWithError(err, { app: argv.app, argv, identifier });
     }
   };
@@ -121,8 +122,35 @@ function applyOut(app, argv) {
   });
 }
 
+// An unreadable config must not make the tool undescribable. Help, version and the
+// documentation reader never need the instance profiles a corrupt file would hold;
+// every other command still stops before dispatch. Resolution goes through the same
+// command-path finder the adapter dispatches with, so leading global flags (--json,
+// --format=json) cannot hide the command. Docs and version have no config-writing
+// operation, so none of their handlers can slip past the refusal above.
+function configIndependentInvocation(raw, cliInstance) {
+  // `help` is not a registered command: the adapter special-cases it as the
+  // first word, so match that one structural token rather than scanning argv.
+  if (raw[0] === 'help') return true;
+  let resolved;
+  try { resolved = cliInstance._findPath(raw); } catch { return false; }
+  const { path, commandArgs } = resolved;
+  // Help at any node is answered before dispatch, whatever the leading flags.
+  if (commandArgs.includes('--help') || commandArgs.includes('-h')) return true;
+  // The root --version flag is only answered without a command path.
+  if (!path.length) return commandArgs.includes('--version') || commandArgs.includes('-V');
+  // Docs and the version subcommand never read the profiles a corrupt file
+  // would hold. Every operational and config-writing family is refused.
+  return path[0]?.name === 'docs' || path[0]?.name === 'version';
+}
+
 export function buildCLI() {
-  const cfg = loadConfig();
+  let cfg, configError;
+  try { cfg = loadConfig(); } catch (err) {
+    if (err?.code !== CodeUsage) throw err;
+    configError = err;
+    cfg = createConfig();
+  }
   const app = new App(cfg);
 
   const cliInstance = yargs(hideBin(process.argv))
@@ -248,7 +276,9 @@ export function buildCLI() {
       // or duplicated --instance branches across middlewares.
       (argv) => {
         try {
-          const session = resolveSession(argv, cfg);
+          // Commands the mutation guard skips (auth, setup) pick their own profile for an instance argument.
+          const cmd = (argv._[0] || '').toString();
+          const session = resolveSession(argv, cfg, { matchInstance: Boolean(cmd) && !(noInstanceCommands().has(cmd) && !isMutationCommand(argv)) });
           if (session.unknownProfile) {
             guardExit(argv, {
               code: 'unknown_profile',
@@ -610,7 +640,8 @@ export function buildCLI() {
           } catch (discoveryError) {
             exitWithError(discoveryError, { app });
           }
-          process.exit(process.exitCode ?? 0);
+          // Return, never process.exit: a pipe takes stdout asynchronously, and exiting here cut the surface at 64 KiB.
+          return;
         }
         // Human terminals always get the compact local home. Machine and
         // non-interactive discovery retain their existing reference output.
@@ -621,7 +652,7 @@ export function buildCLI() {
             cliInstance.commandRegistry({ summaries: true, shallow: true }), config, formatArgv);
           process.stdout.write(renderHelp(config, registry, { full: formatArgv?.allCommands === true }) + '\n');
         }
-        process.exit(0);
+        return;
       }
       // Every other failure here (unknown command, missing required argument,
       // invalid choice/number) is a usage failure. Route it through the same
@@ -642,7 +673,9 @@ export function buildCLI() {
 
   cliInstance.rootHelpRenderer = () => {
     const options = cliInstance.parseGlobalOptions(process.argv.slice(2));
-    const config = loadConfig(options);
+    // With a corrupt config the only way to reach root help is the bypass above,
+    // so render the registry against the empty config instead of re-reading it.
+    const config = configError ? app.config : loadConfig(options);
     const registry = visibleCommandRegistry(
       cliInstance.commandRegistry({ summaries: true, shallow: true }), config, options);
     return renderHelp(config, registry, { full: options?.allCommands === true });
@@ -652,6 +685,14 @@ export function buildCLI() {
   // factory has run — generate the mutation guard's path list.
   refreshMutationCommands();
 
+  // A config file that will not parse stops every command except the surfaces that
+  // never use it: help, version and docs. Normal operations and every config write
+  // still refuse before dispatch, and the file is never read as "no profiles".
+  if (configError && !configIndependentInvocation(process.argv.slice(2), cliInstance)) {
+    const requested = resolveRequestedFormat(cliInstance.parseGlobalOptions(process.argv.slice(2)));
+    if (requested) app.output.setFormat(requested);
+    exitWithError(configError, { app });
+  }
   return cliInstance;
 }
 

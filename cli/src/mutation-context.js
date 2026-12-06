@@ -4,7 +4,7 @@ import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
 import { canUsePicker, quoteShellArg } from './helpers.js';
 import { confirm } from './prompts.js';
-import { AppError, CodeConfirmationRequired } from './errors.js';
+import { AppError, CodeConfirmationRequired, errUsageHint, unknownTableHint } from './errors.js';
 import { contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 
 export function needsMutationContext(argv) {
@@ -24,7 +24,7 @@ export function needsMutationContext(argv) {
 async function isCustomizationTable(sdk, table) {
   if (!table) throw contextFailure('Cannot classify a write without its table.');
   const seen = new Set();
-  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table);
+  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table, () => errUsageHint(`No table named ${table} is readable on this instance.`, unknownTableHint(table)));
   for (let depth = 0; depth < 32; depth++) {
     const name = row.name?.value ?? row.name;
     if (!name || seen.has(name)) throw contextFailure('Table ancestry is incomplete or cyclic.');
@@ -70,7 +70,9 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
     if (error?.hint) throw error;
     throw contextFailure(`Cannot verify capture context: ${error.message}`);
   }
-  if (app.session?.username && context.user.user_name !== app.session.username) throw contextFailure('Current user differs from the selected profile.');
+  // SN_USERNAME/SN_PASSWORD sign in as their own user even when the profile names another.
+  const signedIn = app.session?.username && app.auth.signInUsername();
+  if (signedIn && context.user.user_name !== signedIn) throw contextFailure('Current user differs from the user the selected credentials sign in as.');
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
   if (context.application_id !== context.update_set.application_id) fail('Selected scope and update set belong to different applications.');
   if (!['in progress', 'in_progress'].includes(context.update_set.state.toLowerCase())) fail('Selected capture update set is not in progress.');

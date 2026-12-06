@@ -8,6 +8,7 @@ import { buildDevCmd } from './_generic.js';
 import { columnWhy, formatColumnWhy } from '../column-why.js';
 import { FormatAuto, FormatStyled } from '../output.js';
 import { CHOICE_LIMIT, rawChoiceValue as raw, readChoiceSets, resolveChoiceColumn } from '../choices.js';
+import { displayValue } from '../records-engine.js';
 
 export { CHOICE_LIMIT };
 
@@ -18,8 +19,12 @@ async function resolveColumn(argv, app) {
   const match = COLUMN.exec(argv.identifier);
   if (!match) return argv.identifier;
   const [, table, element] = match;
-  const column = await resolveChoiceColumn(app.sdk, { table, element, identifier: argv.identifier });
+  // --field prints one stored value, so it keeps the narrow read.
+  const column = await resolveChoiceColumn(app.sdk, { table, element, identifier: argv.identifier, collections: argv.field === undefined });
   argv.columnHierarchy = column.hierarchy;
+  argv.columnRows = column.rows;
+  // The resolving read holds the whole row in display values 'all'; another mode or an explicit non-sys_id selector does its own lookup.
+  if (displayValue(argv.displayValues) === 'all' && [undefined, 'sys_id'].includes(argv.identifierField)) argv.resolvedRecord = column.dictionary;
   return raw(column.dictionary.sys_id);
 }
 
@@ -52,7 +57,7 @@ async function addAudit(record, app, argv) {
   const hierarchy = argv.columnHierarchy;
   const table = hierarchy?.[0] || raw(record.name);
   try {
-    const { audited, reason, attribute_disagreements } = (await readTableAudit(app.sdk, table, { field, hierarchy })).field;
+    const { audited, reason, attribute_disagreements } = (await readTableAudit(app.sdk, table, { field, hierarchy, dictionary: argv.columnRows })).field;
     record._audit = { table, field, audited, reason, ...(attribute_disagreements ? { attribute_disagreements } : {}) };
   } catch (err) {
     record._audit = { table, field, error: err.message };

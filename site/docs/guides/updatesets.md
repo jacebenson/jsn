@@ -13,11 +13,13 @@ jsn updatesets show "My Feature"
 
 # Create and select an update set
 jsn updatesets create --name "My Feature" --scope global
-jsn updatesets use "My Feature"
+jsn updatesets set "My Feature"
 
-# Complete an update set (previews without --yes)
-jsn updatesets complete "My Feature" --yes
+# Complete an update set with completion notes
+jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 ```
+
+`create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; run it when the work is done.
 
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
 
@@ -30,8 +32,8 @@ Export, upload, preview, and commit an update set between instances:
 jsn updatesets export "My Feature" --out my-feature.xml
 
 # Import and preview on target profile
-jsn -p test updatesets import --file my-feature.xml --yes
-jsn -p test updatesets preview "My Feature"
+jsn -p test updatesets import my-feature.xml --yes
+jsn -p test updatesets preview "My Feature" --yes
 
 # Commit after reviewing preview results
 jsn -p test updatesets commit "My Feature" --yes
@@ -41,8 +43,8 @@ You can also retrieve from a configured remote update source (`jsn updatesets re
 
 ## Cross-instance update-set diff
 
-Compare an update set's records against another profile before committing:
+Compare the update sets one profile captured with what another profile has retrieved and committed. Contents are compared only for sets the target has committed:
 
 ```bash
-jsn updatesets diff "My Feature" --target prod
+jsn updatesets diff --source dev --target prod
 ```

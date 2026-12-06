@@ -7,6 +7,9 @@ import { isTTY, FormatAuto } from './output.js';
 import { getActiveProfile } from './config.js';
 import { AppError, CodeConfirmationRequired, errConfirmationRequired, isTerminalAuthError } from './errors.js';
 
+// Journal fields the platform writes that are useful to read back by name.
+export const JOURNAL_ELEMENTS = ['comments', 'work_notes'];
+
 /**
  * Detect whether a human is actually available to answer interactive
  * prompts. Agent tooling (VSCode Copilot, Claude Code, Cursor, etc.)
@@ -321,15 +324,19 @@ function normalizeSupplied(val) {
  * drops (inherited references, ACL-restricted fields, IO: prefixed strings,
  * platform quirks) that ServiceNow ignores without erroring.
  *
- * Skips sys_* fields (system-managed, already warned by checkDerivedFields).
+ * Skips sys_* fields (system-managed, already warned by checkDerivedFields)
+ * and journal fields, which read back as the rendered journal, never the note sent.
+ * Given the write's own reply, re-reads only the fields the reply's raw values
+ * do not confirm (a choice label or reference name is confirmed by display value).
  *
  * @returns {Promise<Array<{field: string, sent: string, got: string}>>}
  */
-export async function verifyWriteBack(app, table, sysID, sentData) {
+export async function verifyWriteBack(app, table, sysID, sentData, reply) {
   const mismatches = [];
   if (!sysID || !sentData || typeof sentData !== 'object') return mismatches;
 
-  const fields = Object.keys(sentData).filter(f => f !== 'sys_id' && !f.startsWith('sys_'));
+  let fields = Object.keys(sentData).filter(f => f !== 'sys_id' && !f.startsWith('sys_') && !JOURNAL_ELEMENTS.includes(f));
+  if (reply && typeof reply === 'object') fields = fields.filter(f => !(Object.hasOwn(reply, f) && matchesPersisted(normalizeSupplied(sentData[f]), reply[f])));
   if (fields.length === 0) return mismatches;
 
   let persisted;
@@ -363,6 +370,27 @@ export async function verifyWriteBack(app, table, sysID, sentData) {
   }
 
   return mismatches;
+}
+
+// The Table API answers 200 and drops a field it will not write; say so, and
+// name the path that does write it, instead of leaving a half-built record.
+// A create has already allocated an identity, so the repair is an update of
+// that record — repeating the create would leave two. Only a Table API caller
+// that passes writeMode 'table' offers the XML import, which skips business
+// rules: ticket, user and group writes are operational data.
+export function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId }) {
+  for (const mismatch of mismatches) {
+    process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
+  }
+  if (mismatches.length && writeMode === 'table') {
+    const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
+    process.stderr.write(`⚠ ${table}: the Table API does not write ${mismatches.length} of these field(s). `
+      + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
+      + `(the write goes through the instance's XML import; no eval).\n`);
+  }
+  if (mismatches.length && strict) {
+    throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);
+  }
 }
 
 export function formatRecordForDisplay(record, columns) {
@@ -722,6 +750,8 @@ export function parseDataArg(argv) {
     throw new Error(`Invalid JSON: ${e.message}\n\nHint: Use --data-file for multiline payloads to avoid shell escaping issues.`, { cause: e });
   }
 }
+
+export const FIELD_PAIR_HELP = 'Set a field as name=value; repeatable. name=@file reads the value from a file; name=@@text sends @text';
 
 /**
  * Parse repeatable -f/--field name=value options.

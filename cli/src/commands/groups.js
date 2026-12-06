@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, confirmDelete, lookaheadLimit, cutList, quoteShellArg } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, FIELD_PAIR_HELP, confirmDelete, lookaheadLimit, cutList, quoteShellArg, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { detailCount } from './_detail-count.js';
 import { enrichEssentialRecords } from '../essential-records.js';
@@ -107,7 +107,7 @@ export function groupsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data for additional fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.name) recordData.name = argv.name;
@@ -116,10 +116,12 @@ export function groupsCmd(wrap) {
               throw new Error('name is required (use --name or --data)');
             }
             const record = await app.sdk.create('sys_user_group', recordData);
+            const sysId = getStringField(record, 'sys_id');
+            reportNotPersisted(await verifyWriteBack(app, 'sys_user_group', sysId, recordData, record), { action: 'create', table: 'sys_user_group', sysId });
             app.ok(record, {
               summary: `Created group ${getStringField(record, 'name')}`,
               breadcrumbs: [
-                { action: 'view', cmd: `jsn groups show ${getStringField(record, 'name')}`, description: `View the new group` },
+                { action: 'view', cmd: `jsn groups show ${quoteShellArg(getStringField(record, 'name'))}`, description: `View the new group` },
               ],
             });
           }),
@@ -135,7 +137,7 @@ export function groupsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             assertSafeExactMatch(id);

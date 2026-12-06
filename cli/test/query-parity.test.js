@@ -125,6 +125,23 @@ test('CLI -q is checked against the table the subcommand reads', t => {
   assert.deepEqual(f.requests().slice(before).map(r => new URL(r.url).pathname), ['/api/now/table/incident']);
 });
 
+test('--query and a filter flag both reach the request, joined with AND; each alone is unchanged', t => {
+  const active = 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG';
+  for (const [table, args, expected] of [
+    ['sc_cat_item', ['catalogitems', 'list', '--category', 'Hardware'], 'category.titleLIKEHardware^ORDERBYname'],
+    ['sc_cat_item', ['catalogitems', 'list', '--query', 'active=true'], 'active=true^ORDERBYname'],
+    ['sc_cat_item', ['catalogitems', 'list', '--category', 'Hardware', '--query', 'active=true'], 'category.titleLIKEHardware^active=true^ORDERBYname'],
+    ['sys_flow_context', ['flows', 'executions', '--active'], `${active}^ORDERBYDESCsys_created_on`],
+    ['sys_flow_context', ['flows', 'executions', '--query', 'nameLIKEa'], 'nameLIKEa^ORDERBYDESCsys_created_on'],
+    ['sys_flow_context', ['flows', 'executions', '--active', '--query', 'nameLIKEa'], `${active}^nameLIKEa^ORDERBYDESCsys_created_on`],
+  ]) {
+    const f = fixture(t);
+    f.run([...args, '--json']);
+    const sent = f.requests().filter(r => new URL(r.url).pathname === `/api/now/table/${table}`);
+    assert.deepEqual(sent.map(r => new URL(r.url).searchParams.get('sysparm_query')), [expected], args.join(' '));
+  }
+});
+
 test('CLI -q without query support fails clearly instead of silently ignoring it', () => {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/jsn.js', import.meta.url)),
     'version', '-q', 'active=true', '--json'], { encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' } });
@@ -184,6 +201,34 @@ test('core ticket commands publish hasMore from page fullness', t => {
   assert.equal(short.hasMore, false, 'a short page cannot have more');
   const tickets = JSON.parse(f.run(['tickets', 'list', '-q', 'active=true', '--limit', '3', '--json'])).data.pagination;
   assert.equal(tickets.hasMore, true);
+});
+
+test('a sorted list ends its sort on sys_id, in the last key\'s direction, so tied rows keep one order across pages', t => {
+  const f = fixture(t);
+  const sent = (command, table) => {
+    f.run([...command, '--json']);
+    return new URL(f.requests().filter(r => new URL(r.url).pathname === `/api/now/table/${table}`).at(-1).url).searchParams.get('sysparm_query');
+  };
+  for (const [query, expected] of [
+    ['active=true^ORDERBYpriority', 'active=true^ORDERBYpriority^ORDERBYsys_id'],
+    ['ORDERBYDESCpriority', 'ORDERBYDESCpriority^ORDERBYDESCsys_id'],
+    ['ORDERBYpriority^', 'ORDERBYpriority^ORDERBYsys_id'],
+    ['ORDERBYpriority^ORDERBYsys_id', 'ORDERBYpriority^ORDERBYsys_id'],
+    ['ORDERBYDESCsys_id^active=true', 'ORDERBYDESCsys_id^active=true'],
+    ['active=true', 'active=true'],
+  ]) assert.equal(sent([...list, '-q', query, '--offset', '10'], 'incident'), expected, query);
+  assert.equal(sent(['incidents', 'list'], 'incident'), 'ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
+  assert.equal(sent(['incidents', 'list', '-q', 'ORDERBYpriority', '--offset', '10'], 'incident'), 'ORDERBYpriority^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
+  assert.equal(sent(['tickets', 'list'], 'task'), 'ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
+  assert.equal(sent(['cmdb', 'list', '-q', 'ORDERBYname', '--offset', '10'], 'cmdb_ci'), 'ORDERBYname^ORDERBYsys_id');
+  assert.equal(sent(['cmdb', 'list'], 'cmdb_ci'), null);
+  // ^^ is a literal caret: sort words inside a value neither add a sort nor stand in for the sys_id key.
+  for (const [query, expected] of [
+    ['nameLIKEa^^ORDERBYname', 'nameLIKEa^^ORDERBYname'],
+    ['nameLIKEa^^ORDERBYsys_id^ORDERBYname', 'nameLIKEa^^ORDERBYsys_id^ORDERBYname^ORDERBYsys_id'],
+    ['nameLIKEa^^^ORDERBYDESCname', 'nameLIKEa^^^ORDERBYDESCname^ORDERBYDESCsys_id'],
+  ]) assert.equal(sent(['cmdb', 'list', '-q', query], 'cmdb_ci'), expected, query);
+  assert.equal(sent(['properties', 'list'], 'sys_properties'), 'ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id');
 });
 
 test('list and listStrict preserve explicit reference parameters and never mutate input', async () => {

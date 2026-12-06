@@ -15,10 +15,14 @@ jsn records get --table incident --sys-id 0123456789abcdef0123456789abcdef
 jsn records get --table incident --identifier INC0010001 --identifier-field number
 
 # Count matching records
-jsn records count --table incident --query "active=true"
+jsn records aggregate --table incident --query "active=true" --count
 ```
 
 `--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows.
+
+A sorted list ends its sort on `sys_id`, in the direction of your last sort key, so rows that tie on your sort keep one order from page to page.
+
+Lists print date-times as display values in the signed-in user's time zone. When those are not UTC, the output carries a warning naming the offset (for example `UTC-08:00`); pass `--display-values raw` for the stored UTC values.
 
 ## Creating, updating, and deleting
 
@@ -29,19 +33,22 @@ jsn records create --table incident -f short_description="VPN down" -f urgency=2
 # Update a record
 jsn records update --table incident --sys-id 0123456789abcdef0123456789abcdef -f state=2
 
-# Delete a record (previews without --yes)
-jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --yes
+# Delete a record (asks first; with no terminal, refuses until your user approves --force).
+# On a group membership or direct role row, the refusal names groupmembers remove or userroles remove, which preview first.
+jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --force
 ```
 
 Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules).
 
+`records create` and `update` warn on stderr when a field sent was not stored (`--strict` exits non-zero). Ticket, `users`, `groups create` and table family create and update print the same per-field warning, except families with their own write path, such as `catalogscripts` and the guided `cataloguipolicies create`. Work notes and comments are not compared, since they read back as the whole journal, and neither are `sys_` fields such as `sys_scope`.
+
 ### Bulk updates
 
 ```bash
-jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --yes
+jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --execute
 ```
 
-Without `--yes`, `bulk` previews the matching count and changes without writing.
+Without `--execute`, `bulk` previews the matching count and changes without writing. `--execute` asks first; with no terminal, add `--force` once the write is approved.
 
 ## Watching a ServiceNow record
 

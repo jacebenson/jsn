@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, quoteShellArg, buildRerunCommand, confirmDelete } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, quoteShellArg, buildRerunCommand, confirmDelete, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
@@ -148,7 +148,7 @@ export function usersCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data for additional fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.username) recordData.user_name = argv.username;
@@ -158,6 +158,8 @@ export function usersCmd(wrap) {
               throw new Error('user_name is required (use --username or --data)');
             }
             const record = await app.sdk.create('sys_user', recordData);
+            const sysId = getStringField(record, 'sys_id');
+            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysId, recordData, record), { action: 'create', table: 'sys_user', sysId });
             app.ok(record, {
               summary: `Created user ${getStringField(record, 'user_name')}`,
               breadcrumbs: [
@@ -173,12 +175,13 @@ export function usersCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const recordData = buildRecordPayload(argv);
-            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User' });
+            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User', partial: false });
             const updated = await app.sdk.update('sys_user', sysID, recordData);
+            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID });
             app.ok(updated, {
               summary: `Updated user ${id}`,
               breadcrumbs: [
@@ -193,7 +196,7 @@ export function usersCmd(wrap) {
           builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User' });
+            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User', partial: false });
             await confirmDelete(app, argv, `Delete user ${id}`, { rerun: ['users', 'delete', id] });
             await app.sdk.delete('sys_user', sysID);
             app.ok({ identifier: id, message: 'User deleted' }, {

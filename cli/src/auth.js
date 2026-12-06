@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { password as passwordPrompt } from './prompts.js';
 import { normalizeInstanceURL, isTrustedCredentialDestination } from './config.js';
 import { assertCredentialTransport } from './auth/transport.js';
-import { errAuth, errUsage } from './errors.js';
+import { errAuth, errNotJSON, errUsage } from './errors.js';
 import { pendingBrowserLogin } from './browser-auth.js';
 import { defaultCredentialStore } from './auth/credential-store.js';
 import { bitwardenCredentialStore } from './auth/bitwarden-store.js';
@@ -287,6 +287,18 @@ export class AuthManager {
     return normalizeAuthMethod(creds.auth_method, '') || 'unavailable';
   }
 
+  /**
+   * The user the selected credentials sign in as, in getCredentialsFor() order,
+   * without reading stored credentials. Environment Basic credentials name
+   * their own user; a supplied token's user is unknown, so it keeps the profile's.
+   */
+  signInUsername(instance = this.identity.getEffectiveInstance(), options = {}) {
+    const method = this._selectedMethod(options);
+    const envToken = (method === 'unconfigured' || method === 'oauth') && process.env.SERVICENOW_OAUTH_TOKEN;
+    const envBasic = !envToken && (method === 'unconfigured' || method === 'basic') && getBasicAuthFromEnv(instance);
+    return envBasic ? envBasic.username : this._usernameForOptions(options);
+  }
+
   probeUnavailable(code) {
     return probeFailure(code, 'not_attempted');
   }
@@ -299,7 +311,7 @@ export class AuthManager {
 
   createProfileProvider(instance, options = {}) {
     return {
-      getCredentials: () => this.getCredentialsFor(instance, options.username, options),
+      getCredentials: () => options.credentials || this.getCredentialsFor(instance, options.username, options),
       touchLastSeen: () => this.touchLastSeen(instance, options),
     };
   }
@@ -560,9 +572,10 @@ export class AuthManager {
   /**
    * Authenticate with basic auth via environment variables.
    * Reads SN_USERNAME/SN_PASSWORD (or SN_<INSTANCE>_USERNAME/SN_<INSTANCE>_PASSWORD).
-   * Stores the basic auth credentials so they persist across sessions.
+   * Stores the basic auth credentials so they persist across sessions; when
+   * verify is given it runs first, and a throw stores nothing.
    */
-  async loginWithPassword(instanceURL, username = this._activeUsername(), suppliedCredentials) {
+  async loginWithPassword(instanceURL, username = this._activeUsername(), suppliedCredentials, verify) {
     instanceURL = normalizeInstanceURL(instanceURL);
     assertCredentialTransport(instanceURL);
     const envCreds = getBasicAuthFromEnv(instanceURL);
@@ -590,6 +603,7 @@ export class AuthManager {
     if (username && creds.username !== username) {
       throw errAuth('The Basic credentials do not match the selected profile user. Use matching credentials or create a new named profile.');
     }
+    if (verify) await verify(creds);
     this.saveCredentials(instanceURL, creds, creds.username);
     return creds;
   }
@@ -814,9 +828,8 @@ export class AuthManager {
     }
 
     let tokenResp;
-    try { tokenResp = JSON.parse(responseText); } catch {
-      throw errAuth('Token refresh failed: the instance returned an unreadable token response. Run: jsn auth login');
-    }
+    // A sleeping instance or a proxy answers with a web page: not a credential problem.
+    try { tokenResp = JSON.parse(responseText); } catch { throw errNotJSON(resp.status, responseText); }
     if (!tokenResp || typeof tokenResp.access_token !== 'string' || !tokenResp.access_token) {
       throw errAuth('Token refresh failed: the instance returned no access token. Run: jsn auth login');
     }

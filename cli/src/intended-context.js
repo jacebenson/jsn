@@ -38,7 +38,7 @@ export function sendRead(read) {
 }
 
 const raw = (record, key) => record?.[key]?.value ?? record?.[key];
-export async function exactContextRecord(sdk, table, field, identifier) {
+export async function exactContextRecord(sdk, table, field, identifier, onMissing) {
   if (typeof identifier !== 'string' || !identifier.trim()) throw contextFailure(`Missing intended ${table} identifier.`);
   assertSafeExactMatch(identifier);
   const byId = /^[a-f0-9]{32}$/i.test(identifier) || identifier === 'global';
@@ -46,6 +46,7 @@ export async function exactContextRecord(sdk, table, field, identifier) {
     sysparm_query: `${byId ? 'sys_id' : field}=${identifier}${!byId && table === 'sys_scope' ? `^ORname=${identifier}` : ''}`,
     sysparm_limit: '2', sysparm_display_value: 'all',
   }));
+  if (!records.length && onMissing) throw onMissing();
   if (records.length !== 1 || !raw(records[0], 'sys_id')) throw contextFailure(`Intended ${table} is missing, unreadable or ambiguous.`);
   return records[0];
 }

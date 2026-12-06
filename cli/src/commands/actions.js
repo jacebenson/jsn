@@ -24,11 +24,11 @@ const scopeOption = y => y.option('scope', { type: 'string', describe: 'Exact tr
 const dataOptions = y => y
   .option('data-file', { type: 'string', describe: 'Full action definition JSON file, not table fields' })
   .option('data', { type: 'string', describe: 'Full action definition as JSON' });
-async function actionID(argv, app) {
+async function actionID(argv, app, lookup = {}) {
   const identifier = await pickDesignerRecord(argv, app, ACTION_TABLE, 'action');
   if (identifier === undefined) return undefined;
   argv = { ...argv, identifier };
-  return unwrapSysId(await resolveRecord(app.sdk, { table: ACTION_TABLE, identifier: argv.identifier, matchField: 'name', resource: 'action' }));
+  return unwrapSysId(await resolveRecord(app.sdk, { table: ACTION_TABLE, identifier: argv.identifier, matchField: 'name', resource: 'action', ...lookup }));
 }
 
 const refID = value => typeof value === 'string' ? value : value?.value ?? value?.sys_id ?? value?.sysId ?? value?.id;
@@ -152,7 +152,7 @@ export const actionsCmd = wrap => {
         builder: yy => dataOptions(scopeOption(yy)),
         handler: run(async (argv, app) => {
           if (!hasDefinitionData(argv) && !interactiveDesigner(argv, app)) throw errUsage('Provide --data-file or --data for the full action definition in noninteractive mode');
-          const id = await actionID(argv, app);
+          const id = await actionID(argv, app, { partial: false });
           if (id === undefined) return;
           const scope = await actionScope(app.sdk, id, app.mutationContext?.application_id ?? argv.scope);
           assertMutationScope(app.mutationContext, scope, 'Action target');
@@ -176,7 +176,7 @@ export const actionsCmd = wrap => {
           try { outputMap = JSON.parse(argv['output-map'] ?? '{}'); }
           catch { throw errUsage('--output-map must be valid JSON'); }
           let definition = hasDefinitionData(argv) ? parseDataArg(argv) : undefined;
-          const id = await actionID(argv, app);
+          const id = await actionID(argv, app, { partial: false });
           if (id === undefined) return;
           if (argv['output-map'] === undefined && interactiveDesigner(argv, app)) {
             definition = await app.sdk.getProcessFlowAction(id, await actionScope(app.sdk, id, argv.scope));
@@ -218,7 +218,7 @@ export const actionsCmd = wrap => {
         command: 'delete [identifier]', describe: 'Delete action parent explicitly',
         builder: yy => scopeOption(yy).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
         handler: run(async (argv, app) => {
-          const id = await actionID(argv, app);
+          const id = await actionID(argv, app, { partial: false });
           if (id === undefined) return;
           const scope = await actionScope(app.sdk, id, app.mutationContext?.application_id ?? argv.scope);
           assertMutationScope(app.mutationContext, scope, 'Action target');

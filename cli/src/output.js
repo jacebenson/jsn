@@ -86,6 +86,10 @@ const DEFAULT_COLUMN_WIDTHS = {
   u_subcategory: 20,
 };
 
+const warningText = warning => warning?.message ?? (typeof warning === 'string' ? warning : JSON.stringify(warning));
+// cutList's warning, which the CSV/TSV pagination line already says.
+const isCutWarning = warning => /^Only the first \d+ records are listed;/.test(warning);
+
 // Minimal ANSI colors — replaces chalk (only used for error/hint styling,
 // which is already TTY-gated by callers).
 const ansi = (code) => (text) => `\x1b[${code}m${text}\x1b[0m`;
@@ -174,6 +178,7 @@ export class OutputWriter {
         try { fs.rmSync(out, { force: true }); } catch (cleanup) { partial = ` A partial file may remain (${cleanup.message}).`; }
       }
       this.writer.write(text);
+      for (const warning of this.heldWarnings || []) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
       this.errorWriter.write(`Error: the result was not saved to ${out} (${error.message}); it is printed in full above.${partial}\n`);
       process.exitCode = 1;
       return;
@@ -183,9 +188,9 @@ export class OutputWriter {
       this.writer.write(`Saved ${saved.bytes} bytes${saved.rows === undefined ? '' : `, ${saved.rows} row(s),`} to ${out}\n`);
       if (saved.summary) this.writer.write(`${saved.summary}\n`);
       for (const row of saved.sample || (saved.fields ? [saved.fields] : [])) this.writer.write(`  ${JSON.stringify(row)}\n`);
-      const human = !['json', 'quiet'].includes(this.effectiveFormat()) && !this.jqFilter;
-      const shown = human ? (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] : [];
-      for (const warning of new Set([...(saved.warnings || []), ...(opts.meta?.warnings || [])])) if (!shown.includes(warning)) this.errorWriter.write(`Warning: ${warning?.message ?? (typeof warning === 'string' ? warning : JSON.stringify(warning))}\n`);
+      // Only the styled view printed warnings already; CSV, TSV and Markdown leave them to this list.
+      const shown = this.effectiveFormat() === FormatStyled && !this.jqFilter ? (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] : [];
+      for (const warning of new Set([...(saved.warnings || []), ...(opts.meta?.warnings || [])])) if (!shown.includes(warning) && !(this.cutShown && isCutWarning(warning))) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
       return;
     }
     const { notice, context, meta } = opts;
@@ -193,7 +198,7 @@ export class OutputWriter {
   }
 
   writeResult(data, opts = {}) {
-    if (!['json', 'quiet'].includes(this.effectiveFormat()) && !this.jqFilter) {
+    if (this.effectiveFormat() === FormatStyled && !this.jqFilter) {
       for (const warning of (data?.query_validation ? data.warnings : opts.meta?.warnings) || [] ) this.errorWriter.write(`Warning: ${warning}\n`);
     }
     // --get extractor: resolve against the JSON envelope and print just that
@@ -223,7 +228,7 @@ export class OutputWriter {
       case FormatCSV:
         return this.writeCSV(data, opts);
       case FormatTSV:
-        return this.writeDelimited(data, '\t', tsvEscape, 'TSV');
+        return this.writeDelimited(data, '\t', tsvEscape, 'TSV', opts);
       case FormatStyled:
         return this.writeStyled(data, opts);
       default:
@@ -313,12 +318,14 @@ export class OutputWriter {
       this.writer.write(opts.summary + '\n\n');
     }
 
+    let block = false;
     if (Array.isArray(data)) {
       this.writeMarkdownTable(data);
     } else if (data && typeof data === 'object') {
       if (Array.isArray(data.records) && data.records.length > 0) {
         this.writeMarkdownTable(data.records);
       } else {
+        block = true;
         this.writer.write('```json\n');
         this.writer.write(JSON.stringify(data, null, 2));
         this.writer.write('\n```\n');
@@ -326,6 +333,8 @@ export class OutputWriter {
     } else {
       this.writer.write(String(data) + '\n');
     }
+    // The JSON block already carries data.warnings.
+    this.writeWarnings(block ? {} : data, opts);
 
     if (opts.breadcrumbs && opts.breadcrumbs.length > 0) {
       this.writer.write('\n### Hints\n');
@@ -361,19 +370,32 @@ export class OutputWriter {
     }
   }
 
-  writeCSV(data, _opts) {
-    return this.writeDelimited(data, ',', csvEscape, 'CSV');
+  writeCSV(data, opts) {
+    return this.writeDelimited(data, ',', csvEscape, 'CSV', opts);
   }
 
-  writeDelimited(data, delimiter, escape, label) {
+  // CSV, TSV and Markdown carry no envelope, so the command's warnings go to stderr, once each; --out lists them itself, or prints them with a result it cannot save.
+  writeWarnings(data, opts = {}, skip = () => false) {
+    const warnings = [...new Set([...(Array.isArray(data?.warnings) ? data.warnings : []), ...(opts.meta?.warnings || [])])].filter(warning => !skip(warning));
+    if (this.outFile) this.heldWarnings = warnings;
+    else for (const warning of warnings) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
+  }
+
+  writeDelimited(data, delimiter, escape, label, opts = {}) {
+    let cut = false;
     // Delimited stdout contains only the table, even on a terminal. Pagination is
     // diagnostic output, not an extra row that spreadsheet readers must skip.
     if (Array.isArray(data)) {
       this.writeDelimitedTable(data, delimiter, escape);
     } else if (data && typeof data === 'object' && Array.isArray(data.records)) {
-      this.writeDelimitedTable(data.records, delimiter, escape);
+      // An empty list still names its columns, sys_id first as formatRecordForDisplay writes them.
+      const header = !data.records.length && Array.isArray(data.columns) && data.columns.length && data.columns.every(column => typeof column === 'string' && column !== '*') ? [...new Set(['sys_id', ...data.columns])] : null;
+      if (header) this.writer.write(header.map(escape).join(delimiter) + '\n');
+      else this.writeDelimitedTable(data.records, delimiter, escape);
       const page = data.pagination;
-      if (page?.hasMore === true) {
+      // Hand-written lists spell the flag has_more.
+      if (page?.hasMore === true || page?.has_more === true) {
+        cut = true;
         const count = data.records.length;
         const total = Number.isSafeInteger(page.total) && page.total >= 0
           ? ` of ${page.total}` : '';
@@ -389,6 +411,8 @@ export class OutputWriter {
     } else {
       this.writeDelimitedTable([data], delimiter, escape);
     }
+    this.cutShown = cut;
+    this.writeWarnings(data, opts, warning => cut && isCutWarning(warning));
   }
 
   writeCSVTable(rows) {

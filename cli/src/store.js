@@ -28,6 +28,7 @@
 
 import { AppError, errAPI, errAmbiguous, errNotFoundHint, errUsage, errUsageHint } from './errors.js';
 import { isSysId, unwrapSysId } from './resolve-record.js';
+import { quoteShellArg } from './helpers.js';
 
 /** Store tab contexts, as named by the App Client. */
 export const STORE_TABS = {
@@ -359,14 +360,14 @@ function assertInstallable(detail, verb, name) {
       `Reported flags: ${flag}. This is the platform's own refusal for this instance; `
       + 'an application can report can_install_or_upgrade=true and still be blocked here '
       + '(for example not_available_for_instance_type on a developer instance). '
-      + `Run jsn store show ${name || '<application>'} to see the reported indicators, entitlement and compatibility fields.`);
+      + `Run jsn store show ${name ? quoteShellArg(name) : '<application>'} to see the reported indicators, entitlement and compatibility fields.`);
   }
   if (detail.can_install_or_upgrade !== undefined && !storeFlag(detail.can_install_or_upgrade)) {
     throw new AppError('store_app_not_installable',
       `The Store client reports ${name || 'this application'} cannot be ${verb === 'install' ? 'installed' : 'updated'} by this account.`,
       'Reported flags: can_install_or_upgrade=false. '
       + 'The platform does not distinguish entitlement, licensing and compatibility as the cause, and jsn does not infer authorization to buy an application or accept commercial terms. '
-      + `Run jsn store show ${name || '<application>'} to see the entitlement and compatibility fields before asking a Store administrator.`);
+      + `Run jsn store show ${name ? quoteShellArg(name) : '<application>'} to see the entitlement and compatibility fields before asking a Store administrator.`);
   }
   return true;
 }
@@ -475,7 +476,13 @@ export async function dispatchOperation(sdk, plan) {
   const path = plan.operation === 'update' ? UPDATE_PATH : INSTALL_PATH;
   const params = new URLSearchParams({ app_id: plan.app.sys_id, version: plan.requested_version });
   if (plan.operation === 'install') params.set('load_demo_data', String(Boolean(plan.demo_data)));
-  const response = await sdk.request(`${sdk.baseURL}${path}?${params}`, { method: 'GET', stateful: true });
+  // A GET-shaped write: an unreadable 2xx reply may follow an accepted dispatch, so it is never "re-run".
+  const response = await sdk.request(`${sdk.baseURL}${path}?${params}`, { method: 'GET', stateful: true }).catch(error => {
+    if (error instanceof AppError && error.status >= 200 && error.status < 300) {
+      throw errAPI(200, `The ${plan.operation} request got a reply jsn could not read (${error.message}), so the application state is unknown. Inspect the application before retrying.`);
+    }
+    throw error;
+  });
   const result = response?.result;
   if (!result || typeof result !== 'object') {
     throw errAPI(200, `The ${plan.operation} request returned no result, so the application state is unknown. Inspect the application before retrying.`);
@@ -568,7 +575,8 @@ export async function verifyInstalledVersion(sdk, { sys_id: sysId }, expectedVer
       record = await sdk.get('sys_store_app', sysId);
       readable = true;
     } catch (error) {
-      if (error?.status !== 403 && error?.status !== 404) throw error;
+      // An unreadable 2xx after a reported success is unverified, not a reason to re-run the install.
+      if (error?.status !== 403 && error?.status !== 404 && !(error?.status >= 200 && error?.status < 300)) throw error;
       readable = false;
       record = null;
     }

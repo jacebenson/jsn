@@ -65,6 +65,7 @@ function includeGuidance(argv, app) {
 }
 
 export const includesCmd = (wrap) => buildProfileCommand('includes', wrap, {
+  updateHelp: 'Example, the script from MyUtil.js byte for byte:\n  jsn includes update MyUtil --script-file MyUtil.js --expect-scope global --expect-update-set "My fix"',
   createBreadcrumbs: (argv, app) => includeGuidance(argv, app)?.hints || [],
   createHelp: argv => {
     const guidance = includeGuidance(argv);
@@ -77,7 +78,7 @@ export const includesCmd = (wrap) => buildProfileCommand('includes', wrap, {
         'Confirm positive evidence that the intended check executed and its assertion passed. A completed scan or zero findings alone is not behavioral correctness. Skipped or unreadable execution remains unverified.',
         'Live end-to-end validation is unverified and blocked by #551. Do not assume script-only checks participate in record or update-set point scans. On an approved disposable target, a future verified example must demonstrate a deliberate assertion failure producing a finding, then a restored pass.',
       ] : []),
-      'Creation adds no check or scan, performs no storage readback, and does not verify capture.',
+      'Creation adds no check or scan and does not verify capture; it only warns when a field sent was not stored.',
     ].join('\n\n');
   },
 });

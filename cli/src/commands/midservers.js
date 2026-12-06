@@ -103,13 +103,14 @@ async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
   throw error;
 }
 
-async function resolveMidServer(sdk, identifier) {
+async function resolveMidServer(sdk, identifier, { partial } = {}) {
   try {
     return await resolveRecord(sdk, {
       table: AGENT_TABLE,
       identifier,
       matchField: 'name',
       resource: 'MID Server',
+      partial,
     });
   } catch (error) {
     if (error.code !== 'not_found' || identifier.startsWith('mid.server.')) throw error;
@@ -118,6 +119,7 @@ async function resolveMidServer(sdk, identifier) {
       identifier: `mid.server.${identifier}`,
       matchField: 'name',
       resource: 'MID Server',
+      partial,
     });
   }
 }
@@ -924,7 +926,7 @@ export function midserversCmd(wrap) {
           let record;
           if (argv.identifier) {
             try {
-              record = await resolveMidServer(app.sdk, argv.identifier);
+              record = await resolveMidServer(app.sdk, argv.identifier, { partial: false });
             } catch (error) {
               if (error.code !== 'not_found') throw error;
               const localDir = resolveMidInstallationDirectory(app.getEffectiveInstance(), argv.identifier, { directory: argv.directory });
@@ -967,7 +969,7 @@ export function midserversCmd(wrap) {
         describe: 'Explicitly trust a MID through the platform Validate action; never writes the validated flag directly',
         builder: b => b.option('timeout', { type: 'number', default: 300000, describe: 'Validation verification timeout in milliseconds' }),
         handler: wrap(async (argv, app) => {
-          const record = await resolveMidServer(app.sdk, argv.identifier);
+          const record = await resolveMidServer(app.sdk, argv.identifier, { partial: false });
           assertMidServerUp(record);
           if (!argv.force) {
             if (!canPrompt() || app.output.getFormat() !== FormatAuto) throw new AppError(CodeConfirmationRequired, 'MID trust validation requires approval.', 'After approval, rerun with --force.');
@@ -1002,7 +1004,7 @@ export function midserversCmd(wrap) {
           if ((argv.command || topic === 'Command') && 'name' in parameters) throw errUsage('--command sends the name parameter; use it instead of --param name=');
           let record;
           if (argv.identifier) {
-            record = await resolveMidServer(app.sdk, argv.identifier);
+            record = await resolveMidServer(app.sdk, argv.identifier, { partial: false });
           } else {
             if (!canPrompt() || app.output.getFormat() !== FormatAuto) {
               throw new Error('An identifier and --command are required outside an interactive terminal');

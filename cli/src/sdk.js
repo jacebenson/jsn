@@ -3,7 +3,7 @@
 import { batchRead } from './sdk-batch.js';
 import { tableReadParams } from './table-read-params.js';
 import { gunzipSync } from 'node:zlib';
-import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errTimeout, errUsage } from './errors.js';
+import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errNotJSON, errTimeout, errUsage } from './errors.js';
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
 import { canPrompt, getStringField } from './helpers.js';
 import { errMfaRequired, errMfaRejected, isTerminalAuthError } from './errors.js';
@@ -633,6 +633,8 @@ export class SDKClient {
           ? Number(count) : undefined;
       }
       if (resp.status === 204 || body === '') return null;
+      let parsed;
+      try { parsed = JSON.parse(body); } catch { throw errNotJSON(resp.status, body, this._forbiddenContext(requestOptions)); }
 
       // Preserve read-only credential-write suppression and the existing empty-body behavior.
       try {
@@ -641,7 +643,7 @@ export class SDKClient {
           this.authProvider.touchLastSeen(this.baseURL);
         }
       } catch { /* non-fatal */ }
-      return JSON.parse(body);
+      return parsed;
     }), { stateful });
   }
 
@@ -1791,7 +1793,7 @@ export class SDKClient {
       }
       const endpoint = `${this.baseURL}/angular.do`;
       const cookieJar = new Map();
-      const loginResult = await this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
+      const signIn = () => this._mfaExchange('/angular.do?sysparm_type=view_form.login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -1800,10 +1802,22 @@ export class SDKClient {
           user_name: creds.username,
           user_password: creds.password,
         }).toString(),
-      }, cookieJar, async response => ({
-        ...parseLoginStatus(await response.text()),
-        headerToken: response.headers.get('x-usertoken-response') || '',
-      }));
+      }, cookieJar, async response => {
+        const text = await response.text();
+        let json = true;
+        try { JSON.parse(text); } catch { json = false; }
+        return { ...parseLoginStatus(text), json, headerToken: response.headers.get('x-usertoken-response') || '', httpStatus: response.status };
+      });
+      let loginResult = await signIn();
+      // A 5xx page that is not JSON has not judged the password: sign in once more, with a fresh jar so a cookie
+      // pinning the failing node is not sent back. A 401 or any JSON reply is never resent. The wait stays 200 ms
+      // for every 5xx because a second failure falls back as before; a longer wait only slows the retry that works.
+      if (RETRYABLE_GATEWAY_STATUSES.has(loginResult?.httpStatus) && !loginResult.json) {
+        cookieJar.clear();
+        await new Promise(resolve => setTimeout(resolve, Math.min(SERVER_ERROR_RETRY_DELAY_MS, this.transientRetryDelayMs)));
+        // A retry that throws (reset, timeout) keeps the first reply, so the get_user fallback below still runs.
+        loginResult = await signIn().catch(() => loginResult);
+      }
       challenged = loginResult?.status === 'mfa_code_required';
       if (challenged) {
         this._mfaRecognized = true;

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { errUsageHint } from './errors.js';
 
 const APP_NAME = 'servicenow';
 // Persistence provenance is private: project JSON cannot forge it.
@@ -49,10 +50,24 @@ export function normalizeInstanceURL(url) {
   }
 }
 
+// Only a missing file is a fresh start. One that cannot be read or parsed stops jsn, so its
+// profiles and read-only flags are never dropped and the next save never writes over them.
+export function readConfigFile(filePath) {
+  const refuse = fault => errUsageHint(`Cannot use config file ${filePath}: ${fault}`, 'Fix that file, or move it aside to start with no profiles. jsn has not changed it.');
+  let data;
+  try { data = fs.readFileSync(filePath, 'utf-8'); } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw refuse(err.message);
+  }
+  let parsed;
+  try { parsed = JSON.parse(data); } catch (err) { throw refuse(err.message); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw refuse('it is not a JSON object');
+  return parsed;
+}
+
 function loadFromFile(cfg, filePath, source) {
-  try {
-    const data = fs.readFileSync(filePath, 'utf-8');
-    const fileCfg = JSON.parse(data);
+  const fileCfg = readConfigFile(filePath);
+  if (fileCfg) {
     // Installation-wide preferences are never taken from a project config.
     if (source === 'global') {
       if (Object.hasOwn(fileCfg, 'preferences')) cfg.preferences = fileCfg.preferences;
@@ -77,8 +92,6 @@ function loadFromFile(cfg, filePath, source) {
       cfg.profiles = { ...cfg.profiles, ...fileCfg.profiles };
       cfg.sources.profiles = source;
     }
-  } catch {
-    // File doesn't exist or is malformed — skip
   }
 }
 
@@ -196,9 +209,7 @@ export function saveConfig(cfg, { approvedProfile = '', approveDefault = false }
   }
   // Preserve unrelated global keys and preferences written through the
   // preference setter since this config snapshot was loaded. Never read local.
-  let stored = {};
-  try { stored = JSON.parse(fs.readFileSync(globalConfigPath(), 'utf8')); } catch { /* absent */ }
-  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) stored = {};
+  const stored = readConfigFile(globalConfigPath()) || {};
   if (state && same(cfg.preferences, state.effective.preferences)) next.preferences = structuredClone(stored.preferences);
   if (state) for (const [name, profile] of Object.entries(next.profiles)) {
     if (same(cfg.profiles[name]?.preferences, state.effective.profiles[name]?.preferences)) {

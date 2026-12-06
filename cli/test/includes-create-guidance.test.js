@@ -15,7 +15,7 @@ const payload = { name: 'Fixture', script: '/* do not infer methods */\nthrow ne
 
 function createHandler(command) {
   let create;
-  const builder = { command(definition) { if (definition.command === 'create') create = definition.handler; return this; } };
+  const builder = { command(definition) { if (definition.command === 'create') create = definition.handler; return this; }, epilogue() { return this; } };
   command.builder(builder);
   assert.equal(typeof create, 'function');
   return create;
@@ -172,7 +172,7 @@ for (const [label, args, env, code] of [
 }
 
 test('public provider rejection has one failed create and no success guidance', () => {
-  const result = run(['includes', 'create', '--data', '{}', ...intent, '--force', '--json', '--verbose'], { FIXTURE_REJECT: '1' });
+  const result = run(['includes', 'create', '--data', '{"name":"Fixture"}', ...intent, '--force', '--json', '--verbose'], { FIXTURE_REJECT: '1' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /ACL refused/);
   assert.equal(result.stdout, '');

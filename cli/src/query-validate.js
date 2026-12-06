@@ -32,27 +32,36 @@ function fieldSuggestions(metadata, table, element) {
     .slice(0, 3);
 }
 
-// Conditions joined with & instead of ^: the platform reads everything after the operator as one value, so the rest never filters.
-// A URL, assignment or tag before the & (? / = < >), or an & that starts a searched value, is text the caller means to match.
-const JOIN = new RegExp(`\\s*&+\\s*(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${[...CANONICAL_OPERATORS, 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC'].join('|')})))`, 'g');
-function ampersandJoin(term, metadata, table) {
-  const value = term.value ?? '', at = value.indexOf('&');
-  if (at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['=', 'ISEMPTY', 'ISNOTEMPTY'].includes(term.operator))) return null;
-  let field = '';
-  const corrected = term.raw.replace(JOIN, (found, sorted, filtered) => { const name = sorted || filtered; if (!resolveField(metadata, table, name)) return found; field ||= name; return '^'; });
-  return field ? { field, corrected } : null;
+// Conditions joined with &, AND or OR instead of ^ or ^OR: the platform reads everything after the operator as one value, so the rest never filters.
+// A URL, assignment or tag before the join (? / = < >), or a join that starts a searched value, is text the caller means to match.
+const JOIN = new RegExp(`(?:\\s*&+\\s*|\\s+((?i:and|or))\\s+)(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${[...CANONICAL_OPERATORS, 'NOTIN', 'NOTLIKE', 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC'].join('|')})))`, 'g');
+function conditionJoin(term, metadata, table) {
+  const value = term.value ?? '';
+  const text = at => at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['=', 'ISEMPTY', 'ISNOTEMPTY'].includes(term.operator));
+  const amp = !text(value.indexOf('&')), words = !text(value.search(/\s(?:and|or)\s/i));
+  if (!amp && !words) return null;
+  let field = '', left = false;
+  const joiners = [];
+  const corrected = term.raw.replace(JOIN, (found, word, sorted, filtered) => {
+    const name = sorted || filtered; if (!(word ? words : amp) || !resolveField(metadata, table, name)) { left ||= Boolean(word); return found; }
+    field ||= name; joiners.push(word?.toUpperCase() || '&'); return /^or$/i.test(word) && !sorted ? '^OR' : '^';
+  });
+  return field ? { field, joiners, corrected, left } : null;
 }
 
 // The whole query with each joined clause corrected: a clause on its own would widen what it was narrowing.
-function ampersandHint(parsed, joined) {
+function joinHint(parsed, joined, joiners, kept) {
   let query = '', at = 0;
   for (const term of parsed.terms) {
     const start = parsed.original.indexOf(term.raw, at);
     query += parsed.original.slice(at, start) + (joined.get(term) ?? term.raw);
     at = start + term.raw.length;
   }
-  const left = [...joined.values()].some(clause => clause.includes('&'));
-  return `Join conditions with ^${left ? ', not &, and leave out anything that is not a condition on a field of this table' : `: ${query}${parsed.original.slice(at)}`}. To match text that contains &, list with the part before it and pick records by sys_id.`;
+  const left = kept || [...joined.values()].some(clause => clause.includes('&'));
+  // ^OR binds tighter than ^, so a corrected a AND b OR c would mean a and (b or c).
+  const mixed = (joiners.has('AND') || joiners.has('&')) && joiners.has('OR');
+  const run = mixed ? ': a^b^ORc means a and (b or c), and (a and b) or c needs ^NQ' : left ? `, not ${[...joiners].join(' or ')}, and leave out anything that is not a condition on a field of this table` : `: ${query}${parsed.original.slice(at)}`;
+  return `Join conditions with ^${joiners.has('OR') ? ' (^OR for either one)' : ''}${run}. To match text that contains ${[...joiners].join(' or ')}, list with the part before it and pick records by sys_id.`;
 }
 
 function diagnostic(state, term, reason) {
@@ -89,7 +98,8 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
   const clauses = parsed.terms.filter(term => ['clause', 'ambiguous', 'directive'].includes(term.kind));
   let state = parsed.terms.some(term => term.kind === 'unsupported') ? 'unsupported' : 'valid';
   const diagnostics = [...parsed.diagnostics];
-  const metadataByTable = new Map(), joined = new Map();
+  const metadataByTable = new Map(), joined = new Map(), joiners = new Set();
+  let kept = false;
   const load = async name => {
     if (metadataByTable.has(name)) return metadataByTable.get(name);
     if (refresh) metaCache.refresh(name);
@@ -153,12 +163,13 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
           state = worse(state, 'unsupported'); continue;
         }
       }
-      const join = ampersandJoin(term, metadata, currentTable);
+      const join = conditionJoin(term, metadata, currentTable);
       if (join) {
         state = 'invalid';
-        diagnostics.push({ code: 'ampersand_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
-          message: `"${term.raw}" joins conditions with &, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
-        joined.set(term, join.corrected);
+        const joiner = join.joiners[0];
+        diagnostics.push({ code: joiner === '&' ? 'ampersand_join' : 'and_or_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
+          message: `"${term.raw}" joins conditions with ${joiner}, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
+        joined.set(term, join.corrected); join.joiners.forEach(item => joiners.add(item)); kept ||= join.left;
         continue;
       }
       if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN'].includes(term.operator)) {
@@ -208,7 +219,7 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
       }
     }
   }
-  for (const item of diagnostics) if (item.code === 'ampersand_join') item.hint = ampersandHint(parsed, joined);
+  for (const item of diagnostics) if (['ampersand_join', 'and_or_join'].includes(item.code)) item.hint = joinHint(parsed, joined, joiners, kept);
   return { state, table, query: parsed.original, diagnostics, terms: parsed.terms, limits: LIMITS,
     identity: { principal_verified: Boolean(identity.principal), cache: metaCache.persistent ? 'disk' : 'memory' },
     metadata: Object.fromEntries([...metadataByTable].map(([name, value]) => [name, { state: value.state, reason: value.reason || '' }])) };

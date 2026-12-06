@@ -1,12 +1,13 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord } from '../records-engine.js';
+import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
-import { errAPI, errUsage, errUsageHint } from '../errors.js';
+import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
+import { collectCapabilities } from '../capabilities.js';
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
@@ -18,7 +19,6 @@ import { auditHint } from '../table-audit.js';
 import { validateReadQuery, assertWriteQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { previewCascade } from '../delete-cascade.js';
 import { recordPipeline, formatRecordPipeline } from '../record-pipeline.js';
-import { JOURNAL_ELEMENTS } from '../records/journal.js';
 import { FormatAuto, FormatStyled } from '../output.js';
 import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 
@@ -80,25 +80,6 @@ export function relationshipBreadcrumbs(record) {
 
 function getDefaultColumns(table) {
   return tableDefaultColumns[table] || ['sys_id'];
-}
-
-// The Table API answers 200 and drops a field it will not write; say so, and
-// name the path that does write it, instead of leaving a half-built record.
-// A create has already allocated an identity, so the repair is an update of
-// that record — repeating the create would leave two.
-function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId }) {
-  for (const mismatch of mismatches) {
-    process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
-  }
-  if (mismatches.length && writeMode !== 'metadata') {
-    const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
-    process.stderr.write(`⚠ ${table}: the Table API does not write ${mismatches.length} of these field(s). `
-      + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
-      + `(the write goes through the instance's XML import; no eval).\n`);
-  }
-  if (mismatches.length && strict) {
-    throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);
-  }
 }
 
 // The XML import writes in system context and skips business rules, so it is
@@ -180,6 +161,19 @@ function recordLookup(argv, { allowPositional = false } = {}) {
     displayValues: argv.displayValues, resource: 'Record' };
 }
 
+// The command that owns this table's rows (removeRow in command-families.js), built from the
+// row's raw values so a refused delete offers a path that previews first. '' when none applies.
+async function removeRowHint(app, argv, lookup) {
+  const [name, { removeRow } = {}] = [...collectCapabilities()].find(([, caps]) => caps.removeRow && caps.queryTable === argv.table) || [];
+  if (!name) return '';
+  const only = Object.entries(removeRow.only || {});
+  const row = await getRecord(app.sdk, { ...lookup, partial: false, displayValues: 'raw', fields: [...removeRow.flags, ...only.map(([field]) => field)] }).catch(() => null);
+  const values = removeRow.flags.map(flag => getStringField(row, flag));
+  if (!values.every(isSysId) || only.some(([field, value]) => getStringField(row, field) !== value)) return '';
+  const cmd = buildRerunCommand(argv, { rerun: [name, removeRow.subcommand, ...removeRow.flags.flatMap((flag, i) => [`--${flag}`, values[i]])] });
+  return `${argv.table} rows have their own command, which previews before it writes:\n  ${cmd}\nShow your user its preview, then run the --yes command it prints once they approve.\n`;
+}
+
 export function recordsCmd(wrap) {
   return {
     ...deferredFamilyDefinition('records'),
@@ -208,6 +202,7 @@ export function recordsCmd(wrap) {
               'Records are at data.records; fields are directly on each record (e.g. record.number).',
               'Array only: jsn records list --table incident --get data.records',
               'Discover fields with: jsn columns list --table incident',
+              'Date-times print in the user\'s time zone (a warning names the offset); --display-values raw prints them in UTC.',
             ].join('\n')),
           handler: wrap(async (argv, app) => {
             const table = argv.table;
@@ -249,7 +244,7 @@ export function recordsCmd(wrap) {
 
             // Text/table fallback (or sys-id direct lookup)
             const fields = resolveFieldsParam(columns);
-            const params = recordListParams({ limit: argv['sys-id'] ? 1 : argv.limit, offset: argv.offset, fields, query });
+            const params = recordListParams({ limit: argv['sys-id'] ? 1 : argv.limit, offset: argv.offset, fields, query: sysIdTieBreak(query) });
             const responseMetadata = {};
             const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues, responseMetadata });
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
@@ -298,6 +293,7 @@ export function recordsCmd(wrap) {
             const warnings = [
               ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
               ...auditHint(table, query, columns),
+              ...zoneWarnings(records),
               ...(diagnostics.warnings || []),
             ];
             app.ok({
@@ -496,7 +492,7 @@ export function recordsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
@@ -531,13 +527,13 @@ export function recordsCmd(wrap) {
           describe: 'Update an existing record',
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
-            .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
+            .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
@@ -550,7 +546,7 @@ export function recordsCmd(wrap) {
             }
             await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
             const lookup = recordLookup(argv);
-            const resolved = await getRecord(app.sdk, lookup);
+            const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
               const sysID = unwrapSysId(resolved);
@@ -573,14 +569,17 @@ export function recordsCmd(wrap) {
           describe: 'Delete a record',
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
-            .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
+            .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const lookup = recordLookup(argv);
-            await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`);
-            const sysID = await deleteRecord(app.sdk, lookup);
+            await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`).catch(async (error) => {
+              if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
+              throw error;
+            });
+            const sysID = await deleteRecord(app.sdk, { ...lookup, partial: false });
             invalidateAfterMutation(app, argv.table);
             app.ok({ message: 'Record deleted', table: argv.table, sys_id: sysID }, { summary: `Deleted record from ${argv.table}` });
           }),
@@ -824,8 +823,8 @@ export function recordsCmd(wrap) {
             .option('set', { type: 'string', describe: 'JSON object of fields to set' })
             .option('data-file', { type: 'string', describe: 'Read the fields to set from a JSON file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read the fields to set as JSON from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: 'Set a field as name=value; repeatable' })
-            .option('dry-run', { type: 'boolean', default: true, describe: 'Preview the count + a sample without mutating (default)' })
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+            .option('dry-run', { type: 'boolean', describe: 'Preview the count + a sample without mutating (default), even with --execute' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation (with --execute)' })
@@ -836,10 +835,8 @@ export function recordsCmd(wrap) {
             // Validate the complete original filter before confirmation, count or any write.
             await assertWriteQuery(app, { table: argv.table, query: argv.query, refresh: argv['refresh-metadata'] });
             const set = buildRecordPayload({ ...argv, data: argv.set }, { data: '--set' });
-            if (!argv['dry-run'] && !argv.execute) {
-              argv.execute = true; // explicit --no-dry-run implies execute intent
-            }
-            const dryRun = argv['dry-run'] && !argv.execute;
+            // No default, so a typed --dry-run wins over --execute and --no-dry-run implies --execute.
+            const dryRun = argv['dry-run'] ?? !argv.execute;
             if (!dryRun && (!Number.isSafeInteger(argv.limit) || argv.limit < 1)) throw errUsage('--limit must be a positive safe integer.');
             const count = await app.sdk.aggregateCount(argv.table, argv.query, { strict: true });
 

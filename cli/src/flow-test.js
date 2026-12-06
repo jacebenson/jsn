@@ -1,4 +1,5 @@
 import { assertSafeExactMatch } from './helpers.js';
+import { AppError, CodeAPI } from './errors.js';
 import { RECORD_TRIGGER_FAMILY, triggerFamily } from './flow-triggers.js';
 
 const FLOW_ENDPOINT = '/api/now/processflow/flow';
@@ -48,6 +49,15 @@ function booleanFlag(value) {
   if (value === true || value === 'true') return true;
   if (value === false || value === 'false') return false;
   return undefined;
+}
+
+// The test endpoint answers 200 with errorMessage/errorCode when the platform will not run the flow.
+function dispatchRefusal(response) {
+  const result = response?.result;
+  if (response == null || result === null) return 'the test endpoint returned no answer';
+  if (result?.errorMessage) return result.errorMessage;
+  if (result?.errorCode !== undefined && !['0', 0].includes(result.errorCode)) return `the test endpoint returned errorCode ${result.errorCode}`;
+  return '';
 }
 
 function classifyResponse(response) {
@@ -118,5 +128,14 @@ export async function testFlow(sdk, instance, identifier, recordId) {
   } catch (error) {
     throw new Error(`Flow test dispatch failed for ${flowId}: ${error.message}`, { cause: error });
   }
-  return { flow: { id: flowId, name: valueOf(flow.name) }, trigger: { type: trigger.type, table: trigger.table }, record: recordId, ...classifyResponse(dispatch) };
+  const outcome = classifyResponse(dispatch);
+  const refusal = dispatchRefusal(dispatch);
+  if (refusal) {
+    // actions test reads the context id as a bare sys_id in result.data.
+    const data = flowData(dispatch);
+    const contextId = outcome.context_id || (typeof data === 'string' && /^[0-9a-f]{32}$/i.test(data) ? data : '');
+    throw new AppError(CodeAPI, `Flow test dispatch failed for ${flowId}: ${refusal}${contextId ? ` (flow context ${contextId})` : ''}`,
+      `jsn did not retry. Check the flow with jsn flows status ${flowId} and its runs with jsn flows executions --record ${recordId}.`);
+  }
+  return { flow: { id: flowId, name: valueOf(flow.name) }, trigger: { type: trigger.type, table: trigger.table }, record: recordId, ...outcome };
 }

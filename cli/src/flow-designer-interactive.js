@@ -368,7 +368,7 @@ export async function guidedFlowCreate(argv, app) {
 }
 export async function savedFlowDefinition(app, identifier) {
   const { resolveRecord, unwrapSysId } = await import('./resolve-record.js');
-  const record = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'flow' });
+  const record = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'flow', partial: false });
   const id = unwrapSysId(record);
   const scope = rawField(record.sys_scope) || rawField(record.scope);
   if (!scope) throw errUsage('Saved flow has no raw transaction scope');
