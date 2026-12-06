@@ -1,5 +1,5 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
@@ -19,7 +19,6 @@ import { auditHint } from '../table-audit.js';
 import { validateReadQuery, assertWriteQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { previewCascade } from '../delete-cascade.js';
 import { recordPipeline, formatRecordPipeline } from '../record-pipeline.js';
-import { JOURNAL_ELEMENTS } from '../records/journal.js';
 import { FormatAuto, FormatStyled } from '../output.js';
 import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 
@@ -81,25 +80,6 @@ export function relationshipBreadcrumbs(record) {
 
 function getDefaultColumns(table) {
   return tableDefaultColumns[table] || ['sys_id'];
-}
-
-// The Table API answers 200 and drops a field it will not write; say so, and
-// name the path that does write it, instead of leaving a half-built record.
-// A create has already allocated an identity, so the repair is an update of
-// that record — repeating the create would leave two.
-function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId }) {
-  for (const mismatch of mismatches) {
-    process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
-  }
-  if (mismatches.length && writeMode !== 'metadata') {
-    const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
-    process.stderr.write(`⚠ ${table}: the Table API does not write ${mismatches.length} of these field(s). `
-      + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
-      + `(the write goes through the instance's XML import; no eval).\n`);
-  }
-  if (mismatches.length && strict) {
-    throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);
-  }
 }
 
 // The XML import writes in system context and skips business rules, so it is

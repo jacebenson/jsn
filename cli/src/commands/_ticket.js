@@ -3,10 +3,10 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic command builder for CRUD operations on a ServiceNow table
 // Used by incidents, changes, requests, tasks, and most dev subcommands
 
-import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP } from '../helpers.js';
+import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
-import { resolveRecord, resolveSysId } from '../resolve-record.js';
+import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
 import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
@@ -193,6 +193,8 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const lookup = opts.priorityLookup && argv.priority !== undefined ? await applyPriority(app.sdk, argv.priority, recordData) : null;
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
+            const sysId = getStringField(record, 'sys_id');
+            reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', table, sysId });
             const summary = `Created ${displayName} ${getStringField(record, 'number')}`;
             if (lookup) checkStoredPriority(record, lookup, summary);
             app.ok(record, {
@@ -221,6 +223,8 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const lookup = priority !== undefined ? await applyPriority(app.sdk, priority, recordData, current) : null;
             const updated = await updateRecord(app.sdk, { table, record: current, data: recordData });
             invalidateAfterMutation(app, table);
+            const sysId = unwrapSysId(current);
+            reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, updated), { action: 'update', table, sysId });
             const summary = `Updated ${displayName} ${number}`;
             if (lookup) checkStoredPriority(updated, lookup, summary);
             app.ok(updated, {
