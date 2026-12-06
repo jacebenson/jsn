@@ -128,10 +128,11 @@ export async function testFlow(sdk, instance, identifier, recordId) {
   } catch (error) {
     throw new Error(`Flow test dispatch failed for ${flowId}: ${error.message}`, { cause: error });
   }
+  const outcome = classifyResponse(dispatch);
   const refusal = dispatchRefusal(dispatch);
   if (refusal) {
-    throw new AppError(CodeAPI, `Flow test dispatch failed for ${flowId}: ${refusal}`,
+    throw new AppError(CodeAPI, `Flow test dispatch failed for ${flowId}: ${refusal}${outcome.context_id ? ` (flow context ${outcome.context_id})` : ''}`,
       `jsn did not retry. Check the flow with jsn flows status ${flowId} and its runs with jsn flows executions --record ${recordId}.`);
   }
-  return { flow: { id: flowId, name: valueOf(flow.name) }, trigger: { type: trigger.type, table: trigger.table }, record: recordId, ...classifyResponse(dispatch) };
+  return { flow: { id: flowId, name: valueOf(flow.name) }, trigger: { type: trigger.type, table: trigger.table }, record: recordId, ...outcome };
 }
