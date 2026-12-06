@@ -275,7 +275,9 @@ export function buildCLI() {
       // or duplicated --instance branches across middlewares.
       (argv) => {
         try {
-          const session = resolveSession(argv, cfg);
+          // Commands the mutation guard skips (auth, setup) pick their own profile for an instance argument.
+          const cmd = (argv._[0] || '').toString();
+          const session = resolveSession(argv, cfg, { matchInstance: Boolean(cmd) && !(noInstanceCommands().has(cmd) && !isMutationCommand(argv)) });
           if (session.unknownProfile) {
             guardExit(argv, {
               code: 'unknown_profile',

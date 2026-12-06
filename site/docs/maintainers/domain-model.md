@@ -650,7 +650,12 @@ credentials and flags?" — effective instance URL, active profile (name +
 `read_only`/`skip_confirmations` flags), username for credential keying.
 
 `src/session.js` owns session resolution and application. Commands can select
-an instance or profile without mutating the saved active profile.
+an instance or profile without mutating the saved active profile. `--instance`
+alone selects the one globally saved profile with that URL, as `--profile`
+would; a project config cannot pick the account. The active profile stays when
+it already has that URL or none does, and several matches are a usage error.
+Commands outside the mutation guard (auth, setup) pick their own profile for an
+instance argument.
 
 The provider's authenticated HTTP session is separate from this local identity.
 Concurrent requests on one SDK client share session initialization; failed
