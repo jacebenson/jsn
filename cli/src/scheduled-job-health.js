@@ -91,13 +91,13 @@ async function readLongRuns(sdk, limit, timeout) {
     return await bounded(sdk, 'syslog_transaction', LONG_QUERY, LONG_FIELDS, limit, longRun, { timeout });
   } catch (error) {
     if (!error.timedOut) throw error;
-    // The instance keeps running a query jsn stops waiting for, so cancel it there, in jsn's UI session, as records references does.
-    const cancel = await sdk.fetchResponse(`${sdk.baseURL}/cancel_my_transaction.do?sysparm_output=xml`, { method: 'GET', stateful: true, timeout: 10000 })
-      .then(async response => {
-        if (!response.ok) return `failed (HTTP ${response.status})`;
-        const message = /<message text="([^"]*)"/.exec(await response.text())?.[1]?.trim();
+    // The instance keeps running a query jsn stops waiting for, so cancel it there, in jsn's UI session, as jsn eval does.
+    // rawRequest's 10s covers the reply's body as well, and a failure at any point is reported here, never thrown past the finished checks.
+    const cancel = await sdk.rawRequest(`${sdk.baseURL}/cancel_my_transaction.do?sysparm_output=xml`, { method: 'GET', stateful: true, timeout: 10000 })
+      .then(xml => {
+        const message = /<message text="([^"]*)"/.exec(xml)?.[1]?.trim();
         return message ? `sent (${message})` : 'sent';
-      }, failure => `failed (${failure.message})`);
+      }, failure => (failure.status ? `failed (HTTP ${failure.status})` : `failed (${failure.message})`));
     return { items: null, truncated: false, not_read: `Timed out: syslog_transaction gave no answer in ${formatTimeout(timeout)}, so runs over an hour are unknown. Cancel sent to the instance: ${cancel}. Pass --timeout <seconds> to wait longer.` };
   }
 }
