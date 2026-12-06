@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 // These families are named for what people often mean by another table: the
 // scheduler's sys_trigger queue, or the sys_email mail log. Their help says
@@ -36,8 +39,14 @@ test('scheduledjobs, triggers and email help name their table and point to the o
 // Generated table-family help reads as English, and its one example is built from the family's own
 // columns so it runs clean. The example sits in the epilogue: jsn find ranks option help above
 // descriptions, and the old option example put "incident" in 45 option helps.
-const helpOf = async args => (await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../bin/jsn.js', import.meta.url)), ...args, '--help'],
-  { env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' }, timeout: 15000 })).stdout;
+// An empty home, so a developer's saved profiles cannot shape the help under test.
+const helpOf = async args => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'jsn-table-help-'));
+  try {
+    return (await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../bin/jsn.js', import.meta.url)), ...args, '--help'],
+      { cwd: home, env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, JSN_DATA_HOME: home, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' }, timeout: 15000 })).stdout;
+  } finally { rmSync(home, { recursive: true, force: true }); }
+};
 const plainListOptions = text => {
   assert.match(text, /--query, -q +Encoded query +\[string\]/);
   assert.match(text, /--columns, -c, --fields +Comma-separated columns +\[string\]/);
