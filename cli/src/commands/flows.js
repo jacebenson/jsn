@@ -662,7 +662,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const table = argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow';
-            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'], partial: false });
+            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'], partial: !Object.keys(requested).length });
             const flow = { sys_id: unwrapSysId(record), name: getStringField(record, 'name'), type: argv.action ? 'action' : (getStringField(record, 'type').toLowerCase() || 'flow'), table };
             const data = await setFlowSettings(app.sdk, { flow, requested, write: argv.yes, rerunFlags: argv.action ? ['--action'] : [] });
             Object.defineProperty(data, '_formatted', { value: formatFlowSettings(data), enumerable: false });

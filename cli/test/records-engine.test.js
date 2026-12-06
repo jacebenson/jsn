@@ -282,6 +282,7 @@ test('a write addressed by text only part of a sys_id matches is refused before 
   assert.equal((await run(['incidents', 'show', '10'])).data.sys_id, INC);
   assert.equal((await run(['roles', 'show', 'abc'])).data.sys_id, ROLE);
   assert.equal((await run(['records', 'get', '--table', 'incident', '--sys-id', '10'])).data.sys_id, INC);
+  assert.equal((await run(['flows', 'settings', 'abc'])).data.flow.sys_id, ROLE, 'flows settings with no level only reads');
 
   // An exact name or number and a full sys_id still write.
   for (const [args, method, target] of [
