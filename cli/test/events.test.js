@@ -307,9 +307,9 @@ describe('events backlog', () => {
 
   it('asks the platform which ready events are overdue and which are scheduled', () => {
     const queries = backlogQueries('7d');
-    assert.strictEqual(queries.overdue, 'sys_created_onRELATIVEGE@day@ago@7^state=ready^process_on<=javascript:gs.nowNoTZ()');
-    assert.strictEqual(queries.scheduled, 'sys_created_onRELATIVEGE@day@ago@7^state=ready^process_on>javascript:gs.nowNoTZ()');
-    assert.strictEqual(queries.unscheduled, 'sys_created_onRELATIVEGE@day@ago@7^state=ready^process_onISEMPTY');
+    assert.strictEqual(queries.overdue, 'sys_created_onRELATIVEGE@dayofweek@ago@7^state=ready^process_on<=javascript:gs.nowNoTZ()');
+    assert.strictEqual(queries.scheduled, 'sys_created_onRELATIVEGE@dayofweek@ago@7^state=ready^process_on>javascript:gs.nowNoTZ()');
+    assert.strictEqual(queries.unscheduled, 'sys_created_onRELATIVEGE@dayofweek@ago@7^state=ready^process_onISEMPTY');
     assert.strictEqual(backlogQueries(BACKLOG_DEFAULT_SINCE).overdue, queries.overdue);
   });
 

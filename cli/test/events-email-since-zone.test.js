@@ -55,7 +55,7 @@ const ZONE = 'Date-times (sys_created_on, process_on) are display values in the 
 test('events backlog asks which ready events are overdue against the UTC now, not the user\'s display time', t => {
   const run = cli(t);
   const result = ok(run(['events', 'backlog', '--json']));
-  const window = 'sys_created_onRELATIVEGE@day@ago@7';
+  const window = 'sys_created_onRELATIVEGE@dayofweek@ago@7';
   const counts = result.requests.filter(request => request.path === '/api/now/stats/sysevent').map(request => request.query);
   assert.ok(counts.includes(`${window}^state=ready^process_on<=javascript:gs.nowNoTZ()`), counts.join('\n'));
   assert.ok(counts.includes(`${window}^state=ready^process_on>javascript:gs.nowNoTZ()`), counts.join('\n'));
@@ -71,7 +71,7 @@ test('events list --since counts minutes as logs list does and compares a date a
   for (const [since, clause] of [
     ['30m', 'sys_created_onRELATIVEGE@minute@ago@30'],
     ['2h', 'sys_created_onRELATIVEGE@hour@ago@2'],
-    ['7d', 'sys_created_onRELATIVEGE@day@ago@7'],
+    ['7d', 'sys_created_onRELATIVEGE@dayofweek@ago@7'],
     ['2026-12-06 01:30:00', 'sys_created_on>=2026-12-06 01:30:00'],
   ]) {
     const result = ok(run(['events', 'list', '--since', since, '--json']));
@@ -84,12 +84,18 @@ test('events list --since counts minutes as logs list does and compares a date a
   assert.match(ok(run(['events', 'list', '--since', '30m', '--format', 'styled'])).stdout, /Warning: Date-times \(sys_created_on, process_on\) .* --since takes UTC\./);
 });
 
+test('logs list --since 7d asks for dayofweek, the day unit ServiceNow reads in a RELATIVE query', t => {
+  const run = cli(t);
+  const result = ok(run(['logs', 'list', '--since', '7d', '--columns', 'sys_created_on', '--json']));
+  assert.deepEqual(result.requests.map(request => request.query), ['sys_created_onRELATIVEGE@dayofweek@ago@7^ORDERBYDESCsys_created_on']);
+});
+
 test('email queue --since 30m is thirty minutes, a week is seven days, and a date is compared as UTC', t => {
   const run = cli(t);
   for (const [since, clause, kind] of [
     ['30m', 'sys_created_onRELATIVEGE@minute@ago@30', 'relative'],
     ['24h', 'sys_created_onRELATIVEGE@hour@ago@24', 'relative'],
-    ['2w', 'sys_created_onRELATIVEGE@day@ago@14', 'relative'],
+    ['2w', 'sys_created_onRELATIVEGE@dayofweek@ago@14', 'relative'],
     ['2026-12-06 00:30:00', 'sys_created_on>=2026-12-06 00:30:00', 'absolute'],
   ]) {
     const result = ok(run(['email', 'queue', '--since', since, '--json']));
