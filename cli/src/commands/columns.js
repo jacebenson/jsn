@@ -19,11 +19,12 @@ async function resolveColumn(argv, app) {
   const match = COLUMN.exec(argv.identifier);
   if (!match) return argv.identifier;
   const [, table, element] = match;
-  const column = await resolveChoiceColumn(app.sdk, { table, element, identifier: argv.identifier, collections: true });
+  // --field prints one stored value, so it keeps the narrow read.
+  const column = await resolveChoiceColumn(app.sdk, { table, element, identifier: argv.identifier, collections: argv.field === undefined });
   argv.columnHierarchy = column.hierarchy;
   argv.columnRows = column.rows;
-  // The resolving read holds the whole row in display values 'all'; show reads it again only for another mode.
-  if (displayValue(argv.displayValues) === 'all') argv.resolvedRecord = column.dictionary;
+  // The resolving read holds the whole row in display values 'all'; another mode or an explicit non-sys_id selector does its own lookup.
+  if (displayValue(argv.displayValues) === 'all' && [undefined, 'sys_id'].includes(argv.identifierField)) argv.resolvedRecord = column.dictionary;
   return raw(column.dictionary.sys_id);
 }
 

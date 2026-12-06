@@ -107,3 +107,14 @@ test('columns show of a column no table in the chain has reads nothing past the 
     assert.deepEqual(calls.map(call => call.table), ['sys_db_object', 'sys_db_object', 'sys_dictionary']);
   });
 });
+
+test('an explicit selector and --field keep their own dictionary reads', async () => {
+  await withInstance(async (run, calls) => {
+    // --identifier-field name looks the resolved sys_id up by name, as on main, and finds nothing.
+    await assert.rejects(run(['columns', 'show', 'incident.priority', '--identifier-field', 'name', '--json']), error => error.code !== 0);
+    assert.deepEqual(calls.filter(call => call.table === 'sys_dictionary').map(call => call.query).slice(1), [`name=${id(103)}`]);
+    // --field prints one stored value, so the resolver keeps its narrow read.
+    assert.equal((await run(['columns', 'show', 'incident.priority', '--field', 'column_label'])).trim(), 'Priority');
+    assert.equal(calls.find(call => call.table === 'sys_dictionary').query, 'nameINincident,task^element=priority');
+  });
+});
