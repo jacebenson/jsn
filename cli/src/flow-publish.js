@@ -269,8 +269,9 @@ export async function publishDoctor(sdk) {
  * Every check here corresponds to a way a flow can look completely healthy in
  * the UI and still never execute.
  */
-export async function flowStatus(sdk, sysID) {
-  const flow = await sdk.get('sys_hub_flow', sysID);
+export async function flowStatus(sdk, sysID, { flow: read, trigger } = {}) {
+  // A caller that already read the flow row (with master_snapshot and version) or started readFlowTrigger passes them.
+  const flow = read || await sdk.get('sys_hub_flow', sysID);
   if (!flow) throw new Error(`No flow found with sys_id ${sysID}`);
 
   const name = str(flow, 'name');
@@ -308,7 +309,7 @@ export async function flowStatus(sdk, sysID) {
     return { flow: { sysID, name, type }, ok: checks.every(c => c.ok), checks };
   }
 
-  const trig = await triggerInfo(sdk, sysID);
+  const trig = await triggerInfo(sdk, sysID, trigger);
   if (!trig) {
     checks.push({ name: 'Trigger', ok: false, detail: 'no trigger instance found — a flow needs exactly one' });
     return { flow: { sysID, name, type }, ok: false, checks };
@@ -420,8 +421,8 @@ export async function readFlowTrigger(sdk, flowSysID) {
   return null;
 }
 
-async function triggerInfo(sdk, flowSysID) {
-  const trigger = await readFlowTrigger(sdk, flowSysID);
+async function triggerInfo(sdk, flowSysID, read = readFlowTrigger(sdk, flowSysID)) {
+  const trigger = await read;
   return trigger ? { type: trigger.type, table: trigger.table } : null;
 }
 

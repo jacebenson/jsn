@@ -145,11 +145,14 @@ test('referenceComparisonFlags flags a display value compared with a reference f
   assert.equal(referenceComparisonFlags(catalog, `caller_id=${'a'.repeat(32)}`).length, 0);
 });
 
+const FLOW_ROW = { sys_id: FLOW, name: 'Facilities flow', type: 'Flow', active: 'true', status: 'Published', master_snapshot: 'snap', version: '2' };
+
 function flowFixture() {
   return fakeSdk({
-    flow: { sys_id: FLOW, name: 'Facilities flow', type: 'Flow', active: 'true', status: 'Published', master_snapshot: 'snap', version: '2' },
+    flow: FLOW_ROW,
     tables: {
-      sys_hub_flow: [{ sys_id: FLOW, name: 'Facilities flow' }],
+      // resolveRecord reads display values 'all': the checks must take each cell's raw value.
+      sys_hub_flow: [{ ...FLOW_ROW, type: { value: 'flow', display_value: 'Flow' }, master_snapshot: { value: 'snap', display_value: 'Facilities flow v3' } }],
       sys_hub_trigger_instance_v2: [{ trigger_type: 'record_update', trigger_inputs: encodedTrigger({ table: 'incident', condition: 'state=6', run_on_extended: 'false' }) }],
       sys_flow_record_trigger: [{ sys_id: 't1', table: 'incident', condition: 'state=6', active: 'true', on_update: 'true' }],
     },
@@ -170,6 +173,20 @@ test('flows why handler emits data-only JSON and explains a non-matching conditi
   assert.equal(data.verdict, 'would_not_run');
   assert.equal('_formatted' in data, false);
   assert.deepEqual(sdk.calls.filter(([table]) => ['create', 'update', 'delete'].includes(table)), []);
+});
+
+test('flows why reads the flow and its trigger once and keeps the status checks', async () => {
+  const sdk = flowFixture();
+  const { app, envelope } = jsonApp(sdk);
+  const why = captureCommands(flowsCmd(fn => fn)).find(command => command.command === 'why <identifier>');
+  await why.handler({ identifier: FLOW, record: [`incident:${ID}`] }, app);
+  const reads = table => sdk.calls.filter(([name]) => name === table || name === `get:${table}`).length;
+  assert.equal(reads('sys_hub_flow'), 1);
+  assert.equal(reads('sys_hub_trigger_instance_v2'), 1);
+  assert.deepEqual(envelope().data.state.checks.slice(0, 4).map(check => [check.name, check.ok, check.detail]), [
+    ['Published', true, 'snapshot snap'], ['Engine version', true, 'version 2'], ['Active', true, 'active'],
+    ['Table registrations', true, '1 registration(s) on incident (table-wide — registrations cannot be attributed to a single flow)'],
+  ]);
 });
 
 test('flows why human output is rendered only for terminal formats', async () => {
