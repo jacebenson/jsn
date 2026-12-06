@@ -58,12 +58,12 @@ test('customization writes check the server user against the user the credential
   const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_|JSN_ALWAYS_WARM)/i.test(key)));
   Object.assign(base, { HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, PATH: '', JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE: '1', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1' });
   const hostVar = `SN_${instance.replace(/^http:\/\//, '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}`;
-  async function run(env, extra = []) {
+  async function jsn(args, env) {
     requests.length = 0;
-    const args = ['records', 'create', '--table', 'sys_script', '--data', '{}', '--expect-scope', 'x_fixture', '--expect-update-set', 'Feature', '--json', ...extra];
     try { return { ...await execute(process.execPath, [cli, ...args], { cwd: dir, env: { ...base, ...env }, timeout: 15000 }), code: 0 }; }
     catch (error) { return error; }
   }
+  const run = (env, extra = []) => jsn(['records', 'create', '--table', 'sys_script', '--data', '{}', '--expect-scope', 'x_fixture', '--expect-update-set', 'Feature', '--json', ...extra], env);
   const posts = () => requests.filter(r => !['GET', 'HEAD'].includes(r.method) && r.path !== '/angular.do');
 
   // Environment Basic credentials win over the profile's stored ones, so the
@@ -101,5 +101,14 @@ test('customization writes check the server user against the user the credential
     const result = await run(env, extra);
     assert.equal(result.code, 0, result.stdout + result.stderr);
     assert.equal(JSON.parse(result.stdout).context.mutation.user.user_name, user);
+  }
+
+  // auth status judges the session against the same user as the write guard.
+  for (const [user, code] of [[null, undefined], ['profile-user', 'account_mismatch']]) {
+    serverUser = user;
+    const result = await jsn(['auth', 'status', '--profile', 'fixture', '--json'], { SN_USERNAME: 'lane-user', SN_PASSWORD: 'lane-password' });
+    const profile = JSON.parse(result.stdout).data.profiles.find(entry => entry.name === 'fixture');
+    assert.equal(profile.diagnostics.probe.code, code, result.stdout);
+    assert.equal(profile.verified, !code);
   }
 });
