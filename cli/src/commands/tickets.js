@@ -1,7 +1,7 @@
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildQuerySuffix, resolveFieldsParam, buildRecordPayload, confirmDelete } from '../helpers.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 import { resolveSysId } from '../resolve-record.js';
 
@@ -29,6 +29,12 @@ export function ticketsCmd(wrap) {
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
             const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
             const displayRecords = fields && !argv.displayValues ? records.map(r => formatRecordForDisplay(r, presentColumns)) : records;
+            const diagnostics = queryDiagnostics(verdict);
+            const warnings = [
+              ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on task): ${missingColumns.join(', ')}. Run \`jsn columns list --table task\` to inspect valid fields.`] : []),
+              ...zoneWarnings(records),
+              ...(diagnostics.warnings || []),
+            ];
             const breadcrumbs = [
               { action: 'create', cmd: 'jsn tickets create -f short_description=New ticket', description: 'Create a new ticket' },
             ];
@@ -50,13 +56,9 @@ export function ticketsCmd(wrap) {
               table: 'task',
               count: records.length,
               columns,
-              ...queryDiagnostics(verdict),
-              ...(missingColumns.length ? {
-                missing_columns: missingColumns,
-                warnings: [
-                  `Column(s) not returned by ServiceNow (non-existent or restricted on task): ${missingColumns.join(', ')}. Run \`jsn columns list --table task\` to inspect valid fields.`,
-                ],
-              } : {}),
+              ...diagnostics,
+              ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
+              ...(warnings.length ? { warnings } : {}),
               records: displayRecords,
               pagination: { limit: argv.limit, offset: argv.offset, hasMore: records.length === argv.limit },
               context: { instance_url: app.getEffectiveInstance() },

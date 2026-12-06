@@ -1,7 +1,7 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord } from '../records-engine.js';
+import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
@@ -208,6 +208,7 @@ export function recordsCmd(wrap) {
               'Records are at data.records; fields are directly on each record (e.g. record.number).',
               'Array only: jsn records list --table incident --get data.records',
               'Discover fields with: jsn columns list --table incident',
+              'Date-times print in the user\'s time zone (a warning names the offset); --display-values raw prints them in UTC.',
             ].join('\n')),
           handler: wrap(async (argv, app) => {
             const table = argv.table;
@@ -298,6 +299,7 @@ export function recordsCmd(wrap) {
             const warnings = [
               ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on ${table}): ${missingColumns.join(', ')}. Run \`jsn columns list --table ${table}\` to inspect valid fields.`] : []),
               ...auditHint(table, query, columns),
+              ...zoneWarnings(records),
               ...(diagnostics.warnings || []),
             ];
             app.ok({

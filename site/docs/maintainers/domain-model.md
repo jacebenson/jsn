@@ -559,6 +559,9 @@ operations. Generic records, ticket and table factories call this engine while
 retaining their payload, confirmation, scope, picker and output policies. Read
 commands accept explicit `--display-values raw|display|both`; omitted preserves
 existing reference representation. No engine operation spawns another CLI.
+List commands warn when date-time display values are not UTC (`zoneWarnings`);
+the offset comes from the raw value beside each display value, so it costs no
+request.
 
 > Replaced: ~12 divergent hand-rolled "query by identifier, throw if empty"
 > copies across `_ticket.js`, `users.js`, `tickets.js`, `_generic.js`,

@@ -3,6 +3,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { formatRecordForDisplay, interactiveList, getStringField, quoteShellArg, lookaheadLimit, cutList } from '../helpers.js';
 import { CodeNetwork, errUsage } from '../errors.js';
 import { createLogFollower } from '../log-follow.js';
+import { zoneWarnings } from '../records-engine.js';
 
 // syslog.level stores these numbers; the names are its choice labels.
 const LOG_LEVELS = { trace: -2, debug: -1, information: 0, warning: 1, error: 2, fatal: 3 };
@@ -70,6 +71,7 @@ export function logsCmd(wrap) {
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' })
             .epilogue([
               'syslog is often very large; combine --since with --query so ServiceNow filters on sys_created_on first.',
+              'Listed times are in the user\'s time zone, and --since takes UTC; a warning names the offset when they differ.',
               'Example: jsn logs list --since 30m --query "source=my-script" --limit 20 --json',
               'Example: jsn logs list --since 2h --query "level=2" --json',
             ].join('\n')),
@@ -132,6 +134,7 @@ export function logsCmd(wrap) {
               throw addTimeoutSinceHint(error, argv);
             }
             const { records, cut, more } = cutList(rows, argv.limit);
+            const warnings = [...(cut.warnings || []), ...zoneWarnings(records, `For UTC: jsn records list --table syslog --query ${quoteShellArg(q)} --columns ${quoteShellArg(columns.join(','))} --limit ${argv.limit} --display-values raw`)];
             app.ok({
               table: 'syslog',
               count: records.length,
@@ -139,6 +142,7 @@ export function logsCmd(wrap) {
               ...cut,
               records: records.map(r => formatRecordForDisplay(r, columns)),
               context: { instance_url: app.getEffectiveInstance() },
+              ...(warnings.length ? { warnings } : {}),
             }, { summary: `${records.length} log entry(s)${more}` });
           }),
         })
