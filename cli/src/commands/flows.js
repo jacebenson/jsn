@@ -822,8 +822,7 @@ export function flowsCmd(wrap) {
                 .option('scope', { type: 'string', describe: 'Application scope sys_id or global (used when manifest.scope is omitted)' })
                 .epilogue('Subflow manifests forbid `trigger` (hard error if present) and support optional `inputs` / `outputs`\n'
                   + 'arrays (each entry needs `name`), `assign subflow outputs` actions (`values: {...}`), and\n'
-                  + '`{{subflow.<inputName>}}` input pills.\n'
-                  + 'Customization write: requires --expect-scope and --expect-update-set.'),
+                  + '`{{subflow.<inputName>}}` input pills.'),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();
                 const dataFile = argv.dataFile ?? argv['data-file'];

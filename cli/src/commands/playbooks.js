@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import { listPlaybooks, showPlaybook, createPlaybook, searchPlaybookActivities } from '../playbooks.js';
+import { declareCapabilities } from '../capabilities.js';
+
+declareCapabilities('playbooks', { queryTable: 'sys_pd_process_definition', transactionScopeOption: 'scope', mutationSubcommands: ['create'] });
 
 export function playbooksCmd(wrap) {
   return {
