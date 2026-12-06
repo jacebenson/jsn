@@ -1,7 +1,7 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listRecords, recordListParams, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
+import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
@@ -264,7 +264,7 @@ export function recordsCmd(wrap) {
 
             // Text/table fallback (or sys-id direct lookup)
             const fields = resolveFieldsParam(columns);
-            const params = recordListParams({ limit: argv['sys-id'] ? 1 : argv.limit, offset: argv.offset, fields, query });
+            const params = recordListParams({ limit: argv['sys-id'] ? 1 : argv.limit, offset: argv.offset, fields, query: sysIdTieBreak(query) });
             const responseMetadata = {};
             const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues, responseMetadata });
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
