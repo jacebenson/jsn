@@ -276,6 +276,22 @@ export function errAPI(status, msg, context = {}) {
   return new AppError(CodeAPI, `API error (status ${status}): ${displayMsg}`, hint, status);
 }
 
+// A successful status whose body is not JSON: a sleeping PDI, a proxy or
+// sign-in page, or a reply cut short. Never echo the page itself.
+export function errNotJSON(status, body, context = {}) {
+  const next = context.mutation ? ' Confirm whether the write applied before re-running it.' : ' Then re-run the command.';
+  if (!HTML_ERROR_PAGE_RE.test(body)) {
+    return new AppError(CodeAPI, `The instance reply is not valid JSON (HTTP ${status}, ${Buffer.byteLength(body)} bytes).`, `The reply was cut short or is not JSON.${context.mutation ? next : ' Re-run the command.'}`, status);
+  }
+  const page = `The instance answered with a web page, not JSON (HTTP ${status})`;
+  if (/hibernat/i.test(body)) {
+    return new AppError(CodeAPI, `${page}: it is hibernating.`, `Wake it at https://developer.servicenow.com; it takes a few minutes.${next}`, status);
+  }
+  const title = /<title[^>]*>([^<]*)</i.exec(body)?.[1].replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 80);
+  return new AppError(CodeAPI, `${page}${title ? `: "${title}"` : ''}.`,
+    `The instance is asleep, signed out, or behind a proxy or sign-in page. Open it in a browser to see which; if it asks you to sign in, run jsn auth login.${next}`, status);
+}
+
 export function errAmbiguous(resource, matches) {
   return new AppError(
     CodeAmbiguous,
