@@ -26,6 +26,7 @@ feature references named by `site/data/showcase-data.json` on their feature page
 
 - [Architecture and decisions](maintainers/architecture.md)
 - [Testing and parity reports](maintainers/testing.md)
+- [Feature video brand](maintainers/feature-videos.md)
 - [Release maintenance](maintainers/releases.md)
 
 Maintainer documents and `evidence/` are retained for contributors. They are not
