@@ -669,13 +669,13 @@ export async function formatUpdateSetDetail(app, record) {
   // an already-resolved record; neither decides a write, so they share the
   // bounded pool and each keeps its own failure behavior.
   const [updates, counted, hierarchyData] = await boundedReads([
-    () => memberRead(() => app.sdk.list('sys_update_xml', params)),
+    () => memberRead(() => app.sdk.listStrict('sys_update_xml', params)),
     () => memberRead(() => app.sdk.aggregate('sys_update_xml', { query: `update_set=${sysID}`, groupBy: 'type' })),
     () => buildUpdateSetHierarchy(app, full),
   ], (task) => task());
 
   if (!memberError) {
-    for (const u of updates || []) {
+    for (const u of updates) {
       const name = getStringField(u, 'name');
       if (!name) continue;
       const type = getStringField(u, 'type') || '?';
@@ -684,7 +684,7 @@ export async function formatUpdateSetDetail(app, record) {
     }
     // An empty set answers `{ result: [] }`, which the SDK returns as the bare array.
     const groups = Array.isArray(counted) ? counted : counted?.groups;
-    const counts = (groups || []).map(group => [group?.groupby_fields?.[0]?.value || '?', String(group?.stats?.count ?? '')]);
+    const counts = (Array.isArray(groups) ? groups : []).map(group => [group?.groupby_fields?.[0]?.value || '?', String(group?.stats?.count ?? '')]);
     total = counts.reduce((sum, [, count]) => sum + Number(count), 0);
     if (!Array.isArray(groups) || counts.some(([, count]) => !/^\d+$/.test(count)) || total < children.length) memberError = new Error('the Stats API gave no usable count');
     else {

@@ -51,7 +51,7 @@ function tableFixture({ records, childrenOf, failFor = new Set(), latencyMs = 5,
     return payload.length ? { groups: [{ stats: { count: String(payload.length) }, groupby_fields: [{ field: 'type', value: '' }] }] } : [];
   }
   return {
-    app: { sdk: { list, aggregate }, getEffectiveInstance: () => 'https://dev.service-now.com' },
+    app: { sdk: { list, listStrict: list, aggregate }, getEffectiveInstance: () => 'https://dev.service-now.com' },
     requests,
     get maxInFlight() { return maxInFlight; },
   };

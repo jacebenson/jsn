@@ -26,7 +26,7 @@ const sets = {
   [EMPTY]: { name: 'Empty', rows: [] },
 };
 
-async function withFixture(fn, { stats } = {}) {
+async function withFixture(fn, { stats, members: memberReply } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
@@ -41,6 +41,7 @@ async function withFixture(fn, { stats } = {}) {
       for (const row of sets[setID]?.rows || []) counts.set(row.type, (counts.get(row.type) || 0) + 1);
       result = [...counts].map(([value, count]) => ({ stats: { count: String(count) }, groupby_fields: [{ field: 'type', value }] }));
     } else if (url.pathname === '/api/now/table/sys_update_xml') {
+      if (memberReply) return res.end(JSON.stringify(memberReply));
       result = (sets[setID]?.rows || []).slice(0, Number(url.searchParams.get('sysparm_limit') || 10000));
     } else if (url.pathname === '/api/now/table/sys_update_set') {
       const byName = query.match(/^name=(.*)$/);
@@ -124,6 +125,7 @@ for (const [label, stats] of [
   ['a failed count', { status: 500, body: { error: { message: 'fixture stats failure' } } }],
   ['a count reply with no groups', { body: { result: {} } }],
   ['an ungrouped count reply', { body: { result: { stats: { count: '7' } } } }],
+  ['a count reply whose groups is not a list', { body: { result: { groups: {} } } }],
 ]) {
   for (const set of ['Small', 'Empty']) {
     test(`${label} on the ${set.toLowerCase()} set is reported as not read, never as a total`, async () => {
@@ -140,3 +142,12 @@ for (const [label, stats] of [
     });
   }
 }
+
+test('a member list reply with no result array is reported as not read', async () => {
+  await withFixture(async ({ run }) => {
+    const { data } = JSON.parse((await run('updatesets', 'show', 'Small', '--json')).stdout);
+    assert.equal(data.total, null);
+    assert.deepEqual(data.children, []);
+    assert.match(data.warnings.join('\n'), /members were not read/);
+  }, { members: { result: {} } });
+});
