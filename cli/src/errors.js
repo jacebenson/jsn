@@ -1,6 +1,7 @@
 // Structured error types with code, message, and optional hint.
 
 import { elevationHint } from './security-authoring.js';
+import { quoteShellArg } from './helpers.js';
 
 export const CodeUsage = 'usage_error';
 export const CodeNotFound = 'not_found';
@@ -233,7 +234,7 @@ export function errAPI(status, msg, context = {}) {
     if (rule) {
       const table = /against file '(\w+)'/.exec(reason)?.[1];
       return new AppError(CodeForbidden, `Refused by business rule "${rule}" (HTTP 403): ${reason}`,
-        `The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list${table ? ` --table ${table}` : ''} --query "name=${rule}". The id after ^ in the reply is not the rule's sys_id.`, 403);
+        `The rule aborted the write; this is not an ACL or a login problem. Read it: jsn rules list${table ? ` --table ${table}` : ''} --query ${quoteShellArg(`name=${rule}`)}. The id after ^ in the reply is not the rule's sys_id.`, 403);
     }
     if (reason.includes('Data Policy Exception')) {
       return new AppError(CodeForbidden, `Refused by a data policy (HTTP 403): ${reason}`,
