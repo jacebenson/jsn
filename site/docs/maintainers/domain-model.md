@@ -551,8 +551,12 @@ explicit `identifierField` disambiguation (including legacy/nonhex sys_ids),
 exact lookup followed by sys_id prefix then suffix. Each query requests at most
 two rows; multiple matches fail with `ambiguous`, zero with `not_found`. Errors
 carry machine-readable `resolution` metadata. Explicit human fields never use
-partial matching. `isSysId` remains a 32-hex precedence heuristic, not a claim
-that other values cannot be sys_ids. Commands do "resolve → mutate → report."
+partial matching. Writes and runs pass `partial: false` for the record they
+change, delete, submit, copy or execute, and for the parent a create lands on,
+so a name or number that matches nothing is `not_found` instead of a record
+whose sys_id starts or ends with it. Reads keep the partial fallback. `isSysId`
+remains a 32-hex precedence heuristic, not a claim that other values cannot be
+sys_ids. Commands do "resolve → mutate → report."
 
 `src/records-engine.js` supplies shared in-process list/get/create/update/delete
 operations. Generic records, ticket and table factories call this engine while

@@ -361,7 +361,7 @@ export function flowsCmd(wrap) {
                 table: argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow',
                 identifier,
                 matchField: 'name',
-                resource: argv.action ? 'Custom action' : 'Flow',
+                resource: argv.action ? 'Custom action' : 'Flow', partial: false,
               }));
 
             await assertMutationRecordScope(app, argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow', sysID);
@@ -497,7 +497,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             if (app.mutationContext?.verified) {
-              const source = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow' });
+              const source = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false });
               assertMutationScope(app.mutationContext, source.sys_scope, 'Flow clone source');
             }
             const plan = await prepareFlowClone(app.sdk, app.getEffectiveInstance(), identifier, { ...argv, interactive: canUsePicker(app, argv) });
@@ -589,7 +589,7 @@ export function flowsCmd(wrap) {
               throw new Error(`Invalid flow update manifest JSON: ${error.message}`, { cause: error });
             }
             if (!argv.preview && app.mutationContext?.verified) {
-              const target = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow' });
+              const target = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false });
               assertMutationScope(app.mutationContext, target.sys_scope, 'Flow update target');
               if (manifest.scope !== undefined) assertMutationScope(app.mutationContext, manifest.scope, 'Flow update manifest');
             }
@@ -628,7 +628,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const sysID = unwrapSysId(await resolveRecord(app.sdk, {
-              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow',
+              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false,
             }));
             await confirmDesignerMutation(argv, app, `Release your Flow Designer safe-edit session on flow ${identifier}? If this flow is open in Flow Designer, that editor's next save will fail.`);
             const result = await releaseOwnFlowSafeEdit(app.sdk, app.getEffectiveInstance(), sysID);
@@ -662,7 +662,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const table = argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow';
-            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'] });
+            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'], partial: false });
             const flow = { sys_id: unwrapSysId(record), name: getStringField(record, 'name'), type: argv.action ? 'action' : (getStringField(record, 'type').toLowerCase() || 'flow'), table };
             const data = await setFlowSettings(app.sdk, { flow, requested, write: argv.yes, rerunFlags: argv.action ? ['--action'] : [] });
             Object.defineProperty(data, '_formatted', { value: formatFlowSettings(data), enumerable: false });
@@ -679,7 +679,7 @@ export function flowsCmd(wrap) {
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const sysID = unwrapSysId(await resolveRecord(app.sdk, {
-              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow',
+              table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', partial: false,
             }));
             const [flow] = await app.sdk.list('sys_hub_flow', new URLSearchParams({
               sysparm_query: `sys_id=${sysID}`,

@@ -167,22 +167,133 @@ test('real CLI resolves generic/ticket/factory reads and writes without subproce
   assert.equal((await run(['records', 'get', '--table', 'incident', '--identifier', 'INC001', '--identifier-field', 'number'])).data.sys_id, 'legacy-target');
   assert.equal((await run(['incidents', 'show', 'INC001'])).data.assigned_to.value, 'raw-user');
   assert.equal((await run(['includes', 'show', 'Named'])).data.sys_id, 'legacy-target');
-  const ambiguous = await run(['records', 'update', '--table', 'x_custom', '--sys-id', 'legacy-', '-f', 'short_description=Changed'], 1);
-  assert.equal(ambiguous.code, 'ambiguous'); assert.equal(ambiguous.resolution.mode, 'prefix'); assert.equal(writes.length, 0);
+  const ambiguous = await run(['records', 'get', '--table', 'x_custom', '--sys-id', 'legacy-'], 1);
+  assert.equal(ambiguous.code, 'ambiguous'); assert.equal(ambiguous.resolution.mode, 'prefix');
+  const partial = await run(['records', 'update', '--table', 'x_custom', '--sys-id', 'target', '-f', 'short_description=Changed'], 1);
+  assert.equal(partial.code, 'not_found'); assert.equal(partial.resolution.mode, 'exact'); assert.equal(writes.length, 0, 'a write never matches part of a sys_id');
   const absent = await run(['records', 'get', '--table', 'x_custom', '--sys-id', 'absent'], 1);
   assert.equal(absent.code, 'not_found'); assert.equal(absent.resolution.matches, 0);
-  await run(['records', 'update', '--table', 'x_custom', '--sys-id', 'target', '-f', 'short_description=Changed']);
+  await run(['records', 'update', '--table', 'x_custom', '--sys-id', 'legacy-target', '-f', 'short_description=Changed']);
   assert.equal(writes.at(-1).id, 'legacy-target');
   await run(['incidents', 'update', 'INC001', '-f', 'short_description=Ticket']);
   assert.equal(writes.at(-1).id, 'legacy-target');
   const n = writes.length;
-  await run(['records', 'delete', '--table', 'x_custom', '--sys-id', 'target'], 1);
+  await run(['records', 'delete', '--table', 'x_custom', '--sys-id', 'legacy-target'], 1);
   assert.equal(writes.length, n, 'unapproved delete cannot write');
-  await run(['records', 'delete', '--table', 'x_custom', '--sys-id', 'target', '--force']);
+  await run(['records', 'delete', '--table', 'x_custom', '--sys-id', 'legacy-target', '--force']);
   assert.equal(writes.at(-1).id, 'legacy-target');
   const count = requests.length;
   await run(['records', 'update', '--table', 'x_custom', '--sys-id', 'target', '-f', 'short_description=Blocked'], 1, 'readonly');
   assert.equal(requests.length, count, 'read-only guard blocks before any lookup or mutation');
   assert.ok(requests.filter(r => !r.url.searchParams.has('sysparm_fields') && r.url.searchParams.has('sysparm_query') && /^(?:sys_id|number|name)(?:=|STARTSWITH|ENDSWITH)/.test(r.url.searchParams.get('sysparm_query')))
     .every(r => r.url.searchParams.get('sysparm_limit') === '2'));
+});
+
+test('a write addressed by text only part of a sys_id matches is refused before any write; reads keep the fallback', async t => {
+  const { contextArgs, contextResponse } = await import('./helpers/intended-context.js');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn exact writes '));
+  let server;
+  t.after(async () => {
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  // sys_ids are hex, so a name such as ada and a bare number such as 10 are valid fragments of one.
+  const USER = '714e5fbe3bbe3a50e1716b8aa4e45ada', INC = '10a1b2c3d4e5f60718293a4b5c6d7e8f', ROLE = 'abc0b2c3d4e5f60718293a4b5c6d7e8f';
+  const ticket = { sys_id: INC, number: 'INC0012345', short_description: 'Payroll is down', state: '2' };
+  const tables = {
+    sys_user: [{ sys_id: USER, user_name: 'mms-service-account', name: 'MMS Service Account', active: 'true', locked_out: 'true', password_needs_reset: 'false',
+      failed_attempts: '5', last_login_time: '', web_service_access_only: 'false', internal_integration_user: 'false' }],
+    incident: [ticket], task: [ticket],
+    sys_user_role: [{ sys_id: ROLE, name: 'x_payroll.approver', sys_scope: 'global' }],
+    sc_cat_item: [{ sys_id: ROLE, name: 'Report a security incident' }],
+    ...Object.fromEntries(['sys_script_fix', 'sys_hub_flow', 'sys_hub_action_type_definition', 'scan_check', 'scan_check_suite', 'ecc_agent'].map(name => [name, [{ sys_id: ROLE, name: 'Named', sys_scope: 'global', active: 'true' }]])),
+    sys_user_grmember: [{ sys_id: ROLE, user: USER, group: INC }],
+  };
+  const requests = [];
+  server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://fixture.invalid');
+    const query = url.searchParams.get('sysparm_query') || '';
+    let body = ''; for await (const chunk of req) body += chunk;
+    requests.push({ method: req.method, path: url.pathname, query });
+    res.setHeader('Content-Type', 'application/json');
+    if (!url.pathname.startsWith('/api/')) { res.end('{}'); return; }
+    const [, , , , table, id] = url.pathname.split('/');
+    const context = !(table === 'sys_user' && !/user_name=fixture|javascript/.test(query)) && contextResponse(url);
+    if (context) { res.end(JSON.stringify(context)); return; }
+    if (table === 'sys_db_object') { res.end(JSON.stringify({ result: [{ sys_id: 'd'.repeat(32), name: query.split('=')[1], super_class: '' }] })); return; }
+    if (url.pathname.endsWith('/submit_producer')) { res.end(JSON.stringify({ result: { sys_id: 'f'.repeat(32), number: 'SIR0001', table: 'sn_si_incident' } })); return; }
+    const rows = tables[table] || [];
+    if (req.method !== 'GET') { res.end(JSON.stringify({ result: { ...rows.find(row => row.sys_id === id), ...(body ? JSON.parse(body) : {}) } })); return; }
+    if (id) { res.end(JSON.stringify({ result: rows.find(row => row.sys_id === id) || null })); return; }
+    const [, field, op, value] = query.match(/^(\w+)(STARTSWITH|ENDSWITH|=)([^^]*)/) || [];
+    const found = rows.filter(row => op === '=' ? row[field] === value : op === 'STARTSWITH' ? row[field]?.startsWith(value) : row[field]?.endsWith(value));
+    res.end(JSON.stringify({ result: found.slice(0, Number(url.searchParams.get('sysparm_limit') || 20)) }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  await fs.mkdir(path.join(directory, 'servicenow'));
+  await fs.writeFile(path.join(directory, 'servicenow', 'config.json'), JSON.stringify({ default_profile: 'selected', profiles: {
+    selected: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', username: 'fixture' } } }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_)/i.test(key)));
+  Object.assign(env, { JSN_DATA_HOME: path.join(directory, 'data'), XDG_CONFIG_HOME: directory, XDG_CACHE_HOME: directory, PATH: '', SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret',
+    JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', JSN_NO_HEADER: '1' });
+  async function run(args, code = 0) {
+    const start = requests.length;
+    let result;
+    try { result = { ...await execute(process.execPath, [cli, ...args, '--json'], { cwd: directory, env, timeout: 15000 }), code: 0 }; }
+    catch (error) { result = error; }
+    assert.equal(result.code, code, `${args.join(' ')}: ${result.stderr || result.stdout}`);
+    const sent = requests.slice(start);
+    return { ...JSON.parse(result.stdout || '{}'), stderr: result.stderr, writes: sent.filter(r => r.method !== 'GET' && r.path !== '/angular.do'), partial: sent.filter(r => /^sys_id(STARTSWITH|ENDSWITH)/.test(r.query)) };
+  }
+
+  for (const args of [
+    ['users', 'update', 'ada', '-f', 'active=false'], ['users', 'delete', 'ada', '--force'],
+    ['incidents', 'update', '10', '-f', 'state=7'], ['incidents', 'delete', '10', '--force'],
+    ['tickets', 'update', '10', '-f', 'state=7'], ['tickets', 'delete', '10', '--force'],
+    ['roles', 'update', 'abc', '-f', 'description=Changed', ...contextArgs], ['roles', 'delete', 'abc', '--force', ...contextArgs],
+    ['flows', 'delete', 'abc', '--force', ...contextArgs], ['actions', 'delete', 'abc', '--force', ...contextArgs],
+    ['scan', 'checks', 'delete', 'abc', '--force', ...contextArgs], ['fixscripts', 'run', 'abc', '--yes', ...contextArgs],
+    ['catalogitems', 'variables', 'add', 'abc', '--name', 'reason', '--type', 'single_line_text', '--label', 'Reason', '--yes', ...contextArgs],
+    ['records', 'revert', 'incident', '10', '--force'], ['users', 'unlock', 'ada', '--yes'],
+    ['flows', 'publish', 'abc', '--force', ...contextArgs], ['flows', 'update', 'abc', '--data', '{}', '--force', ...contextArgs],
+    ['flows', 'clone', 'abc', '--name', 'Copy', '--force', ...contextArgs], ['flows', 'unlock', 'abc', '--force'], ['flows', 'settings', 'abc', '--logging', 'WARN', '--yes'],
+    ['actions', 'update', 'abc', '--data', '{}', ...contextArgs], ['actions', 'test', 'abc', '--force'],
+    ['scan', 'checks', 'update', 'abc', '-f', 'name=Changed', ...contextArgs], ['scan', 'checks', 'activate', 'abc', ...contextArgs],
+    ['scan', 'suites', 'add-check', 'abc', '--check', 'Named', ...contextArgs], ['scan', 'suites', 'remove-check', 'Named', '--check', 'abc', ...contextArgs],
+    ['scan', 'run', '--scope', 'global', '--suite', 'abc', ...contextArgs],
+    ['midservers', 'remove', 'abc', '--force'], ['midservers', 'validate', 'abc'], ['midservers', 'execute', 'abc', '--command', 'hostname'],
+    ['catalogitems', 'create', '--name', 'abc', '--variables', '{}', ...contextArgs],
+    ['records', 'update', '--table', 'incident', '--sys-id', '10', '-f', 'state=7'],
+    ['records', 'delete', '--table', 'incident', '--sys-id', '10', '--force'],
+  ]) {
+    const refused = await run(args, 1);
+    assert.equal(refused.code, 'not_found', `${args.join(' ')}: ${refused.stderr}`);
+    assert.deepEqual([refused.writes, refused.partial], [[], []], args.join(' '));
+    assert.equal(refused.resolution.mode, 'exact');
+    assert.doesNotMatch(refused.hint, /longer/, 'a write never suggests a longer fragment');
+  }
+
+  // An unconfirmed delete's hint reads the row the delete would take, exactly.
+  const hinted = await run(['records', 'delete', '--table', 'sys_user_grmember', '--sys-id', 'abc'], 1);
+  assert.deepEqual([hinted.code, hinted.writes, hinted.partial], ['confirmation_required', [], []]);
+
+  // The same text still finds the record on a read, as before.
+  assert.equal((await run(['users', 'show', 'ada'])).data.sys_id, USER);
+  assert.equal((await run(['incidents', 'show', '10'])).data.sys_id, INC);
+  assert.equal((await run(['roles', 'show', 'abc'])).data.sys_id, ROLE);
+  assert.equal((await run(['records', 'get', '--table', 'incident', '--sys-id', '10'])).data.sys_id, INC);
+
+  // An exact name or number and a full sys_id still write.
+  for (const [args, method, target] of [
+    [['users', 'update', 'mms-service-account', '-f', 'active=false'], 'PUT', `/sys_user/${USER}`],
+    [['users', 'delete', USER, '--force'], 'DELETE', `/sys_user/${USER}`],
+    [['incidents', 'update', 'INC0012345', '-f', 'state=7'], 'PUT', `/incident/${INC}`],
+    [['tickets', 'delete', INC, '--force'], 'DELETE', `/task/${INC}`],
+    [['roles', 'delete', 'x_payroll.approver', '--force', ...contextArgs], 'DELETE', `/sys_user_role/${ROLE}`],
+    [['catalogitems', 'create', '--name', 'Report a security incident', '--variables', '{}', ...contextArgs], 'POST', `/items/${ROLE}/submit_producer`],
+    [['records', 'update', '--table', 'incident', '--sys-id', INC, '-f', 'state=7'], 'PUT', `/incident/${INC}`],
+  ]) {
+    const { writes } = await run(args);
+    assert.deepEqual(writes.map(w => [w.method, w.path.endsWith(target)]), [[method, true]], args.join(' '));
+  }
 });

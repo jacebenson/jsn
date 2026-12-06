@@ -177,7 +177,7 @@ export function usersCmd(wrap) {
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const recordData = buildRecordPayload(argv);
-            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User' });
+            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User', partial: false });
             const updated = await app.sdk.update('sys_user', sysID, recordData);
             app.ok(updated, {
               summary: `Updated user ${id}`,
@@ -193,7 +193,7 @@ export function usersCmd(wrap) {
           builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User' });
+            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User', partial: false });
             await confirmDelete(app, argv, `Delete user ${id}`, { rerun: ['users', 'delete', id] });
             await app.sdk.delete('sys_user', sysID);
             app.ok({ identifier: id, message: 'User deleted' }, {

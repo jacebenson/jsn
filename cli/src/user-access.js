@@ -19,8 +19,8 @@ const NOT_CHECKED = ['password', 'SSO', 'MFA', 'IP access rules'];
 const HEADS = { blocked: 'cannot sign in', web_services_only: 'can sign in to web services only, not the UI',
   new_password_required: 'must set a new password at the next UI sign-in; API calls are refused until then' };
 
-async function readUser(sdk, identifier) {
-  const record = await resolveRecord(sdk, { table: 'sys_user', identifier, matchField: 'user_name', resource: 'User', fields: ['user_name', 'name', ...FLAGS] });
+async function readUser(sdk, identifier, { partial } = {}) {
+  const record = await resolveRecord(sdk, { table: 'sys_user', identifier, matchField: 'user_name', resource: 'User', fields: ['user_name', 'name', ...FLAGS], partial });
   const missing = FLAGS.filter(f => record[f] === undefined);
   // A flag the reply leaves out is unknown, never "not set".
   if (missing.length) throw malformed('sys_user', `no ${missing.join(', ')} in the reply`);
@@ -64,7 +64,7 @@ export async function explainUserAccess(sdk, identifier, { limit = 10 } = {}) {
 const UNLOCK = { locked_out: 'false', failed_attempts: '0' };
 
 export async function unlockUser(sdk, identifier, { yes = false } = {}) {
-  const before = await readUser(sdk, identifier);
+  const before = await readUser(sdk, identifier, { partial: false });
   const who = before.user.user_name || before.user.sys_id;
   if (before.fields.locked_out !== 'true') throw errUsageHint(`${who} is not locked out, so there is nothing to unlock.`, `jsn users access ${quoteShellArg(who)} says what else stops sign-in.`);
   const change = Object.fromEntries(Object.entries(UNLOCK).map(([f, to]) => [f, { from: before.fields[f], to }]));
