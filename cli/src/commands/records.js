@@ -844,7 +844,7 @@ export function recordsCmd(wrap) {
             .option('data-file', { type: 'string', describe: 'Read the fields to set from a JSON file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read the fields to set as JSON from stdin' })
             .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
-            .option('dry-run', { type: 'boolean', default: true, describe: 'Preview the count + a sample without mutating (default)' })
+            .option('dry-run', { type: 'boolean', describe: 'Preview the count + a sample without mutating (default), even with --execute' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation (with --execute)' })
@@ -855,10 +855,8 @@ export function recordsCmd(wrap) {
             // Validate the complete original filter before confirmation, count or any write.
             await assertWriteQuery(app, { table: argv.table, query: argv.query, refresh: argv['refresh-metadata'] });
             const set = buildRecordPayload({ ...argv, data: argv.set }, { data: '--set' });
-            if (!argv['dry-run'] && !argv.execute) {
-              argv.execute = true; // explicit --no-dry-run implies execute intent
-            }
-            const dryRun = argv['dry-run'] && !argv.execute;
+            // No default, so a typed --dry-run wins over --execute and --no-dry-run implies --execute.
+            const dryRun = argv['dry-run'] ?? !argv.execute;
             if (!dryRun && (!Number.isSafeInteger(argv.limit) || argv.limit < 1)) throw errUsage('--limit must be a positive safe integer.');
             const count = await app.sdk.aggregateCount(argv.table, argv.query, { strict: true });
 
