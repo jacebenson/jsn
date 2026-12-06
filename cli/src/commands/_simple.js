@@ -65,6 +65,7 @@ function includeGuidance(argv, app) {
 }
 
 export const includesCmd = (wrap) => buildProfileCommand('includes', wrap, {
+  updateHelp: 'Example, the script from MyUtil.js byte for byte:\n  jsn includes update MyUtil --script-file MyUtil.js --expect-scope global --expect-update-set "My fix"',
   createBreadcrumbs: (argv, app) => includeGuidance(argv, app)?.hints || [],
   createHelp: argv => {
     const guidance = includeGuidance(argv);
