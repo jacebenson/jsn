@@ -325,7 +325,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           },
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular });
+            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, partial: false });
             if (scopeValidation) {
               await guardScope(app.sdk, record);
             }
@@ -346,7 +346,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           builder: (y) => recordOptions(y, false).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular });
+            const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, partial: false });
             if (scopeValidation) {
               await guardScope(app.sdk, record);
             }

@@ -124,7 +124,7 @@ function definitions(group, wrap) {
         command: `${operation} <identifier>`, describe: `${operation} a scan ${suite ? 'suite' : 'check'} without running it`,
         builder: p => operation === 'update' ? payloadOptions(lookupOptions(p)) : lookupOptions(p),
         handler: wrap(async (argv, app) => {
-          const record = await resolveScanRecord(app.sdk, baseTable, argv.identifier);
+          const record = await resolveScanRecord(app.sdk, baseTable, argv.identifier, 'name', { partial: false });
           const kind = suite ? null : checkKind(record);
           const patch = operation === 'update' ? validateScanPayload(kind, buildRecordPayload(argv), { suite, current: record }) : { active: operation === 'activate' };
           if (!suite && operation === 'activate') validateScanPayload(kind, {
@@ -140,7 +140,7 @@ function definitions(group, wrap) {
       });
       y.command({ command: 'delete <identifier>', describe: `Delete a ${suite ? 'suite' : 'check'} definition after confirmation`, builder: lookupOptions,
         handler: wrap(async (argv, app) => {
-          const record = await resolveScanRecord(app.sdk, baseTable, argv.identifier);
+          const record = await resolveScanRecord(app.sdk, baseTable, argv.identifier, 'name', { partial: false });
           await guardScope(app, record);
           await confirmDelete(app, argv, `Delete scan ${suite ? 'suite' : 'check'} "${getStringField(record, 'name')}"?`);
           const id = await deleteRecord(app.sdk, { table: suite ? baseTable : CHECK_TABLES[checkKind(record)], record });
@@ -150,8 +150,8 @@ function definitions(group, wrap) {
         command: `${operation} <identifier>`, describe: `${operation === 'add-check' ? 'Add a check to' : 'Remove a check from'} a suite`,
         builder: p => lookupOptions(p).option('check', { type: 'string', demandOption: true, describe: 'Check name or sys_id' }),
         handler: wrap(async (argv, app) => {
-          const suiteRecord = await resolveScanRecord(app.sdk, baseTable, argv.identifier);
-          const check = await resolveScanRecord(app.sdk, 'scan_check', argv.check);
+          const suiteRecord = await resolveScanRecord(app.sdk, baseTable, argv.identifier, 'name', { partial: false });
+          const check = await resolveScanRecord(app.sdk, 'scan_check', argv.check, 'name', { partial: false });
           await guardScope(app, suiteRecord);
           const data = { suite: unwrapSysId(suiteRecord), check: unwrapSysId(check) };
           const table = 'scan_check_suite_check';
