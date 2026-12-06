@@ -32,7 +32,7 @@ test('real CLI prints a not_found as the JSON error on stdout, naming the identi
     const piped = await run(['atf', 'steps', 'nosuchtest']);
     assert.equal(piped.code, 1);
     assert.equal(piped.stderr, '');
-    assert.equal(JSON.parse(piped.stdout).code, 'not_found');
+    assert.deepEqual(JSON.parse(piped.stdout), { ok: false, error: 'ATF test not found: nosuchtest', code: 'not_found', hint: 'Check the ATF test exists and you have access to it.' });
     const styled = await run(['flows', 'show', 'nosuchflow', '--format', 'styled']);
     assert.equal(styled.code, 1);
     assert.equal(styled.stdout, '');
