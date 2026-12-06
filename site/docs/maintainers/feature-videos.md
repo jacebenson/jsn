@@ -57,7 +57,7 @@ substitute a proportional face or a different mono face.
 | Body text | `#F0F6EB` |
 | Muted text | `#A8BFAE` |
 | Accent (lime) | `#D6EE9C` |
-| Rule | `#2E4657` (46, 72, 57) |
+| Rule | `#2E4657` |
 
 The lime accent is for a single emphasis per frame — a cursor block, a changed
 value. It is not a background and not a body colour. Keep every frame on this
