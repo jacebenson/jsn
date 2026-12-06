@@ -19,7 +19,7 @@ import { createFlowFromManifest, updateFlowFromManifest, readCurrentUpdateSet, r
 import { alignUpdateSetCapture } from '../context.js';
 import { assertMutationScope, assertMutationRecordScope } from '../intended-context.js';
 import { EXCLUDED_TRIGGER_TYPES, SUPPORTED_TRIGGER_TYPES, readTriggerCatalog, readTriggerInputDefinitions } from '../flow-triggers.js';
-import { listFlowTriggers, readFlowTrigger, createFlowTrigger, publishFlowTrigger } from '../flow-trigger-templates.js';
+import { listFlowTriggers, readFlowTrigger, resolveFlowTriggerId, createFlowTrigger, publishFlowTrigger } from '../flow-trigger-templates.js';
 import { testFlow } from '../flow-test.js';
 import { releaseOwnFlowSafeEdit } from '../flow-safe-edit.js';
 import { AppError, CodeAPI, CodeForbidden, errUsage, errUsageHint } from '../errors.js';
@@ -765,7 +765,7 @@ export function flowsCmd(wrap) {
                 .option('type', { type: 'string', default: 'record_create', describe: 'Base trigger type (record_create, record_update, record_create_or_update)' })
                 .option('table', { type: 'string', describe: 'Target table name (used when --publish is set)' })
                 .option('condition', { type: 'string', default: '', describe: 'Encoded query condition' })
-                .option('scope', { type: 'string', default: 'global', describe: 'Application scope' })
+                .option('scope', { type: 'string', describe: 'Application scope (default: global)' })
                 .option('publish', { type: 'boolean', default: false, describe: 'Publish immediately after creation' }),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();
@@ -783,6 +783,8 @@ export function flowsCmd(wrap) {
                     publish: argv.publish,
                   };
                 }
+                // An explicit --scope is the transaction scope the guard proved; a manifest or the Global default is checked here.
+                if (argv.data || dataFile || argv.scope === undefined) assertMutationScope(app.mutationContext, manifest.scope || 'global', 'Trigger manifest');
                 const trigger = await createFlowTrigger(app.sdk, app.getEffectiveInstance(), manifest);
                 app.ok({ trigger }, {
                   summary: `${trigger.state === 'published' ? 'Created and published' : 'Created draft'} trigger "${trigger.name}" (${trigger.id})`,
@@ -798,7 +800,9 @@ export function flowsCmd(wrap) {
                 .option('condition', { type: 'string', describe: 'Encoded query condition' }),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();
-                const trigger = await publishFlowTrigger(app.sdk, app.getEffectiveInstance(), argv.identifier, {
+                const id = await resolveFlowTriggerId(app.sdk, argv.identifier);
+                await assertMutationRecordScope(app, 'sys_hub_trigger_template', id);
+                const trigger = await publishFlowTrigger(app.sdk, app.getEffectiveInstance(), id, {
                   table: argv.table,
                   condition: argv.condition,
                 });
@@ -822,8 +826,7 @@ export function flowsCmd(wrap) {
                 .option('scope', { type: 'string', describe: 'Application scope sys_id or global (used when manifest.scope is omitted)' })
                 .epilogue('Subflow manifests forbid `trigger` (hard error if present) and support optional `inputs` / `outputs`\n'
                   + 'arrays (each entry needs `name`), `assign subflow outputs` actions (`values: {...}`), and\n'
-                  + '`{{subflow.<inputName>}}` input pills.\n'
-                  + 'Customization write: requires --expect-scope and --expect-update-set.'),
+                  + '`{{subflow.<inputName>}}` input pills.'),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();
                 const dataFile = argv.dataFile ?? argv['data-file'];

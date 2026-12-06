@@ -1,5 +1,9 @@
 import fs from 'node:fs';
 import { listPlaybooks, showPlaybook, createPlaybook, searchPlaybookActivities } from '../playbooks.js';
+import { declareCapabilities } from '../capabilities.js';
+import { assertMutationScope } from '../intended-context.js';
+
+declareCapabilities('playbooks', { queryTable: 'sys_pd_process_definition', transactionScopeOption: 'scope', mutationSubcommands: ['create'] });
 
 export function playbooksCmd(wrap) {
   return {
@@ -46,7 +50,7 @@ export function playbooksCmd(wrap) {
           .option('description', { type: 'string', default: '', describe: 'Playbook description' })
           .option('table', { type: 'string', describe: 'Parent table for record_driven execution' })
           .option('execution-type', { type: 'string', describe: 'Execution type (record_driven or standalone)' })
-          .option('scope', { type: 'string', default: 'global', describe: 'Application scope' }),
+          .option('scope', { type: 'string', describe: 'Application scope (default: global)' }),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
           const dataFile = argv.dataFile ?? argv['data-file'];
@@ -59,6 +63,8 @@ export function playbooksCmd(wrap) {
                 executionType: argv.executionType ?? argv['execution-type'],
                 scope: argv.scope,
               };
+          // An explicit --scope is the transaction scope the guard proved; a manifest or the Global default is checked here.
+          if (argv.data || dataFile || argv.scope === undefined) assertMutationScope(app.mutationContext, manifest.scope || 'global', 'Playbook manifest');
           const created = await createPlaybook(app.sdk, app.getEffectiveInstance(), manifest);
           const p = created.process;
           app.ok(created, {
