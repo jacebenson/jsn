@@ -166,7 +166,7 @@ describe('#794 logs list --since and timeout hint', () => {
     assert.equal(logSinceClause(undefined), '');
     assert.equal(logSinceClause('30m'), 'sys_created_onRELATIVEGE@minute@ago@30');
     assert.equal(logSinceClause('2h'), 'sys_created_onRELATIVEGE@hour@ago@2');
-    assert.equal(logSinceClause('7d'), 'sys_created_onRELATIVEGE@day@ago@7');
+    assert.equal(logSinceClause('7d'), 'sys_created_onRELATIVEGE@dayofweek@ago@7');
     assert.equal(logSinceClause('2026-11-29'), 'sys_created_on>=2026-11-29');
     assert.equal(logSinceClause('2026-11-29T10:30:00'), 'sys_created_on>=2026-11-29 10:30:00');
     for (const bad of ['', '0m', '-5m', '30s', 'yesterday', '2026-11-29^OR1=1']) {
