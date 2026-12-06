@@ -287,7 +287,7 @@ export function errNotJSON(status, body, context = {}) {
   if (/hibernat/i.test(body)) {
     return new AppError(CodeAPI, `${page}: it is hibernating.`, `Wake it at https://developer.servicenow.com; it takes a few minutes.${next}`, status);
   }
-  const title = /<title[^>]*>([^<]*)</i.exec(body)?.[1].replace(/\s+/g, ' ').trim().slice(0, 80);
+  const title = /<title[^>]*>([^<]*)</i.exec(body)?.[1].replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 80);
   return new AppError(CodeAPI, `${page}${title ? `: "${title}"` : ''}.`,
     `The instance is asleep, signed out, or behind a proxy or sign-in page. Open it in a browser to see which; if it asks you to sign in, run jsn auth login.${next}`, status);
 }

@@ -489,6 +489,16 @@ test('an unreadable installed record yields unverified, not success', async () =
   assert.equal(verification.reason, 'readback_unavailable');
 });
 
+test('an unreadable 2xx readback after a reported success is unverified, not a re-run', async () => {
+  const f = fixture();
+  f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '' });
+  const get = f.sdk.get;
+  f.sdk.get = async (table, id) => { if (table === 'sys_store_app') throw errNotJSON(200, '<html><head><title>Sign in</title></head></html>'); return get(table, id); };
+  const verification = await verifyInstalledVersion(f.sdk, { sys_id: APP }, '2.0.0', { attempts: 2, intervalMs: 0 });
+  assert.equal(verification.verified, null);
+  assert.equal(verification.reason, 'readback_unavailable');
+});
+
 test('an expired wait retains the tracker and does not cancel or resubmit', async () => {
   const f = fixture({ progress: [{ percent_complete: 40, status: '1', status_label: 'Running' }] });
   let clock = 0;

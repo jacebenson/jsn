@@ -574,7 +574,8 @@ export async function verifyInstalledVersion(sdk, { sys_id: sysId }, expectedVer
       record = await sdk.get('sys_store_app', sysId);
       readable = true;
     } catch (error) {
-      if (error?.status !== 403 && error?.status !== 404) throw error;
+      // An unreadable 2xx after a reported success is unverified, not a reason to re-run the install.
+      if (error?.status !== 403 && error?.status !== 404 && !(error?.status >= 200 && error?.status < 300)) throw error;
       readable = false;
       record = null;
     }
