@@ -95,6 +95,13 @@ try {
     { name: 'operator typo read', args: ['records', 'list', '--table', 'incident', '--query', 'nameSTARTWITHfixture', '--no-count'], rejected: true, zeroWrites: true },
     { name: 'ampersand join read', args: ['records', 'list', '--table', 'incident', '--query', 'name=fixture&active=true', '--no-count'], rejected: true, zeroWrites: true },
     { name: 'ampersand join delete mutation', args: ['records', 'delete-many', '--table', 'incident', '--query', 'name=fixture&active=true', '--yes', '--expect-count', '1', '--limit', '1'], rejected: true, zeroWrites: true },
+    // Spellings the instance ignores, so every row would match: refused with the spelling it reads.
+    ...[['nameNOTINfixture', 'nameNOT INfixture'], ['nameNOTLIKEfixture', 'nameNOT LIKEfixture'], ['name=fixture^orderbyname', 'ORDERBYDESCfield, in capitals'], ['name=fixture^OrderByDescname', 'ORDERBYDESCfield, in capitals'],
+      ['name=fixture AND active=true', 'name=fixture^active=true', true], ['name=fixture or active=true', 'name=fixture^ORactive=true', true]].flatMap(([query, hint, schema]) => [
+      { name: `ignored spelling read ${query}`, args: ['records', 'list', '--table', 'incident', '--query', query, '--no-count'], rejected: true, zeroWrites: true, local: !schema, recordFree: true, hint },
+      { name: `ignored spelling bulk mutation ${query}`, args: ['records', 'bulk', '--table', 'incident', '--query', query, '-f', 'short_description=changed', '--execute', '--force'], rejected: true, zeroWrites: true, local: !schema, recordFree: true, hint },
+    ]),
+    { name: 'AND and or inside a searched value read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKESalt AND pepper or vinegar', '--no-count'], rejected: false, zeroWrites: true },
     { name: 'unknown later OR/NQ term bulk mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'nameSTARTSWITHfixture^ORbogus=1^NQactive=true', '-f', 'short_description=changed', '--execute', '--force', '--limit', '1'], rejected: true, zeroWrites: true },
     { name: 'unknown field update set move', args: ['updatesets', 'move', '--from', id('6'), '--to', id('7'), '--query', 'target_nmae=FooUtils', '--expect-count', '1', '--yes'], rejected: true, zeroWrites: true },
     ...[['actions', 'test'], ['actions', 'delete'], ['scan', 'checks', 'deactivate'], ['scan', 'suites', 'delete']].map(verb => ({
@@ -115,11 +122,12 @@ try {
     catch (error) { result = error; }
     const calls = requests.slice(before);
     if (item.local) assert.deepEqual(calls, [], item.name + ': syntax must fail before identity/schema/count/context traffic');
+    if (item.recordFree) assert.deepEqual(calls.filter(call => /\/(table|stats)\/incident$/.test(call.path)), [], item.name + ': refused before any record read');
     const writes = calls.filter(call => !['GET', 'HEAD'].includes(call.method) && call.path !== '/angular.do');
     if (item.expectedWrites !== undefined) assert.equal(writes.length, item.expectedWrites, item.name);
     if (item.name === 'valid terminal EQ deletion') assert.equal(rows.length, 0, 'valid terminal EQ must reach and complete its intended fixture deletion');
     let data; try { data = JSON.parse(result.stdout); } catch { data = null; }
-    observed.push({ name: item.name, exit: result.code, expectedRejected: item.rejected, writeCount: writes.length,
+    observed.push({ name: item.name, exit: result.code, expectedRejected: item.rejected, writeCount: writes.length, hint: item.hint,
       responseCode: data?.code || null, responseMessage: data?.message || data?.error?.message || null,
       queryValidation: data?.query_validation || data?.error?.query_validation || null,
       stderr: result.stderr || '',
@@ -136,6 +144,7 @@ try {
     assert.ok(item.queryValidation, item.name + ': structured validation must render');
     if (item.queryValidation.query.trim()) assert.ok(item.queryValidation.diagnostics.some(d => d.term), item.name + ': failing term');
     else assert.ok(item.queryValidation.diagnostics.some(d => d.code === 'empty_filter'));
+    if (item.hint) assert.ok(item.queryValidation.diagnostics.some(d => d.hint?.includes(item.hint)), `${item.name}: names ${item.hint}`);
   }
   assert.ok(observed.every(item => item.passed), 'Public CLI query-safety acceptance failed. See per-case observations.');
   const ambiguousQuery = 'caller_id.nameINTERNAL.foo=x';

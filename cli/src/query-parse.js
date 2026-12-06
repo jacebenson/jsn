@@ -8,9 +8,11 @@
 // unsupported, never invalid — the platform may accept it.
 
 const SYMBOLIC = ['>=', '<=', '!=', '=', '>', '<'];
-const WORD = ['ISNOTEMPTY', 'INSTANCEOF', 'STARTSWITH', 'ENDSWITH', 'NOTLIKE',
-  'NOT LIKE', 'NOT IN', 'BETWEEN', 'NSAMEAS', 'SAMEAS', 'ISEMPTY', 'NOTIN', 'LIKE', 'IN'];
+const WORD = ['ISNOTEMPTY', 'INSTANCEOF', 'STARTSWITH', 'ENDSWITH',
+  'NOT LIKE', 'NOT IN', 'BETWEEN', 'NSAMEAS', 'SAMEAS', 'ISEMPTY', 'LIKE', 'IN'];
 const CANONICAL = new Set([...SYMBOLIC, ...WORD]);
+// Spellings the platform does not know: it drops the condition, so every row matches.
+const IGNORED = { NOTLIKE: 'NOT LIKE', NOTIN: 'NOT IN' };
 const NO_VALUE = new Set(['ISEMPTY', 'ISNOTEMPTY']);
 const CONNECTOR = /^(OR(?!DERBY)|NQ|EQ|AND)/;
 
@@ -83,7 +85,7 @@ function findOperator(clause) {
   }
   let word = -1;
   let wordOp = '';
-  for (const op of WORD) {
+  for (const op of [...WORD, ...Object.keys(IGNORED)]) {
     for (let i = 1; i + op.length <= clause.length; i++) {
       const token = clause.slice(i, i + op.length);
       if (token !== op) continue; // canonical uppercase only: `caller_in` stays a field
@@ -119,15 +121,16 @@ export function parseEncodedQuery(query) {
     let connector = '';
 
     // Directives are checked before connector stripping: ORDERBY starts with OR.
-    if (/^ORDERBYDESC/i.test(clause) || /^ORDERBY/i.test(clause)) {
-      const match = clause.match(/^ORDERBY(?:DESC)?([a-z0-9_]+(?:\.[a-z0-9_]+)*)$/i);
+    // The platform ignores the sort unless ORDERBY and DESC are in capitals.
+    if (/^ORDERBY/i.test(clause)) {
+      const match = clause.match(/^ORDERBY(DESC)?([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*)$/);
       if (match) {
-        terms.push({ kind: 'directive', raw: rawClause, connector, directive: /^ORDERBYDESC/i.test(clause) ? 'ORDERBYDESC' : 'ORDERBY', field: match[1] });
+        terms.push({ kind: 'directive', raw: rawClause, connector, directive: match[1] ? 'ORDERBYDESC' : 'ORDERBY', field: match[2] });
         continue;
       }
       diagnostics.push({ code: 'malformed_directive', severity: 'error', term: rawClause,
         message: `"${rawClause}" is not a valid ORDERBY directive.`,
-        hint: 'Use ORDERBYfield or ORDERBYDESCfield.' });
+        hint: 'Use ORDERBYfield or ORDERBYDESCfield, in capitals.' });
       continue;
     }
 
@@ -175,6 +178,13 @@ export function parseEncodedQuery(query) {
       diagnostics.push({ code: 'invalid_field_syntax', severity: 'error', term: rawClause,
         message: `"${field}" is not a valid field path.`,
         hint: 'Field paths contain letters, numbers, underscores and dots (for reference walks).' });
+      continue;
+    }
+    if (IGNORED[found.operator]) {
+      terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'invalid_operator', field, operator: found.operator });
+      diagnostics.push({ code: 'invalid_operator', severity: 'error', term: rawClause, field,
+        message: `"${rawClause}" uses ${found.operator}, which ServiceNow ignores, so the condition would match every row.`,
+        hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${clause.slice(0, found.index)}${IGNORED[found.operator]}${clause.slice(found.index + found.operator.length)}.` });
       continue;
     }
     if (!NO_VALUE.has(found.operator) && found.value === '') {
