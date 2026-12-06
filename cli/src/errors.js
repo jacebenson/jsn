@@ -292,6 +292,13 @@ export function errNotJSON(status, body, context = {}) {
     `The instance is asleep, signed out, or behind a proxy or sign-in page. Open it in a browser to see which; if it asks you to sign in, run jsn auth login.${next}`, status);
 }
 
+// The Table API answers a create or update with the record. None back (an
+// empty 2xx, or a 202 from a busy session) means the write is unconfirmed.
+export function errNoRecord(what) {
+  return new AppError(CodeEmptyResult, `The instance sent back no record for ${what}.`,
+    'It may not have run: a busy session can answer HTTP 202 with no body and skip the request. Check the record before re-running.');
+}
+
 export function errAmbiguous(resource, matches) {
   return new AppError(
     CodeAmbiguous,

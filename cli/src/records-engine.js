@@ -1,7 +1,7 @@
 // In-process CRUD transport shared by generic and specialized commands.
 // Policy (confirmation, scope, payload and output shape) stays with callers.
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
-import { errUsage } from './errors.js';
+import { errNoRecord, errUsage } from './errors.js';
 import { tableReadParams } from './table-read-params.js';
 
 export function displayValue(mode, fallback = 'all') {
@@ -49,8 +49,12 @@ export function getRecord(sdk, options) {
   return resolveRecord(sdk, { ...options, displayValue: displayValue(options.displayValues, options.displayValue || 'all') });
 }
 
-export function createRecord(sdk, { table, data }) {
-  return sdk.create(table, data);
+// These print the record the write sent back, so no record back is an error. A caller
+// that judges a write by reading it back calls sdk.create/update directly and gets null.
+export async function createRecord(sdk, { table, data }) {
+  const record = await sdk.create(table, data);
+  if (!record) throw errNoRecord(`the create on ${table}`);
+  return record;
 }
 
 function mutationId(record) {
@@ -61,7 +65,10 @@ function mutationId(record) {
 
 export async function updateRecord(sdk, { table, data, record, ...lookup }) {
   const resolved = record || await getRecord(sdk, { table, ...lookup });
-  return sdk.update(table, mutationId(resolved), data);
+  const id = mutationId(resolved);
+  const updated = await sdk.update(table, id, data);
+  if (!updated) throw errNoRecord(`the update of ${table} ${id}`);
+  return updated;
 }
 
 export async function deleteRecord(sdk, { table, record, ...lookup }) {
