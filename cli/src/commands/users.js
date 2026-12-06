@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, quoteShellArg, buildRerunCommand, confirmDelete } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, quoteShellArg, buildRerunCommand, confirmDelete, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
@@ -158,6 +158,8 @@ export function usersCmd(wrap) {
               throw new Error('user_name is required (use --username or --data)');
             }
             const record = await app.sdk.create('sys_user', recordData);
+            const sysId = getStringField(record, 'sys_id');
+            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysId, recordData, record), { action: 'create', table: 'sys_user', sysId });
             app.ok(record, {
               summary: `Created user ${getStringField(record, 'user_name')}`,
               breadcrumbs: [
@@ -179,6 +181,7 @@ export function usersCmd(wrap) {
             const recordData = buildRecordPayload(argv);
             const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User' });
             const updated = await app.sdk.update('sys_user', sysID, recordData);
+            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID });
             app.ok(updated, {
               summary: `Updated user ${id}`,
               breadcrumbs: [

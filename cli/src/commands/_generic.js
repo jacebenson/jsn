@@ -4,7 +4,7 @@ import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
 import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
@@ -138,6 +138,8 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
   const insertRecord = async (argv, app, recordData) => {
     const record = await createRecord(app.sdk, { table, data: recordData });
     invalidateAfterMutation(app, table);
+    const sysId = getStringField(record, 'sys_id');
+    reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', table, sysId });
     app.ok(record, {
       summary: `Created ${singular}`,
       breadcrumbs: [
@@ -337,6 +339,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             if (opts.update) return opts.update(argv, app, recordData, record);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
+            reportNotPersisted(await verifyWriteBack(app, table, sysID, recordData, updated), { action: 'update', table, sysId: sysID });
             app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });
           }),
         })
