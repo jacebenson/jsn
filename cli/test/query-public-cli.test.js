@@ -96,12 +96,14 @@ try {
     { name: 'ampersand join read', args: ['records', 'list', '--table', 'incident', '--query', 'name=fixture&active=true', '--no-count'], rejected: true, zeroWrites: true },
     { name: 'ampersand join delete mutation', args: ['records', 'delete-many', '--table', 'incident', '--query', 'name=fixture&active=true', '--yes', '--expect-count', '1', '--limit', '1'], rejected: true, zeroWrites: true },
     // Spellings the instance ignores, so every row would match: refused with the spelling it reads.
-    ...[['nameNOTINfixture', 'nameNOT INfixture'], ['nameNOTLIKEfixture', 'nameNOT LIKEfixture'], ['name=fixture^orderbyname', 'ORDERBYDESCfield, in capitals'], ['name=fixture^OrderByDescname', 'ORDERBYDESCfield, in capitals'],
+    ...[['nameNOTINfixture', 'nameNOT INfixture'], ['nameNOTLIKEfixture', 'nameNOT LIKEfixture'], ['nameNOTINPRODUCTION', 'nameNOT INPRODUCTION'], ['name=fixture^orderbyname', 'ORDERBYDESCfield, in capitals'], ['name=fixture^OrderByDescname', 'ORDERBYDESCfield, in capitals'],
       ['name=fixture AND active=true', 'name=fixture^active=true', true], ['name=fixture or active=true', 'name=fixture^ORactive=true', true]].flatMap(([query, hint, schema]) => [
       { name: `ignored spelling read ${query}`, args: ['records', 'list', '--table', 'incident', '--query', query, '--no-count'], rejected: true, zeroWrites: true, local: !schema, recordFree: true, hint },
       { name: `ignored spelling bulk mutation ${query}`, args: ['records', 'bulk', '--table', 'incident', '--query', query, '-f', 'short_description=changed', '--execute', '--force'], rejected: true, zeroWrites: true, local: !schema, recordFree: true, hint },
     ]),
     { name: 'AND and or inside a searched value read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKESalt AND pepper or vinegar', '--no-count'], rejected: false, zeroWrites: true },
+    { name: 'or before a searched URL holding & read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKEopen or edit nav_to.do?uri=x.do&name=abc', '--no-count'], rejected: false, zeroWrites: true },
+    { name: 'AND and OR in one clause read', args: ['records', 'list', '--table', 'incident', '--query', 'name=fixture AND active=true OR short_description=x', '--no-count'], rejected: true, zeroWrites: true, recordFree: true, hint: '(a and b) or c needs ^NQ' },
     { name: 'unknown later OR/NQ term bulk mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'nameSTARTSWITHfixture^ORbogus=1^NQactive=true', '-f', 'short_description=changed', '--execute', '--force', '--limit', '1'], rejected: true, zeroWrites: true },
     { name: 'unknown field update set move', args: ['updatesets', 'move', '--from', id('6'), '--to', id('7'), '--query', 'target_nmae=FooUtils', '--expect-count', '1', '--yes'], rejected: true, zeroWrites: true },
     ...[['actions', 'test'], ['actions', 'delete'], ['scan', 'checks', 'deactivate'], ['scan', 'suites', 'delete']].map(verb => ({

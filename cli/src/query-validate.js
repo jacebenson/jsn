@@ -36,14 +36,17 @@ function fieldSuggestions(metadata, table, element) {
 // A URL, assignment or tag before the join (? / = < >), or a join that starts a searched value, is text the caller means to match.
 const JOIN = new RegExp(`(?:\\s*&+\\s*|\\s+((?i:and|or))\\s+)(?=(?:ORDERBY(?:DESC)?([a-z_][a-z0-9_]*)|([a-z_][a-z0-9_]*)(?:\\.[a-z0-9_]+)*(?:${[...CANONICAL_OPERATORS, 'NOTIN', 'NOTLIKE', 'NOTON', 'ON', 'RELATIVE', 'DYNAMIC'].join('|')})))`, 'g');
 function conditionJoin(term, metadata, table) {
-  const value = term.value ?? '', at = value.search(/&|\s(?:and|or)\s/i);
-  if (at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['=', 'ISEMPTY', 'ISNOTEMPTY'].includes(term.operator))) return null;
-  let field = '', joiner = '';
+  const value = term.value ?? '';
+  const text = at => at < 0 || /[?/=<>]/.test(value.slice(0, at)) || (at === 0 && !['=', 'ISEMPTY', 'ISNOTEMPTY'].includes(term.operator));
+  const amp = !text(value.indexOf('&')), words = !text(value.search(/\s(?:and|or)\s/i));
+  if (!amp && !words) return null;
+  let field = '';
+  const joiners = [];
   const corrected = term.raw.replace(JOIN, (found, word, sorted, filtered) => {
-    const name = sorted || filtered; if (!resolveField(metadata, table, name)) return found;
-    field ||= name; joiner ||= word?.toUpperCase() || '&'; return /^or$/i.test(word) && !sorted ? '^OR' : '^';
+    const name = sorted || filtered; if (!(word ? words : amp) || !resolveField(metadata, table, name)) return found;
+    field ||= name; joiners.push(word?.toUpperCase() || '&'); return /^or$/i.test(word) && !sorted ? '^OR' : '^';
   });
-  return field ? { field, joiner, corrected } : null;
+  return field ? { field, joiners, corrected } : null;
 }
 
 // The whole query with each joined clause corrected: a clause on its own would widen what it was narrowing.
@@ -55,7 +58,10 @@ function joinHint(parsed, joined, joiners) {
     at = start + term.raw.length;
   }
   const left = [...joined.values()].some(clause => clause.includes('&'));
-  return `Join conditions with ^${joiners.has('OR') ? ' (^OR for either one)' : ''}${left ? ', not &, and leave out anything that is not a condition on a field of this table' : `: ${query}${parsed.original.slice(at)}`}. To match text that contains ${[...joiners].join(' or ')}, list with the part before it and pick records by sys_id.`;
+  // ^OR binds tighter than ^, so a corrected a AND b OR c would mean a and (b or c).
+  const mixed = joiners.has('AND') && joiners.has('OR');
+  const run = mixed ? ': a^b^ORc means a and (b or c), and (a and b) or c needs ^NQ' : left ? ', not &, and leave out anything that is not a condition on a field of this table' : `: ${query}${parsed.original.slice(at)}`;
+  return `Join conditions with ^${joiners.has('OR') ? ' (^OR for either one)' : ''}${run}. To match text that contains ${[...joiners].join(' or ')}, list with the part before it and pick records by sys_id.`;
 }
 
 function diagnostic(state, term, reason) {
@@ -159,9 +165,10 @@ export async function validateEncodedQuery({ sdk, table, query, identity = {}, r
       const join = conditionJoin(term, metadata, currentTable);
       if (join) {
         state = 'invalid';
-        diagnostics.push({ code: join.joiner === '&' ? 'ampersand_join' : 'and_or_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
-          message: `"${term.raw}" joins conditions with ${join.joiner}, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
-        joined.set(term, join.corrected); joiners.add(join.joiner);
+        const joiner = join.joiners[0];
+        diagnostics.push({ code: joiner === '&' ? 'ampersand_join' : 'and_or_join', severity: 'error', state: 'invalid', term: term.raw, field: join.field,
+          message: `"${term.raw}" joins conditions with ${joiner}, which ServiceNow reads as part of the value, so "${join.field}" would not be used.` });
+        joined.set(term, join.corrected); join.joiners.forEach(item => joiners.add(item));
         continue;
       }
       if (['SAMEAS', 'NSAMEAS', 'INSTANCEOF', 'BETWEEN'].includes(term.operator)) {

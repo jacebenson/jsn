@@ -145,6 +145,16 @@ export function parseEncodedQuery(query) {
       continue;
     }
 
+    // Before the dynamic check: a capital value such as PRODUCTION holds ON.
+    const found = findOperator(clause);
+    if (IGNORED[found?.operator]) {
+      terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'invalid_operator', field: found.field.trim(), operator: found.operator });
+      diagnostics.push({ code: 'invalid_operator', severity: 'error', term: rawClause, field: found.field.trim(),
+        message: `"${rawClause}" uses ${found.operator}, which ServiceNow ignores, so the condition would match every row.`,
+        hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${clause.slice(0, found.index)}${IGNORED[found.operator]}${clause.slice(found.index + found.operator.length)}.` });
+      continue;
+    }
+
     if (/^(?:javascript|js):/i.test(clause) || /(?:javascript|js):/i.test(clause)
       || /^(?:RLQUERY|ENDRLQUERY|GROUPBY|HAVING)/.test(clause)
       || /(?:NOTON|ON|RELATIVE[A-Z]*|DYNAMIC)/.test(clause.split(/[=!<>]/, 1)[0])) {
@@ -155,7 +165,6 @@ export function parseEncodedQuery(query) {
       continue;
     }
 
-    const found = findOperator(clause);
     if (!found) {
       const suggestions = closestOperators(clause);
       terms.push({ kind: 'ambiguous', raw: rawClause, clause, connector, code: 'missing_operator', field: clause });
@@ -178,13 +187,6 @@ export function parseEncodedQuery(query) {
       diagnostics.push({ code: 'invalid_field_syntax', severity: 'error', term: rawClause,
         message: `"${field}" is not a valid field path.`,
         hint: 'Field paths contain letters, numbers, underscores and dots (for reference walks).' });
-      continue;
-    }
-    if (IGNORED[found.operator]) {
-      terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'invalid_operator', field, operator: found.operator });
-      diagnostics.push({ code: 'invalid_operator', severity: 'error', term: rawClause, field,
-        message: `"${rawClause}" uses ${found.operator}, which ServiceNow ignores, so the condition would match every row.`,
-        hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${clause.slice(0, found.index)}${IGNORED[found.operator]}${clause.slice(found.index + found.operator.length)}.` });
       continue;
     }
     if (!NO_VALUE.has(found.operator) && found.value === '') {
