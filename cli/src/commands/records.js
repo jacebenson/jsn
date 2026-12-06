@@ -6,7 +6,8 @@ import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
-import { errAPI, errUsage, errUsageHint } from '../errors.js';
+import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
+import { collectCapabilities } from '../capabilities.js';
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
@@ -178,6 +179,19 @@ function recordLookup(argv, { allowPositional = false } = {}) {
   return { table: argv.table, identifier: sysId ?? argv.identifier,
     identifierField: sysId !== undefined ? 'sys_id' : (argv.identifierField || 'sys_id'),
     displayValues: argv.displayValues, resource: 'Record' };
+}
+
+// The command that owns this table's rows (removeRow in command-families.js), built from the
+// row's raw values so a refused delete offers a path that previews first. '' when none applies.
+async function removeRowHint(app, argv, lookup) {
+  const [name, { removeRow } = {}] = [...collectCapabilities()].find(([, caps]) => caps.removeRow && caps.queryTable === argv.table) || [];
+  if (!name) return '';
+  const only = Object.entries(removeRow.only || {});
+  const row = await getRecord(app.sdk, { ...lookup, displayValues: 'raw', fields: [...removeRow.flags, ...only.map(([field]) => field)] }).catch(() => null);
+  const values = removeRow.flags.map(flag => getStringField(row, flag));
+  if (!values.every(isSysId) || only.some(([field, value]) => getStringField(row, field) !== value)) return '';
+  const cmd = buildRerunCommand(argv, { rerun: [name, removeRow.subcommand, ...removeRow.flags.flatMap((flag, i) => [`--${flag}`, values[i]])] });
+  return `${argv.table} rows have their own command, which previews before it writes:\n  ${cmd}\nShow your user its preview, then run the --yes command it prints once they approve.\n`;
 }
 
 export function recordsCmd(wrap) {
@@ -579,7 +593,10 @@ export function recordsCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const lookup = recordLookup(argv);
-            await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`);
+            await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`).catch(async (error) => {
+              if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
+              throw error;
+            });
             const sysID = await deleteRecord(app.sdk, lookup);
             invalidateAfterMutation(app, argv.table);
             app.ok({ message: 'Record deleted', table: argv.table, sys_id: sysID }, { summary: `Deleted record from ${argv.table}` });
