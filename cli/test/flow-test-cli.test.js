@@ -20,6 +20,8 @@ const scenarios = [
   { name: 'an empty answer', answer: '', message: `Flow test dispatch failed for ${flow}: the test endpoint returned no answer` },
   { name: 'a null result', answer: { result: null }, message: `Flow test dispatch failed for ${flow}: the test endpoint returned no answer` },
   { name: 'an errorMessage beside a flow context', answer: { result: { data: { contextId: context, state: 'error' }, errorMessage: 'Step 2 failed', errorCode: 1 } }, message: `Flow test dispatch failed for ${flow}: Step 2 failed (flow context ${context})` },
+  { name: 'an errorMessage beside a bare context id', answer: { result: { data: context, errorMessage: 'Step 2 failed', errorCode: 1 } }, message: `Flow test dispatch failed for ${flow}: Step 2 failed (flow context ${context})` },
+  { name: 'an errorMessage beside text that is not a sys_id', answer: { result: { data: 'not compiled', errorMessage: 'Step 2 failed', errorCode: 1 } }, message: `Flow test dispatch failed for ${flow}: Step 2 failed` },
 ];
 
 async function runFlowTest(answer) {
