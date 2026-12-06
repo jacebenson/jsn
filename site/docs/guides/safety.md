@@ -6,7 +6,7 @@ How `jsn` prevents accidental writes, enforces scope/update-set context, and gat
 
 ## Read-only profiles
 
-Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_only": true`). Any mutating command against a read-only profile is blocked before making a write request. If `config.json` stops parsing after a hand edit, every `jsn` command exits 2 with the file's path and the parser's position until it is fixed; jsn never reads it as "no profiles" or writes over it.
+Mark a profile as read-only during `jsn setup` (or in `config.json` with `"read_only": true`). Any mutating command against a read-only profile is blocked before making a write request. If `config.json` stops parsing after a hand edit, `jsn` exits 2 with the file's path and the parser's position until it is fixed; jsn never reads it as "no profiles" or writes over it. `--help`, `--version` and `jsn docs` still work because they never use the profiles.
 
 ## Preview before writing
 

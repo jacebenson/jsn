@@ -121,6 +121,21 @@ function applyOut(app, argv) {
   });
 }
 
+// An unreadable config must not make the tool undescribable. Help, version and the
+// documentation reader never need the instance profiles a corrupt file would hold;
+// every other command still stops before dispatch. Docs has no config-writing
+// operation, so none of its handlers can slip past the refusal above.
+function configIndependentInvocation(raw, cliInstance) {
+  if (raw[0] === 'help' || raw.includes('--help') || raw.includes('-h')) return true;
+  try {
+    const { path } = cliInstance._findPath(raw);
+    if (!path.length) return raw.includes('--version') || raw.includes('-V');
+    return path[0]?.name === 'docs';
+  } catch {
+    return false;
+  }
+}
+
 export function buildCLI() {
   let cfg, configError;
   try { cfg = loadConfig(); } catch (err) {
@@ -647,7 +662,9 @@ export function buildCLI() {
 
   cliInstance.rootHelpRenderer = () => {
     const options = cliInstance.parseGlobalOptions(process.argv.slice(2));
-    const config = loadConfig(options);
+    // With a corrupt config the only way to reach root help is the bypass above,
+    // so render the registry against the empty config instead of re-reading it.
+    const config = configError ? app.config : loadConfig(options);
     const registry = visibleCommandRegistry(
       cliInstance.commandRegistry({ summaries: true, shallow: true }), config, options);
     return renderHelp(config, registry, { full: options?.allCommands === true });
@@ -657,8 +674,10 @@ export function buildCLI() {
   // factory has run — generate the mutation guard's path list.
   refreshMutationCommands();
 
-  // A config file that will not parse stops every command, help included, before anything runs on an empty config.
-  if (configError) {
+  // A config file that will not parse stops every command except the surfaces that
+  // never use it: help, version and docs. Normal operations and every config write
+  // still refuse before dispatch, and the file is never read as "no profiles".
+  if (configError && !configIndependentInvocation(process.argv.slice(2), cliInstance)) {
     const requested = resolveRequestedFormat(cliInstance.parseGlobalOptions(process.argv.slice(2)));
     if (requested) app.output.setFormat(requested);
     exitWithError(configError, { app });

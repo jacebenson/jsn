@@ -41,7 +41,7 @@ async function instance(fn) {
 }
 const parseFault = /in JSON at position \d+/;
 
-test('a global config.json that will not parse stops every command, names the file and is never written over', async () => {
+test('a global config.json that will not parse stops operational commands, names the file and is never written over', async () => {
   const f = fixture();
   f.write(f.globalPath, broken);
   const before = fs.readFileSync(f.globalPath);
@@ -53,9 +53,7 @@ test('a global config.json that will not parse stops every command, names the fi
         [['records', 'list', '--table', 'incident', '--json'], {}],
         // The broken file marks prod read-only; an instance from the environment must not slip past that.
         [['records', 'create', '--table', 'incident', '-f', 'short_description=x', '--json'], { SERVICENOW_INSTANCE_URL: url }],
-        // Paths that never reach a handler stop too.
-        [['--help', '--json'], {}],
-        [['--version', '--json'], {}],
+        // A bare discovery request still stops: only help, version and docs bypass.
         [['--json'], {}],
       ]) {
         const result = await run(f, args, env);
@@ -77,6 +75,32 @@ test('a global config.json that will not parse stops every command, names the fi
   } finally { f.cleanup(); }
 });
 
+test('help, version and docs still work against a global config that will not parse, without changing it', async () => {
+  const f = fixture();
+  f.write(f.globalPath, broken);
+  const before = fs.readFileSync(f.globalPath);
+  try {
+    await instance(async (_url, requests) => {
+      for (const args of [['--help'], ['--help', '--json'], ['help', 'docs'], ['--version'], ['--version', '--json'], ['docs', '--help']]) {
+        const result = await run(f, args);
+        assert.equal(result.code, 0, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
+        assert.ok(result.stdout.trim().length, `${args.join(' ')} printed nothing`);
+      }
+      const version = await run(f, ['--version', '--json']);
+      assert.match(version.stdout, /^\d+\.\d+\.\d+/);
+      for (const args of [['docs', 'releases', '--json'], ['docs', '--json'], ['docs', '--format=json']]) {
+        const result = await run(f, args);
+        assert.equal(result.code, 0, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
+        const envelope = JSON.parse(result.stdout);
+        assert.equal(envelope.ok, true);
+      }
+      assert.deepEqual(requests, []);
+    });
+    assert.ok(fs.readFileSync(f.globalPath).equals(before), 'config.json bytes changed');
+    assert.deepEqual(fs.readdirSync(path.dirname(f.globalPath)), ['config.json']);
+  } finally { f.cleanup(); }
+});
+
 test('a project .servicenow/config.json that will not parse stops jsn and names that file', async () => {
   const f = fixture();
   const global = JSON.stringify({ default_profile: 'prod', profiles: { prod: { instance_url: 'https://prod.invalid', auth_method: 'oauth' } } });
@@ -86,10 +110,17 @@ test('a project .servicenow/config.json that will not parse stops jsn and names 
     const result = await run(f, ['auth', 'status', '--json']);
     assert.equal(result.code, 2, result.stdout + result.stderr);
     const envelope = JSON.parse(result.stdout);
-    assert.ok(envelope.error.includes(f.localPath), envelope.error);
+    assert.ok(envelope.error.includes(f.localPath));
     assert.match(envelope.error, parseFault);
+    // Help, version and docs never read either file, so they stay usable.
+    for (const args of [['--help', '--json'], ['--version'], ['docs', 'releases', '--json'], ['docs', '--json']]) {
+      const safe = await run(f, args);
+      assert.equal(safe.code, 0, `${args.join(' ')}: ${safe.stdout}${safe.stderr}`);
+    }
+    assert.equal(JSON.parse((await run(f, ['docs', '--json'])).stdout).ok, true);
     assert.equal(fs.readFileSync(f.globalPath, 'utf8'), global);
     assert.equal(fs.readFileSync(f.localPath, 'utf8'), broken);
+    assert.deepEqual(fs.readdirSync(path.dirname(f.localPath)), ['config.json']);
   } finally { f.cleanup(); }
 });
 
