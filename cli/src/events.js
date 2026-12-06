@@ -139,8 +139,8 @@ export function projectEvent(record = {}) {
 }
 
 /**
- * Seconds between two instance-local wall-clock strings. Both values come from
- * the same instance clock, so the difference is timezone-independent.
+ * Seconds between two display date-times. Both are in the same user's zone, so
+ * the difference does not depend on which zone that is.
  */
 export function secondsBetween(from, to) {
   if (!from || !to) return null;
@@ -306,7 +306,7 @@ export function isQueryableEventName(name) {
 
 /** The three "has process_on passed?" questions, asked on the instance clock. */
 export function backlogQueries(since = BACKLOG_DEFAULT_SINCE) {
-  const window = logSinceClause(since || BACKLOG_DEFAULT_SINCE);
+  const window = logSinceClause(since ?? BACKLOG_DEFAULT_SINCE);
   return {
     window,
     ready: `${window}^state=ready`,
@@ -378,7 +378,7 @@ export const PROCESSOR_JOB_FIELDS = 'sys_id,name,next_action,state,trigger_type,
 export const PROCESSOR_JOB_QUERY = 'scriptLIKEGlideEventManager^ORnameLIKEEvent';
 
 export async function getBacklog(sdk, options = {}) {
-  const since = options.since || BACKLOG_DEFAULT_SINCE;
+  const since = options.since ?? BACKLOG_DEFAULT_SINCE;
   const queries = backlogQueries(since);
   const eventPage = (query, limit = 1) => sdk.list(EVENT_TABLE, {
     sysparm_query: `${query}^ORDERBYprocess_on`,
@@ -456,7 +456,7 @@ export async function getBacklog(sdk, options = {}) {
     // a scheduled job with "Event" in its name is not evidence about a queue.
     .filter(job => job.queues.length > 0);
 
-  const warnings = zoneWarnings([...oldestOverdue, ...nextScheduled], SINCE_UTC);
+  const warnings = zoneWarnings([...oldestOverdue, ...nextScheduled, ...(processorJobs || [])], SINCE_UTC);
   return {
     window: { since, query: queries.window },
     ...(warnings.length ? { warnings } : {}),

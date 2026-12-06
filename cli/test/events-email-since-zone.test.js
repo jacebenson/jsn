@@ -115,7 +115,7 @@ test('email queue --since 30m is thirty minutes, a week is seven days, and a dat
 test('a --since jsn cannot read is refused before any request', t => {
   const run = cli(t);
   for (const command of [['events', 'list'], ['events', 'backlog'], ['email', 'queue']]) {
-    for (const since of ['30x', 'yesterday', '0m', '1mo']) {
+    for (const since of ['30x', 'yesterday', '0m', '1mo', '']) {
       const result = run([...command, '--since', since, '--json']);
       assert.notEqual(result.status, 0, `${command.join(' ')} --since ${since}: ${result.stdout}`);
       assert.match(result.stdout + result.stderr, /--since/);

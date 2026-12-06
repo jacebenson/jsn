@@ -65,7 +65,7 @@ export function eventsCmd(wrap) {
           .epilogue([
             'Joins the event to its registry entry, the script actions and event notifications registered for its name, and any emails sys_email_log ties to it.',
             'The platform records no failure reason for an error event: sysevent has no error column and syslog has no row at its processing time, so jsn says so instead of guessing.',
-            'Timing and node come from the event row (sys_created_on, process_on, processed, claimed_by) in the instance timezone the form shows.',
+            'Timing and node come from the event row (sys_created_on, process_on, processed, claimed_by), in the user\'s time zone as the form shows them.',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
