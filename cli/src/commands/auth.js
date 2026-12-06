@@ -1026,7 +1026,9 @@ export async function showAuthStatus(argv, app) {
               if (runtimeContext.user.user_name !== user.user_name) throw new Error('Context account mismatch');
             } catch { runtimeContext = { verified: false, status: 'unavailable' }; }
           }
-          if (profile.username && profile.username !== user.user_name) {
+          // The same user the customization-write guard expects (SN_USERNAME when it signs in).
+          const signedIn = profile.username && app.auth.signInUsername(instance, authOptions);
+          if (signedIn && signedIn !== user.user_name) {
             verified = false;
             if (runtimeContext) runtimeContext = { verified: false, status: 'account_mismatch' };
             probe = {

@@ -22,6 +22,7 @@ class AuthManager {
   isAuthenticated() { return true; }
   isAuthenticatedFor() { return process.env.FIXTURE_MISSING !== '1'; }
   getLastSeen() { return null; }
+  signInUsername(instance, options) { return options.username; }
   hasLegacyCredentials() { return false; }
   getAuthState() { return { auth_method: 'basic', auth_source: 'fixture', state: process.env.FIXTURE_MISSING === '1' ? 'missing' : 'available' }; }
   async probeCurrentUser(instance, provider) {
