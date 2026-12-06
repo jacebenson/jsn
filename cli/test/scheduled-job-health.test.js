@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readSchedulerHealth, explainScheduledJob, formatSchedulerHealth, formatScheduledJobWhy } from '../src/scheduled-job-health.js';
+import { errAPI, errTimeout } from '../src/errors.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 const id = character => character.repeat(32);
@@ -31,13 +32,18 @@ const job = (over = {}) => ({ sys_id: both(JOB), name: both('Nightly sync'), act
   run_type: both(over.run_type ?? 'daily'), run_start: both('2026-01-01 00:00:00'), conditional: both(over.conditional ?? 'false'), sys_class_name: both('sysauto_script') });
 const node = (system_id, status = 'online') => ({ system_id: both(system_id), status: both(status) });
 
-function fixtureSdk(tables) {
+function fixtureSdk(tables, { cancelReply = '<xml><message text="Transaction cancelled"/></xml>' } = {}) {
   const calls = [];
-  return { calls, async listStrict(table, params) {
-    calls.push({ table, params: Object.fromEntries(params) });
+  const cancels = [];
+  return { calls, cancels, baseURL: 'https://fixture.invalid', async listStrict(table, params, opts = {}) {
+    calls.push({ table, params: Object.fromEntries(params), opts });
     const value = tables[table];
     if (value instanceof Error) throw value;
     return typeof value === 'function' ? value(params) : value ?? [];
+  }, async rawRequest(url, opts) {
+    cancels.push({ url, opts });
+    if (cancelReply instanceof Error) throw cancelReply;
+    return cancelReply;
   } };
 }
 
@@ -83,10 +89,54 @@ test('health reads the nodes and five bounded queries, and flags each class of t
   assert.deepEqual(data.inactive_run_as.items, [{ sys_id: JOB, name: 'Nightly sync', run_as: USER, run_as_name: 'sync.user', run_type: 'daily' }]);
   assert.deepEqual(data.long_running.items, [{ sys_id: id('5'), logged: '2026-11-25 01:00:00', job: 'Big import', response_time_ms: 4000000, system_id: NODE }]);
   assert.equal(data.flagged, 6);
+  assert.ok(!('partial' in data), 'a full read carries no partial mark');
+  assert.equal(sdk.calls.at(-1).opts.timeout, 20000);
+  assert.equal(sdk.cancels.length, 0);
   const text = formatSchedulerHealth(data);
   assert.match(text, /1 of 2 node\(s\) online/);
+  assert.match(text, /^6 flagged\./m);
   assert.match(text, /Pinned to a dead node \(2\)[\s\S]*Pinned job +gone\.example\.com:dev009 \(missing\)/);
   assert.match(text, /Running as an inactive user \(1\)[\s\S]*Nightly sync +sync\.user/);
+});
+
+test('health keeps the five finished checks when the long-run scan times out, and cancels the scan on the instance', async () => {
+  const sdk = fixtureSdk(healthWorld({ syslog_transaction: errTimeout(20000) }));
+  const data = await readSchedulerHealth(sdk, { now: NOW });
+  assert.deepEqual(sdk.calls.map(call => call.table), ['sys_cluster_state', 'sys_trigger', 'sys_trigger', 'sys_trigger', 'sysauto_script', 'syslog_transaction']);
+  assert.deepEqual(sdk.cancels.map(cancel => [cancel.url, cancel.opts.stateful]), [['https://fixture.invalid/cancel_my_transaction.do?sysparm_output=xml', true]]);
+  assert.equal(data.partial, true);
+  assert.deepEqual([data.nodes.length, data.overdue.items.length, data.erroring.items.length, data.dead_node.items.length, data.inactive_run_as.items.length], [2, 1, 1, 2, 1]);
+  assert.equal(data.long_running.items, null, 'a timed-out check has no items, so it cannot read as none found');
+  assert.equal(data.long_running.not_read, 'Timed out: syslog_transaction gave no answer in 20s, so runs over an hour are unknown. Cancel sent to the instance: sent (Transaction cancelled). Pass --timeout <seconds> to wait longer.');
+  assert.equal(data.flagged, 5);
+  const text = formatSchedulerHealth(data);
+  assert.match(text, /Scheduler runs over an hour, last 7 days \(not read\)\n {4}Timed out: syslog_transaction gave no answer in 20s/);
+  assert.match(text, /^5 flagged in the checks that finished; runs over an hour were not read\./m);
+
+  // Nothing else flagged still never reads as a clean bill of health.
+  const quiet = await readSchedulerHealth(fixtureSdk({ sys_cluster_state: [node(NODE)], syslog_transaction: errTimeout(20000) }), { now: NOW });
+  assert.equal(quiet.flagged, 0);
+  assert.doesNotMatch(formatSchedulerHealth(quiet), /^Nothing flagged\.$/m);
+  assert.match(formatSchedulerHealth(quiet), /^Nothing flagged in the checks that finished; runs over an hour were not read\.$/m);
+});
+
+test('health keeps the five finished checks whatever the cancel gets back: no message, an HTTP error, no answer in 10s, a cut reply', async () => {
+  for (const [cancelReply, outcome] of [['<xml/>', 'sent'], [errAPI(500, 'boom'), 'failed (HTTP 500)'], [errTimeout(10000), 'failed (The instance did not answer within 10s.)'], [new TypeError('terminated'), 'failed (terminated)']]) {
+    const sdk = fixtureSdk(healthWorld({ syslog_transaction: errTimeout(20000) }), { cancelReply });
+    const data = await readSchedulerHealth(sdk, { now: NOW });
+    assert.equal(sdk.cancels[0].opts.timeout, 10000);
+    assert.equal(data.partial, true);
+    assert.equal(data.flagged, 5);
+    assert.equal(data.long_running.not_read, `Timed out: syslog_transaction gave no answer in 20s, so runs over an hour are unknown. Cancel sent to the instance: ${outcome}. Pass --timeout <seconds> to wait longer.`);
+  }
+});
+
+test('health waits 20s for the long-run scan by default, and the budget it is given otherwise, shorter or longer', async () => {
+  for (const [scanTimeout, expected] of [[undefined, 20000], [5000, 5000], [120000, 120000]]) {
+    const sdk = fixtureSdk(healthWorld());
+    await readSchedulerHealth(sdk, { now: NOW, scanTimeout });
+    assert.deepEqual(sdk.calls.map(call => call.opts.timeout), [undefined, undefined, undefined, undefined, undefined, expected]);
+  }
 });
 
 test('health drops a dead-node row the server returned for a node group or a live node', async () => {
@@ -239,12 +289,15 @@ test('why rejects bad input without a request, and never trusts mismatched rows'
   await assert.rejects(explainScheduledJob(fixtureSdk(whyWorld({ sys_trigger: Object.assign(new Error('Forbidden'), { status: 403 }) })), JOB, { now: NOW }), /Forbidden/);
 });
 
-test('real CLI: read-only profile, JSON, --get, styled output, strict validation, GET only', async () => {
+// The real CLI against a loopback instance; `stall(url)` true leaves that request unanswered, and `cancel(res)` answers the cancel.
+const cancelled = res => { res.setHeader('Content-Type', 'text/xml'); res.end('<xml><message text="Transaction cancelled"/></xml>'); };
+async function fixtureCli(tables, { stall = () => false, cancel = cancelled } = {}) {
   const calls = [];
-  const tables = healthWorld();
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
     calls.push({ method: req.method, pathname: url.pathname });
+    if (stall(url)) return;
+    if (url.pathname === '/cancel_my_transaction.do') { cancel(res); return; }
     res.setHeader('Content-Type', 'application/json');
     const table = url.pathname.startsWith('/api/now/table/') && url.pathname.split('/').pop();
     if (!table) { res.end(JSON.stringify({ result: [] })); return; }
@@ -258,6 +311,16 @@ test('real CLI: read-only profile, JSON, --get, styled output, strict validation
   const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
   const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
   const run = args => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, 'scheduledjobs', ...args], { env, cwd: dir, timeout: 20000 });
+  const close = async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  return { calls, run, close };
+}
+
+test('real CLI: read-only profile, JSON, --get, styled output, strict validation, GET only', async () => {
+  const { calls, run, close } = await fixtureCli(healthWorld());
   try {
     const envelope = JSON.parse((await run(['health', '--json'])).stdout);
     assert.equal(envelope.ok, true);
@@ -281,9 +344,53 @@ test('real CLI: read-only profile, JSON, --get, styled output, strict validation
     assert.match((await run(['health', '--help'])).stdout, /never runs, recovers or changes a job/);
     assert.match((await run(['why', '--help'])).stdout, /never runs, recovers or changes a job/);
     assert.ok(tableCalls().length && tableCalls().every(call => call.method === 'GET'));
+    assert.ok(!calls.some(call => call.pathname === '/cancel_my_transaction.do'), 'nothing to cancel when every read answers');
   } finally {
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-    fs.rmSync(dir, { recursive: true, force: true });
+    await close();
+  }
+});
+
+test('real CLI: a stalled syslog_transaction scan leaves five checks reported, the sixth named as timed out, and exit 1', async () => {
+  const { calls, run, close } = await fixtureCli(healthWorld(), { stall: url => url.pathname === '/api/now/table/syslog_transaction' });
+  // A partial answer exits 1, so execFile rejects with the output attached.
+  const partial = args => run(args).then(() => assert.fail('a partial health read must exit non-zero'), error => { assert.equal(error.code, 1); return error.stdout; });
+  try {
+    const envelope = JSON.parse(await partial(['health', '--json', '--timeout', '1']));
+    assert.equal(envelope.ok, true);
+    const data = envelope.data;
+    assert.equal(data.partial, true);
+    assert.deepEqual([data.nodes.length, data.overdue.items.length, data.erroring.items.length, data.dead_node.items.length, data.inactive_run_as.items.length], [2, 1, 1, 2, 1]);
+    assert.equal(data.long_running.items, null);
+    assert.match(data.long_running.not_read, /^Timed out: syslog_transaction gave no answer in 1s, so runs over an hour are unknown\. Cancel sent to the instance: sent \(Transaction cancelled\)\. Pass --timeout <seconds> to wait longer\.$/);
+    assert.equal(data.flagged, 5);
+    assert.match(JSON.parse(await partial(['health', '--get', 'summary', '--timeout', '1'])), /^Scheduler health: 5 flagged \(.*, runs over an hour not read \(timed out\)\)$/);
+    const count = pathname => calls.filter(call => call.pathname === pathname).length;
+    assert.equal(count('/api/now/table/syslog_transaction'), 2, 'one scan a run: the timed-out scan is not retried');
+    assert.equal(count('/cancel_my_transaction.do'), 2, 'one cancel a run');
+    // Sign-in posts to /angular.do aside, the scan and its cancel are GETs.
+    assert.ok(calls.filter(call => call.pathname !== '/angular.do').every(call => call.method === 'GET'));
+    const styled = await partial(['health', '--styled', '--timeout', '1']);
+    assert.match(styled, /Pinned to a dead node \(2\)/);
+    assert.match(styled, /Scheduler runs over an hour, last 7 days \(not read\)\n {4}Timed out/);
+    assert.match(styled, /^5 flagged in the checks that finished; runs over an hour were not read\./m);
+  } finally {
+    await close();
+  }
+});
+
+test('real CLI: a cancel reply cut off after its headers still leaves the five checks reported', async () => {
+  // Headers and part of the body, then the connection drops: the body read fails after the response has arrived.
+  const cut = res => { res.writeHead(200, { 'Content-Type': 'text/xml', 'Content-Length': '200' }); res.write('<xml><message'); setTimeout(() => res.socket.destroy(), 100); };
+  const { run, close } = await fixtureCli(healthWorld(), { stall: url => url.pathname === '/api/now/table/syslog_transaction', cancel: cut });
+  try {
+    const error = await run(['health', '--json', '--timeout', '1']).then(() => assert.fail('a partial health read must exit non-zero'), failure => failure);
+    assert.equal(error.code, 1);
+    const envelope = JSON.parse(error.stdout);
+    assert.equal(envelope.ok, true);
+    assert.equal(envelope.data.partial, true);
+    assert.equal(envelope.data.flagged, 5);
+    assert.match(envelope.data.long_running.not_read, /Cancel sent to the instance: failed \(.+\)\. Pass --timeout/);
+  } finally {
+    await close();
   }
 });
