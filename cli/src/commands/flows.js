@@ -271,7 +271,7 @@ export function flowsCmd(wrap) {
               record: argv.record,
               since: argv.since,
               until: argv.until,
-              query: argv.query || (argv.active ? 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG' : ''),
+              query: [argv.active && 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG', argv.query].filter(Boolean).join('^'),
             });
             const params = new URLSearchParams();
             params.set('sysparm_query', query);

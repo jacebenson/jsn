@@ -125,6 +125,23 @@ test('CLI -q is checked against the table the subcommand reads', t => {
   assert.deepEqual(f.requests().slice(before).map(r => new URL(r.url).pathname), ['/api/now/table/incident']);
 });
 
+test('--query and a filter flag both reach the request, joined with AND; each alone is unchanged', t => {
+  const active = 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG';
+  for (const [table, args, expected] of [
+    ['sc_cat_item', ['catalogitems', 'list', '--category', 'Hardware'], 'category.titleLIKEHardware^ORDERBYname'],
+    ['sc_cat_item', ['catalogitems', 'list', '--query', 'active=true'], 'active=true^ORDERBYname'],
+    ['sc_cat_item', ['catalogitems', 'list', '--category', 'Hardware', '--query', 'active=true'], 'category.titleLIKEHardware^active=true^ORDERBYname'],
+    ['sys_flow_context', ['flows', 'executions', '--active'], `${active}^ORDERBYDESCsys_created_on`],
+    ['sys_flow_context', ['flows', 'executions', '--query', 'nameLIKEa'], 'nameLIKEa^ORDERBYDESCsys_created_on'],
+    ['sys_flow_context', ['flows', 'executions', '--active', '--query', 'nameLIKEa'], `${active}^nameLIKEa^ORDERBYDESCsys_created_on`],
+  ]) {
+    const f = fixture(t);
+    f.run([...args, '--json']);
+    const sent = f.requests().filter(r => new URL(r.url).pathname === `/api/now/table/${table}`);
+    assert.deepEqual(sent.map(r => new URL(r.url).searchParams.get('sysparm_query')), [expected], args.join(' '));
+  }
+});
+
 test('CLI -q without query support fails clearly instead of silently ignoring it', () => {
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/jsn.js', import.meta.url)),
     'version', '-q', 'active=true', '--json'], { encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' } });
