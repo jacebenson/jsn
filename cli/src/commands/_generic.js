@@ -141,7 +141,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     app.ok(record, {
       summary: `Created ${singular}`,
       breadcrumbs: [
-        { action: 'show', cmd: `jsn ${name} show ${getStringField(record, 'name') || getStringField(record, 'sys_id')}`, description: `View the new ${singular}` },
+        { action: 'show', cmd: `jsn ${name} show ${quoteShellArg(getStringField(record, 'name') || getStringField(record, 'sys_id'))}`, description: `View the new ${singular}` },
         ...(typeof opts.createBreadcrumbs === 'function' ? opts.createBreadcrumbs(argv, app) : opts.createBreadcrumbs || []),
       ],
       ...writeWarnings(record),
@@ -155,8 +155,8 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     ];
     if (!readOnly) {
       crumbs.unshift(
-        { action: 'delete', cmd: `jsn ${name} delete ${id}`, description: `Delete this ${singular}` },
-        { action: 'update', cmd: `jsn ${name} update ${id} -f name=value`, description: `Update this ${singular}` }
+        { action: 'delete', cmd: `jsn ${name} delete ${quoteShellArg(id)}`, description: `Delete this ${singular}` },
+        { action: 'update', cmd: `jsn ${name} update ${quoteShellArg(id)} -f name=value`, description: `Update this ${singular}` }
       );
     }
     return crumbs;

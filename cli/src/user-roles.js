@@ -1,5 +1,5 @@
 import { errUsage } from './errors.js';
-import { assertSafeExactMatch } from './helpers.js';
+import { assertSafeExactMatch, quoteShellArg } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 
 const API = '/api/global/user_role_inheritance';
@@ -88,7 +88,7 @@ export function formatUserRoleWhy(data, identifier) {
     lines.push('', role.name);
     const shown = data.role ? role.paths : role.paths.slice(0, 3);
     for (const p of shown) lines.push(`  ${describePath(p)}`);
-    if (shown.length < role.paths.length) lines.push(`  and ${role.paths.length - shown.length} more: jsn users roles ${identifier} --why --role ${role.name}`);
+    if (shown.length < role.paths.length) lines.push(`  and ${role.paths.length - shown.length} more: jsn users roles ${quoteShellArg(identifier)} --why --role ${role.name}`);
   }
   return lines.join('\n');
 }

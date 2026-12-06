@@ -422,13 +422,12 @@ export function flowsCmd(wrap) {
             app.requireInstance();
             if (!argv.record) throw errUsage('--record is required: pass --record <table>:<number|sys_id> (or --record "<table> <number|sys_id>").');
             const rawRecord = Array.isArray(argv.record) ? argv.record : [argv.record];
-            const recordInput = rawRecord.length === 1
-              && typeof rawRecord[0] === 'string'
-              && !/[:\s]/.test(rawRecord[0])
-              && argv._extraPositionals?.length === 1
-              ? [rawRecord[0], argv._extraPositionals[0]]
-              : argv.record;
-            if (argv._extraPositionals?.length && recordInput === argv.record) throw errUsage(`Unexpected argument${argv._extraPositionals.length > 1 ? 's' : ''}: ${argv._extraPositionals.join(' ')}. Quote a flow name that has spaces: "${[argv.identifier, ...argv._extraPositionals].join(' ')}".`);
+            const extra = argv._extraPositionals || [];
+            const bareTable = rawRecord.length === 1 && typeof rawRecord[0] === 'string' && !/[:\s]/.test(rawRecord[0]);
+            const recordInput = bareTable && extra.length === 1 ? [rawRecord[0], extra[0]] : argv.record;
+            // After `--record <table> <id>` the last word is the record id, not part of the flow name.
+            const stray = bareTable ? extra.slice(0, -1) : extra;
+            if (stray.length) throw errUsage(`Unexpected argument${stray.length > 1 ? 's' : ''}: ${stray.join(' ')}. Quote a flow name that has spaces: "${[argv.identifier, ...stray].join(' ')}".`);
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const record = parseRecordArgument(recordInput);

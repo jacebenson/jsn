@@ -46,8 +46,10 @@ test('public executable refuses words a command does not take with zero requests
     [['groups', 'delete', 'Network', 'Team', '--force'], 'Unexpected argument: Team. This command takes <name>, --force. Quote a value that has spaces: "Network Team".', 'Run "jsn groups delete --help" for usage.'],
     [['groups', 'show', 'Network', 'CAB', 'Managers'], 'Unexpected arguments: CAB Managers. This command takes <name>, --essential. Quote a value that has spaces: "Network CAB Managers".', 'Run "jsn groups show --help" for usage.'],
     [['groups', 'get', 'Network', 'Team'], 'Unexpected argument: Team. This command takes <name>, --essential. Quote a value that has spaces: "Network Team".', 'Run "jsn groups show --help" for usage.'],
-    [['incidents', 'list', 'extra', '--limit', '1'], 'Unexpected argument: extra. This command takes --identifier-field, --display-values, --query, --columns, --limit, --offset.', 'Run "jsn incidents list --help" for usage.'],
+    [['incidents', 'list', 'extra', '--limit', '1'], 'Unexpected argument: extra. This command takes --identifier-field, --display-values, --query, --columns, --limit, --offset. Quote any value that has spaces.', 'Run "jsn incidents list --help" for usage.'],
+    [['records', 'inspect', 'incident', 'INC0000060', 'extra'], 'Unexpected argument: extra. This command takes <table>, <identifier>. Quote any value that has spaces.', 'Run "jsn records inspect --help" for usage.'],
     [['flows', 'why', 'Daily', 'sync', '--record', 'incident:INC0000001'], 'Unexpected argument: sync. Quote a flow name that has spaces: "Daily sync".', ''],
+    [['flows', 'why', 'Daily', 'sync', '--record', 'incident', 'INC0000001'], 'Unexpected argument: sync. Quote a flow name that has spaces: "Daily sync".', ''],
   ]) {
     const result = await run(args);
     assert.deepEqual([result.code, result.requests], [2, []], args.join(' '));
@@ -58,6 +60,7 @@ test('public executable refuses words a command does not take with zero requests
   const reaches = async (args, ...expected) => {
     const result = await run(args);
     for (const request of expected) assert.ok(result.code !== 2 && result.requests.some(line => line.includes(request)), `${args.join(' ')} sent ${result.requests.join(' | ')}: ${result.stdout}`);
+    return result;
   };
   await reaches(['groups', 'delete', 'Network Team', '--force'], 'name=Network+Team&', 'DELETE /api/now/table/sys_user_group/');
   await reaches(['groups', 'get', 'Network'], 'name=Network&');
@@ -65,9 +68,12 @@ test('public executable refuses words a command does not take with zero requests
   await reaches(['transactions', 'active'], 'GET /loading_transactions.do');
   await reaches(['scrapi', 'search', 'incident', 'table'], 'GET /api/now/doc/services');
   await reaches(['flows', 'why', 'Daily sync', '--record', 'incident', 'INC0000001'], 'INC0000001');
-  // The create breadcrumb quotes the name, so following it shows the group just made.
-  const created = JSON.parse((await run(['groups', 'create', '--name', 'Network Team', '--verbose'])).stdout);
-  assert.equal(created.breadcrumbs.find(crumb => crumb.action === 'view').cmd, "jsn groups show 'Network Team'");
+  // Breadcrumbs quote names, so following one acts on the record it names.
+  const crumb = async (args, action) => JSON.parse((await run([...args, '--verbose'])).stdout).breadcrumbs.find(item => item.action === action).cmd;
+  assert.equal(await crumb(['groups', 'create', '--name', 'Network Team'], 'view'), "jsn groups show 'Network Team'");
+  assert.equal(await crumb(['includes', 'show', 'My Rule'], 'delete'), "jsn includes delete 'My Rule'");
+  const ticket = (await crumb(['tickets', 'list', '--limit', '1'], 'create')).match(/"[^"]*"|\S+/g).map(word => word.replace(/^"|"$/g, ''));
+  assert.equal(JSON.parse((await reaches(ticket.slice(1), 'POST /api/now/table/task')).stdout).data.short_description, 'New ticket');
   const find = await run(['find', 'delete', 'a', 'group']);
   assert.deepEqual([find.code, find.requests], [0, []]);
   assert.ok(JSON.parse(find.stdout).ok);

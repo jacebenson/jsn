@@ -28,6 +28,7 @@
 
 import { AppError, errAPI, errAmbiguous, errNotFoundHint, errUsage, errUsageHint } from './errors.js';
 import { isSysId, unwrapSysId } from './resolve-record.js';
+import { quoteShellArg } from './helpers.js';
 
 /** Store tab contexts, as named by the App Client. */
 export const STORE_TABS = {
@@ -359,14 +360,14 @@ function assertInstallable(detail, verb, name) {
       `Reported flags: ${flag}. This is the platform's own refusal for this instance; `
       + 'an application can report can_install_or_upgrade=true and still be blocked here '
       + '(for example not_available_for_instance_type on a developer instance). '
-      + `Run jsn store show ${name || '<application>'} to see the reported indicators, entitlement and compatibility fields.`);
+      + `Run jsn store show ${name ? quoteShellArg(name) : '<application>'} to see the reported indicators, entitlement and compatibility fields.`);
   }
   if (detail.can_install_or_upgrade !== undefined && !storeFlag(detail.can_install_or_upgrade)) {
     throw new AppError('store_app_not_installable',
       `The Store client reports ${name || 'this application'} cannot be ${verb === 'install' ? 'installed' : 'updated'} by this account.`,
       'Reported flags: can_install_or_upgrade=false. '
       + 'The platform does not distinguish entitlement, licensing and compatibility as the cause, and jsn does not infer authorization to buy an application or accept commercial terms. '
-      + `Run jsn store show ${name || '<application>'} to see the entitlement and compatibility fields before asking a Store administrator.`);
+      + `Run jsn store show ${name ? quoteShellArg(name) : '<application>'} to see the entitlement and compatibility fields before asking a Store administrator.`);
   }
   return true;
 }

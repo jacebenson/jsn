@@ -41,8 +41,8 @@ You can also retrieve from a configured remote update source (`jsn updatesets re
 
 ## Cross-instance update-set diff
 
-Compare an update set's records against another profile before committing:
+Compare the update sets one profile captured with another profile before committing:
 
 ```bash
-jsn updatesets diff "My Feature" --target prod
+jsn updatesets diff --source dev --target prod
 ```

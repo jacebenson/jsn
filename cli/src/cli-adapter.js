@@ -606,8 +606,10 @@ export class LocalCLI {
     for (const pos of positions) if (pos.required && argv[pos.name] === undefined) return this._fail(`Missing required argument: ${pos.name}`);
     // An unquoted name with spaces arrives as extra words; dropping them acted on another record.
     if (extraPositionals.length && (path.some(commandNode => commandNode.strict) || this.strictCmd && !node.definition.extraPositionals)) {
-      const last = positions.at(-1), takes = this._takes(path);
-      return this._fail(`Unexpected argument${extraPositionals.length > 1 ? 's' : ''}: ${extraPositionals.join(' ')}. This command takes ${takes.length ? takes.join(', ') : 'no arguments'}.${last ? ` Quote a value that has spaces: "${[argv[last.name], ...extraPositionals].join(' ')}".` : ''}`);
+      const takes = this._takes(path);
+      // With one argument the space can only belong to it; with several or none, say so without guessing.
+      const quote = positions.length === 1 ? `Quote a value that has spaces: "${[argv[positions[0].name], ...extraPositionals].join(' ')}".` : 'Quote any value that has spaces.';
+      return this._fail(`Unexpected argument${extraPositionals.length > 1 ? 's' : ''}: ${extraPositionals.join(' ')}. This command takes ${takes.length ? takes.join(', ') : 'no arguments'}. ${quote}`);
     }
     for (const middleware of this.middlewares) await middleware(argv);
     for (const commandNode of path) for (const middleware of commandNode.middlewares) await middleware(argv);
