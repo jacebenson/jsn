@@ -178,6 +178,7 @@ export class OutputWriter {
         try { fs.rmSync(out, { force: true }); } catch (cleanup) { partial = ` A partial file may remain (${cleanup.message}).`; }
       }
       this.writer.write(text);
+      for (const warning of this.heldWarnings || []) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
       this.errorWriter.write(`Error: the result was not saved to ${out} (${error.message}); it is printed in full above.${partial}\n`);
       process.exitCode = 1;
       return;
@@ -373,10 +374,11 @@ export class OutputWriter {
     return this.writeDelimited(data, ',', csvEscape, 'CSV', opts);
   }
 
-  // CSV, TSV and Markdown carry no envelope, so the command's warnings go to stderr, once each; --out lists them itself.
+  // CSV, TSV and Markdown carry no envelope, so the command's warnings go to stderr, once each; --out lists them itself, or prints them with a result it cannot save.
   writeWarnings(data, opts = {}, skip = () => false) {
-    if (this.outFile) return;
-    for (const warning of new Set([...(Array.isArray(data?.warnings) ? data.warnings : []), ...(opts.meta?.warnings || [])])) if (!skip(warning)) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
+    const warnings = [...new Set([...(Array.isArray(data?.warnings) ? data.warnings : []), ...(opts.meta?.warnings || [])])].filter(warning => !skip(warning));
+    if (this.outFile) this.heldWarnings = warnings;
+    else for (const warning of warnings) this.errorWriter.write(`Warning: ${warningText(warning)}\n`);
   }
 
   writeDelimited(data, delimiter, escape, label, opts = {}) {

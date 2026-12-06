@@ -82,9 +82,9 @@ test('an empty list prints a header of the requested or default columns', t => {
   assert.equal(run([], ['records', 'list', '--table', 'incident', '--columns', '*', '--no-count', '--csv']).stdout, '');
 });
 
-test('a terminal --out save and a Markdown JSON block do not repeat a notice', t => {
+test('a terminal --out save and a Markdown JSON block do not repeat a notice, and a failed save keeps its warnings', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-csv-notices-out-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  t.after(() => { process.exitCode = 0; fs.rmSync(directory, { recursive: true, force: true }); });
   const capture = (format, data, opts = {}, file) => {
     let stderr = '';
     const output = new OutputWriter({ format, writer: { isTTY: true, write: () => {} }, errorWriter: { write: text => { stderr += text; } } });
@@ -94,5 +94,7 @@ test('a terminal --out save and a Markdown JSON block do not repeat a notice', t
   };
   const cut = { records: [{ name: 'One' }], pagination: { limit: 1, hasMore: true }, warnings: ['Only the first 1 records are listed; raise --limit for the rest.', 'Other.'] };
   assert.equal(capture('csv', cut, {}, 'cut.csv'), 'CSV pagination: returned 1 records; total unknown; more available.\nWarning: Other.\n');
+  // cut.csv exists now, so this save fails and prints the rows in full; the warnings go with them.
+  assert.match(capture('csv', cut, {}, 'cut.csv'), /^CSV pagination: returned 1 records; total unknown; more available\.\nWarning: Other\.\nError: the result was not saved to /);
   assert.equal(capture('markdown', { name: 'One', warnings: ['In the block.'] }, { meta: { warnings: ['Meta.'] } }), 'Warning: Meta.\n');
 });
