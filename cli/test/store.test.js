@@ -11,7 +11,7 @@ import {
   listApplications, showApplication, operationStatus, waitForOperation, verifyInstalledVersion,
 } from '../src/store.js';
 import { buildCLI } from '../src/cli.js';
-import { errNotFoundHint, renderAppError } from '../src/errors.js';
+import { errNotFoundHint, errNotJSON, renderAppError } from '../src/errors.js';
 import { needsMutationContext } from '../src/mutation-context.js';
 import { refreshMutationCommands } from '../src/mutations.js';
 
@@ -386,6 +386,14 @@ test('a submission without a tracker id is an error and is not retried', async (
   f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '' });
   await assert.rejects(f.run(['install', 'x_demo_app', '--version', '2.0.0', '--force']),
     error => error.code === 'store_tracker_missing' && /do not resubmit/i.test(error.hint));
+  assert.equal(f.dispatches().length, 1);
+});
+
+test('an unreadable dispatch reply leaves the state unknown and is not retried', async () => {
+  const f = fixture({ dispatchError: errNotJSON(200, '<html><head><title>Sign in</title></head></html>') });
+  f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '' });
+  await assert.rejects(f.run(['install', 'x_demo_app', '--version', '2.0.0', '--force']),
+    error => /application state is unknown\. Inspect the application before retrying/.test(error.message) && !/re-run the command/i.test(`${error.message} ${error.hint}`));
   assert.equal(f.dispatches().length, 1);
 });
 

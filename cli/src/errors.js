@@ -281,7 +281,7 @@ export function errAPI(status, msg, context = {}) {
 export function errNotJSON(status, body, context = {}) {
   const next = context.mutation ? ' Confirm whether the write applied before re-running it.' : ' Then re-run the command.';
   if (!HTML_ERROR_PAGE_RE.test(body)) {
-    return new AppError(CodeAPI, `The instance reply is not valid JSON (HTTP ${status}, ${Buffer.byteLength(body)} bytes).`, `The reply was cut short or is not JSON.${next}`, status);
+    return new AppError(CodeAPI, `The instance reply is not valid JSON (HTTP ${status}, ${Buffer.byteLength(body)} bytes).`, `The reply was cut short or is not JSON.${context.mutation ? next : ' Re-run the command.'}`, status);
   }
   const page = `The instance answered with a web page, not JSON (HTTP ${status})`;
   if (/hibernat/i.test(body)) {

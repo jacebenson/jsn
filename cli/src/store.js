@@ -475,7 +475,13 @@ export async function dispatchOperation(sdk, plan) {
   const path = plan.operation === 'update' ? UPDATE_PATH : INSTALL_PATH;
   const params = new URLSearchParams({ app_id: plan.app.sys_id, version: plan.requested_version });
   if (plan.operation === 'install') params.set('load_demo_data', String(Boolean(plan.demo_data)));
-  const response = await sdk.request(`${sdk.baseURL}${path}?${params}`, { method: 'GET', stateful: true });
+  // A GET-shaped write: an unreadable 2xx reply may follow an accepted dispatch, so it is never "re-run".
+  const response = await sdk.request(`${sdk.baseURL}${path}?${params}`, { method: 'GET', stateful: true }).catch(error => {
+    if (error instanceof AppError && error.status >= 200 && error.status < 300) {
+      throw errAPI(200, `The ${plan.operation} request got a reply jsn could not read (${error.message}), so the application state is unknown. Inspect the application before retrying.`);
+    }
+    throw error;
+  });
   const result = response?.result;
   if (!result || typeof result !== 'object') {
     throw errAPI(200, `The ${plan.operation} request returned no result, so the application state is unknown. Inspect the application before retrying.`);
