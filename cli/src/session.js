@@ -62,9 +62,9 @@ export function resolveSession(argv = {}, config, { matchInstance = true } = {})
   const cfg = config || {};
   const profiles = { ...(cfg.profiles || {}) };
   const envProfile = (process.env.JSN_PROFILE || '').trim() || null;
-  // A globally saved profile wins over a project one of the same name, as for --profile below.
+  // Only globally saved profiles are matched by URL, as preferences bind: a project config cannot pick the account.
   const requestedProfile = argv.profile || envProfile
-    || (matchInstance ? profileForInstance(argv.instance, { ...profiles, ...cfg.credentialTrust?.profiles }, cfg.activeProfile || cfg.defaultProfile) : null);
+    || (matchInstance ? profileForInstance(argv.instance, profiles, cfg.credentialTrust?.profiles || profiles, cfg.activeProfile || cfg.defaultProfile) : null);
   // Explicitly selecting a globally saved profile must not select a project
   // shadow with the same name and a different destination.
   if (requestedProfile && cfg.credentialTrust?.profiles[requestedProfile]) {
@@ -134,12 +134,13 @@ export function resolveSession(argv = {}, config, { matchInstance = true } = {})
 
 // --instance alone selects the profile saved for that instance, as --profile
 // would, so its read-only flag, limits and name apply. With none saved, or the
-// active profile already there, the active profile stays.
-function profileForInstance(instance, profiles, active) {
+// active profile (as in effect) already there, the active profile stays.
+function profileForInstance(instance, effective, saved, active) {
   if (!instance) return null;
   const url = normalizeInstanceURL(instance);
-  const names = Object.keys(profiles).filter(name => normalizeInstanceURL(profiles[name]?.instance_url) === url);
-  if (!names.length || names.includes(active)) return null;
+  const at = profile => normalizeInstanceURL(profile?.instance_url) === url;
+  const names = Object.keys(saved).filter(name => at(saved[name]));
+  if (at(effective[active]) || !names.length || names.includes(active)) return null;
   if (names.length > 1) throw errUsageHint(`Several saved profiles use ${url}: ${names.join(', ')}.`, 'Choose one with --profile <name>.');
   return names[0];
 }

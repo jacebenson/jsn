@@ -141,6 +141,17 @@ describe('resolveSession — precedence matrix', () => {
     assert.strictEqual(s.readOnly, true);
   });
 
+  it('--instance keeps an active profile that targets it, and never selects a project-only profile', () => {
+    const cfg = twoProfileCfg();
+    cfg.credentialTrust = { profiles: { dev: { instance_url: DEV }, prod: { instance_url: PROD } } };
+    cfg.profiles.dev = { instance_url: PROD, read_only: true };
+    assert.deepStrictEqual([resolveSession({ instance: PROD }, cfg).profileName, resolveSession({ instance: PROD }, cfg).readOnly], ['dev', true]);
+    const project = twoProfileCfg();
+    project.credentialTrust = { profiles: { dev: project.profiles.dev } };
+    project.profiles.repo = { instance_url: 'https://repo.service-now.com' };
+    assert.strictEqual(resolveSession({ instance: 'https://repo.service-now.com' }, project).profileName, 'dev');
+  });
+
   it('--instance shared by several saved profiles keeps the active one, or asks for --profile', () => {
     const cfg = twoProfileCfg();
     cfg.profiles.devAdmin = { instance_url: DEV };
