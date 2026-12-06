@@ -678,8 +678,11 @@ parameters. `--include-reference-links` omits that default; explicit provider
 parameters from metadata and inspection callers still take precedence. Write
 requests are unchanged. Counted list pagination adds boolean `hasMore`, derived
 from offset, limit and total without another request. Unknown totals omit it.
-CSV and TSV share flat-row projection and stderr-only pagination notices when
-`hasMore` is explicitly true. TSV uses real tab separators and LF record endings;
+CSV and TSV share flat-row projection and stderr-only notices: a pagination line
+when `hasMore` or `has_more` is explicitly true, then each `data.warnings` entry
+once, leaving out the list-cut warning the pagination line repeats. Markdown
+prints the same warnings on stderr. An empty list prints a header row from
+`data.columns`, `sys_id` first; without columns it prints nothing. TSV uses real tab separators and LF record endings;
 backslash, tab, LF and CR inside headers/cells are backslash-escaped in one pass.
 These scalar formats prefer display labels over IDs and collapse null/missing
 cells to empty strings; use JSON for retained structure and metadata.
