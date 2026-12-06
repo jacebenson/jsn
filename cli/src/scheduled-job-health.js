@@ -5,12 +5,14 @@
 // syslog_transaction (scheduler rows, response_time in ms).
 // Nothing here runs, recovers or changes a job.
 
-import { errUsage, errNotFoundHint } from './errors.js';
+import { errUsage, errNotFoundHint, formatTimeout } from './errors.js';
 
 // Node-group template rows: their next_action stays stale by design; per-node children carry `parent`.
 export const NODE_GROUPS = ['ALL NODES', 'ACTIVE NODES', 'PRIMARY NODES'];
 export const OVERDUE_MINUTES = 60;
 export const LONG_RUN_MS = 3600000;
+// syslog_transaction holds hundreds of thousands of rows a week, so its scan waits the wide-scan limit unless --timeout says otherwise.
+export const LONG_SCAN_TIMEOUT = 20000;
 const STARTUP = '9';
 const DISABLED = '2';
 const PAUSED = '-1776';
@@ -48,14 +50,14 @@ const queryable = (value, what) => {
   return value;
 };
 
-async function read(sdk, table, query, fields, limit) {
-  const rows = await sdk.listStrict(table, new URLSearchParams({ sysparm_query: query, sysparm_fields: fields, sysparm_limit: String(limit), sysparm_display_value: 'all' }));
+async function read(sdk, table, query, fields, limit, opts) {
+  const rows = await sdk.listStrict(table, new URLSearchParams({ sysparm_query: query, sysparm_fields: fields, sysparm_limit: String(limit), sysparm_display_value: 'all' }), opts);
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) throw malformed(table);
   return rows;
 }
 
-async function bounded(sdk, table, query, fields, limit, map) {
-  const rows = await read(sdk, table, query, fields, limit + 1);
+async function bounded(sdk, table, query, fields, limit, map, opts) {
+  const rows = await read(sdk, table, query, fields, limit + 1, opts);
   return { items: rows.slice(0, limit).map(map), truncated: rows.length > limit };
 }
 
@@ -83,6 +85,23 @@ function longRun(row) {
   return { sys_id: raw(row, 'sys_id'), logged: raw(row, 'sys_created_on'), job: raw(row, 'url').replace(/^JOB: /, ''), response_time_ms: Number(raw(row, 'response_time')), system_id: raw(row, 'system_id') };
 }
 
+// A timed-out scan is reported as not read (items null, never an empty list) so the five other checks survive it.
+async function readLongRuns(sdk, limit, timeout) {
+  try {
+    return await bounded(sdk, 'syslog_transaction', LONG_QUERY, LONG_FIELDS, limit, longRun, { timeout });
+  } catch (error) {
+    if (!error.timedOut) throw error;
+    // The instance keeps running a query jsn stops waiting for, so cancel it there, in jsn's UI session, as jsn eval does.
+    // rawRequest's 10s covers the reply's body as well, and a failure at any point is reported here, never thrown past the finished checks.
+    const cancel = await sdk.rawRequest(`${sdk.baseURL}/cancel_my_transaction.do?sysparm_output=xml`, { method: 'GET', stateful: true, timeout: 10000 })
+      .then(xml => {
+        const message = /<message text="([^"]*)"/.exec(xml)?.[1]?.trim();
+        return message ? `sent (${message})` : 'sent';
+      }, failure => (failure.status ? `failed (HTTP ${failure.status})` : `failed (${failure.message})`));
+    return { items: null, truncated: false, not_read: `Timed out: syslog_transaction gave no answer in ${formatTimeout(timeout)}, so runs over an hour are unknown. Cancel sent to the instance: ${cancel}. Pass --timeout <seconds> to wait longer.` };
+  }
+}
+
 function nodeStatus(nodes, systemId) {
   return nodes.find(node => node.system_id === systemId)?.status || 'missing';
 }
@@ -92,7 +111,7 @@ function pinnedToDeadNode(item, live) {
   return Boolean(item.system_id) && !NODE_GROUPS.includes(item.system_id) && !live.includes(item.system_id) && !item.parent && item.trigger_type !== STARTUP;
 }
 
-export async function readSchedulerHealth(sdk, { limit = 20, now = Date.now() } = {}) {
+export async function readSchedulerHealth(sdk, { limit = 20, now = Date.now(), scanTimeout = LONG_SCAN_TIMEOUT } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw errUsage('--limit must be an integer from 1 to 500.');
   const nodes = await readNodes(sdk);
   const live = liveNodes(nodes);
@@ -110,10 +129,10 @@ export async function readSchedulerHealth(sdk, { limit = 20, now = Date.now() } 
   dead.items = dead.items.filter(item => pinnedToDeadNode(item, live));
   const runAs = await bounded(sdk, 'sysauto_script', 'active=true^run_as.active=false^ORDERBYname', JOB_FIELDS, limit,
     row => ({ sys_id: raw(row, 'sys_id'), name: raw(row, 'name'), run_as: raw(row, 'run_as'), run_as_name: display(row, 'run_as'), run_type: raw(row, 'run_type') }));
-  const long = await bounded(sdk, 'syslog_transaction', LONG_QUERY, LONG_FIELDS, limit, longRun);
+  const long = await readLongRuns(sdk, limit, scanTimeout);
   // A trigger can be overdue, erroring and on a dead node at once; count it once.
-  const flagged = new Set([overdue, erroring, dead].flatMap(part => part.items.map(item => item.sys_id))).size + runAs.items.length + long.items.length;
-  return { nodes, overdue_minutes: OVERDUE_MINUTES, long_run_ms: LONG_RUN_MS, limit, overdue, erroring, dead_node: dead, inactive_run_as: runAs, long_running: long, flagged };
+  const flagged = new Set([overdue, erroring, dead].flatMap(part => part.items.map(item => item.sys_id))).size + runAs.items.length + (long.items?.length ?? 0);
+  return { nodes, overdue_minutes: OVERDUE_MINUTES, long_run_ms: LONG_RUN_MS, limit, overdue, erroring, dead_node: dead, inactive_run_as: runAs, long_running: long, flagged, ...(long.items ? {} : { partial: true }) };
 }
 
 async function resolveJob(sdk, name) {
@@ -213,10 +232,11 @@ const minutes = ms => `${Math.round(ms / 60000)} min`;
 
 export function formatSchedulerHealth(data) {
   const live = liveNodes(data.nodes);
-  const section = (title, part, line) => [
+  const section = (title, part, line) => (part.items ? [
     `  ${title} (${part.items.length}${part.truncated ? ', more not shown' : ''})`,
     ...(part.items.length ? pad(part.items.map(line)) : ['    none']),
-  ];
+  ] : [`  ${title} (not read)`, `    ${part.not_read}`]);
+  const missing = data.partial ? ' in the checks that finished; runs over an hour were not read' : '';
   return [
     'Scheduler health',
     `  Nodes: ${live.length} of ${data.nodes.length} node(s) online${live.length ? ` (${live.join(', ')})` : ''}`,
@@ -225,7 +245,7 @@ export function formatSchedulerHealth(data) {
     ...section('Pinned to a dead node', data.dead_node, item => [item.name, `${item.system_id} (${item.node_status})`]),
     ...section('Running as an inactive user', data.inactive_run_as, item => [item.name, item.run_as_name || item.run_as]),
     ...section('Scheduler runs over an hour, last 7 days', data.long_running, item => [item.job, `${minutes(item.response_time_ms)}, logged ${item.logged} UTC on ${item.system_id}`]),
-    data.flagged ? `${data.flagged} flagged. Explain one: jsn scheduledjobs why "<name>"` : 'Nothing flagged.',
+    data.flagged ? `${data.flagged} flagged${missing}. Explain one: jsn scheduledjobs why "<name>"` : `Nothing flagged${missing}.`,
   ].join('\n');
 }
 
