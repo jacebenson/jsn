@@ -16,6 +16,7 @@ const SIGNED_IN = [200, '{"status":"success","session_token":"fixture-user-token
 // What dev485581 sends from a node that is failing: an HTML error page, here with a cookie pinning that node.
 const NODE_500 = [500, '<html><body>HTTP Status 500</body></html>', { 'Content-Type': 'text/html', 'Set-Cookie': 'BIGipServerpool=failing-node; Path=/' }];
 const REFUSED = [401, '{"status":"failure"}', { 'Content-Type': 'application/json' }];
+const RESET = 'reset';
 
 // Sign-in POSTs are answered from `signIns` in turn (the last repeats). Only a
 // signed-in UI session reaches the Active Transactions page; Basic reaches tables
@@ -29,7 +30,10 @@ async function withInstance(signIns, passwordOK, body) {
     const send = ([status, text, headers = {}]) => { res.writeHead(status, headers); res.end(text); };
     const session = /JSESSIONID=fixture-session/.test(req.headers.cookie || '');
     const basic = req.headers.authorization === `Basic ${Buffer.from('fixture:fixture-secret').toString('base64')}`;
-    if (url.pathname === '/angular.do' && type === 'view_form.login') return send(signIns[Math.min(calls.filter(call => call.type === 'view_form.login').length - 1, signIns.length - 1)]);
+    if (url.pathname === '/angular.do' && type === 'view_form.login') {
+      const answer = signIns[Math.min(calls.filter(call => call.type === 'view_form.login').length - 1, signIns.length - 1)];
+      return answer === RESET ? req.socket.destroy() : send(answer);
+    }
     if (url.pathname === '/angular.do') return send([200, '{}', { 'Content-Type': 'application/json' }]);
     if (url.pathname === '/loading_transactions.do') return send(session ? [200, `<script>var executionID = '${EXEC}';</script>`, { 'Content-Type': 'text/html' }] : [302, '', { Location: '/login.do' }]);
     if (!session && !(passwordOK && basic)) return send([401, '{"error":{"message":"User Not Authenticated"}}', { 'Content-Type': 'application/json' }]);
@@ -75,10 +79,19 @@ test('a sign-in answered 500 twice is not sent a third time; table reads still f
   });
 });
 
+test('a retried sign-in that loses its connection still falls back to get_user, as one 500 did on main', async () => {
+  await withInstance([NODE_500, RESET], true, async ({ run, calls }) => {
+    const envelope = JSON.parse((await run(['records', 'list', '--table', 'incident', '--limit', '1', '--json'])).stdout);
+    assert.equal(envelope.ok, true);
+    assert.deepEqual(calls.slice(0, 3).map(call => call.type), ['view_form.login', 'view_form.login', 'get_user'], 'one retry, then the get_user fallback');
+  });
+});
+
 for (const [label, answer] of [
   ['a 401', REFUSED],
   ['a refused password with a 5xx status', [503, '{"status":"failure"}', { 'Content-Type': 'application/json' }]],
   ['a JSON error with a 5xx status', [500, '{}', { 'Content-Type': 'application/json' }]],
+  ['a JSON reply that is not a login object with a 5xx status', [503, '[]', { 'Content-Type': 'application/json' }]],
 ]) {
   test(`${label} on the sign-in is sent once, and the command fails`, async () => {
     await withInstance([answer, SIGNED_IN], false, async ({ run, signInCalls }) => {

@@ -1801,8 +1801,10 @@ export class SDKClient {
           user_password: creds.password,
         }).toString(),
       }, cookieJar, async response => {
-        const login = parseLoginStatus(await response.text());
-        return { ...login, json: Boolean(login), headerToken: response.headers.get('x-usertoken-response') || '', httpStatus: response.status };
+        const text = await response.text();
+        let json = true;
+        try { JSON.parse(text); } catch { json = false; }
+        return { ...parseLoginStatus(text), json, headerToken: response.headers.get('x-usertoken-response') || '', httpStatus: response.status };
       });
       let loginResult = await signIn();
       // A 5xx page that is not JSON has not judged the password: sign in once more, with a fresh jar so a cookie
@@ -1811,7 +1813,8 @@ export class SDKClient {
       if (RETRYABLE_GATEWAY_STATUSES.has(loginResult?.httpStatus) && !loginResult.json) {
         cookieJar.clear();
         await new Promise(resolve => setTimeout(resolve, Math.min(SERVER_ERROR_RETRY_DELAY_MS, this.transientRetryDelayMs)));
-        loginResult = await signIn();
+        // A retry that throws (reset, timeout) keeps the first reply, so the get_user fallback below still runs.
+        loginResult = await signIn().catch(() => loginResult);
       }
       challenged = loginResult?.status === 'mfa_code_required';
       if (challenged) {
