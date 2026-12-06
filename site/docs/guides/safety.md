@@ -20,7 +20,7 @@ jsn records bulk --table incident --query "active=true^priority=5" -f priority=4
 jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --execute
 ```
 
-- `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--force`. `store install` and `store update` preview with `--dry-run`.
+- `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--force`. On a profile with confirmations turned off (`jsn auth modify <profile> --no-confirm-deletes`), none of them, nor `records bulk --execute`, needs `--force`. `store install` and `store update` preview with `--dry-run`.
 - `updatesets import`, `preview` and `commit` take `--yes`.
 - `skipped-updates process` and `customizations revert` take the `--confirm <token>` their preview prints.
 
@@ -45,4 +45,4 @@ Review the preview output first, then pass the returned confirmation token to ap
 
 ## Preferences & operation policies
 
-Preferences turn each operation (`operations.create`, `operations.update`, `operations.delete`) on or off. AI agent presets (`AI:0`, `AI:R`, `AI:W`, `AI:X`) are set per profile, for example `jsn auth modify <profile> --ai-access AI:R`. See [Preferences](/docs/preferences/) and [AI agents](/docs/agents/).
+Preferences turn off the create, update and delete operations JSN classifies (`operations.create`, `operations.update`, `operations.delete`); `records bulk` is not classified, so `operations.update false` does not stop it. AI agent presets (`AI:0`, `AI:R`, `AI:W`, `AI:X`) are set per profile, for example `jsn auth modify <profile> --ai-access AI:R`. See [Preferences](/docs/preferences/) and [AI agents](/docs/agents/).

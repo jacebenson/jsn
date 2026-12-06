@@ -34,7 +34,7 @@ export SN_USERNAME="admin"
 export SN_PASSWORD="..."
 ```
 
-For OAuth, set `SERVICENOW_OAUTH_TOKEN` to an access token in place of the username and password. For Bitwarden or other secret managers, inject those variables per-command rather than storing plaintext secrets in shell history.
+For OAuth, set `SERVICENOW_OAUTH_TOKEN` to an access token in place of the username and password; it is used when the profile has no auth method set or uses OAuth. For Bitwarden or other secret managers, inject those variables per-command rather than storing plaintext secrets in shell history.
 
 ### Slow instances and HTTP timeouts
 
