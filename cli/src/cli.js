@@ -123,17 +123,24 @@ function applyOut(app, argv) {
 
 // An unreadable config must not make the tool undescribable. Help, version and the
 // documentation reader never need the instance profiles a corrupt file would hold;
-// every other command still stops before dispatch. Docs has no config-writing
-// operation, so none of its handlers can slip past the refusal above.
+// every other command still stops before dispatch. Resolution goes through the same
+// command-path finder the adapter dispatches with, so leading global flags (--json,
+// --format=json) cannot hide the command. Docs and version have no config-writing
+// operation, so none of their handlers can slip past the refusal above.
 function configIndependentInvocation(raw, cliInstance) {
-  if (raw[0] === 'help' || raw.includes('--help') || raw.includes('-h')) return true;
-  try {
-    const { path } = cliInstance._findPath(raw);
-    if (!path.length) return raw.includes('--version') || raw.includes('-V');
-    return path[0]?.name === 'docs';
-  } catch {
-    return false;
-  }
+  // `help` is not a registered command: the adapter special-cases it as the
+  // first word, so match that one structural token rather than scanning argv.
+  if (raw[0] === 'help') return true;
+  let resolved;
+  try { resolved = cliInstance._findPath(raw); } catch { return false; }
+  const { path, commandArgs } = resolved;
+  // Help at any node is answered before dispatch, whatever the leading flags.
+  if (commandArgs.includes('--help') || commandArgs.includes('-h')) return true;
+  // The root --version flag is only answered without a command path.
+  if (!path.length) return commandArgs.includes('--version') || commandArgs.includes('-V');
+  // Docs and the version subcommand never read the profiles a corrupt file
+  // would hold. Every operational and config-writing family is refused.
+  return path[0]?.name === 'docs' || path[0]?.name === 'version';
 }
 
 export function buildCLI() {

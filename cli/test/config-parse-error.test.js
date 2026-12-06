@@ -51,6 +51,10 @@ test('a global config.json that will not parse stops operational commands, names
         [['auth', 'login', url, '--basic', '--name', 'dev', '--make-default', '--no-read-only', '--json'], {}],
         [['auth', 'status', '--json'], {}],
         [['records', 'list', '--table', 'incident', '--json'], {}],
+        // Leading global flags must not smuggle an operation past the refusal.
+        [['--json', 'auth', 'status'], {}],
+        [['--format=json', 'records', 'list', '--table', 'incident'], {}],
+        [['--json', 'auth', 'login', url, '--basic', '--name', 'dev', '--make-default', '--no-read-only'], {}],
         // The broken file marks prod read-only; an instance from the environment must not slip past that.
         [['records', 'create', '--table', 'incident', '-f', 'short_description=x', '--json'], { SERVICENOW_INSTANCE_URL: url }],
         // A bare discovery request still stops: only help, version and docs bypass.
@@ -81,13 +85,18 @@ test('help, version and docs still work against a global config that will not pa
   const before = fs.readFileSync(f.globalPath);
   try {
     await instance(async (_url, requests) => {
-      for (const args of [['--help'], ['--help', '--json'], ['help', 'docs'], ['--version'], ['--version', '--json'], ['docs', '--help']]) {
+      for (const args of [['--help'], ['--help', '--json'], ['help', 'docs'], ['--version'], ['--version', '--json'], ['docs', '--help'],
+        ['--json', 'docs'], ['--format=json', 'docs'], ['--json', '--format=json', 'docs'],
+        ['version'], ['--json', 'version'], ['--format=json', 'version']]) {
         const result = await run(f, args);
         assert.equal(result.code, 0, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
         assert.ok(result.stdout.trim().length, `${args.join(' ')} printed nothing`);
       }
       const version = await run(f, ['--version', '--json']);
       assert.match(version.stdout, /^\d+\.\d+\.\d+/);
+      for (const args of [['version', '--json'], ['--json', 'version'], ['--format=json', 'version']]) {
+        assert.match(JSON.parse((await run(f, args)).stdout).data.version, /^\d+\.\d+\.\d+/);
+      }
       for (const args of [['docs', 'releases', '--json'], ['docs', '--json'], ['docs', '--format=json']]) {
         const result = await run(f, args);
         assert.equal(result.code, 0, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
