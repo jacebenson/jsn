@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { readDependencyTree, formatPluginTree, TREE_LIMITS, listPlans, showPlan, formatPlan, formatPlans } from '../src/plugins.js';
 import { pluginsCmd } from '../src/commands/plugins.js';
 import { isMutationCommand } from '../src/mutations.js';
-import { errAPI, errNetwork } from '../src/errors.js';
+import { errAPI, errNetwork, errNotJSON } from '../src/errors.js';
 import { compareInstanceInventory } from '../src/instance-inventory.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
@@ -283,6 +283,7 @@ test('install --yes never reports a rejected, failed, unreadable or unverified a
     ['plugin_activation_unknown', { activation: errAPI(500, 'snow_adc') }],
     ['plugin_activation_unknown', { activation: errNetwork(new Error('Request timed out')) }],
     ['plugin_activation_unknown', { activation: new TypeError('fetch failed') }],
+    ['plugin_activation_unknown', { activation: errNotJSON(200, '{"result":{"links"', { mutation: true }) }],
     ['api_error', { activation: errAPI(404, 'Plugin ID is not valid') }],
     ['plugin_activation_failed', { progress: ['3'] }],
     ['plugin_activation_failed', { progress: ['3'], readback: () => { throw forbidden(); } }],

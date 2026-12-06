@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { password as passwordPrompt } from './prompts.js';
 import { normalizeInstanceURL, isTrustedCredentialDestination } from './config.js';
 import { assertCredentialTransport } from './auth/transport.js';
-import { errAuth, errUsage } from './errors.js';
+import { errAuth, errNotJSON, errUsage } from './errors.js';
 import { pendingBrowserLogin } from './browser-auth.js';
 import { defaultCredentialStore } from './auth/credential-store.js';
 import { bitwardenCredentialStore } from './auth/bitwarden-store.js';
@@ -826,9 +826,8 @@ export class AuthManager {
     }
 
     let tokenResp;
-    try { tokenResp = JSON.parse(responseText); } catch {
-      throw errAuth('Token refresh failed: the instance returned an unreadable token response. Run: jsn auth login');
-    }
+    // A sleeping instance or a proxy answers with a web page: not a credential problem.
+    try { tokenResp = JSON.parse(responseText); } catch { throw errNotJSON(resp.status, responseText); }
     if (!tokenResp || typeof tokenResp.access_token !== 'string' || !tokenResp.access_token) {
       throw errAuth('Token refresh failed: the instance returned no access token. Run: jsn auth login');
     }

@@ -11,7 +11,7 @@ import {
   listApplications, showApplication, operationStatus, waitForOperation, verifyInstalledVersion,
 } from '../src/store.js';
 import { buildCLI } from '../src/cli.js';
-import { errNotFoundHint, renderAppError } from '../src/errors.js';
+import { errNotFoundHint, errNotJSON, renderAppError } from '../src/errors.js';
 import { needsMutationContext } from '../src/mutation-context.js';
 import { refreshMutationCommands } from '../src/mutations.js';
 
@@ -389,6 +389,14 @@ test('a submission without a tracker id is an error and is not retried', async (
   assert.equal(f.dispatches().length, 1);
 });
 
+test('an unreadable dispatch reply leaves the state unknown and is not retried', async () => {
+  const f = fixture({ dispatchError: errNotJSON(200, '<html><head><title>Sign in</title></head></html>') });
+  f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '' });
+  await assert.rejects(f.run(['install', 'x_demo_app', '--version', '2.0.0', '--force']),
+    error => /application state is unknown\. Inspect the application before retrying/.test(error.message) && !/re-run the command/i.test(`${error.message} ${error.hint}`));
+  assert.equal(f.dispatches().length, 1);
+});
+
 test('invalid Store wait bounds fail before an install or update is dispatched', async () => {
   for (const operation of ['install', 'update']) {
     for (const [option, value] of [['--timeout', '0'], ['--timeout', '14401'], ['--poll-interval', '-1'], ['--poll-interval', '301']]) {
@@ -476,6 +484,16 @@ test('an unreadable installed record yields unverified, not success', async () =
   f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '' });
   const get = f.sdk.get;
   f.sdk.get = async (table, id) => { if (table === 'sys_store_app') throw Object.assign(new Error('denied'), { status: 403 }); return get(table, id); };
+  const verification = await verifyInstalledVersion(f.sdk, { sys_id: APP }, '2.0.0', { attempts: 2, intervalMs: 0 });
+  assert.equal(verification.verified, null);
+  assert.equal(verification.reason, 'readback_unavailable');
+});
+
+test('an unreadable 2xx readback after a reported success is unverified, not a re-run', async () => {
+  const f = fixture();
+  f.rows('sys_store_app').push({ sys_id: APP, name: 'Demo App', scope: 'x_demo_app', version: '' });
+  const get = f.sdk.get;
+  f.sdk.get = async (table, id) => { if (table === 'sys_store_app') throw errNotJSON(200, '<html><head><title>Sign in</title></head></html>'); return get(table, id); };
   const verification = await verifyInstalledVersion(f.sdk, { sys_id: APP }, '2.0.0', { attempts: 2, intervalMs: 0 });
   assert.equal(verification.verified, null);
   assert.equal(verification.reason, 'readback_unavailable');
