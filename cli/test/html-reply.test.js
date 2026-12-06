@@ -81,6 +81,15 @@ test('a sign-in or proxy page is a JSON error that names the page and what to do
   });
 });
 
+test('terminal control characters in the page title are not echoed', async () => {
+  await withInstance(req => api(req) ? '<html><head><title>Sign\x1b[2J\x1b]0;owned\x07 in</title></head></html>' : good(req), async run => {
+    const human = await run([...LIST.slice(0, -1), '--format', 'styled']);
+    assert.equal(human.code, 1);
+    assert.doesNotMatch(human.stderr, /[^\P{Cc}\n]/u);
+    assert.match(human.stderr, /"Sign \[2J \]0;owned in"/);
+  });
+});
+
 test('a web page after a write says to check whether the write applied', async () => {
   await withInstance(req => req.method === 'POST' && api(req) ? SIGN_IN : good(req), async (run, calls) => {
     const result = await run(['records', 'create', '--table', 'incident', '-f', 'short_description=x', '--force', '--json']);
