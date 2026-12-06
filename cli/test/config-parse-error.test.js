@@ -107,7 +107,10 @@ test('a missing config.json is still a fresh start', async () => {
 test('a config.json that breaks after loading is not written over by the next save', () => {
   const f = fixture();
   const saved = process.env.XDG_CONFIG_HOME;
+  const cwd = process.cwd();
   process.env.XDG_CONFIG_HOME = f.env.XDG_CONFIG_HOME;
+  // loadConfig also reads .servicenow/config.json from the working directory.
+  process.chdir(f.root);
   try {
     f.write(f.globalPath, JSON.stringify({ default_profile: 'prod', profiles: { prod: { instance_url: 'https://prod.invalid' } } }));
     const cfg = loadConfig();
@@ -117,6 +120,7 @@ test('a config.json that breaks after loading is not written over by the next sa
     assert.throws(() => saveConfig(cfg), error => error.code === 'usage_error' && error.message.includes(f.globalPath) && parseFault.test(error.message));
     assert.equal(fs.readFileSync(f.globalPath, 'utf8'), broken);
   } finally {
+    process.chdir(cwd);
     if (saved === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = saved;
     f.cleanup();
   }
