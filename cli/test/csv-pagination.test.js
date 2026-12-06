@@ -100,9 +100,11 @@ test('real CLI emits one stderr notice for counted records and uncounted tickets
   const source = fs.readFileSync(preload, 'utf8');
   fs.writeFileSync(preload, source.replace("[{ number: 'INC1', short_description: 'A, \"quoted\" issue' }]",
     "[{ number: 'INC1' }, { number: 'INC2' }]"));
+  // These rows lack short_description, so its warning follows any notice.
+  const missing = 'Warning: Column(s) not returned by ServiceNow (non-existent or restricted on incident): short_description. Run `jsn columns list --table incident` to inspect valid fields.\n';
   const ticket = run(['incidents', 'list']);
-  assert.match(ticket.stderr, /^CSV pagination: returned 2 records; total unknown; more available; next offset 2\.\n$/);
-  assert.deepEqual(run(records, ['--offset', '7']), { stdout: '', stderr: '' });
-  assert.equal(run(records, ['--no-count']).stderr, '');
+  assert.equal(ticket.stderr, `CSV pagination: returned 2 records; total unknown; more available; next offset 2.\n${missing}`);
+  assert.deepEqual(run(records, ['--offset', '7']), { stdout: 'sys_id,number,short_description\n', stderr: '' });
+  assert.equal(run(records, ['--no-count']).stderr, missing);
   assert.equal(run(records, ['--no-csv', '--quiet']).stderr, '');
 });

@@ -47,8 +47,8 @@ function variableRecord(row) {
  * Every variable on a catalog item as the definition holds it: the item's own item_option_new
  * rows, then each variable set attached through io_set_item, with question_choice choices.
  */
-export async function readCatalogVariables(sdk, identifier) {
-  const item = await resolveRecord(sdk, { table: 'sc_cat_item', identifier, matchField: 'name', resource: 'Catalog item', fields: ['sys_id', 'name'] });
+export async function readCatalogVariables(sdk, identifier, { partial } = {}) {
+  const item = await resolveRecord(sdk, { table: 'sc_cat_item', identifier, matchField: 'name', resource: 'Catalog item', fields: ['sys_id', 'name'], partial });
   const itemId = raw(item?.sys_id);
   if (!SYS_ID.test(itemId)) throw Object.assign(new Error('The matched catalog item has no readable sys_id; check field ACLs.'), { code: 'malformed_response' });
   const ownRows = await read(sdk, 'item_option_new', `cat_item=${itemId}^ORDERBYorder`, VARIABLE_LIMIT + 1);
@@ -159,7 +159,7 @@ export async function addCatalogVariable(sdk, { item, name, type, label, mandato
   if (reference && !TABLE.test(reference)) throw errUsage(`--reference ${reference} is not a table name. Nothing written.`);
   if (order !== undefined && !(Number.isSafeInteger(order) && order >= 0)) throw errUsage('--order must be a whole number, 0 or more. Nothing written.');
 
-  const data = await readCatalogVariables(sdk, item);
+  const data = await readCatalogVariables(sdk, item, { partial: false });
   if (data.variables.has_more || data.variable_sets.has_more || data.set_variables.has_more) throw errUsage('This item has more variables than one read returns, so a duplicate name cannot be ruled out. Nothing written.');
   const sets = data.variable_sets.records;
   let target = { table: 'sc_cat_item', sys_id: data.item.sys_id, name: data.item.name }, siblings = data.variables.records, parent = { cat_item: data.item.sys_id };

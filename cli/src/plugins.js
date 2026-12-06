@@ -133,8 +133,8 @@ export async function activatePlugin(sdk, plan, { pollIntervalMs, timeoutMs, rer
   try {
     response = await sdk.request(`${sdk.baseURL}/api/sn_cicd/plugin/${encodeURIComponent(id)}/activate`, { method: 'POST' });
   } catch (error) {
-    // A 4xx is the instance's answer; a timeout, dropped connection or 5xx may follow a request it accepted.
-    if (error instanceof AppError && error.code !== CodeNetwork && !(error.status >= 500)) throw error;
+    // A 4xx is the instance's answer; a timeout, dropped connection, 5xx or unreadable 2xx may follow a request it accepted.
+    if (error instanceof AppError && error.code !== CodeNetwork && !(error.status >= 500) && !(error.status >= 200 && error.status < 300)) throw error;
     throw new AppError('plugin_activation_unknown', `Activation of ${id} may have started, but the request failed (${error.message}), so its state is unknown.`,
       `Read ${show} before any retry; jsn never resends an activation.`);
   }

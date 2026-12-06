@@ -50,7 +50,7 @@ test('public nested denials and project-selected same-origin profile cannot bypa
       for (const args of [
         ['records', 'create', '--table', 'incident', '--data', '{}'],
         ['rest', '/api/now/table/incident', '--method', 'POST'],
-        ['records', 'delete', 'a'.repeat(32), '--table', 'incident'],
+        ['records', 'delete', '--sys-id', 'a'.repeat(32), '--table', 'incident'],
         ['scan', 'checks', 'delete', 'a'.repeat(32)],
         ['scan', 'checks', 'create', '--type', 'script', '--data', '{}'],
         ['scan', 'suites', 'update', 'a'.repeat(32), '--data', '{}'],

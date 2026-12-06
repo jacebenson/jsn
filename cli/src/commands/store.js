@@ -192,6 +192,7 @@ async function runLifecycle(argv, app, operation) {
       summary: `${operation === 'install' ? 'Installation' : 'Update'} ${started.tracker_id}: still running after ${argv.timeout}s (${data.percent_complete ?? 'unknown'}%); not verified`,
       breadcrumbs: [hint('status', `jsn store status ${started.tracker_id}`, 'Read progress again'), ...appHints(plan.app)],
     });
+    process.exitCode = 1;
     return;
   }
   if (!data.succeeded) {

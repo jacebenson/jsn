@@ -4,7 +4,7 @@ import { showChildren } from './_show-children.js';
 import { getStringField } from '../helpers.js';
 
 export const soapmessagesCmd = (wrap) => buildDevCmd('soapmessages', 'sys_soap_message', [],
-  ['name', 'active', 'sys_scope'], wrap, {
+  ['name', 'wsdl', 'sys_scope'], wrap, {
     definition: deferredFamilyDefinition('soapmessages'),
     singular: 'SOAP message',
     scopeValidation: true,

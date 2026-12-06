@@ -1,7 +1,7 @@
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildQuerySuffix, resolveFieldsParam, buildRecordPayload, FIELD_PAIR_HELP, confirmDelete } from '../helpers.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 import { resolveSysId } from '../resolve-record.js';
 
@@ -24,7 +24,7 @@ export function ticketsCmd(wrap) {
             const fields = resolveFieldsParam(columns);
             const verdict = await validateReadQuery(app, { table: 'task', query: argv.query || '' });
             const q = argv.query ? argv.query + '^ORDERBYDESCsys_updated_on' : 'ORDERBYDESCsys_updated_on';
-            const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: q });
+            const params = recordListParams({ limit: argv.limit, offset: argv.offset, fields, query: sysIdTieBreak(q) });
             const records = await listRecords(app.sdk, { table: 'task', params, displayValues: argv.displayValues });
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
             const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
@@ -36,7 +36,7 @@ export function ticketsCmd(wrap) {
               ...(diagnostics.warnings || []),
             ];
             const breadcrumbs = [
-              { action: 'create', cmd: 'jsn tickets create -f short_description=New ticket', description: 'Create a new ticket' },
+              { action: 'create', cmd: 'jsn tickets create -f "short_description=New ticket"', description: 'Create a new ticket' },
             ];
             if (records.length === argv.limit) {
               breadcrumbs.push({
@@ -105,7 +105,7 @@ export function ticketsCmd(wrap) {
             .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
-            const sysID = await resolveSysId(app.sdk, { table: 'task', identifier: argv.number, identifierField: argv.identifierField, displayValues: argv.displayValues, matchField: 'number', resource: 'Ticket' });
+            const sysID = await resolveSysId(app.sdk, { table: 'task', identifier: argv.number, identifierField: argv.identifierField, displayValues: argv.displayValues, matchField: 'number', resource: 'Ticket', partial: false });
             const updated = await updateRecord(app.sdk, { table: 'task', record: { sys_id: sysID }, data: recordData });
             app.ok(updated, { summary: `Updated ticket ${argv.number}` });
           }),
@@ -116,7 +116,7 @@ export function ticketsCmd(wrap) {
           builder: y => recordOptions(y, false).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation after approval' }),
           handler: wrap(async (argv, app) => {
             await confirmDelete(app, argv, `Delete ticket ${argv.number}`);
-            const sysID = await resolveSysId(app.sdk, { table: 'task', identifier: argv.number, identifierField: argv.identifierField, displayValues: argv.displayValues, matchField: 'number', resource: 'Ticket' });
+            const sysID = await resolveSysId(app.sdk, { table: 'task', identifier: argv.number, identifierField: argv.identifierField, displayValues: argv.displayValues, matchField: 'number', resource: 'Ticket', partial: false });
             await deleteRecord(app.sdk, { table: 'task', record: { sys_id: sysID } });
             app.ok({ number: argv.number, message: 'Ticket deleted' }, { summary: `Deleted ticket ${argv.number}` });
           }),
