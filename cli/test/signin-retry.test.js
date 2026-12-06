@@ -75,7 +75,11 @@ test('a sign-in answered 500 twice is not sent a third time; table reads still f
   });
 });
 
-for (const [label, answer] of [['a 401', REFUSED], ['a refused password with a 5xx status', [503, '{"status":"failure"}', { 'Content-Type': 'application/json' }]]]) {
+for (const [label, answer] of [
+  ['a 401', REFUSED],
+  ['a refused password with a 5xx status', [503, '{"status":"failure"}', { 'Content-Type': 'application/json' }]],
+  ['a JSON error with a 5xx status', [500, '{}', { 'Content-Type': 'application/json' }]],
+]) {
   test(`${label} on the sign-in is sent once, and the command fails`, async () => {
     await withInstance([answer, SIGNED_IN], false, async ({ run, signInCalls }) => {
       await assert.rejects(run(['records', 'list', '--table', 'incident', '--limit', '1', '--json']));
