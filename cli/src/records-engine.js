@@ -30,6 +30,14 @@ export function zoneWarnings(rows, utc = 'Pass --display-values raw for UTC.') {
   return [`Date-times (${[...fields].join(', ')}) are display values in the user's time zone${offsets.size ? ` (${[...offsets].map(utcOffset).join(', ')})` : ''}, not UTC. ${utc}`];
 }
 
+// Rows tied on every sort key can come back in a different order on each page, so one repeats and another is skipped.
+// A sorted query ends on sys_id in its last key's direction, so an index on that key can still serve the sort; an unsorted one is left as the instance orders it.
+export function sysIdTieBreak(query = '') {
+  const keys = [...query.matchAll(/(?:^|(?<!\^)(?:\^\^)*\^)ORDERBY(DESC)?([^^]*)/g)]; // ^^ is a literal caret, so only an odd run of carets starts a clause
+  if (!keys.length || keys.some(k => k[2] === 'sys_id')) return query;
+  return `${query.replace(/\^+$/, r => r.length % 2 ? r.slice(1) : r)}^ORDERBY${keys.at(-1)[1] || ''}sys_id`;
+}
+
 export function recordListParams({ limit, offset, query, fields, displayValue: representation = 'all' } = {}) {
   const params = new URLSearchParams({ sysparm_display_value: representation });
   if (limit !== undefined) params.set('sysparm_limit', String(limit));

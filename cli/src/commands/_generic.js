@@ -6,7 +6,7 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg } from '../helpers.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
-import { getRecord, listRecords, recordListParams, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
 import { getCurrentUser, getCurrentApplication } from '../context.js';
@@ -217,7 +217,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
 
           // Non-interactive: text/table output
           const q = `${constrainedQuery}${constrainedQuery ? '^' : ''}ORDERBYDESCsys_updated_on`;
-          const params = recordListParams({ limit: limit > 0 ? (Math.max(limit, filter.limit || 0) + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: q });
+          const params = recordListParams({ limit: limit > 0 ? (Math.max(limit, filter.limit || 0) + 1) * (filter.copies || 1) : limit, fields: [...new Set(['sys_id', ...columns, ...(filter.fields || [])])], query: sysIdTieBreak(q) });
           const read = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues ?? opts.referenceMode });
           const rows = filter.select ? filter.select(read) : read;
           const { records, cut, more } = cutList(rows, limit);
