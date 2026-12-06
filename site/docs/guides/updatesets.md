@@ -41,7 +41,7 @@ You can also retrieve from a configured remote update source (`jsn updatesets re
 
 ## Cross-instance update-set diff
 
-Compare the update sets one profile captured with another profile before committing:
+Compare the update sets one profile captured with what another profile has retrieved and committed. Contents are compared only for sets the target has committed:
 
 ```bash
 jsn updatesets diff --source dev --target prod
