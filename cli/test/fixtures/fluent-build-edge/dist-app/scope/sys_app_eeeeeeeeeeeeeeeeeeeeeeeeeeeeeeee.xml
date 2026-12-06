@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<record_update table="sys_app">
+  <sys_app action="INSERT_OR_UPDATE" apply_defaults>
+    <sys_id>eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee</sys_id>
+    <name>Edge App</name>
+    <scope>x_snc_edge</scope>
+    <version>1.0.0</version>
+  </sys_app>
+</record_update>

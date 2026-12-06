@@ -516,7 +516,9 @@ export function appCmd(wrap) {
           .epilogue('Reads the XML that "now-sdk build" wrote under dist/app and the project\'s now.config.json.\n'
             + 'No instance is contacted and the SDK is never run: run "now-sdk build" first.\n'
             + 'The result is the same project layout "jsn app pull" writes — app.yaml, records/ and code/ —\n'
-            + 'so "jsn app build" and "jsn app deploy" work on it unchanged.\n'
+            + 'so "jsn app build" works on it unchanged. The project declares backend: update-set, so the\n'
+            + 'built XML is promoted with "jsn updatesets import", "preview" and "commit"; "jsn app deploy"\n'
+            + 'installs only the package backend and refuses this project.\n'
             + 'Script columns are lifted into code/; sys_update_name and sys_scope are rebuilt by the build,\n'
             + 'so they are not carried over.\n'
             + 'Example: jsn app convert ./my-fluent-app --out ./my-jsn-app'),
@@ -538,8 +540,10 @@ export function appCmd(wrap) {
           const codeFiles = [...plan.files.keys()].filter(location => location.startsWith('code/')).length;
           const byTable = {};
           for (const record of conversion.records) byTable[record.table] = (byTable[record.table] ?? 0) + 1;
-          const buildCommand = `jsn app build --dir ${quoteShellArg(out)}`;
-          const deployCommand = `jsn app deploy --dir ${quoteShellArg(out)}`;
+          const artifact = path.join(out, updateSetFilename(conversion.app.name));
+          const buildCommand = `jsn app build --dir ${quoteShellArg(out)} --out ${quoteShellArg(artifact)}`;
+          const promotion = nextCommands(artifact, conversion.app.name);
+          const commands = [buildCommand, ...promotion];
           app.ok({
             source,
             build_output: conversion.buildRoot,
@@ -556,7 +560,7 @@ export function appCmd(wrap) {
             skipped: conversion.skipped,
             dry_run: dryRun,
             written_to_instance: false,
-            next_commands: [buildCommand, deployCommand],
+            next_commands: commands,
           }, {
             summary: [
               `Converted app "${conversion.app.name}" (${conversion.app.scope}) into ${out}`
@@ -566,13 +570,17 @@ export function appCmd(wrap) {
               ...(conversion.skipped.length
                 ? [`  ${conversion.skipped.length} record(s) skipped (not application records)`]
                 : []),
-              'Nothing was written to any instance. Next:',
-              `  ${buildCommand}   # build the converted project`,
-              `  ${deployCommand}  # deploy it to the selected instance`,
+              'Nothing was written to any instance. The project declares the update-set backend. Next:',
+              `  ${buildCommand}   # build the converted project into an update-set XML`,
+              `  ${promotion[0]}   # load it on the target instance`,
+              `  ${promotion[1]}   # preview the loaded set`,
+              `  ${promotion[2]}   # commit it after reviewing the preview`,
             ].join('\n'),
             breadcrumbs: [
-              { action: 'build', cmd: buildCommand, description: 'Build the converted project into a deployable artifact' },
-              { action: 'deploy', cmd: deployCommand, description: 'Deploy the converted project' },
+              { action: 'build', cmd: buildCommand, description: 'Build the converted project into an update-set XML' },
+              { action: 'import', cmd: promotion[0], description: 'Load the XML on the target instance as a retrieved update set' },
+              { action: 'preview', cmd: promotion[1], description: 'Preview the loaded set before committing it' },
+              { action: 'commit', cmd: promotion[2], description: 'Commit after reviewing the preview' },
             ],
           });
         }),

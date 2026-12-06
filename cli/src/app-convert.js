@@ -4,8 +4,8 @@
 // A Fluent project is TypeScript; its deployable form is the XML that
 // `now-sdk build` writes under `dist/app/`. This command reads that build
 // output and the project's `now.config.json`, and writes the same project
-// layout `jsn app pull` writes, so `jsn app build` and `jsn app deploy` can
-// take it from there.
+// layout `jsn app pull` writes, so `jsn app build` can take it from there and
+// produce an update-set XML for `jsn updatesets import`.
 //
 // Nothing here talks to an instance and nothing executes the SDK: the build is
 // the input, not a step this command runs. A project that has never been built
@@ -90,20 +90,152 @@ export function listBuildXML(xmlDir) {
 }
 
 /**
+ * Rewrite the attributes of one start tag, leaving quoted values alone.
+ *
+ * `tag` includes its angle brackets. A name followed by `=` keeps its value
+ * verbatim (quoted or unquoted); a name with no `=` is a bare attribute and
+ * becomes `="true"`.
+ */
+function rewriteStartTag(tag) {
+  const name = /^<([A-Za-z_][\w:.-]*)/.exec(tag);
+  if (!name) return tag;
+  let out = `<${name[1]}`;
+  let i = 1 + name[1].length;
+  while (i < tag.length) {
+    const space = /^\s*/.exec(tag.slice(i))[0];
+    out += space;
+    i += space.length;
+    if (i >= tag.length) break;
+    if (tag[i] === '>') {
+      out += '>';
+      break;
+    }
+    if (tag[i] === '/' && tag[i + 1] === '>') {
+      out += '/>';
+      break;
+    }
+    const attribute = /^[A-Za-z_][\w:.-]*/.exec(tag.slice(i));
+    if (!attribute) {
+      // Not a shape this normalizer understands; keep the byte and move on.
+      out += tag[i];
+      i += 1;
+      continue;
+    }
+    out += attribute[0];
+    i += attribute[0].length;
+    const equals = /^\s*=/.exec(tag.slice(i));
+    if (!equals) {
+      out += '="true"';
+      continue;
+    }
+    out += equals[0];
+    i += equals[0].length;
+    const quote = tag[i];
+    if (quote === '"' || quote === "'") {
+      let end = i + 1;
+      while (end < tag.length && tag[end] !== quote) end += 1;
+      if (end >= tag.length) {
+        out += tag.slice(i);
+        break;
+      }
+      out += tag.slice(i, end + 1);
+      i = end + 1;
+      continue;
+    }
+    const value = /^[^\s>]*/.exec(tag.slice(i))[0];
+    out += value;
+    i += value.length;
+  }
+  return out;
+}
+
+/**
  * Make an SDK build file well-formed before parsing.
  *
  * `now-sdk build` writes the sys_app row as
  * `<sys_app action="INSERT_OR_UPDATE" apply_defaults>`: a bare attribute with
  * no value, which no XML parser accepts. The flag means "true", so that is what
- * it is given. Only an unquoted, valueless name inside a start tag is touched;
- * quoted values and text content are left exactly as they are.
+ * it is given.
+ *
+ * Only real start tags are touched. CDATA sections, comments, processing
+ * instructions and text are copied byte for byte, and inside a start tag only
+ * a name with no `=` is rewritten, so a quoted value with spaces
+ * (`display_value="My Probe App"`) keeps its label.
  */
 export function normalizeBareAttributes(xml) {
-  return xml.replace(/<([A-Za-z_][\w:.-]*)((?:\s+[^<>]*?)?)(\/?)>/g, (match, name, attributes, close) => {
-    if (!attributes) return match;
-    const fixed = attributes.replace(/(\s+)([A-Za-z_][\w:.-]*)(?=\s|$)/g, '$1$2="true"');
-    return `<${name}${fixed}${close}>`;
-  });
+  let out = '';
+  let i = 0;
+  while (i < xml.length) {
+    const start = xml.indexOf('<', i);
+    if (start === -1) {
+      out += xml.slice(i);
+      break;
+    }
+    out += xml.slice(i, start);
+    if (xml.startsWith('<![CDATA[', start)) {
+      const end = xml.indexOf(']]>', start + 9);
+      if (end === -1) {
+        out += xml.slice(start);
+        break;
+      }
+      out += xml.slice(start, end + 3);
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<!--', start)) {
+      const end = xml.indexOf('-->', start + 4);
+      if (end === -1) {
+        out += xml.slice(start);
+        break;
+      }
+      out += xml.slice(start, end + 3);
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', start)) {
+      const end = xml.indexOf('?>', start + 2);
+      if (end === -1) {
+        out += xml.slice(start);
+        break;
+      }
+      out += xml.slice(start, end + 2);
+      i = end + 2;
+      continue;
+    }
+    if (xml.startsWith('<!', start)) {
+      // A declaration (DOCTYPE and the like) is not a start tag.
+      const end = xml.indexOf('>', start);
+      if (end === -1) {
+        out += xml.slice(start);
+        break;
+      }
+      out += xml.slice(start, end + 1);
+      i = end + 1;
+      continue;
+    }
+    // A tag runs to the first `>` outside a quoted value.
+    let end = start + 1;
+    let quote = null;
+    while (end < xml.length) {
+      const char = xml[end];
+      if (quote) {
+        if (char === quote) quote = null;
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '>') {
+        break;
+      }
+      end += 1;
+    }
+    if (end >= xml.length) {
+      out += xml.slice(start);
+      break;
+    }
+    const tag = xml.slice(start, end + 1);
+    out += tag[1] === '/' ? tag : rewriteStartTag(tag);
+    i = end + 1;
+  }
+  return out;
 }
 
 /**

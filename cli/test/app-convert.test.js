@@ -22,8 +22,10 @@ import { cliEnv } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const FIXTURE = path.resolve('test/fixtures/fluent-build');
+const EDGE_FIXTURE = path.resolve('test/fixtures/fluent-build-edge');
 const APP_SYS_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const INCLUDE_SYS_ID = '2067e4026f5f4766af30f627091c1540';
+const EDGE_INCLUDE_SYS_ID = 'f'.repeat(32);
 
 function tempDir(t, label) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jsn-app-convert-${label}-`));
@@ -33,13 +35,18 @@ function tempDir(t, label) {
 
 /** A copy of the real build output, in a fresh project directory. */
 function fluentProject(t, label = 'project') {
+  return fluentProjectFrom(t, FIXTURE, label);
+}
+
+/** A project built from a named fixture, in a fresh project directory. */
+function fluentProjectFrom(t, fixture, label) {
   const root = tempDir(t, label);
   const project = path.join(root, 'fluent-app');
   // The fixture keeps the built files under `dist-app` because the repository
   // ignores any `dist/` directory; the test puts them where a build leaves them.
   fs.mkdirSync(path.join(project, 'dist'), { recursive: true });
-  fs.copyFileSync(path.join(FIXTURE, 'now.config.json'), path.join(project, 'now.config.json'));
-  fs.cpSync(path.join(FIXTURE, 'dist-app'), path.join(project, 'dist', 'app'), { recursive: true });
+  fs.copyFileSync(path.join(fixture, 'now.config.json'), path.join(project, 'now.config.json'));
+  fs.cpSync(path.join(fixture, 'dist-app'), path.join(project, 'dist', 'app'), { recursive: true });
   return project;
 }
 
@@ -238,4 +245,89 @@ test('the converted project builds without an instance', (t) => {
   const xml = fs.readFileSync(path.join(out, 'build.xml'), 'utf8');
   assert.match(xml, /x_snc_probe\.ProbeUtils/);
   assert.match(xml, /x_snc_probe\.probe\.enabled/);
+});
+
+test('bare-attribute normalization leaves CDATA and quoted values untouched', () => {
+  // A quoted value with a space is a label, not two attributes: the third
+  // word used to be rewritten as a bare attribute and truncate the value.
+  assert.equal(
+    normalizeBareAttributes('<a display_value="My Probe App" apply_defaults>'),
+    '<a display_value="My Probe App" apply_defaults="true">',
+  );
+  // Script text inside CDATA is not markup: tag-like strings must survive
+  // byte for byte, or the emitted JavaScript is silently invalid.
+  const cdata = '<script><![CDATA[var t = "<input disabled>";]]></script>';
+  assert.equal(normalizeBareAttributes(cdata), cdata);
+  // Single quotes and processing instructions are likewise opaque.
+  assert.equal(
+    normalizeBareAttributes(`<x a="b" note='c d' f><?pi value="e f"?></x>`),
+    `<x a="b" note='c d' f="true"><?pi value="e f"?></x>`,
+  );
+});
+
+test('a build with CDATA script text and a multiword label converts and builds, not corrupts', (t) => {
+  const project = fluentProjectFrom(t, EDGE_FIXTURE, 'edge-project');
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const read = readAppProject(out);
+  const include = read.records.find(record => record.table === 'sys_script_include');
+  assert.equal(include.sys_id, EDGE_INCLUDE_SYS_ID);
+  // The label's third word must not become an injected attribute.
+  assert.equal(include.fields.created_by, '0123456789abcdef0123456789abcdef');
+  // CDATA text is carried verbatim: no `disabled="true"`, no rewritten tags.
+  assert.equal(include.code.script.text,
+    'var template = "<input disabled>";\n'
+    + 'var label = "<a display_value=\\"My Probe App\\" apply_defaults>";\n'
+    + 'function render() { return template + label; }');
+
+  const artifact = path.join(out, 'Edge-App.xml');
+  const built = spawnSync(process.execPath,
+    [CLI, 'app', 'build', '--dir', out, '--out', artifact], {
+      encoding: 'utf8',
+      env: cliEnv(out),
+    });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const xml = fs.readFileSync(artifact, 'utf8');
+  // The envelope parses (malformed XML would have thrown before this point).
+  assert.match(xml, /<sys_update_xml action="INSERT_OR_UPDATE">/);
+  // The script body is escaped, never rewritten into an attribute value.
+  assert.doesNotMatch(xml, /disabled=&(amp;)?quot;true/);
+  assert.match(xml, /My Probe App/);
+});
+
+test('conversion advertises the update-set promotion path, not app deploy', (t) => {
+  const project = fluentProjectFrom(t, EDGE_FIXTURE, 'edge-commands');
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const payload = JSON.parse(result.stdout);
+  const commands = payload.data.next_commands;
+  assert.ok(Array.isArray(commands) && commands.length > 1, JSON.stringify(commands));
+
+  // The converted project's backend is update-set; `app deploy` refuses it.
+  assert.equal(readAppProject(out).backend, 'update-set');
+  assert.ok(commands.every(command => !command.includes('app deploy')),
+    `advertised a deploy the backend refuses: ${commands.join(' | ')}`);
+  assert.match(commands[0], /^jsn app build --dir .+ --out .+Edge-App\.xml$/);
+  assert.ok(commands.some(command => command.startsWith('jsn updatesets import ')));
+  assert.ok(commands.some(command => command.startsWith('jsn updatesets preview ')));
+  assert.ok(commands.some(command => command.startsWith('jsn updatesets commit ')));
+
+  // The advertised build produces the artifact the advertised import names.
+  const built = spawnSync(process.execPath,
+    [CLI, 'app', 'build', '--dir', out, '--out', path.join(out, 'Edge-App.xml')], {
+      encoding: 'utf8',
+      env: cliEnv(out),
+    });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  assert.equal(fs.existsSync(path.join(out, 'Edge-App.xml')), true);
+
+  // `updatesets import` is a real command, so the hint is not a dead end.
+  const help = spawnSync(process.execPath, [CLI, 'updatesets', 'import', '--help'], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(help.status, 0, help.stderr || help.stdout);
 });
