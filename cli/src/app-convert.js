@@ -130,6 +130,11 @@ function rewriteStartTag(tag) {
     }
     out += equals[0];
     i += equals[0].length;
+    // XML allows whitespace after `=` before the value; consume and keep it,
+    // or the quoted value would be read as a run of bare attributes.
+    const afterEquals = /^\s*/.exec(tag.slice(i))[0];
+    out += afterEquals;
+    i += afterEquals.length;
     const quote = tag[i];
     if (quote === '"' || quote === "'") {
       let end = i + 1;

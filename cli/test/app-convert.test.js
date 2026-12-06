@@ -266,6 +266,35 @@ test('bare-attribute normalization leaves CDATA and quoted values untouched', ()
   );
 });
 
+test('whitespace around an attribute equals sign keeps the quoted value', () => {
+  const xml = '<record_update table="x"><x>'
+    + '<label display_value = "My Probe App">ok</label>'
+    + '</x></record_update>';
+  // Whitespace before and after `=` is valid XML; the value stays one quoted
+  // string rather than being split into bare attributes.
+  assert.equal(normalizeBareAttributes(xml), xml);
+  const parsed = parseRecordXML(xml);
+  assert.equal(parsed.records.length, 1);
+  assert.equal(parsed.records[0].values.get('label'), 'ok');
+});
+
+test('tabs and newlines around equals keep double and single quoted values', () => {
+  const spaced = '<a first\t=\t"My Probe App" second\n=\n\'John Q Smith\' third>';
+  assert.equal(
+    normalizeBareAttributes(spaced),
+    '<a first\t=\t"My Probe App" second\n=\n\'John Q Smith\' third="true">',
+  );
+  const mixed = '<a first = "My Probe App" second \t=\t \'John Q Smith\' bare>';
+  assert.equal(
+    normalizeBareAttributes(mixed),
+    '<a first = "My Probe App" second \t=\t \'John Q Smith\' bare="true">',
+  );
+  const parsed = parseRecordXML('<record_update table="x"><x>'
+    + '<label display_value \t=\n "My Probe App">ok</label>'
+    + '</x></record_update>');
+  assert.equal(parsed.records[0].values.get('label'), 'ok');
+});
+
 test('a build with CDATA script text and a multiword label converts and builds, not corrupts', (t) => {
   const project = fluentProjectFrom(t, EDGE_FIXTURE, 'edge-project');
   const out = path.join(path.dirname(project), 'jsn-app');
