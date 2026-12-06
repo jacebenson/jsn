@@ -8,7 +8,7 @@ import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExac
 import { getActiveProfile } from '../config.js';
 import { resolveRuntimePreferences, renderUpdateSetName, currentTestingGuidance } from '../preferences.js';
 import { FormatAuto } from '../output.js';
-import { getCurrentApplication, getCurrentUpdateSet, requireCurrentUserSysId, setCurrentApplication, setCurrentUpdateSet } from '../context.js';
+import { getCurrentApplication, getCurrentUpdateSet, readEffectiveUpdateSet, requireCurrentUserSysId, setCurrentApplication, setCurrentUpdateSet } from '../context.js';
 import { errAPI, errUsage, errConfirmationRequired } from '../errors.js';
 import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
@@ -1308,6 +1308,12 @@ export function updateSetsCmd(wrap) {
             if (['complete', 'ignore'].includes(stateRaw)) {
               throw errUsage(`Cannot set "${name}" as current — update set is ${stateRaw === 'ignore' ? 'ignored' : 'complete'}.\nView it instead: jsn updatesets show "${name}"`);
             }
+            // The picker refuses a PUT naming the set it already has selected
+            // (400 "Cannot set update set as current"), so that case is a no-op.
+            if ((await readEffectiveUpdateSet(app.sdk)).sys_id === sysID) {
+              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
+              return;
+            }
             const userSysID = await requireCurrentUserSysId(app.sdk);
             // Scope selection can reset the session's capture set. Select the
             // scope first, then the requested set, and verify both picker writes.
@@ -1320,7 +1326,7 @@ export function updateSetsCmd(wrap) {
             }
             await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, note: DATA_RECORDS_NOTE }, { summary: `Current update set: ${name}${scopeNote}\n${DATA_RECORDS_NOTE}` });
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, note: DATA_RECORDS_NOTE }, { summary: `Current update set: ${name}${scopeNote}\n${DATA_RECORDS_NOTE}` });
           }),
         })
         .command({
