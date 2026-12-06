@@ -53,6 +53,10 @@ test('a global config.json that will not parse stops every command, names the fi
         [['records', 'list', '--table', 'incident', '--json'], {}],
         // The broken file marks prod read-only; an instance from the environment must not slip past that.
         [['records', 'create', '--table', 'incident', '-f', 'short_description=x', '--json'], { SERVICENOW_INSTANCE_URL: url }],
+        // Paths that never reach a handler stop too.
+        [['--help', '--json'], {}],
+        [['--version', '--json'], {}],
+        [['--json'], {}],
       ]) {
         const result = await run(f, args, env);
         assert.equal(result.code, 2, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
