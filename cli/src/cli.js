@@ -7,7 +7,7 @@ import yargs, { hideBin } from './cli-adapter.js';
 import process from 'node:process';
 import path from 'node:path';
 import fs from 'node:fs';
-import { loadConfig, globalConfigDir } from './config.js';
+import { loadConfig, globalConfigDir, createConfig } from './config.js';
 import { App } from './app.js';
 import { resolveSession, applySession } from './session.js';
 import { renderHelp, renderTips } from './help.js';
@@ -122,7 +122,12 @@ function applyOut(app, argv) {
 }
 
 export function buildCLI() {
-  const cfg = loadConfig();
+  let cfg, configError;
+  try { cfg = loadConfig(); } catch (err) {
+    if (err?.code !== CodeUsage) throw err;
+    configError = err;
+    cfg = createConfig();
+  }
   const app = new App(cfg);
 
   const cliInstance = yargs(hideBin(process.argv))
@@ -652,6 +657,12 @@ export function buildCLI() {
   // factory has run — generate the mutation guard's path list.
   refreshMutationCommands();
 
+  // A config file that will not parse stops every command, help included, before anything runs on an empty config.
+  if (configError) {
+    const requested = resolveRequestedFormat(cliInstance.parseGlobalOptions(process.argv.slice(2)));
+    if (requested) app.output.setFormat(requested);
+    exitWithError(configError, { app });
+  }
   return cliInstance;
 }
 
