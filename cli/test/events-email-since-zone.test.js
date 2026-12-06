@@ -14,6 +14,10 @@ const EVENT = {
   process_on: { value: '2026-12-06 08:49:28', display_value: '2026-12-06 00:49:28' },
 };
 
+// The processor job for text_index, as sys_trigger stores it; next_action is a plain string, so it adds no zone warning.
+const JOBS = { sys_id: 'f'.repeat(32), name: 'text index events process', next_action: '2026-12-06 01:47:30', state: 'Ready', trigger_type: 'Interval',
+  script: "GlideEventManager('text_index').process();" };
+
 // Records every request the CLI sends; stats answer a count of 0 and tables an empty page, except sysevent.
 function cli(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-since-'));
@@ -29,6 +33,7 @@ function cli(t) {
       fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ method: req.method, path: url.pathname, query: url.searchParams.get('sysparm_query') }) + '\\n');
       if (req.method !== 'GET' || url.origin !== 'https://fixture.example.test') throw new Error('Unexpected request');
       if (url.pathname.startsWith('/api/now/stats/')) return Response.json({ result: url.searchParams.has('sysparm_group_by') ? [] : { stats: { count: '1' } } });
+      if (url.pathname === '/api/now/table/sys_trigger') return Response.json({ result: [${JSON.stringify(JOBS)}] });
       return Response.json({ result: url.pathname === '/api/now/table/sysevent' ? [${JSON.stringify(EVENT)}] : [] });
     };
   `);
@@ -134,5 +139,39 @@ test('help states the UTC --since in the epilogue, outside the option text find 
   for (const words of ['time zone', 'utc']) {
     const found = JSON.parse(ok(run(['find', words, '--json'])).stdout).data.results.map(result => result.invocation);
     assert.ok(!found.some(invocation => /^jsn (events|email) .*--since/.test(invocation)), found.join('; '));
+  }
+});
+
+test('events backlog --queue scopes every count and page to one queue and names its processor', t => {
+  const run = cli(t);
+  for (const [queue, term] of [['text_index', 'queue=text_index'], ['', 'queueISEMPTY']]) {
+    const result = ok(run(['events', 'backlog', '--queue', queue, '--json']));
+    const window = `sys_created_onRELATIVEGE@dayofweek@ago@7^${term}`;
+    const events = result.requests.filter(request => /\/sysevent$/.test(request.path)).map(request => request.query).sort();
+    assert.deepEqual(events, [
+      window,
+      `${window}^state=ready^process_on<=javascript:gs.nowNoTZ()`,
+      `${window}^state=ready^process_on<=javascript:gs.nowNoTZ()^ORDERBYprocess_on`,
+      `${window}^state=ready^process_on>javascript:gs.nowNoTZ()`,
+      `${window}^state=ready^process_on>javascript:gs.nowNoTZ()^ORDERBYprocess_on`,
+      `${window}^state=ready^process_onISEMPTY`,
+    ].sort(), JSON.stringify(queue));
+    const data = JSON.parse(result.stdout).data;
+    assert.equal(data.window.query, window);
+    // The fixture's counts carry no group for the queue; the processor is still reported for it, and no other queue's job.
+    assert.deepEqual(data.processors.map(entry => entry.queue), [queue]);
+    assert.deepEqual(data.unmatched_processors, []);
+  }
+  assert.equal(JSON.parse(ok(run(['events', 'backlog', '--queue', 'text_index', '--json'])).stdout).data.processors[0].processors[0].name, 'text index events process');
+  const bad = run(['events', 'backlog', '--queue', 'a^b', '--json']);
+  assert.notEqual(bad.status, 0);
+  assert.deepEqual(bad.requests, []);
+});
+
+test('jsn find "stuck events" reaches events backlog', t => {
+  const run = cli(t);
+  for (const words of ['stuck events', 'overdue events']) {
+    const found = JSON.parse(ok(run(['find', words, '--json'])).stdout).data.results.map(result => result.invocation);
+    assert.match(found[0] || '', /^jsn events backlog/, `${words}: ${found.join('; ')}`);
   }
 });
