@@ -310,7 +310,7 @@ test('conversion advertises the update-set promotion path, not app deploy', (t) 
   assert.equal(readAppProject(out).backend, 'update-set');
   assert.ok(commands.every(command => !command.includes('app deploy')),
     `advertised a deploy the backend refuses: ${commands.join(' | ')}`);
-  assert.match(commands[0], /^jsn app build --dir .+ --out .+Edge-App\.xml$/);
+  assert.match(commands[0], /^jsn app build --dir .+ --out .+Edge-App\.xml['"]?$/);
   assert.ok(commands.some(command => command.startsWith('jsn updatesets import ')));
   assert.ok(commands.some(command => command.startsWith('jsn updatesets preview ')));
   assert.ok(commands.some(command => command.startsWith('jsn updatesets commit ')));
