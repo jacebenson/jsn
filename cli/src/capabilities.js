@@ -38,6 +38,10 @@
 //     // command returns, or change a session that command discards. '' refuses
 //     // the whole command.
 //     noImpersonateSubcommands: ['watch'],
+//     // A refused `records delete` on queryTable names this subcommand: each
+//     // flag takes the row's raw field of the same name, and `only` lists raw
+//     // values the row must hold for the subcommand to delete it.
+//     removeRow: { subcommand: 'remove', flags: ['role', 'user'], only: { inherited: 'false' } },
 //   }
 //
 // cli.js derives every skip-list and the mutation guard's path list from

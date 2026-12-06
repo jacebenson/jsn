@@ -29,9 +29,11 @@ jsn records create --table incident -f short_description="VPN down" -f urgency=2
 # Update a record
 jsn records update --table incident --sys-id 0123456789abcdef0123456789abcdef -f state=2
 
-# Delete a record (previews without --yes)
-jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --yes
+# Delete a record (asks first; with no terminal, refuses until your user approves --force)
+jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --force
 ```
+
+On a group membership (`sys_user_grmember`) or a direct role grant (`sys_user_has_role`), that refusal also names `jsn groupmembers remove` or `jsn userroles remove` for the row, which preview before they write.
 
 Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules).
 
