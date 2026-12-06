@@ -4,7 +4,7 @@ import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
 import { canUsePicker, quoteShellArg } from './helpers.js';
 import { confirm } from './prompts.js';
-import { AppError, CodeConfirmationRequired } from './errors.js';
+import { AppError, CodeConfirmationRequired, errUsageHint, unknownTableHint } from './errors.js';
 import { contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 
 export function needsMutationContext(argv) {
@@ -24,7 +24,7 @@ export function needsMutationContext(argv) {
 async function isCustomizationTable(sdk, table) {
   if (!table) throw contextFailure('Cannot classify a write without its table.');
   const seen = new Set();
-  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table);
+  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table, () => errUsageHint(`No table named ${table} is readable on this instance.`, unknownTableHint(table)));
   for (let depth = 0; depth < 32; depth++) {
     const name = row.name?.value ?? row.name;
     if (!name || seen.has(name)) throw contextFailure('Table ancestry is incomplete or cyclic.');

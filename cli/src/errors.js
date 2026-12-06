@@ -74,6 +74,13 @@ export function errNotFoundHint(resource, identifier, hint) {
   return new AppError(CodeNotFound, `${resource} not found: ${identifier}`, hint);
 }
 
+// A guessed table name is the usual cause; the longest word of the guess is the best search term.
+// Only letters and digits reach the command, so it stays safe to run whatever the name held.
+export function unknownTableHint(table) {
+  const word = String(table).split(/[^a-z0-9]+/i).reduce((a, b) => (b.length > a.length ? b : a), '');
+  return `Find the table by name or label: jsn tables list --query "nameLIKE${word}^ORlabelLIKE${word}" --columns name,label`;
+}
+
 export function errAuth(msg) {
   return new AppError(CodeAuth, msg, 'Run: jsn auth login');
 }
@@ -272,6 +279,9 @@ export function errAPI(status, msg, context = {}) {
       // Not valid JSON, use original message
     }
   }
+  // "Invalid table <name>" stays first in the message: domains.js and perf-capture.js match on it.
+  const table = status === 400 && /^Invalid table ([\w-]+)/.exec(displayMsg)?.[1];
+  if (table) return new AppError(CodeAPI, `API error (status 400): Invalid table ${table}: no table has that name on this instance.`, unknownTableHint(table), 400);
 
   return new AppError(CodeAPI, `API error (status ${status}): ${displayMsg}`, hint, status);
 }
