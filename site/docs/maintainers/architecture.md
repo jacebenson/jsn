@@ -825,6 +825,10 @@ once, only after a read is refused with `Failed API level ACL Validation`; it is
 used to replay a mutation and is never persisted. One `get_user` with a Bearer header
 opens a session for a supplied token in the same single request.
 
+**Updated 2026-12-06:** a Basic sign-in answered by a 500, 502, 503 or 504 page that is
+not JSON is sent once more after 200 ms, with an empty cookie jar, before the `get_user`
+fallback. A 401 or any JSON reply is never resent, so a refused password is posted once.
+
 ### Table audit status extends `tables` (2026-11-25)
 
 `jsn tables audit <table> [--field <name,name>]` is a subcommand of `tables`,
