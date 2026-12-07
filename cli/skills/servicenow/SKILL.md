@@ -29,4 +29,4 @@ Always check `jsn find` before reaching for `eval` or `rest`.
 
 ## Large fields
 
-- For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.
+- For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `jsn records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.
