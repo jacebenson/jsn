@@ -7,8 +7,9 @@ import yargs, { hideBin } from './cli-adapter.js';
 import process from 'node:process';
 import path from 'node:path';
 import fs from 'node:fs';
-import { loadConfig, globalConfigDir, createConfig } from './config.js';
-import { App } from './app.js';
+import { loadConfig, globalConfigDir, globalConfigPath, localConfigPath, createConfig } from './config.js';
+import { App, resolveFormat } from './app.js';
+import { FORMATS } from './output.js';
 import { resolveSession, applySession } from './session.js';
 import { renderHelp, renderTips } from './help.js';
 import { isMutationCommand, refreshMutationCommands } from './mutations.js';
@@ -152,6 +153,8 @@ export function buildCLI() {
     cfg = createConfig();
   }
   const app = new App(cfg);
+  // A bad default is reported, not refused: stdout keeps the auto format a --json caller expects.
+  if (cfg.format && !resolveFormat(cfg.format)) process.stderr.write(`Warning: ${cfg.sources.format === 'env' ? 'SERVICENOW_FORMAT' : `"format" in ${cfg.sources.format === 'local' ? localConfigPath() : globalConfigPath()}`} is ${JSON.stringify(cfg.format)}, which is not an output format; using auto. Use one of ${FORMATS.join(', ')}.\n`);
 
   const cliInstance = yargs(hideBin(process.argv))
     .scriptName('jsn')
@@ -205,7 +208,7 @@ export function buildCLI() {
       format: {
         type: 'string',
         description: 'Output format: auto, json, markdown, styled, quiet, csv, tsv',
-        choices: ['auto', 'json', 'markdown', 'styled', 'quiet', 'csv', 'tsv'],
+        choices: FORMATS,
       },
       json: {
         type: 'boolean',

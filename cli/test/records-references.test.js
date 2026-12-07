@@ -383,7 +383,7 @@ test('real CLI reads only with GETs on a read-only profile, exits 1 when partial
   fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', read_only: true } } }));
   const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
   const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
-  const run = args => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, ...args], { env, cwd: dir, timeout: 20000 });
+  const run = (args, extra = {}) => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, ...args], { env: { ...env, ...extra }, cwd: dir, timeout: 20000 });
   try {
     const { stdout } = await run(['records', 'references', 'sys_user_group', 'Service Desk', '--identifier-field', 'name', '--json']);
     const envelope = JSON.parse(stdout);
@@ -415,6 +415,9 @@ test('real CLI reads only with GETs on a read-only profile, exits 1 when partial
     const partialCsv = await run(['records', 'references', 'sys_user_group', GROUP, '--csv']).then(() => null, error => error);
     assert.equal(partialCsv?.code, 1);
     assert.match(partialCsv.stderr, /Partial: some sources were not searched/);
+    // A default of csv prints the same rows and notices as --csv, but a flag it never typed cannot be dropped.
+    const partialDefault = await run(['records', 'references', 'sys_user_group', GROUP], { SERVICENOW_FORMAT: 'csv' }).then(() => null, error => error);
+    assert.deepEqual([partialDefault?.code, partialDefault?.stdout, partialDefault?.stderr], [1, partialCsv.stdout, partialCsv.stderr.replace('run without --csv, --tsv or --markdown', 'add --json')]);
     deny = false;
     const before = calls.length;
     for (const args of [[GROUP, '--limit', '0'], [GROUP, '--max-requests', '0'], [`${GROUP}^NQ`], ['*'], [GROUP, '--mode', 'all'], [GROUP, '--scripts']]) {
