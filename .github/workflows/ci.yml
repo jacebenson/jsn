@@ -78,6 +78,11 @@ jobs:
             lane: suite
             shard: 1/1
             lint: true
+          - os: macos-latest
+            label: macos
+            lane: suite
+            shard: 1/1
+            lint: false
           - os: windows-2022
             label: windows 1/4
             lane: suite

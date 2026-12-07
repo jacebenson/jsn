@@ -633,7 +633,7 @@ test('jsn app build --backend package writes an installable zip and never takes 
 
 test('jsn app build --backend package defaults --out to <scope>-<version>.zip', (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML }));
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-default-'));
+  const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-default-')));
   t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
 
   const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package', '--json'], {

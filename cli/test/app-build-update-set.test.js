@@ -467,7 +467,7 @@ test('jsn app build --out - prints raw XML and nothing else', (t) => {
 
 test('jsn app build writes the artifact, names the promotion commands, and says nothing reached an instance', (t) => {
   const root = writeAppProject(t, happyProjectSpec());
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-out-'));
+  const outDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-out-')));
   t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
 
   // No --out: the artifact is auto-named in the working directory.

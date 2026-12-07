@@ -2,6 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveDarwinSystemSymlink } from '../../path-safety.js';
 import os from 'node:os';
 import Database, { requireFts5 } from '../../sqlite.js';
 import { docsReaderLease } from './locks.js';
@@ -126,16 +127,25 @@ export function resolveDocsRoot(dir) {
   const absolute = path.resolve(dir);
   const anchor = path.parse(absolute).root;
   let current = anchor;
-  for (const component of absolute.slice(anchor.length).split(path.sep).filter(Boolean)) {
-    current = path.join(current, component);
+  let expectedCanonical = absolute;
+  const components = absolute.slice(anchor.length).split(path.sep).filter(Boolean);
+  for (let i = 0; i < components.length; i++) {
+    current = path.join(current, components[i]);
     let stat;
     try { stat = fs.lstatSync(current); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    if (i < components.length - 1) {
+      const systemTarget = resolveDarwinSystemSymlink(current, stat);
+      if (systemTarget) {
+        stat = fs.lstatSync(systemTarget);
+        if (i === 0) expectedCanonical = systemTarget + absolute.slice(current.length);
+      }
+    }
     if (stat.isSymbolicLink()) throw new Error(`Documentation source contains a symbolic link or junction alias: ${current}`);
     if (!stat.isDirectory()) throw new Error(`Documentation source is not a directory: ${current}`);
   }
   const canonical = fs.realpathSync(absolute);
-  if (path.relative(absolute, canonical) !== '') throw new Error(`Documentation source resolves through an alias: ${absolute}`);
+  if (path.relative(expectedCanonical, canonical) !== '') throw new Error(`Documentation source resolves through an alias: ${absolute}`);
   return canonical;
 }
 
