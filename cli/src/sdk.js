@@ -785,17 +785,27 @@ export class SDKClient {
 
   /**
    * Download an attachment's file contents as a Buffer.
+   * With maxBytes the request timeout also covers the body, and reading stops once it passes maxBytes,
+   * so a result longer than maxBytes means the file is over the cap.
    * @param {string} sysID - attachment sys_id
+   * @param {{maxBytes?: number}} [opts]
    * @returns {Promise<Buffer>}
    */
-  async getAttachment(sysID) {
+  async getAttachment(sysID, { maxBytes } = {}) {
     const endpoint = `${this.baseURL}/api/now/attachment/${sysID}/file`;
-    const resp = await this._fetchWithAuth(endpoint, { method: 'GET', headers: { Accept: 'application/octet-stream' } });
-    if (!resp.ok) {
-      throw errAPI(resp.status, String(resp.statusText), this._responseContext(resp));
-    }
-    const buf = Buffer.from(await resp.arrayBuffer());
-    return buf;
+    const read = async (resp) => {
+      if (!resp.ok) {
+        throw errAPI(resp.status, String(resp.statusText), this._responseContext(resp));
+      }
+      if (!maxBytes) return Buffer.from(await resp.arrayBuffer());
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of resp.body ?? []) { chunks.push(chunk); if ((size += chunk.length) > maxBytes) break; }
+      return Buffer.concat(chunks);
+    };
+    const opts = { method: 'GET', headers: { Accept: 'application/octet-stream' } };
+    if (!maxBytes) return read(await this._fetchWithAuth(endpoint, opts));
+    return this._withAuthenticatedRequest(endpoint, opts, { skipOAuthSession: true, normalizeErrors: true }, read);
   }
 
   /**
