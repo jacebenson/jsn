@@ -1021,6 +1021,7 @@ export function midserversCmd(wrap) {
           .option('source', { type: 'string', describe: 'Probe target (ECC Queue source), usually an IP address' })
           .option('param', { type: 'string', array: true, describe: 'Probe parameter as name=value, or name=@file (@@ for a literal @); repeatable' })
           .option('skip-sensor', { type: 'boolean', default: false, describe: 'Test the probe without its sensors: send skip_sensor=true so they do not process the result' })
+          .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload in the text view, not only its stdout or size; --json always carries it' })
           .option('timeout', { type: 'number', default: DEFAULT_TIMEOUT, describe: 'Response timeout in milliseconds' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' }),
         handler: wrap(async (argv, app) => {
@@ -1084,22 +1085,25 @@ export function midserversCmd(wrap) {
           }
           if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
           const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${getStringField(record, 'name')}'`;
-          const lines = [summary, '', result.stdout || (topic === 'Command' ? '(no stdout)' : payload)];
+          const lines = [summary, '', argv.full ? payload : result.stdout || (topic === 'Command' ? '(no stdout)' : `Payload: ${Buffer.byteLength(payload)} bytes, not shown; --full prints it, --json --out <file> saves it`)];
           if (processing) lines.push('', `Instance could not process the result: ${processing}${argv.skipSensor ? '' : ' (--skip-sensor keeps sensors off it)'}`);
           if (argv.skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
           if (result.stderr) lines.push('', 'stderr:', result.stderr);
           if (responseURL) lines.push('', `ECC input: ${responseURL}`);
           const data = {
             mid_server: getStringField(record, 'name'),
-            command,
             topic,
             source: argv.source || '',
-            skip_sensor: argv.skipSensor === true,
-            processing_error: processing,
-            output: { sys_id: outputSysId, ...output },
-            response: { ...response, ...result, url: responseURL },
+            output_sys_id: outputSysId,
+            input_sys_id: responseSysId,
+            state: queueValue(response.state),
+            error: processing,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            payload,
+            url: responseURL,
           };
-          // The text view repeats the payload, so --json and --out leave it out.
+          // The text view stays out of the JSON envelope.
           Object.defineProperty(data, '_formatted', { value: `${lines.join('\n')}\n`, enumerable: false });
           app.ok(data, { summary });
         }),

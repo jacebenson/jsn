@@ -17,13 +17,13 @@ const execute = (() => {
 const argv = { identifier: 'worker1', topic: 'HorizontalDiscoveryProbe', source: '192.0.2.10', param: ['patternId=pattern-placeholder'], skipSensor: true, timeout: 1000, interval: 250 };
 const attachmentRow = (fields = {}) => ({ sys_id: ATTACHMENT_ID, file_name: 'ecc_queue.xml', size_bytes: String(ANSWER.length), table_name: 'ecc_queue', table_sys_id: INPUT_ID, ...fields });
 
-function fakeApp({ payload = '<see_attachment/>', attachments = () => ({ result: [attachmentRow()] }), file = () => Buffer.from(ANSWER) } = {}) {
+function fakeApp({ payload = '<see_attachment/>', state = 'ready', attachments = () => ({ result: [attachmentRow()] }), file = () => Buffer.from(ANSWER) } = {}) {
   const calls = [];
   const sdk = {
     baseURL: 'http://127.0.0.1:9',
     async list(table) {
       calls.push(`GET ${table}`);
-      return table === 'ecc_agent' ? [{ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }] : [{ sys_id: OUTPUT_ID, state: 'processed', queue: 'output' }, { sys_id: INPUT_ID, state: 'ready', queue: 'input', payload }];
+      return table === 'ecc_agent' ? [{ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }] : [{ sys_id: OUTPUT_ID, state: 'processed', queue: 'output' }, { sys_id: INPUT_ID, state, queue: 'input', payload }];
     },
     async create(table, data) { calls.push(`POST ${table}`); return { sys_id: OUTPUT_ID, ...data }; },
     async request(url) { calls.push(`GET ${new URL(url).pathname}`); return attachments(); },
@@ -36,10 +36,10 @@ describe('midservers execute: an answer stored as an attachment', () => {
   it('uses the attachment text as the payload, under either name', async () => {
     const named = fakeApp({ attachments: () => ({ result: [attachmentRow({ file_name: 'payload' })] }) });
     await execute(argv, named);
-    assert.equal(named.data.response.payload, ANSWER);
+    assert.equal(named.data.payload, ANSWER);
     const app = fakeApp();
     await execute(argv, app);
-    assert.equal(app.data.response.payload, ANSWER);
+    assert.equal(app.data.payload, ANSWER);
     assert.deepEqual(app.calls, ['GET ecc_agent', 'POST ecc_queue', 'GET ecc_queue', 'GET /api/now/attachment', `GET /api/now/attachment/${ATTACHMENT_ID}/file`]);
     assert.deepEqual(app.sdk.options, { maxBytes: 10 * 1024 * 1024 });
   });
@@ -48,12 +48,12 @@ describe('midservers execute: an answer stored as an attachment', () => {
     for (const payload of ['<?xml version="1.0" encoding="UTF-8"?><see_attachment/>', ' <SEE_ATTACHMENT /> ']) {
       const app = fakeApp({ payload });
       await execute(argv, app);
-      assert.equal(app.data.response.payload, ANSWER, payload);
+      assert.equal(app.data.payload, ANSWER, payload);
     }
     const inline = '<results><result><output><![CDATA[<see_attachment/>]]></output></result></results>';
     const app = fakeApp({ payload: inline });
     await execute(argv, app);
-    assert.equal(app.data.response.payload, inline);
+    assert.equal(app.data.payload, inline);
     assert.equal(app.calls.some(call => call.startsWith('GET /api/now/attachment')), false);
   });
 
@@ -100,5 +100,27 @@ describe('sdk.getAttachment with a byte cap', () => {
   it('times out a body that stalls after its headers', { timeout: 2000 }, async t => {
     const sdk = await serve(t, Buffer.alloc(10));
     await assert.rejects(sdk.getAttachment(ATTACHMENT_ID, { maxBytes: 1000 }), /did not answer within/);
+  });
+});
+
+describe('midservers execute: the text view', () => {
+  it('shows a probe answer\'s size and how to get it, and the whole answer with --full', async () => {
+    const app = fakeApp({ payload: ANSWER });
+    await execute(argv, app);
+    assert.equal(app.data._formatted, `Ran HorizontalDiscoveryProbe probe on MID Server 'worker1'\n\nPayload: ${ANSWER.length} bytes, not shown; --full prints it, --json --out <file> saves it\n\nSensors: asked to skip this result (skip_sensor=true)\n\nECC input: http://127.0.0.1:9/ecc_queue.do?sys_id=${INPUT_ID}\n`);
+    await execute({ ...argv, full: true }, app);
+    assert.match(app.data._formatted, new RegExp(`\\n\\n${ANSWER}\\n`));
+  });
+
+  it('still shows a command\'s stdout, and an instance error on a good answer', async () => {
+    const app = fakeApp({ payload: '<results><result><stdout>Linux</stdout></result></results>' });
+    await execute({ identifier: 'worker1', command: 'uname', topic: 'Command', param: [], timeout: 1000, interval: 250 }, app);
+    assert.match(app.data._formatted, /^Executed command on MID Server 'worker1'\n\nLinux\n/);
+    await execute({ identifier: 'worker1', command: 'uname', topic: 'Command', param: [], full: true, timeout: 1000, interval: 250 }, app);
+    assert.match(app.data._formatted, /^Executed command on MID Server 'worker1'\n\n<results><result><stdout>Linux<\/stdout><\/result><\/results>\n/);
+    const failed = fakeApp({ payload: ANSWER, state: 'error' });
+    await execute(argv, failed);
+    assert.equal(failed.data.error, 'ECC Queue state is error');
+    assert.match(failed.data._formatted, /Instance could not process the result: ECC Queue state is error/);
   });
 });
