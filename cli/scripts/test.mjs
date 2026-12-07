@@ -19,7 +19,7 @@ const realTmp = process.platform === 'win32' ? {} : { TMPDIR: fs.realpathSync(os
 const dataHome = fs.mkdtempSync(path.join(realTmp.TMPDIR ?? os.tmpdir(), 'jsn-suite-data-'));
 try {
   const result = spawnSync(process.execPath, [
-    '--experimental-test-module-mocks', '--test', '--test-concurrency=4',
+    '--experimental-test-module-mocks', '--test', `--test-concurrency=${Math.max(4, os.availableParallelism())}`,
     ...process.argv.slice(2), ...collect(path.join(root, 'test')).sort(),
     // Login now preflights credential storage. The suite runs on machines with
     // no unlocked keyring and in CI with none at all, so it declares the

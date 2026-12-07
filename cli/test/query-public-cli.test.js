@@ -118,29 +118,73 @@ try {
     { name: 'unresolved order field mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'name=fixture^ORDERBYhidden', '-f', 'active=false', '--execute', '--force'], rejected: true, zeroWrites: true },
     { name: 'inherited field valid read', args: ['records', 'list', '--table', 'incident', '--query', 'nameSTARTSWITHfixture', '--no-count'], rejected: false, zeroWrites: true },
   ];
-  const observed = [];
-  for (const item of cases) {
-    definitions[1].super_class = Object.hasOwn(item, 'parent') ? item.parent : '';
-    rows = [{ sys_id: id('a'), number: 'INC-FIXTURE', name: 'fixture', active: 'true', short_description: 'Synthetic fixture' }];
-    const before = requests.length;
-    let result;
-    try { result = { ...await execute(process.execPath, [cli, '--profile', 'selected', ...item.args, '--json'], { cwd: directory, env, timeout: 20000 }), code: 0 }; }
-    catch (error) { result = error; }
-    const calls = requests.slice(before);
-    if (item.local) assert.deepEqual(calls, [], item.name + ': syntax must fail before identity/schema/count/context traffic');
-    if (item.recordFree) assert.deepEqual(calls.filter(call => /\/(table|stats)\/incident$/.test(call.path)), [], item.name + ': refused before any record read');
-    const writes = calls.filter(call => !['GET', 'HEAD'].includes(call.method) && call.path !== '/angular.do');
-    if (item.expectedWrites !== undefined) assert.equal(writes.length, item.expectedWrites, item.name);
-    if (item.name === 'valid terminal EQ deletion') assert.equal(rows.length, 0, 'valid terminal EQ must reach and complete its intended fixture deletion');
-    let data; try { data = JSON.parse(result.stdout); } catch { data = null; }
-    observed.push({ name: item.name, exit: result.code, expectedRejected: item.rejected, writeCount: writes.length, hint: item.hint,
-      responseCode: data?.code || null, responseMessage: data?.message || data?.error?.message || null,
-      queryValidation: data?.query_validation || data?.error?.query_validation || null,
-      stderr: result.stderr || '',
-      queryBytesPreserved: calls.filter(call => call.path === '/api/now/table/incident').every(call => call.query === item.args[item.args.indexOf('--query') + 1] || !call.query),
-      passed: (item.rejected ? result.code !== 0 : result.code === 0) && (!item.zeroWrites || writes.length === 0) && data !== null,
+  async function runCase(item) {
+    const caseDefs = definitions.map((d, idx) => idx === 1 ? { ...d, super_class: Object.hasOwn(item, 'parent') ? item.parent : '' } : d);
+    let caseRows = [{ sys_id: id('a'), number: 'INC-FIXTURE', name: 'fixture', active: 'true', short_description: 'Synthetic fixture' }];
+    const calls = [];
+    const caseServer = http.createServer(async (req, res) => {
+      const url = new URL(req.url, 'http://fixture.invalid');
+      calls.push({ method: req.method, path: url.pathname, query: url.searchParams.get('sysparm_query') });
+      res.setHeader('Content-Type', 'application/json');
+      const query = url.searchParams.get('sysparm_query') || '';
+      const table = url.pathname.split('/')[4];
+      let result;
+      if (url.pathname === '/angular.do') result = {};
+      else if (url.pathname.startsWith('/api/now/stats/')) {
+        const population = table === 'sys_dictionary' ? selectMetadata(dictionary, query) : table === 'sys_db_object' ? selectMetadata(caseDefs, query) : caseRows;
+        result = { stats: { count: String(population.length) } };
+      } else if (table === 'sys_db_object') result = url.pathname.split('/')[5] ? caseDefs.find(row => row.sys_id === url.pathname.split('/')[5]) : selectMetadata(caseDefs, query);
+      else if (table === 'sys_dictionary') result = selectMetadata(dictionary, query);
+      else if (table === 'sys_dictionary_override') result = [];
+      else if (table === 'sys_user') result = [{ sys_id: id('4'), user_name: 'fixture', name: 'Fixture user', email: 'fixture@example.invalid' }];
+      else if (table === 'incident') {
+        if (req.method === 'DELETE') { caseRows = []; result = {}; }
+        else if (req.method !== 'GET') {
+          let body = ''; for await (const chunk of req) body += chunk;
+          result = { ...caseRows[0], ...(body ? JSON.parse(body) : {}) };
+        } else result = [...caseRows];
+      } else if (url.pathname === '/api/now/v1/batch') {
+        res.statusCode = 404; result = { error: 'fixture batch unsupported' };
+      } else { res.statusCode = 404; result = { error: 'fixture endpoint unavailable' }; }
+      if (Array.isArray(result)) {
+        res.setHeader('X-Total-Count', String(result.length));
+        const offset = Number(url.searchParams.get('sysparm_offset') || 0);
+        const limit = Number(url.searchParams.get('sysparm_limit') || 10000);
+        result = result.slice(offset, offset + limit);
+      }
+      res.end(JSON.stringify({ result }));
     });
+    caseServer.listen(0, '127.0.0.1'); await once(caseServer, 'listening');
+    try {
+      const caseInstance = `http://127.0.0.1:${caseServer.address().port}`;
+      let result;
+      try { result = { ...await execute(process.execPath, [cli, '--instance', caseInstance, ...item.args, '--json'], { cwd: directory, env, timeout: 20000 }), code: 0 }; }
+      catch (error) { result = error; }
+      requests.push(...calls);
+      if (item.local) assert.deepEqual(calls, [], item.name + ': syntax must fail before identity/schema/count/context traffic');
+      if (item.recordFree) assert.deepEqual(calls.filter(call => /\/(table|stats)\/incident$/.test(call.path)), [], item.name + ': refused before any record read');
+      const writes = calls.filter(call => !['GET', 'HEAD'].includes(call.method) && call.path !== '/angular.do');
+      if (item.expectedWrites !== undefined) assert.equal(writes.length, item.expectedWrites, item.name);
+      if (item.name === 'valid terminal EQ deletion') assert.equal(caseRows.length, 0, 'valid terminal EQ must reach and complete its intended fixture deletion');
+      let data; try { data = JSON.parse(result.stdout); } catch { data = null; }
+      return { name: item.name, exit: result.code, expectedRejected: item.rejected, writeCount: writes.length, hint: item.hint,
+        responseCode: data?.code || null, responseMessage: data?.message || data?.error?.message || null,
+        queryValidation: data?.query_validation || data?.error?.query_validation || null,
+        stderr: result.stderr || '',
+        queryBytesPreserved: calls.filter(call => call.path === '/api/now/table/incident').every(call => call.query === item.args[item.args.indexOf('--query') + 1] || !call.query),
+        passed: (item.rejected ? result.code !== 0 : result.code === 0) && (!item.zeroWrites || writes.length === 0) && data !== null,
+      };
+    } finally {
+      await new Promise(resolve => caseServer.close(resolve));
+    }
   }
+  const observed = [];
+  const CONCURRENCY = 8;
+  for (let i = 0; i < cases.length; i += CONCURRENCY) {
+    const batch = await Promise.all(cases.slice(i, i + CONCURRENCY).map(runCase));
+    observed.push(...batch);
+  }
+  rows = [{ sys_id: id('a'), number: 'INC-FIXTURE', name: 'fixture', active: 'true', short_description: 'Synthetic fixture' }];
   const unresolved = observed.find(item => item.name === 'unresolved table mutation with accessible suggestions');
   assert.deepEqual(unresolved.queryValidation.diagnostics[0].suggestions, ['incident']);
   assert.equal(requests.some(call => call.path === '/api/now/table/incidnet'), false, 'unresolved target must never reach record transport');

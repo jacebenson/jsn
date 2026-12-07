@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { detectCommandAudience, visibleCommandRegistry } from '../src/command-audience.js';
+
+const execFileAsync = promisify(execFile);
 
 const cli = path.resolve('bin/jsn.js');
 const registry = { commands: [{ name: 'incidents' }, { name: 'eval' }] };
@@ -34,7 +37,7 @@ test('audience is account scoped; legacy, admin, explicit instance and override 
   assert.equal(visibleCommandRegistry(registry, {}), registry);
 });
 
-test('selected profiles filter help, JSON and discover without removing explicit commands', () => {
+test('selected profiles filter help, JSON and discover without removing explicit commands', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'jsn-audience-'));
   mkdirSync(path.join(home, 'servicenow'));
   writeFileSync(path.join(home, 'servicenow/config.json'), JSON.stringify({ default_profile: 'limited', profiles: {
@@ -42,38 +45,41 @@ test('selected profiles filter help, JSON and discover without removing explicit
     limited: { ...profile('basic'), instance_url: 'https://example.invalid' },
     readonly: { ...profile('basic'), read_only: true },
   } }));
-  const run = args => {
-    const result = spawnSync(process.execPath, [cli, ...args], { cwd: home, encoding: 'utf8', env: {
-      ...process.env, XDG_CONFIG_HOME: home, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1',
-    } });
-    assert.equal(result.status, 0, result.stderr); return result.stdout;
+  const env = { ...process.env, XDG_CONFIG_HOME: home, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' };
+  const run = async args => {
+    const { stdout } = await execFileAsync(process.execPath, [cli, ...args], { cwd: home, encoding: 'utf8', env });
+    return stdout;
   };
+  const names = async args => JSON.parse(await run(args)).data.commands.map(command => command.name);
   try {
-    for (const args of [[], ['--help']]) {
-      const text = run(['--profile', 'limited', ...args]);
-      assert.match(text, /jsn incidents/); assert.doesNotMatch(text, /jsn eval\s/);
-    }
-    assert.match(run(['--profile', 'limited', '--all-commands', '--help']), /^ {2}eval\s{2,}/m);
-    assert.doesNotMatch(run(['help']), /jsn eval\s/);
-    const names = args => JSON.parse(run(args)).data.commands.map(command => command.name);
-    assert(!names(['--profile', 'limited', '--json']).includes('eval'));
-    assert(names(['--profile', 'admin', '--json']).includes('eval'));
-    assert(names(['--profile', 'limited', '--all-commands', '--json']).includes('eval'));
-    assert(!names(['--profile', 'limited', 'find', '--json']).includes('eval'));
-    assert(names(['--profile', 'limited', 'find', '--all-commands', '--json']).includes('eval'));
-    assert.match(run(['--profile', 'limited', 'eval', '--help']), /Execute background/);
-    // Self-update changes the local installation, not ServiceNow records. Its
-    // canonical registration and update alias must be reachable for everyone.
-    for (const name of ['limited', 'admin', 'readonly']) {
-      assert.match(run(['--profile', name, 'upgrade', '--help']), /Usage: jsn upgrade/);
-      const entry = JSON.parse(run(['--profile', name, '--json'])).data.commands.find(c => c.name === 'upgrade');
-      assert.ok(entry.aliases.includes('update'));
-      assert.ok(names(['--profile', name, 'find', 'update', '--json']).includes('upgrade'));
-      for (const command of ['upgrade', 'update']) {
-        const result = JSON.parse(run(['--profile', name, command, '--dry-run', '--json']));
-        assert.equal(result.data.dryRun, true);
-        assert.match(result.data.installCmd, /^npm install -g @jacebenson\/jsn@/);
-      }
-    }
+    await Promise.all([
+      ...[[], ['--help']].map(async args => {
+        const text = await run(['--profile', 'limited', ...args]);
+        assert.match(text, /jsn incidents/); assert.doesNotMatch(text, /jsn eval\s/);
+      }),
+      run(['--profile', 'limited', '--all-commands', '--help']).then(text => assert.match(text, /^ {2}eval\s{2,}/m)),
+      run(['help']).then(text => assert.doesNotMatch(text, /jsn eval\s/)),
+      names(['--profile', 'limited', '--json']).then(list => assert(!list.includes('eval'))),
+      names(['--profile', 'admin', '--json']).then(list => assert(list.includes('eval'))),
+      names(['--profile', 'limited', '--all-commands', '--json']).then(list => assert(list.includes('eval'))),
+      names(['--profile', 'limited', 'find', '--json']).then(list => assert(!list.includes('eval'))),
+      names(['--profile', 'limited', 'find', '--all-commands', '--json']).then(list => assert(list.includes('eval'))),
+      run(['--profile', 'limited', 'eval', '--help']).then(text => assert.match(text, /Execute background/)),
+      // Self-update changes the local installation, not ServiceNow records. Its
+      // canonical registration and update alias must be reachable for everyone.
+      ...['limited', 'admin', 'readonly'].flatMap(name => [
+        run(['--profile', name, 'upgrade', '--help']).then(text => assert.match(text, /Usage: jsn upgrade/)),
+        run(['--profile', name, '--json']).then(out => {
+          const entry = JSON.parse(out).data.commands.find(c => c.name === 'upgrade');
+          assert.ok(entry.aliases.includes('update'));
+        }),
+        names(['--profile', name, 'find', 'update', '--json']).then(list => assert.ok(list.includes('upgrade'))),
+        ...['upgrade', 'update'].map(command => run(['--profile', name, command, '--dry-run', '--json']).then(out => {
+          const result = JSON.parse(out);
+          assert.equal(result.data.dryRun, true);
+          assert.match(result.data.installCmd, /^npm install -g @jacebenson\/jsn@/);
+        })),
+      ]),
+    ]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
