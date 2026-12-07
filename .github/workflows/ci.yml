@@ -75,22 +75,15 @@ jobs:
         include:
           - os: ubuntu-latest
             label: ubuntu
-            lane: suite
             shard: 1/1
             lint: true
           - os: macos-latest
             label: macos
-            lane: suite
             shard: 1/1
             lint: false
           - os: windows-2022
             label: windows
-            lane: suite
             shard: 1/1
-            lint: false
-          - os: windows-2022
-            label: windows credentials
-            lane: windows-credentials
             lint: false
     runs-on: ${{ matrix.os == 'windows-2022' && fromJSON('["self-hosted", "local-windows"]') || matrix.os == 'macos-latest' && fromJSON('["self-hosted", "local-macos"]') || matrix.os }}
     defaults:
@@ -113,15 +106,12 @@ jobs:
           cache: npm
           cache-dependency-path: cli/package-lock.json
       - run: npm ci
-      - name: Windows file credential storage
-        if: matrix.lane == 'windows-credentials'
-        run: node --test test/credential-store.test.js
       - name: Run CLI test suite
-        if: matrix.lane == 'suite' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         run: npm test -- --test-shard=${{ matrix.shard }}
       - name: Run CLI test suite (Windows)
-        if: matrix.lane == 'suite' && runner.os == 'Windows'
-        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=4
+        if: runner.os == 'Windows'
+        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=5
       - if: matrix.lint
         run: npm run lint
       - name: Verify npm package contents
@@ -145,25 +135,6 @@ jobs:
           node-version: 'lts/*'
       - run: npm --prefix cli ci --ignore-scripts
       - run: npm run test:workflows
-
-  macos-keychain:
-    name: macOS Keychain
-    needs: changes
-    if: needs.changes.outputs.cli == 'true'
-    runs-on: [self-hosted, local-macos]
-    defaults:
-      run:
-        working-directory: cli
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 'lts/*'
-          cache: npm
-          cache-dependency-path: cli/package-lock.json
-      - run: npm ci
-      - name: macOS file credential storage
-        run: node --test test/credential-store.test.js
 
   site:
     name: Website tests
