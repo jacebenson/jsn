@@ -5,7 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import yargs from '../src/cli-adapter.js';
 import { timeClause } from '../src/time-window.js';
+import { eventsCmd } from '../src/commands/events.js';
+import { emailCmd } from '../src/commands/_simple.js';
+import { flowsCmd } from '../src/commands/flows.js';
 
 // Records every request the CLI sends and answers each with an empty page or a zero count.
 function cli(t) {
@@ -39,22 +43,29 @@ function cli(t) {
 
 const usage = option => `--${option} must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").`;
 
-test('every command on the shared window refuses an impossible date before any request, in one text', t => {
+test('every command on the shared window refuses an impossible date before any request, in one text', async t => {
   const run = cli(t);
-  for (const [command, option] of [
-    [['logs', 'list'], 'since'], [['events', 'list'], 'since'], [['events', 'backlog'], 'since'],
-    [['email', 'queue'], 'since'], [['flows', 'executions'], 'since'], [['flows', 'executions'], 'until'],
-  ]) {
-    const label = `${command.join(' ')} --${option}`;
-    const result = run([...command, `--${option}`, '2026-25-11', '--json']);
-    assert.equal(result.status, 2, `${label}: ${result.stdout}${result.stderr}`);
-    assert.equal(JSON.parse(result.stdout).error, `${usage(option)} 2026-25-11 is not a real date or time.`, label);
-    assert.deepEqual(result.requests, [], label);
-  }
+  const refused = run(['logs', 'list', '--since', '2026-25-11', '--json']);
+  assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+  assert.equal(JSON.parse(refused.stdout).error, `${usage('since')} 2026-25-11 is not a real date or time.`);
+  assert.deepEqual(refused.requests, []);
   // A real date still reaches the instance unchanged.
   const good = run(['logs', 'list', '--since', '2028-02-29 23:59:59', '--json']);
   assert.equal(good.status, 0, good.stdout + good.stderr);
   assert.deepEqual(good.requests.map(request => request.query), ['sys_created_on>=2028-02-29 23:59:59^ORDERBYDESCsys_created_on']);
+
+  // The other four commands, in process, with an sdk that records any call.
+  const calls = [];
+  const sdk = new Proxy({}, { get: (_, name) => name === 'then' ? undefined : (...args) => { calls.push([name, ...args]); return Promise.resolve([]); } });
+  const app = { requireInstance() {}, getEffectiveInstance: () => 'https://fixture.example.test', output: { getFormat: () => 'json', isInteractive: () => false }, sdk, ok() {} };
+  for (const [command, register, option] of [
+    [['events', 'list'], eventsCmd, 'since'], [['events', 'backlog'], eventsCmd, 'since'], [['email', 'queue'], emailCmd, 'since'],
+    [['flows', 'executions'], flowsCmd, 'since'], [['flows', 'executions'], flowsCmd, 'until'],
+  ]) {
+    const parser = yargs([...command, `--${option}`, '2026-25-11']).command(register(fn => async argv => fn(argv, app)));
+    await assert.rejects(() => parser.parse(), err => err.code === 'usage_error' && err.message === `${usage(option)} 2026-25-11 is not a real date or time.`, `${command.join(' ')} --${option}`);
+  }
+  assert.deepEqual(calls, []);
 });
 
 test('the calendar check refuses dates and times that do not exist and keeps every real one as typed', () => {

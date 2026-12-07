@@ -4,7 +4,7 @@ import { errUsage } from './errors.js';
 const UNITS = { m: 'minute', h: 'hour', d: 'dayofweek' };
 const ABSOLUTE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
-// One reading of --since and --until for every command that filters on sys_created_on.
+// One reading of --since and --until on sys_created_on: logs list, events list and backlog, email queue, flows executions.
 // --until reads the same values and takes everything on or before the time.
 export function timeClause(value, option = 'since') {
   if (value === undefined || value === null) return '';
@@ -24,7 +24,7 @@ export function timeClause(value, option = 'since') {
   if (absolute) {
     const literal = raw.replace('T', ' ');
     const [, year, month, day, hour = '00', minute = '00', second = '00'] = absolute;
-    // ServiceNow reads 2026-25-11 or 24:30 as an empty date, which matches every row, so a value must read back unchanged.
+    // ServiceNow reads 2026-25-11 or 24:30 as an empty date (every row for >=, none for <=), so a value must read back unchanged.
     if (new Date(Date.UTC(year, month - 1, day, hour, minute, second)).toISOString().slice(0, 19) !== `${year}-${month}-${day}T${hour}:${minute}:${second}`) {
       throw errUsage(`${invalid} ${raw} is not a real date or time.`);
     }
