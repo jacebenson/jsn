@@ -1,0 +1,60 @@
+name: "Internal: CLI Tests (called by CI)"
+# CI owns automatic path selection. Manual runs remain available for diagnosis.
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+jobs:
+  cli:
+    name: CLI tests (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: ubuntu
+            shard: 1/1
+            lint: true
+          - os: macos-latest
+            label: macos
+            shard: 1/1
+            lint: false
+          - os: windows-2022
+            label: windows
+            shard: 1/1
+            lint: false
+    runs-on: ${{ matrix.os == 'windows-2022' && fromJSON('["self-hosted", "local-windows"]') || matrix.os == 'macos-latest' && fromJSON('["self-hosted", "local-macos"]') || matrix.os }}
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v7
+      - name: Exclude ephemeral workspace and temp from Windows Defender scanning
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Skipping Defender exclusion: $($_.Exception.Message)"
+          }
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - run: npm ci
+      - name: Run CLI test suite
+        if: runner.os != 'Windows'
+        run: npm test -- --test-shard=${{ matrix.shard }}
+      - name: Run CLI test suite (Windows)
+        if: runner.os == 'Windows'
+        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=5
+      - if: matrix.lint
+        run: npm run lint
+      - name: Verify npm package contents
+        if: matrix.lint
+        run: npm pack --dry-run
