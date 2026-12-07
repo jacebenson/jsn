@@ -871,7 +871,8 @@ export class SDKClient {
     return records[0].sys_id?.value || records[0].sys_id;
   }
 
-  async inspectFlow(identifier) {
+  // stepsOnly: a called subflow is shown by its steps alone, so its trigger, inputs, outputs and variables are not read.
+  async inspectFlow(identifier, { stepsOnly = false } = {}) {
     const isSysID = identifier.length === 32 && /^[0-9a-fA-F]+$/.test(identifier);
 
     // 1) Resolve flow
@@ -963,14 +964,16 @@ export class SDKClient {
     }
 
     // 3) Fetch trigger instances
-    const triggerQuery = new URLSearchParams();
-    triggerQuery.set('sysparm_display_value', 'all');
-    triggerQuery.set('sysparm_query', `flow=${flowSysID}`);
-    triggerQuery.set('sysparm_fields', 'sys_id,name,trigger_type,display_text,active,trigger_definition');
-    triggerQuery.set('sysparm_limit', '20');
-    const triggerRecords = await this.list('sys_hub_trigger_instance', triggerQuery);
-    if (triggerRecords) {
-      inspection.triggerInstances = triggerRecords;
+    if (!stepsOnly) {
+      const triggerQuery = new URLSearchParams();
+      triggerQuery.set('sysparm_display_value', 'all');
+      triggerQuery.set('sysparm_query', `flow=${flowSysID}`);
+      triggerQuery.set('sysparm_fields', 'sys_id,name,trigger_type,display_text,active,trigger_definition');
+      triggerQuery.set('sysparm_limit', '20');
+      const triggerRecords = await this.list('sys_hub_trigger_instance', triggerQuery);
+      if (triggerRecords) {
+        inspection.triggerInstances = triggerRecords;
+      }
     }
 
     // 4) Fallbacks when payload did not provide structure arrays
@@ -1018,7 +1021,7 @@ export class SDKClient {
     }
 
     // Inputs/Outputs fallback
-    if (!inspection.flowInputs || inspection.flowInputs.length === 0) {
+    if (!stepsOnly && (!inspection.flowInputs || inspection.flowInputs.length === 0)) {
       const inputsQuery = new URLSearchParams();
       inputsQuery.set('sysparm_display_value', 'all');
       inputsQuery.set('sysparm_query', `model=${flowSysID}^ORDERBYorder`);
@@ -1028,7 +1031,7 @@ export class SDKClient {
       if (records) inspection.flowInputs = records;
     }
 
-    if (!inspection.flowOutputs || inspection.flowOutputs.length === 0) {
+    if (!stepsOnly && (!inspection.flowOutputs || inspection.flowOutputs.length === 0)) {
       const outputsQuery = new URLSearchParams();
       outputsQuery.set('sysparm_display_value', 'all');
       outputsQuery.set('sysparm_query', `model=${flowSysID}^ORDERBYorder`);
@@ -1042,7 +1045,7 @@ export class SDKClient {
     // payload shapes, but sys_hub_flow_variable rows exist for every flow).
     // Note: the table only carries name/label/order — type is empty there, so
     // prefer payload.flowVariables when available.
-    if (!inspection.flowVariables || inspection.flowVariables.length === 0) {
+    if (!stepsOnly && (!inspection.flowVariables || inspection.flowVariables.length === 0)) {
       const varsQuery = new URLSearchParams();
       varsQuery.set('sysparm_display_value', 'all');
       varsQuery.set('sysparm_query', `model=${flowSysID}^ORDERBYorder`);
