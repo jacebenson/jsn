@@ -24,6 +24,18 @@ jsn flows clone "Source Flow" --name "New Flow"
 
 Use `jsn actions` to inspect Flow Designer actions; `jsn flows show` also inspects subflows.
 
+## Export a flow into a replayable manifest
+
+`jsn flows export` reads an existing flow or subflow through the ProcessFlow API (read-only) and writes a JSON manifest that `jsn flows create --data-file` and `jsn flows update --data-file` accept:
+
+```bash
+jsn flows export "My Flow"
+jsn flows export "My Flow" --out flow.json
+jsn flows export "My Flow" --out flow.json --json
+```
+
+The manifest carries the trigger (or a subflow's inputs and outputs), actions, Flow Logic blocks, subflow calls, and stages, with each step's order and parent order preserved. Anything jsn cannot author is listed in `unsupported` and `warnings` instead of being silently dropped: an unsupported trigger type, an unknown logic block, or flow variables. A re-create never looks more complete than the flow it came from.
+
 ## Flow definition search
 
 Search across Flow Designer definitions (triggers, actions, inputs, pills, and scripts) from the terminal:

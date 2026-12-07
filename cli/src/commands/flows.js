@@ -9,6 +9,7 @@ import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettin
 import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts, formatFlowContextSummary, aggregateFlowContextMappings, mergeFlowContextStats, buildFlowContextQuery } from '../flow-context.js';
 import { docLink } from '../docs-links.js';
 import { inspectFlow } from '../flow-inspection.js';
+import { exportFlowToManifest, formatFlowExport } from '../flow-export.js';
 import { publishFlows, publishFlowLifecycle, publishDoctor, flowStatus } from '../flow-publish.js';
 import { flowWhy, formatFlowWhy } from '../flow-why.js';
 import { parseRecordArgument } from '../why-checks.js';
@@ -52,6 +53,7 @@ const FLOW_COMMANDS = [
   { name: 'list', description: 'List flows' },
   { name: 'executions', description: 'List flow executions from sys_flow_context; executions show <context> for one run' },
   { name: 'show [identifier]', description: 'Show a flow: structure, inputs, steps and conditions' },
+  { name: 'export [identifier]', description: 'Export a flow or subflow into a replayable JSON manifest' },
   { name: 'status [identifier]', description: 'Check whether a flow is actually able to run' },
   { name: 'settings [identifier]', description: 'Show or set a flow\'s reporting and logging levels; preview by default, --yes writes' },
   { name: 'why <identifier>', description: 'Say why a flow did not run for one record (read-only)' },
@@ -339,6 +341,49 @@ export function flowsCmd(wrap) {
               summary: `Flow: ${inspection.flow.name}`,
               breadcrumbs: [
                 { action: 'list', cmd: 'jsn flows list', description: 'Back to all flows' },
+              ],
+            });
+          }),
+        })
+        .command({
+          command: 'export [identifier]',
+          describe: 'Export an existing flow or subflow into a replayable JSON manifest',
+          builder: (y) => y
+            .option('out', {
+              alias: 'o',
+              type: 'string',
+              describe: 'Write the replayable JSON manifest to this file (ready for --data-file)',
+            })
+            .epilogue('Reads the flow definition via ProcessFlow API (read-only) and serializes it into a clean\n'
+              + 'JSON manifest compatible with `jsn flows create --data-file` and `jsn flows update --data-file`.\n'
+              + 'Unsupported trigger types, flow logic blocks, or flow variables are reported in `unsupported`\n'
+              + 'and `warnings` rather than silently dropped.\n'
+              + `Documentation: ${docLink('flows')}`),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const identifier = await pickFlow(argv, app);
+            if (identifier === undefined) return;
+            const inspection = await app.sdk.inspectFlow(identifier);
+            const exported = exportFlowToManifest(inspection);
+            const outPath = argv.out ? String(argv.out).trim() : '';
+            if (outPath) {
+              fs.writeFileSync(outPath, `${JSON.stringify(exported.manifest, null, 2)}\n`, 'utf8');
+            }
+            const data = {
+              ...exported,
+              ...(outPath ? { written_to: outPath } : {}),
+            };
+            Object.defineProperty(data, '_formatted', {
+              value: formatFlowExport(data),
+              enumerable: false,
+              configurable: true,
+            });
+            const warnNote = exported.warnings.length ? ` (${exported.warnings.length} warning${exported.warnings.length === 1 ? '' : 's'})` : '';
+            const outNote = outPath ? ` -> ${outPath}` : '';
+            app.ok(data, {
+              summary: `Exported ${exported.flow.type} "${exported.flow.name}" (${exported.flow.id})${outNote}${warnNote}`,
+              breadcrumbs: [
+                { action: 'show', cmd: `jsn flows show ${exported.flow.id}`, description: 'Inspect the flow' },
               ],
             });
           }),
