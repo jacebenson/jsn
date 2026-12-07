@@ -23,6 +23,11 @@ const QUEUE_TABLE = 'ecc_queue';
 const LIST_FIELDS = ['sys_id', 'name', 'status', 'host_name', 'ip_address', 'version', 'validated', 'last_heartbeat', 'sys_updated_on'];
 const DEFAULT_TIMEOUT = 120000;
 const DEFAULT_INTERVAL = 2000;
+// The name a Discovery instance showed, and the name the platform's own RESTECCResponse reads.
+const ATTACHED_ANSWER = ['ecc_queue.xml', 'payload'];
+// shortcut: an answer is held in memory and printed whole, so a larger one is refused with a download hint; raise it if real answers need more.
+const ATTACHMENT_MARKER = /^(?:<\?xml[^>]*\?>\s*)?<see_attachment\s*\/>$/i;
+const MAX_ATTACHED_ANSWER_BYTES = 10 * 1024 * 1024;
 
 
 
@@ -75,10 +80,31 @@ function probeOutcome(response) {
   const processing = queueValue(response.error_string) || (queueValue(response.state) === 'error' ? 'ECC Queue state is error' : '');
   const attribute = decodeXml(payload.match(/<results?\b[^>]*\serror="([^"]+)"/i)?.[1]);
   const answered = payload.match(/<result\b[^>]*>([\s\S]*?)<\/result>/i)?.[1].trim();
-  const attached = /<see_attachment\s*\/>/i.test(payload);
-  const failure = attribute || (answered || attached ? '' : processing);
-  const unread = !payload ? 'its answer has no payload' : attached ? 'its result is in an attachment on the ECC input, which JSN does not read' : '';
+  const failure = attribute || (answered ? '' : processing);
+  const unread = !payload ? 'its answer has no payload' : '';
   return { failure, unread, processing };
+}
+
+// A MID stores a large answer as an attachment on the input row and leaves <see_attachment/> as the payload.
+async function readAttachedAnswer(sdk, inputSysId, hint, skipSensor) {
+  const params = new URLSearchParams({ sysparm_query: `table_name=${QUEUE_TABLE}^table_sys_id=${inputSysId}^file_nameIN${ATTACHED_ANSWER}`, sysparm_limit: '1' });
+  const reply = await sdk.request(`${sdk.baseURL}/api/now/attachment?${params}`, { method: 'GET' });
+  if (!Array.isArray(reply?.result)) throw new AppError('malformed_response', `ServiceNow returned no attachment list for ECC input ${inputSysId}`, hint);
+  const [attachment] = reply.result;
+  // Discovery sensors delete an input's attachments once they have processed it.
+  if (!attachment) throw new AppError('midserver_result_unread', `The MID Server's answer is in an attachment, but ECC input ${inputSysId} has no ${ATTACHED_ANSWER.join(' or ')} attachment this user can read`, [hint, !skipSensor && 'Sensors may have processed the answer and deleted its attachment. A run with --skip-sensor keeps the next answer, and queues the probe again.'].filter(Boolean).join('\n'));
+  const id = getStringField(attachment, 'sys_id'), name = getStringField(attachment, 'file_name');
+  if (!/^[0-9a-f]{32}$/.test(id) || getStringField(attachment, 'table_sys_id') !== inputSysId || !ATTACHED_ANSWER.includes(name)) {
+    throw new AppError('malformed_response', `ServiceNow returned another record's attachment for ECC input ${inputSysId}`, hint);
+  }
+  const tooLarge = () => new AppError('midserver_result_too_large', `The MID Server's answer is a ${name} attachment over the ${MAX_ATTACHED_ANSWER_BYTES}-byte limit`, `Save it with: jsn attachments download ${id} --out ${name}`);
+  if (Number(getStringField(attachment, 'size_bytes')) > MAX_ATTACHED_ANSWER_BYTES) throw tooLarge();
+  const bytes = await sdk.getAttachment(id, { maxBytes: MAX_ATTACHED_ANSWER_BYTES });
+  if (bytes.length > MAX_ATTACHED_ANSWER_BYTES) throw tooLarge();
+  const text = bytes.toString('utf8');
+  // A cut-off file would otherwise parse as an empty answer.
+  if (!/<result\b[^>]*>[\s\S]*?<\/result>|<results?\b[^>]*\serror="/i.test(text)) throw new AppError('malformed_response', `The ${name} attachment on ECC input ${inputSysId} holds no complete <result> element`, hint);
+  return text;
 }
 
 async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
@@ -1041,13 +1067,16 @@ export function midserversCmd(wrap) {
           });
           const outputSysId = unwrapSysId(output);
           if (!outputSysId) throw new Error('ServiceNow did not return the ECC Queue sys_id for the command');
-          const response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval));
-          const payload = queueValue(response.payload);
-          const result = parseCommandResult(payload);
+          let response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval));
           const responseSysId = unwrapSysId(response);
           const responseURL = responseSysId
             ? new URL(`/ecc_queue.do?sys_id=${encodeURIComponent(responseSysId)}`, app.getEffectiveInstance()).href
             : '';
+          if (ATTACHMENT_MARKER.test(queueValue(response.payload).trim())) {
+            response = { ...response, payload: await readAttachedAnswer(app.sdk, responseSysId, responseURL && `ECC input: ${responseURL}`, argv.skipSensor) };
+          }
+          const payload = queueValue(response.payload);
+          const result = parseCommandResult(payload);
           const { failure, unread, processing } = probeOutcome(response);
           if (failure) {
             throw new AppError('midserver_probe_failed', [`MID Server ${topic} probe failed: ${failure}`, result.stdout, result.stderr].filter(Boolean).join('\n'),

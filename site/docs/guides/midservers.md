@@ -35,3 +35,5 @@ Run an ECC probe through a MID Server or inspect the ECC queue backlog:
 jsn midservers execute "mid-prod-01" --topic HeartbeatProbe
 jsn midservers queue --limit 25
 ```
+
+When a MID Server's answer is too large for the payload field, the ECC input's payload reads `<see_attachment/>` and the answer is in an attachment on that row. `execute` reads an attachment named `ecc_queue.xml` or `payload` and uses it as the answer. An answer over 10 MiB is refused with the `jsn attachments download` command that saves it instead. Discovery sensors delete an input's attachments once they process it, so run a Discovery probe with `--skip-sensor` to be sure the answer is still there to read.
