@@ -21,7 +21,7 @@ import { guardExit, exitWithError, AppError, CodeUsage, errUsageHint } from './e
 import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
 import { resolveHttpTimeout } from './http-timeout.js';
-import { dispatchExtension } from './extensions.js';
+import { dispatchExtension, listExtensionsOnPath } from './extensions.js';
 
 // Command modules. Families register through command-families.js and load
 // their implementation on path resolution; only the modules cli.js itself uses
@@ -550,8 +550,7 @@ export function buildCLI() {
     .command(deferredFamily('upgrade', wrap))
     .command(deferredFamily('document', wrap))
     .command(deferredFamily('tower', wrap))
-    .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv),
-      (name) => Boolean(cliInstance._lookup(cliInstance.root.children, name))))
+    .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv), isBuiltIn))
     .demandCommand(1, 'You must specify a command')
     .onUnknownCommand(({ command, args, globalOptions }) => dispatchExtension({
       command,
@@ -651,7 +650,7 @@ export function buildCLI() {
         if (!welcome) {
           const registry = visibleCommandRegistry(
             cliInstance.commandRegistry({ summaries: true, shallow: true }), config, formatArgv);
-          process.stdout.write(renderHelp(config, registry, { full: formatArgv?.allCommands === true }) + '\n');
+          process.stdout.write(renderHelp(config, registry, { full: formatArgv?.allCommands === true, extensions: extensionNames() }) + '\n');
         }
         return;
       }
@@ -672,6 +671,10 @@ export function buildCLI() {
       exitWithError(new AppError(CodeUsage, msg, hint), { app });
     });
 
+  // Dispatch reaches a jsn-<name> only when no built-in command or alias takes the name.
+  function isBuiltIn(name) { return Boolean(cliInstance._lookup(cliInstance.root.children, name)); }
+  function extensionNames() { return listExtensionsOnPath().map((ext) => ext.name).filter((name) => !isBuiltIn(name)); }
+
   cliInstance.rootHelpRenderer = () => {
     const options = cliInstance.parseGlobalOptions(process.argv.slice(2));
     // With a corrupt config the only way to reach root help is the bypass above,
@@ -679,7 +682,7 @@ export function buildCLI() {
     const config = configError ? app.config : loadConfig(options);
     const registry = visibleCommandRegistry(
       cliInstance.commandRegistry({ summaries: true, shallow: true }), config, options);
-    return renderHelp(config, registry, { full: options?.allCommands === true });
+    return renderHelp(config, registry, { full: options?.allCommands === true, extensions: extensionNames() });
   };
 
   // The capability registry is fully populated now that every command
