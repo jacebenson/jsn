@@ -470,6 +470,26 @@ so a command repeats only when fewer than five commands match. Human output
 shows these suggestions first; exact-table searches also retain configured
 columns and view benefits.
 
+Extensions are the one source outside the registrations. A search with words
+and no `--table` also lists the `jsn-<name>` programs on PATH that dispatch can
+reach (a built-in name or alias always wins, and such a program is never run)
+and asks each `jsn-<name> --jsn-describe` in parallel: 2 s each, stdin closed,
+stdout capped at 64 KiB, no shell but cmd.exe for a Windows `.cmd`/`.bat`, and
+an environment of `PATH`, `PATHEXT`, `HOME`, `USERPROFILE`, `SYSTEMROOT`,
+`WINDIR`, `COMSPEC`, `TEMP`, `TMP`, `TMPDIR`, `LANG`, `LC_ALL` and
+`JSN_EXTENSION` only. The first line is JSON:
+`{ name, describe, keywords, commands: [{ invocation, description }] }`; a row
+whose invocation does not start with `jsn <name>` is dropped, and a missing,
+malformed or oversized answer lists the program by name only. What a program
+printed is cached in the cache home's `extensions-v1.json` by executable path
+and modification time; a timeout or failed start is asked again next time.
+Extension rows score one point under the built-in tier each mirrors: 399 for a
+keyword equal to the query, 374 when the query is the whole extension name,
+199 when every word appears in its name, describe, keywords or the row, and one
+less again for a row whose own invocation and description do not hold every
+word. They carry
+`match: "extension"` and `source: "extension"`; built-in rows have no `source`.
+
 `--table` keeps the families configured for that exact table. Without search
 words, `data.results` also keeps a family that declares the table as one it
 queries, taken from the same capability declaration that query validation uses,
