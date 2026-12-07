@@ -57,14 +57,16 @@ function coverageEvidence(trigger, recordTable, hierarchy) {
 export async function flowWhy(sdk, { flowIdentifier, recordTable, recordIdentifier, contextLimit = 10 }) {
   if (!flowIdentifier) throw errUsage('A flow name or sys_id is required.');
   const flowRecord = await resolveRecord(sdk, {
-    table: 'sys_hub_flow', identifier: flowIdentifier, matchField: 'name', resource: 'Flow', fields: ['sys_id', 'name', 'type', 'active', 'status'],
+    table: 'sys_hub_flow', identifier: flowIdentifier, matchField: 'name', resource: 'Flow', fields: ['sys_id', 'name', 'type', 'active', 'status', 'master_snapshot', 'version'],
   });
   const flowId = unwrapSysId(flowRecord);
   if (!flowId) throw errUsage('The flow has no readable sys_id.');
 
+  // The status checks reuse this flow row and the one trigger read.
+  const triggerRead = readFlowTrigger(sdk, flowId);
   const [status, trigger, catalog] = await Promise.all([
-    flowStatus(sdk, flowId),
-    readFlowTrigger(sdk, flowId),
+    flowStatus(sdk, flowId, { flow: flowRecord, trigger: triggerRead }),
+    triggerRead,
     loadFieldCatalog(sdk, recordTable),
   ]);
   const target = await resolveTargetRecord(sdk, recordTable, recordIdentifier, { catalog });
