@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../../src/config.js';
@@ -27,14 +28,18 @@ function assertLoopback(instance) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password) refuse();
 }
 
+function realpathOrRefuse(target) {
+  try { return fs.realpathSync(target); } catch { refuse(); }
+}
+
 if (new URL(import.meta.url).searchParams.get('loopback-credential-fixture') === '1') {
-  const binary = fileURLToPath(new URL('../../bin/jsn.js', import.meta.url));
-  if (!process.argv[1] || path.resolve(process.argv[1]) !== binary ||
+  const binary = realpathOrRefuse(fileURLToPath(new URL('../../bin/jsn.js', import.meta.url)));
+  if (!process.argv[1] || realpathOrRefuse(process.argv[1]) !== binary ||
       process.env.JSN_LOOPBACK_CREDENTIAL_FIXTURE !== '1' || process.env.SN_USERNAME !== 'fixture' ||
       !['fixture-secret', 'synthetic-fixture-only', 'fixture'].includes(process.env.SN_PASSWORD)) refuse();
   // Validate isolated paths BEFORE loadConfig could consult personal settings.
   const home = process.env.HOME;
-  if (!home || path.resolve(home) !== process.cwd()) refuse();
+  if (!home || realpathOrRefuse(home) !== realpathOrRefuse(process.cwd())) refuse();
   for (const key of ['XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'JSN_DATA_HOME']) {
     const relative = path.relative(home, process.env[key] || '');
     if (!process.env[key] || relative.startsWith('..') || path.isAbsolute(relative)) refuse();

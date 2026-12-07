@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { assertSafeExactMatch, getStringField } from './helpers.js';
+import { resolveDarwinSystemSymlink } from './path-safety.js';
 
 // Read-only: never create parents, chmod existing paths or adopt installations.
 export function validateMidInstallDirectory(directory, { allowEmpty = false } = {}) {
@@ -13,6 +14,10 @@ export function validateMidInstallDirectory(directory, { allowEmpty = false } = 
     let stat;
     try { stat = fs.lstatSync(current); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (stat) {
+      if (!destination) {
+        const systemTarget = resolveDarwinSystemSymlink(current, stat);
+        if (systemTarget) stat = fs.lstatSync(systemTarget);
+      }
       if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`Unsafe MID directory component: ${current}`);
       if (destination && (!allowEmpty || fs.readdirSync(current).length)) throw new Error(`MID installation directory already exists: ${resolved}`);
       if (process.platform !== 'win32') {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { globalConfigDir } from '../config.js';
+import { resolveDarwinSystemSymlink } from '../path-safety.js';
 
 // ─── Credential key helpers ───
 
@@ -48,7 +49,11 @@ function storageError(message, classification = 'storage_path_unsafe') {
 // Validate broad ancestors without chmod: only the leaf secret directory must
 // be private. Root-owned sticky temporary ancestors are permitted, not leaves.
 function checkPath(target, directory, privateMode = false) {
-  const stat = fs.lstatSync(target);
+  let stat = fs.lstatSync(target);
+  if (directory && !privateMode) {
+    const resolved = resolveDarwinSystemSymlink(target, stat);
+    if (resolved) stat = fs.lstatSync(resolved);
+  }
   const posix = process.platform !== 'win32';
   const uid = posix ? process.getuid?.() : undefined;
   if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile()) ||

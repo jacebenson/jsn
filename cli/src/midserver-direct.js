@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveDarwinSystemSymlink } from './path-safety.js';
 import process from 'node:process';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -62,7 +63,9 @@ function checkParents(directory, platform) {
   let current = path.dirname(directory);
   while (true) {
     if (fs.existsSync(current)) {
-      const st = fs.lstatSync(current);
+      let st = fs.lstatSync(current);
+      const systemTarget = resolveDarwinSystemSymlink(current, st);
+      if (systemTarget) st = fs.lstatSync(systemTarget);
       if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('Installation ancestors must be real directories');
       if (platform === 'linux' && (st.mode & 0o022) && !(st.mode & 0o1000)) throw new Error('Installation ancestor is writable by other users');
     }

@@ -18,7 +18,7 @@ test('POSIX traversal excludes root without losing a component', () => {
 });
 
 test('Windows policy preserves PKCE IO without pretending mode bits validate ACLs', () => {
-  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'jsn-platform-storage-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'jsn-platform-storage-')));
   const previous = process.env.XDG_CONFIG_HOME;
   const platform = Object.getOwnPropertyDescriptor(process, 'platform');
   try {
