@@ -1,4 +1,5 @@
 import { getStringField } from './helpers.js';
+import { logSinceClause } from './commands/logs.js';
 
 export const FLOW_CONTEXT_CANDIDATE_FIELDS = [
   'name', 'flow', 'flow_catalog_model', 'execution_id', 'state', 'status',
@@ -9,9 +10,12 @@ export const FLOW_CONTEXT_CANDIDATE_FIELDS = [
   'calling_source',
 ];
 
-function findValue(record, names) {
+// Dates are read raw: the display value is in the user's zone, the raw value is UTC.
+const rawField = (record, name) => { const value = record?.[name]; return String(value && typeof value === 'object' ? value.value ?? '' : value ?? ''); };
+
+function findValue(record, names, read = getStringField) {
   for (const name of names) {
-    const result = getStringField(record, name).trim();
+    const result = read(record, name).trim();
     if (result) return { value: result, field: name };
   }
   return { value: '', field: null };
@@ -22,6 +26,9 @@ function dateValue(input) {
   const date = new Date(String(input).replace(' ', 'T') + (String(input).includes('Z') ? '' : 'Z'));
   return Number.isNaN(date.getTime()) ? null : date;
 }
+
+// sys_flow_context.run_time is an Integer of milliseconds; its display value carries thousands separators.
+const secondsFromMillis = input => /^\d+$/.test(input) ? Number(input) / 1000 : null;
 
 function secondsFromDuration(input) {
   if (!input) return null;
@@ -43,16 +50,16 @@ function isRunning(status) {
 
 export function normalizeFlowContext(record, { now = new Date() } = {}) {
   const status = findValue(record, ['state', 'status', 'execution_state']);
-  const runtimeStarted = findValue(record, ['started', 'start_time', 'started_at']);
-  const started = runtimeStarted.value ? runtimeStarted : findValue(record, ['sys_created_on']);
-  const ended = findValue(record, ['ended', 'end_time', 'ended_at', 'completed_on']);
+  const runtimeStarted = findValue(record, ['started', 'start_time', 'started_at'], rawField);
+  const started = runtimeStarted.value ? runtimeStarted : findValue(record, ['sys_created_on'], rawField);
+  const ended = findValue(record, ['ended', 'end_time', 'ended_at', 'completed_on'], rawField);
   const duration = findValue(record, ['duration', 'run_time', 'execution_duration']);
   const waitFor = findValue(record, ['wait_for', 'waiting_for']);
   const error = findValue(record, ['error', 'error_message', 'exception', 'message']);
   const startedDate = dateValue(started.value);
   const runtimeStartedDate = dateValue(runtimeStarted.value);
   const endedDate = dateValue(ended.value);
-  const explicitDuration = secondsFromDuration(duration.value);
+  const explicitDuration = duration.field === 'run_time' ? secondsFromMillis(rawField(record, 'run_time').trim()) : secondsFromDuration(duration.value);
   const durationSeconds = explicitDuration ?? (runtimeStartedDate && endedDate ? Math.max(0, (endedDate - runtimeStartedDate) / 1000) : null);
   const ageSeconds = startedDate ? Math.max(0, (new Date(now) - startedDate) / 1000) : null;
   const runtimeAgeSeconds = runtimeStartedDate ? Math.max(0, (new Date(now) - runtimeStartedDate) / 1000) : null;
@@ -64,7 +71,7 @@ export function normalizeFlowContext(record, { now = new Date() } = {}) {
     status: status.value,
     started: started.value || null,
     ended: ended.value || null,
-    duration_seconds: durationSeconds == null ? null : Math.round(durationSeconds),
+    duration_seconds: durationSeconds == null ? null : Math.round(durationSeconds * 1000) / 1000,
     waiting_age_seconds: isWaiting(status.value) && ageSeconds != null ? Math.round(ageSeconds) : null,
     execution_age_seconds: isRunning(status.value) && runtimeAgeSeconds != null ? Math.round(runtimeAgeSeconds) : null,
     wait_for: waitFor.value || null,
@@ -132,11 +139,11 @@ export function mergeFlowContextStats(groups, sampledSummary, totalCount) {
 
 export function buildFlowContextQuery({ record, since, until, query } = {}) {
   const parts = [];
-  for (const [label, value, operator] of [['record', record, '='], ['since', since, '>='], ['until', until, '<=']]) {
-    if (value == null || value === '') continue;
-    if (/[\\^<>=]/.test(value)) throw new Error(`invalid --${label}: use a timestamp or sys_id without query operators`);
-    parts.push(`${label === 'record' ? 'source_record' : 'sys_created_on'}${operator}${value}`);
+  if (record != null && record !== '') {
+    if (/[\\^<>=]/.test(record)) throw new Error('invalid --record: use a sys_id without query operators');
+    parts.push(`source_record=${record}`);
   }
+  for (const clause of [logSinceClause(since, 'since'), logSinceClause(until, 'until')]) if (clause) parts.push(clause);
   if (query) parts.push(query);
   parts.push('ORDERBYDESCsys_created_on');
   return parts.join('^');
@@ -157,7 +164,7 @@ export function summarizeFlowContexts(executions) {
       stats.min = stats.min == null ? execution.duration_seconds : Math.min(stats.min, execution.duration_seconds);
       stats.max = stats.max == null ? execution.duration_seconds : Math.max(stats.max, execution.duration_seconds);
       stats._sum += execution.duration_seconds;
-      stats.average = Math.round(stats._sum / stats.count);
+      stats.average = Math.round(stats._sum / stats.count * 1000) / 1000;
     }
   }
   for (const bucket of Object.values(byFlow)) delete bucket.duration_seconds._sum;
