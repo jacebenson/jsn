@@ -87,7 +87,7 @@ async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
     const params = new URLSearchParams({
       sysparm_query: `sys_id=${outputSysId}^NQresponse_to=${outputSysId}^queue=input`,
       sysparm_limit: '2',
-      sysparm_display_value: 'all',
+      sysparm_display_value: 'false',
       sysparm_fields: 'sys_id,state,error_string,payload,name,topic,queue,agent,created_on,processed',
     });
     const records = await sdk.list(QUEUE_TABLE, params);
@@ -1060,7 +1060,7 @@ export function midserversCmd(wrap) {
           if (argv.skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
           if (result.stderr) lines.push('', 'stderr:', result.stderr);
           if (responseURL) lines.push('', `ECC input: ${responseURL}`);
-          app.ok({
+          const data = {
             mid_server: getStringField(record, 'name'),
             command,
             topic,
@@ -1069,8 +1069,10 @@ export function midserversCmd(wrap) {
             processing_error: processing,
             output: { sys_id: outputSysId, ...output },
             response: { ...response, ...result, url: responseURL },
-            _formatted: `${lines.join('\n')}\n`,
-          }, { summary });
+          };
+          // The text view repeats the payload, so --json and --out leave it out.
+          Object.defineProperty(data, '_formatted', { value: `${lines.join('\n')}\n`, enumerable: false });
+          app.ok(data, { summary });
         }),
       }),
     handler: () => {
