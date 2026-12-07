@@ -14,7 +14,7 @@
 //   labelled unconfirmed; they are never presented as the reason.
 
 import { errNotFound, errUsage } from './errors.js';
-import { logSinceClause } from './commands/logs.js';
+import { timeClause } from './time-window.js';
 
 // sys_choice records for sys_email.type on a stock instance. Present values
 // come back from the aggregate; these only drive the "zero in window" list.
@@ -37,7 +37,7 @@ export function parseEmailWindow(since = '7d', now = new Date()) {
   const raw = String(since ?? '').trim();
   const relative = /^(\d+)([mhdw])$/i.exec(raw);
   // logs list has no weeks; a week is seven days.
-  const query = logSinceClause(relative?.[2].toLowerCase() === 'w' ? `${Number(relative[1]) * 7}d` : raw);
+  const query = timeClause(relative?.[2].toLowerCase() === 'w' ? `${Number(relative[1]) * 7}d` : raw);
   return relative
     ? { since: raw, kind: 'relative', unit: relative[2].toLowerCase(), amount: Number(relative[1]), query,
       resolution: 'evaluated by ServiceNow relative to request time', computed_at: now.toISOString() }

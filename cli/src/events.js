@@ -11,7 +11,7 @@
 // or timezone cannot turn a scheduled event into a false backlog.
 
 import { errNotFound, errUsage } from './errors.js';
-import { logSinceClause } from './commands/logs.js';
+import { timeClause } from './time-window.js';
 import { zoneWarnings } from './records-engine.js';
 
 export const EVENT_TABLE = 'sysevent';
@@ -76,7 +76,7 @@ function tableName(value) {
 /** Build the encoded query for `events list` filters. */
 export function buildEventQuery(filters = {}) {
   const parts = [];
-  const since = logSinceClause(filters.since);
+  const since = timeClause(filters.since);
   if (since) parts.push(since);
   if (filters.name) parts.push(`name=${assertQueryValue(filters.name, '--name')}`);
   if (filters.state) {

@@ -7,7 +7,8 @@ import { SDKClient } from '../src/sdk.js';
 import { atfCmd } from '../src/commands/atf.js';
 import { attachmentsCmd } from '../src/commands/attachments.js';
 import { flowsCmd } from '../src/commands/flows.js';
-import { logsCmd, logSinceClause, buildLogsQuery } from '../src/commands/logs.js';
+import { logsCmd, buildLogsQuery } from '../src/commands/logs.js';
+import { timeClause } from '../src/time-window.js';
 import { recordsCmd } from '../src/commands/records.js';
 import { knowledgeCmd } from '../src/commands/knowledge.js';
 import { parseRecordArgument } from '../src/why-checks.js';
@@ -163,14 +164,14 @@ describe('#793 flows why --record', () => {
 
 describe('#794 logs list --since and timeout hint', () => {
   it('translates relative and absolute --since values and rejects invalid input', () => {
-    assert.equal(logSinceClause(undefined), '');
-    assert.equal(logSinceClause('30m'), 'sys_created_onRELATIVEGE@minute@ago@30');
-    assert.equal(logSinceClause('2h'), 'sys_created_onRELATIVEGE@hour@ago@2');
-    assert.equal(logSinceClause('7d'), 'sys_created_onRELATIVEGE@dayofweek@ago@7');
-    assert.equal(logSinceClause('2026-11-29'), 'sys_created_on>=2026-11-29');
-    assert.equal(logSinceClause('2026-11-29T10:30:00'), 'sys_created_on>=2026-11-29 10:30:00');
+    assert.equal(timeClause(undefined), '');
+    assert.equal(timeClause('30m'), 'sys_created_onRELATIVEGE@minute@ago@30');
+    assert.equal(timeClause('2h'), 'sys_created_onRELATIVEGE@hour@ago@2');
+    assert.equal(timeClause('7d'), 'sys_created_onRELATIVEGE@dayofweek@ago@7');
+    assert.equal(timeClause('2026-11-29'), 'sys_created_on>=2026-11-29');
+    assert.equal(timeClause('2026-11-29T10:30:00'), 'sys_created_on>=2026-11-29 10:30:00');
     for (const bad of ['', '0m', '-5m', '30s', 'yesterday', '2026-11-29^OR1=1']) {
-      assert.throws(() => logSinceClause(bad), err => err.code === 'usage_error');
+      assert.throws(() => timeClause(bad), err => err.code === 'usage_error');
     }
   });
 
