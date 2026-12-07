@@ -100,36 +100,26 @@ export async function publishFlowLifecycle(sdk, instance, flowId) {
   const definitionScope = str(definition, 'scope');
   if (definitionScope && definitionScope !== scope) throw new Error(`Flow definition scope did not match saved flow ${flowId}`);
   const flowType = (str(definition, 'type') || str(flowRecord, 'type')).toLowerCase();
-  if (flowType === 'subflow') {
-    const published = await publishFlows(sdk, [flowId], []);
-    const entry = published?.results?.[0];
-    if (!entry || entry.status !== 'success') {
-      throw new Error(`Subflow ${flowId} publish failed: ${entry?.errorMessage || entry?.message || 'unknown error'}`);
-    }
-    const activeFlow = sdk.get ? await sdk.get('sys_hub_flow', flowId) : null;
-    const active = String(activeFlow?.active?.value ?? activeFlow?.active ?? '').toLowerCase() === 'true';
-    return {
-      flow_id: flowId,
-      active,
-      snapshot: { masterSnapshotId: entry.masterSnapshotId || str(activeFlow, 'master_snapshot') },
-      version: null,
-      lifecycle: 'Activate/Publish',
-      via: published.via,
-    };
-  }
-  const snapshot = await sdk.request(`${instance}${PROCESSFLOW_PATH}/${encodeURIComponent(flowId)}/snapshot`, {
+  const isSubflow = flowType === 'subflow';
+  const publishUrl = isSubflow
+    ? `${instance}${PROCESSFLOW_PATH}/${encodeURIComponent(flowId)}/subflow?sysparm_transaction_scope=${encodeURIComponent(scope)}`
+    : `${instance}${PROCESSFLOW_PATH}/${encodeURIComponent(flowId)}/snapshot`;
+  const snapshot = await sdk.request(publishUrl, {
     method: 'POST',
     body: JSON.stringify(definition),
   });
-  if (snapshot?.errors?.length || snapshot?.result?.errorMessage) throw new Error(`Flow snapshot failed for ${flowId}`);
+  if (snapshot?.errors?.length || snapshot?.result?.errorMessage) {
+    throw new Error(`${isSubflow ? 'Subflow publish' : 'Flow snapshot'} failed for ${flowId}`);
+  }
   const { version } = await createVerifiedFlowVersion(sdk, {
-    instance, flowId, scope, type: 'Activate/Publish', annotation: 'JSN flow publish',
+    instance, flowId, scope, type: 'Activate/Publish', annotation: isSubflow ? 'JSN subflow publish' : 'JSN flow publish',
   });
   const activeFlow = sdk.get ? await sdk.get('sys_hub_flow', flowId) : null;
   const active = String(activeFlow?.active?.value ?? activeFlow?.active ?? '').toLowerCase() === 'true';
-  if (!active) throw new Error(`Flow ${flowId} publish did not persist active=true`);
+  if (!active) throw new Error(`${isSubflow ? 'Subflow' : 'Flow'} ${flowId} publish did not persist active=true`);
   return {
     flow_id: flowId,
+    ...(isSubflow ? { type: 'subflow', via: 'processflow/subflow' } : {}),
     active,
     snapshot: snapshot?.result ?? snapshot,
     version,
