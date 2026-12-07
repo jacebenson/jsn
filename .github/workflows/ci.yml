@@ -10,10 +10,10 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
-# Only obsolete PR validation may be cancelled. Main runs remain independent.
+# Cancel superseded PR and main runs so back-to-back merges don't queue stale runs on self-hosted runners.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
