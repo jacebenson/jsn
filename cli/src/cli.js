@@ -26,7 +26,7 @@ import { dispatchExtension } from './extensions.js';
 // Command modules. Families register through command-families.js and load
 // their implementation on path resolution; only the modules cli.js itself uses
 // at build time (discover, version, skill) are imported eagerly.
-import { discoverCmd } from './commands/discover.js';
+import { discoverCmd } from './commands/find.js';
 
 
 import { versionCmd } from './commands/version.js';

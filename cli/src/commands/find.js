@@ -18,6 +18,15 @@ export function discoverCommands(registry, { query = '', table = '' } = {}) {
 
 const normalize = text => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, ' ').trim();
 const filler = new Set(['a', 'an', 'the', 'my', 'is', 'are', 'what', 'which', 'show', 'me', 'please', 'for', 'of', 'to']);
+function stem(word) {
+  if (word.length < 4) return word;
+  if (word.endsWith('ies') && word.length > 4) return `${word.slice(0, -3)}y`;
+  if (word.endsWith('ing') && word.length > 5) return word.slice(0, -3);
+  if (word.endsWith('ed') && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith('es') && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
 const quote = value => /^[a-zA-Z0-9_./:<>=-]+$/.test(value) && !value.includes('=<') ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
 // Task/example args are argv tokens owned by that action, never shell code.
@@ -93,8 +102,45 @@ function indexedEntries(entries) {
 export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 } = {}) {
   const normalized = normalize(query);
   const words = normalized.split(' ').filter(word => word && !filler.has(word));
-  const matches = normalizedText => words.length > 0 && words.every(word => normalizedText.includes(word));
-  const candidates = [];
+  const stemmed = words.map(stem);
+  const runPass = (matcher) => {
+    const out = [];
+    for (const item of kept) {
+      const { entry } = item;
+      const add = (score, suffix, description, match) => {
+        const args = invocationArgs(entry, suffix);
+        if (!args) return;
+        const invocation = `jsn ${args.map(quote).join(' ')}`;
+        out.push({ score, invocation, args, description, help: entry.help, match,
+          required: [...new Set(args.flatMap(arg => arg.match(/<[^>]+>/g) || []))],
+        });
+      };
+      if (!normalized) {
+        if (entry.path.length === 1) add(1, [], entry.description, 'group');
+        continue;
+      }
+      for (const { task, phrases } of item.tasks) {
+        const exact = phrases.some(phrase => phrase === normalized);
+        if (exact || phrases.some(matcher)) add(exact ? 400 : outright.has(item) ? 380 : 350, task.args || [], task.description, 'task');
+      }
+      for (const { example, text } of item.examples) {
+        if (matcher(text)) {
+          add(275, example.args || [], example.description, 'example');
+        }
+      }
+      for (const { option, text } of item.options) {
+        if (matcher(text)) {
+          add(250, [`--${option.token || option.name}`, ...(option.type && option.type !== 'boolean' ? [`<${option.name}>`] : [])],
+            option.describe || option.description || entry.description, 'option');
+        }
+      }
+      if (outright.has(item)) add(375, [], entry.description, 'action');
+      else if (matcher(item.actionText)) {
+        add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
+      } else if (matcher(item.groupText)) add(50, [], entry.description, 'group');
+    }
+    return out;
+  };
   const items = indexedEntries(registry.entries), caps = collectCapabilities();
   // Without search words, --table also finds the families that declare it as a table they query.
   const declared = new Set(normalized ? [] : items.filter(({ entry }) => queryTable(caps.get(entry.path[0]) || {}, { _: entry.path }) === table).map(({ entry }) => entry.path[0]));
@@ -105,39 +151,9 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const named = kept.filter(({ pathWords, ownNames }) => said.every(word => pathWords.has(word))
     && ownNames.some(name => name.every(token => said.includes(token))));
   const outright = new Set(named.length <= limit && named.some(({ entry }) => entry.path.length > 1) ? named : []);
-  for (const item of kept) {
-    const { entry } = item;
-    const add = (score, suffix, description, match) => {
-      const args = invocationArgs(entry, suffix);
-      if (!args) return;
-      const invocation = `jsn ${args.map(quote).join(' ')}`;
-      candidates.push({ score, invocation, args, description, help: entry.help, match,
-        required: [...new Set(args.flatMap(arg => arg.match(/<[^>]+>/g) || []))],
-      });
-    };
-    if (!normalized) {
-      if (entry.path.length === 1) add(1, [], entry.description, 'group');
-      continue;
-    }
-    for (const { task, phrases } of item.tasks) {
-      const exact = phrases.some(phrase => phrase === normalized);
-      if (exact || phrases.some(matches)) add(exact ? 400 : outright.has(item) ? 380 : 350, task.args || [], task.description, 'task');
-    }
-    for (const { example, text } of item.examples) {
-      if (matches(text)) {
-        add(275, example.args || [], example.description, 'example');
-      }
-    }
-    for (const { option, text } of item.options) {
-      if (matches(text)) {
-        add(250, [`--${option.token || option.name}`, ...(option.type && option.type !== 'boolean' ? [`<${option.name}>`] : [])],
-          option.describe || option.description || entry.description, 'option');
-      }
-    }
-    if (outright.has(item)) add(375, [], entry.description, 'action');
-    else if (matches(item.actionText)) {
-      add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
-    } else if (matches(item.groupText)) add(50, [], entry.description, 'group');
+  let candidates = runPass(text => words.length > 0 && words.every(word => text.includes(word)));
+  if (candidates.length === 0 && words.some((word, i) => stemmed[i] !== word)) {
+    candidates = runPass(text => words.length > 0 && words.every((word, i) => text.includes(word) || text.includes(stemmed[i])));
   }
   // Equal scores go to the command whose registration matched in more places.
   const places = new Map();

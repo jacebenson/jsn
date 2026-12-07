@@ -11,7 +11,7 @@ metadata:
 # ServiceNow with JSN
 
 Find commands with `jsn --help`, `jsn find "search words"`, and `jsn <command> --help`.
-Always check `jsn find` before reaching for `eval` or `rest`.
+Always check `jsn find` before reaching for `records`, `eval`, or `rest`.
 
 ## Safety
 
