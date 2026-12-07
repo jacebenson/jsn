@@ -7,7 +7,22 @@ import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
 import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
-import { collectCapabilities } from '../capabilities.js';
+import { collectCapabilities, queryTable } from '../capabilities.js';
+
+function specializedCommandBreadcrumbs(table) {
+  const owners = [];
+  for (const [name, cap] of collectCapabilities()) {
+    if (name === 'records' || name === 'tickets') continue;
+    if (queryTable(cap, { _: [name, 'list'] }) === table) owners.push(name);
+  }
+  if (!owners.length) return [];
+  const primary = owners.sort()[0];
+  return [{
+    action: 'specialized',
+    cmd: `jsn ${primary} --help`,
+    description: `Specialized command for ${table} (${owners.join(', ')}) — run \`jsn find --table ${table}\` for all options`,
+  }];
+}
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
@@ -264,6 +279,7 @@ export function recordsCmd(wrap) {
             }
 
             const breadcrumbs = [
+              ...specializedCommandBreadcrumbs(table),
               { action: 'create', cmd: `jsn records create --table ${table} -f name=value`, description: 'Create a new record' },
               { action: 'filter', cmd: `jsn records list --table ${table} --query "priority=1"`, description: 'Filter: priority 1 only' },
               { action: 'columns', cmd: `jsn columns list --table ${table}`, description: 'View available columns' },
