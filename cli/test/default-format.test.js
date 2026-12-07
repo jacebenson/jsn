@@ -89,6 +89,10 @@ test('a flag beats SERVICENOW_FORMAT, which beats the project config, which beat
   assert.deepEqual(run(LIST, { env: { SERVICENOW_FORMAT: 'md' } }), markdown);
   assert.deepEqual(run(LIST, { env: { SERVICENOW_FORMAT: 'tsv' }, projectFormat: 'csv', userFormat: 'markdown' }), tsv);
   assert.deepEqual(run(LIST, { projectFormat: 'csv', userFormat: 'tsv' }), csv);
+  // A usage error with --get answers in JSON under any default, as the same command does when it parses, and sends nothing.
+  const refused = run(['records', 'list', '--get', 'data.records']);
+  assert.match(refused.stdout, /^\{"ok":false,.*"code":"usage_error"/);
+  assert.deepEqual(run(['records', 'list', '--get', 'data.records'], { env: { SERVICENOW_FORMAT: 'csv' } }), { ...refused, calls: [] });
   // --get extracts from the JSON envelope under any default, as it does with no default.
   assert.deepEqual(run([...LIST, '--get', 'data.records.0.name'], { env: { SERVICENOW_FORMAT: 'csv' } }), { status: 0, stdout: '"One"\n', stderr: '', calls: csv.calls });
 });
@@ -103,6 +107,8 @@ test('a value that is not a format warns once, names where it came from, and cha
     [{ userFormat: 'bogus' }, `"format" in ${user}`],
     [{ projectFormat: 'bogus' }, `"format" in ${project}`],
   ]) assert.deepEqual(run(LIST, setting), { ...plain, stderr: warning(where) }, where);
+  // A value that is not a string, even one String() cannot convert, is the same mistake.
+  assert.deepEqual(run(LIST, { projectFormat: { toString: 1 } }), { ...plain, stderr: warning(`"format" in ${project}`).replace('"bogus"', '{"toString":1}') });
   // A --json consumer still reads one envelope from stdout.
   assert.deepEqual(run([...LIST, '--json'], { env: { SERVICENOW_FORMAT: 'bogus' } }), { ...run([...LIST, '--json']), stderr: warning('SERVICENOW_FORMAT') });
   // auto and an empty value are not mistakes.

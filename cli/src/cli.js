@@ -663,7 +663,9 @@ export function buildCLI() {
       // error envelope on stdout when the caller is in JSON mode. Previously
       // this wrote raw prose to stderr and exited 1, so the exit code and the
       // output shape depended on which layer rejected the command.
-      if (requestedFormat) app.output.setFormat(requestedFormat);
+      // --get answers in JSON unless a format flag was typed, as the format middleware does once a command parses.
+      if (formatArgv?.get && (!requestedFormat || requestedFormat === 'auto')) app.output.setFormat('json');
+      else if (requestedFormat) app.output.setFormat(requestedFormat);
       let hint;
       try {
         const path = cliInstance._findPath(raw).path.map((n) => n.name).join(' ');

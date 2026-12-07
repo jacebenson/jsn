@@ -172,6 +172,7 @@ export class App {
 
 /** A default format from config or SERVICENOW_FORMAT: a --format name or md, in any case; null when it is neither. */
 export function resolveFormat(fmt) {
-  const name = String(fmt).toLowerCase();
+  if (typeof fmt !== 'string') return null;
+  const name = fmt.toLowerCase();
   return name === 'md' ? FormatMarkdown : FORMATS.includes(name) ? name : null;
 }

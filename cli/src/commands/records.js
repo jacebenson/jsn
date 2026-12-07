@@ -1192,7 +1192,7 @@ export function recordsCmd(wrap) {
             Object.defineProperty(data, '_formatted', { value: formatReferences(data), enumerable: false });
             if (data.partial) process.exitCode = 1;
             // Delimited output carries only the records, so say there is a gap.
-            if (data.partial && ['csv', 'tsv', 'markdown'].includes(app.output.getFormat())) process.stderr.write(`⚠ Partial: some sources were not searched; ${argv.format ? 'run without --csv, --tsv or --markdown' : 'add --json'} to see which.\n`);
+            if (data.partial && ['csv', 'tsv', 'markdown'].includes(app.output.getFormat())) process.stderr.write('⚠ Partial: some sources were not searched; rerun with --json, and without --csv, --tsv or --markdown, to see which.\n');
             if (data.mode === 'data' && !data.plan_only && ['csv', 'tsv', 'markdown'].includes(app.output.getFormat())) process.stderr.write('Configuration such as scheduled jobs and assignment rules was not searched; add --mode system to search it.\n');
             app.ok(data, { summary: data.plan_only ? `Plan: ${data.requests.planned} count queries for ${data.record.table} ${data.record.sys_id}` : `${data.records.length} ${data.mode} record(s) refer to ${data.record.table} ${data.record.sys_id}${data.partial ? ' (partial)' : ''}` });
           }),

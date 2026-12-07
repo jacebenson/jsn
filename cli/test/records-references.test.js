@@ -415,9 +415,11 @@ test('real CLI reads only with GETs on a read-only profile, exits 1 when partial
     const partialCsv = await run(['records', 'references', 'sys_user_group', GROUP, '--csv']).then(() => null, error => error);
     assert.equal(partialCsv?.code, 1);
     assert.match(partialCsv.stderr, /Partial: some sources were not searched/);
-    // A default of csv prints the same rows and notices as --csv, but a flag it never typed cannot be dropped.
+    // The advice must work whether csv came from the flag or a default, and --json loses to --csv.
+    assert.match(partialCsv.stderr, /rerun with --json, and without --csv, --tsv or --markdown, to see which/);
+    // A default of csv prints the same rows and notices as --csv.
     const partialDefault = await run(['records', 'references', 'sys_user_group', GROUP], { SERVICENOW_FORMAT: 'csv' }).then(() => null, error => error);
-    assert.deepEqual([partialDefault?.code, partialDefault?.stdout, partialDefault?.stderr], [1, partialCsv.stdout, partialCsv.stderr.replace('run without --csv, --tsv or --markdown', 'add --json')]);
+    assert.deepEqual([partialDefault?.code, partialDefault?.stdout, partialDefault?.stderr], [1, partialCsv.stdout, partialCsv.stderr]);
     deny = false;
     const before = calls.length;
     for (const args of [[GROUP, '--limit', '0'], [GROUP, '--max-requests', '0'], [`${GROUP}^NQ`], ['*'], [GROUP, '--mode', 'all'], [GROUP, '--scripts']]) {
