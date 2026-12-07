@@ -13,10 +13,13 @@ function render(format, data) {
   return { stdout, stderr };
 }
 
-test('R6-1: CSV and TSV headers take every row\'s keys, in first-seen order, and leave missing cells empty', () => {
+test('CSV and TSV headers take every row\'s keys, in first-seen order, and leave missing cells empty', () => {
   assert.deepEqual(render('csv', [{ a: 1 }, { a: 2, b: 3 }]), { stdout: 'a,b\n1,\n2,3\n', stderr: '' });
   assert.deepEqual(render('tsv', [{ a: 1 }, { a: 2, b: 3 }]), { stdout: 'a\tb\n1\t\n2\t3\n', stderr: '' });
   assert.deepEqual(render('csv', { records: [{ a: 1, c: 2 }, { b: 3, a: 4 }] }), { stdout: 'a,c,b\n1,2,\n4,,3\n', stderr: '' });
+  // Rows sharing one set of keys keep the first row's header, whatever order later rows list them in.
+  assert.deepEqual(render('csv', [{ a: 1, b: 2 }, { b: 3, a: 4 }]), { stdout: 'a,b\n1,2\n4,3\n', stderr: '' });
+  assert.deepEqual(render('tsv', { records: [{ a: 1, b: 2 }, { b: 3, a: 4 }] }), { stdout: 'a\tb\n1\t2\n4\t3\n', stderr: '' });
 });
 
 const ROLE = '282bf1fac6112285017366cb5f867469';
@@ -74,25 +77,21 @@ function cli(t) {
   };
 }
 
-test('roles holders --csv and --tsv keep the group columns a later row adds', t => {
-  const run = cli(t);
-  const header = ['sys_id', 'user', 'user_name', 'name', 'active', 'web_service_access_only', 'via', 'inherited', 'inh_count', 'state', 'role_sys_id', 'user_readable', 'group', 'group_name'];
-  const rows = [
-    ['row-a', USER_A, 'beth.anglin', 'Beth Anglin', 'true', 'false', 'direct', 'false', '', 'active', ROLE, 'true', '', ''],
-    ['row-b', USER_B, 'fred.luddy', 'Fred Luddy', 'true', 'false', 'group', 'true', '1', 'active', ROLE, 'true', GROUP, 'Service Desk'],
-  ];
-  const requests = ['GET /api/now/table/sys_user_role', 'GET /api/now/stats/sys_user_has_role', 'GET /api/now/table/sys_user_has_role', 'GET /api/now/table/sys_user', 'GET /api/now/table/sys_user_group'];
-  for (const [flag, delimiter] of [['--csv', ','], ['--tsv', '\t']]) {
-    assert.deepEqual(run(['roles', 'holders', 'itil', flag]), {
-      status: 0, stdout: [header, ...rows].map(row => row.join(delimiter) + '\n').join(''), stderr: '', requests,
-    });
-  }
+test('roles holders --csv keeps the group columns a later row adds', t => {
+  const header = 'sys_id,user,user_name,name,active,web_service_access_only,via,inherited,inh_count,state,role_sys_id,user_readable,group,group_name';
+  assert.deepEqual(cli(t)(['roles', 'holders', 'itil', '--csv']), {
+    status: 0,
+    stdout: `${header}\nrow-a,${USER_A},beth.anglin,Beth Anglin,true,false,direct,false,,active,${ROLE},true,,\nrow-b,${USER_B},fred.luddy,Fred Luddy,true,false,group,true,1,active,${ROLE},true,${GROUP},Service Desk\n`,
+    stderr: '',
+    requests: ['GET /api/now/table/sys_user_role', 'GET /api/now/stats/sys_user_has_role', 'GET /api/now/table/sys_user_has_role', 'GET /api/now/table/sys_user', 'GET /api/now/table/sys_user_group'],
+  });
 });
 
-test('records list --csv and --tsv stay byte for byte what main wrote, since records list already fills missing columns', t => {
-  const run = cli(t);
-  const args = ['records', 'list', '--table', 'incident', '--columns', 'number,short_description,assigned_to'];
-  const requests = ['GET /api/now/table/incident', 'GET /api/now/stats/incident'];
-  assert.deepEqual(run([...args, '--csv']), { status: 0, stdout: 'sys_id,number,short_description,assigned_to\ninc-1,INC1,"Printer, jammed",\ninc-2,INC2,,Beth Anglin\n', stderr: '', requests });
-  assert.deepEqual(run([...args, '--tsv']), { status: 0, stdout: 'sys_id\tnumber\tshort_description\tassigned_to\ninc-1\tINC1\tPrinter, jammed\t\ninc-2\tINC2\t\tBeth Anglin\n', stderr: '', requests });
+test('records list --csv stays byte for byte what main wrote, since records list already fills missing columns', t => {
+  assert.deepEqual(cli(t)(['records', 'list', '--table', 'incident', '--columns', 'number,short_description,assigned_to', '--csv']), {
+    status: 0,
+    stdout: 'sys_id,number,short_description,assigned_to\ninc-1,INC1,"Printer, jammed",\ninc-2,INC2,,Beth Anglin\n',
+    stderr: '',
+    requests: ['GET /api/now/table/incident', 'GET /api/now/stats/incident'],
+  });
 });

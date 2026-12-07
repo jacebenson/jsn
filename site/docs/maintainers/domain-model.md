@@ -695,7 +695,7 @@ from offset, limit and total without another request. Unknown totals omit it.
 CSV and TSV share flat-row projection and stderr-only notices: a pagination line
 when `hasMore` or `has_more` is explicitly true, then each `data.warnings` entry
 once, leaving out the list-cut warning the pagination line repeats. Markdown
-prints the same warnings on stderr. The header names every key any row has, in
+prints the same warnings on stderr. The CSV and TSV header names every key any row has, in
 first-seen order, so a later row's extra column is kept and empty where a row
 lacks it. An empty list prints a header row from
 `data.columns`, `sys_id` first; without columns it prints nothing. TSV uses real tab separators and LF record endings;
