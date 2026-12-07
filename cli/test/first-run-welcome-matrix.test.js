@@ -316,7 +316,7 @@ describe('first-run welcome matrix (issue #387)', () => {
     const driver = fs.readFileSync(path.resolve('test/support/welcome-pty.py'), 'utf-8');
     assert.match(driver, /^import pty$/m);
     assert.match(driver, /Windows has no pty module/);
-    const workflow = fs.readFileSync(path.resolve('..', '.github', 'workflows', 'ci.yml'), 'utf-8');
+    const workflow = fs.readFileSync(path.resolve('..', '.github', 'workflows', 'cli.yml'), 'utf-8');
     assert.match(workflow, /windows-2022/, 'CI must exercise the Windows path this row is about');
   });
 

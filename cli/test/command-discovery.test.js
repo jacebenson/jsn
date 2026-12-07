@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCLI } from '../src/cli.js';
-import { discoverCommands, rankedDiscoveries } from '../src/commands/discover.js';
+import { discoverCommands, rankedDiscoveries } from '../src/commands/find.js';
 import { buildDevCmd } from '../src/commands/_generic.js';
 import { buildRecordProfile } from '../src/record-profiles.js';
 

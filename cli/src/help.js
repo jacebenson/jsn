@@ -289,7 +289,7 @@ function renderConciseHelp(config, registry, width, extensions) {
   return [
     'Usage: jsn <command> [options]',
     '',
-    'Command-line interface for ServiceNow',
+    'ServiceNow CLI — jsn find <task>',
     `\nCOMMON COMMANDS\n${renderRows(common.map((command) => ({ label: command.name, description: command.desc })), { width, indent: 2 })}`,
     '',
     'ALL COMMANDS BY GROUP',

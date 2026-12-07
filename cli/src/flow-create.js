@@ -4,6 +4,7 @@ import { flowSafeEditRequest, withFlowSafeEdit } from './flow-safe-edit.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { createVerifiedFlowVersion } from './flow-versioning.js';
 import { extractFlowCaptureMeta } from './flow-clone-capture.js';
+import { readFlowTrigger } from './flow-trigger-templates.js';
 import {
   RECORD_TRIGGER_FAMILY,
   SUPPORTED_TRIGGER_TYPES,
@@ -195,8 +196,13 @@ export function validateFlowManifest(manifest) {
   } else {
     const trigger = manifest.trigger;
     if (!trigger || typeof trigger !== 'object' || Array.isArray(trigger)) throw new Error('Flow manifest requires a trigger object');
-    for (const key of Object.keys(trigger)) if (!['type', 'table', 'condition', 'inputs'].includes(key)) throw new Error(`Flow manifest trigger field "${key}" is unsupported`);
-    if (!SUPPORTED_TRIGGER_TYPES.has(String(trigger.type))) throw new Error(`Unsupported trigger.type "${trigger.type}"; supported families are ${[...SUPPORTED_TRIGGER_TYPES].join(', ')}`);
+    for (const key of Object.keys(trigger)) if (!['type', 'table', 'condition', 'inputs', 'template'].includes(key)) throw new Error(`Flow manifest trigger field "${key}" is unsupported`);
+    if (trigger.template !== undefined) {
+      if (typeof trigger.template !== 'string' || !trigger.template.trim()) throw new Error('Trigger template must be a non-empty string');
+      if (trigger.type !== undefined) throw new Error('Flow manifest trigger takes either template or type, not both');
+    } else if (!SUPPORTED_TRIGGER_TYPES.has(String(trigger.type))) {
+      throw new Error(`Unsupported trigger.type "${trigger.type}"; supported families are ${[...SUPPORTED_TRIGGER_TYPES].join(', ')}`);
+    }
     if (trigger.table !== undefined && !String(trigger.table).trim()) throw new Error('Trigger table must not be empty');
     if (trigger.condition !== undefined && typeof trigger.condition !== 'string') throw new Error('Record trigger condition must be a string');
     if (trigger.condition && !SIMPLE_CONDITION_RE.test(trigger.condition)) {
@@ -487,6 +493,7 @@ export function buildFlowPatchMutation({ flowId, trigger, actions = [], flowLogi
       type: trigger.type,
       triggerType: trigger.triggerType,
       triggerDefinitionId: trigger.triggerDefinitionId,
+      ...(trigger.publishedVersion ? { publishedVersion: trigger.publishedVersion } : {}),
       metadata: trigger.metadata,
       inputs: trigger.inputs,
     };
@@ -533,7 +540,7 @@ export function buildFlowPatchMutation({ flowId, trigger, actions = [], flowLogi
 }
 
 
-const FLOW_LOGIC_DEFINITIONS = {
+export const FLOW_LOGIC_DEFINITIONS = {
   'top level try': {
     id: 'e9060aa2c3013010ace8b740ad40dd51',
     name: 'Top Level Try',
@@ -989,13 +996,21 @@ function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigg
     if (stringValue(savedTrigger.triggerDefinitionId || savedTrigger.trigger_definition_id) !== trigger.triggerDefinitionId) {
       throw new Error(`Created trigger definition did not match the requested ${trigger.triggerDefinitionId}`);
     }
+    if (trigger.publishedVersion) {
+      const savedPublishedVersion = stringValue(savedTrigger.publishedVersion || savedTrigger.published_version);
+      if (savedPublishedVersion && savedPublishedVersion !== trigger.publishedVersion) {
+        throw new Error(`Created trigger publishedVersion did not match the requested ${trigger.publishedVersion}`);
+      }
+    }
     if (stringValue(savedTrigger.type) !== trigger.type) throw new Error(`Created trigger type did not match the requested ${trigger.type}`);
     const savedTriggerInputs = inputList(savedTrigger);
     for (const expected of trigger.inputs) {
       const actual = savedTriggerInputs.find(input => input.name === expected.name);
       if (!actual || inputRawValue(actual) !== inputRawValue(expected)) throw new Error(`Created trigger ${expected.name} did not match the requested value in ProcessFlow read-back`);
     }
-    assertPredicateMetadataMatches(savedTrigger.metadata, manifest.trigger.condition || '', 'Created trigger');
+    if (!manifest.trigger?.template || manifest.trigger.condition !== undefined) {
+      assertPredicateMetadataMatches(savedTrigger.metadata, manifest.trigger.condition || '', 'Created trigger');
+    }
   }
 
   const savedActions = findExistingActions(processflow);
@@ -1065,12 +1080,72 @@ function categoryDisplay(value) {
   return stringValue(value);
 }
 
+export async function resolveTriggerTemplate(sdk, instance, templateIdentifier) {
+  const template = await readFlowTrigger(sdk, instance, templateIdentifier);
+  const sysId = stringValue(template?.id);
+  const publishedVersion = stringValue(template?.publishedTriggerId);
+  const type = stringValue(template?.type);
+  if (!sysId) throw new Error(`Trigger template "${templateIdentifier}" did not return an id`);
+  if (!publishedVersion) {
+    throw new Error(`Trigger template "${templateIdentifier}" is not published (missing publishedTriggerId); publish it first with "jsn flows triggers publish"`);
+  }
+  if (!type) throw new Error(`Trigger template "${templateIdentifier}" did not return a base trigger type`);
+  const triggerType = categoryDisplay(template.triggerType || template.category)
+    || (type.startsWith('record_') ? 'Record' : '');
+  return {
+    sysId,
+    name: stringValue(template.name || templateIdentifier),
+    type,
+    triggerType,
+    publishedVersion,
+    triggerDefinition: stringValue(template.triggerDefinition || ''),
+    triggerValues: Array.isArray(template.triggerValues) ? template.triggerValues : [],
+    isTemplate: true,
+  };
+}
+
+function buildTemplateTriggerInputs(triggerValues = [], overrides = {}) {
+  return triggerValues.map((entry, idx) => {
+    const name = stringValue(entry.name);
+    const hasOverride = Object.prototype.hasOwnProperty.call(overrides, name);
+    const rawVal = hasOverride ? String(overrides[name] ?? '') : (entry.value?.value ?? entry.value ?? '');
+    const rawDisplay = hasOverride ? String(overrides[name] ?? '') : (entry.displayValue?.value ?? entry.displayValue ?? rawVal);
+    return {
+      name,
+      value: wrappedValue(String(rawVal)),
+      displayValue: wrappedValue(String(rawDisplay)),
+      displayField: stringValue(entry.displayField || ''),
+      scriptActive: Boolean(entry.scriptActive),
+      label: stringValue(entry.label || name),
+      internalType: stringValue(entry.internalType || entry.type || 'string'),
+      fromTemplate: true,
+      order: entry.order ?? idx + 1,
+      valueSysId: stringValue(entry.valueSysId || ''),
+      mandatory: entry.mandatory === true,
+      ...(entry.parameter ? { parameter: entry.parameter } : {}),
+    };
+  });
+}
+
 /**
  * Build the triggerInstances.insert payload from the definition's own declared
  * inputs. `manifest.trigger.table` / `.condition` are shortcuts onto whichever
  * declared input carries them; everything else goes through `trigger.inputs`.
  */
 export async function buildCreateTrigger(sdk, flowId, manifest, definition, options = {}) {
+  if (definition?.isTemplate) {
+    const overrides = { ...(manifest.trigger.inputs || {}) };
+    if (manifest.trigger.table !== undefined) overrides.table = manifest.trigger.table;
+    if (manifest.trigger.condition !== undefined) overrides.condition = manifest.trigger.condition;
+    return buildTriggerInstance({
+      flowId,
+      definition,
+      triggerType: definition.triggerType,
+      publishedVersion: definition.publishedVersion,
+      metadata: DEFAULT_TRIGGER_METADATA,
+      inputs: buildTemplateTriggerInputs(definition.triggerValues, overrides),
+    });
+  }
   const declared = await readTriggerInputDefinitions(sdk, definition.sysId);
   if (!declared.length && options.requireInputs === true) throw new Error(`Trigger definition ${definition.type} declares no inputs`);
   const tableInput = tableInputFor(declared);
@@ -2644,11 +2719,17 @@ export async function createFlowFromManifest(sdk, instance, inputManifest, optio
       value: defaultVal,
     };
   }) : [];
-  const triggerDefinition = isSubflow ? null : await resolveTriggerDefinition(sdk, manifest.trigger.type);
+  const triggerDefinition = isSubflow
+    ? null
+    : (manifest.trigger.template
+      ? await resolveTriggerTemplate(sdk, instance, manifest.trigger.template)
+      : await resolveTriggerDefinition(sdk, manifest.trigger.type));
   const pendingTrigger = isSubflow ? null : {
     name: triggerDefinition.name,
     trigger: true,
-    outputs: await readTriggerOutputDefinitions(sdk, triggerDefinition.sysId),
+    outputs: triggerDefinition.isTemplate
+      ? (triggerDefinition.triggerDefinition ? await readTriggerOutputDefinitions(sdk, triggerDefinition.triggerDefinition) : [])
+      : await readTriggerOutputDefinitions(sdk, triggerDefinition.sysId),
   };
   await planManifestSteps({ manifest: orderedManifest, beforeDefinition: {}, existingActions: [], existingOrders: new Set(), actionUiMap: new Map(), logicUiMap: new Map(), subflowUiMap: new Map(), pendingSteps, idFactory, sdk, instance, scope, flowId: '', actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, subflowInserts, subflowUpdates: [], actionTargets: new Map(), changedActionInputs: new Map(), subflowTargets: new Map(), changedSubflowInputs: new Map(), changes: [], collectPills });
   if (manifest.errorHandling !== undefined) await planErrorHandling({ sdk, instance, scope, flowId: '', beforeDefinition: {}, existingActions: [], actionInserts: actionInstances, actionUpdates: [], flowLogicInserts, flowLogicUpdates: [], changes: [], idFactory, actionUiMap: new Map(), pendingSteps, changedActionInputs: new Map(), collectPills, errorHandlingInput: manifest.errorHandling });

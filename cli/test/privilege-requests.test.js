@@ -12,7 +12,7 @@ import { readPrivilegeRequests, formatPrivilegeRequests, privilegeRequestsSummar
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 import { yargs } from '../src/cli-adapter.js';
 import { privilegesCmd } from '../src/commands/_simple.js';
-import { rankedDiscoveries } from '../src/commands/discover.js';
+import { rankedDiscoveries } from '../src/commands/find.js';
 
 const id = c => c.repeat(32);
 const SRC = id('a'), TGT = id('b');

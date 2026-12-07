@@ -11,7 +11,7 @@ import { AuthManager, credentialStoreFor } from './auth.js';
 import { createAuthRecovery } from './auth-recovery.js';
 import { createSessionCache } from './auth/session-cache.js';
 import { SDKClient } from './sdk.js';
-import { OutputWriter, FormatAuto, FormatJSON, FormatMarkdown, FormatQuiet, FormatStyled } from './output.js';
+import { OutputWriter, FormatAuto, FormatMarkdown, FORMATS } from './output.js';
 import { saveConfig, isTrustedCredentialDestination } from './config.js';
 import { resolveSession, applySession, contextFromSession, requireSessionInstance } from './session.js';
 import { errUsage, errAuth } from './errors.js';
@@ -23,7 +23,7 @@ import { guardMutationContext } from './mutation-context.js';
 export class App {
   constructor(cfg) {
     this.config = cfg;
-    this.output = new OutputWriter({ format: resolveFormat(cfg.format) });
+    this.output = new OutputWriter({ format: resolveFormat(cfg.format) || FormatAuto });
     this.sdk = null;
     // Resolved HTTP request budget in milliseconds. undefined keeps the
     // SDK/auth defaults, so an unconfigured run behaves exactly as before.
@@ -170,13 +170,9 @@ export class App {
   }
 }
 
-function resolveFormat(fmt) {
-  switch (fmt) {
-    case 'json': return FormatJSON;
-    case 'markdown':
-    case 'md': return FormatMarkdown;
-    case 'quiet': return FormatQuiet;
-    case 'styled': return FormatStyled;
-    default: return FormatAuto;
-  }
+/** A default format from config or SERVICENOW_FORMAT: a --format name or md, in any case; null when it is neither. */
+export function resolveFormat(fmt) {
+  if (typeof fmt !== 'string') return null;
+  const name = fmt.toLowerCase();
+  return name === 'md' ? FormatMarkdown : FORMATS.includes(name) ? name : null;
 }

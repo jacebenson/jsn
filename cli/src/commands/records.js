@@ -7,7 +7,22 @@ import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
 import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
-import { collectCapabilities } from '../capabilities.js';
+import { collectCapabilities, queryTable } from '../capabilities.js';
+
+function specializedCommandBreadcrumbs(table) {
+  const owners = [];
+  for (const [name, cap] of collectCapabilities()) {
+    if (name === 'records' || name === 'tickets') continue;
+    if (queryTable(cap, { _: [name, 'list'] }) === table) owners.push(name);
+  }
+  if (!owners.length) return [];
+  const primary = owners.sort()[0];
+  return [{
+    action: 'specialized',
+    cmd: `jsn ${primary} --help`,
+    description: `Specialized command for ${table} (${owners.join(', ')}) — run \`jsn find --table ${table}\` for all options`,
+  }];
+}
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
@@ -264,6 +279,7 @@ export function recordsCmd(wrap) {
             }
 
             const breadcrumbs = [
+              ...specializedCommandBreadcrumbs(table),
               { action: 'create', cmd: `jsn records create --table ${table} -f name=value`, description: 'Create a new record' },
               { action: 'filter', cmd: `jsn records list --table ${table} --query "priority=1"`, description: 'Filter: priority 1 only' },
               { action: 'columns', cmd: `jsn columns list --table ${table}`, description: 'View available columns' },
@@ -456,7 +472,7 @@ export function recordsCmd(wrap) {
             .option('display-values', { type: 'string', choices: ['raw', 'display', 'both'], describe: 'Reference values: raw, display or both' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "number,short_description")' })
             .option('attachments', { type: 'boolean', default: false, describe: 'Also list the record\'s attachments' })
-            .epilogue('Exact lookup precedes sys_id prefix, then suffix. Ambiguous matches fail.\nExample: jsn records show INC0010001 --table incident --json\nExample: jsn records get --table incident --sys-id <sys_id> --json\nExample: jsn records get --table incident --identifier INC0010001 --identifier-field number --json'),
+            .epilogue('Exact lookup precedes sys_id prefix, then suffix. Ambiguous matches fail.\nExample: jsn records show INC0010001 --table incident --json\nExample: jsn records get --table incident --sys-id <sys_id> --json\nExample: jsn records get --table incident --identifier INC0010001 --identifier-field number --json\nExample: jsn records show --table sys_script_include <sys_id> --field script --out script.js'),
           handler: wrap(async (argv, app) => {
             const field = fieldToShow(argv);
             const lookup = recordLookup(argv, { allowPositional: true });
@@ -1192,8 +1208,8 @@ export function recordsCmd(wrap) {
             Object.defineProperty(data, '_formatted', { value: formatReferences(data), enumerable: false });
             if (data.partial) process.exitCode = 1;
             // Delimited output carries only the records, so say there is a gap.
-            if (data.partial && ['csv', 'tsv', 'markdown'].includes(argv.format)) process.stderr.write('⚠ Partial: some sources were not searched; run without --csv, --tsv or --markdown to see which.\n');
-            if (data.mode === 'data' && !data.plan_only && ['csv', 'tsv', 'markdown'].includes(argv.format)) process.stderr.write('Configuration such as scheduled jobs and assignment rules was not searched; add --mode system to search it.\n');
+            if (data.partial && ['csv', 'tsv', 'markdown'].includes(app.output.getFormat())) process.stderr.write('⚠ Partial: some sources were not searched; rerun with --json, and without --csv, --tsv or --markdown, to see which.\n');
+            if (data.mode === 'data' && !data.plan_only && ['csv', 'tsv', 'markdown'].includes(app.output.getFormat())) process.stderr.write('Configuration such as scheduled jobs and assignment rules was not searched; add --mode system to search it.\n');
             app.ok(data, { summary: data.plan_only ? `Plan: ${data.requests.planned} count queries for ${data.record.table} ${data.record.sys_id}` : `${data.records.length} ${data.mode} record(s) refer to ${data.record.table} ${data.record.sys_id}${data.partial ? ' (partial)' : ''}` });
           }),
         })

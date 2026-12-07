@@ -7,8 +7,9 @@ import yargs, { hideBin } from './cli-adapter.js';
 import process from 'node:process';
 import path from 'node:path';
 import fs from 'node:fs';
-import { loadConfig, globalConfigDir, createConfig } from './config.js';
-import { App } from './app.js';
+import { loadConfig, globalConfigDir, globalConfigPath, localConfigPath, createConfig } from './config.js';
+import { App, resolveFormat } from './app.js';
+import { FORMATS } from './output.js';
 import { resolveSession, applySession } from './session.js';
 import { renderHelp, renderTips } from './help.js';
 import { isMutationCommand, refreshMutationCommands } from './mutations.js';
@@ -26,7 +27,7 @@ import { dispatchExtension, listExtensionsOnPath } from './extensions.js';
 // Command modules. Families register through command-families.js and load
 // their implementation on path resolution; only the modules cli.js itself uses
 // at build time (discover, version, skill) are imported eagerly.
-import { discoverCmd } from './commands/discover.js';
+import { discoverCmd } from './commands/find.js';
 
 
 import { versionCmd } from './commands/version.js';
@@ -152,6 +153,8 @@ export function buildCLI() {
     cfg = createConfig();
   }
   const app = new App(cfg);
+  // A bad default is reported, not refused: stdout keeps the auto format a --json caller expects.
+  if (cfg.format && !resolveFormat(cfg.format)) process.stderr.write(`Warning: ${cfg.sources.format === 'env' ? 'SERVICENOW_FORMAT' : `"format" in ${cfg.sources.format === 'local' ? localConfigPath() : globalConfigPath()}`} is ${JSON.stringify(cfg.format)}, which is not an output format; using auto. Use one of ${FORMATS.join(', ')}.\n`);
 
   const cliInstance = yargs(hideBin(process.argv))
     .scriptName('jsn')
@@ -205,7 +208,7 @@ export function buildCLI() {
       format: {
         type: 'string',
         description: 'Output format: auto, json, markdown, styled, quiet, csv, tsv',
-        choices: ['auto', 'json', 'markdown', 'styled', 'quiet', 'csv', 'tsv'],
+        choices: FORMATS,
       },
       json: {
         type: 'boolean',
@@ -660,7 +663,9 @@ export function buildCLI() {
       // error envelope on stdout when the caller is in JSON mode. Previously
       // this wrote raw prose to stderr and exited 1, so the exit code and the
       // output shape depended on which layer rejected the command.
-      if (requestedFormat) app.output.setFormat(requestedFormat);
+      // --get answers in JSON unless a format flag was typed, as the format middleware does once a command parses.
+      if (formatArgv?.get && (!requestedFormat || requestedFormat === 'auto')) app.output.setFormat('json');
+      else if (requestedFormat) app.output.setFormat(requestedFormat);
       let hint;
       try {
         const path = cliInstance._findPath(raw).path.map((n) => n.name).join(' ');
