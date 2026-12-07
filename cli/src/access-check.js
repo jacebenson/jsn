@@ -86,6 +86,16 @@ export async function resolveAnalyzedUser(sdk, options, verb) {
   return findUser(sdk, `${isSysId(options.user) ? 'sys_id' : 'user_name'}=${options.user}`, options.user);
 }
 
+export function missingAnalyzerFallbackCommands(user, table) {
+  const who = user || '<user>';
+  const tbl = table || '<table>';
+  return [
+    `  jsn users roles ${who} --why`,
+    `  jsn acls list --query "name=${tbl}^ORnameSTARTSWITH${tbl}.^active=true"`,
+    `  jsn b4rules list --query "collection=${tbl}^active=true"`,
+  ].join('\n');
+}
+
 // asUser(userSysId, read) runs read(sdk) as that user and returns its result.
 export async function checkAccess(sdk, input, { asUser }) {
   const options = parseCheckOptions(input);
@@ -99,7 +109,13 @@ export async function checkAccess(sdk, input, { asUser }) {
   try { out = JSON.parse(line[1]); } catch { throw malformed(); }
   if (out.missing === 'table') throw errNotFound('table', table);
   if (out.missing === 'record') throw errNotFound(`${table} record`, record);
-  if (out.missing === 'analyzer') throw errNotFoundHint('Access Analyzer API', 'sn_access_analyzer.CrossScopeGetDebugLogsAPI', 'Install the Access Analyzer application (sn_access_analyzer) on the instance.');
+  if (out.missing === 'analyzer') {
+    throw errNotFoundHint(
+      'Access Analyzer API',
+      'sn_access_analyzer.CrossScopeGetDebugLogsAPI',
+      `Install the Access Analyzer application (sn_access_analyzer) on the instance. Without it, inspect access manually with:\n${missingAnalyzerFallbackCommands(user.user_name || options.user, table)}`,
+    );
+  }
   if (out.error !== 0) throw new AppError(CodeAPI, `Access Analyzer could not evaluate access: ${out.errorMessage || 'no reason given'}.`);
   if (!Array.isArray(out.tables) || !out.tables.length || out.tables.some(name => !/^[a-z0-9_]{1,80}$/.test(name))) throw malformed();
   const operations = options.operations.map(op => {
