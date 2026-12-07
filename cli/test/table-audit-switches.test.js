@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { withTableAudit } from '../src/commands/table-audit.js';
 import { yargs } from '../src/cli-adapter.js';
 import { tablesCmd } from '../src/commands/_simple.js';
-import { rankedDiscoveries } from '../src/commands/discover.js';
+import { rankedDiscoveries } from '../src/commands/find.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { needsMutationContext } from '../src/mutation-context.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';

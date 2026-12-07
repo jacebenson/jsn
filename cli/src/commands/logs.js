@@ -11,23 +11,28 @@ const LOG_LEVELS = { trace: -2, debug: -1, information: 0, warning: 1, error: 2,
 const SINCE_UNITS = { m: 'minute', h: 'hour', d: 'dayofweek' };
 const ABSOLUTE_SINCE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/;
 
-export function logSinceClause(since) {
+// --until reads the same values and takes everything on or before the time.
+export function logSinceClause(since, option = 'since') {
   if (since === undefined || since === null) return '';
   const raw = String(since).trim();
-  if (!raw) throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
+  const before = option === 'until';
+  const invalid = `--${option} must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").`;
+  if (!raw) throw errUsage(invalid);
   const relative = /^(\d+)([mhd])$/i.exec(raw);
   if (relative) {
     const amount = Number(relative[1]);
     if (!Number.isSafeInteger(amount) || amount < 1) {
-      throw errUsage('--since relative windows must be a positive integer followed by m, h, or d (e.g. 30m, 2h, 7d).');
+      throw errUsage(`--${option} relative windows must be a positive integer followed by m, h, or d (e.g. 30m, 2h, 7d).`);
     }
     const unit = SINCE_UNITS[relative[2].toLowerCase()];
-    return `sys_created_onRELATIVEGE@${unit}@ago@${amount}`;
+    return `sys_created_onRELATIVE${before ? 'LE' : 'GE'}@${unit}@ago@${amount}`;
   }
   if (ABSOLUTE_SINCE_RE.test(raw)) {
-    return `sys_created_on>=${raw.replace('T', ' ')}`;
+    const value = raw.replace('T', ' ');
+    // A date alone is read as its first second, so --until takes the whole day.
+    return `sys_created_on${before ? '<=' : '>='}${before && value.length === 10 ? `${value} 23:59:59` : value}`;
   }
-  throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
+  throw errUsage(invalid);
 }
 
 export function buildLogsQuery({ since, query } = {}) {

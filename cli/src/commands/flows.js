@@ -9,6 +9,7 @@ import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettin
 import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts, formatFlowContextSummary, aggregateFlowContextMappings, mergeFlowContextStats, buildFlowContextQuery } from '../flow-context.js';
 import { docLink } from '../docs-links.js';
 import { inspectFlow } from '../flow-inspection.js';
+import { exportFlowToManifest, formatFlowExport } from '../flow-export.js';
 import { publishFlows, publishFlowLifecycle, publishDoctor, flowStatus } from '../flow-publish.js';
 import { flowWhy, formatFlowWhy } from '../flow-why.js';
 import { parseRecordArgument } from '../why-checks.js';
@@ -52,11 +53,12 @@ const FLOW_COMMANDS = [
   { name: 'list', description: 'List flows' },
   { name: 'executions', description: 'List flow executions from sys_flow_context; executions show <context> for one run' },
   { name: 'show [identifier]', description: 'Show a flow: structure, inputs, steps and conditions' },
+  { name: 'export [identifier]', description: 'Export a flow or subflow into a replayable JSON manifest' },
   { name: 'status [identifier]', description: 'Check whether a flow is actually able to run' },
   { name: 'settings [identifier]', description: 'Show or set a flow\'s reporting and logging levels; preview by default, --yes writes' },
   { name: 'why <identifier>', description: 'Say why a flow did not run for one record (read-only)' },
   { name: 'publish [identifier]', description: 'Publish (activate) a flow, or a custom action with --action' },
-  { name: 'test [identifier]', description: 'Execute a record-triggered flow against one record' },
+  { name: 'test [identifier]', description: 'Execute a record-triggered flow against one record, or a subflow with --inputs' },
   { name: 'clone [identifier]', description: 'Duplicate an inactive Draft flow using native Designer copy (alias: copy)' },
   { name: 'subflows <action>', description: 'Create Flow Designer subflows (subflows create)' },
   { name: 'create', description: 'Create a draft flow: guided in a terminal, JSON manifest in scripts' },
@@ -258,21 +260,21 @@ export function flowsCmd(wrap) {
             })
             .option('query', { type: 'string', describe: 'Encoded query (e.g. "state=WAITING" or "source_record=<sys_id>")' })
             .option('record', { type: 'string', describe: 'Only executions for this source record sys_id' })
-            .option('since', { type: 'string', describe: 'Only contexts created on or after this timestamp' })
-            .option('until', { type: 'string', describe: 'Only contexts created on or before this timestamp' })
+            .option('since', { type: 'string', describe: 'Only contexts created on or after a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
+            .option('until', { type: 'string', describe: 'Only contexts created on or before a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max executions' })
             .option('summary', { type: 'boolean', default: false, describe: 'Return local counts and duration metrics by flow' })
             .option('active', { type: 'boolean', default: false, describe: 'Only unfinished executions: queued, in progress, continue sync, waiting, paused or debugging' })
             .option('all', { type: 'boolean', default: false, describe: 'Compatibility flag; all states are now shown by default' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            const fields = await discoverFlowContextFields(app.sdk);
             const query = buildFlowContextQuery({
               record: argv.record,
               since: argv.since,
               until: argv.until,
               query: [argv.active && 'stateINQUEUED,IN_PROGRESS,CONTINUE_SYNC,WAITING,PAUSED,PAUSED_IN_DEBUG', argv.query].filter(Boolean).join('^'),
             });
+            const fields = await discoverFlowContextFields(app.sdk);
             const params = new URLSearchParams();
             params.set('sysparm_query', query);
             // --summary measures a sample and says so; only the plain list can be cut.
@@ -339,6 +341,49 @@ export function flowsCmd(wrap) {
               summary: `Flow: ${inspection.flow.name}`,
               breadcrumbs: [
                 { action: 'list', cmd: 'jsn flows list', description: 'Back to all flows' },
+              ],
+            });
+          }),
+        })
+        .command({
+          command: 'export [identifier]',
+          describe: 'Export an existing flow or subflow into a replayable JSON manifest',
+          builder: (y) => y
+            .option('out', {
+              alias: 'o',
+              type: 'string',
+              describe: 'Write the replayable JSON manifest to this file (ready for --data-file)',
+            })
+            .epilogue('Reads the flow definition via ProcessFlow API (read-only) and serializes it into a clean\n'
+              + 'JSON manifest compatible with `jsn flows create --data-file` and `jsn flows update --data-file`.\n'
+              + 'Unsupported trigger types, flow logic blocks, or flow variables are reported in `unsupported`\n'
+              + 'and `warnings` rather than silently dropped.\n'
+              + `Documentation: ${docLink('flows')}`),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            const identifier = await pickFlow(argv, app);
+            if (identifier === undefined) return;
+            const inspection = await app.sdk.inspectFlow(identifier);
+            const exported = exportFlowToManifest(inspection);
+            const outPath = argv.out ? String(argv.out).trim() : '';
+            if (outPath) {
+              fs.writeFileSync(outPath, `${JSON.stringify(exported.manifest, null, 2)}\n`, 'utf8');
+            }
+            const data = {
+              ...exported,
+              ...(outPath ? { written_to: outPath } : {}),
+            };
+            Object.defineProperty(data, '_formatted', {
+              value: formatFlowExport(data),
+              enumerable: false,
+              configurable: true,
+            });
+            const warnNote = exported.warnings.length ? ` (${exported.warnings.length} warning${exported.warnings.length === 1 ? '' : 's'})` : '';
+            const outNote = outPath ? ` -> ${outPath}` : '';
+            app.ok(data, {
+              summary: `Exported ${exported.flow.type} "${exported.flow.name}" (${exported.flow.id})${outNote}${warnNote}`,
+              breadcrumbs: [
+                { action: 'show', cmd: `jsn flows show ${exported.flow.id}`, description: 'Inspect the flow' },
               ],
             });
           }),
@@ -448,23 +493,64 @@ export function flowsCmd(wrap) {
         })
         .command({
           command: 'test [identifier]',
-          describe: 'Execute a record-triggered flow against one record (may cause side effects)',
+          describe: 'Execute a record-triggered flow against one record, or a subflow with --inputs (may cause side effects)',
           builder: (y) => y
-            .option('record', { type: 'string', describe: 'Trigger record sys_id to test against' })
+            .option('record', { type: 'string', describe: 'Trigger record sys_id to test against (flows)' })
+            .option('inputs', { type: 'string', describe: 'Subflow inputs as inline JSON object' })
+            .option('inputs-file', { type: 'string', describe: 'Read subflow inputs JSON object from a file' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
+            const inputsFile = argv.inputsFile ?? argv['inputs-file'];
+            if (argv.inputs !== undefined && inputsFile !== undefined) {
+              throw errUsage('Pass either --inputs or --inputs-file, not both.');
+            }
+            let inputs;
+            if (argv.inputs !== undefined || inputsFile !== undefined) {
+              try {
+                const raw = inputsFile ? fs.readFileSync(inputsFile, 'utf8') : argv.inputs;
+                inputs = JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw);
+              } catch (error) {
+                throw errUsage(`Invalid subflow --inputs JSON: ${error.message}`);
+              }
+              if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) {
+                throw errUsage('--inputs must be a JSON object.');
+              }
+              if (argv.record !== undefined) {
+                throw errUsage('Cannot combine --record with --inputs or --inputs-file.');
+              }
+            }
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             argv = { ...argv, identifier };
-            const record = await guidedFlowTestRecord(argv, app);
-            if (record === undefined) return;
-            await confirmDesignerMutation(argv, app, `Execute flow test for ${identifier} against record ${record}; actions may cause side effects`);
-            const result = await testFlow(app.sdk, app.getEffectiveInstance(), identifier, record);
+            let result;
+            if (inputs !== undefined) {
+              await confirmDesignerMutation(argv, app, `Execute subflow test for ${identifier}; actions may cause side effects`);
+              result = await testFlow(app.sdk, app.getEffectiveInstance(), identifier, { inputs });
+            } else if (argv.record !== undefined) {
+              await confirmDesignerMutation(argv, app, `Execute flow test for ${identifier} against record ${argv.record}; actions may cause side effects`);
+              result = await testFlow(app.sdk, app.getEffectiveInstance(), identifier, argv.record);
+            } else {
+              const target = await resolveRecord(app.sdk, { table: 'sys_hub_flow', identifier, matchField: 'name', resource: 'Flow', fields: ['name', 'type'] });
+              if (getStringField(target, 'type').toLowerCase() === 'subflow') {
+                await confirmDesignerMutation(argv, app, `Execute subflow test for ${identifier}; actions may cause side effects`);
+                result = await testFlow(app.sdk, app.getEffectiveInstance(), identifier, { inputs: {} });
+              } else {
+                const record = await guidedFlowTestRecord(argv, app);
+                if (record === undefined) return;
+                await confirmDesignerMutation(argv, app, `Execute flow test for ${identifier} against record ${record}; actions may cause side effects`);
+                result = await testFlow(app.sdk, app.getEffectiveInstance(), identifier, record);
+              }
+            }
+            const isSubflow = result.flow?.type === 'subflow';
+            const outputsNote = isSubflow && result.outputs && Object.keys(result.outputs).length
+              ? `; outputs: ${JSON.stringify(result.outputs)}`
+              : '';
+            const label = isSubflow ? 'Subflow' : 'Flow';
             app.ok(result, {
               summary: result.status === 'completed'
-                ? `Flow test completed (${result.success ? 'success' : 'failed'})`
-                : 'Flow test accepted for execution',
+                ? `${label} test completed (${result.success ? 'success' : 'failed'})${outputsNote}`
+                : `${label} test accepted for execution${result.context_id ? ` (context ${result.context_id})` : ''}`,
             });
             if (result.success === false) process.exitCode = 1;
           }),

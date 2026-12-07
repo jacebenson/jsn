@@ -715,7 +715,9 @@ from offset, limit and total without another request. Unknown totals omit it.
 CSV and TSV share flat-row projection and stderr-only notices: a pagination line
 when `hasMore` or `has_more` is explicitly true, then each `data.warnings` entry
 once, leaving out the list-cut warning the pagination line repeats. Markdown
-prints the same warnings on stderr. An empty list prints a header row from
+prints the same warnings on stderr. The CSV and TSV header names every key any row has, in
+first-seen order, so a later row's extra column is kept and empty where a row
+lacks it. An empty list prints a header row from
 `data.columns`, `sys_id` first; without columns it prints nothing. TSV uses real tab separators and LF record endings;
 backslash, tab, LF and CR inside headers/cells are backslash-escaped in one pass.
 These scalar formats prefer display labels over IDs and collapse null/missing
@@ -1195,7 +1197,7 @@ Dispatch is not success; log and artifact readback are required.
 
 ## Flow execution
 
-`src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts.
+`src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts. Dates and ages come from the raw UTC values, never the display values, which are in the user's zone; `run_time` is an Integer of milliseconds (its display value carries thousands separators), so `duration_seconds` keeps millisecond precision.
 
 `src/flow-execution.js` owns one run's detail for `flows executions show`. It reads the context, its definition, the context's Error rows in `sys_flow_log` and the action and step instances named in each row's `action` path, all by raw sys_id. `step_data.recorded` is false when the run's reporting level was Off, and `step_data.values_recorded` is true only for Full and Trace (null when the run does not say which level), because the flow log survives at any level and step inputs and outputs do not.
 

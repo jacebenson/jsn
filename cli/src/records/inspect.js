@@ -256,8 +256,8 @@ export function formatInspectOutput(data) {
     for (const f of data.flows) {
       lines.push(`  Flow: ${f.flow}`);
       lines.push(`  Status: ${f.status || '(unknown)'}${f.execution_id ? ` | Execution: ${f.execution_id}` : ''}`);
-      if (f.started) lines.push(`  Started: ${f.started}`);
-      if (f.ended) lines.push(`  Ended: ${f.ended}`);
+      if (f.started) lines.push(`  Started: ${f.started} UTC`);
+      if (f.ended) lines.push(`  Ended: ${f.ended} UTC`);
       if (f.duration_seconds != null) lines.push(`  Duration: ${f.duration_seconds}s`);
       if (f.waiting_age_seconds != null) lines.push(`  Waiting age: ${f.waiting_age_seconds}s`);
       if (f.wait_for) lines.push(`  Waiting for: ${f.wait_for}`);
