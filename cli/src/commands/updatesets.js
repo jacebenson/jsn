@@ -49,13 +49,13 @@ export function formatUpdateSetLabel(r) {
  * error when it's still ambiguous.
  * @returns {object} resolved record ({sys_id,name,application,state,...})
  */
-export async function resolveUpdateSetByName(app, name) {
+export async function resolveUpdateSetByName(app, name, fields = 'sys_id,name,application,state') {
   assertSafeExactMatch(name);
   const params = new URLSearchParams();
   params.set('sysparm_query', /^[0-9a-f]{32}$/i.test(name) ? `sys_id=${name}` : `name=${name}`);
   params.set('sysparm_limit', '50');
   params.set('sysparm_display_value', 'all');
-  params.set('sysparm_fields', 'sys_id,name,application,state');
+  params.set('sysparm_fields', fields);
   const records = await app.sdk.list('sys_update_set', params);
   if (records.length === 0) {
     throw new Error(`Update set not found: ${name}`);
@@ -602,6 +602,8 @@ function renderUpdateSetHierarchy(rows, cycleIds = [], missingParents = []) {
   return lines;
 }
 
+const DETAIL_FIELDS = 'sys_id,name,state,application,application.scope,parent,description,sys_created_on,sys_updated_on';
+
 /**
  * Rich display for an update set: header fields, update-set hierarchy, and
  * separate child update payload details.
@@ -613,16 +615,19 @@ export async function formatUpdateSetDetail(app, record) {
   const link = `${instance}/sys_update_set.do?sys_id=${sysID}`;
 
   let full = record;
-  try {
-    const params = new URLSearchParams();
-    params.set('sysparm_query', `sys_id=${sysID}`);
-    params.set('sysparm_limit', '1');
-    params.set('sysparm_display_value', 'all');
-    params.set('sysparm_fields', 'sys_id,name,state,application,application.scope,parent,description,sys_created_on,sys_updated_on');
-    const recs = await app.sdk.list('sys_update_set', params);
-    if (Array.isArray(recs) && recs.length > 0) full = recs[0];
-  } catch {
-    // fall back to the passed record
+  // show resolves the set with these fields already; a picked list row is read again for them.
+  if (!DETAIL_FIELDS.split(',').every((field) => Object.hasOwn(record, field))) {
+    try {
+      const params = new URLSearchParams();
+      params.set('sysparm_query', `sys_id=${sysID}`);
+      params.set('sysparm_limit', '1');
+      params.set('sysparm_display_value', 'all');
+      params.set('sysparm_fields', DETAIL_FIELDS);
+      const recs = await app.sdk.list('sys_update_set', params);
+      if (Array.isArray(recs) && recs.length > 0) full = recs[0];
+    } catch {
+      // fall back to the passed record
+    }
   }
 
   const state = getStringField(full, 'state') || '?';
@@ -859,7 +864,7 @@ export function updateSetsCmd(wrap) {
           aliases: ['get', 'review'],
           describe: 'Show an update set (members, type counts, risky items)',
           handler: wrap(async (argv, app) => {
-            const record = await resolveUpdateSetByName(app, argv.name);
+            const record = await resolveUpdateSetByName(app, argv.name, DETAIL_FIELDS);
             const detail = await formatUpdateSetDetail(app, record);
             app.ok(detail, { summary: `Update set ${argv.name}`, breadcrumbs: detail.hints });
           }),
