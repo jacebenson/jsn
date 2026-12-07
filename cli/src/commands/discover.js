@@ -139,6 +139,32 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
       add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
     } else if (matches(item.groupText)) add(50, [], entry.description, 'group');
   }
+  // Natural-language queries ("why cannot read incident") often include words
+  // spread across task phrases, descriptions, and table names. When strict
+  // all-word matching finds nothing, fall back to partial-word overlap (>=2 words).
+  if (candidates.length === 0 && words.length >= 2) {
+    const overlap = text => words.reduce((count, word) => count + (text.includes(word) ? 1 : 0), 0);
+    const minHits = Math.max(2, Math.ceil(words.length * 0.4));
+    for (const item of kept) {
+      const { entry } = item;
+      const add = (score, suffix, description, match) => {
+        const args = invocationArgs(entry, suffix);
+        if (!args) return;
+        const invocation = `jsn ${args.map(quote).join(' ')}`;
+        candidates.push({ score, invocation, args, description, help: entry.help, match,
+          required: [...new Set(args.flatMap(arg => arg.match(/<[^>]+>/g) || []))],
+        });
+      };
+      for (const { task, phrases } of item.tasks) {
+        const hits = Math.max(0, ...phrases.map(overlap));
+        if (hits >= minHits) add(150 + hits * 40, task.args || [], task.description, 'task');
+      }
+      const combinedHits = overlap(`${item.actionText} ${item.groupText}`);
+      if (combinedHits >= minHits) {
+        add((entry.parent ? 40 : 100) + combinedHits * 30, [], entry.description, entry.parent ? 'group' : 'action');
+      }
+    }
+  }
   // Equal scores go to the command whose registration matched in more places.
   const places = new Map();
   for (const { help } of candidates) places.set(help, (places.get(help) || 0) + 1);
