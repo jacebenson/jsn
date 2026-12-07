@@ -42,7 +42,7 @@ async function showMissing(t, reply) {
   return { ...result, ms: Date.now() - started, reads };
 }
 
-test('R7-1: records show of a missing record exits exactly 1 after its lookups, by draining the event loop', async t => {
+test('records show of a missing record exits exactly 1 after its lookups, by draining the event loop', async t => {
   const run = await showMissing(t, { status: 200, body: '{"result":[]}' });
   assert.equal(run.killed, false, `still running after 15s: ${run.stderr}`);
   assert.ok(run.ms < 10000, `took ${run.ms} ms to end`);

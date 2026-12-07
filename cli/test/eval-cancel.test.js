@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { SDKClient } from '../src/sdk.js';
@@ -133,6 +134,28 @@ describe('eval cancels its background script when it stops waiting', () => {
     end(CANCELLED);
     assert.strictEqual((await stopped).cancel.status, 'cancelled');
     assert.strictEqual(timers(), before);
+  });
+
+  it('closes the script\'s own request once the stop is reported, so a failed command can end', async (t) => {
+    // A failed command ends when the event loop drains; the open request would hold it for the rest of its timeout.
+    const seen = [];
+    let scriptClosed;
+    const closed = new Promise(resolve => { scriptClosed = resolve; });
+    const server = http.createServer((req, res) => {
+      seen.push(`${req.method} ${req.url.split('?')[0]}`);
+      if (req.url.startsWith('/sys.scripts.do')) { req.socket.once('close', scriptClosed); return; }
+      res.writeHead(200, { 'Content-Type': req.url.startsWith('/cancel_my_transaction.do') ? 'text/html' : 'application/json' });
+      res.end(req.url.startsWith('/cancel_my_transaction.do') ? '<html>login.do</html>' : '{"result":[]}');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const client = new SDKClient(`http://127.0.0.1:${server.address().port}`, { getCredentials: async () => ({ auth_method: 'basic', username: 'u', password: 'p' }) }, { timeout: 5000 });
+    client._warmSession = async () => COOKIES;
+    client._getScriptsPageCSRF = async () => 'ck';
+    const error = await client.executeScript('while (true) {}', '', { timeout: 20 }).catch(e => e);
+    assert.strictEqual(error.cancel.status, 'failed');
+    assert.strictEqual(await Promise.race([closed.then(() => 'closed'), new Promise(resolve => setTimeout(resolve, 2000, 'open'))]), 'closed');
+    assert.deepStrictEqual(seen.filter(line => !line.includes('angular.do')), ['POST /sys.scripts.do', 'GET /cancel_my_transaction.do']);
   });
 
   it('Ctrl-C before the script is sent posts nothing and cancels nothing', async () => {
