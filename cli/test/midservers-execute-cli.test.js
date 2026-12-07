@@ -70,7 +70,7 @@ test('execute sends a probe, a script parameter from a file and skip_sensor thro
   }
 });
 
-const OUTPUT_ID = 'b'.repeat(32), INPUT_ID = 'c'.repeat(32), ATTACHMENT_ID = 'd'.repeat(32);
+const OUTPUT_ID = 'b'.repeat(32), INPUT_ID = 'c'.repeat(32), ATTACHMENT_ID = 'd'.repeat(32), EARLIER_ID = 'f'.repeat(32);
 
 // A synthetic HorizontalDiscoveryProbe answer, padded to the 9,891 characters the request measured.
 function probeAnswer(length = 9891) {
@@ -86,7 +86,7 @@ function hasValuePair(value) {
 }
 
 // A Table API stand-in that honours sysparm_fields and sysparm_display_value, as the instance does.
-async function eccFixture(t, { input, attachment }) {
+async function eccFixture(t, { input, attachment, earlier }) {
   const requests = [];
   const shape = (row, params) => {
     const fields = params.get('sysparm_fields')?.split(','), all = params.get('sysparm_display_value') === 'all';
@@ -106,6 +106,7 @@ async function eccFixture(t, { input, attachment }) {
       if (url.pathname === '/api/now/table/ecc_agent') result = [shape({ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }, url.searchParams)];
       if (url.pathname === '/api/now/table/ecc_queue') {
         if (req.method === 'POST') result = { ...JSON.parse(body), sys_id: OUTPUT_ID, state: 'ready', error_string: '', processed: '' };
+        else if (earlier && url.searchParams.get('sysparm_query') === `sys_id=${EARLIER_ID}^queue=output`) result = [shape(earlier, url.searchParams)];
         else if (url.searchParams.get('sysparm_query') === `sys_id=${OUTPUT_ID}^NQresponse_to=${OUTPUT_ID}^queue=input`) {
           result = [{ sys_id: OUTPUT_ID, state: 'processed', error_string: '', payload: '<parameters/>', queue: 'output' }, { sys_id: INPUT_ID, state: 'ready', error_string: '', name: 'HorizontalDiscoveryProbe', topic: 'HorizontalDiscoveryProbe', queue: 'input', agent: 'mid.server.worker1', created_on: '2026-12-07 01:00:00', processed: '', ...input }].map(row => shape(row, url.searchParams));
         }
@@ -154,4 +155,13 @@ test('execute reads an answer the MID stored as an ecc_queue.xml attachment on t
     `GET /api/now/attachment sysparm_query=table_name%3Decc_queue%5Etable_sys_id%3D${INPUT_ID}%5Efile_nameIN${encodeURIComponent('ecc_queue.xml,payload')}&sysparm_limit=1`,
     `GET /api/now/attachment/${ATTACHMENT_ID}/file`,
   ]);
+});
+
+test('execute --from queues the same probe as an earlier output row, with --param overriding one parameter', async t => {
+  const earlier = { sys_id: EARLIER_ID, agent: 'mid.server.worker1', topic: 'HorizontalDiscoveryProbe', name: 'Synthetic pattern run', source: '192.0.2.20', queue: 'output', state: 'processed', payload: '<parameters><parameter name="a" value="1"/><parameter name="patternId" value="pattern-placeholder"/><parameter name="note" value="x &amp; y"/></parameters>' };
+  const fixture = await eccFixture(t, { input: { payload: '<results><result><output>ok</output></result></results>' }, earlier });
+  const { stdout } = await fixture.run(['midservers', 'execute', 'worker1', '--from', EARLIER_ID, '--param', 'a=2', '--interval', '250', '--json']);
+  assert.equal(JSON.parse(stdout).data.topic, 'HorizontalDiscoveryProbe');
+  assert.deepEqual(fixture.requests.filter(r => r.method === 'POST' && r.path === '/api/now/table/ecc_queue').map(r => r.body), [{ agent: 'mid.server.worker1', topic: 'HorizontalDiscoveryProbe', queue: 'output', name: 'Synthetic pattern run', source: '192.0.2.20', payload: '<parameters><parameter name="a" value="2"/><parameter name="patternId" value="pattern-placeholder"/><parameter name="note" value="x &amp; y"/></parameters>' }]);
+  assert.deepEqual(fixture.eccReads().slice(0, 1).map(r => [r.params.sysparm_query, r.params.sysparm_limit]), [[`sys_id=${EARLIER_ID}^queue=output`, '1']]);
 });

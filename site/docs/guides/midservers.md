@@ -38,4 +38,6 @@ jsn midservers queue --limit 25
 
 With `--json`, `execute` returns `mid_server`, `topic`, `source`, `output_sys_id`, `input_sys_id`, `state`, `error` (the instance's processing error on a good answer, such as `No sensors defined`), `stdout`, `stderr`, `payload` and `url`, each a plain string. The text view prints the answer's stdout, or for a probe with none, the payload's size; `--full` prints the whole payload.
 
+To run a probe again exactly as it was sent, name its ECC output row: `jsn midservers execute --from <output sys_id>` queues a new row with the same topic, name, source, MID Server and parameters, and `--param name=value` changes one. Name a MID Server as well to run it on another one. `--from` refuses a row whose payload holds more than name and value parameters, so a copy is never cut down.
+
 When a MID Server's answer is too large for the payload field, the ECC input's payload reads `<see_attachment/>` and the answer is in an attachment on that row. `execute` reads an attachment named `ecc_queue.xml` or `payload` and uses it as the answer. An answer over 10 MiB is refused with the `jsn attachments download` command that saves it instead. Discovery sensors delete an input's attachments once they process it, so run a Discovery probe with `--skip-sensor` to be sure the answer is still there to read.
