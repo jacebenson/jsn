@@ -71,7 +71,7 @@ test('execute sends a probe, a script parameter from a file and skip_sensor thro
   }
 });
 
-const OUTPUT_ID = 'b'.repeat(32), INPUT_ID = 'c'.repeat(32);
+const OUTPUT_ID = 'b'.repeat(32), INPUT_ID = 'c'.repeat(32), ATTACHMENT_ID = 'd'.repeat(32);
 
 // A synthetic HorizontalDiscoveryProbe answer, padded to the 9,891 characters the request measured.
 function probeAnswer(length = 9891) {
@@ -87,7 +87,7 @@ function hasValuePair(value) {
 }
 
 // A Table API stand-in that honours sysparm_fields and sysparm_display_value, as the instance does.
-async function eccFixture(t, { input }) {
+async function eccFixture(t, { input, attachment }) {
   const requests = [];
   const shape = (row, params) => {
     const fields = params.get('sysparm_fields')?.split(','), all = params.get('sysparm_display_value') === 'all';
@@ -100,6 +100,10 @@ async function eccFixture(t, { input }) {
     req.on('end', () => {
       requests.push({ method: req.method, path: url.pathname, params: Object.fromEntries(url.searchParams), body: url.pathname.startsWith('/api/now/table/') && body ? JSON.parse(body) : body });
       let result = [];
+      if (url.pathname === `/api/now/attachment/${ATTACHMENT_ID}/file`) return res.end(attachment);
+      if (url.pathname === '/api/now/attachment' && url.searchParams.get('sysparm_query') === `table_name=ecc_queue^table_sys_id=${INPUT_ID}^file_nameINecc_queue.xml,payload`) {
+        result = [{ sys_id: ATTACHMENT_ID, file_name: 'ecc_queue.xml', size_bytes: String(Buffer.byteLength(attachment)), table_name: 'ecc_queue', table_sys_id: INPUT_ID }];
+      }
       if (url.pathname === '/api/now/table/ecc_agent') result = [shape({ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }, url.searchParams)];
       if (url.pathname === '/api/now/table/ecc_queue') {
         if (req.method === 'POST') result = { ...JSON.parse(body), sys_id: OUTPUT_ID, state: 'ready', error_string: '', processed: '' };
@@ -137,4 +141,15 @@ test('execute returns a probe answer once, as plain strings, not as value and di
 
   const text = (await fixture.run([...discoveryProbe, '--styled'])).stdout;
   assert.match(text, /^Ran HorizontalDiscoveryProbe probe on MID Server 'worker1'\n\n<results probe_time=/);
+});
+
+test('execute reads an answer the MID stored as an ecc_queue.xml attachment on the input row', async t => {
+  const payload = probeAnswer();
+  const fixture = await eccFixture(t, { input: { payload: '<see_attachment/>' }, attachment: payload });
+  const { stdout } = await fixture.run([...discoveryProbe, '--json']);
+  assert.equal(JSON.parse(stdout).data.response.payload, payload);
+  assert.deepEqual(fixture.requests.filter(r => r.path.startsWith('/api/now/attachment')).map(r => `${r.method} ${r.path} ${new URLSearchParams(r.params)}`.trim()), [
+    `GET /api/now/attachment sysparm_query=table_name%3Decc_queue%5Etable_sys_id%3D${INPUT_ID}%5Efile_nameIN${encodeURIComponent('ecc_queue.xml,payload')}&sysparm_limit=1`,
+    `GET /api/now/attachment/${ATTACHMENT_ID}/file`,
+  ]);
 });
