@@ -39,6 +39,12 @@ test('every command the skill names exists in the registry', () => {
   assert.deepEqual(missing, [], `the skill names commands the CLI does not register: ${missing.join(', ')}`);
 });
 
+test('the skill gives the round trip for a large field', () => {
+  const line = read().split('\n').find(text => text.includes('--field <name> --out <file>'));
+  assert.ok(line, 'the skill names --field <name> --out <file> for script, XML and other large fields');
+  assert.match(line, /records update [^\n]*-f <name>=@<file>/);
+});
+
 test('the skill keeps one rule per line, with no repeated bullet', () => {
   const bullets = read().split('\n').filter(line => line.startsWith('- '));
   const seen = new Map();

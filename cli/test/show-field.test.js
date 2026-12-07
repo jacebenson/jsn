@@ -152,3 +152,12 @@ test('the show help names --field with --out', async t => {
     assert.match((await f.run(...args, '--help')).stdout.replace(/\s+/g, ' '), /--field .*exactly as stored.*--out <file>/, args.join(' '));
   }
 });
+
+test('records show help gives an example that saves one large field to a file', async t => {
+  const f = await fixture(t);
+  const result = await f.run('records', 'show', '--help');
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /^Example: jsn records show --table sys_script_include <sys_id> --field script --out script\.js$/m);
+  assert.equal(f.requests.length, 0);
+});
