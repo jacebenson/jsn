@@ -260,7 +260,7 @@ function renderFlags(options, { full = false, width = helpWidth() } = {}) {
  * The ordinary root page: common task commands, a few flags, runnable
  * examples, and pointers to the exhaustive reference and local discovery.
  */
-function renderConciseHelp(config, registry, width) {
+function renderConciseHelp(config, registry, width, extensions) {
   // Keep the short page consistent between ordinary 80-column terminals and pipes.
   width = Math.min(width, 80);
   const commands = Array.isArray(registry?.commands) ? registry.commands : [];
@@ -295,6 +295,7 @@ function renderConciseHelp(config, registry, width) {
     'ALL COMMANDS BY GROUP',
     ...wrapText('jsn --all-commands --help for details', { width }),
     renderRows(groups, { width, indent: 2 }),
+    ...renderExtensions(extensions, width),
     '',
     'EXAMPLES',
     ...CONCISE_EXAMPLES.map((example) => wrapText(example, { width: width - 2, firstIndent: 2 }).join(' \\\n')),
@@ -311,6 +312,12 @@ function renderConciseHelp(config, registry, width) {
     renderRows(CONCISE_MORE, { width, indent: 2 }),
     '',
   ].join('\n');
+}
+
+// Extensions on PATH, by name only: help runs none of them.
+function renderExtensions(names, width) {
+  return names.length ? ['', 'Extensions:', ...wrapText(names.join(' '), { width, firstIndent: 2 }),
+    ...wrapText('Run "jsn <name> --help"; "jsn find <words>" searches what they describe.', { width, firstIndent: 2 })] : [];
 }
 
 export function renderTips() {
@@ -345,10 +352,11 @@ LEARN MORE
  * @param {{commands: Array, options: Array}} [registry] — from
  *   `cli.commandRegistry()`. Without it only the hint tables render, which is
  *   the fallback for callers that have no registry (unit tests).
- * @param {{full?: boolean, width?: number}} [opts]
+ * @param {{full?: boolean, width?: number, extensions?: string[]}} [opts] — extensions: names of
+ *   `jsn-<name>` programs on PATH that dispatch can reach
  */
-export function renderHelp(config, registry = null, { full = false, width = helpWidth() } = {}) {
-  if (!full) return renderConciseHelp(config, registry, width);
+export function renderHelp(config, registry = null, { full = false, width = helpWidth(), extensions = [] } = {}) {
+  if (!full) return renderConciseHelp(config, registry, width, extensions);
 
   const commands = Array.isArray(registry?.commands) ? registry.commands : [];
   const byName = new Map(commands.map((command) => [command.name, command]));
@@ -372,6 +380,7 @@ export function renderHelp(config, registry = null, { full = false, width = help
     'Command-line interface for ServiceNow',
     '',
     ...sections,
+    ...renderExtensions(extensions, width),
     '',
     renderFlags(Array.isArray(registry?.options) ? registry.options : [], { full: true, width }),
     renderTips(),

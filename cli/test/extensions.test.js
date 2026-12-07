@@ -458,3 +458,29 @@ else console.log(JSON.stringify({ describe: 'Answers once warm' }));
     assert.equal(results(runJsn(['find', 'gave', 'answer', '--json'], { env })).some((row) => row.source === 'extension'), false);
   });
 });
+
+describe('extensions — root help lists them', () => {
+  it('R5-3: jsn --help lists extensions on PATH under Extensions:, without running any', () => {
+    const binDir = makeTempDir('jsn-ext-help-');
+    const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
+    writeNodeExtension(binDir, 'demo', `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(counter)}, 'x');\n`);
+    writeNodeExtension(binDir, 'version', `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(counter)}, 'x');\n`);
+    const home = makeTempDir('jsn-ext-help-home-');
+    const env = { PATH: binDir, XDG_CONFIG_HOME: path.join(home, 'config'), XDG_CACHE_HOME: path.join(home, 'cache'), JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' };
+
+    for (const args of [['--help'], ['--all-commands', '--help']]) {
+      const res = runJsn(args, { env });
+      assert.equal(res.status, 0, res.stderr);
+      const section = res.stdout.slice(res.stdout.indexOf('Extensions:'));
+      assert.match(section, /^Extensions:\n {2}demo\n/, args.join(' '));
+      // A built-in of the same name always wins, so jsn-version is not offered.
+      assert.doesNotMatch(section.split('\n\n')[0], /version/);
+    }
+    assert.equal(fs.existsSync(counter), false, 'help ran no extension');
+
+    // With no extension on PATH the section is absent.
+    const none = runJsn(['--help'], { env: { ...env, PATH: makeTempDir('jsn-ext-none-') } });
+    assert.equal(none.status, 0, none.stderr);
+    assert.doesNotMatch(none.stdout, /Extensions:/);
+  });
+});
