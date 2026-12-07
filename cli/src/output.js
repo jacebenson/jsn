@@ -12,6 +12,8 @@ export const FormatStyled = 'styled';
 export const FormatQuiet = 'quiet';
 export const FormatCSV = 'csv';
 export const FormatTSV = 'tsv';
+// The names --format takes, and so the names a default from SERVICENOW_FORMAT or a config file may use.
+export const FORMATS = [FormatAuto, FormatJSON, FormatMarkdown, FormatStyled, FormatQuiet, FormatCSV, FormatTSV];
 
 /**
  * Resolve a dotpath (`.data[0].number`, `data.records.0.sys_id`) against an
