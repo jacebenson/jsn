@@ -429,7 +429,7 @@ export class OutputWriter {
     this.writer.write(columns.map(escape).join(delimiter) + '\n');
     for (const row of rows) {
       const cells = columns.map((col) => {
-        const val = row[col];
+        const val = Object.hasOwn(row, col) ? row[col] : undefined;
         if (val == null) return '';
         if (typeof val === 'object') {
           if (val.display_value != null) return escape(val.display_value);

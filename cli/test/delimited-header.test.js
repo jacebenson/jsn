@@ -20,6 +20,8 @@ test('CSV and TSV headers take every row\'s keys, in first-seen order, and leave
   // Rows sharing one set of keys keep the first row's header, whatever order later rows list them in.
   assert.deepEqual(render('csv', [{ a: 1, b: 2 }, { b: 3, a: 4 }]), { stdout: 'a,b\n1,2\n4,3\n', stderr: '' });
   assert.deepEqual(render('tsv', { records: [{ a: 1, b: 2 }, { b: 3, a: 4 }] }), { stdout: 'a\tb\n1\t2\n4\t3\n', stderr: '' });
+  // A row without a column named like an inherited property gets an empty cell, not Object.prototype's value.
+  assert.deepEqual(render('csv', [{ name: 'A' }, { name: 'B', constructor: 'custom' }]), { stdout: 'name,constructor\nA,\nB,custom\n', stderr: '' });
 });
 
 const ROLE = '282bf1fac6112285017366cb5f867469';
