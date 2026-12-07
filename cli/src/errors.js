@@ -546,9 +546,10 @@ function asNetworkError(err) {
 }
 
 /**
- * Write + exit for a rendered error. Shared by wrap() and guardExit().
+ * Write a rendered error and return its exit code. wrap() sets it as
+ * process.exitCode and returns; failures before dispatch exit through exitWithError.
  */
-export function exitWithError(rawErr, opts = {}) {
+export function writeError(rawErr, opts = {}) {
   const err = asNetworkError(rawErr);
   const { app = null } = opts;
   const r = renderAppError(err, opts);
@@ -559,7 +560,11 @@ export function exitWithError(rawErr, opts = {}) {
   } else {
     process.stderr.write(r.text);
   }
-  process.exit(r.exitCode);
+  return r.exitCode;
+}
+
+export function exitWithError(rawErr, opts = {}) {
+  process.exit(writeError(rawErr, opts));
 }
 
 /**

@@ -17,7 +17,7 @@ import { maybeShowHome } from './welcome.js';
 import { isLocalPreview, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
 import { resolveRuntimePreferences } from './preferences.js';
 import { outFileRefusal } from './out-file.js';
-import { guardExit, exitWithError, AppError, CodeUsage, errUsageHint } from './errors.js';
+import { guardExit, exitWithError, writeError, AppError, CodeUsage, errUsageHint } from './errors.js';
 import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
 import { resolveHttpTimeout } from './http-timeout.js';
@@ -103,7 +103,9 @@ function wrap(handler) {
       // for confirmation_required live there, not here.
       // argv._ holds only the command words; the identifier is the last word the user gave.
       const identifier = argv._positionals?.at(-1) || argv.id || argv.name || argv.sysID || '';
-      exitWithError(err, { app: argv.app, argv, identifier });
+      // Return, never process.exit: exiting cut a piped envelope at 64 KiB, and after a request it aborts Node 23 to 26.6
+      // on Windows with a libuv assertion (nodejs/node#56645). The process ends once the loop drains, as on success.
+      process.exitCode = writeError(err, { app: argv.app, argv, identifier });
     }
   };
   wrapped[WRAPPED_HANDLER] = true;
