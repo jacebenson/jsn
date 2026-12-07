@@ -424,11 +424,12 @@ export class OutputWriter {
       this.writer.write('');
       return;
     }
-    const columns = Object.keys(rows[0]);
+    // Every row's keys, first seen first: a later row's extra column still gets a header.
+    const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
     this.writer.write(columns.map(escape).join(delimiter) + '\n');
     for (const row of rows) {
       const cells = columns.map((col) => {
-        const val = row[col];
+        const val = Object.hasOwn(row, col) ? row[col] : undefined;
         if (val == null) return '';
         if (typeof val === 'object') {
           if (val.display_value != null) return escape(val.display_value);
