@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCLI } from '../src/cli.js';
 import { renderHelp } from '../src/help.js';
-import { rankedDiscoveries, discoverCommands } from '../src/commands/discover.js';
+import { rankedDiscoveries, discoverCommands } from '../src/commands/find.js';
 import { collectCapabilities } from '../src/capabilities.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { sweepTower, formatTower } from '../src/commands/tower.js';

@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildCLI } from '../src/cli.js';
-import { rankedDiscoveries } from '../src/commands/discover.js';
+import { rankedDiscoveries } from '../src/commands/find.js';
 
 test('full live registry discovery corpus parses without executing suggested handlers', { timeout: 60000 }, async t => {
   const home = mkdtempSync(join(tmpdir(), 'jsn-discovery-corpus-'));
