@@ -1172,7 +1172,7 @@ export function appCmd(wrap) {
             demoData: argv['demo-data'] === true,
             schema,
             schemaFile: schema ? argv.schema : '',
-            options: { rerun: rerunCommand },
+            options: { rerun: rerunCommand, ...(app._deployOptions || {}) },
           });
 
           const appRecordCommand = `jsn records get sys_app ${quoteShellArg(report.sys_id)}`;

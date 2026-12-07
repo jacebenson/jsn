@@ -84,24 +84,9 @@ jobs:
             shard: 1/1
             lint: false
           - os: windows-2022
-            label: windows 1/4
+            label: windows
             lane: suite
-            shard: 1/4
-            lint: false
-          - os: windows-2022
-            label: windows 2/4
-            lane: suite
-            shard: 2/4
-            lint: false
-          - os: windows-2022
-            label: windows 3/4
-            lane: suite
-            shard: 3/4
-            lint: false
-          - os: windows-2022
-            label: windows 4/4
-            lane: suite
-            shard: 4/4
+            shard: 1/1
             lint: false
           - os: windows-2022
             label: windows credentials
@@ -136,7 +121,7 @@ jobs:
         run: npm test -- --test-shard=${{ matrix.shard }}
       - name: Run CLI test suite (Windows)
         if: matrix.lane == 'suite' && runner.os == 'Windows'
-        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=2
+        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=4
       - if: matrix.lint
         run: npm run lint
       - name: Verify npm package contents

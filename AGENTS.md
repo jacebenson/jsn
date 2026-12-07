@@ -53,6 +53,7 @@ Use `node:test` and follow the **outcome-based testing** policy in `cli/TESTING.
 - Inject fixture credentials/transports rather than using personal profiles or keyrings.
 - Always test failure paths, read-only/preview refusals, and zero writes on rejection.
 - Do not add post-hoc unit tests that merely mirror internal helper implementations.
+- Keep tests fast and non-repetitive: cap real-binary `bin/jsn.js` spawns to 1–2 per feature (run multi-case matrices in-process), do not re-test global `wrap()`/`declareCapabilities()` middleware per command, avoid multi-second real-time sleeps/polling, and target `< 2s` per test file.
 
 Live integration tests can create and delete instance records. They require
 explicit opt-in and a suitable target; the ordinary suite needs no instance.

@@ -226,6 +226,7 @@ function commandApp(transport) {
     requireInstance: () => {},
     getEffectiveInstance: () => INSTANCE,
     config: { profiles: {}, activeProfile: null },
+    _deployOptions: { tracker: { wait: async () => {} } },
   };
 }
 

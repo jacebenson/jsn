@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { yargs } from '../src/cli-adapter.js';
+import { appCmd } from '../src/commands/app.js';
 import { readAppProject, validateAppProject } from '../src/app-project.js';
 import {
   SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_YAML, TRICKY_SCRIPT, SIMPLE_INCLUDE,
@@ -573,27 +575,43 @@ for (const rejection of REJECTIONS) {
   });
 }
 
-test('every rejection fails the CLI with exit 1 and leaves no artifact', (t) => {
+test('every rejection fails the CLI with exit 1 and leaves no artifact', async (t) => {
+  // Real-binary smoke test on the first rejection to prove exit code 1 and JSON envelope.
+  const first = REJECTIONS[0];
+  const firstRoot = writeAppProject(t, first.spec);
+  first.setup?.(firstRoot);
+  const firstOut = path.join(firstRoot, 'artifact.xml');
+  const firstRun = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', firstRoot, '--out', firstOut], {
+    encoding: 'utf8',
+    timeout: process.platform === 'win32' ? 40000 : 20000,
+    env: cliEnv(firstRoot),
+  });
+  assert.equal(firstRun.status, 1, `${first.label}\nstdout: ${firstRun.stdout}\nstderr: ${firstRun.stderr}`);
+  const firstFailure = JSON.parse(firstRun.stdout);
+  assert.deepEqual([firstFailure.ok, firstFailure.code], [false, 'invalid_project'], first.label);
+  assert.match(firstFailure.error, first.error, first.label);
+  assert.match(firstFailure.error, /^Invalid app project \(\d+ errors?\):/, first.label);
+  assert.equal(fs.existsSync(firstOut), false, `${first.label}: no artifact may be written`);
+
+  // Verify every rejection through the app build command handler in-process.
   for (const rejection of REJECTIONS) {
-    // Each case gets its own directory; node:test's cleanup runs after the test.
     const root = writeAppProject(t, rejection.spec);
     rejection.setup?.(root);
     const out = path.join(root, 'artifact.xml');
-    const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out], {
-      encoding: 'utf8',
-      timeout: process.platform === 'win32' ? 40000 : 20000,
-      env: cliEnv(root),
-    });
-    assert.equal(run.status, 1, `${rejection.label}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
-    let failure;
-    try {
-      failure = JSON.parse(run.stdout);
-    } catch (error) {
-      assert.fail(`${rejection.label}: invalid JSON on stdout (${error.message})\nstdout: ${run.stdout}\nstderr: ${run.stderr}`);
-    }
-    assert.deepEqual([failure.ok, failure.code], [false, 'invalid_project'], rejection.label);
-    assert.match(failure.error, rejection.error, rejection.label);
-    assert.match(failure.error, /^Invalid app project \(\d+ errors?\):/, rejection.label);
+    const app = { ok: () => {} };
+    await assert.rejects(
+      () => yargs(['app', 'build', '--dir', root, '--out', out]).strictCommands().strictOptions()
+        .option('json', { type: 'boolean' }).option('format', { type: 'string' })
+        .option('get', { type: 'string' })
+        .command(appCmd(handler => argv => handler(argv, app)))
+        .fail((message, error) => { throw error || new Error(message); }).parse(),
+      (error) => {
+        assert.equal(error.code, 'invalid_project', rejection.label);
+        assert.match(error.message, rejection.error, rejection.label);
+        assert.match(error.message, /^Invalid app project \(\d+ errors?\):/, rejection.label);
+        return true;
+      },
+    );
     assert.equal(fs.existsSync(out), false, `${rejection.label}: no artifact may be written`);
   }
 });
