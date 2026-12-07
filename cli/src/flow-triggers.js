@@ -409,7 +409,7 @@ export function buildTriggerInputs(declared, supplied = {}, tableDescriptor = nu
 }
 
 /** The triggerInstances.insert payload for the snFlowDesigner flow patch. */
-export function buildTriggerInstance({ flowId, definition, triggerType = '', inputs, metadata = '{}' }) {
+export function buildTriggerInstance({ flowId, definition, triggerType = '', publishedVersion = '', inputs, metadata = '{}' }) {
   if (!flowId) throw new Error('Trigger insert requires the created flow id');
   if (!definition?.sysId || !definition?.type) throw new Error('Trigger insert requires a resolved trigger definition');
   return {
@@ -418,6 +418,7 @@ export function buildTriggerInstance({ flowId, definition, triggerType = '', inp
     type: definition.type,
     triggerType: triggerType || '',
     triggerDefinitionId: definition.sysId,
+    ...(publishedVersion ? { publishedVersion } : {}),
     metadata,
     inputs,
   };
