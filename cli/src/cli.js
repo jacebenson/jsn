@@ -553,7 +553,8 @@ export function buildCLI() {
     .command(deferredFamily('upgrade', wrap))
     .command(deferredFamily('document', wrap))
     .command(deferredFamily('tower', wrap))
-    .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv)))
+    .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv),
+      (name) => Boolean(cliInstance._lookup(cliInstance.root.children, name))))
     .demandCommand(1, 'You must specify a command')
     .onUnknownCommand(({ command, args, globalOptions }) => dispatchExtension({
       command,

@@ -1,4 +1,5 @@
 import { collectCapabilities, declareCapabilities, queryTable } from '../capabilities.js';
+import { describeExtensions } from '../extensions.js';
 
 declareCapabilities('find', { noInstance: true, skipDailyChecks: true });
 
@@ -99,7 +100,7 @@ function indexedEntries(entries) {
   return indexed;
 }
 
-export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 } = {}) {
+export function rankedDiscoveries(registry, { query = '', table = '', limit = 5, extensions = [] } = {}) {
   const normalized = normalize(query);
   const words = normalized.split(' ').filter(word => word && !filler.has(word));
   const stemmed = words.map(stem);
@@ -151,9 +152,28 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const named = kept.filter(({ pathWords, ownNames }) => said.every(word => pathWords.has(word))
     && ownNames.some(name => name.every(token => said.includes(token))));
   const outright = new Set(named.length <= limit && named.some(({ entry }) => entry.path.length > 1) ? named : []);
-  let candidates = runPass(text => words.length > 0 && words.every(word => text.includes(word)));
+  const matches = text => words.length > 0 && words.every(word => text.includes(word));
+  let candidates = runPass(matches);
   if (candidates.length === 0 && words.some((word, i) => stemmed[i] !== word)) {
     candidates = runPass(text => words.length > 0 && words.every((word, i) => text.includes(word) || text.includes(stemmed[i])));
+  }
+  // Extensions on PATH rank one point under the built-in tier each match mirrors, so a built-in wins every tie.
+  for (const { name, describe } of normalized && !table ? extensions : []) {
+    const keywords = describe?.keywords || [], nameWords = normalize(name).split(' ');
+    const exact = keywords.some(keyword => normalize(keyword) === normalized);
+    const outright = said.every(word => nameWords.includes(word)) && nameWords.every(word => said.includes(word));
+    const base = normalize(`${name} ${describe?.describe || ''} ${keywords.join(' ')}`);
+    // A name-only row matches on the name alone, never on the words of its stand-in description.
+    const rows = describe?.commands.length ? describe.commands
+      : [{ invocation: `jsn ${name}`, description: describe?.describe || `jsn-${name} on PATH; it gave no --jsn-describe answer`, bare: !describe }];
+    for (const { invocation, description, bare } of rows) {
+      const own = bare ? '' : normalize(`${invocation} ${description}`);
+      if (!exact && !outright && !matches(`${base} ${own}`)) continue;
+      const args = invocation.split(/\s+/).slice(1);
+      // A row that matches on its own words leads the rows matched only through the extension's keywords or describe.
+      candidates.push({ score: (exact ? 399 : outright ? 374 : 199) - (matches(own) ? 0 : 1), invocation, args, description, help: `jsn ${name} --help`, match: 'extension',
+        required: [...new Set(args.flatMap(arg => arg.match(/<[^>]+>/g) || []))], source: 'extension' });
+    }
   }
   // Equal scores go to the command whose registration matched in more places.
   const places = new Map();
@@ -169,7 +189,7 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   return [...first, ...later].slice(0, limit).map(({ score: _score, ...result }) => result);
 }
 
-export function discoverCmd(wrap, getRegistry) {
+export function discoverCmd(wrap, getRegistry, isBuiltIn = () => false) {
   return {
     command: 'find [query..]',
     aliases: ['which', 'command'],
@@ -187,6 +207,7 @@ export function discoverCmd(wrap, getRegistry) {
         '  Raw endpoints when needed: jsn rest --help',
         'Generic records supports any accessible table; specialized commands provide configured defaults and table-specific behavior.',
         'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, then an action named outright, with stable ties and at most 5 results, one per command before any repeats.',
+        'Extensions: a jsn-<name> program on PATH may answer --jsn-describe with one JSON line ({name, describe, keywords, commands: [{invocation, description}]}); search words also run against it (2 s limit, cached by path and modification time), one step below built-in commands, and its results carry source: "extension".',
         'Suggestions never run commands. Replace every <placeholder> before use; discovery does not infer record IDs or authorize writes.',
         'Compatibility: data.commands retains legacy unranked group matching unchanged. Additive data.results contains ranked action suggestions.',
         'Use --json --get data.results for ranked suggestions, or --json --get data.commands for legacy matches.',
@@ -195,11 +216,13 @@ export function discoverCmd(wrap, getRegistry) {
       const registry = getRegistry(argv);
       const search = { query: Array.isArray(argv.query) ? argv.query.join(' ') : argv.query, table: argv.table };
       const commands = discoverCommands(registry, search);
-      const results = rankedDiscoveries(registry, search);
+      // Extensions run only for a search with words, never for a bare or --table find.
+      const extensions = normalize(search.query || '') && !argv.table ? await describeExtensions({ isBuiltIn }) : [];
+      const results = rankedDiscoveries(registry, { ...search, extensions });
       const lines = results.flatMap(result => [
         result.invocation,
         `  ${result.description}`,
-        `  Help: ${result.help}${result.required.length ? `; required: ${result.required.join(', ')}` : ''}`,
+        `  Help: ${result.help}${result.required.length ? `; required: ${result.required.join(', ')}` : ''}${result.source ? `; ${result.source} on PATH` : ''}`,
       ]);
       // Exact-table discovery keeps its existing configured-view details.
       if (argv.table) lines.push(...commands.flatMap(command => [

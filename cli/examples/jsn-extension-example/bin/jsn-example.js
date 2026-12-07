@@ -57,6 +57,20 @@ function printUsage() {
 
 const [subcommand, ...rest] = process.argv.slice(2);
 
+// `jsn find` runs this with no instance, stdin closed and a 2 s limit: answer at once, without calling jsn.
+if (subcommand === '--jsn-describe') {
+  process.stdout.write(`${JSON.stringify({
+    name: 'example',
+    describe: 'Example extension: read and create incidents through jsn',
+    keywords: ['extension example', 'sample extension'],
+    commands: [
+      { invocation: 'jsn example read', description: 'List up to 3 incidents as JSON' },
+      { invocation: 'jsn example write <short_description>', description: 'Create an incident (refused on read-only profiles)' },
+    ],
+  })}\n`);
+  process.exit(0);
+}
+
 if (!subcommand || subcommand === '--help' || subcommand === '-h') {
   printUsage();
   process.exit(0);
