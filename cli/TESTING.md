@@ -24,6 +24,11 @@ JSN follows an **outcome-based testing** strategy inspired by Matt Pocock and La
 
 ## Target Budget
 - Aim for **5–10 high-signal outcome tests per command family** rather than 30–75 internal unit tests.
+- **Speed & non-repetition rules:**
+  - **Cap real-binary spawns (1–2 per feature):** Use at most 1–2 `bin/jsn.js` subprocess spawns to prove CLI wiring/exit codes; run multi-case matrices and rejection tables in-process (against `buildCLI()` or the command module), never in a sequential `spawnSync` loop.
+  - **Do not re-test global middleware per command:** If a command uses `wrap()` and `declareCapabilities()`, do not add per-command tests just to re-prove `--json`, `--get`, `--help`, unknown-flag rejection, or generic read-only refusal — those are verified by the central contract suite. Only test behavior unique to that command.
+  - **No multi-second real-time sleeps or polling:** Inject short timeouts (`<= 200ms`) or no-op `wait` hooks in fixtures instead of sleeping 2–4s.
+  - **Per-file speed budget (`< 2s`):** A test file taking more than ~2s is a smell (usually a subprocess loop or a real-time sleep) and should be tightened before merging.
 - When adding a new command, add outcome tests that cover:
   1. Happy path (human + `--json` / `--get`)
   2. Read-only / dry-run / preview refusal (writes nothing)
