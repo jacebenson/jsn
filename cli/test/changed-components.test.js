@@ -85,7 +85,8 @@ test('affected application selection keeps prose docs light and runtime paths ch
     expect('package.json', true, true, false);
     expect('.github/scripts/changed-components.mjs', true, true, false);
     expect('.github/workflows/ci.yml', true, true, false);
-    expect('.github/workflows/docs-site.yml', true, true, false);
+    expect('.github/workflows/cli.yml', true, false, false);
+    expect('.github/workflows/docs-site.yml', false, true, false);
     expect('ops/unclassified-tool.mjs', true, true, false);
     expect('.github/scripts/acceptance/publish.mjs', true, true, false);
     expect('.github/scripts/oauth-environment.mjs', true, true, false);
