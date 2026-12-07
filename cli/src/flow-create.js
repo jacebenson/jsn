@@ -533,7 +533,7 @@ export function buildFlowPatchMutation({ flowId, trigger, actions = [], flowLogi
 }
 
 
-const FLOW_LOGIC_DEFINITIONS = {
+export const FLOW_LOGIC_DEFINITIONS = {
   'top level try': {
     id: 'e9060aa2c3013010ace8b740ad40dd51',
     name: 'Top Level Try',
