@@ -189,6 +189,11 @@ long descriptions, including mutation safety text. Machine discovery JSON does
 not gain a summary field, and profile/capability visibility is unchanged.
 Bare `jsn` home behavior remains owned by `src/welcome.js`.
 
+Both pages end the command list with an `Extensions:` section naming the
+`jsn-<name>` programs on PATH that dispatch can reach. It lists names only and
+runs none of them (`jsn find` searches what they describe), and it is absent
+when there are none, so the page is unchanged for most users.
+
 ### Table behavior discovery extends `tables` (2026-11-04)
 
 Phase 1 of issue #398 adds `jsn tables behavior <table>` as a subcommand of the

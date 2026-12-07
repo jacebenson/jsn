@@ -17,6 +17,22 @@ jsn records list --table incident --limit 10 --json
 
 Keep the command and profile visible in scripts. That makes automation easier to review and reduces accidental cross-instance changes.
 
+### A default format
+
+A shell, CI job or agent harness can set one format for every command instead of a flag on each call:
+
+```bash
+export SERVICENOW_FORMAT=csv
+jsn records list --table incident --limit 10   # prints what --csv prints
+```
+
+The same default can sit in a config file as `"format": "csv"`: the user config (`$XDG_CONFIG_HOME/servicenow/config.json`, or `~/.config/servicenow/config.json`) or a project's `.servicenow/config.json` in the current directory.
+
+- It takes the names `--format` takes, in any case: `auto`, `json`, `markdown` (or `md`), `styled`, `quiet`, `csv`, `tsv`.
+- Precedence is a format flag (`--format`, `--json`, `--csv`, `--tsv`, `--markdown`, `--styled`, `--quiet`, or `--get`, which extracts from JSON) > `SERVICENOW_FORMAT` > the project config > the user config > `auto`.
+- A value that is not a format prints one warning on stderr naming the variable or the file, and the command carries on with `auto`; stdout is unchanged.
+- The default sets how results are printed; it is not a flag. A check that refuses a flag combination, such as `records show --field` with `--csv`, does not count it.
+
 [Browse the full feature catalog](/features/).
 
 ## Dynamic record metadata

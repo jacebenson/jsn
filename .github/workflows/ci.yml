@@ -10,10 +10,10 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
-# Only obsolete PR validation may be cancelled. Main runs remain independent.
+# Cancel superseded PR and main runs so back-to-back merges don't queue stale runs on self-hosted runners.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -66,67 +66,10 @@ jobs:
         run: node .github/scripts/check-docs.mjs "$BASE_SHA"
 
   cli:
-    name: CLI tests (${{ matrix.label }})
+    name: CLI tests
     needs: changes
     if: needs.changes.outputs.cli == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            label: ubuntu
-            lane: suite
-            shard: 1/1
-            lint: true
-          - os: macos-latest
-            label: macos
-            lane: suite
-            shard: 1/1
-            lint: false
-          - os: windows-2022
-            label: windows
-            lane: suite
-            shard: 1/1
-            lint: false
-          - os: windows-2022
-            label: windows credentials
-            lane: windows-credentials
-            lint: false
-    runs-on: ${{ matrix.os == 'windows-2022' && fromJSON('["self-hosted", "local-windows"]') || matrix.os == 'macos-latest' && fromJSON('["self-hosted", "local-macos"]') || matrix.os }}
-    defaults:
-      run:
-        working-directory: cli
-    steps:
-      - uses: actions/checkout@v7
-      - name: Exclude ephemeral workspace and temp from Windows Defender scanning
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-          } catch {
-            Write-Host "Skipping Defender exclusion: $($_.Exception.Message)"
-          }
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 'lts/*'
-          cache: npm
-          cache-dependency-path: cli/package-lock.json
-      - run: npm ci
-      - name: Windows file credential storage
-        if: matrix.lane == 'windows-credentials'
-        run: node --test test/credential-store.test.js
-      - name: Run CLI test suite
-        if: matrix.lane == 'suite' && runner.os != 'Windows'
-        run: npm test -- --test-shard=${{ matrix.shard }}
-      - name: Run CLI test suite (Windows)
-        if: matrix.lane == 'suite' && runner.os == 'Windows'
-        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=4
-      - if: matrix.lint
-        run: npm run lint
-      - name: Verify npm package contents
-        if: matrix.lint
-        run: npm pack --dry-run
+    uses: ./.github/workflows/cli.yml
 
   workflows:
     name: GitHub tooling tests
@@ -145,25 +88,6 @@ jobs:
           node-version: 'lts/*'
       - run: npm --prefix cli ci --ignore-scripts
       - run: npm run test:workflows
-
-  macos-keychain:
-    name: macOS Keychain
-    needs: changes
-    if: needs.changes.outputs.cli == 'true'
-    runs-on: [self-hosted, local-macos]
-    defaults:
-      run:
-        working-directory: cli
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 'lts/*'
-          cache: npm
-          cache-dependency-path: cli/package-lock.json
-      - run: npm ci
-      - name: macOS file credential storage
-        run: node --test test/credential-store.test.js
 
   site:
     name: Website tests

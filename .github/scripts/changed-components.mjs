@@ -31,6 +31,9 @@ function classify(file) {
   // exempt package.json: website dependencies come from the published CLI
   // package too. Workflow files always select both applications; other .github
   // configuration does, while prose such as the PR template stays docs-only.
+  // App-specific reusable workflows only need to trigger their own suite.
+  if (file === '.github/workflows/cli.yml') return { cli: true, site: false, docs };
+  if (file === '.github/workflows/docs-site.yml') return { cli: false, site: true, docs };
   if (file.startsWith('.github/workflows/')) return { cli: true, site: true, docs };
   if (file.startsWith('.github/') && !isMarkdown(file)) return { cli: true, site: true, docs };
   if (file === 'package.json' || file === '.github/scripts/changed-components.mjs') {

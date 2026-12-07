@@ -21,6 +21,7 @@ const TRIGGER_OPERATIONS = new Map([
 ]);
 
 const CONTEXT_FIELDS = ['sys_id', 'name', 'flow', 'state', 'source_table', 'source_record', 'sys_created_on', 'run_time', 'error_message'];
+const rawValue = value => String(value && typeof value === 'object' ? value.value ?? '' : value ?? '');
 
 function triggerOperationEvidence(trigger) {
   if (!trigger) return { operations: [], reason: 'no trigger instance found' };
@@ -147,8 +148,9 @@ export async function flowWhy(sdk, { flowIdentifier, recordTable, recordIdentifi
         name: getStringField(row, 'name') || undefined,
         state: getStringField(row, 'state') || undefined,
         source_table: getStringField(row, 'source_table') || undefined,
-        created_on: getStringField(row, 'sys_created_on') || undefined,
-        run_time: getStringField(row, 'run_time') || undefined,
+        // Raw: sys_created_on in UTC, run_time in milliseconds with no thousands separator.
+        created_on: rawValue(row.sys_created_on) || undefined,
+        run_time: rawValue(row.run_time) || undefined,
         error: getStringField(row, 'error_message') || undefined,
       })),
     },
@@ -210,7 +212,7 @@ export function formatFlowWhy(data) {
   } else {
     lines.push(`    ${data.executions.count} context(s)${data.executions.has_more ? ` (newest ${data.executions.sampled} shown)` : ''}`);
     for (const execution of data.executions.latest) {
-      lines.push(`    ${execution.created_on || '?'} ${execution.state || '?'}${execution.run_time ? ` ${execution.run_time}s` : ''}${execution.error ? ` — ${execution.error}` : ''}`);
+      lines.push(`    ${execution.created_on ? `${execution.created_on} UTC` : '?'} ${execution.state || '?'}${execution.run_time ? ` ${execution.run_time / 1000}s` : ''}${execution.error ? ` — ${execution.error}` : ''}`);
     }
   }
   lines.push('');

@@ -191,6 +191,7 @@ test('real CLI shows one execution on a read-only profile, keeps the list, and r
     assert.equal(envelope.data.failed_steps[0].step.name, 'Synthetic Lookup');
     const human = await run(['flows', 'executions', 'show', id(1), '--format', 'styled']);
     assert.match(human.stdout, /no step statuses, inputs or outputs were kept/);
+    assert.match(human.stdout, /Started 2026-11-21 19:11:19 UTC, run time 0\.121 s/);
     const get = await run(['flows', 'executions', 'show', id(1), '--get', 'data.version.snapshot']);
     assert.ok(get.stdout.includes(id(3)));
     const list = JSON.parse((await run(['flows', 'executions', '--json'])).stdout);

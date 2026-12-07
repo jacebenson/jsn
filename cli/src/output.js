@@ -12,6 +12,8 @@ export const FormatStyled = 'styled';
 export const FormatQuiet = 'quiet';
 export const FormatCSV = 'csv';
 export const FormatTSV = 'tsv';
+// The names --format takes, and so the names a default from SERVICENOW_FORMAT or a config file may use.
+export const FORMATS = [FormatAuto, FormatJSON, FormatMarkdown, FormatStyled, FormatQuiet, FormatCSV, FormatTSV];
 
 /**
  * Resolve a dotpath (`.data[0].number`, `data.records.0.sys_id`) against an
@@ -424,11 +426,12 @@ export class OutputWriter {
       this.writer.write('');
       return;
     }
-    const columns = Object.keys(rows[0]);
+    // Every row's keys, first seen first: a later row's extra column still gets a header.
+    const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
     this.writer.write(columns.map(escape).join(delimiter) + '\n');
     for (const row of rows) {
       const cells = columns.map((col) => {
-        const val = row[col];
+        const val = Object.hasOwn(row, col) ? row[col] : undefined;
         if (val == null) return '';
         if (typeof val === 'object') {
           if (val.display_value != null) return escape(val.display_value);

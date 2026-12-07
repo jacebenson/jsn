@@ -2,6 +2,7 @@ const GRAPHQL_ENDPOINT = '/api/now/graphql';
 const PROCESS_TABLE = 'sys_pd_process_definition';
 const LANE_TABLE = 'sys_pd_lane';
 const ACTIVITY_TABLE = 'sys_pd_activity';
+const CONTEXT_TABLE = 'sys_pd_context';
 const STANDARD_PLAYBOOK_TYPE_ID = '52c6d3eeff1be2102c2fffffffffff44';
 
 function isSysId(value) {
@@ -186,6 +187,159 @@ export async function createPlaybook(sdk, instance, manifest) {
     throw new Error('Playbook creation response did not include a process sysId');
   }
   return created;
+}
+
+const UPDATE_PROCESS_DATA_MUTATION = `mutation snPdDataManager(
+  $process: now_pad_ProcessInput
+  $activities: [now_pad_ActivityInput]
+  $lanes: [now_pad_LaneInput]
+  $config: now_pad_IncludeConfig
+  $additionalContextInfo: now_pad_AdditionalContextInfo
+) {
+  now {
+    pad {
+      updateProcessData(
+        process: $process
+        activities: $activities
+        lanes: $lanes
+        config: $config
+        additionalContextInfo: $additionalContextInfo
+      ) {
+        ... on now_pad_Error {
+          errorType
+          message
+          header
+        }
+        ... on now_pad_ProcessData {
+          process {
+            sysId { value }
+            label { value }
+            name { value }
+            status { value }
+            active { value }
+            description { value }
+            sysScope { value displayValue }
+          }
+          lanes { sysId { value } label { value } }
+          activities { sysId { value } label { value } }
+        }
+      }
+    }
+  }
+}`;
+
+function fieldValue(field) {
+  return field && typeof field === 'object' ? (field.value ?? '') : (field ?? '');
+}
+
+export function buildUpdateProcessVariables(playbook, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('Playbook update payload must be a JSON object');
+  }
+  const sysId = String(fieldValue(playbook?.sys_id) || '').trim();
+  if (!sysId) throw new Error('Resolved playbook is missing sys_id');
+
+  const lanes = Array.isArray(patch.lanes) ? patch.lanes : (Array.isArray(patch.stages) ? patch.stages : []);
+  const activities = Array.isArray(patch.activities) ? patch.activities : [];
+  const hasProcessPatch = patch.process && typeof patch.process === 'object' && !Array.isArray(patch.process);
+  const label = patch.label ?? patch.process?.label ?? fieldValue(playbook.label);
+  const description = patch.description ?? patch.process?.description ?? fieldValue(playbook.description);
+
+  if (!hasProcessPatch && lanes.length === 0 && activities.length === 0 && patch.label === undefined && patch.description === undefined) {
+    throw new Error('Playbook update requires at least one of: lanes (or stages), activities, process, label, or description');
+  }
+
+  return {
+    process: {
+      ...(hasProcessPatch ? patch.process : {}),
+      sysId,
+      ...(label !== undefined ? { label: String(label) } : {}),
+      ...(description !== undefined ? { description: String(description) } : {}),
+    },
+    lanes,
+    activities,
+    config: {
+      includePanelOverrides: true,
+      includeActivityDefinitions: true,
+    },
+    additionalContextInfo: {
+      generationRequestId: '',
+    },
+  };
+}
+
+export async function updatePlaybook(sdk, instance, identifier, patch, { dryRun = false } = {}) {
+  const playbook = await resolvePlaybook(sdk, identifier);
+  const variables = buildUpdateProcessVariables(playbook, patch);
+  if (dryRun) {
+    return { dry_run: true, playbook, variables };
+  }
+  const res = await sdk.request(`${instance}${GRAPHQL_ENDPOINT}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      operationName: 'snPdDataManager',
+      query: UPDATE_PROCESS_DATA_MUTATION,
+      variables,
+    }),
+  });
+  if (res?.errors?.length) {
+    throw new Error(`Playbook update GraphQL error: ${res.errors.map(e => e.message).join('; ')}`);
+  }
+  const updated = res?.data?.now?.pad?.updateProcessData;
+  if (updated?.errorType || (updated?.message && !updated?.process)) {
+    throw new Error(`Playbook update error: ${updated.message || updated.errorType}`);
+  }
+  if (!updated?.process?.sysId?.value) {
+    throw new Error('Playbook update response did not include a process sysId');
+  }
+  return updated;
+}
+
+export async function listPlaybookExecutions(sdk, { playbook, state, query = '', since, until, active = false, limit = 50 } = {}) {
+  const parts = [];
+  if (playbook) {
+    const id = String(playbook).trim();
+    if (isSysId(id)) {
+      parts.push(`process_definition=${id}`);
+    } else {
+      const resolved = await resolvePlaybook(sdk, id);
+      const sysId = fieldValue(resolved.sys_id);
+      parts.push(`process_definition=${sysId}`);
+    }
+  }
+  if (state) parts.push(`state=${String(state).trim()}`);
+  if (active) parts.push('stateINNEW,IN_PROGRESS,WAITING,PAUSED');
+  if (since) parts.push(`sys_created_on>=${String(since).trim()}`);
+  if (until) parts.push(`sys_created_on<=${String(until).trim()}`);
+  if (query) parts.push(String(query).trim());
+  const baseQuery = parts.join('^');
+  const fullQuery = /ORDERBY/i.test(baseQuery)
+    ? baseQuery
+    : (baseQuery ? `${baseQuery}^ORDERBYDESCsys_created_on` : 'ORDERBYDESCsys_created_on');
+
+  const params = new URLSearchParams({
+    sysparm_limit: String(limit),
+    sysparm_fields: 'sys_id,name,process_definition,state,table,input_record,sys_created_on,sys_updated_on,sys_created_by',
+    sysparm_display_value: 'all',
+    sysparm_query: fullQuery,
+  });
+  const res = await sdk.list(CONTEXT_TABLE, params);
+  const executions = Array.isArray(res?.result) ? res.result : (Array.isArray(res) ? res : []);
+  return { table: CONTEXT_TABLE, count: executions.length, query: fullQuery, executions };
+}
+
+export async function showPlaybookExecution(sdk, contextId) {
+  const id = String(contextId || '').trim();
+  if (!id) throw new Error('Playbook execution sys_id is required');
+  const params = new URLSearchParams({
+    sysparm_display_value: 'all',
+  });
+  const res = await sdk.get(CONTEXT_TABLE, id, params);
+  const execution = res?.result || res;
+  if (!execution || !fieldValue(execution.sys_id)) {
+    throw new Error(`Playbook execution "${id}" not found`);
+  }
+  return { table: CONTEXT_TABLE, execution };
 }
 
 export async function searchPlaybookActivities(sdk, instance, term) {

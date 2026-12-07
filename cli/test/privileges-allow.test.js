@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { privilegesCmd } from '../src/commands/_simple.js';
 import { yargs } from '../src/cli-adapter.js';
-import { rankedDiscoveries } from '../src/commands/discover.js';
+import { rankedDiscoveries } from '../src/commands/find.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { errAPI } from '../src/errors.js';
 import { makeApp } from './support/app-test-helpers.js';

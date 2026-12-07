@@ -153,6 +153,19 @@ test('a missing, refused or malformed answer is never reported as allowed', asyn
   }
 });
 
+test('missing sn_access_analyzer app includes built-in ACL, b4rules, and user-roles fallback hints', async () => {
+  const f = fixture({ output: printed({ missing: 'analyzer' }) });
+  await assert.rejects(checkAccess(f.sdk, input(), f), (err) => {
+    assert.equal(err.code, 'not_found');
+    assert.match(err.hint, /sn_access_analyzer/);
+    assert.match(err.hint, /jsn users roles abel\.tuter --why/);
+    assert.match(err.hint, /jsn acls list .*incident/);
+    assert.match(err.hint, /jsn b4rules list .*incident/);
+    return true;
+  });
+  assert.equal(f.reads.length, 0);
+});
+
 test('real CLI checks on a read-only profile through the impersonated session, and refuses bad input with no request', async () => {
   const COOKIE = 'JSESSIONID=fixture-session-cookie';
   const users = { fixture: id(1), 'abel.tuter': USER };
