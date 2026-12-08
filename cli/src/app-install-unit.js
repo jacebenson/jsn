@@ -53,22 +53,208 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
   sys_ui_policy: Object.freeze({
     sys_ui_policy_action: Object.freeze({
       placement: 'standalone',
+      inherit: Object.freeze({ ui_policy: 'sys_id' }),
       reason: 'The action is its own update member with its own sys_update_name; the policy payload carries only the policy. The Fluent model nests actions in the authored object, not in the installed envelope.',
     }),
   }),
   sys_security_acl: Object.freeze({
     sys_security_acl_role: Object.freeze({
       placement: 'standalone',
+      inherit: Object.freeze({ sys_security_acl: 'sys_id' }),
       reason: 'A required-role m2m row has its own sys_update_name and its own update member; the ACL payload carries only the ACL.',
+    }),
+  }),
+  sys_db_object: Object.freeze({
+    sys_dictionary: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ name: 'fields.name' }),
+      reason: 'Each dictionary column is its own update member with its own sys_update_name; grouping under the table is source layout only.',
+    }),
+    sys_documentation: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ name: 'fields.name' }),
+      reason: 'Table-level documentation is its own update member with its own sys_update_name.',
+    }),
+    ua_table_licensing_config: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ name: 'fields.name' }),
+      reason: 'Table licensing config is its own update member with its own sys_update_name.',
+    }),
+    sys_choice_set: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ name: 'fields.name' }),
+      reason: 'A choice set is its own update member with its own sys_update_name.',
+    }),
+    sys_number: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ category: 'fields.name' }),
+      reason: 'A table numbering rule is its own update member with its own sys_update_name.',
     }),
   }),
   sys_dictionary: Object.freeze({
     sys_dictionary_override: Object.freeze({
       placement: 'standalone',
+      inherit: Object.freeze({ name: 'fields.name', element: 'fields.element' }),
       reason: 'An override row has its own sys_update_name and its own update member; the dictionary payload is the column row.',
+    }),
+    sys_documentation: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ name: 'fields.name', element: 'fields.element' }),
+      reason: 'Column-level documentation is its own update member with its own sys_update_name.',
+    }),
+    sys_choice_set: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ name: 'fields.name', element: 'fields.element' }),
+      reason: 'A column choice set is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sys_hub_action_type_definition: Object.freeze({
+    sys_hub_action_input: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer action inputs travel nested inside their sys_hub_action_type_definition update document.',
+    }),
+    sys_hub_action_output: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer action outputs travel nested inside their sys_hub_action_type_definition update document.',
+    }),
+    sys_hub_step_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ action: 'sys_id' }),
+      reason: 'Flow Designer action steps travel nested inside their sys_hub_action_type_definition update document.',
+    }),
+    sys_hub_action_type_snapshot: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ parent_action: 'sys_id' }),
+      reason: 'Each Flow Designer action snapshot is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sys_hub_action_type_snapshot: Object.freeze({
+    sys_hub_action_input: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer snapshot inputs travel nested inside their sys_hub_action_type_snapshot update document.',
+    }),
+    sys_hub_action_output: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer snapshot outputs travel nested inside their sys_hub_action_type_snapshot update document.',
+    }),
+    sys_hub_step_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ action: 'sys_id' }),
+      reason: 'Flow Designer snapshot steps travel nested inside their sys_hub_action_type_snapshot update document.',
+    }),
+  }),
+  sys_hub_step_instance: Object.freeze({
+    sys_hub_step_ext_input: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer step inputs travel nested inside their parent step/action update document.',
+    }),
+    sys_hub_step_ext_output: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer step outputs travel nested inside their parent step/action update document.',
+    }),
+  }),
+  sys_properties_category: Object.freeze({
+    sys_properties_category_m2m: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ category: 'sys_id' }),
+      reason: 'Each property category m2m row is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sys_embedded_tour_guide: Object.freeze({
+    sys_embedded_tour_step: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ guide: 'sys_id' }),
+      reason: 'Each guided tour step is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sys_app_application: Object.freeze({
+    sys_app_module: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ application: 'sys_id' }),
+      reason: 'Each application module is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sp_page: Object.freeze({
+    sp_container: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ sp_page: 'sys_id' }),
+      reason: 'Each Service Portal container is its own update member with its own sys_update_name.',
+    }),
+    sp_instance: Object.freeze({
+      placement: 'standalone',
+      reason: 'Each Service Portal widget instance is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sp_container: Object.freeze({
+    sp_row: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ sp_container: 'sys_id' }),
+      reason: 'Each Service Portal row is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sp_row: Object.freeze({
+    sp_column: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ sp_row: 'sys_id' }),
+      reason: 'Each Service Portal column is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sp_column: Object.freeze({
+    sp_instance: Object.freeze({
+      placement: 'standalone',
+      inherit: Object.freeze({ sp_column: 'sys_id' }),
+      reason: 'Each Service Portal widget instance is its own update member with its own sys_update_name.',
+    }),
+  }),
+  sys_ui_section: Object.freeze({
+    sys_ui_element: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ sys_ui_section: 'sys_id' }),
+      reason: 'Form section elements do not extend sys_metadata and travel nested inside their sys_ui_section update document.',
+    }),
+  }),
+  sys_ui_list: Object.freeze({
+    sys_ui_list_element: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ list_id: 'sys_id' }),
+      reason: 'List columns do not extend sys_metadata and travel nested inside their sys_ui_list update document.',
+    }),
+  }),
+  sys_ui_form: Object.freeze({
+    sys_ui_form_section: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ sys_ui_form: 'sys_id' }),
+      reason: 'Form section links do not extend sys_metadata and travel nested inside their sys_ui_form update document.',
     }),
   }),
 });
+
+/**
+ * Default foreign-key fields a child inherits from its parent when omitted.
+ *
+ * @param {string} parentTable
+ * @param {string} childTable
+ * @param {{sys_id?: string, fields?: Record<string, string>}} parentRecord
+ * @returns {Record<string, string>}
+ */
+export function childInheritedFields(parentTable, childTable, parentRecord) {
+  const map = INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.inherit;
+  if (!map || !parentRecord) return {};
+  const inherited = {};
+  for (const [childField, source] of Object.entries(map)) {
+    const value = source === 'sys_id'
+      ? parentRecord.sys_id
+      : (source.startsWith('fields.') ? parentRecord.fields?.[source.slice('fields.'.length)] : undefined);
+    if (typeof value === 'string' && value !== '') inherited[childField] = value;
+  }
+  return inherited;
+}
 
 /**
  * The placement for a pair, or null when no explicit decision exists.
@@ -95,13 +281,17 @@ export function childPlacementReason(parentTable, childTable) {
   return INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.reason ?? null;
 }
 
-/** Every record the project carries: top-level records and their children. */
+function collectRecords(records, out) {
+  for (const record of records ?? []) {
+    out.push(record);
+    if (record.children?.length) collectRecords(record.children, out);
+  }
+}
+
+/** Every record the project carries: top-level records and their nested descendants. */
 export function projectRecords(project) {
   const records = [];
-  for (const record of project?.records ?? []) {
-    records.push(record);
-    for (const child of record.children ?? []) records.push(child);
-  }
+  collectRecords(project?.records, records);
   return records;
 }
 
@@ -121,14 +311,25 @@ export function projectRecordCount(project) {
  * @param {object} project
  * @returns {{record: object, nested: object[], standalone: object[]}[]}
  */
+function partitionChildren(parentTable, children, nested, standalone) {
+  for (const child of children ?? []) {
+    const childNested = [];
+    const childStandalone = [];
+    if (child.children?.length) {
+      partitionChildren(child.table, child.children, childNested, childStandalone);
+    }
+    const entry = child.children?.length ? { ...child, children: childNested } : child;
+    if (childPlacement(parentTable, child.table) === 'nested') nested.push(entry);
+    else standalone.push(entry);
+    standalone.push(...childStandalone);
+  }
+}
+
 export function projectUnits(project) {
   return (project?.records ?? []).map(record => {
     const nested = [];
     const standalone = [];
-    for (const child of record.children ?? []) {
-      if (childPlacement(record.table, child.table) === 'nested') nested.push(child);
-      else standalone.push(child);
-    }
+    partitionChildren(record.table, record.children, nested, standalone);
     return { record, nested, standalone };
   });
 }

@@ -333,7 +333,7 @@ const REJECTIONS = [
   {
     label: 'code path is not a .js file',
     spec: { code: { 'code/rule.txt': 'gs.info(1);\n' }, records: oneRecord({ code: { script: 'code/rule.txt' } }) },
-    error: /records\/sys_script\/rule\.json: code\.script must point to a \.js file \(code\/rule\.txt\)/,
+    error: /records\/sys_script\/rule\.json: code\.script must point to a supported code file \(.+\) \(code\/rule\.txt\)/,
   },
   {
     label: 'code path is missing',
@@ -1296,7 +1296,7 @@ test('a child table must be a known child of the parent table', (t) => {
     /records\/sys_ui_policy\/policy\.json: children\[0\] \(child sys_script\/f{32}\): child table "sys_script" is not a known child of "sys_ui_policy"/);
 });
 
-test('grouping is one level deep: a child may not hold children', (t) => {
+test('nested children must be a known child of their parent table', (t) => {
   const root = writeAppProject(t, {
     records: policyWithChildren([{
       sys_id: ACTION_ID,
@@ -1304,7 +1304,7 @@ test('grouping is one level deep: a child may not hold children', (t) => {
       children: [{ sys_id: SYS_ID_B, table: 'sys_ui_policy_action' }],
     }]),
   });
-  expectInvalid(root, /a child record cannot hold children \(grouping is one level only\)/);
+  expectInvalid(root, /child table "sys_ui_policy_action" is not a known child of "sys_ui_policy_action"/);
 });
 
 test('a .js record may carry children too', (t) => {

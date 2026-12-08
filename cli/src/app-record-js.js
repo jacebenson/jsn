@@ -451,7 +451,9 @@ function evaluateMetadata(literal, bindings) {
       // non-data value inside a child is still refused. Every array under
       // children is left to the project validator, which reports the precise
       // rule (fields must be a mapping, grouping is one level only).
-      const childPath = at === 'the default export.children' || at.startsWith('the default export.children[');
+      const childPath = at === 'the default export.children'
+        || at.startsWith('the default export.children[')
+        || at.startsWith('the default export.children.');
       if (Array.isArray(v) && !childPath) throw new Error(at + ' is an array');
       const proto = Array.isArray(v) ? null : Object.getPrototypeOf(v);
       if (!Array.isArray(v) && !(proto === null || Object.getPrototypeOf(proto) === null)) throw new Error(at + ' is a non-plain object');
@@ -581,6 +583,62 @@ export function topLevelDeclarations(source) {
  * @returns {{ok: true, metadata: object, body: string, literal: string}
  *   | {ok: false, error: string}}
  */
+/**
+ * If the tokens before `export default` consist exclusively of
+ * `const <name> = <object or array literal>;` declarations, evaluate them in
+ * declaration order as plain data so `export default` can reference them (e.g.
+ * `children: [container_1]`). Returns `null` when the body contains anything
+ * else (such as a ServiceNow script), leaving the body completely unexecuted.
+ */
+function extractConstDataBindings(source, bodyTokens) {
+  if (bodyTokens.length === 0) return null;
+  const dataBindings = new Map();
+  let index = 0;
+  while (index < bodyTokens.length) {
+    const kw = bodyTokens[index];
+    const nameTok = bodyTokens[index + 1];
+    const eq = bodyTokens[index + 2];
+    const open = bodyTokens[index + 3];
+    if (!kw || kw.type !== 'ident' || kw.value !== 'const') return null;
+    if (!nameTok || nameTok.type !== 'ident') return null;
+    if (!eq || eq.type !== 'punct' || eq.value !== '=') return null;
+    if (!open || open.type !== 'punct' || (open.value !== '{' && open.value !== '[')) return null;
+
+    const closeChar = open.value === '{' ? '}' : ']';
+    let depth = 0;
+    let close = -1;
+    for (let i = index + 3; i < bodyTokens.length; i += 1) {
+      const tok = bodyTokens[i];
+      if (tok.type === 'punct') {
+        if (tok.value === open.value) depth += 1;
+        else if (tok.value === closeChar) {
+          depth -= 1;
+          if (depth === 0) {
+            close = i;
+            break;
+          }
+        }
+      }
+    }
+    if (close === -1) return null;
+
+    const expr = source.slice(open.start, bodyTokens[close].end);
+    const idents = literalIdentifiers(bodyTokens, index + 3, close);
+    for (const ident of idents) {
+      if (!dataBindings.has(ident)) return null;
+    }
+    const evaluated = evaluateMetadata(expr, dataBindings);
+    if (!evaluated.ok) return null;
+    dataBindings.set(nameTok.value, evaluated.metadata);
+
+    index = close + 1;
+    if (index < bodyTokens.length && bodyTokens[index].type === 'punct' && bodyTokens[index].value === ';') {
+      index += 1;
+    }
+  }
+  return dataBindings;
+}
+
 export function extractRecordSource(source) {
   const { tokens, error } = tokensOf(source);
   if (error) return { ok: false, error: `invalid JavaScript: ${error}` };
@@ -621,12 +679,17 @@ export function extractRecordSource(source) {
   else if (body.endsWith('\n')) body = body.slice(0, -1);
 
   const literal = source.slice(open.start, tokens[close].end);
+  const bodyTokens = tokens.slice(0, found);
+  const dataBindings = extractConstDataBindings(source, bodyTokens);
   const bindings = bindIdentifiers(literalIdentifiers(tokens, found + 2, close));
+  if (dataBindings) {
+    for (const [name, value] of dataBindings) bindings.set(name, value);
+  }
   const evaluated = evaluateMetadata(literal, bindings);
   if (!evaluated.ok) return evaluated;
   const metadata = evaluated.metadata;
   if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
     return { ok: false, error: 'the default export must be a plain object' };
   }
-  return { ok: true, metadata, body, literal };
+  return { ok: true, metadata, body: dataBindings ? '' : body, literal };
 }

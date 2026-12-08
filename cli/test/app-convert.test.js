@@ -91,12 +91,12 @@ test('lifts a script column into code/ and keeps it out of fields', (t) => {
   const read = readAppProject(out);
   const include = read.records.find(record => record.table === 'sys_script_include');
   const lifted = include.code.script;
-  assert.match(lifted.path, /^code\/sys_script_include\//);
+  assert.match(lifted.path, /^records\/sys_script_include\/.*\.js$/);
   assert.equal(include.fields.script, undefined);
   assert.match(lifted.text, /var ProbeUtils = Class\.create\(\);/);
   assert.match(lifted.text, /hello: function \(\) \{ return 'hi'; \}/);
-  // The file on disk is the same bytes the record carries.
-  assert.equal(fs.readFileSync(path.join(out, lifted.path), 'utf8'), lifted.text);
+  // The single-file .js record on disk carries the exact script text above export default.
+  assert.ok(fs.readFileSync(path.join(out, lifted.path), 'utf8').startsWith(lifted.text));
 });
 
 test('drops the fields the build rebuilds from identity', (t) => {
