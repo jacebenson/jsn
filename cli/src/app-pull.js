@@ -602,13 +602,16 @@ export async function pullApplication(sdk, identifier, { allowPartial = false, a
   }
 
 const LAYOUT_CHILD_TABLES = Object.freeze([
-  { parentTable: 'sys_ui_section', childTable: 'sys_ui_element', fk: 'sys_ui_section', fields: 'sys_id,sys_ui_section,element,type,position' },
-  { parentTable: 'sys_ui_list', childTable: 'sys_ui_list_element', fk: 'list_id', fields: 'sys_id,list_id,element,position,average_value,max_value,min_value,sum' },
-  { parentTable: 'sys_ui_form', childTable: 'sys_ui_form_section', fk: 'sys_ui_form', fields: 'sys_id,sys_ui_form,sys_ui_section,position' },
+  { parentTable: 'sys_ui_section', childTable: 'sys_ui_element', fk: 'sys_ui_section', fields: 'sys_id,sys_ui_section,element,type,position', orderBy: 'position' },
+  { parentTable: 'sys_ui_list', childTable: 'sys_ui_list_element', fk: 'list_id', fields: 'sys_id,list_id,element,position,average_value,max_value,min_value,sum', orderBy: 'position' },
+  { parentTable: 'sys_ui_form', childTable: 'sys_ui_form_section', fk: 'sys_ui_form', fields: 'sys_id,sys_ui_form,sys_ui_section,position', orderBy: 'position' },
+  { parentTable: 'sys_hub_action_type_definition', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
+  { parentTable: 'sys_hub_action_type_snapshot', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
 ]);
 
 async function readLayoutChildRecords(sdk, records) {
   const extra = [];
+  const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
   for (const spec of LAYOUT_CHILD_TABLES) {
     const parentIds = records.filter(r => r.table === spec.parentTable).map(r => r.sys_id);
     if (!parentIds.length) continue;
@@ -616,14 +619,15 @@ async function readLayoutChildRecords(sdk, records) {
       const chunk = parentIds.slice(i, i + PULL_BATCH_SIZE);
       try {
         const rows = await sdk.listStrict(spec.childTable, new URLSearchParams({
-          sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBYposition`,
+          sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBY${spec.orderBy}`,
           sysparm_fields: spec.fields,
           sysparm_display_value: 'false',
           sysparm_limit: '1000',
         }));
         for (const row of rows) {
           const sysId = text(cellValue(row.sys_id));
-          if (!isSysId(sysId)) continue;
+          if (!isSysId(sysId) || seen.has(`${spec.childTable}:${sysId}`)) continue;
+          seen.add(`${spec.childTable}:${sysId}`);
           const fields = {};
           for (const [key, val] of Object.entries(row)) {
             if (key === 'sys_id' || key === '_context') continue;
@@ -827,6 +831,11 @@ function autoGroupRecords(ordered, claimedByDisk) {
     } else if ((record.table === 'sys_hub_action_input' || record.table === 'sys_hub_action_output') && record.fields.model) {
       attach(byTableAndId.get(`sys_hub_action_type_definition:${record.fields.model}`)
         ?? byTableAndId.get(`sys_hub_action_type_snapshot:${record.fields.model}`), record);
+    } else if (record.table === 'sys_hub_step_instance' && record.fields.action) {
+      attach(byTableAndId.get(`sys_hub_action_type_definition:${record.fields.action}`)
+        ?? byTableAndId.get(`sys_hub_action_type_snapshot:${record.fields.action}`), record);
+    } else if ((record.table === 'sys_hub_step_ext_input' || record.table === 'sys_hub_step_ext_output') && record.fields.model) {
+      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.model}`), record);
     } else if (record.table === 'sys_hub_action_type_snapshot' && record.fields.parent_action) {
       attach(byTableAndId.get(`sys_hub_action_type_definition:${record.fields.parent_action}`), record);
     } else if (record.table === 'sys_properties_category_m2m' && record.fields.category) {
