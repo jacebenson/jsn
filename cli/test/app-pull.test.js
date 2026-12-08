@@ -401,6 +401,16 @@ test('a source-controlled application with captured updates is refused (KB071542
   });
 });
 
+test('a source-controlled application with captured updates pulls when --allow-mixed is explicit', async () => {
+  const sdk = instance({
+    tables: { sys_repo_config: [{ sys_app: APP, sys_id: '1'.repeat(32), url: 'https://git.example/repo', current_branch: 'main' }] },
+    counts: { sys_update_version: 12 },
+  });
+  const model = await pullApplication(sdk, 'x_1_demo', { allowMixed: true });
+  assert.equal(model.app.scope, 'x_1_demo');
+  assert.equal(model.records.length, 2);
+});
+
 test('an unreadable record blocks the pull unless --partial is explicit', async () => {
   const sdk = instance({ fail: { sys_script_include: 'ACL restricted' } });
   await assert.rejects(pullApplication(sdk, 'x_1_demo'), (error) => {
