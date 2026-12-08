@@ -168,6 +168,15 @@ export class App {
     this.config.profiles[name].domain = domain || '';
     return saveConfig(this.config);
   }
+
+  /** Set (or clear with '') the default session domain for the active profile. */
+  setSessionDomain(domain) {
+    const name = this.config.activeProfile || this.config.defaultProfile;
+    if (!name) throw errUsage('No active profile to set a default session domain on');
+    if (!this.config.profiles[name]) this.config.profiles[name] = {};
+    this.config.profiles[name].session_domain = domain || '';
+    return saveConfig(this.config);
+  }
 }
 
 /** A default format from config or SERVICENOW_FORMAT: a --format name or md, in any case; null when it is neither. */

@@ -864,6 +864,29 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
   saveConfig(app.config, { approvedProfile: profileName, approveDefault: setDefault });
   syncSession(app);
 
+  // A saved default session domain is applied here, after the credential is
+  // stored, and read back before the command reports success. Only a browser
+  // session can switch the server-side domain; every other method is reported
+  // instead of being described as if it switched anything.
+  const savedSettings = app.config.profiles[profileName];
+  let defaultSessionDomain = { status: 'none' };
+  if (savedSettings.session_domain) {
+    try {
+      const { applyDefaultSessionDomain } = await import('./domains.js');
+      const sdk = app.getSDKForProfile
+        ? app.getSDKForProfile(instanceURL, {
+          profileName, profile: savedSettings, authMethod: savedSettings.auth_method, username: savedSettings.username,
+        })
+        : app.sdk;
+      defaultSessionDomain = await applyDefaultSessionDomain({ sdk }, {
+        profile: savedSettings, authMethod: savedSettings.auth_method,
+      });
+    } catch (error) {
+      error.message = `${error.message} The credential was stored; run "jsn domains default-clear" to log in without a default session domain.`;
+      throw error;
+    }
+  }
+
   const result = {
     authenticated: true,
     instance: instanceURL,
@@ -871,9 +894,16 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
     profile: profileName,
     default: setDefault || undefined,
   };
-  const summary = username
+  if (defaultSessionDomain?.status !== 'none') result.session_domain = defaultSessionDomain;
+  let summary = username
     ? `✓ Authenticated to ${instanceURL} as ${username} (profile: ${profileName})`
     : `✓ Authenticated to ${instanceURL} (profile: ${profileName})`;
+  if (defaultSessionDomain.status === 'applied') {
+    const current = defaultSessionDomain.session_domain;
+    summary += `\nSession domain: ${current.displayValue || current.value}`;
+  } else if (defaultSessionDomain.status === 'unsupported') {
+    summary += `\n${defaultSessionDomain.message}`;
+  }
   const settings = app.config.profiles[profileName];
   const breadcrumbs = !targetProfile ? [
     {
@@ -1224,11 +1254,28 @@ Examples:
     await saveConfig(app.config);
   }
 
+  // A saved default session domain is applied by browser-session
+  // reauthentication (loginProfile). An OAuth token refresh cannot switch the
+  // server session, so report that instead of implying it did.
+  const refreshedProfile = app.config.profiles?.[audienceName] || targetProfile;
+  const sessionDomain = refreshedProfile?.session_domain
+    ? {
+      status: 'unsupported',
+      domain: refreshedProfile.session_domain,
+      message: `Default session domain ${refreshedProfile.session_domain} was not applied: a token refresh does not switch the server-side session domain. Reauthenticate with a browser-session profile to apply it.`,
+    }
+    : undefined;
+
   app.ok({
     refreshed: true,
     instance: instanceURL,
     expires_at: refreshed.expires_at,
-  }, { summary: `✓ Token refreshed for ${instanceURL}` });
+    ...(sessionDomain ? { session_domain: sessionDomain } : {}),
+  }, {
+    summary: sessionDomain
+      ? `✓ Token refreshed for ${instanceURL}\n${sessionDomain.message}`
+      : `✓ Token refreshed for ${instanceURL}`,
+  });
 }
 
 export async function switchProfile(argv, app) {
