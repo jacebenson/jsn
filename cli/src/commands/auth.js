@@ -218,10 +218,19 @@ export function validateLoginSelectors(argv = {}, targetProfile = null) {
 
 export async function loginUsingBrowser(app, instance, argv = {}, username) {
   if (argv.browserUrl) return app.auth.loginWithBrowser(instance, { browserUrl: argv.browserUrl }, username);
-  const { chooseBrowser } = await import('../browser-launch.js');
-  const browser = await chooseBrowser({ browserName: argv.browserName, interactive: canUsePicker(app, argv) });
+  const interactive = canUsePicker(app, argv);
+  const { chooseBrowser, chooseBrowserProfile } = await import('../browser-launch.js');
+  const browser = await chooseBrowser({ browserName: argv.browserName, interactive });
+  const browserProfile = typeof chooseBrowserProfile === 'function'
+    ? await chooseBrowserProfile({
+      interactive,
+      defaultName: argv.name || argv.profile || 'default',
+    })
+    : null;
   return app.auth.loginWithBrowser(instance, {
-    launch: true, browser,
+    launch: true,
+    browser,
+    ...(browserProfile ? { profileDir: browserProfile.directory, profileName: browserProfile.name } : {}),
     onProgress: message => process.stderr.write(`${message}\n`),
   }, username);
 }
