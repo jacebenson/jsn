@@ -39,10 +39,10 @@ it('local status hides identity and shows saved state without constructing an SD
   assert.equal(output[0].profiles[0].username, undefined);
   assert.equal(output[0].profiles[0].active, true);
   assert.equal(output[0].profiles[0].verified, null);
-  assert.match(output[0]._formatted, /PROFILE\s+AUTH\s+CREDENTIALS/);
+  assert.match(output[0]._formatted, /PROFILE\s+AUTH\s+STATUS\s+ACCESS/);
   assert.doesNotMatch(JSON.stringify(output), /fixture\.service-now\.com|limited/);
   assert.match(output[0]._formatted, /Connection not checked \(--local\)/);
-  assert.match(output[0]._formatted, /Read-only\s+Confirm\s+Off/);
+  assert.match(output[0]._formatted, /Browser\s+Saved\s+AI:Read/);
   assert.doesNotMatch(JSON.stringify(output), /fixture-token|fixture-cookie/);
 });
 
@@ -50,7 +50,7 @@ it('status distinguishes a verified session from merely available credentials', 
   const { status, output, counts } = fixture();
   await status({});
   assert.deepEqual(counts(), { requests: 1, constructions: 1 });
-  assert.match(output[0]._formatted, /Available\s+Verified/);
+  assert.match(output[0]._formatted, /Browser\s+Verified\s+AI:Read/);
   assert.doesNotMatch(JSON.stringify(output), /fixture\.service-now\.com|limited/);
 });
 
@@ -65,17 +65,17 @@ it('status identifies a different account in the session instead of marking the 
   assert.match(output[0]._formatted, /jsn auth login --profile sandbox/);
 });
 
-it('protection explanations use guard boolean semantics and stay bounded across many profiles', () => {
+it('protection explanations use guard boolean semantics and stay bounded across many profiles in details', () => {
   const profiles = Array.from({ length: 40 }, (_, index) => ({
     name: `fixture-${index}`, read_only: index % 2 === 0, skip_confirmations: index % 2 === 1,
   }));
-  const text = renderAuthStatus({ profiles });
-  for (const label of ['Read-only:', 'Read/write:', 'Confirm:', 'No prompt:']) {
+  const text = renderAuthStatus({ profiles }, undefined, { details: true });
+  for (const label of ['AI:R / Read-only:', 'AI:W / AI:X:', 'Confirm:', 'No prompt:']) {
     assert.equal(text.split(label).length, 2, label);
   }
-  const nonBoolean = renderAuthStatus({ profiles: [{ name: 'fixture', read_only: 'true', skip_confirmations: 'true' }] });
-  assert.match(nonBoolean, /Read\/write\s+Confirm/);
-  assert.doesNotMatch(nonBoolean, / {2}Read-only:| {2}No prompt:/);
+  const nonBoolean = renderAuthStatus({ profiles: [{ name: 'fixture', read_only: 'true', skip_confirmations: 'true' }] }, undefined, { details: true });
+  assert.match(nonBoolean, /AI:eXecute\s+Confirm/);
+  assert.doesNotMatch(nonBoolean, / {2}AI:R \/ Read-only:| {2}No prompt:/);
 });
 
 it('empty status gives a concrete login entry point', () => {

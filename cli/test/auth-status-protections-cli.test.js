@@ -48,21 +48,24 @@ function run(args, env = {}) {
 }
 it('human CLI explains mixed protections once, keeps the table and hides identities', () => {
   const text = run(['--local', '--format', 'styled']);
-  assert.match(text, /PROFILE\s+AUTH\s+CREDENTIALS\s+CONNECTION\s+ACCESS\s+DELETES\s+COUNTS/);
-  assert.match(text, /reader \* \(default\).*Read-only\s+Confirm/);
-  assert.match(text, /writer.*Read\/write\s+No prompt/);
-  assert.equal(text.split('Profile protections').length, 2);
-  assert.match(text, /writes, deletes and raw REST even with GET/);
-  assert.match(text, /--force bypasses this prompt, not read-only/);
-  assert.match(text, /not ServiceNow ACL authorization/);
-  assert.match(text, /only CONNECTION Verified confirms the status probe succeeded/);
+  assert.match(text, /PROFILE\s+AUTH\s+STATUS\s+ACCESS/);
+  assert.match(text, /reader \* \(default\).*Saved\s+AI:Read/);
+  assert.match(text, /writer.*Saved\s+AI:eXecute/);
   assert.doesNotMatch(text, /private-user|private.invalid/);
+
+  const detailed = run(['--local', '--details', '--format', 'styled']);
+  assert.match(detailed, /PROFILE\s+AUTH\s+CREDENTIALS\s+CONNECTION\s+ACCESS\s+DELETES\s+COUNTS\s+USER\s+INSTANCE/);
+  assert.equal(detailed.split('Profile protections').length, 2);
+  assert.match(detailed, /writes, deletes and raw REST even with GET/);
+  assert.match(detailed, /--force bypasses this prompt, not read-only/);
+  assert.match(detailed, /not ServiceNow ACL authorization/);
+  assert.match(detailed, /only CONNECTION Verified confirms the status probe succeeded/);
 });
 it('explicit selection explains only displayed protection modes, not the active default', () => {
-  const text = run(['--profile', 'writer', '--local', '--format', 'styled']);
+  const text = run(['--profile', 'writer', '--local', '--details', '--format', 'styled']);
   assert.match(text, /writer \*/);
-  assert.doesNotMatch(text, /reader|Read-only:| {2}Confirm:/);
-  assert.match(text, /Read\/write:.*command's guards/);
+  assert.doesNotMatch(text, /reader|AI:R \/ Read-only:| {2}Confirm:/);
+  assert.match(text, /AI:W \/ AI:X:.*command's guards/);
   assert.match(text, /No prompt:.*command-specific safeguards still apply/);
 });
 it('JSON preserves safety and diagnostic fields and the existing formatted field without private identity', () => {
@@ -95,10 +98,10 @@ it('human details reveals identity only on request and extraction retains JSON f
   assert.equal(JSON.parse(run(['--profile', 'reader', '--local', '--get', 'data.profiles[0].read_only'])), true);
 });
 it('human CLI distinguishes available/unverified, missing and failed probe diagnostics', () => {
-  assert.match(run(['--local', '--format', 'styled']), /Available\s+Not checked/);
-  assert.match(run(['--local', '--format', 'styled'], { FIXTURE_MISSING: '1' }), /Missing\s+Not checked/);
+  assert.match(run(['--local', '--format', 'styled']), /Basic\s+Saved\s+AI:/);
+  assert.match(run(['--local', '--format', 'styled'], { FIXTURE_MISSING: '1' }), /Basic\s+Missing\s+AI:/);
   const failed = run(['--format', 'styled'], { FIXTURE_FAILED: '1' });
-  assert.match(failed, /Available\s+Failed/);
+  assert.match(failed, /Basic\s+Failed\s+AI:/);
   assert.match(failed, /Fixture permission denial/);
   const { data } = JSON.parse(run(['--json'], { FIXTURE_FAILED: '1' }));
   assert.equal(data.profiles[0].authenticated, true);
