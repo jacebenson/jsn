@@ -69,6 +69,46 @@ export async function switchSessionDomain(app, value) {
 }
 
 /**
+ * Apply a profile's saved default session domain after authentication or
+ * reauthentication. Reads the session domain back through switchSessionDomain,
+ * so a switch that did not take keeps the command from continuing silently in
+ * the wrong domain.
+ *
+ * Returns { status: 'none' | 'applied' | 'unsupported', ... }. Throws when the
+ * saved domain cannot be resolved or the switch/readback fails.
+ */
+export async function applyDefaultSessionDomain(app, { profile, authMethod } = {}) {
+  const saved = typeof profile?.session_domain === 'string' ? profile.session_domain.trim() : '';
+  if (!saved) return { status: 'none' };
+  const method = authMethod || profile?.auth_method || '';
+  if (method !== 'gck') {
+    return {
+      status: 'unsupported',
+      domain: saved,
+      auth_method: method || 'unknown',
+      message: `Default session domain ${saved} was not applied: only browser-session (gck) authentication can switch the server-side session domain.`,
+    };
+  }
+  let sysID;
+  try {
+    sysID = await resolveDomainSysId(app, saved);
+  } catch (err) {
+    throw sessionDomainApplyError(saved, `the saved domain is not available to this account (${err.message})`);
+  }
+  try {
+    return { status: 'applied', domain: sysID, session_domain: await switchSessionDomain(app, sysID) };
+  } catch (err) {
+    throw sessionDomainApplyError(saved, err.message);
+  }
+}
+
+function sessionDomainApplyError(saved, detail) {
+  const error = new Error(`Default session domain ${saved} could not be applied: ${detail} The profile was saved. Choose another domain with "jsn domains default-set <domain>" or clear it with "jsn domains default-clear".`);
+  error.code = 'session_domain_error';
+  return error;
+}
+
+/**
  * Gate: domain separation must be installed. The `domain` table only
  * exists on instances with the plugin. A single cheap query detects it;
  * on non-DS instances the API returns "Invalid table domain".
@@ -321,6 +361,74 @@ export function domainsCmd(wrap) {
           }),
         })
         .command({
+          command: 'default-current',
+          describe: 'Show the default session domain saved for this profile',
+          handler: wrap(async (argv, app) => {
+            const name = app.config?.activeProfile || app.config?.defaultProfile;
+            const profile = name ? app.config?.profiles?.[name] : null;
+            const saved = profile?.session_domain || '';
+            if (!saved) {
+              app.ok({ profile: name || null, session_domain: '' }, {
+                summary: 'No default session domain saved — reauthentication does not switch domains',
+              });
+              return;
+            }
+            let label = saved;
+            try {
+              const params = new URLSearchParams();
+              params.set('sysparm_query', `sys_id=${saved}`);
+              params.set('sysparm_limit', '1');
+              params.set('sysparm_fields', 'sys_id,name');
+              const records = await app.sdk.list('domain', params);
+              if (records.length > 0) label = `${getStringField(records[0], 'name')} (${saved})`;
+            } catch {
+              // Display resolution is best-effort; the saved sys_id is the fact.
+            }
+            app.ok({
+              profile: name || null,
+              session_domain: saved,
+              applied_by: profile?.auth_method === 'gck' ? 'browser-session (gck) authentication' : null,
+            }, { summary: `Default session domain: ${label}` });
+          }),
+        })
+        .command({
+          command: 'default-set [domain]',
+          describe: 'Save the domain to switch to after browser-session authentication (picker when bare; "clear" to unset)',
+          builder: y => y.positional('domain', { type: 'string', describe: 'Domain name or sys_id; "clear" to unset' }),
+          handler: wrap(async (argv, app) => {
+            await requireDomainSeparation(app);
+            let domainArg = argv.domain;
+            if (!domainArg) {
+              const picked = await pickDomain(app);
+              if (!picked) return; // cancelled or non-interactive
+              domainArg = picked;
+            } else if (domainArg.toLowerCase() === 'none' || domainArg.toLowerCase() === 'clear') {
+              app.setSessionDomain('');
+              app.ok({ session_domain: '' }, { summary: 'Default session domain cleared' });
+              return;
+            }
+
+            const sysID = await resolveDomainSysId(app, domainArg);
+            app.setSessionDomain(sysID);
+            const name = app.config?.activeProfile || app.config?.defaultProfile;
+            const method = name ? app.config?.profiles?.[name]?.auth_method : '';
+            const appliedBy = method === 'gck' ? 'browser-session (gck) authentication' : null;
+            app.ok({ session_domain: sysID, name: domainArg, applied_by: appliedBy }, {
+              summary: appliedBy
+                ? `Default session domain: ${domainArg} — applied and verified after each browser-session login`
+                : `Default session domain: ${domainArg} saved — this profile authenticates with ${method || 'no method'}, which cannot switch the server-side session domain. Only browser-session (gck) profiles apply it.`,
+            });
+          }),
+        })
+        .command({
+          command: 'default-clear',
+          describe: 'Clear the profile default session domain',
+          handler: wrap(async (argv, app) => {
+            app.setSessionDomain('');
+            app.ok({ session_domain: '' }, { summary: 'Default session domain cleared' });
+          }),
+        })
+        .command({
           command: 'set [domain]',
           describe: 'Set the profile domain header (picker when bare; "clear" to unset)',
           handler: wrap(async (argv, app) => {
@@ -363,9 +471,13 @@ export function domainsCmd(wrap) {
         console.log('  show <domain>   Show a domain');
         console.log('  current         Show the configured domain for this profile');
         console.log('  set  [domain]   Configure the domain for this profile (picker when bare; "clear" to unset)');
+        console.log('  default-current Show the default session domain saved for this profile');
+        console.log('  default-set [domain]  Save the domain to switch to after browser-session login');
         console.log('\nDomains are applied per-request via the X-Now-Domain header —');
         console.log('header effectiveness depends on the instance.');
         console.log('Use session-current/list/set/reset for browser-session domains.');
+        console.log('A default session domain is applied after browser-session (gck) login,');
+        console.log('so later commands run in it; other auth methods cannot switch it.');
         console.log('Session changes may affect a browser sharing these credentials.');
         console.log('Run "jsn domains <command> --help" for details.');
       }
