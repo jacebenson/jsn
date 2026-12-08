@@ -770,7 +770,7 @@ function serializeChildTree(node) {
  *   - sys_ui_policy -> sys_ui_policy_action
  *   - sys_security_acl -> sys_security_acl_role
  */
-function autoGroupRecords(ordered, claimedByDisk) {
+function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
   const nodes = new Map(ordered.map(record => [recordIdentity(record), { record, children: [] }]));
   const grouped = new Set();
 
@@ -850,6 +850,14 @@ function autoGroupRecords(ordered, claimedByDisk) {
       attach(byTableAndId.get(`sys_ui_list:${record.fields.list_id}`), record);
     } else if (record.table === 'sys_ui_form_section' && record.fields.sys_ui_form) {
       attach(byTableAndId.get(`sys_ui_form:${record.fields.sys_ui_form}`), record);
+    } else if (customGrouping) {
+      for (const [parentTable, childrenMap] of Object.entries(customGrouping)) {
+        const rule = childrenMap?.[record.table];
+        if (rule?.fk && record.fields[rule.fk]) {
+          attach(byTableAndId.get(`${parentTable}:${record.fields[rule.fk]}`), record);
+          break;
+        }
+      }
     }
   }
 
@@ -969,7 +977,7 @@ function formatRecordWithGroupedChildren(document) {
 }
 
 export function planProjectFiles(model, {
-  backend = 'update-set', tombstones = new Map(), grouping = null, format = 'js',
+  backend = 'update-set', tombstones = new Map(), grouping = null, format = 'js', customGrouping = null,
 } = {}) {
   const files = new Map();
   const used = new Map();
@@ -990,7 +998,7 @@ export function planProjectFiles(model, {
   const byIdentity = new Map(ordered.map(record => [recordIdentity(record), record]));
   const layout = resolveGrouping(grouping, byIdentity);
   const auto = format === 'js'
-    ? autoGroupRecords(ordered, new Set([...layout.grouped, ...layout.parents.keys()]))
+    ? autoGroupRecords(ordered, new Set([...layout.grouped, ...layout.parents.keys()]), customGrouping)
     : { nodes: new Map(), grouped: new Set() };
 
   // A parent file's own name is source layout: it is kept exactly, and reserved

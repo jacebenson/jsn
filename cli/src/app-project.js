@@ -108,7 +108,7 @@ import { childInheritedFields, childPlacement } from './app-install-unit.js';
 
 export const APP_PROJECT_VERSION = 1;
 export const PROJECT_BACKENDS = ['update-set', 'package'];
-export const APP_YAML_KEYS = Object.freeze(['version', 'app', 'backend', 'description']);
+export const APP_YAML_KEYS = Object.freeze(['version', 'app', 'backend', 'description', 'grouping']);
 export const APP_KEYS = Object.freeze(['name', 'scope', 'sys_id', 'version']);
 export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script', 'children']);
 // A child is a record, not a second authored unit: identity, table and fields
@@ -312,6 +312,29 @@ export function validateAppProject(dir = '.') {
       project.backend = doc.backend;
     }
     if (typeof doc.description === 'string') project.description = doc.description;
+    if (doc.grouping !== undefined) {
+      if (!isPlainObject(doc.grouping)) {
+        errors.push('app.yaml: grouping must be a mapping of parent table to child table rules');
+      } else {
+        const customGrouping = {};
+        for (const [parentTable, childrenMap] of Object.entries(doc.grouping)) {
+          if (!TABLE_NAME.test(parentTable) || !isPlainObject(childrenMap)) {
+            errors.push(`app.yaml: grouping.${parentTable} must be a mapping of child tables`);
+            continue;
+          }
+          customGrouping[parentTable] = {};
+          for (const [childTable, rule] of Object.entries(childrenMap)) {
+            if (!TABLE_NAME.test(childTable) || !isPlainObject(rule) || typeof rule.fk !== 'string' || !FIELD_NAME.test(rule.fk)) {
+              errors.push(`app.yaml: grouping.${parentTable}.${childTable} must specify a valid "fk" field name`);
+              continue;
+            }
+            const placement = rule.placement === 'nested' ? 'nested' : 'standalone';
+            customGrouping[parentTable][childTable] = { fk: rule.fk, placement };
+          }
+        }
+        project.grouping = customGrouping;
+      }
+    }
   }
 
   const recordsDir = path.join(root, 'records');
@@ -362,7 +385,7 @@ export function validateAppProject(dir = '.') {
     const liveSlugs = new Map();
     for (const file of files.filter(name => !isTombstoneFile(name))) {
       const before = errors.length;
-      const record = validateRecord({ root, table, tableDir, file, errors, seenSysIds });
+      const record = validateRecord({ root, table, tableDir, file, errors, seenSysIds, customGrouping: project.grouping });
       if (record) {
         project.records.push(record);
         liveSlugs.set(record.slug, record.file);
@@ -455,7 +478,7 @@ function validateRecord(context) {
     : validateJsonRecord(context);
 }
 
-function validateJsonRecord({ root, table, tableDir, file, errors, seenSysIds }) {
+function validateJsonRecord({ root, table, tableDir, file, errors, seenSysIds, customGrouping }) {
   const filePath = path.join(tableDir, file);
   const display = `records/${table}/${file}`;
   let raw;
@@ -475,10 +498,10 @@ function validateJsonRecord({ root, table, tableDir, file, errors, seenSysIds })
     errors.push(`${display}: expected a JSON object`);
     return null;
   }
-  return assembleRecord({ root, table, file, display, raw, errors, seenSysIds, body: null });
+  return assembleRecord({ root, table, file, display, raw, errors, seenSysIds, body: null, customGrouping });
 }
 
-function validateSingleFileRecord({ root, table, tableDir, file, errors, seenSysIds }) {
+function validateSingleFileRecord({ root, table, tableDir, file, errors, seenSysIds, customGrouping }) {
   const display = `records/${table}/${file}`;
   let source;
   try {
@@ -494,7 +517,7 @@ function validateSingleFileRecord({ root, table, tableDir, file, errors, seenSys
     return null;
   }
   return assembleRecord({
-    root, table, file, display, raw: extracted.metadata, errors, seenSysIds, body: extracted.body,
+    root, table, file, display, raw: extracted.metadata, errors, seenSysIds, body: extracted.body, customGrouping,
   });
 }
 
@@ -590,7 +613,7 @@ function validateTombstone({ root, table, tableDir, file, errors, seenSysIds, li
  * `body` is the script above the default export for a `.js` record, and null
  * for a `.json` record (which has no file body to claim).
  */
-function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, body }) {
+function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, body, customGrouping }) {
   for (const key of Object.keys(raw)) {
     if (!RECORD_KEYS.includes(key)) errors.push(`${display}: unknown key "${key}"`);
   }
@@ -659,6 +682,7 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
       raw,
       errors,
       seenSysIds,
+      customGrouping,
     }),
   };
 }
@@ -698,13 +722,13 @@ function validateFieldMap({ display, prefix, fields, errors }) {
  * refused here, before the build, naming the file, the parent table and the
  * child table.
  */
-function validateChildren({ display, parentTable, parentRecord, raw, errors, seenSysIds }) {
+function validateChildren({ display, parentTable, parentRecord, raw, errors, seenSysIds, customGrouping }) {
   if (raw.children === undefined) return [];
   const children = [];
   if (Array.isArray(raw.children)) {
     raw.children.forEach((rawChild, index) => {
       const child = validateChild({
-        display, parentTable, parentRecord, at: `children[${index}]`, defaultTable: '', rawChild, errors, seenSysIds,
+        display, parentTable, parentRecord, at: `children[${index}]`, defaultTable: '', rawChild, errors, seenSysIds, customGrouping,
       });
       if (child) children.push(child);
     });
@@ -719,7 +743,7 @@ function validateChildren({ display, parentTable, parentRecord, raw, errors, see
       list.forEach((rawChild, index) => {
         const child = validateChild({
           display, parentTable, parentRecord, at: `children.${childTable}[${index}]`,
-          defaultTable: childTable, rawChild, errors, seenSysIds,
+          defaultTable: childTable, rawChild, errors, seenSysIds, customGrouping,
         });
         if (child) children.push(child);
       });
@@ -730,7 +754,7 @@ function validateChildren({ display, parentTable, parentRecord, raw, errors, see
   return [];
 }
 
-function validateChild({ display, parentTable, parentRecord, at, defaultTable, rawChild, errors, seenSysIds }) {
+function validateChild({ display, parentTable, parentRecord, at, defaultTable, rawChild, errors, seenSysIds, customGrouping }) {
   if (!isPlainObject(rawChild)) {
     errors.push(`${display}: ${at} must be an object`);
     return null;
@@ -760,22 +784,27 @@ function validateChild({ display, parentTable, parentRecord, at, defaultTable, r
     seenSysIds.set(rawChild.sys_id, `${display} ${at}`);
   }
 
+  const customRule = customGrouping?.[parentTable]?.[tableName] ?? null;
   if (!tableName) {
     errors.push(`${display}: ${at} (${label}): table is required`);
   } else if (!TABLE_NAME.test(tableName)) {
     errors.push(`${display}: ${at} (${label}): table "${tableName}" is not a valid table name`);
-  } else if (childPlacement(parentTable, tableName) === null) {
+  } else if (childPlacement(parentTable, tableName) === null && !customRule) {
     errors.push(`${display}: ${at} (${label}): child table "${tableName}" `
       + `is not a known child of "${parentTable}"`);
   }
 
   const fieldValue = rawChild.fields === undefined ? {} : rawChild.fields;
   const explicitFields = validateFieldMap({ display, prefix: `${label}: `, fields: fieldValue, errors });
-  const inherited = defaultTable && tableName ? childInheritedFields(parentTable, tableName, parentRecord) : {};
+  const inherited = defaultTable && tableName
+    ? (customRule && parentRecord?.sys_id
+      ? { [customRule.fk]: parentRecord.sys_id }
+      : childInheritedFields(parentTable, tableName, parentRecord))
+    : {};
   const fields = { ...inherited, ...explicitFields };
   const nestedChildren = tableName && TABLE_NAME.test(tableName)
     ? validateChildren({
-      display, parentTable: tableName, parentRecord: { sys_id: rawSysId, fields }, raw: rawChild, errors, seenSysIds,
+      display, parentTable: tableName, parentRecord: { sys_id: rawSysId, fields }, raw: rawChild, errors, seenSysIds, customGrouping,
     })
     : [];
 
