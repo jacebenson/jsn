@@ -188,4 +188,41 @@ describe('Session domain mutation guards', () => {
     await assert.rejects(listSessionDomains(app, { search: 'TOP^ORactive=false' }), /./);
     await assert.rejects(switchSessionDomain(app, 'TOP'), /Supply a domain sys_id/);
   });
+
+  it('resolves a unique picker-visible domain name to its sys_id and rejects ambiguous or hidden names', async () => {
+    const { resolveSessionDomainSysId } = await import('../src/commands/domains.js');
+    const id1 = 'c90d4b084a362312013398f051272c0d';
+    const id2 = 'c90f91924a362312001bdefae0f35d68';
+    const mkApp = items => ({
+      sdk: {
+        baseURL: 'https://example.service-now.com',
+        authProvider: { getCredentials: async () => ({ auth_method: 'gck' }) },
+        request: async () => ({ items }),
+      },
+    });
+
+    // Direct 32-char sys_id passes through without a picker request.
+    assert.equal(await resolveSessionDomainSysId(mkApp([]), id1), id1);
+
+    // Unique case-insensitive name resolves to its sys_id.
+    assert.equal(await resolveSessionDomainSysId(mkApp([{ label: 'ACME', sys_id: id1 }]), 'acme'), id1);
+
+    // Ambiguous name lists matching sys_ids.
+    await assert.rejects(
+      resolveSessionDomainSysId(mkApp([{ label: 'ACME', sys_id: id1 }, { label: 'ACME', sys_id: id2 }]), 'ACME'),
+      /Multiple picker-visible domains match "ACME".*Pass the exact sys_id/,
+    );
+
+    // Missing / out-of-branch domain directs the user to session-reset.
+    await assert.rejects(
+      resolveSessionDomainSysId(mkApp([]), 'Cisco'),
+      /not visible from the current session domain.*session-reset/,
+    );
+
+    // "global" directs the user to session-reset.
+    await assert.rejects(
+      resolveSessionDomainSysId(mkApp([]), 'global'),
+      /session-reset/,
+    );
+  });
 });
