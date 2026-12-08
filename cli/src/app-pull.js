@@ -389,14 +389,14 @@ function sortedObject(object) {
  *
  * @param {object} sdk
  * @param {string} identifier — scope, sys_id or name
- * @param {{allowPartial?: boolean}} [options]
+ * @param {{allowPartial?: boolean, allowMixed?: boolean}} [options]
  */
-export async function pullApplication(sdk, identifier, { allowPartial = false } = {}) {
+export async function pullApplication(sdk, identifier, { allowPartial = false, allowMixed = false } = {}) {
   const app = await resolveApplication(sdk, identifier);
   const repositories = await readRepositoryLink(sdk, app.sys_id);
   const versionRows = await countVersionRows(sdk, app.sys_id);
 
-  if (repositories.length) {
+  if (repositories.length && !allowMixed) {
     const where = repositories.map(entry => `${entry.url}${entry.branch ? ` (${entry.branch})` : ''}`).join(', ');
     if (versionRows === null) {
       // The refusal below needs the count. An unmeasurable count is not a zero:
