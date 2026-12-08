@@ -52,27 +52,59 @@ test('AI:R profile reports AI:R in auth status and blocks mutations', () => {
   assert.match(blocked.stdout + blocked.stderr, /read_only/i);
 });
 
-test('AI:W profile blocks execution commands (eval) with ai_access_denied', () => {
+test('AI:W profile blocks all execution commands before any request', () => {
   const { env } = makeEnv({
     demo: { instance_url: 'https://demo.service-now.com', auth_method: 'basic', read_only: false, ai_access: 'AI:W' },
   });
-  const blocked = runJsn(['--profile', 'demo', 'eval', '--script', 'gs.info("hi")', '--json'], env);
-  assert.notEqual(blocked.status, 0);
-  assert.match(blocked.stdout + blocked.stderr, /ai_access_denied|AI:W/i);
+  const blockedCommands = [
+    ['eval', '--script', 'gs.info("hi")'],
+    ['atf', 'run', '0123456789abcdef0123456789abcdef'],
+    ['atf', 'run-suite', '0123456789abcdef0123456789abcdef'],
+    ['fixscripts', 'run', '0123456789abcdef0123456789abcdef'],
+    ['midservers', 'execute', 'mid1', '--command', 'echo hi'],
+    ['scan', 'run', '--suite', '0123456789abcdef0123456789abcdef'],
+    ['flows', 'test', '0123456789abcdef0123456789abcdef'],
+    ['actions', 'test', '0123456789abcdef0123456789abcdef'],
+  ];
+  for (const args of blockedCommands) {
+    const blocked = runJsn(['--profile', 'demo', ...args, '--json'], env);
+    assert.notEqual(blocked.status, 0, `expected ${args.join(' ')} to be blocked on AI:W`);
+    assert.match(blocked.stdout + blocked.stderr, /ai_access_denied/i, `expected ai_access_denied for ${args.join(' ')}`);
+  }
 });
 
-test('AI:X profile does not block execution commands on ai_access_denied', () => {
-  const { env } = makeEnv({
-    demo: { instance_url: 'https://demo.service-now.com', auth_method: 'basic', read_only: false, ai_access: 'AI:X' },
-  });
-  const res = runJsn(['--profile', 'demo', 'eval', '--script', 'gs.info("hi")', '--json'], env);
-  assert.doesNotMatch(res.stdout + res.stderr, /ai_access_denied/i);
-});
-
-test('jsn auth modify --ai-access switches between AI:R, AI:W, AI:X, and AI:0', () => {
+test('AI:0 profile blocks non-interactive instance commands with ai_access_denied', () => {
   const { env } = makeEnv({
     demo: { instance_url: 'https://demo.service-now.com', auth_method: 'basic', read_only: false, ai_access: 'AI:0' },
   });
+  const blocked = runJsn(['--profile', 'demo', 'incidents', 'list', '--limit', '1', '--json'], env);
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stdout + blocked.stderr, /ai_access_denied/i);
+});
+
+test('AI:R read-only profile allows domain switching commands past read_only guard', () => {
+  const { env } = makeEnv({
+    demo: { instance_url: 'https://demo.service-now.com', auth_method: 'basic', read_only: true, ai_access: 'AI:R' },
+  });
+  for (const args of [
+    ['domains', 'set', 'clear'],
+    ['domains', 'session-set', '0123456789abcdef0123456789abcdef'],
+    ['domains', 'session-reset'],
+  ]) {
+    const res = runJsn(['--profile', 'demo', ...args, '--json'], env);
+    assert.doesNotMatch(res.stdout + res.stderr, /read_only/i, `expected ${args.join(' ')} not to be blocked by read_only`);
+  }
+});
+
+test('jsn auth modify allows tightening without a TTY and blocks loosening without a TTY', () => {
+  const { dir, env } = makeEnv({
+    demo: { instance_url: 'https://demo.service-now.com', auth_method: 'basic', read_only: false, ai_access: 'AI:X' },
+  });
+
+  // Tightening AI:X -> AI:W -> AI:R -> AI:0 succeeds with no TTY.
+  const toWrite = runJsn(['auth', 'modify', '--profile', 'demo', '--ai-access', 'AI:W', '--json'], env);
+  assert.equal(toWrite.status, 0, toWrite.stderr || toWrite.stdout);
+  assert.equal(JSON.parse(toWrite.stdout).data.ai_access, 'AI:W');
 
   const toRead = runJsn(['auth', 'modify', '--profile', 'demo', '--ai-access', 'AI:R', '--json'], env);
   assert.equal(toRead.status, 0, toRead.stderr || toRead.stdout);
@@ -80,9 +112,16 @@ test('jsn auth modify --ai-access switches between AI:R, AI:W, AI:X, and AI:0', 
   assert.equal(readData.ai_access, 'AI:R');
   assert.equal(readData.read_only, true);
 
-  const toExec = runJsn(['auth', 'modify', '--profile', 'demo', '--ai-access', 'AI:X', '--json'], env);
-  assert.equal(toExec.status, 0, toExec.stderr || toExec.stdout);
-  const execData = JSON.parse(toExec.stdout).data;
-  assert.equal(execData.ai_access, 'AI:X');
-  assert.equal(execData.read_only, false);
+  // Loosening AI:R -> AI:X or --no-read-only fails with no TTY and leaves profile unchanged.
+  const loosenAi = runJsn(['auth', 'modify', '--profile', 'demo', '--ai-access', 'AI:X', '--json'], env);
+  assert.notEqual(loosenAi.status, 0);
+  assert.match(loosenAi.stdout + loosenAi.stderr, /interactive terminal/i);
+
+  const loosenReadOnly = runJsn(['auth', 'modify', '--profile', 'demo', '--no-read-only', '--json'], env);
+  assert.notEqual(loosenReadOnly.status, 0);
+  assert.match(loosenReadOnly.stdout + loosenReadOnly.stderr, /interactive terminal/i);
+
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'servicenow', 'config.json'), 'utf8'));
+  assert.equal(saved.profiles.demo.ai_access, 'AI:R');
+  assert.equal(saved.profiles.demo.read_only, true);
 });

@@ -464,6 +464,16 @@ export async function modifyProfile(app, argv = {}) {
     const updated = await configureProfileOptions(base, argv);
     if (aiLevel) updated.ai_access = aiLevel;
     if (argv.reauth !== undefined) updated.reauth = argv.reauth;
+    const aiRank = { 'AI:0': 0, 'AI:R': 1, 'AI:W': 2, 'AI:X': 3 };
+    const currentAi = normalizeAiAccess(profile.ai_access);
+    const looseningAi = Boolean(aiLevel && currentAi && aiRank[aiLevel] > aiRank[currentAi]);
+    const looseningReadOnly = profile.read_only === true && updated.read_only !== true;
+    if ((looseningAi || looseningReadOnly) && !process.stdin.isTTY) {
+      throw errUsageHint(
+        'Loosening profile access (--ai-access or --no-read-only) requires an interactive terminal.',
+        'Ask a person to run this command in an interactive terminal.',
+      );
+    }
     app.config.profiles[name] = updated;
     await saveConfig(app.config);
     app.ok({ profile: name, read_only: updated.read_only === true, confirm_deletes: updated.skip_confirmations !== true, include_counts: updated.include_counts !== false,

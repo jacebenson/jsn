@@ -305,6 +305,33 @@ export function buildCLI() {
         if (!cmd || (noInstanceCommands().has(cmd) && !isMutationCommand(argv))) {
           return;
         }
+        if (app.session?.aiAccess === 'AI:0' && !process.stdin.isTTY) {
+          guardExit(argv, {
+            code: 'ai_access_denied',
+            message: `Profile "${app.session.profileName}" is set to AI:0 (human-only). Non-interactive access is blocked.`,
+            hint: 'Run this command in an interactive terminal, or ask a person to change the profile AI access level.',
+          });
+        }
+        const execCmd = (argv._[0] || '').toString();
+        const execSub = (argv._[1] || '').toString();
+        const execSubcommands = {
+          atf: ['run', 'run-suite'],
+          app: ['deploy'],
+          fixscripts: ['run'],
+          midservers: ['execute'],
+          scan: ['run'],
+          flows: ['test'],
+          actions: ['test'],
+        };
+        const isExecuteCmd = ['eval', 'rest', 'graphql'].includes(execCmd)
+          || Boolean(execSubcommands[execCmd]?.includes(execSub));
+        if (app.session?.aiAccess === 'AI:W' && isExecuteCmd) {
+          guardExit(argv, {
+            code: 'ai_access_denied',
+            message: `Profile "${app.session.profileName}" is set to AI:W (write-only). Execution commands require AI:X.`,
+            hint: `Ask a person to upgrade this profile to AI:X in an interactive terminal:\n  jsn auth modify --profile ${app.session.profileName} --ai-access AI:X`,
+          });
+        }
         if (isMutationCommand(argv)) {
           try {
             app.requireInstance();
@@ -314,21 +341,12 @@ export function buildCLI() {
             // raw stack trace).
             guardExit(argv, { code: err.code || 'usage', message: err.message, hint: err.hint });
           }
-          if (app.session?.readOnly === true) {
+          const isDomainSwitch = cmd === 'domains' && ['set', 'session-set', 'session-reset'].includes(execSub);
+          if (app.session?.readOnly === true && !isDomainSwitch) {
             guardExit(argv, {
               code: 'read_only',
               message: `Profile "${app.session.profileName}" is read-only. Mutations are blocked.`,
               hint: 'Switch to a write-enabled profile first:\n  jsn auth switch <name>',
-            });
-          }
-          const execCmd = (argv._[0] || '').toString();
-          const execSub = (argv._[1] || '').toString();
-          const isExecuteCmd = ['eval', 'rest', 'graphql'].includes(execCmd) || (execCmd === 'atf' && execSub === 'run') || (execCmd === 'app' && execSub === 'deploy');
-          if (app.session?.aiAccess === 'AI:W' && isExecuteCmd) {
-            guardExit(argv, {
-              code: 'ai_access_denied',
-              message: `Profile "${app.session.profileName}" is set to AI:W (write-only). Execution commands require AI:X.`,
-              hint: `Upgrade this profile to AI:X to allow execution:\n  jsn auth modify --profile ${app.session.profileName} --ai-access AI:X`,
             });
           }
           // Workflow preferences gate known JSN operations after the

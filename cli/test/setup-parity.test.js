@@ -80,8 +80,10 @@ test('setup advertises every management action and browser-session files/stdin s
   const refreshed = JSON.parse((await run(['auth', 'refresh', '--profile', 'browser', '--headers-file', '-', '--json'], { input: session })).stdout);
   assert.equal(refreshed.ok, true);
   assert.deepEqual((await readConfig()).profiles.browser, before.profiles.browser);
-  const modified = JSON.parse((await run(['auth', 'modify', '--profile', 'browser', '--no-read-only', '--no-confirm-deletes', '--include-counts', '--json'])).stdout);
-  assert.equal(modified.data.read_only, false); assert.equal(modified.data.confirm_deletes, false); assert.equal(modified.data.include_counts, true);
+  const refused = JSON.parse((await run(['auth', 'modify', '--profile', 'browser', '--no-read-only', '--json'], { expected: 2 })).stdout);
+  assert.equal(refused.code, 'usage_error');
+  const modified = JSON.parse((await run(['auth', 'modify', '--profile', 'browser', '--no-confirm-deletes', '--include-counts', '--json'])).stdout);
+  assert.equal(modified.data.read_only, true); assert.equal(modified.data.confirm_deletes, false); assert.equal(modified.data.include_counts, true);
   await run(['auth', 'switch', 'browser', '--json']);
   assert.equal((await readConfig()).default_profile, 'browser');
   await run(['auth', 'status', '--profile', 'browser', '--details', '--json']);
