@@ -336,9 +336,10 @@ export async function readFieldTypes(sdk, tables) {
       const defaultValue = text(row.default_value);
       const key = `${table}.${element}`;
       types.set(key, internalType);
-      if (defaultValue && !defaultValue.startsWith('javascript:')) {
-        defaults.set(key, defaultValue);
-      } else if (internalType === 'boolean' && defaultValue === '') {
+      // ServiceNow's XML loader defaults omitted booleans to false (it does
+      // NOT apply "true" dictionary defaults like active=true), so only
+      // "false" boolean defaults are safe to omit on pull.
+      if (internalType === 'boolean' && (defaultValue === '' || defaultValue === 'false')) {
         defaults.set(key, 'false');
       }
     }
