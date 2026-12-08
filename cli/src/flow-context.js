@@ -1,5 +1,5 @@
 import { getStringField } from './helpers.js';
-import { logSinceClause } from './commands/logs.js';
+import { timeClause } from './time-window.js';
 
 export const FLOW_CONTEXT_CANDIDATE_FIELDS = [
   'name', 'flow', 'flow_catalog_model', 'execution_id', 'state', 'status',
@@ -143,7 +143,7 @@ export function buildFlowContextQuery({ record, since, until, query } = {}) {
     if (/[\\^<>=]/.test(record)) throw new Error('invalid --record: use a sys_id without query operators');
     parts.push(`source_record=${record}`);
   }
-  for (const clause of [logSinceClause(since, 'since'), logSinceClause(until, 'until')]) if (clause) parts.push(clause);
+  for (const clause of [timeClause(since, 'since'), timeClause(until, 'until')]) if (clause) parts.push(clause);
   if (query) parts.push(query);
   parts.push('ORDERBYDESCsys_created_on');
   return parts.join('^');
