@@ -46,6 +46,29 @@ export async function listSessionDomains(app, { search = '', offset = 0, limit =
   return { items, offset, limit, next_offset: items.length === limit ? offset + items.length : null };
 }
 
+export async function resolveSessionDomainSysId(app, domainArg) {
+  const raw = String(domainArg || '').trim();
+  if (/^[a-f0-9]{32}$/i.test(raw)) return raw;
+  if (raw.toLowerCase() === 'global') {
+    throw new Error('Use "jsn domains session-reset" to switch the session domain to global.');
+  }
+  if (!raw) throw new Error('Supply a domain name or sys_id from session-list; use session-reset for global.');
+  const { items } = await listSessionDomains(app, { search: raw, limit: 100 });
+  const target = raw.toLowerCase();
+  const matches = items
+    .map(item => ({
+      label: String(item?.label ?? item?.name ?? item?.displayValue ?? '').trim(),
+      sys_id: String(item?.sys_id ?? item?.value ?? item?.id ?? '').trim(),
+    }))
+    .filter(item => item.label.toLowerCase() === target && /^[a-f0-9]{32}$/i.test(item.sys_id));
+  if (matches.length === 1) return matches[0].sys_id;
+  if (matches.length > 1) {
+    const list = matches.map(m => `${m.label} (${m.sys_id})`).join(', ');
+    throw new Error(`Multiple picker-visible domains match "${raw}": ${list}. Pass the exact sys_id.`);
+  }
+  throw new Error(`Domain "${raw}" is not visible from the current session domain. Run "jsn domains session-reset" first if it is in another branch, or pass the sys_id directly.`);
+}
+
 export async function switchSessionDomain(app, value) {
   if (value !== 'global' && !/^[a-f0-9]{32}$/i.test(value)) {
     throw new Error('Supply a domain sys_id from session-list; use session-reset for global.');
@@ -344,11 +367,11 @@ export function domainsCmd(wrap) {
         })
         .command({
           command: 'session-set <domain>',
-          describe: 'Switch shared browser session to a picker domain sys_id and verify (may affect your browser)',
-          builder: y => y.positional('domain', { type: 'string', describe: 'Exact picker sys_id; use session-reset for global' }),
+          describe: 'Switch shared browser session to a picker domain name or sys_id and verify (may affect your browser)',
+          builder: y => y.positional('domain', { type: 'string', describe: 'Picker domain name or sys_id; use session-reset for global' }),
           handler: wrap(async (argv, app) => {
-            if (!/^[a-f0-9]{32}$/i.test(argv.domain)) throw new Error('Supply a domain sys_id from session-list; use session-reset for global.');
-            const current = await switchSessionDomain(app, argv.domain);
+            const sysId = await resolveSessionDomainSysId(app, argv.domain);
+            const current = await switchSessionDomain(app, sysId);
             app.ok({ session_domain: current }, { summary: `Session domain: ${current.displayValue || current.value}` });
           }),
         })
