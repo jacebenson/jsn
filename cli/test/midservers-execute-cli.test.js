@@ -42,8 +42,7 @@ test('execute sends a probe, a script parameter from a file and skip_sensor thro
   try {
     const envelope = JSON.parse((await run([...probe, '--json'])).stdout);
     assert.deepEqual(created, [{ agent: 'mid.server.worker1', topic: 'Powershell', queue: 'output', name: '', source: '10.0.0.5', payload: '<parameters><parameter name="debug" value="true"/><parameter name="script.ps1" value="hostname&#10;exit 0&#10;"/><parameter name="skip_sensor" value="true"/></parameters>' }]);
-    assert.equal(envelope.data.skip_sensor, true);
-    assert.equal(envelope.data.response.stdout, 'Linux');
+    assert.equal(envelope.data.stdout, 'Linux');
 
     response = { ...response, payload: '<results error="Access denied"><result><stdout>Linux</stdout></result></results>' };
     const failed = await run([...probe, '--json']).catch(error => error);
@@ -128,26 +127,29 @@ async function eccFixture(t, { input, attachment }) {
 
 const discoveryProbe = ['midservers', 'execute', 'worker1', '--topic', 'HorizontalDiscoveryProbe', '--source', '192.0.2.10', '--param', 'patternId=pattern-placeholder', '--skip-sensor', '--interval', '250'];
 
-test('execute returns a probe answer once, as plain strings, not as value and display_value pairs', async t => {
+test('execute returns a compact result with the probe answer once, and keeps it out of the text view', async t => {
   const payload = probeAnswer();
   const fixture = await eccFixture(t, { input: { payload } });
   const { stdout } = await fixture.run([...discoveryProbe, '--json']);
   const { data } = JSON.parse(stdout);
   assert.ok(Buffer.byteLength(stdout) < 12000, `stdout is ${Buffer.byteLength(stdout)} B for a ${payload.length}-character payload`);
-  assert.equal(hasValuePair(data.response), false);
-  assert.equal(data.response.payload, payload);
-  assert.equal(data.response.state, 'ready');
+  assert.deepEqual(Object.keys(data), ['mid_server', 'topic', 'source', 'output_sys_id', 'input_sys_id', 'state', 'error', 'stdout', 'stderr', 'payload', 'url']);
+  assert.equal(hasValuePair(data), false);
+  assert.deepEqual({ ...data, payload: undefined, url: undefined }, { mid_server: 'worker1', topic: 'HorizontalDiscoveryProbe', source: '192.0.2.10', output_sys_id: OUTPUT_ID, input_sys_id: INPUT_ID, state: 'ready', error: '', stdout: '', stderr: '', payload: undefined, url: undefined });
+  assert.equal(data.payload, payload);
+  assert.match(data.url, new RegExp(`/ecc_queue\\.do\\?sys_id=${INPUT_ID}$`));
   assert.deepEqual(fixture.eccReads().map(r => r.params.sysparm_display_value), ['false']);
 
   const text = (await fixture.run([...discoveryProbe, '--styled'])).stdout;
-  assert.match(text, /^Ran HorizontalDiscoveryProbe probe on MID Server 'worker1'\n\n<results probe_time=/);
+  assert.ok(Buffer.byteLength(text) < 1024, `the text view is ${Buffer.byteLength(text)} B`);
+  assert.match(text, /^Ran HorizontalDiscoveryProbe probe on MID Server 'worker1'\n\nPayload: 9891 bytes, not shown; --full prints it, --json --out <file> saves it\n/);
 });
 
 test('execute reads an answer the MID stored as an ecc_queue.xml attachment on the input row', async t => {
   const payload = probeAnswer();
   const fixture = await eccFixture(t, { input: { payload: '<see_attachment/>' }, attachment: payload });
   const { stdout } = await fixture.run([...discoveryProbe, '--json']);
-  assert.equal(JSON.parse(stdout).data.response.payload, payload);
+  assert.equal(JSON.parse(stdout).data.payload, payload);
   assert.deepEqual(fixture.requests.filter(r => r.path.startsWith('/api/now/attachment')).map(r => `${r.method} ${r.path} ${new URLSearchParams(r.params)}`.trim()), [
     `GET /api/now/attachment sysparm_query=table_name%3Decc_queue%5Etable_sys_id%3D${INPUT_ID}%5Efile_nameIN${encodeURIComponent('ecc_queue.xml,payload')}&sysparm_limit=1`,
     `GET /api/now/attachment/${ATTACHMENT_ID}/file`,
