@@ -4,8 +4,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readBrowserSession, closeLoginBrowser } from './browser-auth.js';
-import { normalizeInstanceURL } from './config.js';
+import { globalConfigDir, normalizeInstanceURL } from './config.js';
 import { errAuth, errUsage } from './errors.js';
+
+const BROWSER_PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 const BROWSERS = [
   { name: 'Chromium', value: 'chromium', binaries: ['chromium', 'chromium-browser'] },
@@ -68,16 +70,92 @@ export async function chooseBrowser({ browserName, interactive = false } = {}) {
   return browsers.find(browser => browser.value === selected);
 }
 
-// Each login gets a fresh browser profile and an OS-assigned debugging port.
-// Neither the user's regular browser nor a previous login account is reused.
+export function browserProfilesDir({ configDir = globalConfigDir() } = {}) {
+  return path.join(configDir, 'browser-profiles');
+}
+
+export function isValidBrowserProfileName(name) {
+  return typeof name === 'string' && BROWSER_PROFILE_NAME_RE.test(name);
+}
+
+export async function listBrowserProfiles({ profilesDir = browserProfilesDir() } = {}) {
+  let entries;
+  try {
+    entries = await fs.readdir(profilesDir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+  return entries
+    .filter(entry => entry.isDirectory() && isValidBrowserProfileName(entry.name))
+    .map(entry => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+export async function chooseBrowserProfile({
+  interactive = false,
+  defaultName = 'default',
+  profilesDir = browserProfilesDir(),
+  selectPrompt,
+  inputPrompt,
+} = {}) {
+  if (!interactive) return null;
+  const existing = await listBrowserProfiles({ profilesDir });
+  if (!existing.length) {
+    const name = isValidBrowserProfileName(defaultName) ? defaultName : 'default';
+    return { name, directory: path.join(profilesDir, name), persistent: true };
+  }
+  const prompts = (!selectPrompt || !inputPrompt) ? await import('./prompts.js') : null;
+  const pick = selectPrompt || prompts.select;
+  const ask = inputPrompt || prompts.input;
+  const choices = [
+    ...existing.map(name => ({ name, value: { kind: 'existing', name } })),
+    { name: 'Create a new persistent profile', value: { kind: 'create' } },
+    { name: 'Fresh (temporary) — do not save browser session', value: { kind: 'temporary' } },
+  ];
+  const selected = await pick({ message: 'Which browser profile?', choices });
+  if (!selected || selected.kind === 'temporary') return null;
+  let name = selected.name;
+  if (selected.kind === 'create') {
+    const raw = await ask({
+      message: 'Browser profile name:',
+      validate: value => {
+        const trimmed = (value || '').trim();
+        if (!trimmed) return 'Enter a profile name.';
+        if (!isValidBrowserProfileName(trimmed)) return 'Use letters, numbers, dots, hyphens, or underscores (max 64 characters).';
+        return true;
+      },
+    });
+    name = (raw || '').trim();
+    if (!isValidBrowserProfileName(name)) {
+      throw errUsage('Invalid browser profile name. Use letters, numbers, dots, hyphens, or underscores.');
+    }
+  }
+  const directory = path.join(profilesDir, name);
+  return { name, directory, persistent: true };
+}
+
+// Each login gets either a fresh temporary browser profile or a JSN-managed
+// persistent browser profile, with an OS-assigned debugging port.
+// The user's regular browser profile is never touched.
 export async function launchBrowserSession(instance, {
   browser, verify = async credentials => credentials, timeout = 300000,
   onProgress = () => {}, spawnBrowser = spawn, signal,
+  profileDir, profileName,
 } = {}) {
   if (!browser?.executable) throw errUsage('Select an installed browser before login.');
   const origin = normalizeInstanceURL(instance);
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-browser-login-'));
-  await fs.chmod(directory, 0o700);
+  const persistent = Boolean(profileDir);
+  const directory = persistent
+    ? profileDir
+    : await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-browser-login-'));
+  if (persistent) {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    await fs.chmod(directory, 0o700);
+    await fs.rm(path.join(directory, 'DevToolsActivePort'), { force: true });
+  } else {
+    await fs.chmod(directory, 0o700);
+  }
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.once('SIGINT', cancel);
@@ -101,7 +179,8 @@ export async function launchBrowserSession(instance, {
       child.once('error', () => { launchFailed = true; exited = true; resolve(); });
       child.once('close', () => { exited = true; resolve(); });
     });
-    onProgress(`Opening ${browser.name}. Log in to ServiceNow in the new window; JSN will continue automatically.`);
+    const browserLabel = profileName ? `${browser.name} (${profileName})` : browser.name;
+    onProgress(`Opening ${browserLabel}. Log in to ServiceNow in the new window; JSN will continue automatically.`);
     while (Date.now() < deadline) {
       if (controller.signal.aborted) throw errAuth('Browser login cancelled.');
       if (exited) throw errAuth(launchFailed ? 'Could not launch the selected browser.' : 'The login window was closed before authentication completed.');
@@ -143,6 +222,10 @@ export async function launchBrowserSession(instance, {
       await Promise.race([closed, delay(2000, undefined, { ref: false })]);
       if (!exited) { child.kill('SIGKILL'); await Promise.race([closed, delay(1000, undefined, { ref: false })]); }
     }
-    await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (persistent) {
+      await fs.rm(path.join(directory, 'DevToolsActivePort'), { force: true });
+    } else {
+      await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
   }
 }
