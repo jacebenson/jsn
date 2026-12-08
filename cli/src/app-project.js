@@ -104,7 +104,7 @@ import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
-import { childPlacement } from './app-install-unit.js';
+import { childInheritedFields, childPlacement } from './app-install-unit.js';
 
 export const APP_PROJECT_VERSION = 1;
 export const PROJECT_BACKENDS = ['update-set', 'package'];
@@ -114,7 +114,7 @@ export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', '
 // A child is a record, not a second authored unit: identity, table and fields
 // only. `code`/`script` would need a body in the same file (already claimed by
 // the parent) and `children` would make grouping recursive.
-export const CHILD_KEYS = Object.freeze(['sys_id', 'table', 'fields']);
+export const CHILD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'children']);
 // A `.js` record file is metadata only when it ends with one of these.
 export const RECORD_EXTENSIONS = Object.freeze(['.json', '.js']);
 // A tombstone is a `.json` file whose name ends this way; it is the only thing
@@ -333,8 +333,22 @@ export function validateAppProject(dir = '.') {
     const tableDir = path.join(recordsDir, table);
     let files;
     try {
-      files = fs.readdirSync(tableDir)
-        .filter(name => isTombstoneFile(name) || RECORD_EXTENSIONS.some(extension => name.endsWith(extension)))
+      files = fs.readdirSync(tableDir, { withFileTypes: true })
+        .flatMap((entry) => {
+          if (entry.isDirectory()) {
+            const indexPath = path.join(tableDir, entry.name, 'index.js');
+            try {
+              if (fs.statSync(indexPath).isFile()) return [`${entry.name}/index.js`];
+            } catch {
+              // ignore non-record subdirectories
+            }
+            return [];
+          }
+          if (isTombstoneFile(entry.name) || RECORD_EXTENSIONS.some(extension => entry.name.endsWith(extension))) {
+            return [entry.name];
+          }
+          return [];
+        })
         .sort();
     } catch (error) {
       errors.push(`records/${table}: directory is unreadable (${error.code || oneLine(error.message)})`);
@@ -631,12 +645,21 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
 
   return {
     table,
-    slug: file.slice(0, -path.extname(file).length),
+    slug: file.endsWith('/index.js')
+      ? file.slice(0, -'/index.js'.length)
+      : file.slice(0, -path.extname(file).length),
     file: display,
     sys_id: typeof sysId === 'string' ? sysId : '',
     fields: { ...fields },
     code: Object.fromEntries(resolved.map(entry => [entry.name, { path: entry.path, text: entry.text }])),
-    children: validateChildren({ display, parentTable: table, raw, errors, seenSysIds }),
+    children: validateChildren({
+      display,
+      parentTable: table,
+      parentRecord: { sys_id: typeof sysId === 'string' ? sysId : '', fields },
+      raw,
+      errors,
+      seenSysIds,
+    }),
   };
 }
 
@@ -675,23 +698,39 @@ function validateFieldMap({ display, prefix, fields, errors }) {
  * refused here, before the build, naming the file, the parent table and the
  * child table.
  */
-function validateChildren({ display, parentTable, raw, errors, seenSysIds }) {
+function validateChildren({ display, parentTable, parentRecord, raw, errors, seenSysIds }) {
   if (raw.children === undefined) return [];
-  if (!Array.isArray(raw.children)) {
-    errors.push(`${display}: children must be an array`);
-    return [];
-  }
-
   const children = [];
-  raw.children.forEach((rawChild, index) => {
-    const child = validateChild({ display, parentTable, index, rawChild, errors, seenSysIds });
-    if (child) children.push(child);
-  });
-  return children;
+  if (Array.isArray(raw.children)) {
+    raw.children.forEach((rawChild, index) => {
+      const child = validateChild({
+        display, parentTable, parentRecord, at: `children[${index}]`, defaultTable: '', rawChild, errors, seenSysIds,
+      });
+      if (child) children.push(child);
+    });
+    return children;
+  }
+  if (isPlainObject(raw.children)) {
+    for (const [childTable, list] of Object.entries(raw.children)) {
+      if (!Array.isArray(list)) {
+        errors.push(`${display}: children.${childTable} must be an array`);
+        continue;
+      }
+      list.forEach((rawChild, index) => {
+        const child = validateChild({
+          display, parentTable, parentRecord, at: `children.${childTable}[${index}]`,
+          defaultTable: childTable, rawChild, errors, seenSysIds,
+        });
+        if (child) children.push(child);
+      });
+    }
+    return children;
+  }
+  errors.push(`${display}: children must be an array or an object keyed by table name`);
+  return [];
 }
 
-function validateChild({ display, parentTable, index, rawChild, errors, seenSysIds }) {
-  const at = `children[${index}]`;
+function validateChild({ display, parentTable, parentRecord, at, defaultTable, rawChild, errors, seenSysIds }) {
   if (!isPlainObject(rawChild)) {
     errors.push(`${display}: ${at} must be an object`);
     return null;
@@ -699,16 +738,14 @@ function validateChild({ display, parentTable, index, rawChild, errors, seenSysI
 
   for (const key of Object.keys(rawChild)) {
     if (CHILD_KEYS.includes(key)) continue;
-    if (key === 'children') {
-      errors.push(`${display}: ${at}: a child record cannot hold children (grouping is one level only)`);
-    } else if (key === 'code' || key === 'script') {
+    if (key === 'code' || key === 'script') {
       errors.push(`${display}: ${at}: a child record cannot carry "${key}" (a child is a record, not a second file body)`);
     } else {
       errors.push(`${display}: ${at}: unknown key "${key}"`);
     }
   }
 
-  const tableName = typeof rawChild.table === 'string' ? rawChild.table : '';
+  const tableName = typeof rawChild.table === 'string' && rawChild.table ? rawChild.table : defaultTable;
   const rawSysId = typeof rawChild.sys_id === 'string' ? rawChild.sys_id : '';
   const label = `child ${tableName || '(no table)'}${rawSysId ? `/${rawSysId}` : ''}`;
 
@@ -723,17 +760,24 @@ function validateChild({ display, parentTable, index, rawChild, errors, seenSysI
     seenSysIds.set(rawChild.sys_id, `${display} ${at}`);
   }
 
-  if (typeof rawChild.table !== 'string' || !rawChild.table) {
+  if (!tableName) {
     errors.push(`${display}: ${at} (${label}): table is required`);
-  } else if (!TABLE_NAME.test(rawChild.table)) {
-    errors.push(`${display}: ${at} (${label}): table "${rawChild.table}" is not a valid table name`);
-  } else if (childPlacement(parentTable, rawChild.table) === null) {
-    errors.push(`${display}: ${at} (${label}): child table "${rawChild.table}" `
+  } else if (!TABLE_NAME.test(tableName)) {
+    errors.push(`${display}: ${at} (${label}): table "${tableName}" is not a valid table name`);
+  } else if (childPlacement(parentTable, tableName) === null) {
+    errors.push(`${display}: ${at} (${label}): child table "${tableName}" `
       + `is not a known child of "${parentTable}"`);
   }
 
   const fieldValue = rawChild.fields === undefined ? {} : rawChild.fields;
-  const fields = validateFieldMap({ display, prefix: `${label}: `, fields: fieldValue, errors });
+  const explicitFields = validateFieldMap({ display, prefix: `${label}: `, fields: fieldValue, errors });
+  const inherited = defaultTable && tableName ? childInheritedFields(parentTable, tableName, parentRecord) : {};
+  const fields = { ...inherited, ...explicitFields };
+  const nestedChildren = tableName && TABLE_NAME.test(tableName)
+    ? validateChildren({
+      display, parentTable: tableName, parentRecord: { sys_id: rawSysId, fields }, raw: rawChild, errors, seenSysIds,
+    })
+    : [];
 
   return {
     table: tableName,
@@ -744,6 +788,7 @@ function validateChild({ display, parentTable, index, rawChild, errors, seenSysI
     sys_id: rawSysId,
     fields,
     code: {},
+    ...(nestedChildren.length ? { children: nestedChildren } : {}),
   };
 }
 
@@ -869,19 +914,24 @@ function containedRealPath(root, candidate) {
   return realFile;
 }
 
+const ALLOWED_CODE_EXTENSIONS = new Set(['.js', '.html', '.css', '.scss', '.json', '.xml']);
+
 function resolveCodePath({ root, display, label, value, errors }) {
   if (path.isAbsolute(value)) {
     errors.push(`${display}: ${label} must be relative to the project root, not absolute (${value})`);
     return null;
   }
-  const resolvedPath = path.resolve(root, value);
+  const baseDir = value.startsWith('./')
+    ? path.dirname(path.join(root, display))
+    : root;
+  const resolvedPath = path.resolve(baseDir, value);
   const inside = insideRoot(root, resolvedPath);
   if (inside === null) {
     errors.push(`${display}: ${label} escapes the project root (${value})`);
     return null;
   }
-  if (path.extname(resolvedPath) !== '.js') {
-    errors.push(`${display}: ${label} must point to a .js file (${value})`);
+  if (!ALLOWED_CODE_EXTENSIONS.has(path.extname(resolvedPath))) {
+    errors.push(`${display}: ${label} must point to a supported code file (${[...ALLOWED_CODE_EXTENSIONS].join(', ')}) (${value})`);
     return null;
   }
   try {
