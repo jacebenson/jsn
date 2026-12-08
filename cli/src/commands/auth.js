@@ -221,10 +221,12 @@ export async function loginUsingBrowser(app, instance, argv = {}, username) {
   const interactive = canUsePicker(app, argv);
   const { chooseBrowser, chooseBrowserProfile } = await import('../browser-launch.js');
   const browser = await chooseBrowser({ browserName: argv.browserName, interactive });
-  const browserProfile = await chooseBrowserProfile({
-    interactive,
-    defaultName: argv.name || argv.profile || 'default',
-  });
+  const browserProfile = typeof chooseBrowserProfile === 'function'
+    ? await chooseBrowserProfile({
+      interactive,
+      defaultName: argv.name || argv.profile || 'default',
+    })
+    : null;
   return app.auth.loginWithBrowser(instance, {
     launch: true,
     browser,
