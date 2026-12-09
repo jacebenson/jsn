@@ -1055,3 +1055,38 @@ export function readAppProject(dir = '.') {
   if (errors.length) throw errInvalidProject(errors);
   return project;
 }
+
+/**
+ * The `grouping:` rules an app.yaml declares, as a pull needs them.
+ *
+ * Best effort, like `readProjectGrouping`: a pull runs before anything is
+ * written and must not refuse because a project file is malformed — `jsn app
+ * build` reports that in full. A missing or unreadable app.yaml, or one with no
+ * `grouping`, returns `null` and the pull behaves exactly as it did before the
+ * key was honoured. The rules are validated by the same table, field and
+ * placement rules the reader applies, so anything returned here is a rule the
+ * project reader accepts.
+ */
+export function readAppYamlGrouping(dir = '.') {
+  let doc;
+  try {
+    doc = loadYaml(fs.readFileSync(path.join(path.resolve(dir), 'app.yaml'), 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(doc) || !isPlainObject(doc.grouping)) return null;
+  const rules = {};
+  for (const [parentTable, childrenMap] of Object.entries(doc.grouping)) {
+    if (!TABLE_NAME.test(parentTable) || !isPlainObject(childrenMap)) continue;
+    for (const [childTable, rule] of Object.entries(childrenMap)) {
+      if (!TABLE_NAME.test(childTable) || !isPlainObject(rule)) continue;
+      if (typeof rule.fk !== 'string' || !FIELD_NAME.test(rule.fk)) continue;
+      rules[parentTable] ??= {};
+      rules[parentTable][childTable] = {
+        fk: rule.fk,
+        placement: rule.placement === 'nested' ? 'nested' : 'standalone',
+      };
+    }
+  }
+  return Object.keys(rules).length ? rules : null;
+}

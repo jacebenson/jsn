@@ -60,12 +60,18 @@ function fakeInstance({ tables = {}, counts = {}, fail = {} } = {}) {
 
   const sdk = {
     calls,
+    tables,
     async listStrict(table, params) {
       const query = params.get('sysparm_query') || '';
       const display = params.get('sysparm_display_value');
-      calls.push({ method: 'listStrict', table, query, display });
+      // Paging is part of the wire contract: a mock that ignores `limit`/`offset`
+      // cannot tell a complete read from a truncated one.
+      const limit = Number(params.get('sysparm_limit') ?? 0) || 0;
+      const offset = Number(params.get('sysparm_offset') ?? 0) || 0;
+      calls.push({ method: 'listStrict', table, query, display, limit, offset });
       if (fail[table]) throw new Error(fail[table]);
-      const rows = (tables[table] || []).filter(record => matches(record, query));
+      const matched = (tables[table] || []).filter(record => matches(record, query));
+      const rows = matched.slice(offset, limit ? offset + limit : undefined);
       return rows.map((record) => {
         if (display !== 'all') return { ...record };
         const shaped = {};
@@ -1138,4 +1144,183 @@ test('jsn app pull leaves a tombstone whose row is gone alone, and exits 0', asy
   assert.ok(fs.existsSync(file));
   assert.deepEqual(fs.readFileSync(file), bytes, 'the tombstone is untouched');
   assert.doesNotMatch(app.reported.opts.summary, /NOT written/);
+});
+
+// ── the .js layout and its read guarantees (issue #1000) ─────────────────
+//
+// Four defects the reader, the writer and the pull shared: a layout read that
+// failed or truncated was written out as if complete, a reserved word became a
+// binding the reader could not parse, a const-only script include lost its
+// body, and `grouping:` in app.yaml was accepted and ignored.
+
+const SECTION = `${'0'.repeat(31)}1`;
+const TABLE_ID = `${'0'.repeat(31)}2`;
+const CASE_COLUMN = `${'0'.repeat(31)}3`;
+const CASE_OVERRIDE = `${'0'.repeat(31)}4`;
+const HUB = `${'0'.repeat(31)}5`;
+const ACTION_INPUT = `${'0'.repeat(31)}6`;
+const CONST_INCLUDE = `${'0'.repeat(31)}7`;
+
+/** A fake instance with an app row and exactly the tables a case names. */
+function instanceWith(tables) {
+  return fakeInstance({
+    tables: {
+      sys_app: [{ sys_id: APP, name: 'Demo App', scope: 'x_1_demo', version: '1.2.3' }],
+      sys_repo_config: [],
+      sys_db_object: [],
+      sys_dictionary: [],
+      sys_metadata: [],
+      ...tables,
+    },
+  });
+}
+
+test('a refused layout read refuses the pull and writes nothing', async (t) => {
+  const dir = tempDir(t, 'layout-refused');
+  const sdk = instanceWith({
+    sys_metadata: [
+      { sys_id: SECTION, sys_scope: APP, sys_class_name: 'sys_ui_section', sys_update_name: `sys_ui_section_${SECTION}`, sys_name: 'Reviews' },
+    ],
+    sys_ui_section: [{ sys_id: SECTION, caption: 'Reviews', table: 'incident', view: '' }],
+  });
+  const listStrict = sdk.listStrict.bind(sdk);
+  sdk.listStrict = async (table, params) => {
+    if (table === 'sys_ui_element') {
+      sdk.calls.push({ method: 'listStrict', table, query: params.get('sysparm_query') });
+      throw new Error('ACL restricted');
+    }
+    return listStrict(table, params);
+  };
+
+  await assert.rejects(
+    runPull(['pull', 'x_1_demo', '--dir', dir, '--json'], commandApp(sdk)),
+    (error) => {
+      assert.equal(error.code, 'layout_read_failed');
+      assert.match(error.message, /sys_ui_element/);
+      assert.match(error.hint, /--partial/);
+      return true;
+    },
+  );
+  assert.deepEqual(fs.readdirSync(dir), [], 'a refused layout writes nothing');
+});
+
+test('a layout read refused under --partial is reported, not silently empty', async (t) => {
+  const dir = tempDir(t, 'layout-partial');
+  const sdk = instanceWith({
+    sys_metadata: [
+      { sys_id: SECTION, sys_scope: APP, sys_class_name: 'sys_ui_section', sys_update_name: `sys_ui_section_${SECTION}`, sys_name: 'Reviews' },
+    ],
+    sys_ui_section: [{ sys_id: SECTION, caption: 'Reviews', table: 'incident', view: '' }],
+  });
+  const listStrict = sdk.listStrict.bind(sdk);
+  sdk.listStrict = async (table, params) => {
+    if (table === 'sys_ui_element') throw new Error('ACL restricted');
+    return listStrict(table, params);
+  };
+
+  const app = commandApp(sdk);
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--partial', '--json'], app);
+
+  assert.equal(app.reported.data.written_to_instance, false);
+  assert.match(app.reported.opts.summary, /layout rows not read \(1\)/);
+  assert.match(app.reported.opts.summary, /sys_ui_element for sys_ui_section/);
+});
+
+test('a layout past one page is read to the end, not truncated', async () => {
+  const elements = Array.from({ length: 1001 }, (_, index) => ({
+    sys_id: (0x1000 + index).toString(16).padStart(32, '0'),
+    sys_ui_section: SECTION,
+    element: `field_${index}`,
+    position: String(index),
+  }));
+  const sdk = instanceWith({
+    sys_metadata: [
+      { sys_id: SECTION, sys_scope: APP, sys_class_name: 'sys_ui_section', sys_update_name: `sys_ui_section_${SECTION}`, sys_name: 'Reviews' },
+    ],
+    sys_ui_section: [{ sys_id: SECTION, caption: 'Reviews', table: 'incident', view: '' }],
+    sys_ui_element: elements,
+  });
+
+  const model = await pullApplication(sdk, 'x_1_demo');
+  assert.equal(model.records.filter(record => record.table === 'sys_ui_element').length, 1001);
+
+  const pages = sdk.calls.filter(call => call.table === 'sys_ui_element').map(call => call.offset);
+  assert.deepEqual(pages, [0, 1000], 'the second page is read from the offset the first one stopped at');
+});
+
+test('a column named for a reserved word pulls and reads back', async (t) => {
+  const dir = tempDir(t, 'reserved-word');
+  const model = await pullApplication(instanceOf([
+    { table: 'sys_db_object', sys_id: TABLE_ID, fields: { name: 'incident' } },
+    { table: 'sys_dictionary', sys_id: CASE_COLUMN, fields: { name: 'incident', element: 'case', internal_type: 'string', column_label: 'Case' } },
+    { table: 'sys_dictionary_override', sys_id: CASE_OVERRIDE, fields: { name: 'incident', element: 'case', base_table: 'task' } },
+  ]), 'x_1_demo');
+
+  const plan = planProjectFiles(model, { backend: 'package' });
+  const text = plan.files.get('records/sys_db_object/incident.js');
+  assert.ok(text, `expected one grouped file, got ${[...plan.files.keys()].join(', ')}`);
+  assert.doesNotMatch(text, /const case =/, 'a reserved word is never a generated binding');
+  assert.match(text, /const sys_dictionary = /);
+
+  applyProjectPlan(dir, plan, { force: true });
+  const project = readAppProject(dir);
+  assert.equal(project.records.length, 1);
+  const column = project.records[0].children[0];
+  assert.equal(column.table, 'sys_dictionary');
+  assert.equal(column.fields.element, 'case');
+  assert.equal(column.children[0].table, 'sys_dictionary_override');
+});
+
+test('a script include whose whole body is one const pulls and reads back', async (t) => {
+  const dir = tempDir(t, 'const-body');
+  const body = "const EdgeConstants = { STATE: 'open', MAX: 5 };";
+  const sdk = instanceOf([
+    {
+      table: 'sys_script_include',
+      sys_id: CONST_INCLUDE,
+      fields: { name: 'EdgeConstants', active: 'true', access: 'package_private', script: body },
+    },
+  ]);
+  sdk.tables.sys_dictionary.push({ name: 'sys_script_include', element: 'script', internal_type: 'script_plain' });
+
+  const model = await pullApplication(sdk, 'x_1_demo');
+  const plan = planProjectFiles(model, { backend: 'package' });
+  assert.deepEqual([...plan.files.keys()], ['records/sys_script_include/EdgeConstants.js']);
+
+  applyProjectPlan(dir, plan, { force: true });
+  const project = readAppProject(dir);
+  assert.equal(project.records[0].code.script.text, body,
+    'the declaration is the script, not envelope metadata to be dropped');
+});
+
+test('an app.yaml grouping rule reaches the pull plan', async (t) => {
+  const dir = tempDir(t, 'grouping-rule');
+  // The action input names its parent in `u_model`; the built-in rule keys on
+  // `model`, so only the project's own rule can join these two records.
+  const rows = [
+    { table: 'sys_hub_action_type_definition', sys_id: HUB, fields: { name: 'Do the thing', active: 'true' } },
+    { table: 'sys_hub_action_input', sys_id: ACTION_INPUT, fields: { label: 'Input one', element: 'target', u_model: HUB } },
+  ];
+
+  const plain = planProjectFiles(await pullApplication(instanceOf(rows), 'x_1_demo'), { backend: 'package' });
+  assert.equal(plain.files.size, 2, 'no rule, no grouping');
+
+  fs.writeFileSync(path.join(dir, 'app.yaml'), appYamlText({
+    name: 'Demo App',
+    scope: 'x_1_demo',
+    sysId: APP,
+    version: '1.2.3',
+    backend: 'update-set',
+    grouping: { sys_hub_action_type_definition: { sys_hub_action_input: { fk: 'u_model', placement: 'nested' } } },
+  }));
+
+  const app = commandApp(instanceOf(rows));
+  await runPull(['pull', 'x_1_demo', '--dir', dir, '--json'], app);
+
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'records')), ['sys_hub_action_type_definition'],
+    'the child is written into its parent file');
+  const project = readAppProject(dir);
+  assert.equal(project.records.length, 1);
+  assert.equal(project.records[0].children.length, 1);
+  assert.equal(project.records[0].children[0].table, 'sys_hub_action_input');
 });

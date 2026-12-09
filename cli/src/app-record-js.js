@@ -384,6 +384,51 @@ function literalIdentifiers(tokens, open, close) {
   return names;
 }
 
+/**
+ * The declaration names the metadata's code fields claim.
+ *
+ * `script: EdgeConstants` and `code.<field>: EdgeConstants` name the record's
+ * body above `export default`; any other identifier there is data a const
+ * binding supplies. Read from the literal's tokens, before evaluation, because
+ * evaluation resolves a bound name to its value and the reference is lost — and
+ * a `script` field holding an object is a record the reader then refuses.
+ */
+function claimedCodeNames(tokens, open, close, source) {
+  const names = new Set();
+  let depth = 0;
+  let codeDepth = -1;
+  for (let index = open + 1; index < close; index += 1) {
+    const token = tokens[index];
+    if (token.type === 'punct') {
+      if (token.value === '{' || token.value === '[') depth += 1;
+      else if (token.value === '}' || token.value === ']') {
+        if (codeDepth >= 0 && depth === codeDepth) codeDepth = -1;
+        depth -= 1;
+      }
+      continue;
+    }
+    // A quoted key carries no `value`: its text is between the quotes.
+    const key = token.type === 'ident'
+      ? token.value
+      : (token.type === 'string' ? source.slice(token.start + 1, token.end - 1) : null);
+    if (key === null) continue;
+    const colon = tokens[index + 1];
+    if (!colon || colon.type !== 'punct' || colon.value !== ':') continue;
+    const value = tokens[index + 2];
+    const valueIsIdent = Boolean(value && value.type === 'ident');
+    if (depth === 0 && key === 'script' && valueIsIdent) {
+      names.add(value.value);
+      continue;
+    }
+    if (depth === 0 && key === 'code' && value && value.type === 'punct' && value.value === '{') {
+      codeDepth = depth + 1;
+      continue;
+    }
+    if (codeDepth >= 0 && depth === codeDepth && valueIsIdent) names.add(value.value);
+  }
+  return names;
+}
+
 /** One unique sentinel symbol per identifier, used only inside the vm. */
 function bindIdentifiers(names) {
   const bindings = new Map();
@@ -681,9 +726,16 @@ export function extractRecordSource(source) {
   const literal = source.slice(open.start, tokens[close].end);
   const bodyTokens = tokens.slice(0, found);
   const dataBindings = extractConstDataBindings(source, bodyTokens);
+  const claims = claimedCodeNames(tokens, found + 2, close, source);
   const bindings = bindIdentifiers(literalIdentifiers(tokens, found + 2, close));
   if (dataBindings) {
-    for (const [name, value] of dataBindings) bindings.set(name, value);
+    for (const [name, value] of dataBindings) {
+      // A claimed name is the record's script, not data the metadata consumes:
+      // substituting the value would turn `script: EdgeConstants` into an object
+      // literal the reader refuses, and drop the body that declaration is.
+      if (claims.has(name)) continue;
+      bindings.set(name, value);
+    }
   }
   const evaluated = evaluateMetadata(literal, bindings);
   if (!evaluated.ok) return evaluated;
@@ -691,5 +743,25 @@ export function extractRecordSource(source) {
   if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
     return { ok: false, error: 'the default export must be a plain object' };
   }
-  return { ok: true, metadata, body: dataBindings ? '' : body, literal };
+  // A body made only of `const` data is usually envelope plumbing: a grouped
+  // parent's child objects, referenced from `children`. It is the record's own
+  // script when a code field claims one of those declarations — a script include
+  // whose whole body is `const EdgeConstants = { … }` is written back exactly
+  // that way, and emptying it made the pull refuse its own output.
+  const claim = claimedDeclarationName(metadata);
+  const keepsBody = dataBindings === null || (claim !== null && dataBindings.has(claim));
+  return { ok: true, metadata, body: keepsBody ? body : '', literal };
+}
+
+/** The declaration a record's `script` or `code.<field>` names, if any. */
+function claimedDeclarationName(metadata) {
+  const script = recordSymbolName(metadata?.script);
+  if (script) return script;
+  const code = metadata?.code;
+  if (!code || typeof code !== 'object' || Array.isArray(code)) return null;
+  for (const value of Object.values(code)) {
+    const symbol = recordSymbolName(value);
+    if (symbol) return symbol;
+  }
+  return null;
 }
