@@ -1,5 +1,6 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, FIELD_PAIR_HELP, confirmDelete, lookaheadLimit, cutList, quoteShellArg, verifyWriteBack, reportNotPersisted } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, confirmDelete, lookaheadLimit, cutList, quoteShellArg, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
+import { writeZoneMeta } from '../records-engine.js';
 import { detailCount } from './_detail-count.js';
 import { enrichEssentialRecords } from '../essential-records.js';
 import { deferredFamilyDefinition } from '../command-families.js';
@@ -107,7 +108,8 @@ export function groupsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data for additional fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+            .epilogue(DATE_TIME_WRITE_HELP),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.name) recordData.name = argv.name;
@@ -123,6 +125,7 @@ export function groupsCmd(wrap) {
               breadcrumbs: [
                 { action: 'view', cmd: `jsn groups show ${quoteShellArg(getStringField(record, 'name'))}`, description: `View the new group` },
               ],
+              ...writeZoneMeta(recordData),
             });
           }),
         })
@@ -137,7 +140,8 @@ export function groupsCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+            .epilogue(DATE_TIME_WRITE_HELP),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             assertSafeExactMatch(id);
@@ -172,6 +176,7 @@ export function groupsCmd(wrap) {
               breadcrumbs: [
                 { action: 'view', cmd: `jsn groups show ${quoteShellArg(recordData.name ?? id)}`, description: `View the updated group` },
               ],
+              ...writeZoneMeta(recordData),
             });
           }),
         })

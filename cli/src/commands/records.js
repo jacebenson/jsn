@@ -1,7 +1,7 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch, withDateTimeWriteHelp } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings } from '../records-engine.js';
+import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings, writeZoneMeta } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { loadFieldCatalog } from '../why-checks.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
@@ -512,7 +512,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. It needs the admin role, a UI session, and --yes.'),
+            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. It needs the admin role, a UI session, and --yes.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const warnings = checkDerivedFields(argv.table, recordData);
@@ -535,7 +535,7 @@ export function recordsCmd(wrap) {
             const sysID = getStringField(record, 'sys_id');
             const mismatches = await verifyWriteBack(app, argv.table, sysID, recordData);
             reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: sysID });
-            app.ok(record, { summary: `Created record in ${argv.table}` });
+            app.ok(record, { summary: `Created record in ${argv.table}`, ...writeZoneMeta(recordData) });
           }),
         })
         .command({
@@ -553,7 +553,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends only the supplied fields through the XML import, which merges them into the existing record, so those fields land. It needs the admin role, a UI session, and --yes.'),
+            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends only the supplied fields through the XML import, which merges them into the existing record, so those fields land. It needs the admin role, a UI session, and --yes.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const warnings = checkDerivedFields(argv.table, recordData);
@@ -577,7 +577,7 @@ export function recordsCmd(wrap) {
             invalidateAfterMutation(app, argv.table);
             const mismatches = await verifyWriteBack(app, argv.table, unwrapSysId(resolved), recordData);
             reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: unwrapSysId(resolved) });
-            app.ok(record, { summary: `Updated record in ${argv.table}` });
+            app.ok(record, { summary: `Updated record in ${argv.table}`, ...writeZoneMeta(recordData) });
           }),
         })
         .command({
@@ -848,7 +848,7 @@ export function recordsCmd(wrap) {
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation (with --execute)' })
-            .epilogue('--execute lists every match in sys_id order before the first write, updates each one, then reads back up to 5 updated records (journal fields such as work_notes are not compared). Any failed write, or a field the read-back shows was not persisted, exits nonzero.'),
+            .epilogue(withDateTimeWriteHelp('--execute lists every match in sys_id order before the first write, updates each one, then reads back up to 5 updated records (journal fields such as work_notes are not compared). Any failed write, or a field the read-back shows was not persisted, exits nonzero.')),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             if (['set', 'data-file', 'data-stdin'].filter(name => argv[name]).length > 1) throw errUsage('Supply only one of --set, --data-file or --data-stdin. No records updated.');
@@ -875,7 +875,7 @@ export function recordsCmd(wrap) {
                 dry_run: true,
                 sample,
                 context: { instance_url: app.getEffectiveInstance() },
-              }, { summary: `Dry run: ${count} record(s) in ${argv.table} would be updated` });
+              }, { summary: `Dry run: ${count} record(s) in ${argv.table} would be updated`, ...writeZoneMeta(set) });
               return;
             }
 
@@ -925,7 +925,7 @@ export function recordsCmd(wrap) {
               verified,
               context: { instance_url: app.getEffectiveInstance() },
             }, { summary: verified ? `Updated ${updated.length} of ${count} matching record(s) in ${argv.table}; read back ${readBack.length} with every field persisted`
-              : `Bulk update incomplete or unverified: ${updated.length} updated, ${failures.length} failed of ${count} in ${argv.table}; read-back of ${readBack.length} found ${mismatches.length} field(s) not persisted or unreadable` });
+              : `Bulk update incomplete or unverified: ${updated.length} updated, ${failures.length} failed of ${count} in ${argv.table}; read-back of ${readBack.length} found ${mismatches.length} field(s) not persisted or unreadable`, ...writeZoneMeta(set) });
             if (!verified) process.exitCode = 1;
           }),
         })

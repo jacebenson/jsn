@@ -587,7 +587,10 @@ commands accept explicit `--display-values raw|display|both`; omitted preserves
 existing reference representation. No engine operation spawns another CLI.
 List commands warn when date-time display values are not UTC (`zoneWarnings`);
 the offset comes from the raw value beside each display value, so it costs no
-request. `--since` on `logs list`, `events list`, `events backlog`, `email queue`,
+request. Write commands say the matching rule in their epilogue
+(`DATE_TIME_WRITE_HELP` in `helpers.js`) and warn when the payload itself holds a
+`YYYY-MM-DD HH:MM[:SS]` value (`writeZoneWarnings` beside `zoneWarnings`); the
+request is unchanged, since converting there would need the user's zone and DST. `--since` on `logs list`, `events list`, `events backlog`, `email queue`,
 `records deleted`, `records history` and `flows executions` (and its `--until`)
 goes through `timeClause` in `src/time-window.js`: `30m`, `2h` and `7d` count
 back exactly (`RELATIVEGE`, or `RELATIVELE` for `--until`; days as `dayofweek`,

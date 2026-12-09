@@ -3,8 +3,8 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic command builder for CRUD operations on a ServiceNow table
 // Used by incidents, changes, requests, tasks, and most dev subcommands
 
-import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP, verifyWriteBack, reportNotPersisted } from '../helpers.js';
-import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, verifyWriteBack, reportNotPersisted } from '../helpers.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneMeta } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
@@ -185,7 +185,8 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             .option('data', { type: 'string', describe: 'JSON data for additional fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+            .epilogue(DATE_TIME_WRITE_HELP),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.description) recordData.short_description = argv.description;
@@ -207,6 +208,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
               breadcrumbs: [
                 { action: 'view', cmd: `jsn ${alias} show ${getStringField(record, 'number')}`, description: `View the new ${displayName}` },
               ],
+              ...writeZoneMeta(recordData),
             });
           }),
         })
@@ -217,7 +219,8 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+            .epilogue(DATE_TIME_WRITE_HELP),
           handler: wrap(async (argv, app) => {
             const number = argv.number;
             const priority = opts.priorityLookup ? argv.priority : undefined;
@@ -237,6 +240,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
               breadcrumbs: [
                 { action: 'view', cmd: `jsn ${alias} show ${number}`, description: `View the updated ${displayName}` },
               ],
+              ...writeZoneMeta(recordData),
             });
           }),
         })

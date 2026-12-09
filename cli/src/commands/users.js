@@ -1,5 +1,6 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, quoteShellArg, buildRerunCommand, confirmDelete, verifyWriteBack, reportNotPersisted } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, quoteShellArg, buildRerunCommand, confirmDelete, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
+import { writeZoneMeta } from '../records-engine.js';
 import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
@@ -148,7 +149,8 @@ export function usersCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data for additional fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+            .epilogue(DATE_TIME_WRITE_HELP),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv, { required: false });
             if (argv.username) recordData.user_name = argv.username;
@@ -165,6 +167,7 @@ export function usersCmd(wrap) {
               breadcrumbs: [
                 { action: 'view', cmd: `jsn users show ${getStringField(record, 'user_name')}`, description: `View the new user` },
               ],
+              ...writeZoneMeta(recordData),
             });
           }),
         })
@@ -175,7 +178,8 @@ export function usersCmd(wrap) {
             .option('data', { type: 'string', describe: 'JSON data to update' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
-            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP }),
+            .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+            .epilogue(DATE_TIME_WRITE_HELP),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const recordData = buildRecordPayload(argv);
@@ -187,6 +191,7 @@ export function usersCmd(wrap) {
               breadcrumbs: [
                 { action: 'view', cmd: `jsn users show ${id}`, description: `View the updated user` },
               ],
+              ...writeZoneMeta(recordData),
             });
           }),
         })
