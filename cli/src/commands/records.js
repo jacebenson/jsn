@@ -785,7 +785,7 @@ export function recordsCmd(wrap) {
           command: 'aggregate',
           describe: 'Run ServiceNow Stats API aggregation with optional grouping',
           discoveryTasks: [{
-            phrases: ['count records', 'record count', 'how many records match a query', 'count records matching a query', 'glideaggregate count'],
+            phrases: ['count records', 'record count', 'how many records', 'glideaggregate count'],
             args: [], description: 'Count records matching a query, or sum, average, min or max a field, optionally per group; the Stats API does what GlideAggregate does in a script',
           }],
           builder: (y) => y
