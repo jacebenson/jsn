@@ -313,6 +313,16 @@ test('common plural work-note and application/capture-context paraphrases retain
   for (const query of ['do not write work notes', 'current application scope unicorn']) assert.deepEqual(ranked(cli, query), []);
 });
 
+test('counting searches lead with records aggregate, the Stats API form of GlideAggregate', () => {
+  for (const query of ['count', 'count records', 'how many records match a query', 'GlideAggregate', 'glide aggregate count']) {
+    const { data } = JSON.parse(run('find', query, '--json'));
+    assert.equal(data.results?.[0]?.invocation, 'jsn records aggregate --table <table>', query);
+  }
+  for (const query of ['group', 'field']) {
+    assert.notEqual(JSON.parse(run('find', query, '--json')).data.results?.[0]?.invocation, 'jsn records aggregate --table <table>', query);
+  }
+});
+
 test('stale example values and unavailable hidden required inputs never produce suggestions', () => {
   const cli = yargs().command({ command: 'analyze', describe: 'Analysis',
     examples: [
