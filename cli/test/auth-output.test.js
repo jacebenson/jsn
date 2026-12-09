@@ -87,27 +87,17 @@ export const AUTH_STATUS_FIXTURE = {
   ],
 };
 
-export const AUTH_STATUS_STYLED_GOLDEN = `4 profiles
+export const AUTH_STATUS_STYLED_GOLDEN = `4 profiles (* = selected)
 
-PROFILE          AUTH             CREDENTIALS  CONNECTION   ACCESS      DELETES    COUNTS
-dev * (default)  OAuth            Available    Verified     Read-only   No prompt  On
-prod             Browser session  Missing      Failed       Read/write  Confirm    Off
-Profile 3        Not configured   Available    Not checked  Read/write  Confirm    On
-Profile 4        Not configured   Available    Not checked  Read/write  Confirm    On
-
-* selected profile
-
-Profile protections (ACCESS / DELETES):
-  Read-only: blocks mutation commands, including writes, deletes and raw REST even with GET.
-  Read/write: permits profile operations, subject to each command's guards.
-  Confirm: guarded deletes require confirmation; --force bypasses this prompt, not read-only.
-  No prompt: profile skips standard delete confirmation; command-specific safeguards still apply.
-ACCESS is a JSN profile setting, not ServiceNow ACL authorization.
-CREDENTIALS describes local availability; only CONNECTION Verified confirms the status probe succeeded.
+PROFILE          AUTH            STATUS    ACCESS
+dev * (default)  OAuth           Verified  AI:Read
+prod             Browser         Failed    AI:eXecute
+Profile 3        Not configured  Saved     AI:eXecute
+Profile 4        Not configured  Saved     AI:eXecute
 
 prod: jsn auth login --profile prod
 
-Show users and instance URLs: jsn auth status --details
+Show users, URLs, and profile settings: jsn auth status --details
 `;
 
 describe('auth status reports credential storage mode', () => {
@@ -117,10 +107,9 @@ describe('auth status reports credential storage mode', () => {
       { name: 'pdi', authenticated: true, auth_source: 'file', diagnostics: { auth_method: 'basic', auth_source: 'file', state: 'available' } },
       { name: 'prod', authenticated: true, auth_source: 'keyring', diagnostics: { auth_method: 'oauth', auth_source: 'keyring', state: 'available' } },
     ] }, '2 profiles');
-    assert.match(out, /Credential storage:/);
-    assert.match(out, /pdi: portable plaintext file/);
+    assert.match(out, /pdi: plaintext file/);
     assert.match(out, /jsn auth login --profile/);
-    assert.doesNotMatch(out, /prod: portable plaintext file/);
+    assert.doesNotMatch(out, /prod: plaintext file/);
   });
 
   it('says nothing when every profile uses the OS credential store', async () => {

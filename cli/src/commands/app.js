@@ -594,6 +594,7 @@ export function appCmd(wrap) {
           .option('backend', { type: 'string', describe: 'Backend for a new app.yaml (default: the existing app.yaml backend, else update-set)' })
           .option('force', { type: 'boolean', describe: 'Replace local edits and remove records the application no longer has' })
           .option('partial', { type: 'boolean', describe: 'Write what is readable when some records cannot be read' })
+          .option('allow-mixed', { type: 'boolean', describe: 'Allow pulling an application linked to source control that also has captured update versions' })
           .option('dry-run', { type: 'boolean', describe: 'Report what would be written without touching the project' })
           .epilogue('Read-only on the instance: every request is a GET, and only the local project is written.\n'
             + 'The inventory is the application\'s sys_metadata rows; each record is read from its own table, with\n'
@@ -611,7 +612,10 @@ export function appCmd(wrap) {
           const dir = path.resolve(argv.dir ?? '.');
           const dryRun = argv['dry-run'] === true;
 
-          const model = await pullApplication(app.sdk, identifier, { allowPartial: argv.partial === true });
+          const model = await pullApplication(app.sdk, identifier, {
+            allowPartial: argv.partial === true,
+            allowMixed: argv['allow-mixed'] === true,
+          });
           const backend = argv.backend || existingBackend(dir) || 'update-set';
           // Two things are read before anything is written. A tombstone is this
           // project's committed delete intent for one identity, so the row the

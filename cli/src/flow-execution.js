@@ -92,7 +92,7 @@ function describeStep({ action, step, instances }) {
 export function formatFlowExecution(data) {
   const { execution: run, version, step_data: stepData, failed_steps: failed, log } = data;
   const kind = (run.type || 'flow').toLowerCase();
-  const lines = [`${run.name} (${kind}): ${run.state_label}`, `Started ${run.started} UTC${run.run_time ? `, run time ${run.run_time} s` : ''}${run.source_table ? `, from ${run.source_table} ${run.source_display || run.source_record || ''}`.trimEnd() : ''}${run.is_test_run ? ' (test run)' : ''}`];
+  const lines = [`${run.name} (${kind}): ${run.state_label}`, `Started ${run.started} UTC${run.run_time ? `, run time ${run.run_time / 1000} s` : ''}${run.source_table ? `, from ${run.source_table} ${run.source_display || run.source_record || ''}`.trimEnd() : ''}${run.is_test_run ? ' (test run)' : ''}`];
   if (run.error_message) lines.push(`Error: ${stripHtml(run.error_message)}`);
   lines.push(version.is_latest === null
     ? `Version: snapshot ${version.snapshot || 'not recorded'}; ${version.definition ? `the ${kind} definition is not readable` : 'the run has no definition reference'}, so whether it has changed since is unknown.`

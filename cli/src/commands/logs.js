@@ -1,37 +1,16 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 
 import { formatRecordForDisplay, interactiveList, getStringField, quoteShellArg, lookaheadLimit, cutList } from '../helpers.js';
-import { CodeNetwork, errUsage } from '../errors.js';
+import { CodeNetwork } from '../errors.js';
 import { createLogFollower } from '../log-follow.js';
 import { zoneWarnings } from '../records-engine.js';
+import { timeClause } from '../time-window.js';
 
 // syslog.level stores these numbers; the names are its choice labels.
 const LOG_LEVELS = { trace: -2, debug: -1, information: 0, warning: 1, error: 2, fatal: 3 };
-// RELATIVE queries spell days dayofweek; @day@ matches no row.
-const SINCE_UNITS = { m: 'minute', h: 'hour', d: 'dayofweek' };
-const ABSOLUTE_SINCE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$/;
-
-export function logSinceClause(since) {
-  if (since === undefined || since === null) return '';
-  const raw = String(since).trim();
-  if (!raw) throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
-  const relative = /^(\d+)([mhd])$/i.exec(raw);
-  if (relative) {
-    const amount = Number(relative[1]);
-    if (!Number.isSafeInteger(amount) || amount < 1) {
-      throw errUsage('--since relative windows must be a positive integer followed by m, h, or d (e.g. 30m, 2h, 7d).');
-    }
-    const unit = SINCE_UNITS[relative[2].toLowerCase()];
-    return `sys_created_onRELATIVEGE@${unit}@ago@${amount}`;
-  }
-  if (ABSOLUTE_SINCE_RE.test(raw)) {
-    return `sys_created_on>=${raw.replace('T', ' ')}`;
-  }
-  throw errUsage('--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS").');
-}
 
 export function buildLogsQuery({ since, query } = {}) {
-  const clause = logSinceClause(since);
+  const clause = timeClause(since);
   const trimmed = String(query || '').trim();
   if (!clause) return trimmed;
   if (!trimmed) return clause;

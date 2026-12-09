@@ -18,38 +18,65 @@ function syncSession(app) {
 // instance. (Not in the daily-check skip-list: legacy behavior checks for
 // updates here.)
 
+function formatAiAccessCell(level, useColor) {
+  const specs = {
+    'AI:0': { before: 'AI:Zer', key: '0', after: '', color: '\x1b[1;90m' },
+    'AI:R': { before: 'AI:', key: 'R', after: 'ead', color: '\x1b[1;32m' },
+    'AI:W': { before: 'AI:', key: 'W', after: 'rite', color: '\x1b[1;33m' },
+    'AI:X': { before: 'AI:e', key: 'X', after: 'ecute', color: '\x1b[1;31m' },
+  };
+  const spec = specs[level] || specs['AI:X'];
+  const plain = `${spec.before}${spec.key}${spec.after}`;
+  if (!useColor) return { plain, styled: plain };
+  return { plain, styled: `${spec.before}${spec.color}${spec.key}\x1b[0m${spec.after}` };
+}
+
 /** Render a compact status table; identity fields require explicit details. */
 export function renderAuthStatus(result, summary, { details = false } = {}) {
   const profiles = Array.isArray(result.profiles) ? result.profiles : [];
   if (!profiles.length) return 'No profiles configured.\nRun: jsn auth login <instance> --browser\n';
-  const methods = { oauth: 'OAuth', basic: 'Basic', gck: 'Browser session' };
+  const methods = { oauth: 'OAuth', basic: 'Basic', gck: 'Browser' };
   const states = { available: 'Available', missing: 'Missing', expired: 'Expired', refreshable: 'Refresh required', malformed: 'Invalid',
     blocked: 'Storage blocked', unavailable: 'Storage unavailable' };
-  const headings = ['PROFILE', 'AUTH', 'CREDENTIALS', 'CONNECTION', 'ACCESS', 'DELETES', 'COUNTS'];
-  if (details) headings.push('USER', 'INSTANCE');
+  const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
+  const headings = details
+    ? ['PROFILE', 'AUTH', 'CREDENTIALS', 'CONNECTION', 'ACCESS', 'DELETES', 'COUNTS', 'USER', 'INSTANCE']
+    : ['PROFILE', 'AUTH', 'STATUS', 'ACCESS'];
   const notes = [];
   const rows = profiles.map((profile, index) => {
     const diagnostics = profile.diagnostics || {};
     const probe = diagnostics.probe || {};
     const label = profile.name || `Profile ${index + 1}`;
+    const credState = states[diagnostics.state] || (profile.authenticated ? 'Available' : 'Missing');
     const connection = profile.verified === true ? 'Verified'
       : probe.code === 'account_mismatch' ? 'User mismatch'
       : profile.verified === false ? 'Failed'
       : probe.code === 'storage_blocked' ? 'Not attempted' : 'Not checked';
-    const row = [
-      `${label}${profile.active ? ' *' : ''}${profile.default ? ' (default)' : ''}`,
-      methods[diagnostics.auth_method] || 'Not configured',
-      states[diagnostics.state] || (profile.authenticated ? 'Available' : 'Missing'),
-      connection,
-      profile.read_only === true ? 'Read-only' : 'Read/write',
-      profile.skip_confirmations === true ? 'No prompt' : 'Confirm',
-      profile.include_counts === false ? 'Off' : 'On',
-    ];
-    if (details) {
-      const user = profile.username || profile.verified_as || 'Not recorded';
-      row.push(`${user}${profile.verified_as && profile.verified_as !== user ? ` (session: ${profile.verified_as})` : ''}`, profile.instance || 'Not configured');
-    }
-    if (profile.verified !== true && probe.message) notes.push(`${label}: ${probe.message}`);
+    const compactStatus = profile.verified === true ? 'Verified'
+      : probe.code === 'account_mismatch' ? 'User mismatch'
+      : profile.verified === false ? 'Failed'
+      : diagnostics.state && diagnostics.state !== 'available' ? credState
+      : profile.authenticated ? 'Saved' : 'Missing';
+    const accessLevel = normalizeAiAccess(profile.ai_access) || (profile.read_only === true ? 'AI:R' : 'AI:X');
+    const access = formatAiAccessCell(accessLevel, useColor);
+    const nameCell = `${label}${profile.active ? ' *' : ''}${profile.default ? ' (default)' : ''}`;
+    const authCell = methods[diagnostics.auth_method] || 'Not configured';
+    const row = details
+      ? [
+        nameCell,
+        authCell,
+        credState,
+        connection,
+        access,
+        profile.skip_confirmations === true ? 'No prompt' : 'Confirm',
+        profile.include_counts === false ? 'Off' : 'On',
+        (() => {
+          const user = profile.username || profile.verified_as || 'Not recorded';
+          return `${user}${profile.verified_as && profile.verified_as !== user ? ` (session: ${profile.verified_as})` : ''}`;
+        })(),
+        profile.instance || 'Not configured',
+      ]
+      : [nameCell, authCell, compactStatus, access];
     if (profile.storage) {
       const status = profile.storage.status === 'blocked' ? 'storage blocked' : 'storage unavailable';
       // JSON keeps the fixed `<name>` placeholder; human output shows the
@@ -57,39 +84,51 @@ export function renderAuthStatus(result, summary, { details = false } = {}) {
       const recovery = profile.name ? profile.storage.recovery.replaceAll('<name>', profile.name) : profile.storage.recovery;
       notes.push(`${label}: credentials ${status} (${profile.storage.classification}). ${recovery}`);
     } else if (profile.name && profile.verified !== true) {
+      if (details && probe.message) notes.push(`${label}: ${probe.message}`);
       const command = `jsn auth ${diagnostics.state === 'refreshable' ? 'refresh' : 'login'} --profile ${quoteShellArg(profile.name)}`;
       const hint = ['missing', 'expired', 'refreshable', 'malformed'].includes(diagnostics.state)
         || ['unauthorized', 'invalid_browser_session', 'refresh_failed', 'account_mismatch'].includes(probe.code)
         ? command : probe.hint;
       if (hint) notes.push(`${label}: ${hint}`);
+      else if (!details && probe.message) notes.push(`${label}: ${probe.message}`);
     }
     return row;
   });
-  const widths = headings.map((heading, column) => Math.max(heading.length, ...rows.map(row => row[column].length)));
-  const formatRow = row => row.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd();
-  const lines = [summary || `${profiles.length} profiles`, '', formatRow(headings), ...rows.map(formatRow)];
-  if (profiles.some(profile => profile.active)) lines.push('', '* selected profile');
-  lines.push('', 'Profile protections (ACCESS / DELETES):');
-  if (profiles.some(profile => profile.read_only === true)) lines.push('  Read-only: blocks mutation commands, including writes, deletes and raw REST even with GET.');
-  if (profiles.some(profile => profile.read_only !== true)) lines.push('  Read/write: permits profile operations, subject to each command\'s guards.');
-  if (profiles.some(profile => profile.skip_confirmations !== true)) lines.push('  Confirm: guarded deletes require confirmation; --force bypasses this prompt, not read-only.');
-  if (profiles.some(profile => profile.skip_confirmations === true)) lines.push('  No prompt: profile skips standard delete confirmation; command-specific safeguards still apply.');
-  // Storage mode is a standing property of a profile, so it belongs in status
-  // rather than in a warning repeated on every command that reads credentials.
+  const plainText = cell => (typeof cell === 'string' ? cell : cell.plain);
+  const styledText = cell => (typeof cell === 'string' ? cell : cell.styled);
+  const widths = headings.map((heading, column) => Math.max(heading.length, ...rows.map(row => plainText(row[column]).length)));
+  const formatRow = row => row.map((cell, column) => {
+    const pad = Math.max(0, widths[column] - plainText(cell).length);
+    return styledText(cell) + ' '.repeat(pad);
+  }).join('  ').trimEnd();
+  const header = `${summary || `${profiles.length} profiles`}${profiles.some(profile => profile.active) ? ' (* = selected)' : ''}`;
+  const lines = [header, '', formatRow(headings), ...rows.map(formatRow)];
   const plaintextProfiles = profiles.filter(profile => profile.auth_source === 'file' || profile.diagnostics?.auth_source === 'file');
-  if (plaintextProfiles.length) {
-    lines.push('', 'Credential storage:');
+  if (details) {
+    lines.push('', 'Profile protections (ACCESS / DELETES):');
+    if (profiles.some(profile => profile.read_only === true)) lines.push('  AI:R / Read-only: blocks mutation commands, including writes, deletes and raw REST even with GET.');
+    if (profiles.some(profile => profile.read_only !== true)) lines.push('  AI:W / AI:X: permits profile operations, subject to each command\'s guards.');
+    if (profiles.some(profile => profile.skip_confirmations !== true)) lines.push('  Confirm: guarded deletes require confirmation; --force bypasses this prompt, not read-only.');
+    if (profiles.some(profile => profile.skip_confirmations === true)) lines.push('  No prompt: profile skips standard delete confirmation; command-specific safeguards still apply.');
+    if (plaintextProfiles.length) {
+      lines.push('', 'Credential storage:');
+      for (const profile of plaintextProfiles) {
+        const label = profile.name || 'profile';
+        lines.push(`  ${label}: portable plaintext file; backups and copies can expose it.`
+          + ` Move it to the OS credential store: jsn auth login --profile ${quoteShellArg(label)}`);
+      }
+    }
+    lines.push('ACCESS is a JSN profile setting, not ServiceNow ACL authorization.',
+      'CREDENTIALS describes local availability; only CONNECTION Verified confirms the status probe succeeded.');
+  } else {
     for (const profile of plaintextProfiles) {
       const label = profile.name || 'profile';
-      lines.push(`  ${label}: portable plaintext file; backups and copies can expose it.`
-        + ` Move it to the OS credential store: jsn auth login --profile ${quoteShellArg(label)}`);
+      notes.push(`${label}: plaintext file — move to OS keyring: jsn auth login --profile ${quoteShellArg(label)}`);
     }
   }
-  lines.push('ACCESS is a JSN profile setting, not ServiceNow ACL authorization.',
-    'CREDENTIALS describes local availability; only CONNECTION Verified confirms the status probe succeeded.');
   if (profiles.some(profile => profile.diagnostics?.probe?.code === 'not_requested')) lines.push('', 'Connection not checked (--local).');
   if (notes.length) lines.push('', ...notes);
-  if (!details) lines.push('', 'Show users and instance URLs: jsn auth status --details');
+  if (!details) lines.push('', 'Show users, URLs, and profile settings: jsn auth status --details');
   return lines.join('\n') + '\n';
 }
 
@@ -218,10 +257,19 @@ export function validateLoginSelectors(argv = {}, targetProfile = null) {
 
 export async function loginUsingBrowser(app, instance, argv = {}, username) {
   if (argv.browserUrl) return app.auth.loginWithBrowser(instance, { browserUrl: argv.browserUrl }, username);
-  const { chooseBrowser } = await import('../browser-launch.js');
-  const browser = await chooseBrowser({ browserName: argv.browserName, interactive: canUsePicker(app, argv) });
+  const interactive = canUsePicker(app, argv);
+  const { chooseBrowser, chooseBrowserProfile } = await import('../browser-launch.js');
+  const browser = await chooseBrowser({ browserName: argv.browserName, interactive });
+  const browserProfile = typeof chooseBrowserProfile === 'function'
+    ? await chooseBrowserProfile({
+      interactive,
+      defaultName: argv.name || argv.profile || 'default',
+    })
+    : null;
   return app.auth.loginWithBrowser(instance, {
-    launch: true, browser,
+    launch: true,
+    browser,
+    ...(browserProfile ? { profileDir: browserProfile.directory, profileName: browserProfile.name } : {}),
     onProgress: message => process.stderr.write(`${message}\n`),
   }, username);
 }
@@ -455,6 +503,16 @@ export async function modifyProfile(app, argv = {}) {
     const updated = await configureProfileOptions(base, argv);
     if (aiLevel) updated.ai_access = aiLevel;
     if (argv.reauth !== undefined) updated.reauth = argv.reauth;
+    const aiRank = { 'AI:0': 0, 'AI:R': 1, 'AI:W': 2, 'AI:X': 3 };
+    const currentAi = normalizeAiAccess(profile.ai_access);
+    const looseningAi = Boolean(aiLevel && currentAi && aiRank[aiLevel] > aiRank[currentAi]);
+    const looseningReadOnly = profile.read_only === true && updated.read_only !== true;
+    if ((looseningAi || looseningReadOnly) && !process.stdin.isTTY) {
+      throw errUsageHint(
+        'Loosening profile access (--ai-access or --no-read-only) requires an interactive terminal.',
+        'Ask a person to run this command in an interactive terminal.',
+      );
+    }
     app.config.profiles[name] = updated;
     await saveConfig(app.config);
     app.ok({ profile: name, read_only: updated.read_only === true, confirm_deletes: updated.skip_confirmations !== true, include_counts: updated.include_counts !== false,
@@ -864,6 +922,29 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
   saveConfig(app.config, { approvedProfile: profileName, approveDefault: setDefault });
   syncSession(app);
 
+  // A saved default session domain is applied here, after the credential is
+  // stored, and read back before the command reports success. Only a browser
+  // session can switch the server-side domain; every other method is reported
+  // instead of being described as if it switched anything.
+  const savedSettings = app.config.profiles[profileName];
+  let defaultSessionDomain = { status: 'none' };
+  if (savedSettings.session_domain) {
+    try {
+      const { applyDefaultSessionDomain } = await import('./domains.js');
+      const sdk = app.getSDKForProfile
+        ? app.getSDKForProfile(instanceURL, {
+          profileName, profile: savedSettings, authMethod: savedSettings.auth_method, username: savedSettings.username,
+        })
+        : app.sdk;
+      defaultSessionDomain = await applyDefaultSessionDomain({ sdk }, {
+        profile: savedSettings, authMethod: savedSettings.auth_method,
+      });
+    } catch (error) {
+      error.message = `${error.message} The credential was stored; run "jsn domains default-clear" to log in without a default session domain.`;
+      throw error;
+    }
+  }
+
   const result = {
     authenticated: true,
     instance: instanceURL,
@@ -871,9 +952,16 @@ Find your instance URL in your browser's address bar when logged into ServiceNow
     profile: profileName,
     default: setDefault || undefined,
   };
-  const summary = username
+  if (defaultSessionDomain?.status !== 'none') result.session_domain = defaultSessionDomain;
+  let summary = username
     ? `✓ Authenticated to ${instanceURL} as ${username} (profile: ${profileName})`
     : `✓ Authenticated to ${instanceURL} (profile: ${profileName})`;
+  if (defaultSessionDomain.status === 'applied') {
+    const current = defaultSessionDomain.session_domain;
+    summary += `\nSession domain: ${current.displayValue || current.value}`;
+  } else if (defaultSessionDomain.status === 'unsupported') {
+    summary += `\n${defaultSessionDomain.message}`;
+  }
   const settings = app.config.profiles[profileName];
   const breadcrumbs = !targetProfile ? [
     {
@@ -1224,11 +1312,28 @@ Examples:
     await saveConfig(app.config);
   }
 
+  // A saved default session domain is applied by browser-session
+  // reauthentication (loginProfile). An OAuth token refresh cannot switch the
+  // server session, so report that instead of implying it did.
+  const refreshedProfile = app.config.profiles?.[audienceName] || targetProfile;
+  const sessionDomain = refreshedProfile?.session_domain
+    ? {
+      status: 'unsupported',
+      domain: refreshedProfile.session_domain,
+      message: `Default session domain ${refreshedProfile.session_domain} was not applied: a token refresh does not switch the server-side session domain. Reauthenticate with a browser-session profile to apply it.`,
+    }
+    : undefined;
+
   app.ok({
     refreshed: true,
     instance: instanceURL,
     expires_at: refreshed.expires_at,
-  }, { summary: `✓ Token refreshed for ${instanceURL}` });
+    ...(sessionDomain ? { session_domain: sessionDomain } : {}),
+  }, {
+    summary: sessionDomain
+      ? `✓ Token refreshed for ${instanceURL}\n${sessionDomain.message}`
+      : `✓ Token refreshed for ${instanceURL}`,
+  });
 }
 
 export async function switchProfile(argv, app) {

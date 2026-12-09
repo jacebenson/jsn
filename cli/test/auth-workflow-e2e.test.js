@@ -79,10 +79,14 @@ it('Basic and OAuth CLI workflows preserve credentials, settings, defaults, PKCE
     assert.equal(config.profiles.basic.skip_confirmations, false);
 
     const before = requests.length;
-    const settings = ['auth', 'modify', 'basic', '--no-read-only', '--confirm-deletes', '--no-include-counts', '--json'];
+    const refused = await run(['auth', 'modify', 'basic', '--no-read-only', '--json'], 2);
+    assert.equal(refused.code, 'usage_error');
+    const settings = ['auth', 'modify', 'basic', '--read-only', '--no-confirm-deletes', '--include-counts', '--json'];
     await run(settings); const first = (await readConfig()).profiles.basic;
     await run(settings); assert.deepEqual((await readConfig()).profiles.basic, first);
-    assert.equal(first.read_only, false);
+    assert.equal(first.read_only, true);
+    assert.equal(first.skip_confirmations, true);
+    assert.equal(first.include_counts, true);
     assert.equal(requests.length, before);
     const missing = await run(['auth', 'modify', 'basic', '--json'], 2);
     assert.equal(missing.code, 'usage_error');

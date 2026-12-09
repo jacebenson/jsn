@@ -1,4 +1,5 @@
 import { collectCapabilities, declareCapabilities, queryTable } from '../capabilities.js';
+import { describeExtensions } from '../extensions.js';
 
 declareCapabilities('find', { noInstance: true, skipDailyChecks: true });
 
@@ -18,6 +19,15 @@ export function discoverCommands(registry, { query = '', table = '' } = {}) {
 
 const normalize = text => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, ' ').trim();
 const filler = new Set(['a', 'an', 'the', 'my', 'is', 'are', 'what', 'which', 'show', 'me', 'please', 'for', 'of', 'to']);
+function stem(word) {
+  if (word.length < 4) return word;
+  if (word.endsWith('ies') && word.length > 4) return `${word.slice(0, -3)}y`;
+  if (word.endsWith('ing') && word.length > 5) return word.slice(0, -3);
+  if (word.endsWith('ed') && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith('es') && word.length > 4) return word.slice(0, -2);
+  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
 const quote = value => /^[a-zA-Z0-9_./:<>=-]+$/.test(value) && !value.includes('=<') ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
 // Task/example args are argv tokens owned by that action, never shell code.
@@ -90,11 +100,48 @@ function indexedEntries(entries) {
   return indexed;
 }
 
-export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 } = {}) {
+export function rankedDiscoveries(registry, { query = '', table = '', limit = 5, extensions = [] } = {}) {
   const normalized = normalize(query);
   const words = normalized.split(' ').filter(word => word && !filler.has(word));
-  const matches = normalizedText => words.length > 0 && words.every(word => normalizedText.includes(word));
-  const candidates = [];
+  const stemmed = words.map(stem);
+  const runPass = (matcher) => {
+    const out = [];
+    for (const item of kept) {
+      const { entry } = item;
+      const add = (score, suffix, description, match) => {
+        const args = invocationArgs(entry, suffix);
+        if (!args) return;
+        const invocation = `jsn ${args.map(quote).join(' ')}`;
+        out.push({ score, invocation, args, description, help: entry.help, match,
+          required: [...new Set(args.flatMap(arg => arg.match(/<[^>]+>/g) || []))],
+        });
+      };
+      if (!normalized) {
+        if (entry.path.length === 1) add(1, [], entry.description, 'group');
+        continue;
+      }
+      for (const { task, phrases } of item.tasks) {
+        const exact = phrases.some(phrase => phrase === normalized);
+        if (exact || phrases.some(matcher)) add(exact ? 400 : outright.has(item) ? 380 : 350, task.args || [], task.description, 'task');
+      }
+      for (const { example, text } of item.examples) {
+        if (matcher(text)) {
+          add(275, example.args || [], example.description, 'example');
+        }
+      }
+      for (const { option, text } of item.options) {
+        if (matcher(text)) {
+          add(250, [`--${option.token || option.name}`, ...(option.type && option.type !== 'boolean' ? [`<${option.name}>`] : [])],
+            option.describe || option.description || entry.description, 'option');
+        }
+      }
+      if (outright.has(item)) add(375, [], entry.description, 'action');
+      else if (matcher(item.actionText)) {
+        add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
+      } else if (matcher(item.groupText)) add(50, [], entry.description, 'group');
+    }
+    return out;
+  };
   const items = indexedEntries(registry.entries), caps = collectCapabilities();
   // Without search words, --table also finds the families that declare it as a table they query.
   const declared = new Set(normalized ? [] : items.filter(({ entry }) => queryTable(caps.get(entry.path[0]) || {}, { _: entry.path }) === table).map(({ entry }) => entry.path[0]));
@@ -105,39 +152,28 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   const named = kept.filter(({ pathWords, ownNames }) => said.every(word => pathWords.has(word))
     && ownNames.some(name => name.every(token => said.includes(token))));
   const outright = new Set(named.length <= limit && named.some(({ entry }) => entry.path.length > 1) ? named : []);
-  for (const item of kept) {
-    const { entry } = item;
-    const add = (score, suffix, description, match) => {
-      const args = invocationArgs(entry, suffix);
-      if (!args) return;
-      const invocation = `jsn ${args.map(quote).join(' ')}`;
-      candidates.push({ score, invocation, args, description, help: entry.help, match,
-        required: [...new Set(args.flatMap(arg => arg.match(/<[^>]+>/g) || []))],
-      });
-    };
-    if (!normalized) {
-      if (entry.path.length === 1) add(1, [], entry.description, 'group');
-      continue;
+  const matches = text => words.length > 0 && words.every(word => text.includes(word));
+  let candidates = runPass(matches);
+  if (candidates.length === 0 && words.some((word, i) => stemmed[i] !== word)) {
+    candidates = runPass(text => words.length > 0 && words.every((word, i) => text.includes(word) || text.includes(stemmed[i])));
+  }
+  // Extensions on PATH rank one point under the built-in tier each match mirrors, so a built-in wins every tie.
+  for (const { name, describe } of normalized && !table ? extensions : []) {
+    const keywords = describe?.keywords || [], nameWords = normalize(name).split(' ');
+    const exact = keywords.some(keyword => normalize(keyword) === normalized);
+    const outright = said.every(word => nameWords.includes(word)) && nameWords.every(word => said.includes(word));
+    const base = normalize(`${name} ${describe?.describe || ''} ${keywords.join(' ')}`);
+    // A name-only row matches on the name alone, never on the words of its stand-in description.
+    const rows = describe?.commands.length ? describe.commands
+      : [{ invocation: `jsn ${name}`, description: describe?.describe || `jsn-${name} on PATH; it gave no --jsn-describe answer`, bare: !describe }];
+    for (const { invocation, description, bare } of rows) {
+      const own = bare ? '' : normalize(`${invocation} ${description}`);
+      if (!exact && !outright && !matches(`${base} ${own}`)) continue;
+      const args = invocation.split(/\s+/).slice(1);
+      // A row that matches on its own words leads the rows matched only through the extension's keywords or describe.
+      candidates.push({ score: (exact ? 399 : outright ? 374 : 199) - (matches(own) ? 0 : 1), invocation, args, description, help: `jsn ${name} --help`, match: 'extension',
+        required: [...new Set(args.flatMap(arg => arg.match(/<[^>]+>/g) || []))], source: 'extension' });
     }
-    for (const { task, phrases } of item.tasks) {
-      const exact = phrases.some(phrase => phrase === normalized);
-      if (exact || phrases.some(matches)) add(exact ? 400 : outright.has(item) ? 380 : 350, task.args || [], task.description, 'task');
-    }
-    for (const { example, text } of item.examples) {
-      if (matches(text)) {
-        add(275, example.args || [], example.description, 'example');
-      }
-    }
-    for (const { option, text } of item.options) {
-      if (matches(text)) {
-        add(250, [`--${option.token || option.name}`, ...(option.type && option.type !== 'boolean' ? [`<${option.name}>`] : [])],
-          option.describe || option.description || entry.description, 'option');
-      }
-    }
-    if (outright.has(item)) add(375, [], entry.description, 'action');
-    else if (matches(item.actionText)) {
-      add(entry.parent ? 100 : 200, [], entry.description, entry.parent ? 'group' : 'action');
-    } else if (matches(item.groupText)) add(50, [], entry.description, 'group');
   }
   // Equal scores go to the command whose registration matched in more places.
   const places = new Map();
@@ -153,7 +189,7 @@ export function rankedDiscoveries(registry, { query = '', table = '', limit = 5 
   return [...first, ...later].slice(0, limit).map(({ score: _score, ...result }) => result);
 }
 
-export function discoverCmd(wrap, getRegistry) {
+export function discoverCmd(wrap, getRegistry, isBuiltIn = () => false) {
   return {
     command: 'find [query..]',
     aliases: ['which', 'command'],
@@ -171,6 +207,7 @@ export function discoverCmd(wrap, getRegistry) {
         '  Raw endpoints when needed: jsn rest --help',
         'Generic records supports any accessible table; specialized commands provide configured defaults and table-specific behavior.',
         'Ranked suggestions use local task phrases, action/option help and registered examples; exact task phrases rank first, then an action named outright, with stable ties and at most 5 results, one per command before any repeats.',
+        'Extensions: a jsn-<name> program on PATH may answer --jsn-describe with one JSON line ({name, describe, keywords, commands: [{invocation, description}]}); search words also run against it (2 s limit, cached by path and modification time), one step below built-in commands, and its results carry source: "extension".',
         'Suggestions never run commands. Replace every <placeholder> before use; discovery does not infer record IDs or authorize writes.',
         'Compatibility: data.commands retains legacy unranked group matching unchanged. Additive data.results contains ranked action suggestions.',
         'Use --json --get data.results for ranked suggestions, or --json --get data.commands for legacy matches.',
@@ -179,11 +216,13 @@ export function discoverCmd(wrap, getRegistry) {
       const registry = getRegistry(argv);
       const search = { query: Array.isArray(argv.query) ? argv.query.join(' ') : argv.query, table: argv.table };
       const commands = discoverCommands(registry, search);
-      const results = rankedDiscoveries(registry, search);
+      // Extensions run only for a search with words, never for a bare or --table find.
+      const extensions = normalize(search.query || '') && !argv.table ? await describeExtensions({ isBuiltIn }) : [];
+      const results = rankedDiscoveries(registry, { ...search, extensions });
       const lines = results.flatMap(result => [
         result.invocation,
         `  ${result.description}`,
-        `  Help: ${result.help}${result.required.length ? `; required: ${result.required.join(', ')}` : ''}`,
+        `  Help: ${result.help}${result.required.length ? `; required: ${result.required.join(', ')}` : ''}${result.source ? `; ${result.source} on PATH` : ''}`,
       ]);
       // Exact-table discovery keeps its existing configured-view details.
       if (argv.table) lines.push(...commands.flatMap(command => [

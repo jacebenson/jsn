@@ -7,8 +7,9 @@ import yargs, { hideBin } from './cli-adapter.js';
 import process from 'node:process';
 import path from 'node:path';
 import fs from 'node:fs';
-import { loadConfig, globalConfigDir, createConfig } from './config.js';
-import { App } from './app.js';
+import { loadConfig, globalConfigDir, globalConfigPath, localConfigPath, createConfig } from './config.js';
+import { App, resolveFormat } from './app.js';
+import { FORMATS } from './output.js';
 import { resolveSession, applySession } from './session.js';
 import { renderHelp, renderTips } from './help.js';
 import { isMutationCommand, refreshMutationCommands } from './mutations.js';
@@ -21,12 +22,12 @@ import { guardExit, exitWithError, writeError, AppError, CodeUsage, errUsageHint
 import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
 import { resolveHttpTimeout } from './http-timeout.js';
-import { dispatchExtension } from './extensions.js';
+import { dispatchExtension, listExtensionsOnPath } from './extensions.js';
 
 // Command modules. Families register through command-families.js and load
 // their implementation on path resolution; only the modules cli.js itself uses
 // at build time (discover, version, skill) are imported eagerly.
-import { discoverCmd } from './commands/discover.js';
+import { discoverCmd } from './commands/find.js';
 
 
 import { versionCmd } from './commands/version.js';
@@ -154,6 +155,8 @@ export function buildCLI() {
     cfg = createConfig();
   }
   const app = new App(cfg);
+  // A bad default is reported, not refused: stdout keeps the auto format a --json caller expects.
+  if (cfg.format && !resolveFormat(cfg.format)) process.stderr.write(`Warning: ${cfg.sources.format === 'env' ? 'SERVICENOW_FORMAT' : `"format" in ${cfg.sources.format === 'local' ? localConfigPath() : globalConfigPath()}`} is ${JSON.stringify(cfg.format)}, which is not an output format; using auto. Use one of ${FORMATS.join(', ')}.\n`);
 
   const cliInstance = yargs(hideBin(process.argv))
     .scriptName('jsn')
@@ -207,7 +210,7 @@ export function buildCLI() {
       format: {
         type: 'string',
         description: 'Output format: auto, json, markdown, styled, quiet, csv, tsv',
-        choices: ['auto', 'json', 'markdown', 'styled', 'quiet', 'csv', 'tsv'],
+        choices: FORMATS,
       },
       json: {
         type: 'boolean',
@@ -304,6 +307,33 @@ export function buildCLI() {
         if (!cmd || (noInstanceCommands().has(cmd) && !isMutationCommand(argv))) {
           return;
         }
+        if (app.session?.aiAccess === 'AI:0' && !process.stdin.isTTY) {
+          guardExit(argv, {
+            code: 'ai_access_denied',
+            message: `Profile "${app.session.profileName}" is set to AI:0 (human-only). Non-interactive access is blocked.`,
+            hint: 'Run this command in an interactive terminal, or ask a person to change the profile AI access level.',
+          });
+        }
+        const execCmd = (argv._[0] || '').toString();
+        const execSub = (argv._[1] || '').toString();
+        const execSubcommands = {
+          atf: ['run', 'run-suite'],
+          app: ['deploy'],
+          fixscripts: ['run'],
+          midservers: ['execute'],
+          scan: ['run'],
+          flows: ['test'],
+          actions: ['test'],
+        };
+        const isExecuteCmd = ['eval', 'rest', 'graphql'].includes(execCmd)
+          || Boolean(execSubcommands[execCmd]?.includes(execSub));
+        if (app.session?.aiAccess === 'AI:W' && isExecuteCmd) {
+          guardExit(argv, {
+            code: 'ai_access_denied',
+            message: `Profile "${app.session.profileName}" is set to AI:W (write-only). Execution commands require AI:X.`,
+            hint: `Ask a person to upgrade this profile to AI:X in an interactive terminal:\n  jsn auth modify --profile ${app.session.profileName} --ai-access AI:X`,
+          });
+        }
         if (isMutationCommand(argv)) {
           try {
             app.requireInstance();
@@ -313,21 +343,12 @@ export function buildCLI() {
             // raw stack trace).
             guardExit(argv, { code: err.code || 'usage', message: err.message, hint: err.hint });
           }
-          if (app.session?.readOnly === true) {
+          const isDomainSwitch = cmd === 'domains' && ['set', 'session-set', 'session-reset'].includes(execSub);
+          if (app.session?.readOnly === true && !isDomainSwitch) {
             guardExit(argv, {
               code: 'read_only',
               message: `Profile "${app.session.profileName}" is read-only. Mutations are blocked.`,
               hint: 'Switch to a write-enabled profile first:\n  jsn auth switch <name>',
-            });
-          }
-          const execCmd = (argv._[0] || '').toString();
-          const execSub = (argv._[1] || '').toString();
-          const isExecuteCmd = ['eval', 'rest', 'graphql'].includes(execCmd) || (execCmd === 'atf' && execSub === 'run') || (execCmd === 'app' && execSub === 'deploy');
-          if (app.session?.aiAccess === 'AI:W' && isExecuteCmd) {
-            guardExit(argv, {
-              code: 'ai_access_denied',
-              message: `Profile "${app.session.profileName}" is set to AI:W (write-only). Execution commands require AI:X.`,
-              hint: `Upgrade this profile to AI:X to allow execution:\n  jsn auth modify --profile ${app.session.profileName} --ai-access AI:X`,
             });
           }
           // Workflow preferences gate known JSN operations after the
@@ -552,7 +573,7 @@ export function buildCLI() {
     .command(deferredFamily('upgrade', wrap))
     .command(deferredFamily('document', wrap))
     .command(deferredFamily('tower', wrap))
-    .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv)))
+    .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv), isBuiltIn))
     .demandCommand(1, 'You must specify a command')
     .onUnknownCommand(({ command, args, globalOptions }) => dispatchExtension({
       command,
@@ -652,7 +673,7 @@ export function buildCLI() {
         if (!welcome) {
           const registry = visibleCommandRegistry(
             cliInstance.commandRegistry({ summaries: true, shallow: true }), config, formatArgv);
-          process.stdout.write(renderHelp(config, registry, { full: formatArgv?.allCommands === true }) + '\n');
+          process.stdout.write(renderHelp(config, registry, { full: formatArgv?.allCommands === true, extensions: extensionNames() }) + '\n');
         }
         return;
       }
@@ -662,7 +683,9 @@ export function buildCLI() {
       // error envelope on stdout when the caller is in JSON mode. Previously
       // this wrote raw prose to stderr and exited 1, so the exit code and the
       // output shape depended on which layer rejected the command.
-      if (requestedFormat) app.output.setFormat(requestedFormat);
+      // --get answers in JSON unless a format flag was typed, as the format middleware does once a command parses.
+      if (formatArgv?.get && (!requestedFormat || requestedFormat === 'auto')) app.output.setFormat('json');
+      else if (requestedFormat) app.output.setFormat(requestedFormat);
       let hint;
       try {
         const path = cliInstance._findPath(raw).path.map((n) => n.name).join(' ');
@@ -673,6 +696,10 @@ export function buildCLI() {
       exitWithError(new AppError(CodeUsage, msg, hint), { app });
     });
 
+  // Dispatch reaches a jsn-<name> only when no built-in command or alias takes the name.
+  function isBuiltIn(name) { return Boolean(cliInstance._lookup(cliInstance.root.children, name)); }
+  function extensionNames() { return listExtensionsOnPath().map((ext) => ext.name).filter((name) => !isBuiltIn(name)); }
+
   cliInstance.rootHelpRenderer = () => {
     const options = cliInstance.parseGlobalOptions(process.argv.slice(2));
     // With a corrupt config the only way to reach root help is the bypass above,
@@ -680,7 +707,7 @@ export function buildCLI() {
     const config = configError ? app.config : loadConfig(options);
     const registry = visibleCommandRegistry(
       cliInstance.commandRegistry({ summaries: true, shallow: true }), config, options);
-    return renderHelp(config, registry, { full: options?.allCommands === true });
+    return renderHelp(config, registry, { full: options?.allCommands === true, extensions: extensionNames() });
   };
 
   // The capability registry is fully populated now that every command

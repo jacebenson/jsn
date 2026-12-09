@@ -36,7 +36,7 @@ export const SET_FIELD_ORDER = Object.freeze([
 ]);
 export const MEMBER_FIELD_ORDER = Object.freeze([
   'sys_id', 'name', 'category', 'action', 'application', 'remote_update_set',
-  'target_name', 'payload',
+  'target_name', 'type', 'payload',
 ]);
 
 const HEX = /^[a-f0-9]{32}$/;
@@ -111,8 +111,13 @@ export function buildRecordPayload(record) {
  */
 function recordPayloadElements(record) {
   const table = record.table;
+  const openAttrs = ['action="INSERT_OR_UPDATE"'];
+  if (table === 'sys_dictionary' && record.fields?.name) {
+    openAttrs.push(`element="${escapeXmlAttribute(record.fields.element ?? '')}"`);
+    openAttrs.push(`table="${escapeXmlAttribute(record.fields.name)}"`);
+  }
   const parts = [
-    `<${table} action="INSERT_OR_UPDATE">`,
+    `<${table} ${openAttrs.join(' ')}>`,
     `<sys_id>${escapeXmlText(record.sys_id)}</sys_id>`,
   ];
   for (const [name, value] of Object.entries(record.fields)) {
@@ -230,25 +235,45 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   // keeps its id and stays idempotent on re-import. Tombstones are part of it:
   // a project that gained a delete must not reuse a set id the target already
   // holds, or the import answers "already loaded" and the delete never lands.
-  const fingerprint = contentFingerprint(project.records, tombstones);
+  const installRecords = projectInstallRecords(project);
+  const fingerprint = contentFingerprint(installRecords, tombstones);
   const setSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'retrieved', fingerprint);
   const remoteSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'source', fingerprint);
   const used = new Set([setSysId]);
+
+  const updateMemberName = (row) => {
+    if (row.table === 'sys_dictionary' && row.fields?.name) {
+      return `sys_dictionary_${row.fields.name}_${row.fields.element || 'null'}`;
+    }
+    if (row.table === 'sys_documentation' && row.fields?.name) {
+      return `sys_documentation_${row.fields.name}_${row.fields.element || ''}_${row.fields.language || 'en'}`;
+    }
+    return `${row.table}_${row.sys_id}`;
+  };
+
+  const updateMemberType = (table) => {
+    if (table === 'sys_db_object') return 'Table';
+    if (table === 'sys_dictionary') return 'Dictionary';
+    return '';
+  };
 
   const memberOf = (row, action, payload) => {
     // Member ids carry the export identity too: a renamed app changes the set
     // ids, and members seeded only by record identity would already exist.
     const memberId = uniqueSysId(`jsn-app-member:${fingerprint}:${row.table}:${row.sys_id}`, used);
     used.add(memberId);
+    const updateName = updateMemberName(row);
+    const updateType = updateMemberType(row.table);
     return {
       fields: {
         sys_id: memberId,
-        name: `${row.table}_${row.sys_id}`,
+        name: updateName,
         category: 'customer',
         action,
         application,
         remote_update_set: setSysId,
-        target_name: `${row.table}_${row.sys_id}`,
+        target_name: updateName,
+        ...(updateType ? { type: updateType } : {}),
         payload,
       },
     };

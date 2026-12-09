@@ -23,6 +23,11 @@ const QUEUE_TABLE = 'ecc_queue';
 const LIST_FIELDS = ['sys_id', 'name', 'status', 'host_name', 'ip_address', 'version', 'validated', 'last_heartbeat', 'sys_updated_on'];
 const DEFAULT_TIMEOUT = 120000;
 const DEFAULT_INTERVAL = 2000;
+// The name a Discovery instance showed, and the name the platform's own RESTECCResponse reads.
+const ATTACHED_ANSWER = ['ecc_queue.xml', 'payload'];
+// shortcut: an answer is held in memory and printed whole, so a larger one is refused with a download hint; raise it if real answers need more.
+const ATTACHMENT_MARKER = /^(?:<\?xml[^>]*\?>\s*)?<see_attachment\s*\/>$/i;
+const MAX_ATTACHED_ANSWER_BYTES = 10 * 1024 * 1024;
 
 
 
@@ -75,10 +80,31 @@ function probeOutcome(response) {
   const processing = queueValue(response.error_string) || (queueValue(response.state) === 'error' ? 'ECC Queue state is error' : '');
   const attribute = decodeXml(payload.match(/<results?\b[^>]*\serror="([^"]+)"/i)?.[1]);
   const answered = payload.match(/<result\b[^>]*>([\s\S]*?)<\/result>/i)?.[1].trim();
-  const attached = /<see_attachment\s*\/>/i.test(payload);
-  const failure = attribute || (answered || attached ? '' : processing);
-  const unread = !payload ? 'its answer has no payload' : attached ? 'its result is in an attachment on the ECC input, which JSN does not read' : '';
+  const failure = attribute || (answered ? '' : processing);
+  const unread = !payload ? 'its answer has no payload' : '';
   return { failure, unread, processing };
+}
+
+// A MID stores a large answer as an attachment on the input row and leaves <see_attachment/> as the payload.
+async function readAttachedAnswer(sdk, inputSysId, hint, skipSensor) {
+  const params = new URLSearchParams({ sysparm_query: `table_name=${QUEUE_TABLE}^table_sys_id=${inputSysId}^file_nameIN${ATTACHED_ANSWER}`, sysparm_limit: '1' });
+  const reply = await sdk.request(`${sdk.baseURL}/api/now/attachment?${params}`, { method: 'GET' });
+  if (!Array.isArray(reply?.result)) throw new AppError('malformed_response', `ServiceNow returned no attachment list for ECC input ${inputSysId}`, hint);
+  const [attachment] = reply.result;
+  // Discovery sensors delete an input's attachments once they have processed it.
+  if (!attachment) throw new AppError('midserver_result_unread', `The MID Server's answer is in an attachment, but ECC input ${inputSysId} has no ${ATTACHED_ANSWER.join(' or ')} attachment this user can read`, [hint, !skipSensor && 'Sensors may have processed the answer and deleted its attachment. A run with --skip-sensor keeps the next answer, and queues the probe again.'].filter(Boolean).join('\n'));
+  const id = getStringField(attachment, 'sys_id'), name = getStringField(attachment, 'file_name');
+  if (!/^[0-9a-f]{32}$/.test(id) || getStringField(attachment, 'table_sys_id') !== inputSysId || !ATTACHED_ANSWER.includes(name)) {
+    throw new AppError('malformed_response', `ServiceNow returned another record's attachment for ECC input ${inputSysId}`, hint);
+  }
+  const tooLarge = () => new AppError('midserver_result_too_large', `The MID Server's answer is a ${name} attachment over the ${MAX_ATTACHED_ANSWER_BYTES}-byte limit`, `Save it with: jsn attachments download ${id} --out ${name}`);
+  if (Number(getStringField(attachment, 'size_bytes')) > MAX_ATTACHED_ANSWER_BYTES) throw tooLarge();
+  const bytes = await sdk.getAttachment(id, { maxBytes: MAX_ATTACHED_ANSWER_BYTES });
+  if (bytes.length > MAX_ATTACHED_ANSWER_BYTES) throw tooLarge();
+  const text = bytes.toString('utf8');
+  // A cut-off file would otherwise parse as an empty answer.
+  if (!/<result\b[^>]*>[\s\S]*?<\/result>|<results?\b[^>]*\serror="/i.test(text)) throw new AppError('malformed_response', `The ${name} attachment on ECC input ${inputSysId} holds no complete <result> element`, hint);
+  return text;
 }
 
 async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
@@ -87,7 +113,7 @@ async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
     const params = new URLSearchParams({
       sysparm_query: `sys_id=${outputSysId}^NQresponse_to=${outputSysId}^queue=input`,
       sysparm_limit: '2',
-      sysparm_display_value: 'all',
+      sysparm_display_value: 'false',
       sysparm_fields: 'sys_id,state,error_string,payload,name,topic,queue,agent,created_on,processed',
     });
     const records = await sdk.list(QUEUE_TABLE, params);
@@ -995,6 +1021,7 @@ export function midserversCmd(wrap) {
           .option('source', { type: 'string', describe: 'Probe target (ECC Queue source), usually an IP address' })
           .option('param', { type: 'string', array: true, describe: 'Probe parameter as name=value, or name=@file (@@ for a literal @); repeatable' })
           .option('skip-sensor', { type: 'boolean', default: false, describe: 'Test the probe without its sensors: send skip_sensor=true so they do not process the result' })
+          .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload in the text view, not only its stdout or size; --json always carries it' })
           .option('timeout', { type: 'number', default: DEFAULT_TIMEOUT, describe: 'Response timeout in milliseconds' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' }),
         handler: wrap(async (argv, app) => {
@@ -1041,13 +1068,16 @@ export function midserversCmd(wrap) {
           });
           const outputSysId = unwrapSysId(output);
           if (!outputSysId) throw new Error('ServiceNow did not return the ECC Queue sys_id for the command');
-          const response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval));
-          const payload = queueValue(response.payload);
-          const result = parseCommandResult(payload);
+          let response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval));
           const responseSysId = unwrapSysId(response);
           const responseURL = responseSysId
             ? new URL(`/ecc_queue.do?sys_id=${encodeURIComponent(responseSysId)}`, app.getEffectiveInstance()).href
             : '';
+          if (ATTACHMENT_MARKER.test(queueValue(response.payload).trim())) {
+            response = { ...response, payload: await readAttachedAnswer(app.sdk, responseSysId, responseURL && `ECC input: ${responseURL}`, argv.skipSensor) };
+          }
+          const payload = queueValue(response.payload);
+          const result = parseCommandResult(payload);
           const { failure, unread, processing } = probeOutcome(response);
           if (failure) {
             throw new AppError('midserver_probe_failed', [`MID Server ${topic} probe failed: ${failure}`, result.stdout, result.stderr].filter(Boolean).join('\n'),
@@ -1055,22 +1085,27 @@ export function midserversCmd(wrap) {
           }
           if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
           const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${getStringField(record, 'name')}'`;
-          const lines = [summary, '', result.stdout || (topic === 'Command' ? '(no stdout)' : payload)];
+          const lines = [summary, '', argv.full ? payload : result.stdout || (topic === 'Command' ? '(no stdout)' : `Payload: ${Buffer.byteLength(payload)} bytes, not shown; --full prints it, --json --out <file> saves it`)];
           if (processing) lines.push('', `Instance could not process the result: ${processing}${argv.skipSensor ? '' : ' (--skip-sensor keeps sensors off it)'}`);
           if (argv.skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
           if (result.stderr) lines.push('', 'stderr:', result.stderr);
           if (responseURL) lines.push('', `ECC input: ${responseURL}`);
-          app.ok({
+          const data = {
             mid_server: getStringField(record, 'name'),
-            command,
             topic,
             source: argv.source || '',
-            skip_sensor: argv.skipSensor === true,
-            processing_error: processing,
-            output: { sys_id: outputSysId, ...output },
-            response: { ...response, ...result, url: responseURL },
-            _formatted: `${lines.join('\n')}\n`,
-          }, { summary });
+            output_sys_id: outputSysId,
+            input_sys_id: responseSysId,
+            state: queueValue(response.state),
+            error: processing,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            payload,
+            url: responseURL,
+          };
+          // The text view stays out of the JSON envelope.
+          Object.defineProperty(data, '_formatted', { value: `${lines.join('\n')}\n`, enumerable: false });
+          app.ok(data, { summary });
         }),
       }),
     handler: () => {

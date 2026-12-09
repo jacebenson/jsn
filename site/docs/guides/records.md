@@ -33,6 +33,10 @@ jsn records create --table incident -f short_description="VPN down" -f urgency=2
 # Update a record
 jsn records update --table incident --sys-id 0123456789abcdef0123456789abcdef -f state=2
 
+# Edit a large field, such as a script, in a file: save it, edit it, then send it back
+jsn records get --table sys_script_include --sys-id 0123456789abcdef0123456789abcdef --field script --out script.js
+jsn records update --table sys_script_include --sys-id 0123456789abcdef0123456789abcdef -f script=@script.js --expect-scope global --expect-update-set "My Feature"
+
 # Delete a record (asks first; with no terminal, refuses until your user approves --force).
 # On a group membership or direct role row, the refusal names groupmembers remove or userroles remove, which preview first.
 jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --force

@@ -214,6 +214,7 @@ test('a committed tombstone keeps its row out of the plan, and its file untouche
 
   assert.equal(readProjectTombstones(dir).size, 1, 'the deletion is read as intent');
   const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'), {
+    format: 'json',
     tombstones: readProjectTombstones(dir),
   });
 
@@ -257,6 +258,7 @@ test('an unrelated record in the same table still pulls beside a tombstone', asy
   const dir = tempDir(t, 'tombstone-sibling');
   const { file, bytes } = tombstoneProject(t, dir);
   const plan = planProjectFiles(await pullApplication(instanceWithUnrelatedInclude(), 'x_1_demo'), {
+    format: 'json',
     tombstones: readProjectTombstones(dir),
   });
 
@@ -401,6 +403,16 @@ test('a source-controlled application with captured updates is refused (KB071542
   });
 });
 
+test('a source-controlled application with captured updates pulls when --allow-mixed is explicit', async () => {
+  const sdk = instance({
+    tables: { sys_repo_config: [{ sys_app: APP, sys_id: '1'.repeat(32), url: 'https://git.example/repo', current_branch: 'main' }] },
+    counts: { sys_update_version: 12 },
+  });
+  const model = await pullApplication(sdk, 'x_1_demo', { allowMixed: true });
+  assert.equal(model.app.scope, 'x_1_demo');
+  assert.equal(model.records.length, 2);
+});
+
 test('an unreadable record blocks the pull unless --partial is explicit', async () => {
   const sdk = instance({ fail: { sys_script_include: 'ACL restricted' } });
   await assert.rejects(pullApplication(sdk, 'x_1_demo'), (error) => {
@@ -420,8 +432,8 @@ test('an unreadable record blocks the pull unless --partial is explicit', async 
 test('the plan is deterministic, with stable slugs and code paths', async () => {
   const sdk = instance();
   const model = await pullApplication(sdk, 'x_1_demo');
-  const first = planProjectFiles(model, { backend: 'package' });
-  const second = planProjectFiles(model, { backend: 'package' });
+  const first = planProjectFiles(model, { backend: 'package', format: 'json' });
+  const second = planProjectFiles(model, { backend: 'package', format: 'json' });
 
   assert.deepEqual([...first.files.keys()].sort(), [
     'code/sys_script_include/DemoUtils.script.js',
@@ -450,7 +462,7 @@ test('two records with the same display name get distinct files, by identity', (
       { sys_id: 'f'.repeat(32), table: 'sys_ui_section', fields: { name: 'room' }, code: {} },
     ],
   };
-  const plan = planProjectFiles(model);
+  const plan = planProjectFiles(model, { format: 'json' });
   const locations = [...plan.files.keys()].filter(location => location.startsWith('records/')).sort();
   assert.deepEqual(locations, [
     `records/sys_ui_section/room-${'f'.repeat(8)}.json`,
@@ -466,7 +478,7 @@ test('a name that differs only by case is still one file on a case-insensitive d
       { sys_id: 'f'.repeat(32), table: 'sys_ui_section', fields: { name: 'room' }, code: {} },
     ],
   };
-  const plan = planProjectFiles(model);
+  const plan = planProjectFiles(model, { format: 'json' });
   const locations = [...plan.files.keys()].filter(location => location.startsWith('records/')).sort();
   assert.equal(locations.length, 2);
   assert.equal(new Set(locations.map(location => location.toLowerCase())).size, 2,
@@ -479,7 +491,7 @@ test('a fresh plan writes the project, and the second apply writes nothing', asy
   const dir = tempDir(t, 'apply');
   const sdk = instance();
   const model = await pullApplication(sdk, 'x_1_demo');
-  const plan = planProjectFiles(model);
+  const plan = planProjectFiles(model, { format: 'json' });
 
   const first = applyProjectPlan(dir, plan);
   assert.deepEqual(first.written.sort(), [
@@ -505,7 +517,7 @@ test('a local edit blocks the pull by name, and --force replaces it', async (t) 
   const dir = tempDir(t, 'local-edit');
   const sdk = instance();
   const model = await pullApplication(sdk, 'x_1_demo');
-  const plan = planProjectFiles(model);
+  const plan = planProjectFiles(model, { format: 'json' });
   applyProjectPlan(dir, plan);
 
   const edited = path.join(dir, 'code/sys_script_include/DemoUtils.script.js');
@@ -541,7 +553,7 @@ test('a dry run reports the plan and writes nothing', async (t) => {
   const plan = planProjectFiles(await pullApplication(sdk, 'x_1_demo'));
 
   const applied = applyProjectPlan(dir, plan, { dryRun: true });
-  assert.equal(applied.written.length, 4);
+  assert.equal(applied.written.length, 3);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
@@ -706,7 +718,7 @@ function writeRecord(root, table, slug, record) {
 async function pullInto(root, rows) {
   const model = await pullApplication(instanceOf(rows), 'x_1_demo');
   const grouping = readProjectGrouping(root);
-  return { model, grouping, plan: planProjectFiles(model, { backend: 'package', grouping }) };
+  return { model, grouping, plan: planProjectFiles(model, { backend: 'package', grouping, format: 'json' }) };
 }
 
 function snapshotProject(root) {
@@ -753,11 +765,11 @@ test('a pull into a project with no grouping stays one file per record', async (
   const { plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'true')]);
 
   assert.deepEqual([...plan.files.keys()].sort(), [
-    `records/sys_ui_policy/${POLICY}.json`,
+    'records/sys_ui_policy/Demo-policy.json',
     `records/sys_ui_policy_action/${ACTION_A}.json`,
   ], 'nothing on disk claims the action, so it is its own file');
   assert.deepEqual(plan.grouping, { grouped: [], dropped: [], ungrouped: [] });
-  const parent = JSON.parse(plan.files.get(`records/sys_ui_policy/${POLICY}.json`));
+  const parent = JSON.parse(plan.files.get('records/sys_ui_policy/Demo-policy.json'));
   assert.equal(Object.hasOwn(parent, 'children'), false, 'the pull does not invent a grouping');
 });
 
@@ -893,7 +905,7 @@ test('a live record named like a tombstone does not take the tombstone path', as
   ]), 'x_1_demo');
   const tombstones = readProjectTombstones(dir);
   const grouping = readProjectGrouping(dir);
-  const plan = planProjectFiles(model, { backend: 'package', tombstones, grouping });
+  const plan = planProjectFiles(model, { backend: 'package', tombstones, grouping, format: 'json' });
 
   assert.equal(plan.files.has('records/sys_script_include/DemoUtils.deleted.json'), false,
     'the tombstone path is never a plan destination');
@@ -927,7 +939,7 @@ test('a generated code path never overwrites an authored one', async (t) => {
     { table: 'sys_script_include', sys_id: SECOND, fields: { name: 'DemoUtils', script: '// generated' } },
   ]), 'x_1_demo');
   const grouping = readProjectGrouping(dir);
-  const plan = planProjectFiles(model, { backend: 'package', grouping });
+  const plan = planProjectFiles(model, { backend: 'package', grouping, format: 'json' });
 
   assert.equal(plan.files.has(authored), false, 'the authored path is not rewritten');
   assert.equal(fs.readFileSync(path.join(dir, authored), 'utf8'), '// authored by the helper record\n');
@@ -1005,14 +1017,13 @@ test('jsn app pull downloads the application and writes only local files', async
   assert.equal(data.app, 'Demo App');
   assert.equal(data.scope, 'x_1_demo');
   assert.equal(data.records.total, 2);
-  assert.equal(data.code_files, 1);
+  assert.equal(data.code_files, 0);
   assert.equal(data.written_to_instance, false);
   assert.equal(data.dry_run, false);
   assert.deepEqual(data.written.sort(), [
     'app.yaml',
-    'code/sys_script_include/DemoUtils.script.js',
-    'records/sys_dictionary/x_1_demo_cfg.name.json',
-    'records/sys_script_include/DemoUtils.json',
+    'records/sys_dictionary/x_1_demo_cfg.name.js',
+    'records/sys_script_include/DemoUtils.js',
   ]);
   assert.deepEqual(data.excluded.deleted, 1);
   assert.deepEqual(data.excluded.business_data_tables, ['x_1_demo_cfg']);

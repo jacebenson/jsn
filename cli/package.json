@@ -1,6 +1,6 @@
 {
   "name": "@jacebenson/jsn",
-  "version": "5.8.3",
+  "version": "5.8.4",
   "description": "A command-line interface for ServiceNow that follows the Unix philosophy: simple, composable, and scriptable.",
   "type": "module",
   "bin": {
@@ -25,7 +25,7 @@
   "license": "MIT",
   "dependencies": {
     "commonmark": "^0.31.2",
-    "js-yaml": "^5.5.0",
+    "js-yaml": "^5.5.1",
     "saxes": "^6.0.0",
     "turndown": "^7.2.5"
   },

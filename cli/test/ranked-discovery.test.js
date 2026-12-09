@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after } from 'node:test';
 import { yargs } from '../src/cli-adapter.js';
-import { rankedDiscoveries, discoverCommands, discoverCmd } from '../src/commands/discover.js';
+import { rankedDiscoveries, discoverCommands, discoverCmd } from '../src/commands/find.js';
 import { visibleCommandRegistry } from '../src/command-audience.js';
 import { authCmd } from '../src/commands/auth.js';
 import { ticketsCmd } from '../src/commands/tickets.js';

@@ -64,8 +64,8 @@ import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError, errAPI, errUsage } from './errors.js';
 import { APP_PROJECT_VERSION, isTombstoneFile, readAppProject, tombstoneKey } from './app-project.js';
-import { extractRecordSource } from './app-record-js.js';
-import { childPlacement } from './app-install-unit.js';
+import { extractRecordSource, topLevelDeclarations } from './app-record-js.js';
+import { childInheritedFields, childPlacement } from './app-install-unit.js';
 import { appYamlText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { isSysId } from './resolve-record.js';
@@ -79,8 +79,31 @@ const META_DELETE_TABLE = 'sys_metadata_delete';
 
 // Values the platform owns. A `sys_*` column is never authored, and `api_name`
 // is a display name the platform derives from the record.
+const PLATFORM_SYS_FIELDS = new Set([
+  'sys_id',
+  'sys_created_on',
+  'sys_created_by',
+  'sys_updated_on',
+  'sys_updated_by',
+  'sys_mod_count',
+  'sys_scope',
+  'sys_package',
+  'sys_class_name',
+  'sys_update_name',
+  'sys_policy',
+  'sys_replace_on_upgrade',
+  'sys_customer_update',
+  'sys_domain',
+  'sys_domain_path',
+  'sys_name',
+  'sys_overrides',
+  'sys_tags',
+  'api_name',
+  '_context',
+]);
+
 export function isStrippedField(name) {
-  return name.startsWith('sys_') || name === 'api_name' || name === '_context';
+  return PLATFORM_SYS_FIELDS.has(name);
 }
 
 // Dictionary types whose value is a JavaScript body. ServiceNow names the same
@@ -295,21 +318,33 @@ export async function readOwnedTables(sdk, appSysId) {
  */
 export async function readFieldTypes(sdk, tables) {
   const types = new Map();
+  const defaults = new Map();
   const names = [...tables].filter(Boolean).sort();
   for (let index = 0; index < names.length; index += 20) {
     const chunk = names.slice(index, index + 20);
     const rows = await sdk.listStrict('sys_dictionary', new URLSearchParams({
       sysparm_query: `nameIN${chunk.join(',')}`,
-      sysparm_fields: 'name,element,internal_type',
+      sysparm_fields: 'name,element,internal_type,default_value',
       sysparm_display_value: 'false',
       sysparm_limit: '10000',
     }));
     for (const row of rows) {
       const table = text(row.name);
       const element = text(row.element);
-      if (table && element) types.set(`${table}.${element}`, text(row.internal_type));
+      if (!table || !element) continue;
+      const internalType = text(row.internal_type);
+      const defaultValue = text(row.default_value);
+      const key = `${table}.${element}`;
+      types.set(key, internalType);
+      // ServiceNow's XML loader defaults omitted booleans to false (it does
+      // NOT apply "true" dictionary defaults like active=true), so only
+      // "false" boolean defaults are safe to omit on pull.
+      if (internalType === 'boolean' && (defaultValue === '' || defaultValue === 'false')) {
+        defaults.set(key, 'false');
+      }
     }
   }
+  types.defaults = defaults;
   return types;
 }
 
@@ -338,13 +373,82 @@ export async function readRecordRow(sdk, table, sysId) {
   return values;
 }
 
+const PULL_BATCH_SIZE = 50;
+const PULL_CONCURRENCY = 6;
+
+function normalizeRecordRow(row) {
+  const values = {};
+  for (const [field, value] of Object.entries(row)) {
+    if (field === '_context') continue;
+    values[field] = text(cellValue(value));
+  }
+  return values;
+}
+
+async function readRecordBatch(sdk, table, entries) {
+  const results = new Map();
+  if (entries.length === 1) {
+    const entry = entries[0];
+    try {
+      results.set(entry.sys_id, { ok: true, values: await readRecordRow(sdk, table, entry.sys_id) });
+    } catch (error) {
+      results.set(entry.sys_id, { ok: false, error });
+    }
+    return results;
+  }
+
+  try {
+    const ids = entries.map(entry => entry.sys_id);
+    const rows = await sdk.listStrict(table, new URLSearchParams({
+      sysparm_query: `sys_idIN${ids.join(',')}`,
+      sysparm_display_value: 'false',
+      sysparm_limit: String(ids.length),
+    }));
+    const byId = new Map();
+    for (const row of rows) {
+      const id = text(cellValue(row.sys_id));
+      if (id) byId.set(id, normalizeRecordRow(row));
+    }
+    for (const entry of entries) {
+      results.set(entry.sys_id, { ok: true, values: byId.get(entry.sys_id) ?? null });
+    }
+    return results;
+  } catch {
+    // Fall back to per-record reads so each unreadable row keeps its own error.
+    for (const entry of entries) {
+      try {
+        results.set(entry.sys_id, { ok: true, values: await readRecordRow(sdk, table, entry.sys_id) });
+      } catch (error) {
+        results.set(entry.sys_id, { ok: false, error });
+      }
+    }
+    return results;
+  }
+}
+
+async function runWithConcurrency(tasks, limit) {
+  const results = new Array(tasks.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) {
+      const current = next;
+      next += 1;
+      results[current] = await tasks[current]();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  return results;
+}
+
 /** The record's fields, minus the platform's, split into metadata and code. */
 export function splitRecordFields(table, values, types) {
   const fields = {};
   const code = {};
+  const defaults = types?.defaults instanceof Map ? types.defaults : null;
   for (const [element, value] of Object.entries(values)) {
     if (isStrippedField(element)) continue;
-    const type = types.get(`${table}.${element}`);
+    const key = `${table}.${element}`;
+    const type = types.get(key);
     const lift = type ? CODE_TYPES.includes(type) : SCRIPT_ELEMENTS.includes(element);
     if (lift) {
       // An empty script is a value, not an absence: the column exists on the
@@ -355,6 +459,7 @@ export function splitRecordFields(table, values, types) {
       continue;
     }
     if (value === '') continue;
+    if (defaults && defaults.get(key) === value) continue;
     fields[element] = value;
   }
   return { fields, code };
@@ -364,8 +469,16 @@ export function splitRecordFields(table, values, types) {
 export function recordSlug(record) {
   const fields = record.fields;
   const parts = [];
-  const identity = fields.name || fields.sys_name || fields.number || fields.id;
+  const identity = fields.name
+    || fields.u_name
+    || fields.short_description
+    || fields.u_short_description
+    || fields.title
+    || fields.sys_name
+    || fields.number
+    || fields.id;
   if (identity) parts.push(identity);
+  if (record.table === 'sys_security_acl' && fields.operation) parts.push(fields.operation);
   // A dictionary row is identified by its table (name) and column (element);
   // documentation rows add the language they describe.
   if (fields.element) parts.push(fields.element);
@@ -389,14 +502,14 @@ function sortedObject(object) {
  *
  * @param {object} sdk
  * @param {string} identifier — scope, sys_id or name
- * @param {{allowPartial?: boolean}} [options]
+ * @param {{allowPartial?: boolean, allowMixed?: boolean}} [options]
  */
-export async function pullApplication(sdk, identifier, { allowPartial = false } = {}) {
+export async function pullApplication(sdk, identifier, { allowPartial = false, allowMixed = false } = {}) {
   const app = await resolveApplication(sdk, identifier);
   const repositories = await readRepositoryLink(sdk, app.sys_id);
   const versionRows = await countVersionRows(sdk, app.sys_id);
 
-  if (repositories.length) {
+  if (repositories.length && !allowMixed) {
     const where = repositories.map(entry => `${entry.url}${entry.branch ? ` (${entry.branch})` : ''}`).join(', ');
     if (versionRows === null) {
       // The refusal below needs the count. An unmeasurable count is not a zero:
@@ -426,18 +539,50 @@ export async function pullApplication(sdk, identifier, { allowPartial = false } 
   const businessData = [];
   const hiddenFields = new Map();
 
+  const toFetch = [];
   for (const entry of metadata.records) {
     if (owned.data.has(entry.table)) {
       businessData.push(entry);
+    } else {
+      toFetch.push(entry);
+    }
+  }
+
+  const byTable = new Map();
+  for (const entry of toFetch) {
+    const list = byTable.get(entry.table) ?? [];
+    list.push(entry);
+    byTable.set(entry.table, list);
+  }
+
+  const batchTasks = [];
+  for (const [table, entries] of byTable) {
+    for (let i = 0; i < entries.length; i += PULL_BATCH_SIZE) {
+      const chunk = entries.slice(i, i + PULL_BATCH_SIZE);
+      batchTasks.push(async () => ({ table, results: await readRecordBatch(sdk, table, chunk) }));
+    }
+  }
+
+  const batchOutputs = await runWithConcurrency(batchTasks, PULL_CONCURRENCY);
+  const fetched = new Map();
+  for (const { table, results } of batchOutputs) {
+    for (const [sysId, outcome] of results) {
+      fetched.set(`${table}:${sysId}`, outcome);
+    }
+  }
+
+  for (const entry of toFetch) {
+    const outcome = fetched.get(`${entry.table}:${entry.sys_id}`);
+    if (!outcome || !outcome.ok) {
+      unreadable.push({
+        table: entry.table,
+        sys_id: entry.sys_id,
+        name: entry.update_name,
+        reason: outcome?.error?.message ?? 'the record could not be read',
+      });
       continue;
     }
-    let values;
-    try {
-      values = await readRecordRow(sdk, entry.table, entry.sys_id);
-    } catch (error) {
-      unreadable.push({ table: entry.table, sys_id: entry.sys_id, name: entry.update_name, reason: error.message });
-      continue;
-    }
+    const values = outcome.values;
     if (!values) {
       unreadable.push({ table: entry.table, sys_id: entry.sys_id, name: entry.update_name, reason: 'the record is no longer on the instance' });
       continue;
@@ -457,6 +602,49 @@ export async function pullApplication(sdk, identifier, { allowPartial = false } 
     records.push({ sys_id: entry.sys_id, table: entry.table, fields: split.fields, code: split.code, name: entry.update_name });
   }
 
+const LAYOUT_CHILD_TABLES = Object.freeze([
+  { parentTable: 'sys_ui_section', childTable: 'sys_ui_element', fk: 'sys_ui_section', fields: 'sys_id,sys_ui_section,element,type,position', orderBy: 'position' },
+  { parentTable: 'sys_ui_list', childTable: 'sys_ui_list_element', fk: 'list_id', fields: 'sys_id,list_id,element,position,average_value,max_value,min_value,sum', orderBy: 'position' },
+  { parentTable: 'sys_ui_form', childTable: 'sys_ui_form_section', fk: 'sys_ui_form', fields: 'sys_id,sys_ui_form,sys_ui_section,position', orderBy: 'position' },
+  { parentTable: 'sys_hub_action_type_definition', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
+  { parentTable: 'sys_hub_action_type_snapshot', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
+]);
+
+async function readLayoutChildRecords(sdk, records) {
+  const extra = [];
+  const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
+  for (const spec of LAYOUT_CHILD_TABLES) {
+    const parentIds = records.filter(r => r.table === spec.parentTable).map(r => r.sys_id);
+    if (!parentIds.length) continue;
+    for (let i = 0; i < parentIds.length; i += PULL_BATCH_SIZE) {
+      const chunk = parentIds.slice(i, i + PULL_BATCH_SIZE);
+      try {
+        const rows = await sdk.listStrict(spec.childTable, new URLSearchParams({
+          sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBY${spec.orderBy}`,
+          sysparm_fields: spec.fields,
+          sysparm_display_value: 'false',
+          sysparm_limit: '1000',
+        }));
+        for (const row of rows) {
+          const sysId = text(cellValue(row.sys_id));
+          if (!isSysId(sysId) || seen.has(`${spec.childTable}:${sysId}`)) continue;
+          seen.add(`${spec.childTable}:${sysId}`);
+          const fields = {};
+          for (const [key, val] of Object.entries(row)) {
+            if (key === 'sys_id' || key === '_context') continue;
+            const s = text(cellValue(val));
+            if (s !== '' && s !== 'false') fields[key] = s;
+          }
+          extra.push({ sys_id: sysId, table: spec.childTable, fields, code: {}, name: '' });
+        }
+      } catch {
+        // Non-fatal: layout elements may be restricted on some instances.
+      }
+    }
+  }
+  return extra;
+}
+
   if (unreadable.length && !allowPartial) {
     const listed = unreadable.slice(0, 10).map(entry => `  - ${entry.table} ${entry.sys_id}: ${entry.reason}`).join('\n');
     const more = unreadable.length > 10 ? `\n  ... and ${unreadable.length - 10} more` : '';
@@ -465,6 +653,9 @@ export async function pullApplication(sdk, identifier, { allowPartial = false } 
       + 'A project written without them would claim a completeness it does not have. Nothing was written.',
       'Ask an instance admin for read access to those tables, or re-run with --partial to pull what is readable.');
   }
+
+  const layoutChildren = await readLayoutChildRecords(sdk, records);
+  records.push(...layoutChildren);
 
   // The application row itself is app.yaml; the fields app.yaml cannot carry are
   // reported rather than dropped quietly.
@@ -548,8 +739,246 @@ function allocateSlug(taken, record) {
  * @returns {{appYaml: string, manifest: object, files: Map<string, string>,
  *   identity: object, tombstoned: object[], grouping: {grouped: object[], dropped: object[], ungrouped: object[]}}}
  */
+const EXTRA_ASSET_FIELDS = Object.freeze({
+  sp_widget: Object.freeze({ template: '.html', css: '.scss' }),
+  sp_page: Object.freeze({ css: '.scss' }),
+  sp_theme: Object.freeze({ css_variables: '.scss' }),
+  sp_css: Object.freeze({ css: '.scss' }),
+  sys_ui_page: Object.freeze({ html: '.html' }),
+  sys_ui_macro: Object.freeze({ xml: '.xml' }),
+});
+
+function serializeChildTree(node) {
+  const mergedFields = { ...node.record.fields };
+  for (const [field, value] of Object.entries(node.record.code ?? {})) {
+    if (value !== '') mergedFields[field] = value;
+  }
+  const out = {
+    sys_id: node.record.sys_id,
+    table: node.record.table,
+    fields: sortedObject(mergedFields),
+  };
+  if (node.children.length) {
+    out.children = node.children.map(serializeChildTree);
+  }
+  return out;
+}
+
+/**
+ * Automatically group well-known parent/child hierarchies on a fresh pull:
+ *   - sys_db_object -> sys_dictionary -> sys_dictionary_override
+ *   - sp_page -> sp_container -> sp_row -> sp_column -> sp_instance
+ *   - sys_ui_policy -> sys_ui_policy_action
+ *   - sys_security_acl -> sys_security_acl_role
+ */
+function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
+  const nodes = new Map(ordered.map(record => [recordIdentity(record), { record, children: [] }]));
+  const grouped = new Set();
+
+  const tablesByName = new Map();
+  const dictsByTableAndElement = new Map();
+  const byTableAndId = new Map();
+
+  for (const record of ordered) {
+    const id = recordIdentity(record);
+    if (claimedByDisk.has(id)) continue;
+    byTableAndId.set(`${record.table}:${record.sys_id}`, nodes.get(id));
+    if (record.table === 'sys_db_object' && record.fields.name) {
+      tablesByName.set(record.fields.name, nodes.get(id));
+    }
+    if (record.table === 'sys_dictionary' && record.fields.name && record.fields.element) {
+      dictsByTableAndElement.set(`${record.fields.name}:${record.fields.element}`, nodes.get(id));
+    }
+  }
+
+  const attach = (parentNode, childRecord) => {
+    const childId = recordIdentity(childRecord);
+    if (!parentNode || claimedByDisk.has(childId) || grouped.has(childId)) return;
+    parentNode.children.push(nodes.get(childId));
+    grouped.add(childId);
+  };
+
+  for (const record of ordered) {
+    if (record.table === 'sys_dictionary_override' && record.fields.name && record.fields.element) {
+      attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`), record);
+    } else if (record.table === 'sys_documentation' && record.fields.name) {
+      if (record.fields.element) {
+        attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`)
+          ?? tablesByName.get(record.fields.name), record);
+      } else {
+        attach(tablesByName.get(record.fields.name), record);
+      }
+    } else if (record.table === 'sys_choice_set' && record.fields.name) {
+      attach((record.fields.element ? dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`) : null)
+        ?? tablesByName.get(record.fields.name), record);
+    } else if (record.table === 'ua_table_licensing_config' && record.fields.name) {
+      attach(tablesByName.get(record.fields.name), record);
+    } else if (record.table === 'sys_number' && record.fields.category) {
+      attach(tablesByName.get(record.fields.category), record);
+    } else if (record.table === 'sys_dictionary' && record.fields.name) {
+      attach(tablesByName.get(record.fields.name), record);
+    } else if (record.table === 'sp_instance' && record.fields.sp_column) {
+      attach(byTableAndId.get(`sp_column:${record.fields.sp_column}`), record);
+    } else if (record.table === 'sp_column' && record.fields.sp_row) {
+      attach(byTableAndId.get(`sp_row:${record.fields.sp_row}`), record);
+    } else if (record.table === 'sp_row' && record.fields.sp_container) {
+      attach(byTableAndId.get(`sp_container:${record.fields.sp_container}`), record);
+    } else if (record.table === 'sp_container' && record.fields.sp_page) {
+      attach(byTableAndId.get(`sp_page:${record.fields.sp_page}`), record);
+    } else if (record.table === 'sys_ui_policy_action' && record.fields.ui_policy) {
+      attach(byTableAndId.get(`sys_ui_policy:${record.fields.ui_policy}`), record);
+    } else if (record.table === 'sys_security_acl_role' && record.fields.sys_security_acl) {
+      attach(byTableAndId.get(`sys_security_acl:${record.fields.sys_security_acl}`), record);
+    } else if ((record.table === 'sys_hub_action_input' || record.table === 'sys_hub_action_output') && record.fields.model) {
+      attach(byTableAndId.get(`sys_hub_action_type_definition:${record.fields.model}`)
+        ?? byTableAndId.get(`sys_hub_action_type_snapshot:${record.fields.model}`), record);
+    } else if (record.table === 'sys_hub_step_instance' && record.fields.action) {
+      attach(byTableAndId.get(`sys_hub_action_type_definition:${record.fields.action}`)
+        ?? byTableAndId.get(`sys_hub_action_type_snapshot:${record.fields.action}`), record);
+    } else if ((record.table === 'sys_hub_step_ext_input' || record.table === 'sys_hub_step_ext_output') && record.fields.model) {
+      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.model}`), record);
+    } else if (record.table === 'sys_hub_action_type_snapshot' && record.fields.parent_action) {
+      attach(byTableAndId.get(`sys_hub_action_type_definition:${record.fields.parent_action}`), record);
+    } else if (record.table === 'sys_properties_category_m2m' && record.fields.category) {
+      attach(byTableAndId.get(`sys_properties_category:${record.fields.category}`), record);
+    } else if (record.table === 'sys_embedded_tour_step' && record.fields.guide) {
+      attach(byTableAndId.get(`sys_embedded_tour_guide:${record.fields.guide}`), record);
+    } else if (record.table === 'sys_app_module' && record.fields.application) {
+      attach(byTableAndId.get(`sys_app_application:${record.fields.application}`), record);
+    } else if (record.table === 'sys_ui_element' && record.fields.sys_ui_section) {
+      attach(byTableAndId.get(`sys_ui_section:${record.fields.sys_ui_section}`), record);
+    } else if (record.table === 'sys_ui_list_element' && record.fields.list_id) {
+      attach(byTableAndId.get(`sys_ui_list:${record.fields.list_id}`), record);
+    } else if (record.table === 'sys_ui_form_section' && record.fields.sys_ui_form) {
+      attach(byTableAndId.get(`sys_ui_form:${record.fields.sys_ui_form}`), record);
+    } else if (customGrouping) {
+      for (const [parentTable, childrenMap] of Object.entries(customGrouping)) {
+        const rule = childrenMap?.[record.table];
+        if (rule?.fk && record.fields[rule.fk]) {
+          attach(byTableAndId.get(`${parentTable}:${record.fields[rule.fk]}`), record);
+          break;
+        }
+      }
+    }
+  }
+
+  return { nodes, grouped };
+}
+
+function stripInheritedFields(parentTable, parentRecord, child) {
+  const inherited = childInheritedFields(parentTable, child.table, parentRecord);
+  const stripped = {};
+  for (const [key, value] of Object.entries(child.fields ?? {})) {
+    if (Object.hasOwn(inherited, key) && inherited[key] === value) continue;
+    stripped[key] = value;
+  }
+  return stripped;
+}
+
+function toSafeIdentifier(raw, fallback, usedNames) {
+  let base = String(raw || '').replace(/[^a-zA-Z0-9_$]/g, '_').replace(/^(\d)/, '_$1');
+  if (!base || base === 'default' || base === 'export' || base === 'const' || base === 'class' || base === 'function') {
+    base = fallback;
+  }
+  if (!usedNames.has(base)) {
+    usedNames.add(base);
+    return base;
+  }
+  let n = 2;
+  while (usedNames.has(`${base}_${n}`)) n += 1;
+  const unique = `${base}_${n}`;
+  usedNames.add(unique);
+  return unique;
+}
+
+function formatCompactLeafChild(entryObj) {
+  const fields = entryObj.fields ?? {};
+  const entries = Object.entries(fields);
+  const simple = entries.every(([, v]) => typeof v === 'string' && !v.includes('\n') && v.length <= 60);
+  if (!simple || entries.length > 5) return null;
+  const fieldsText = entries.length
+    ? `, "fields": { ${entries.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')} }`
+    : '';
+  return `{ "sys_id": ${JSON.stringify(entryObj.sys_id)}${fieldsText} }`;
+}
+
+function sortChildrenByPosition(list) {
+  return [...list].sort((a, b) => {
+    const pa = Number(a.fields?.position ?? a.fields?.order);
+    const pb = Number(b.fields?.position ?? b.fields?.order);
+    if (Number.isFinite(pa) && Number.isFinite(pb) && pa !== pb) return pa - pb;
+    return String(a.sys_id).localeCompare(String(b.sys_id));
+  });
+}
+
+/**
+ * Emit a `.js` record whose `children` are grouped by table name as an object
+ * (`children: { sys_dictionary: [...], ... }`), with inherited parent foreign
+ * keys stripped and nested children lifted to top-level `const` bindings.
+ */
+function formatRecordWithGroupedChildren(document) {
+  const usedNames = new Set();
+  const declarations = [];
+
+  const formatChildrenObject = (parentTable, parentRecord, children, indent) => {
+    const pad = ' '.repeat(indent);
+    const byTable = new Map();
+    for (const child of children) {
+      const list = byTable.get(child.table) ?? [];
+      list.push(child);
+      byTable.set(child.table, list);
+    }
+    const tableLines = [];
+    for (const table of [...byTable.keys()].sort()) {
+      const sorted = sortChildrenByPosition(byTable.get(table));
+      let hasCompactLeaf = false;
+      const items = sorted.map((child) => {
+        const stripped = stripInheritedFields(parentTable, parentRecord, child);
+        const hasGrandchildren = Array.isArray(child.children) && child.children.length > 0;
+        if (hasGrandchildren) {
+          const hint = child.fields?.element || child.fields?.name || child.fields?.id || table;
+          const varName = toSafeIdentifier(hint, table, usedNames);
+          const grandBlock = formatChildrenObject(child.table, child, child.children, 2);
+          const entries = [
+            `  "sys_id": ${JSON.stringify(child.sys_id)},`,
+            ...(Object.keys(stripped).length ? [`  "fields": ${jsValue(stripped, 2)},`] : []),
+            `  "children": ${grandBlock},`,
+          ];
+          declarations.push(`const ${varName} = {\n${entries.join('\n')}\n};`);
+          return varName;
+        }
+        const entryObj = {
+          sys_id: child.sys_id,
+          ...(Object.keys(stripped).length ? { fields: stripped } : {}),
+        };
+        const compact = formatCompactLeafChild(entryObj);
+        if (compact) {
+          hasCompactLeaf = true;
+          return compact;
+        }
+        return jsValue(entryObj, indent + 4);
+      });
+      const allRefs = !hasCompactLeaf && items.every(item => !item.includes('\n'));
+      const listText = allRefs
+        ? `[${items.join(', ')}]`
+        : `[\n${items.map(item => `${pad}    ${item},`).join('\n')}\n${pad}  ]`;
+      tableLines.push(`${pad}  ${JSON.stringify(table)}: ${listText},`);
+    }
+    return `{\n${tableLines.join('\n')}\n${pad}}`;
+  };
+
+  const childrenBlock = formatChildrenObject(document.table, document, document.children, 2);
+  const topEntries = Object.entries(document).map(([key, value]) => (
+    key === 'children'
+      ? `  "children": ${childrenBlock},`
+      : `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`
+  ));
+  const prefix = declarations.length ? `${declarations.join('\n\n')}\n\n` : '';
+  return `${prefix}export default {\n${topEntries.join('\n')}\n};\n`;
+}
+
 export function planProjectFiles(model, {
-  backend = 'update-set', tombstones = new Map(), grouping = null,
+  backend = 'update-set', tombstones = new Map(), grouping = null, format = 'js', customGrouping = null,
 } = {}) {
   const files = new Map();
   const used = new Map();
@@ -569,6 +998,9 @@ export function planProjectFiles(model, {
   });
   const byIdentity = new Map(ordered.map(record => [recordIdentity(record), record]));
   const layout = resolveGrouping(grouping, byIdentity);
+  const auto = format === 'js'
+    ? autoGroupRecords(ordered, new Set([...layout.grouped, ...layout.parents.keys()]), customGrouping)
+    : { nodes: new Map(), grouped: new Set() };
 
   // A parent file's own name is source layout: it is kept exactly, and reserved
   // before any derived slug so a record whose derived name collides with it is
@@ -601,11 +1033,94 @@ export function planProjectFiles(model, {
     const identity = recordIdentity(record);
     // A grouped child is written into its parent's file below, never as a file
     // of its own and never consuming a slug in its table.
-    if (layout.grouped.has(identity)) continue;
+    if (layout.grouped.has(identity) || auto.grouped.has(identity)) continue;
     const taken = used.get(record.table) ?? new Set();
     used.set(record.table, taken);
     const parent = layout.parents.get(identity) ?? null;
     const slug = parent ? parent.stem : allocateSlug(taken, record);
+
+    const autoNode = auto.nodes.get(identity);
+    const children = parent
+      ? parent.children.map(child => ({
+        sys_id: child.sys_id,
+        table: child.table,
+        fields: sortedObject(child.fields),
+      }))
+      : (autoNode?.children.length ? autoNode.children.map(serializeChildTree) : []);
+
+    // Fresh records in default `.js` format: single `.js` file when there are
+    // 0 code files or 1 script with a top-level declaration, and a folder
+    // (`records/<table>/<slug>/index.js` + sibling files) when there are
+    // multiple code/asset files or a script without a top-level declaration.
+    if (!parent && format === 'js') {
+      const fields = { ...record.fields };
+      const assets = [];
+      for (const element of Object.keys(record.code).sort()) {
+        if (record.code[element] !== '') {
+          assets.push({ field: element, ext: '.js', text: record.code[element] });
+        }
+      }
+      const extraAssets = EXTRA_ASSET_FIELDS[record.table] ?? {};
+      for (const [field, ext] of Object.entries(extraAssets)) {
+        if (typeof fields[field] === 'string' && fields[field] !== '') {
+          assets.push({ field, ext, text: fields[field] });
+          delete fields[field];
+        }
+      }
+
+      if (assets.length === 0) {
+        const document = {
+          sys_id: record.sys_id,
+          table: record.table,
+          fields: sortedObject(fields),
+          ...(children.length ? { children } : {}),
+        };
+        const text = children.length
+          ? formatRecordWithGroupedChildren(document)
+          : singleFileRecordText({ body: '' }, document, null);
+        files.set(`records/${record.table}/${slug}.js`, text);
+        continue;
+      }
+
+      if (assets.length === 1 && assets[0].ext === '.js') {
+        const decls = topLevelDeclarations(assets[0].text);
+        if (decls.length > 0) {
+          const claim = { field: assets[0].field, name: decls[0] };
+          const document = {
+            sys_id: record.sys_id,
+            table: record.table,
+            fields: sortedObject(fields),
+            [claim.field]: claim.name,
+            ...(children.length ? { children } : {}),
+          };
+          files.set(
+            `records/${record.table}/${slug}.js`,
+            singleFileRecordText({ body: assets[0].text }, document, claim),
+          );
+          continue;
+        }
+      }
+
+      const folder = `records/${record.table}/${slug}`;
+      const code = {};
+      for (const asset of assets) {
+        const fileName = `${asset.field}${asset.ext}`;
+        files.set(`${folder}/${fileName}`, asset.text);
+        code[asset.field] = `./${fileName}`;
+      }
+      const document = {
+        sys_id: record.sys_id,
+        table: record.table,
+        fields: sortedObject(fields),
+        code: sortedObject(code),
+        ...(children.length ? { children } : {}),
+      };
+      const indexText = children.length
+        ? formatRecordWithGroupedChildren(document)
+        : singleFileRecordText({ body: '' }, document, null);
+      files.set(`${folder}/index.js`, indexText);
+      continue;
+    }
 
     const code = {};
     const authoredCode = authoredCodePaths(parent);
@@ -628,14 +1143,6 @@ export function planProjectFiles(model, {
       files.set(location, record.code[element]);
       code[element] = location;
     }
-
-    const children = parent
-      ? parent.children.map(child => ({
-        sys_id: child.sys_id,
-        table: child.table,
-        fields: sortedObject(child.fields),
-      }))
-      : [];
 
     const document = {
       sys_id: record.sys_id,
@@ -776,6 +1283,10 @@ function jsValue(value, indent) {
     return `{\n${entries.map(([key, item]) => (
       `${pad}  ${JSON.stringify(key)}: ${jsValue(item, indent + 2)},`
     )).join('\n')}\n${pad}}`;
+  }
+  if (typeof value === 'string' && !value.includes('\r') && (value.includes('\n') || value.length > 100)) {
+    const escaped = value.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+    return `\`${escaped}\``;
   }
   return JSON.stringify(value);
 }

@@ -18,7 +18,10 @@ mock.module('../src/browser-auth.js', {
     },
   },
 });
-const { launchBrowserSession, findBrowsers, chooseBrowser, browserCandidates } = await import('../src/browser-launch.js');
+const {
+  launchBrowserSession, findBrowsers, chooseBrowser, browserCandidates,
+  listBrowserProfiles, chooseBrowserProfile, isValidBrowserProfileName,
+} = await import('../src/browser-launch.js');
 const browser = { name: 'Chromium', executable: '/fixture/chromium' };
 const instance = 'https://fixture.service-now.com';
 const credentials = { auth_method: 'gck', access_token: 'fixture', cookies: 'sid=fixture', auth_source: 'gck' };
@@ -186,4 +189,108 @@ it('passes an executable path with spaces directly, without shell quotes', async
       return spawnFixture(browser.executable, args, options);
     },
   });
+});
+
+it('lists only valid JSN-managed browser profile directories', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-browser-profiles-'));
+  roots.push(root);
+  assert.deepEqual(await listBrowserProfiles({ profilesDir: path.join(root, 'missing') }), []);
+  fs.mkdirSync(path.join(root, 'work'));
+  fs.mkdirSync(path.join(root, 'client-a'));
+  fs.mkdirSync(path.join(root, '.hidden'));
+  fs.writeFileSync(path.join(root, 'not-a-dir'), 'x');
+  assert.deepEqual(await listBrowserProfiles({ profilesDir: root }), ['client-a', 'work']);
+  assert.equal(isValidBrowserProfileName('work_1.dev-ok'), true);
+  assert.equal(isValidBrowserProfileName('../escape'), false);
+  assert.equal(isValidBrowserProfileName('.hidden'), false);
+});
+
+it('chooses an existing, new, or temporary JSN browser profile', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-browser-profile-pick-'));
+  roots.push(root);
+
+  // Non-interactive always uses a temporary profile.
+  assert.equal(await chooseBrowserProfile({ interactive: false, profilesDir: root }), null);
+
+  // First interactive login with no saved profiles auto-selects a persistent profile without prompting.
+  const first = await chooseBrowserProfile({
+    interactive: true,
+    defaultName: 'dev12345',
+    profilesDir: root,
+    selectPrompt: async () => { throw new Error('should not prompt when no profiles exist'); },
+    inputPrompt: async () => { throw new Error('should not prompt for name'); },
+  });
+  assert.deepEqual(first, { name: 'dev12345', directory: path.join(root, 'dev12345'), persistent: true });
+
+  fs.mkdirSync(path.join(root, 'work'));
+
+  // Picking an existing profile returns its directory.
+  const existing = await chooseBrowserProfile({
+    interactive: true,
+    profilesDir: root,
+    selectPrompt: async ({ choices }) => {
+      assert.deepEqual(choices.map(c => c.value.kind), ['existing', 'create', 'temporary']);
+      return choices[0].value;
+    },
+    inputPrompt: async () => { throw new Error('should not prompt for name'); },
+  });
+  assert.deepEqual(existing, { name: 'work', directory: path.join(root, 'work'), persistent: true });
+
+  // Creating a new profile prompts for a name.
+  const created = await chooseBrowserProfile({
+    interactive: true,
+    profilesDir: root,
+    selectPrompt: async () => ({ kind: 'create' }),
+    inputPrompt: async () => 'client-b',
+  });
+  assert.deepEqual(created, { name: 'client-b', directory: path.join(root, 'client-b'), persistent: true });
+
+  // Picking temporary returns null.
+  const temp = await chooseBrowserProfile({
+    interactive: true,
+    profilesDir: root,
+    selectPrompt: async () => ({ kind: 'temporary' }),
+    inputPrompt: async () => { throw new Error('should not prompt for name'); },
+  });
+  assert.equal(temp, null);
+
+  // Invalid created name is rejected.
+  await assert.rejects(chooseBrowserProfile({
+    interactive: true,
+    profilesDir: root,
+    selectPrompt: async () => ({ kind: 'create' }),
+    inputPrompt: async () => '../bad',
+  }), /Invalid browser profile name/);
+});
+
+it('reuses and preserves a persistent browser profile directory across logins', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-persistent-profile-'));
+  roots.push(root);
+  const profileDir = path.join(root, 'work');
+  fs.mkdirSync(profileDir, { mode: 0o700 });
+  fs.writeFileSync(path.join(profileDir, 'Cookies'), 'saved-idp-session');
+  fs.writeFileSync(path.join(profileDir, 'DevToolsActivePort'), '99999\n/stale');
+
+  let progressMessage = '';
+  readSession = async (_origin, { browserUrl }) => {
+    assert.equal(browserUrl, 'http://127.0.0.1:12345');
+    return credentials;
+  };
+  await launchBrowserSession(instance, {
+    browser,
+    profileDir,
+    profileName: 'work',
+    onProgress: message => { progressMessage = message; },
+    spawnBrowser: (executable, args, options) => {
+      // Stale DevToolsActivePort must be cleared before launching the browser.
+      assert.equal(fs.existsSync(path.join(profileDir, 'DevToolsActivePort')), false);
+      assert.ok(args.includes(`--user-data-dir=${profileDir}`));
+      return spawnFixture(executable, args, options);
+    },
+  });
+
+  assert.match(progressMessage, /Chromium \(work\)/);
+  assert.equal(fs.existsSync(profileDir), true);
+  assert.equal(fs.readFileSync(path.join(profileDir, 'Cookies'), 'utf8'), 'saved-idp-session');
+  assert.equal(fs.existsSync(path.join(profileDir, 'DevToolsActivePort')), false);
 });
