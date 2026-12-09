@@ -107,6 +107,18 @@ async function readAttachedAnswer(sdk, inputSysId, hint, skipSensor) {
   return text;
 }
 
+// --from copies an earlier output row exactly, so a payload that is more than name and value parameters is refused, not cut down.
+async function readEarlierOutput(sdk, sysId) {
+  const [row] = await sdk.list(QUEUE_TABLE, new URLSearchParams({ sysparm_query: `sys_id=${sysId}^queue=output`, sysparm_limit: '1', sysparm_display_value: 'false', sysparm_fields: 'sys_id,agent,topic,name,source,payload' }));
+  if (!row || unwrapSysId(row) !== sysId) throw new AppError('not_found', `No ECC output row ${sysId}`, 'Copy the sys_id of an ecc_queue row whose queue is output');
+  // The platform builds payloads with XMLDocument, whose text starts with an XML declaration.
+  const body = queueValue(row.payload).trim().replace(/^<\?xml[^>]*\?>\s*/, '').match(/^<parameters\/>$|^<parameters>([\s\S]*)<\/parameters>$/);
+  const parameters = {};
+  const rest = (body?.[1] || '').replace(/<parameter\s+name="([^"]*)"\s+value="([^"]*)"\s*\/>/g, (_, name, value) => { parameters[decodeXml(name)] = decodeXml(value); return ''; });
+  if (!body || rest.trim()) throw errUsage(`ECC output row ${sysId} holds more than name and value parameters, so --from cannot copy it exactly`);
+  return { agent: queueValue(row.agent), topic: queueValue(row.topic), name: queueValue(row.name), source: queueValue(row.source), parameters };
+}
+
 async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
   const started = Date.now();
   while (Date.now() - started <= timeoutMs) {
@@ -1017,21 +1029,30 @@ export function midserversCmd(wrap) {
         describe: 'Execute a shell command, or a named ECC probe, through a MID Server',
         builder: (b) => b
           .option('command', { alias: 'c', type: 'string', describe: 'Command line to execute on the MID Server host; with --topic, the ECC Queue name' })
-          .option('topic', { type: 'string', default: 'Command', describe: 'Probe to run (ECC Queue topic), such as Powershell, SSHCommand or JavascriptProbe' })
+          .option('topic', { type: 'string', describe: 'Probe to run (ECC Queue topic), such as Powershell, SSHCommand or JavascriptProbe; default Command' })
           .option('source', { type: 'string', describe: 'Probe target (ECC Queue source), usually an IP address' })
           .option('param', { type: 'string', array: true, describe: 'Probe parameter as name=value, or name=@file (@@ for a literal @); repeatable' })
           .option('skip-sensor', { type: 'boolean', default: false, describe: 'Test the probe without its sensors: send skip_sensor=true so they do not process the result' })
+          .option('from', { type: 'string', describe: 'Queue the same probe as an earlier ECC output row (its sys_id): topic, name, source, MID Server and parameters; --param overrides a parameter' })
           .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload in the text view, not only its stdout or size; --json always carries it' })
           .option('timeout', { type: 'number', default: DEFAULT_TIMEOUT, describe: 'Response timeout in milliseconds' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' }),
         handler: wrap(async (argv, app) => {
           if ([argv.topic, argv.source].some(value => value !== undefined && !value.trim())) throw errUsage('--topic and --source need a value');
-          const topic = argv.topic || 'Command';
-          const parameters = { ...parseFieldPairs({ field: argv.param }, '--param', 'name'), ...(argv.skipSensor && { skip_sensor: 'true' }) };
-          if ((argv.command || topic === 'Command') && 'name' in parameters) throw errUsage('--command sends the name parameter; use it instead of --param name=');
+          if (argv.from !== undefined && !/^[0-9a-f]{32}$/.test(argv.from)) throw errUsage('--from takes the 32-character sys_id of an ECC output row');
+          if (argv.from && [argv.topic, argv.command, argv.source].some(value => value !== undefined)) throw errUsage('--from copies the topic, command and source of the earlier row; change its parameters with --param');
+          const overrides = { ...parseFieldPairs({ field: argv.param }, '--param', 'name'), ...(argv.skipSensor && { skip_sensor: 'true' }) };
+          if (!argv.from && (argv.command || (argv.topic || 'Command') === 'Command') && 'name' in overrides) throw errUsage('--command sends the name parameter; use it instead of --param name=');
+          const earlier = argv.from && await readEarlierOutput(app.sdk, argv.from);
+          if (earlier?.topic === 'Command' && 'name' in overrides) throw errUsage('--param name= would change the command but not the row\'s name; run the new command with --command instead');
+          const topic = earlier ? earlier.topic : argv.topic || 'Command';
+          const source = earlier ? earlier.source : argv.source;
+          const parameters = { ...earlier?.parameters, ...overrides };
           let record;
-          if (argv.identifier) {
-            record = await resolveMidServer(app.sdk, argv.identifier, { partial: false });
+          if (argv.identifier || earlier) {
+            const identifier = argv.identifier || midNameFromAgent(earlier.agent);
+            if (!identifier) throw errUsage(`ECC output row ${argv.from} was sent to ${earlier.agent || 'no agent'}, not one MID Server; name the MID Server to run it on`);
+            record = await resolveMidServer(app.sdk, identifier, { partial: false });
           } else {
             if (!canPrompt() || app.output.getFormat() !== FormatAuto) {
               throw new Error('An identifier and --command are required outside an interactive terminal');
@@ -1052,7 +1073,7 @@ export function midserversCmd(wrap) {
             });
             if (!record) return;
           }
-          const command = argv.command || (topic !== 'Command' ? '' : await input({
+          const command = earlier ? '' : argv.command || (topic !== 'Command' ? '' : await input({
             message: 'Command to execute:',
             validate: value => value.trim() ? true : 'Command is required',
           }));
@@ -1062,8 +1083,8 @@ export function midserversCmd(wrap) {
             agent,
             topic,
             queue: 'output',
-            name: command,
-            ...(argv.source && { source: argv.source }),
+            name: earlier ? earlier.name : command,
+            ...(source && { source }),
             payload: buildCommandPayload(command, parameters),
           });
           const outputSysId = unwrapSysId(output);
@@ -1093,7 +1114,7 @@ export function midserversCmd(wrap) {
           const data = {
             mid_server: getStringField(record, 'name'),
             topic,
-            source: argv.source || '',
+            source: source || '',
             output_sys_id: outputSysId,
             input_sys_id: responseSysId,
             state: queueValue(response.state),

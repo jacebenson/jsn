@@ -7,7 +7,7 @@ import { SDKClient } from '../src/sdk.js';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
-const OUTPUT_ID = 'b'.repeat(32), INPUT_ID = 'c'.repeat(32), ATTACHMENT_ID = 'd'.repeat(32);
+const OUTPUT_ID = 'b'.repeat(32), INPUT_ID = 'c'.repeat(32), ATTACHMENT_ID = 'd'.repeat(32), EARLIER_ID = 'f'.repeat(32);
 const ANSWER = '<results><result><output>synthetic</output></result></results>';
 const execute = (() => {
   const commands = [], yargs = { command(child) { commands.push(child); return yargs; } };
@@ -17,15 +17,16 @@ const execute = (() => {
 const argv = { identifier: 'worker1', topic: 'HorizontalDiscoveryProbe', source: '192.0.2.10', param: ['patternId=pattern-placeholder'], skipSensor: true, timeout: 1000, interval: 250 };
 const attachmentRow = (fields = {}) => ({ sys_id: ATTACHMENT_ID, file_name: 'ecc_queue.xml', size_bytes: String(ANSWER.length), table_name: 'ecc_queue', table_sys_id: INPUT_ID, ...fields });
 
-function fakeApp({ payload = '<see_attachment/>', state = 'ready', attachments = () => ({ result: [attachmentRow()] }), file = () => Buffer.from(ANSWER) } = {}) {
+function fakeApp({ earlier = [], payload = '<see_attachment/>', state = 'ready', attachments = () => ({ result: [attachmentRow()] }), file = () => Buffer.from(ANSWER) } = {}) {
   const calls = [];
   const sdk = {
     baseURL: 'http://127.0.0.1:9',
-    async list(table) {
+    async list(table, params) {
       calls.push(`GET ${table}`);
+      if (params.get('sysparm_query') === `sys_id=${EARLIER_ID}^queue=output`) return earlier;
       return table === 'ecc_agent' ? [{ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }] : [{ sys_id: OUTPUT_ID, state: 'processed', queue: 'output' }, { sys_id: INPUT_ID, state, queue: 'input', payload }];
     },
-    async create(table, data) { calls.push(`POST ${table}`); return { sys_id: OUTPUT_ID, ...data }; },
+    async create(table, data) { calls.push(`POST ${table}`); this.created = data; return { sys_id: OUTPUT_ID, ...data }; },
     async request(url) { calls.push(`GET ${new URL(url).pathname}`); return attachments(); },
     async getAttachment(id, options) { calls.push(`GET /api/now/attachment/${id}/file`); this.options = options; return file(); },
   };
@@ -122,5 +123,37 @@ describe('midservers execute: the text view', () => {
     await execute(argv, failed);
     assert.equal(failed.data.error, 'ECC Queue state is error');
     assert.match(failed.data._formatted, /Instance could not process the result: ECC Queue state is error/);
+  });
+});
+
+describe('midservers execute --from', () => {
+  const earlierRow = (fields = {}) => ({ sys_id: EARLIER_ID, agent: 'mid.server.worker1', topic: 'Powershell', name: '', source: '192.0.2.30', queue: 'output', payload: '<parameters><parameter name="script.ps1" value="hostname"/></parameters>', ...fields });
+  const fromArgv = { from: EARLIER_ID, param: [], timeout: 1000, interval: 250 };
+
+  it('takes the MID Server from the earlier row when no identifier is given, and reads a platform-built payload', async () => {
+    const app = fakeApp({ earlier: [earlierRow({ payload: '<?xml version="1.0" encoding="UTF-8"?><parameters><parameter name="script.ps1" value="hostname"/></parameters>' })], payload: ANSWER });
+    await execute(fromArgv, app);
+    assert.deepEqual(app.calls, ['GET ecc_queue', 'GET ecc_agent', 'POST ecc_queue', 'GET ecc_queue']);
+    assert.deepEqual(app.sdk.created, { agent: 'mid.server.worker1', topic: 'Powershell', queue: 'output', name: '', source: '192.0.2.30', payload: '<parameters><parameter name="script.ps1" value="hostname"/></parameters>' });
+  });
+
+  it('refuses a bad id, a clashing flag, a missing row or a payload it cannot copy, and writes nothing', async () => {
+    const cases = [
+      ['not a sys_id', { from: 'abc' }, [], /usage_error/, /--from takes the 32-character sys_id/],
+      ['with --topic', { topic: 'Command' }, [], /usage_error/, /--from copies the topic/],
+      ['with --command', { command: 'uname' }, [], /usage_error/, /--from copies the topic/],
+      ['with --source', { source: '192.0.2.99' }, [], /usage_error/, /--from copies the topic/],
+      ['no such output row', {}, ['GET ecc_queue'], /not_found/, /No ECC output row f{32}/],
+      ['not name and value parameters', { earlier: [earlierRow({ payload: '<parameters><parameter name="work"><query>x</query></parameter></parameters>' })] }, ['GET ecc_queue'], /usage_error/, /holds more than name and value parameters/],
+      ['another row in the reply', { earlier: [earlierRow({ sys_id: 'e'.repeat(32) })] }, ['GET ecc_queue'], /not_found/, /No ECC output row f{32}/],
+      ['a new command through --param name=', { param: ['name=hostname'], earlier: [earlierRow({ topic: 'Command', name: 'uname', payload: '<parameters><parameter name="name" value="uname"/></parameters>' })] }, ['GET ecc_queue'], /usage_error/, /run the new command with --command/],
+      ['a row sent to every MID Server', { earlier: [earlierRow({ agent: 'mid.server.*' })] }, ['GET ecc_queue'], /usage_error/, /not one MID Server/],
+      ['an attachment payload', { earlier: [earlierRow({ payload: '<see_attachment/>' })] }, ['GET ecc_queue'], /usage_error/, /holds more than name and value parameters/],
+    ];
+    for (const [name, { earlier = [], ...flags }, calls, code, text] of cases) {
+      const app = fakeApp({ earlier, payload: ANSWER });
+      await assert.rejects(execute({ ...fromArgv, ...flags }, app), error => code.test(error.code) && text.test(error.message), name);
+      assert.deepEqual(app.calls, calls, name);
+    }
   });
 });
