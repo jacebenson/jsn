@@ -314,13 +314,11 @@ test('common plural work-note and application/capture-context paraphrases retain
 });
 
 test('counting searches lead with records aggregate, the Stats API form of GlideAggregate', () => {
+  const cli = ownerCLI();
   for (const query of ['count', 'count records', 'how many records', 'GlideAggregate', 'glide aggregate count']) {
-    const { data } = JSON.parse(run('find', query, '--json'));
-    assert.equal(data.results?.[0]?.invocation, 'jsn records aggregate --table <table>', query);
+    assert.equal(ranked(cli, query)[0]?.invocation, 'jsn records aggregate --table <table>', query);
   }
-  for (const query of ['group', 'field', 'query', 'match']) {
-    assert.notEqual(JSON.parse(run('find', query, '--json')).data.results?.[0]?.invocation, 'jsn records aggregate --table <table>', query);
-  }
+  for (const query of ['group', 'field', 'query', 'match']) assert.notEqual(ranked(cli, query)[0]?.invocation, 'jsn records aggregate --table <table>', query);
 });
 
 test('stale example values and unavailable hidden required inputs never produce suggestions', () => {
