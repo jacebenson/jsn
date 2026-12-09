@@ -4,7 +4,8 @@ import { errUsage } from './errors.js';
 const UNITS = { m: 'minute', h: 'hour', d: 'dayofweek' };
 const ABSOLUTE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
-// One reading of --since and --until on sys_created_on: logs list, events list and backlog, email queue, flows executions.
+// One reading of --since and --until on sys_created_on: logs list, events list and backlog, email queue, flows executions,
+// records deleted and records history.
 // --until reads the same values and takes everything on or before the time.
 export function timeClause(value, option = 'since') {
   if (value === undefined || value === null) return '';

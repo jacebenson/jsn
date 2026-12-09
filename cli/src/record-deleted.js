@@ -2,6 +2,7 @@
 // record is back in its table, and whether a delete recovery (sys_delete_recovery) recorded its cascade.
 import { errUsage } from './errors.js';
 import { quoteShellArg } from './helpers.js';
+import { timeClause } from './time-window.js';
 
 const SYS_ID = /^[0-9a-f]{32}$/;
 const TABLE = /^[a-z0-9_]+$/;
@@ -24,8 +25,7 @@ export function deletedQuery({ table, by, since, query, limit = 20 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw errUsage('--limit must be an integer from 1 to 200.');
   if (table != null && !TABLE.test(table)) throw errUsage('--table must be a table name (lower-case letters, digits and underscores).');
   if (by != null && !/^[^\s^]+$/.test(by)) throw errUsage('--by must be a user name (sys_created_by), with no spaces or ^.');
-  if (since != null && !/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/.test(since)) throw errUsage('--since must be a date or date-time: YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS".');
-  return [table && `tablename=${table}`, by && `sys_created_by=${by}`, since && `sys_created_on>=${since}`, query, 'ORDERBYDESCsys_created_on'].filter(Boolean).join('^');
+  return [table && `tablename=${table}`, by && `sys_created_by=${by}`, timeClause(since), query, 'ORDERBYDESCsys_created_on'].filter(Boolean).join('^');
 }
 
 export async function listDeleted(sdk, { table, by, since, query, limit = 20 } = {}) {
