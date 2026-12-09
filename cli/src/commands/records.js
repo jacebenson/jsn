@@ -770,7 +770,7 @@ export function recordsCmd(wrap) {
           builder: (y) => y
             .option('table', { type: 'string', describe: "Only records deleted from this table (the record's own table: incident, not task)" })
             .option('by', { type: 'string', describe: 'Only records deleted by this user name' })
-            .option('since', { type: 'string', describe: 'Only records deleted on or after this UTC date or date-time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS")' })
+            .option('since', { type: 'string', describe: 'Only records deleted since a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
             .option('query', { type: 'string', describe: 'Additional encoded query on sys_audit_delete' })
             .option('limit', { type: 'number', default: 20, describe: 'Max records, newest first (1-200)' })
             .epilogue('Read only. Checks each record\'s own table for its sys_id to say whether it is back, and reads any delete recovery (sys_delete_recovery) and its rollback context. A delete recovery is recorded only when a script deletes the record (a business rule or background script), and the docs give seven days to use it; Table API deletes, as records delete makes, record none. Restore one record with records undelete.'),
@@ -1127,7 +1127,7 @@ export function recordsCmd(wrap) {
             .positional('identifier', { describe: 'Record sys_id, or the value of --identifier-field', type: 'string' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. number' })
             .option('field', { type: 'string', describe: 'Only changes to this field' })
-            .option('since', { type: 'string', describe: 'Only changes on or after this UTC date or date-time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS")' })
+            .option('since', { type: 'string', describe: 'Only changes since a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
             .option('limit', { type: 'number', default: 20, describe: 'Max changes, newest first (1-200)' })
             .epilogue('Changes come from sys_audit by the record\'s own table and raw sys_id, so a deleted record\'s history still reads by sys_id. Values are stored strings: reference fields hold sys_ids. Times are UTC. Inserts are audited only when glide.sys.audit_inserts is true; import sets, update set applies, Import XML and upgrades are never audited. sys_audit is admin-read by default.\nExample: jsn records history incident INC0010001 --identifier-field number --field assigned_to'),
           handler: wrap(async (argv, app) => {

@@ -1,11 +1,11 @@
 import { errUsage } from '../errors.js';
 import { resolveRecord, unwrapSysId, isSysId } from '../resolve-record.js';
 import { readTableAudit } from '../table-audit.js';
+import { timeClause } from '../time-window.js';
 
 const AUDIT = 'sys_audit';
 const FIELDS = 'sys_id,tablename,documentkey,fieldname,oldvalue,newvalue,user,reason,sys_created_on';
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const SINCE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/;
 const MAX_SHOWN = 100;
 const raw = value => (value && typeof value === 'object' ? String(value.value ?? '') : String(value ?? ''));
 const malformed = message => Object.assign(new Error(message), { code: 'malformed_response' });
@@ -15,12 +15,12 @@ const UNPROVEN = `${AUDIT} is admin-read by default, and a list the ACLs filter 
 function validate({ limit, field, since }) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw errUsage('--limit must be an integer from 1 to 200.');
   if (field != null && !NAME.test(field)) throw errUsage('--field must be a column name (letters, digits and underscores).');
-  if (since != null && !SINCE.test(since)) throw errUsage('--since must be a date or date-time: YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS".');
+  return timeClause(since);
 }
 
 // Reuses `jsn tables audit`, so an empty history names the setting that kept changes out of sys_audit.
 async function whyEmpty(sdk, table, field, since) {
-  const window = since ? ` on or after ${since}` : '';
+  const window = since ? ` since ${since}` : '';
   let audit;
   try { audit = await readTableAudit(sdk, table, field ? { field } : {}); } catch (error) { return `No changes found${window}; audit status for ${table} was not read: ${error.message}`; }
   if (audit.field && !audit.field.audited) return `No changes found: ${audit.field.reason}`;
@@ -36,7 +36,7 @@ async function whyEmpty(sdk, table, field, since) {
  * platform builds them from sys_audit only when someone opens History.
  */
 export async function recordHistory(sdk, { table, identifier, identifierField, field, since, limit = 20 } = {}) {
-  validate({ limit, field, since });
+  const window = validate({ limit, field, since });
   // A deleted record keeps its sys_audit rows, so a full sys_id that no longer resolves is still read.
   const bySysId = isSysId(identifier) && (identifierField ?? 'sys_id') === 'sys_id';
   let record = null;
@@ -53,7 +53,7 @@ export async function recordHistory(sdk, { table, identifier, identifierField, f
   const tablename = (record && raw(record.sys_class_name)) || table;
   if (!NAME.test(tablename)) throw malformed(`The matched record has an unreadable class: ${tablename}`);
 
-  const query = [`tablename=${tablename}`, `documentkey=${sysId}`, field && `fieldname=${field}`, since && `sys_created_on>=${since}`, 'ORDERBYDESCsys_created_on', 'ORDERBYDESCsys_id'].filter(Boolean).join('^');
+  const query = [`tablename=${tablename}`, `documentkey=${sysId}`, field && `fieldname=${field}`, window, 'ORDERBYDESCsys_created_on', 'ORDERBYDESCsys_id'].filter(Boolean).join('^');
   const rows = await sdk.listStrict(AUDIT, new URLSearchParams({ sysparm_query: query, sysparm_fields: FIELDS, sysparm_limit: String(limit + 1), sysparm_display_value: 'false', sysparm_no_count: 'true' }));
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) throw malformed(`Malformed table response for ${AUDIT}`);
   if (rows.some(row => raw(row.documentkey) !== sysId || raw(row.tablename) !== tablename || (field && raw(row.fieldname) !== field))) throw malformed(`${AUDIT} returned a row for another record or field than ${tablename} ${sysId}.`);

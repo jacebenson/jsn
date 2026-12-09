@@ -74,10 +74,16 @@ test('--field and --since narrow the keyed query; bad input rejects before any r
   const read = calls.find(call => call.table === 'sys_audit');
   assert.equal(read.query, `tablename=incident^documentkey=${SYS_ID}^fieldname=priority^sys_created_on>=2026-11-01^ORDERBYDESCsys_created_on^ORDERBYDESCsys_id`);
   assert.equal(read.params.sysparm_limit, '6');
+  for (const [since, clause] of [['24h', 'sys_created_onRELATIVEGE@hour@ago@24'], ['2026-11-01T08:15:00', 'sys_created_on>=2026-11-01 08:15:00']]) {
+    const spans = fixture({ rows: [audit(2)] });
+    await recordHistory(spans.sdk, { table: 'incident', identifier: SYS_ID, since });
+    assert.equal(spans.calls.find(call => call.table === 'sys_audit').query, `tablename=incident^documentkey=${SYS_ID}^${clause}^ORDERBYDESCsys_created_on^ORDERBYDESCsys_id`, since);
+  }
   const empty = fixture();
   for (const [options, message] of [
     [{ limit: 0 }, /--limit must be an integer from 1 to 200/], [{ limit: 201 }, /--limit/],
-    [{ field: 'priority^ORactive=true' }, /--field must be a column name/], [{ since: 'yesterday' }, /--since must be a date/],
+    [{ field: 'priority^ORactive=true' }, /--field must be a column name/], [{ since: 'yesterday' }, /--since must be a relative window/],
+    [{ since: '2026-25-11' }, /2026-25-11 is not a real date or time/], [{ since: '2026-11-01 24:30' }, /is not a real date or time/],
     [{ since: '2026-11-01^NQactive=true' }, /--since/], [{ identifier: `${SYS_ID}^NQ` }, /Unsafe identifier/],
   ]) await assert.rejects(recordHistory(empty.sdk, { table: 'incident', identifier: SYS_ID, ...options }), message);
   assert.equal(empty.calls.length, 0);
@@ -117,7 +123,8 @@ test('an empty history says why where the audit settings tell, and never claims 
   assert.match(field.notes[0], /task\.priority carries the no_audit attribute/);
 
   const inserts = await recordHistory(fixture().sdk, { table: 'incident', identifier: SYS_ID, since: '2026-11-01' });
-  assert.match(inserts.notes[0], /on or after 2026-11-01, though incident is audited/);
+  assert.match(inserts.notes[0], /since 2026-11-01, though incident is audited/);
+  assert.match((await recordHistory(fixture().sdk, { table: 'incident', identifier: SYS_ID, since: '7d' })).notes[0], /No changes found since 7d, though/);
   assert.match(inserts.notes[0], /glide\.sys\.audit_inserts/);
   assert.match(inserts.notes[0], /import sets, update set applies, Import XML and upgrades/);
   const withInserts = await recordHistory(fixture({ tables: auditWorld({ inserts: 'true' }) }).sdk, { table: 'incident', identifier: SYS_ID });

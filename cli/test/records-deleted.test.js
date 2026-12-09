@@ -57,6 +57,21 @@ test('deleted reads sys_audit_delete with the exact filter, fields and one row o
   await fixture().run({ since: '2026-11-22 09:30' });
 });
 
+test('deleted --since reads the shared time window: spans, a T date-time, and no date that does not exist', async () => {
+  for (const [since, clause] of [['7d', 'sys_created_onRELATIVEGE@dayofweek@ago@7'], ['30m', 'sys_created_onRELATIVEGE@minute@ago@30'],
+    ['2026-11-22T09:30', 'sys_created_on>=2026-11-22 09:30']]) {
+    const f = fixture();
+    await f.run({ since });
+    assert.equal(f.reads[0].sysparm_query, `${clause}^ORDERBYDESCsys_created_on`, since);
+  }
+  for (const since of ['2026-25-11', '2026-02-30', '2026-11-22 24:30']) {
+    const f = fixture();
+    await assert.rejects(f.run({ since }), error => error.code === 'usage_error'
+      && error.message === `--since must be a relative window (e.g. 30m, 2h, 7d) or a UTC date/time (YYYY-MM-DD or "YYYY-MM-DD HH:MM:SS"). ${since} is not a real date or time.`, since);
+    assert.deepEqual(f.reads, [], since);
+  }
+});
+
 test('deleted keeps the page to --limit and says when more match', async () => {
   const more = fixture({ entries: [entry(1), entry(2), entry(3)] });
   await more.run({ limit: 2 });
