@@ -9,28 +9,28 @@ import { once } from 'node:events';
 
 const OUTPUT_ID = 'b'.repeat(32), INPUT_ID = 'c'.repeat(32), ATTACHMENT_ID = 'd'.repeat(32), EARLIER_ID = 'f'.repeat(32);
 const ANSWER = '<results><result><output>synthetic</output></result></results>';
-const execute = (() => {
-  const commands = [], yargs = { command(child) { commands.push(child); return yargs; } };
-  midserversCmd(handler => handler).builder(yargs);
-  return commands.find(child => child.command === 'execute [identifier]').handler;
-})();
+const commands = [], yargs = { command(child) { commands.push(child); return yargs; } };
+midserversCmd(handler => handler).builder(yargs);
+const execute = commands.find(child => child.command === 'execute [identifier]').handler;
+const result = commands.find(child => child.command === 'result <output_sys_id>').handler;
 const argv = { identifier: 'worker1', topic: 'HorizontalDiscoveryProbe', source: '192.0.2.10', param: ['patternId=pattern-placeholder'], skipSensor: true, timeout: 1000, interval: 250 };
 const attachmentRow = (fields = {}) => ({ sys_id: ATTACHMENT_ID, file_name: 'ecc_queue.xml', size_bytes: String(ANSWER.length), table_name: 'ecc_queue', table_sys_id: INPUT_ID, ...fields });
 
-function fakeApp({ earlier = [], payload = '<see_attachment/>', state = 'ready', attachments = () => ({ result: [attachmentRow()] }), file = () => Buffer.from(ANSWER) } = {}) {
+function fakeApp({ earlier = [], answered = true, payload = '<see_attachment/>', state = 'ready', attachments = () => ({ result: [attachmentRow()] }), file = () => Buffer.from(ANSWER) } = {}) {
   const calls = [];
   const sdk = {
     baseURL: 'http://127.0.0.1:9',
     async list(table, params) {
       calls.push(`GET ${table}`);
-      if (params.get('sysparm_query') === `sys_id=${EARLIER_ID}^queue=output`) return earlier;
+      if (/^sys_id=\w+\^queue=output$/.test(params.get('sysparm_query'))) return earlier;
+      if (!answered && table === 'ecc_queue') return [{ sys_id: OUTPUT_ID, state: 'ready', queue: 'output' }];
       return table === 'ecc_agent' ? [{ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }] : [{ sys_id: OUTPUT_ID, state: 'processed', queue: 'output' }, { sys_id: INPUT_ID, state, queue: 'input', payload }];
     },
     async create(table, data) { calls.push(`POST ${table}`); this.created = data; return { sys_id: OUTPUT_ID, ...data }; },
     async request(url) { calls.push(`GET ${new URL(url).pathname}`); return attachments(); },
     async getAttachment(id, options) { calls.push(`GET /api/now/attachment/${id}/file`); this.options = options; return file(); },
   };
-  return { calls, sdk, output: { getFormat: () => 'json' }, getEffectiveInstance: () => 'http://127.0.0.1:9', ok(data) { this.data = data; } };
+  return { calls, sdk, output: { getFormat: () => 'json' }, getEffectiveInstance: () => 'http://127.0.0.1:9', ok(data, opts) { this.data = data; this.opts = opts; } };
 }
 
 describe('midservers execute: an answer stored as an attachment', () => {
@@ -155,5 +155,50 @@ describe('midservers execute --from', () => {
       await assert.rejects(execute({ ...fromArgv, ...flags }, app), error => code.test(error.code) && text.test(error.message), name);
       assert.deepEqual(app.calls, calls, name);
     }
+  });
+});
+
+describe('midservers result', () => {
+  const sent = [{ sys_id: OUTPUT_ID, agent: 'mid.server.worker1', topic: 'Powershell', name: '', source: '', queue: 'output', payload: '<parameters/>' }];
+
+  it('reports an answer as execute does, noting that the probe asked sensors to skip it', async () => {
+    const app = fakeApp({ earlier: [{ ...sent[0], payload: '<parameters><parameter name="skip_sensor" value="true"/></parameters>' }], payload: ANSWER });
+    await result({ output_sys_id: OUTPUT_ID, wait: 0, interval: 250 }, app);
+    assert.equal(app.data.payload, ANSWER);
+    assert.match(app.data._formatted, /^Ran Powershell probe on MID Server 'worker1'\n[\s\S]*\nSensors: asked to skip this result \(skip_sensor=true\)\n/);
+  });
+
+  it('says there is no answer yet, and how to ask again, once --wait runs out', async () => {
+    const app = fakeApp({ earlier: sent, answered: false });
+    await assert.rejects(result({ output_sys_id: OUTPUT_ID, wait: 200, interval: 250 }, app), error => error.code === 'midserver_timeout' && error.hint === `Check again: jsn midservers result ${OUTPUT_ID} --wait 200`);
+    assert.deepEqual(app.calls, ['GET ecc_queue', 'GET ecc_queue', 'GET ecc_queue'], 'the output row, a read at once, and a read at the deadline');
+    assert.equal(app.data, undefined);
+  });
+
+  it('refuses a bad sys_id or --wait before any request, and an unknown output row', async () => {
+    for (const [args, code] of [[{ output_sys_id: 'abc' }, 'usage_error'], [{ output_sys_id: OUTPUT_ID, wait: -1 }, 'usage_error']]) {
+      const app = fakeApp({ earlier: sent });
+      await assert.rejects(result({ wait: 0, interval: 250, ...args }, app), error => error.code === code);
+      assert.deepEqual(app.calls, []);
+    }
+    const app = fakeApp({ earlier: [] });
+    await assert.rejects(result({ output_sys_id: OUTPUT_ID, wait: 0, interval: 250 }, app), error => error.code === 'not_found');
+    assert.deepEqual(app.calls, ['GET ecc_queue']);
+  });
+});
+
+describe('midservers execute --no-wait and its timeout', () => {
+  it('returns after the POST with the command that collects the answer, and never polls', async () => {
+    const app = fakeApp({ answered: false });
+    await execute({ ...argv, wait: false }, app);
+    assert.deepEqual(app.calls, ['GET ecc_agent', 'POST ecc_queue']);
+    assert.equal(app.data.output_sys_id, OUTPUT_ID);
+    assert.equal(app.data.payload, '');
+    assert.equal(app.opts.notice, `Collect the answer: jsn midservers result ${OUTPUT_ID} --wait 120000`);
+  });
+
+  it('points a waited run that timed out at midservers result', async () => {
+    const app = fakeApp({ answered: false });
+    await assert.rejects(execute({ ...argv, timeout: 1 }, app), error => error.code === 'midserver_timeout' && error.hint === `Collect it later: jsn midservers result ${OUTPUT_ID} --wait 120000`);
   });
 });

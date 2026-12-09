@@ -106,7 +106,7 @@ async function eccFixture(t, { input, attachment, earlier }) {
       if (url.pathname === '/api/now/table/ecc_agent') result = [shape({ sys_id: 'a'.repeat(32), name: 'worker1', status: 'Up', validated: 'true' }, url.searchParams)];
       if (url.pathname === '/api/now/table/ecc_queue') {
         if (req.method === 'POST') result = { ...JSON.parse(body), sys_id: OUTPUT_ID, state: 'ready', error_string: '', processed: '' };
-        else if (earlier && url.searchParams.get('sysparm_query') === `sys_id=${EARLIER_ID}^queue=output`) result = [shape(earlier, url.searchParams)];
+        else if (earlier && url.searchParams.get('sysparm_query') === `sys_id=${earlier.sys_id}^queue=output`) result = [shape(earlier, url.searchParams)];
         else if (url.searchParams.get('sysparm_query') === `sys_id=${OUTPUT_ID}^NQresponse_to=${OUTPUT_ID}^queue=input`) {
           result = [{ sys_id: OUTPUT_ID, state: 'processed', error_string: '', payload: '<parameters/>', queue: 'output' }, { sys_id: INPUT_ID, state: 'ready', error_string: '', name: 'HorizontalDiscoveryProbe', topic: 'HorizontalDiscoveryProbe', queue: 'input', agent: 'mid.server.worker1', created_on: '2026-12-07 01:00:00', processed: '', ...input }].map(row => shape(row, url.searchParams));
         }
@@ -119,7 +119,8 @@ async function eccFixture(t, { input, attachment, earlier }) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-mid-execute-')));
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); });
   fs.mkdirSync(path.join(dir, 'servicenow'));
-  fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic' } } }));
+  const profile = { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic' };
+  fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: profile, locked: { ...profile, read_only: true } } }));
   const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
   const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
   const run = args => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, ...args], { env, cwd: dir, timeout: 20000 });
@@ -164,4 +165,14 @@ test('execute --from queues the same probe as an earlier output row, with --para
   assert.equal(JSON.parse(stdout).data.topic, 'HorizontalDiscoveryProbe');
   assert.deepEqual(fixture.requests.filter(r => r.method === 'POST' && r.path === '/api/now/table/ecc_queue').map(r => r.body), [{ agent: 'mid.server.worker1', topic: 'HorizontalDiscoveryProbe', queue: 'output', name: 'Synthetic pattern run', source: '192.0.2.20', payload: '<parameters><parameter name="a" value="2"/><parameter name="patternId" value="pattern-placeholder"/><parameter name="note" value="x &amp; y"/></parameters>' }]);
   assert.deepEqual(fixture.eccReads().slice(0, 1).map(r => [r.params.sysparm_query, r.params.sysparm_limit]), [[`sys_id=${EARLIER_ID}^queue=output`, '1']]);
+});
+
+test('midservers result collects the answer in the shape execute returns, on a read-only profile', async t => {
+  const payload = probeAnswer();
+  const sent = { sys_id: OUTPUT_ID, agent: 'mid.server.worker1', topic: 'HorizontalDiscoveryProbe', name: '', source: '192.0.2.10', queue: 'output', payload: '<parameters><parameter name="skip_sensor" value="true"/></parameters>' };
+  const fixture = await eccFixture(t, { input: { payload }, earlier: sent });
+  const { data } = JSON.parse((await fixture.run(['midservers', 'result', OUTPUT_ID, '--profile', 'locked', '--json'])).stdout);
+  assert.deepEqual(Object.keys(data), ['mid_server', 'topic', 'source', 'output_sys_id', 'input_sys_id', 'state', 'error', 'stdout', 'stderr', 'payload', 'url']);
+  assert.deepEqual([data.mid_server, data.topic, data.source, data.input_sys_id, data.payload], ['worker1', 'HorizontalDiscoveryProbe', '192.0.2.10', INPUT_ID, payload]);
+  assert.deepEqual(fixture.requests.filter(r => r.path.startsWith('/api/now/table/')).map(r => r.method), ['GET', 'GET']);
 });

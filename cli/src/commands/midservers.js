@@ -107,10 +107,15 @@ async function readAttachedAnswer(sdk, inputSysId, hint, skipSensor) {
   return text;
 }
 
-// --from copies an earlier output row exactly, so a payload that is more than name and value parameters is refused, not cut down.
-async function readEarlierOutput(sdk, sysId) {
+async function readOutputRow(sdk, sysId) {
   const [row] = await sdk.list(QUEUE_TABLE, new URLSearchParams({ sysparm_query: `sys_id=${sysId}^queue=output`, sysparm_limit: '1', sysparm_display_value: 'false', sysparm_fields: 'sys_id,agent,topic,name,source,payload' }));
   if (!row || unwrapSysId(row) !== sysId) throw new AppError('not_found', `No ECC output row ${sysId}`, 'Copy the sys_id of an ecc_queue row whose queue is output');
+  return row;
+}
+
+// --from copies an earlier output row exactly, so a payload that is more than name and value parameters is refused, not cut down.
+async function readEarlierOutput(sdk, sysId) {
+  const row = await readOutputRow(sdk, sysId);
   // The platform builds payloads with XMLDocument, whose text starts with an XML declaration.
   const body = queueValue(row.payload).trim().replace(/^<\?xml[^>]*\?>\s*/, '').match(/^<parameters\/>$|^<parameters>([\s\S]*)<\/parameters>$/);
   const parameters = {};
@@ -119,9 +124,51 @@ async function readEarlierOutput(sdk, sysId) {
   return { agent: queueValue(row.agent), topic: queueValue(row.topic), name: queueValue(row.name), source: queueValue(row.source), parameters };
 }
 
+// Shared by execute and result: reads an attached answer, refuses a failed or empty one, and reports the compact result.
+async function reportAnswer(app, { midServer, topic, source, outputSysId, response, skipSensor, full }) {
+  const responseSysId = unwrapSysId(response);
+  const responseURL = responseSysId
+    ? new URL(`/ecc_queue.do?sys_id=${encodeURIComponent(responseSysId)}`, app.getEffectiveInstance()).href
+    : '';
+  if (ATTACHMENT_MARKER.test(queueValue(response.payload).trim())) {
+    response = { ...response, payload: await readAttachedAnswer(app.sdk, responseSysId, responseURL && `ECC input: ${responseURL}`, skipSensor) };
+  }
+  const payload = queueValue(response.payload);
+  const result = parseCommandResult(payload);
+  const { failure, unread, processing } = probeOutcome(response);
+  if (failure) {
+    throw new AppError('midserver_probe_failed', [`MID Server ${topic} probe failed: ${failure}`, result.stdout, result.stderr].filter(Boolean).join('\n'),
+      responseURL && `ECC ${responseSysId === outputSysId ? 'output' : 'input'}: ${responseURL}`);
+  }
+  if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
+  const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${midServer}'`;
+  const lines = [summary, '', full ? payload : result.stdout || (topic === 'Command' ? '(no stdout)' : `Payload: ${Buffer.byteLength(payload)} bytes, not shown; --full prints it, --json --out <file> saves it`)];
+  if (processing) lines.push('', `Instance could not process the result: ${processing}${skipSensor ? '' : ' (--skip-sensor keeps sensors off it)'}`);
+  if (skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
+  if (result.stderr) lines.push('', 'stderr:', result.stderr);
+  if (responseURL) lines.push('', `ECC input: ${responseURL}`);
+  const data = {
+    mid_server: midServer,
+    topic,
+    source: source || '',
+    output_sys_id: outputSysId,
+    input_sys_id: responseSysId,
+    state: queueValue(response.state),
+    error: processing,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    payload,
+    url: responseURL,
+  };
+  // The text view stays out of the JSON envelope.
+  Object.defineProperty(data, '_formatted', { value: `${lines.join('\n')}\n`, enumerable: false });
+  app.ok(data, { summary });
+}
+
 async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
   const started = Date.now();
-  while (Date.now() - started <= timeoutMs) {
+  // The last sleep ends at the deadline, and one more read follows it whatever the timer's jitter.
+  for (let last = false; ;) {
     const params = new URLSearchParams({
       sysparm_query: `sys_id=${outputSysId}^NQresponse_to=${outputSysId}^queue=input`,
       sysparm_limit: '2',
@@ -134,7 +181,10 @@ async function waitForCommandResult(sdk, outputSysId, timeoutMs, intervalMs) {
     // A MID that cannot run the topic marks the output row and sends no answer.
     const refused = records.find(record => queueValue(record.state) === 'error');
     if (refused) return refused;
-    await new Promise(resolve => setTimeout(resolve, intervalMs));
+    const left = timeoutMs - (Date.now() - started);
+    if (last || left <= 0) break;
+    last = left <= intervalMs;
+    await new Promise(resolve => setTimeout(resolve, Math.min(intervalMs, left)));
   }
   const error = new Error(`Timed out waiting for MID Server response to ECC Queue record ${outputSysId}`);
   error.code = 'midserver_timeout';
@@ -1035,6 +1085,7 @@ export function midserversCmd(wrap) {
           .option('skip-sensor', { type: 'boolean', default: false, describe: 'Test the probe without its sensors: send skip_sensor=true so they do not process the result' })
           .option('from', { type: 'string', describe: 'Queue the same probe as an earlier ECC output row (its sys_id): topic, name, source, MID Server and parameters; --param overrides a parameter' })
           .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload in the text view, not only its stdout or size; --json always carries it' })
+          .option('wait', { type: 'boolean', default: true, describe: 'Wait for the answer; --no-wait returns once the row is queued, and jsn midservers result collects it' })
           .option('timeout', { type: 'number', default: DEFAULT_TIMEOUT, describe: 'Response timeout in milliseconds' })
           .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' }),
         handler: wrap(async (argv, app) => {
@@ -1089,44 +1140,39 @@ export function midserversCmd(wrap) {
           });
           const outputSysId = unwrapSysId(output);
           if (!outputSysId) throw new Error('ServiceNow did not return the ECC Queue sys_id for the command');
-          let response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval));
-          const responseSysId = unwrapSysId(response);
-          const responseURL = responseSysId
-            ? new URL(`/ecc_queue.do?sys_id=${encodeURIComponent(responseSysId)}`, app.getEffectiveInstance()).href
-            : '';
-          if (ATTACHMENT_MARKER.test(queueValue(response.payload).trim())) {
-            response = { ...response, payload: await readAttachedAnswer(app.sdk, responseSysId, responseURL && `ECC input: ${responseURL}`, argv.skipSensor) };
+          if (argv.wait === false) {
+            const url = new URL(`/ecc_queue.do?sys_id=${outputSysId}`, app.getEffectiveInstance()).href;
+            const summary = `Queued ${topic} on MID Server '${getStringField(record, 'name')}'; it was not waited for`;
+            const data = { mid_server: getStringField(record, 'name'), topic, source: source || '', output_sys_id: outputSysId, input_sys_id: '', state: queueValue(output.state), error: '', stdout: '', stderr: '', payload: '', url };
+            const collect = `jsn midservers result ${outputSysId} --wait 120000`;
+            Object.defineProperty(data, '_formatted', { value: `${summary}\n\nCollect the answer: ${collect}\n`, enumerable: false });
+            return app.ok(data, { summary, notice: `Collect the answer: ${collect}`, breadcrumbs: [{ action: 'result', cmd: collect, description: 'Collect the answer' }] });
           }
-          const payload = queueValue(response.payload);
-          const result = parseCommandResult(payload);
-          const { failure, unread, processing } = probeOutcome(response);
-          if (failure) {
-            throw new AppError('midserver_probe_failed', [`MID Server ${topic} probe failed: ${failure}`, result.stdout, result.stderr].filter(Boolean).join('\n'),
-              responseURL && `ECC ${responseSysId === outputSysId ? 'output' : 'input'}: ${responseURL}`);
-          }
-          if (unread) throw new AppError('midserver_result_unread', `MID Server ${topic} probe answered, but ${unread}${processing && ` (instance error: ${processing})`}`, responseURL && `ECC input: ${responseURL}`);
-          const summary = `${topic === 'Command' ? 'Executed command' : `Ran ${topic} probe`} on MID Server '${getStringField(record, 'name')}'`;
-          const lines = [summary, '', argv.full ? payload : result.stdout || (topic === 'Command' ? '(no stdout)' : `Payload: ${Buffer.byteLength(payload)} bytes, not shown; --full prints it, --json --out <file> saves it`)];
-          if (processing) lines.push('', `Instance could not process the result: ${processing}${argv.skipSensor ? '' : ' (--skip-sensor keeps sensors off it)'}`);
-          if (argv.skipSensor) lines.push('', 'Sensors: asked to skip this result (skip_sensor=true)');
-          if (result.stderr) lines.push('', 'stderr:', result.stderr);
-          if (responseURL) lines.push('', `ECC input: ${responseURL}`);
-          const data = {
-            mid_server: getStringField(record, 'name'),
-            topic,
-            source: source || '',
-            output_sys_id: outputSysId,
-            input_sys_id: responseSysId,
-            state: queueValue(response.state),
-            error: processing,
-            stdout: result.stdout,
-            stderr: result.stderr,
-            payload,
-            url: responseURL,
-          };
-          // The text view stays out of the JSON envelope.
-          Object.defineProperty(data, '_formatted', { value: `${lines.join('\n')}\n`, enumerable: false });
-          app.ok(data, { summary });
+          const response = await waitForCommandResult(app.sdk, outputSysId, Math.max(1, argv.timeout), Math.max(250, argv.interval)).catch(error => {
+            throw error.code === 'midserver_timeout' ? new AppError('midserver_timeout', error.message, `Collect it later: jsn midservers result ${outputSysId} --wait 120000`) : error;
+          });
+          await reportAnswer(app, { midServer: getStringField(record, 'name'), topic, source, outputSysId, response, skipSensor: argv.skipSensor, full: argv.full });
+        }),
+      })
+      .command({
+        command: 'result <output_sys_id>',
+        describe: 'Collect the answer to an ECC output row, such as one execute --no-wait queued',
+        builder: (b) => b
+          .positional('output_sys_id', { type: 'string', describe: 'sys_id of the ECC output row' })
+          .option('wait', { type: 'number', default: 0, describe: 'Milliseconds to wait for the answer; 0 checks once' })
+          .option('interval', { type: 'number', default: DEFAULT_INTERVAL, describe: 'Polling interval in milliseconds' })
+          .option('full', { type: 'boolean', default: false, describe: 'Print the whole payload in the text view, not only its stdout or size; --json always carries it' }),
+        handler: wrap(async (argv, app) => {
+          const id = argv.output_sys_id;
+          if (!/^[0-9a-f]{32}$/.test(id || '')) throw errUsage('result takes the 32-character sys_id of an ECC output row');
+          if (!(argv.wait >= 0)) throw errUsage('--wait takes milliseconds, 0 or more');
+          const row = await readOutputRow(app.sdk, id);
+          const response = await waitForCommandResult(app.sdk, id, argv.wait, Math.max(250, argv.interval)).catch(error => {
+            throw error.code === 'midserver_timeout' ? new AppError('midserver_timeout', `No answer yet to ECC output row ${id}`, `Check again: jsn midservers result ${id} --wait ${argv.wait || 120000}`) : error;
+          });
+          const agent = queueValue(row.agent);
+          await reportAnswer(app, { midServer: midNameFromAgent(agent) || agent, topic: queueValue(row.topic), source: queueValue(row.source), outputSysId: id, response,
+            skipSensor: /<parameter name="skip_sensor" value="true"\/>/.test(queueValue(row.payload)), full: argv.full });
         }),
       }),
     handler: () => {
@@ -1141,6 +1187,7 @@ export function midserversCmd(wrap) {
       console.log('  add --name <name>             Install a MID Server (Docker or direct ZIP)');
       console.log('  remove <name_or_sys_id>       Remove a MID Server record');
       console.log('  execute <name_or_sys_id>      Execute a shell command or ECC probe');
+      console.log('  result <output_sys_id>        Collect the answer to a queued probe');
       console.log('');
       console.log('Run "jsn midservers <command> --help" for details.');
     },
