@@ -753,6 +753,16 @@ export function parseDataArg(argv) {
 
 export const FIELD_PAIR_HELP = 'Set a field as name=value; repeatable. name=@file reads the value from a file; name=@@text sends @text';
 
+// A write sends -f/--data values exactly as typed, with no sysparm_input_display_value, and the
+// platform stores a date-time with no zone as UTC. Every read prints the user's time zone, so a
+// value copied from jsn's own output moves by the user's offset when written back.
+export const DATE_TIME_WRITE_HELP = 'On the Table API (the default write path), date-times in -f/--data are stored exactly as given, as UTC. Reads print the user\'s time zone; pass --display-values raw to a read for the stored UTC value.';
+
+/** Add the date-time write rule to a command's authored epilogue, once. A family may author the epilogue as a function the CLI adapter calls with parsed options, so that shape is preserved. */
+export const withDateTimeWriteHelp = text => typeof text === 'function'
+  ? function authoredHelp(...args) { return [text.apply(this, args), DATE_TIME_WRITE_HELP].filter(Boolean).join('\n'); }
+  : [text, DATE_TIME_WRITE_HELP].filter(Boolean).join('\n');
+
 /**
  * Parse repeatable -f/--field name=value options.
  * Values remain strings, including empty values and values containing '='.

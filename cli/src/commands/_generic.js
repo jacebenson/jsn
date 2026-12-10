@@ -4,9 +4,9 @@ import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg, verifyWriteBack, reportNotPersisted } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg, verifyWriteBack, reportNotPersisted, withDateTimeWriteHelp } from '../helpers.js';
 import { writeUnknownFieldWarnings } from '../field-check.js';
-import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings } from '../records-engine.js';
+import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
 import { getCurrentUser, getCurrentApplication } from '../context.js';
@@ -108,8 +108,8 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     });
   }
   const scopeValidation = opts.scopeValidation || false;
-  const writeWarnings = record => {
-    const warnings = opts.writeWarnings?.(record) || [];
+  const writeWarnings = (record, data) => {
+    const warnings = [...(opts.writeWarnings?.(record) || []), ...writeZoneWarnings(data)];
     return warnings.length ? { meta: { warnings } } : {};
   };
   // A named flag sets one field; one with a reference table takes a name or sys_id and writes the raw sys_id,
@@ -142,7 +142,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
         { action: 'show', cmd: `jsn ${name} show ${quoteShellArg(getStringField(record, 'name') || getStringField(record, 'sys_id'))}`, description: `View the new ${singular}` },
         ...(typeof opts.createBreadcrumbs === 'function' ? opts.createBreadcrumbs(argv, app) : opts.createBreadcrumbs || []),
       ],
-      ...writeWarnings(record),
+      ...writeWarnings(record, recordData),
     });
   };
   const extraQuery = opts.extraQuery || '';
@@ -300,7 +300,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
               .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
               .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP });
             const extended = opts.createOptions ? opts.createOptions(command) : command;
-            return opts.createHelp ? extended.epilogue(opts.createHelp) : extended;
+            return extended.epilogue(withDateTimeWriteHelp(opts.createHelp));
           },
           handler: wrap(async (argv, app) => {
             const recordData = await writePayload(argv, app);
@@ -319,7 +319,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
               .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
               .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin' })
               .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP });
-            return opts.updateHelp ? command.epilogue(opts.updateHelp) : command;
+            return command.epilogue(withDateTimeWriteHelp(opts.updateHelp));
           },
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
@@ -336,7 +336,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
             reportNotPersisted(await verifyWriteBack(app, table, sysID, recordData, updated), { action: 'update', writeMode: 'table', table, sysId: sysID });
-            app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated) });
+            app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated, recordData) });
           }),
         })
         .command({

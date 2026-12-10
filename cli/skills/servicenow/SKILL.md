@@ -27,6 +27,12 @@ Always check `jsn find` before reaching for `records`, `eval`, or `rest`.
 3. Verify changes on the instance, report where they were captured, and complete the update set with notes when finished.
 4. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
 
+## Date-times
+
+- Reads print date-times in the user's time zone; `--display-values raw` prints the stored UTC value.
+- A write through `-f` or `--data` stores a date-time exactly as typed, as UTC, and converts nothing. Never copy a display value into a write: read the raw value first, or the stored time moves by the user's offset.
+- A write whose payload holds `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field.
+
 ## Large fields
 
 - For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `jsn records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.

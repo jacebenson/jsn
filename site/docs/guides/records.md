@@ -24,6 +24,8 @@ A sorted list ends its sort on `sys_id`, in the direction of your last sort key,
 
 Lists print date-times as display values in the signed-in user's time zone. When those are not UTC, the output carries a warning naming the offset (for example `UTC-08:00`); pass `--display-values raw` for the stored UTC values.
 
+Writes are the other half of that rule. A date-time in `-f` or `--data` goes to the Table API exactly as typed, and the stored value is UTC, so a time copied from a list or `show` is a display value and moves by your zone offset when written back. Read the record with `--display-values raw` first, or use the raw value from `--display-values both`. A write whose payload carries a date-time of the shape `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field; nothing is converted.
+
 ## Creating, updating, and deleting
 
 ```bash

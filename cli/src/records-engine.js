@@ -30,6 +30,26 @@ export function zoneWarnings(rows, utc = 'Pass --display-values raw for UTC.') {
   return [`Date-times (${[...fields].join(', ')}) are display values in the user's time zone${offsets.size ? ` (${[...offsets].map(utcOffset).join(', ')})` : ''}, not UTC. ${utc}`];
 }
 
+// The write side of zoneWarnings. A payload value of the shape YYYY-MM-DD HH:MM[:SS] reaches the
+// Table API exactly as typed, and the stored value is UTC, while every read prints the user's zone.
+// Name the fields and convert nothing: the request is unchanged.
+const DATE_TIME_INPUT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/;
+
+export function writeZoneWarnings(data) {
+  if (!data || typeof data !== 'object') return [];
+  const fields = Object.entries(data)
+    .filter(([, value]) => typeof value === 'string' && DATE_TIME_INPUT.test(value))
+    .map(([field]) => field);
+  if (!fields.length) return [];
+  return [`Date-times (${fields.join(', ')}) are written exactly as given and stored as UTC, while every read prints the user's time zone; a value copied from a read moves by your offset when written back. Read with --display-values raw to get the stored UTC value.`];
+}
+
+/** writeZoneWarnings in the shape app.ok takes. */
+export function writeZoneMeta(data) {
+  const warnings = writeZoneWarnings(data);
+  return warnings.length ? { meta: { warnings } } : {};
+}
+
 // Rows tied on every sort key can come back in a different order on each page, so one repeats and another is skipped.
 // A sorted query ends on sys_id in its last key's direction, so an index on that key can still serve the sort; an unsorted one is left as the instance orders it.
 export function sysIdTieBreak(query = '') {
