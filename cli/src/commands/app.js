@@ -647,6 +647,10 @@ export function appCmd(wrap) {
             `Pulled app "${model.app.name}" ${model.app.version || '(no version)'} (${model.app.scope}) into ${dir}`,
             `  ${liveRecords.length} records, ${codeFiles} code files`
               + `${dryRun ? ' — dry run, nothing was written' : ''}`,
+            ...(applied.migrated ? [
+              '  the project was in an older layout: every record reads back the same, so the files were '
+                + 'rewritten in the current one and no record changed',
+            ] : []),
             ...(tombstoned.length ? [
               `  ${tombstoned.length} record(s) NOT written — a committed tombstone deletes them, `
                 + 'but the instance still holds the row:',
@@ -700,6 +704,7 @@ export function appCmd(wrap) {
             removed: applied.removed,
             unchanged: applied.unchanged,
             replaced: applied.replaced,
+            layout_upgraded: applied.migrated,
             app_yaml: applied.appYaml,
             // The layout this pull kept: the record files that stayed grouped,
             // the grouped children it did not find, and any pair it could not

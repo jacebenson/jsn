@@ -60,6 +60,7 @@
 // `.js`, and a value kept as a field still round-trips byte-for-byte.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { AppError, errAPI, errUsage } from './errors.js';
@@ -1740,6 +1741,149 @@ function writeFileAtomic(realRoot, target, contents) {
   }
 }
 
+/** Write a plan into a directory of its own, so it can be read back as a project. */
+function writePlanInto(dir, plan) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'app.yaml'), plan.appYaml);
+  for (const [location, contents] of plan.files) {
+    const target = path.join(dir, location);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, contents);
+  }
+}
+
+/**
+ * What a project says about the instance, independent of how it says it.
+ *
+ * File names, folders, whether a grouped parent carries its children, and
+ * whether a script sits inside its record file or in `code/` are all layout. A
+ * project written before the `.js` default holds the same records in another
+ * shape, which is why comparing bytes alone calls every one of its files a
+ * local edit.
+ */
+function digestOfProject(project) {
+  const entries = [];
+  const visit = (record) => {
+    entries.push({
+      identity: `${record.table}/${record.sys_id}`,
+      fields: sortedObject(record.fields ?? {}),
+      code: sortedObject(Object.fromEntries(
+        Object.entries(record.code ?? {}).map(([field, value]) => [field, value?.text ?? '']),
+      )),
+    });
+    // A record is the same record whether it sits in its own file or inside a
+    // parent's `children`: where it is written is layout, being written is not.
+    for (const child of record.children ?? []) visit(child);
+  };
+  for (const record of project.records) visit(record);
+  entries.sort((left, right) => left.identity.localeCompare(right.identity));
+  return JSON.stringify(entries);
+}
+
+/**
+ * Whether the only difference between this project and the plan is layout.
+ *
+ * Proved, not assumed, and in three parts:
+ *
+ * 1. the project on disk and the plan read back to the same records;
+ * 2. every file the plan does not contain is either the same bytes under another
+ *    name, or the file a record both projects hold is written in;
+ * 3. the plan applied to a copy of the project reads back to those same records.
+ *
+ * Together they say no record and no script is lost. Anything else, including a
+ * record the instance no longer has, fails and the caller refuses as before.
+ */
+function isLayoutOnlyChange(root, plan) {
+  const planned = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-plan-'));
+  const applied = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-applied-'));
+  try {
+    writePlanInto(planned, plan);
+    const plannedProject = readAppProject(planned);
+    const diskProject = readAppProject(root);
+    const plannedDigest = digestOfProject(plannedProject);
+    if (digestOfProject(diskProject) !== plannedDigest) return false;
+
+    const plannedIdentities = new Set();
+    const fileIdentities = new Map();
+    const index = (record) => {
+      plannedIdentities.add(`${record.table}/${record.sys_id}`);
+      for (const child of record.children ?? []) index(child);
+    };
+    for (const record of plannedProject.records) index(record);
+
+    const ownFile = (record) => {
+      fileIdentities.set(record.file, `${record.table}/${record.sys_id}`);
+      for (const child of record.children ?? []) ownFile(child);
+    };
+    for (const record of diskProject.records) ownFile(record);
+
+    const plannedTexts = new Set(plan.files.values());
+    // A script lifted into `code/` in the old layout may now sit inside its
+    // record file. Its text surviving there is what makes the move a move.
+    const scriptTexts = new Set();
+    const collectScripts = (record) => {
+      for (const value of Object.values(record.code ?? {})) {
+        if (typeof value?.text === 'string' && value.text !== '') scriptTexts.add(value.text);
+      }
+      for (const child of record.children ?? []) collectScripts(child);
+    };
+    for (const record of diskProject.records) collectScripts(record);
+
+    for (const extra of listProjectFiles(root)) {
+      if (plan.files.has(extra)) continue;
+      const contents = fs.readFileSync(path.join(root, extra), 'utf8');
+      const moved = plannedTexts.has(contents) || scriptTexts.has(contents);
+      const supersededRecord = plannedIdentities.has(fileIdentities.get(extra));
+      if (!moved && !supersededRecord) return false;
+    }
+
+    fs.cpSync(root, applied, { recursive: true });
+    writePlanInto(applied, plan);
+    const keep = new Set(plan.files.keys());
+    for (const file of listProjectFiles(applied)) {
+      if (!keep.has(file)) fs.rmSync(path.join(applied, file));
+    }
+    return digestOfProject(readAppProject(applied)) === plannedDigest;
+  } catch {
+    // A project that does not read back has nothing to reconcile: the caller's
+    // local-edits refusal is the honest answer.
+    return false;
+  } finally {
+    fs.rmSync(planned, { recursive: true, force: true });
+    fs.rmSync(applied, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Remove the directories a pull emptied.
+ *
+ * A migration from the older layout rewrites `records/<table>/<slug>.json` into
+ * `<table>/<slug>/index.js` and lifts scripts back into record files, which can
+ * leave a table directory with nothing in it. An empty directory is not part of a
+ * project; leaving one behind makes a clean pull look half-finished.
+ */
+function pruneEmptyDirectories(root) {
+  // `records/` and `code/` are the project's own shape (app-init writes both):
+  // only the table and folder directories under them are a pull's leftovers.
+  const keep = new Set([path.join(root, 'records'), path.join(root, 'code')]);
+  const walk = (directory) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) if (entry.isDirectory()) walk(path.join(directory, entry.name));
+    if (keep.has(directory)) return;
+    try {
+      if (!fs.readdirSync(directory).length) fs.rmdirSync(directory);
+    } catch {
+      // Not empty, or already gone: either way nothing to prune.
+    }
+  };
+  for (const directory of keep) walk(directory);
+}
+
 /**
  * Write the plan, refusing by default to overwrite local work.
  *
@@ -1757,15 +1901,25 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
       + 'directory already holds another application. Nothing was written.',
       'Fix or move app.yaml, then re-run.');
   }
+  let migrated = false;
   if (conflicts.length && !force) {
-    const listed = conflicts.slice(0, 20).map(entry => `  - ${entry}`).join('\n');
-    const more = conflicts.length > 20 ? `\n  ... and ${conflicts.length - 20} more` : '';
-    throw new AppError('local_edits',
-      `${conflicts.length} local change(s) would be lost:\n${listed}${more}\n`
-      + (comparison.appYaml === 'differs' ? `The local project is not this application: ${comparison.detail}.\n` : '')
-      + 'A pulled project is compared with the instance exactly as the instance holds it, so these are either '
-      + 'edits that were never uploaded or records the application no longer has. Nothing was written.',
-      'Re-run with --force to replace the project with what the instance holds.');
+    // A project written before the `.js` default holds the same records in
+    // another layout. Re-shaping it loses no authored work, so it is not a local
+    // change; anything else still stops the pull before a byte is written. A
+    // manifest that differs is never reconciled: it carries the project's
+    // identity, backend and version.
+    if (comparison.appYaml !== 'differs' && isLayoutOnlyChange(root, plan)) {
+      migrated = true;
+    } else {
+      const listed = conflicts.slice(0, 20).map(entry => `  - ${entry}`).join('\n');
+      const more = conflicts.length > 20 ? `\n  ... and ${conflicts.length - 20} more` : '';
+      throw new AppError('local_edits',
+        `${conflicts.length} local change(s) would be lost:\n${listed}${more}\n`
+        + (comparison.appYaml === 'differs' ? `The local project is not this application: ${comparison.detail}.\n` : '')
+        + 'A pulled project is compared with the instance exactly as the instance holds it, so these are either '
+        + 'edits that were never uploaded or records the application no longer has. Nothing was written.',
+        'Re-run with --force to replace the project with what the instance holds.');
+    }
   }
 
   const written = [];
@@ -1804,6 +1958,7 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
     // An empty application still gets the directory layout the reader requires,
     // so a project created by a pull is the same shape as one created by init.
     for (const directory of ['records', 'code']) fs.mkdirSync(path.join(root, directory), { recursive: true });
+    pruneEmptyDirectories(root);
     // The writers read the project back before building, so the pull proves it
     // produced something the rest of the family accepts.
     readAppProject(root);
@@ -1813,7 +1968,8 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
     written,
     removed,
     unchanged: plan.files.size - comparison.missing.length - comparison.edited.length,
-    replaced: conflicts.length > 0,
+    replaced: conflicts.length > 0 && !migrated,
+    migrated,
     appYaml: comparison.appYaml,
   };
 }
