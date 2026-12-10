@@ -13,6 +13,7 @@ on:
 # Repository: jacebenson/jsn. Workflow: publish-dev.yml.
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 concurrency:
@@ -29,7 +30,14 @@ jobs:
         working-directory: cli
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The guard inspects the release commit's parent and its diff, so the
+          # publish job needs history rather than a shallow tip.
+          fetch-depth: 0
 
+      # Pin the runtime the guard runs on. The verifier itself is stdlib-only,
+      # but every other step here uses the repository's Node, so the check runs
+      # on the same one instead of whatever the runner image ships.
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -38,18 +46,19 @@ jobs:
           cache: 'npm'
           cache-dependency-path: cli/package-lock.json
 
-      # npm trusted publishing needs npm 11.5.1 or newer for OIDC.
+      # CI validates the commit once. This job used to install dependencies and
+      # rerun the suite for the same tree; instead it requires the completed
+      # post-merge run for this exact commit and refuses anything still running.
+      - name: Verify CI passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: node ../.github/scripts/verify-dev-source.mjs "$(git rev-parse HEAD)"
+
+      # npm trusted publishing needs npm 11.5.1 or newer for OIDC. Upgrading
+      # after the guard keeps a refused publish from spending it.
       - name: Update npm for trusted publishing
         run: npm install --global npm@latest
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run tests
-        run: npm test
-
-      - name: Run lint
-        run: npm run lint
 
       - name: Publish dev prerelease
         run: |

@@ -48,8 +48,15 @@ Production releases use the `Release: Cut Production Release (manual)` (`release
 pushes the commit and tag, dispatches npm publishing, and creates the GitHub release.
 Do not push release tags or publish locally as a substitute.
 
-Pushes to `main` promote the commit to `dev` and publish a tested prerelease
-under npm's `dev` tag. Versions include the workflow run number and attempt
+Pushes to `main` are validated once by CI, then promoted to `dev` and published
+as a prerelease under npm's `dev` tag. Promotion triggers on that commit's
+completed CI run, and the publish job refuses any commit without a passing
+post-merge run, so a change is never on the dev channel ahead of its tests.
+Release commits are pushed by the release workflow with `GITHUB_TOKEN` and start
+no CI run of their own; they inherit their parent's run only when the whole
+difference is `cli/package.json` and `cli/package-lock.json`.
+
+Versions include the workflow run number and attempt
 (for example, `4.3.9-dev.123.1`); they do not move npm's stable `latest` tag.
 The npm trusted publisher for `publish-dev.yml` must authorize the repository's
 `dev` GitHub environment, alongside the production publishing configuration.
