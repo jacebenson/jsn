@@ -25,7 +25,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main')
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
       - name: Check out main
@@ -33,6 +34,13 @@ jobs:
         with:
           fetch-depth: 0
           ref: main
+
+      # A pull request opened from a fork branch named main also reports
+      # head_branch main; only a push to this repository's main promotes.
+      # The Decide step below diffs against origin/dev, and the --force-with-lease
+      # base must be the same ref this fetched, so fetch both branches up front.
+      - name: Fetch main and dev
+        run: git fetch origin main dev
 
       # A main push that landed while CI was running is already covered by its
       # own run. Skipping instead of failing keeps the race off the check list.
@@ -64,7 +72,6 @@ jobs:
       - name: Promote main to dev
         if: steps.decide.outputs.promote == 'true'
         run: |
-          git fetch origin main dev
           expected_dev_sha=$(git rev-parse origin/dev)
           git checkout --force -B dev origin/dev
           git reset --hard origin/main

@@ -28,6 +28,9 @@ test('the dev publish reuses the commit CI validated instead of rerunning the su
   const guardIndex = steps(job).findIndex(step => step.name === 'Verify CI passed for this commit');
   const publishIndex = steps(job).findIndex(step => step.name === 'Publish dev prerelease');
   assert.ok(guardIndex > 0 && guardIndex < publishIndex, 'the guard must run before publishing');
+  // The guard must not run on whatever Node the runner image happens to ship.
+  const nodeIndex = steps(job).findIndex(step => step.uses?.startsWith('actions/setup-node@'));
+  assert.ok(nodeIndex > 0 && nodeIndex < guardIndex, 'setup-node must precede the guard');
   assert.match(steps(job)[guardIndex].run, /verify-dev-source\.mjs/, 'the guard must be the shared verifier');
   assert.match(steps(job)[publishIndex].run, /npm publish --access public --provenance --tag dev/);
 });
@@ -98,7 +101,17 @@ test('dev promotion runs after the matching main CI success, not on the raw push
   const condition = String(job.if).replace(/\s+/g, ' ');
   assert.match(condition, /workflow_run\.conclusion == 'success'/);
   assert.match(condition, /workflow_run\.head_branch == 'main'/);
+  // A pull request opened from a fork branch named main also reports
+  // head_branch main; without the event check it starts a runner that skips.
+  assert.match(condition, /workflow_run\.event == 'push'/);
   assert.match(condition, /workflow_dispatch/);
+
+  // Decide diffs against origin/dev and Promote takes its lease base from the
+  // same ref, so both branches must be fetched before either runs.
+  const decision = steps(job).findIndex(step => step.name === 'Decide whether this run still describes the main tip');
+  const fetchIndex = steps(job).findIndex(step => step.name === 'Fetch main and dev');
+  assert.ok(fetchIndex > 0 && fetchIndex < decision, 'origin/dev must be fetched before the diff');
+  assert.match(steps(job)[fetchIndex].run, /git fetch origin main dev/);
 
   const promote = steps(job).find(step => step.name === 'Promote main to dev');
   const publish = steps(job).find(step => step.name === 'Publish promoted dev package');

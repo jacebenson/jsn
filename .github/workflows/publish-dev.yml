@@ -35,6 +35,17 @@ jobs:
           # publish job needs history rather than a shallow tip.
           fetch-depth: 0
 
+      # Pin the runtime the guard runs on. The verifier itself is stdlib-only,
+      # but every other step here uses the repository's Node, so the check runs
+      # on the same one instead of whatever the runner image ships.
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'npm'
+          cache-dependency-path: cli/package-lock.json
+
       # CI validates the commit once. This job used to install dependencies and
       # rerun the suite for the same tree; instead it requires the completed
       # post-merge run for this exact commit and refuses anything still running.
@@ -44,15 +55,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: node ../.github/scripts/verify-dev-source.mjs "$(git rev-parse HEAD)"
 
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 'lts/*'
-          registry-url: 'https://registry.npmjs.org'
-          cache: 'npm'
-          cache-dependency-path: cli/package-lock.json
-
-      # npm trusted publishing needs npm 11.5.1 or newer for OIDC.
+      # npm trusted publishing needs npm 11.5.1 or newer for OIDC. Upgrading
+      # after the guard keeps a refused publish from spending it.
       - name: Update npm for trusted publishing
         run: npm install --global npm@latest
 
