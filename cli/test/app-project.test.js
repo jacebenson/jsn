@@ -1319,7 +1319,41 @@ test('a .js record may carry children too', (t) => {
 
   const [record] = readAppProject(root).records;
   assert.equal(record.children.length, 1);
-  assert.deepEqual(record.children[0].fields, { field: 'priority', visible: 'true' });
+  assert.deepEqual(record.children[0].fields, { ui_policy: POLICY_ID, field: 'priority', visible: 'true' },
+    'the child carries the link its parent supplies, even when the child names its own table');
   assert.equal(record.children[0].file, 'records/sys_ui_policy/policy.js');
+});
+
+test('a pulled form section gives its elements the section they belong to', (t) => {
+  const SECTION = '9a'.repeat(16);
+  const ELEMENT = '8b'.repeat(16);
+  const root = writeAppProject(t, {
+    records: {
+      'sys_ui_section/section': {
+        sys_id: SECTION,
+        table: 'sys_ui_section',
+        fields: { name: 'incident', view: 'Default view' },
+        // The shape a pull writes: the child names its own table and carries no
+        // foreign key, because the install unit is what links the two.
+        children: [{ sys_id: ELEMENT, table: 'sys_ui_element', fields: { element: 'short_description', position: '0' } }],
+      },
+    },
+  });
+
+  const [record] = readAppProject(root).records;
+  assert.equal(record.children[0].fields.sys_ui_section, SECTION,
+    'without this the platform creates the element with an empty section');
+});
+
+test('a child that points at a different parent than its file is refused', (t) => {
+  const root = writeAppProject(t, {
+    records: policyWithChildren([{
+      sys_id: ACTION_ID,
+      table: 'sys_ui_policy_action',
+      fields: { ui_policy: SYS_ID_A, field: 'priority' },
+    }]),
+  });
+  expectInvalid(root,
+    /children\[0\] \(child sys_ui_policy_action\/f{32}\) sets ui_policy to "a{32}", but it is a child of sys_ui_policy e{32} in this file/);
 });
 
