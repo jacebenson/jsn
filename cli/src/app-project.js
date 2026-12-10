@@ -796,11 +796,24 @@ function validateChild({ display, parentTable, parentRecord, at, defaultTable, r
 
   const fieldValue = rawChild.fields === undefined ? {} : rawChild.fields;
   const explicitFields = validateFieldMap({ display, prefix: `${label}: `, fields: fieldValue, errors });
-  const inherited = defaultTable && tableName
+  // A child's link to its parent is the install unit's to state, not the
+  // author's to restate: `inherit` names the field the platform fills from the
+  // parent's sys_id. It applies to every child that names its own table, and
+  // every child in a pulled project does, so it cannot be gated on the table
+  // being implied. Dropped here, the key never reaches the built payload and the
+  // platform creates the row with an empty reference: on a form, elements that
+  // belong to no section.
+  const inherited = tableName
     ? (customRule && parentRecord?.sys_id
       ? { [customRule.fk]: parentRecord.sys_id }
       : childInheritedFields(parentTable, tableName, parentRecord))
     : {};
+  for (const [field, value] of Object.entries(inherited)) {
+    if (Object.hasOwn(explicitFields, field) && explicitFields[field] !== value) {
+      errors.push(`${display}: ${at} (${label}) sets ${field} to "${explicitFields[field]}", but it is `
+        + `a child of ${parentTable} ${parentRecord?.sys_id ?? ''} in this file, which supplies "${value}"`);
+    }
+  }
   const fields = { ...inherited, ...explicitFields };
   const nestedChildren = tableName && TABLE_NAME.test(tableName)
     ? validateChildren({
