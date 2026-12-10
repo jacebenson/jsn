@@ -1325,6 +1325,57 @@ test('an app.yaml grouping rule reaches the pull plan', async (t) => {
   assert.equal(project.records[0].children[0].table, 'sys_hub_action_input');
 });
 
+test('a layout read that comes back empty for existing parents refuses the pull', async (t) => {
+  // A row-level read ACL does not fail: the table API answers 200 with an empty
+  // result array. A refused read was already fatal, but this one looked exactly
+  // like a section with no elements, so every form on the application was
+  // written empty and the pull called it a success.
+  const dir = tempDir(t, 'layout-empty');
+  const sdk = instanceWith({
+    sys_metadata: [
+      { sys_id: SECTION, sys_scope: APP, sys_class_name: 'sys_ui_section', sys_update_name: `sys_ui_section_${SECTION}`, sys_name: 'Reviews' },
+    ],
+    sys_ui_section: [{ sys_id: SECTION, caption: 'Reviews', table: 'incident', view: '' }],
+    sys_ui_element: [],
+  });
+
+  await assert.rejects(
+    runPull(['pull', 'x_1_demo', '--dir', dir, '--json'], commandApp(sdk)),
+    (error) => {
+      assert.equal(error.code, 'layout_read_failed');
+      assert.match(error.message, /sys_ui_element/);
+      assert.match(error.message, /0 rows/);
+      assert.match(error.hint, /--partial/);
+      return true;
+    },
+  );
+  assert.deepEqual(fs.readdirSync(dir), [], 'a layout read that proved nothing writes nothing');
+});
+
+test('a plan the reader refuses leaves nothing on disk', async (t) => {
+  const dir = tempDir(t, 'plan-unreadable');
+  const model = await pullApplication(instanceOf([
+    { table: 'sys_db_object', sys_id: TABLE_ID, fields: { name: 'incident' } },
+  ]), 'x_1_demo');
+  const plan = planProjectFiles(model, { backend: 'package' });
+  const location = [...plan.files.keys()].find(file => file.endsWith('.js'));
+  assert.ok(location, `expected a record file, got ${[...plan.files.keys()].join(', ')}`);
+  // The writer's own output is the thing that has to read back: a record file the
+  // reader refuses must stop the pull before the first write, not after it.
+  plan.files.set(location, plan.files.get(location)
+    .replace('export default {', 'export default { "script": NotADeclaration,'));
+
+  await assert.throws(
+    () => applyProjectPlan(dir, plan),
+    (error) => {
+      assert.equal(error.code, 'plan_unreadable');
+      assert.match(error.message, new RegExp(location));
+      return true;
+    },
+  );
+  assert.deepEqual(fs.readdirSync(dir), [], 'a plan that does not read back writes nothing');
+});
+
 // ── a project written before the .js default (issue #1000, gap 1) ────────
 //
 // The pull shipped since 5.7.1, so every project it wrote holds the same records
