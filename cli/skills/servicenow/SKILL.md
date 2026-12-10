@@ -27,6 +27,11 @@ Always check `jsn find` before reaching for `records`, `eval`, or `rest`.
 3. Verify changes on the instance, report where they were captured, and complete the update set with notes when finished.
 4. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
 
+## Encoded queries
+
+- A filter is a shell argument. On Windows `cmd.exe` and PowerShell 5.1 an unquoted `>` or `<` is redirection: keep it inside quotes (`--query '"sys_created_on>javascript:gs.daysAgoStart(7)"'`) or use the relative operator (`--query "sys_created_onRELATIVEGT@day@ago@7"`).
+- jsn refuses a filter that arrives cut short (a lone field name, or a trailing `>`, `>=`, `<`, `<=`) before any request, because the instance would otherwise apply no filter and still succeed.
+
 ## Date-times
 
 - Reads print date-times in the user's time zone; `--display-values raw` prints the stored UTC value.

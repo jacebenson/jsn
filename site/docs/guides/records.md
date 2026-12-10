@@ -18,7 +18,25 @@ jsn records get --table incident --identifier INC0010001 --identifier-field numb
 jsn records aggregate --table incident --query "active=true" --count
 ```
 
-`--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows.
+`--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows. That includes a filter a shell has cut short: a lone field name, or a filter ending at `>`, `>=`, `<` or `<=` with no value, is refused before any request instead of being sent unfiltered.
+
+### Quoting a filter on Windows
+
+Windows `cmd.exe` treats an unquoted `>` or `<` as output redirection. An unquoted one in a filter cuts the argument at the operator, sends the rest of the filter to a file, and leaves jsn with a lone field name. PowerShell 5.1 has the same problem. Keep the operator inside quotes:
+
+```bat
+jsn records aggregate --table change_request --query '"sys_created_on>javascript:gs.daysAgoStart(7)"' --json
+```
+
+Or avoid `>` entirely with ServiceNow's relative operator (`RELATIVEGT` is "relative, after"):
+
+```bash
+jsn records aggregate --table change_request --query "sys_created_onRELATIVEGT@day@ago@7" --json
+```
+
+[Query operators reference](https://sn.jace.pro/docs/operators/) lists every encoded operator, including the relative family (`RELATIVEGT`, `RELATIVELT`, `RELATIVEGE`, `RELATIVELE`, `RELATIVEEE`).
+
+The same rule applies anywhere a filter is typed: `--query`, `--filter` and `-q` are all shell arguments, and an unquoted `<` is a redirect too.
 
 A sorted list ends its sort on `sys_id`, in the direction of your last sort key, so rows that tie on your sort keep one order from page to page.
 

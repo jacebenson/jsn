@@ -104,6 +104,33 @@ function findOperator(clause) {
   return { field: clause.slice(0, word), operator: wordOp, value: clause.slice(word + wordOp.length).replaceAll('^^', '^'), index: word };
 }
 
+// A shell can remove part of an argument before jsn ever sees it: cmd.exe reads
+// an unquoted > or < as redirection and cuts the value exactly there, leaving a
+// fragment that is still ordinary text. Only two shapes come out of that cut, and
+// neither is a usable encoded query, so they are refused before any request
+// rather than passed through with a warning and run unfiltered.
+const FIELD_PATH = /^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*$/;
+const COMPARISON = new Set(['>', '>=', '<', '<=']);
+const TRUNCATED_HINT = 'Quote the whole filter so your shell keeps it, or use an operator that needs no >: --query "sys_created_onRELATIVEGT@day@ago@7" (relative, after).';
+
+function truncationDiagnostic(terms) {
+  const lone = terms.length === 1 && terms[0].kind === 'ambiguous'
+    ? terms[0].clause.replace(/^["']+|["']+$/g, '')
+    : '';
+  if (FIELD_PATH.test(lone)) {
+    return { code: 'truncated_query', severity: 'error', term: terms[0].raw,
+      message: `"${lone}" is a lone field name with no operator, so nothing would be filtered; Windows cmd.exe leaves exactly this when it reads an unquoted > in the filter as output redirection and drops the rest.`,
+      hint: TRUNCATED_HINT };
+  }
+  const last = [...terms].reverse().find(term => term.kind === 'clause');
+  if (last && COMPARISON.has(last.operator) && last.value === '') {
+    return { code: 'truncated_query', severity: 'error', term: last.raw, field: last.field,
+      message: `"${last.raw}" ends at ${last.operator} with no value, so "${last.field}" would not be compared; a shell that removed the rest of the filter leaves exactly this (Windows cmd.exe reads an unquoted ${last.operator[0]} as output redirection).`,
+      hint: TRUNCATED_HINT };
+  }
+  return null;
+}
+
 /**
  * Parse an encoded query.
  * @returns {{original: string, terms: object[], diagnostics: object[],
@@ -198,6 +225,17 @@ export function parseEncodedQuery(query) {
       kind: 'clause', raw: rawClause, clause, connector, field, operator: found.operator, value: found.value,
       path: field.split('.'), inherited: false,
     });
+  }
+
+  const truncated = truncationDiagnostic(terms);
+  if (truncated) {
+    // The fragment is evidence of the cut, not text the caller meant; its own
+    // missing-operator or empty-value warnings would suggest otherwise.
+    for (let index = diagnostics.length - 1; index >= 0; index--) {
+      const item = diagnostics[index];
+      if (item.term === truncated.term && ['missing_operator', 'empty_value'].includes(item.code)) diagnostics.splice(index, 1);
+    }
+    diagnostics.push(truncated);
   }
 
   if (!terms.length) diagnostics.push({ code: 'empty_filter', severity: 'error', term: original,
