@@ -604,9 +604,13 @@ export async function pullApplication(sdk, identifier, { allowPartial = false, a
   }
 
 const LAYOUT_CHILD_TABLES = Object.freeze([
-  { parentTable: 'sys_ui_section', childTable: 'sys_ui_element', fk: 'sys_ui_section', fields: 'sys_id,sys_ui_section,element,type,position', orderBy: 'position' },
-  { parentTable: 'sys_ui_list', childTable: 'sys_ui_list_element', fk: 'list_id', fields: 'sys_id,list_id,element,position,average_value,max_value,min_value,sum', orderBy: 'position' },
-  { parentTable: 'sys_ui_form', childTable: 'sys_ui_form_section', fk: 'sys_ui_form', fields: 'sys_id,sys_ui_form,sys_ui_section,position', orderBy: 'position' },
+  // `requireChildren` marks a table whose parent exists only to hold children: a
+  // section holds elements, a list view holds columns, a form holds sections. A
+  // flow action with no steps yet is a normal state, so its children may be
+  // empty without meaning the read was filtered.
+  { parentTable: 'sys_ui_section', childTable: 'sys_ui_element', fk: 'sys_ui_section', fields: 'sys_id,sys_ui_section,element,type,position', orderBy: 'position', requireChildren: true },
+  { parentTable: 'sys_ui_list', childTable: 'sys_ui_list_element', fk: 'list_id', fields: 'sys_id,list_id,element,position,average_value,max_value,min_value,sum', orderBy: 'position', requireChildren: true },
+  { parentTable: 'sys_ui_form', childTable: 'sys_ui_form_section', fk: 'sys_ui_form', fields: 'sys_id,sys_ui_form,sys_ui_section,position', orderBy: 'position', requireChildren: true },
   { parentTable: 'sys_hub_action_type_definition', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
   { parentTable: 'sys_hub_action_type_snapshot', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
 ]);
@@ -636,6 +640,8 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
     if (!parentIds.length) continue;
     for (let i = 0; i < parentIds.length; i += PULL_BATCH_SIZE) {
       const chunk = parentIds.slice(i, i + PULL_BATCH_SIZE);
+      let read = 0;
+      let failed = false;
       // One GET capped at 1,000 rows truncates a large layout silently, so the
       // read pages until a short page proves the end.
       for (let page = 0; page < LAYOUT_MAX_PAGES; page += 1) {
@@ -650,8 +656,10 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
           }));
         } catch (error) {
           refuse(spec, firstLine(error?.message ?? error));
+          failed = true;
           break;
         }
+        read += rows.length;
         for (const row of rows) {
           const sysId = text(cellValue(row.sys_id));
           if (!isSysId(sysId) || seen.has(`${spec.childTable}:${sysId}`)) continue;
@@ -668,6 +676,14 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
         if (page === LAYOUT_MAX_PAGES - 1) {
           refuse(spec, `${LAYOUT_MAX_PAGES * LAYOUT_PAGE_SIZE} rows is this pull's paging ceiling and the read was not finished`);
         }
+      }
+      // A row-level read ACL does not fail: the table API answers 200 with an
+      // empty result array, so a refused read of `sys_ui_element` looks exactly
+      // like a section with no elements. Writing that out empties every form on
+      // the application and calls it a success, so a chunk that proves nothing
+      // is reported instead of trusted.
+      if (!failed && read === 0 && spec.requireChildren) {
+        refuse(spec, `0 rows came back for ${chunk.length} ${spec.parentTable} parent(s), so the layout is unreadable rather than empty`);
       }
     }
   }
@@ -1745,10 +1761,42 @@ function writeFileAtomic(realRoot, target, contents) {
 function writePlanInto(dir, plan) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'app.yaml'), plan.appYaml);
+  // A project the reader accepts always has both, even when it holds nothing:
+  // an empty application is still a project.
+  for (const directory of ['records', 'code']) fs.mkdirSync(path.join(dir, directory), { recursive: true });
   for (const [location, contents] of plan.files) {
     const target = path.join(dir, location);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, contents);
+  }
+}
+
+/**
+ * Prove the plan reads back before a byte of it reaches the project.
+ *
+ * The reader, the build and every writer read the project back, so the pull's
+ * own output has to survive that read. Rendering it into a scratch directory and
+ * reading it there catches a resource name the reader refuses, a script that
+ * names nothing, or a record that cannot be assembled — while the project on
+ * disk is still untouched. Reading the project after the write instead left the
+ * half-written project on disk with a message about it.
+ */
+function assertPlanReadsBack(plan) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-plan-check-'));
+  try {
+    writePlanInto(scratch, plan);
+    readAppProject(scratch);
+  } catch (error) {
+    const listed = Array.isArray(error?.errors) ? error.errors : [];
+    const detail = listed.length
+      ? `\n${listed.slice(0, 10).map(entry => `  - ${entry}`).join('\n')}`
+        + (listed.length > 10 ? `\n  ... and ${listed.length - 10} more` : '')
+      : ` ${firstLine(error?.message ?? error)}`;
+    throw new AppError('plan_unreadable',
+      `The project this pull would write does not read back:${detail}\nNothing was written.`,
+      'This is a defect in jsn, not in the project or the instance: report it with the record named above.');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -1901,6 +1949,17 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
       + 'directory already holds another application. Nothing was written.',
       'Fix or move app.yaml, then re-run.');
   }
+  // Before anything in the project is touched: the plan has to be a project the
+  // reader accepts. Otherwise a resource name the reader refuses is reported
+  // only after its file is already on disk, which is a project half-written by
+  // its own writer.
+  //
+  // A pull that writes no record file has nothing to half-write, and the read of
+  // the project at the end of it already proves the whole plan reads back, so the
+  // scratch render is skipped when nothing is about to be written. That keeps a
+  // re-pull of an unchanged project as cheap as it was.
+  const recordWrites = comparison.missing.length + comparison.edited.length;
+  if (recordWrites > 0) assertPlanReadsBack(plan);
   let migrated = false;
   if (conflicts.length && !force) {
     // A project written before the `.js` default holds the same records in
