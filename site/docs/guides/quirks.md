@@ -26,6 +26,7 @@ ServiceNow tracks configuration changes in your current update set and applicati
 ## 4. Windows terminal and credential storage
 
 - On Windows, global npm binaries are `.cmd` shims (`jsn.cmd`, `npm.cmd`). Make sure your npm global bin directory is on `PATH`.
+- In `cmd.exe` and PowerShell 5.1, an unquoted `>` or `<` inside `--query` is redirection, not an operator: the shell cuts the filter there and writes the rest to a file. Keep the operator inside quotes, or use the relative operator (`sys_created_onRELATIVEGT@day@ago@7`). Jsn refuses a filter that arrives cut short (a lone field name, or a trailing `>`, `>=`, `<`, `<=`) instead of running it unfiltered. See the [Records guide](/docs/records/).
 - JSN stores credentials in user-private files under your global JSN config directory (rejecting symlinks and unsafe permissions). For CI or secret managers, pass credentials via environment variables instead; see the [Setup guide](/docs/setup/).
 
 ## 5. Offline docs index vs. live instance
