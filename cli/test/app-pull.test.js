@@ -1324,3 +1324,98 @@ test('an app.yaml grouping rule reaches the pull plan', async (t) => {
   assert.equal(project.records[0].children.length, 1);
   assert.equal(project.records[0].children[0].table, 'sys_hub_action_input');
 });
+
+// ── a project written before the .js default (issue #1000, gap 1) ────────
+//
+// The pull shipped since 5.7.1, so every project it wrote holds the same records
+// in the older layout: one `.json` per record with scripts lifted into `code/`.
+// Byte comparison called every one of those files a local edit and the only way
+// past it was --force, which also discards edits that were never uploaded.
+
+/** What a project says about its records: identity, fields and script text. */
+function recordDigest(project) {
+  const entries = [];
+  const visit = (record) => {
+    entries.push(JSON.stringify({
+      table: record.table,
+      sys_id: record.sys_id,
+      fields: record.fields,
+      code: Object.fromEntries(Object.entries(record.code ?? {}).map(([field, value]) => [field, value.text])),
+      children: (record.children ?? []).map(child => child.sys_id),
+    }));
+    for (const child of record.children ?? []) visit(child);
+  };
+  for (const record of project.records) visit(record);
+  return entries.sort();
+}
+
+test('a project in the older layout re-pulls without --force and changes no record', async (t) => {
+  const dir = tempDir(t, 'layout-upgrade');
+  const model = await pullApplication(instance(), 'x_1_demo');
+  applyProjectPlan(dir, planProjectFiles(model, { backend: 'package', format: 'json' }), { force: true });
+  assert.ok(listProjectFiles(dir).some(file => file.endsWith('.json')), 'the fixture starts in the old layout');
+  const recordsBefore = recordDigest(readAppProject(dir));
+
+  const applied = applyProjectPlan(dir, planProjectFiles(model, { backend: 'package' }));
+
+  assert.equal(applied.migrated, true);
+  assert.equal(applied.replaced, false, 'nothing was discarded, so nothing was replaced');
+  assert.equal(listProjectFiles(dir).filter(file => file.endsWith('.json')).length, 0, 'every record is in the current layout');
+  assert.deepEqual(recordDigest(readAppProject(dir)), recordsBefore, 'no record changed');
+  const emptyDirectories = [];
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const target = path.join(directory, entry.name);
+      walk(target);
+      if (!fs.readdirSync(target).length) emptyDirectories.push(target);
+    }
+  };
+  walk(path.join(dir, 'records'));
+  assert.deepEqual(emptyDirectories, [], 'the old layout leaves no empty directories behind');
+
+  const again = applyProjectPlan(dir, planProjectFiles(model, { backend: 'package' }));
+  assert.equal(again.written.length, 0, 'the migrated project is the plan, byte for byte');
+  assert.equal(again.migrated, false);
+});
+
+test('an edit that was never uploaded still blocks the upgrade', async (t) => {
+  const dir = tempDir(t, 'layout-upgrade-edit');
+  const model = await pullApplication(instance(), 'x_1_demo');
+  applyProjectPlan(dir, planProjectFiles(model, { backend: 'package', format: 'json' }), { force: true });
+
+  const file = path.join(dir, 'records/sys_script_include/DemoUtils.json');
+  const document = JSON.parse(fs.readFileSync(file, 'utf8'));
+  document.fields.access = 'public';
+  fs.writeFileSync(file, `${JSON.stringify(document, null, 2)}\n`);
+
+  assert.throws(
+    () => applyProjectPlan(dir, planProjectFiles(model, { backend: 'package' })),
+    (error) => {
+      assert.equal(error.code, 'local_edits');
+      assert.match(error.message, /DemoUtils/);
+      return true;
+    },
+  );
+});
+
+test('a record the instance no longer has blocks the upgrade instead of being deleted', async (t) => {
+  const dir = tempDir(t, 'layout-upgrade-extra');
+  const model = await pullApplication(instance(), 'x_1_demo');
+  applyProjectPlan(dir, planProjectFiles(model, { backend: 'package', format: 'json' }), { force: true });
+  writeRecord(dir, 'sys_ui_policy', 'stray', {
+    sys_id: `${'9'.repeat(32)}`,
+    table: 'sys_ui_policy',
+    fields: { short_description: 'Stray policy' },
+  });
+
+  assert.throws(
+    () => applyProjectPlan(dir, planProjectFiles(model, { backend: 'package' })),
+    (error) => {
+      assert.equal(error.code, 'local_edits');
+      assert.match(error.message, /stray/);
+      return true;
+    },
+  );
+  assert.ok(fs.existsSync(path.join(dir, 'records/sys_ui_policy/stray.json')), 'the file is still there');
+});
