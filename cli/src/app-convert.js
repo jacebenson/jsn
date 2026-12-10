@@ -246,76 +246,111 @@ export function normalizeBareAttributes(xml) {
 /**
  * Parse one ServiceNow export file into flat records.
  *
- * The shape the SDK emits is `<record_update table="T"><T action="…">
- * <field>value</field>…</T></record_update>`, one record per file. A reference
- * arrives as `<sys_scope display_value="x_1234_app">a1b2…</sys_scope>`: the
- * text is the value and the attribute is only a label, so the attribute is not
- * read.
+ * A record is any element that carries an `action` attribute (`INSERT_OR_UPDATE`,
+ * `DELETE`, …). They appear in three shapes, and all three convert:
  *
- * A field that itself contains elements is not a value this format carries. It
- * is reported by name instead of being flattened to empty text, because empty
- * text would ship as "this column is blank" rather than "convert did not
- * understand this column".
+ * - one record per file, the shape the SDK writes for a plain record;
+ * - several records side by side under one `<record_update>` (an ATF test's
+ *   variable values all live in one file);
+ * - a record nested inside another, which is how the SDK writes a form section
+ *   with its elements, or a Flow action with its steps.
+ *
+ * The element that holds nested records without an `action` of its own is a
+ * wrapper, not a record: it carries the section's identity as attributes, and
+ * nothing in it is a column. It is structure, and structure does not convert.
+ *
+ * A reference arrives as `<sys_scope display_value="x_1234_app">a1b2…</sys_scope>`:
+ * the text is the value and the attribute is only a label, so the attribute is
+ * not read.
+ *
+ * A field that itself contains elements — and no `action` anywhere inside — is
+ * not a value this format carries. It is reported by name instead of being
+ * flattened to empty text, because empty text would ship as "this column is
+ * blank" rather than "convert did not understand this column".
  */
 export function parseRecordXML(xml, file = '') {
   const parser = new SaxesParser();
   const records = [];
   const nested = new Set();
+  // Records nest, so the open ones are a stack: the innermost one receives the
+  // text, and closing it returns to its parent rather than ending the file.
+  const stack = [];
   let inRecordUpdate = false;
-  let record = null;
   let depth = 0;
-  let field = null;
+
+  const isRecordElement = tag => Boolean(tag.attributes && Object.hasOwn(tag.attributes, 'action'));
+
+  const openRecord = tag => {
+    stack.push({ table: tag.name, values: new Map(), depth, field: null, action: isRecordElement(tag), wrapper: false });
+  };
+
+  const closeField = (frame) => {
+    if (frame.field.nested) nested.add(frame.field.name);
+    else frame.values.set(frame.field.name, frame.field.text);
+    frame.field = null;
+  };
 
   parser.on('opentag', (tag) => {
-    if (record === null) {
-      if (!inRecordUpdate && tag.name === 'record_update') inRecordUpdate = true;
-      else if (inRecordUpdate) {
-        record = { table: tag.name, values: new Map() };
-        depth = 0;
-      }
-      return;
-    }
-    if (depth === 0) {
-      field = { name: tag.name, text: '', nested: false };
-      depth = 1;
-      return;
-    }
-    // A field with elements inside it: remembered, never read as text.
-    if (field) field.nested = true;
     depth += 1;
+    if (!inRecordUpdate) {
+      if (tag.name === 'record_update') inRecordUpdate = true;
+      return;
+    }
+    if (tag.name === 'record_update') return;
+    const frame = stack[stack.length - 1];
+    if (!frame) {
+      openRecord(tag);
+      return;
+    }
+    if (frame.field === null && depth === frame.depth + 1) {
+      if (isRecordElement(tag)) {
+        // A wrapper holds records and has no action of its own: it is structure.
+        // A record that already has fields, or an action, only carries a child
+        // record inside one of its fields.
+        if (!frame.action && frame.values.size === 0) frame.wrapper = true;
+        openRecord(tag);
+        return;
+      }
+      frame.field = { name: tag.name, text: '', nested: false, depth };
+      return;
+    }
+    if (frame.field) frame.field.nested = true;
   });
 
   parser.on('text', (text) => {
-    if (field) field.text += text;
+    const frame = stack[stack.length - 1];
+    if (frame?.field) frame.field.text += text;
   });
 
   parser.on('cdata', (text) => {
-    if (field) field.text += text;
+    const frame = stack[stack.length - 1];
+    if (frame?.field) frame.field.text += text;
   });
 
   parser.on('closetag', (tag) => {
-    if (record === null) {
-      if (tag.name === 'record_update') inRecordUpdate = false;
-      return;
-    }
-    if (depth === 1 && field && tag.name === field.name) {
-      if (field.nested) nested.add(field.name);
-      else record.values.set(field.name, field.text);
-      field = null;
-      depth = 0;
-      return;
-    }
-    if (depth > 1) {
+    const frame = stack[stack.length - 1];
+    if (frame && frame.field && depth === frame.field.depth) {
+      closeField(frame);
       depth -= 1;
       return;
     }
-    records.push({
-      table: record.table,
-      sys_id: (record.values.get('sys_id') ?? '').trim(),
-      values: record.values,
-    });
-    record = null;
-    inRecordUpdate = false;
+    if (frame && depth === frame.depth) {
+      if (frame.field) closeField(frame);
+      stack.pop();
+      // A wrapper is not a record: nothing in it is a column, and the records it
+      // held have already been pushed.
+      if (!frame.wrapper) {
+        records.push({
+          table: frame.table,
+          sys_id: (frame.values.get('sys_id') ?? '').trim(),
+          values: frame.values,
+        });
+      }
+      depth -= 1;
+      return;
+    }
+    depth -= 1;
+    if (!stack.length && tag.name === 'record_update') inRecordUpdate = false;
   });
 
   parser.on('error', (error) => {

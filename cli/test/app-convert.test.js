@@ -134,7 +134,7 @@ test('a record element with no sys_id is refused, not written blind', () => {
   );
 });
 
-test('a field that nests elements is refused by name instead of blanked', (t) => {
+test('a record nested inside its parent is converted as its own record', (t) => {
   const root = tempDir(t, 'nested');
   const project = path.join(root, 'fluent-app');
   fs.mkdirSync(path.join(project, 'dist', 'app', 'update'), { recursive: true });
@@ -145,10 +145,55 @@ test('a field that nests elements is refused by name instead of blanked', (t) =>
     + `<sys_id>${'b'.repeat(32)}</sys_id><name>section</name>`
     + '<sys_ui_element action="INSERT_OR_UPDATE"><sys_id>' + 'c'.repeat(32) + '</sys_id>'
     + '<element>short_description</element></sys_ui_element></sys_ui_section></record_update>');
+  const conversion = planFluentConversion({ dir: project });
+  assert.deepEqual(conversion.records.map(record => record.table).sort(),
+    ['sys_ui_element', 'sys_ui_section']);
+});
+
+test('a field that nests elements is refused by name instead of blanked', (t) => {
+  const root = tempDir(t, 'nested-field');
+  const project = path.join(root, 'fluent-app');
+  fs.mkdirSync(path.join(project, 'dist', 'app', 'update'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  // A value that carries elements of its own is not a record and not a string:
+  // it has no `action`, so nothing here can be turned into a record.
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', 'sys_properties_x.xml'),
+    '<record_update table="sys_properties"><sys_properties action="INSERT_OR_UPDATE">'
+    + `<sys_id>${'b'.repeat(32)}</sys_id><name>x.probe</name>`
+    + '<value><piece>one</piece></value></sys_properties></record_update>');
   assert.throws(
     () => planFluentConversion({ dir: project }),
     /nest elements/,
   );
+});
+
+test('every record in one record_update is converted, not just the first', () => {
+  const xml = '<record_update>'
+    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${'1'.repeat(32)}</sys_id><value>one</value></sys_variable_value>`
+    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${'2'.repeat(32)}</sys_id><value>two</value></sys_variable_value>`
+    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${'3'.repeat(32)}</sys_id><value>three</value></sys_variable_value>`
+    + '</record_update>';
+  const parsed = parseRecordXML(xml);
+  assert.deepEqual(parsed.records.map(record => record.values.get('value')), ['one', 'two', 'three']);
+});
+
+test('the SDK nested form section converts to its records without a wrapper', () => {
+  const xml = '<record_update>'
+    + `<sys_ui_section caption="Reviews" section_id="${'a'.repeat(32)}" table="incident" view="">`
+    + `<sys_ui_element action="INSERT_OR_UPDATE"><sys_id>${'4'.repeat(32)}</sys_id>`
+    + '<element>short_description</element><position>0</position></sys_ui_element>'
+    + `<sys_ui_element action="INSERT_OR_UPDATE"><sys_id>${'5'.repeat(32)}</sys_id>`
+    + '<element>assigned_to</element><position>1</position></sys_ui_element>'
+    + `<sys_ui_section action="INSERT_OR_UPDATE"><sys_id>${'a'.repeat(32)}</sys_id>`
+    + '<caption>Reviews</caption></sys_ui_section>'
+    + '</sys_ui_section></record_update>';
+  const parsed = parseRecordXML(xml);
+  assert.deepEqual(parsed.records.map(record => record.table),
+    ['sys_ui_element', 'sys_ui_element', 'sys_ui_section']);
+  assert.deepEqual(parsed.records.map(record => record.values.get('element')).filter(Boolean),
+    ['short_description', 'assigned_to']);
+  assert.deepEqual(parsed.nested, [], 'the section wrapper is structure, not a field');
 });
 
 test('two files for one record are refused rather than one silently winning', (t) => {
