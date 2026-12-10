@@ -610,21 +610,47 @@ const LAYOUT_CHILD_TABLES = Object.freeze([
   { parentTable: 'sys_hub_action_type_snapshot', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
 ]);
 
-async function readLayoutChildRecords(sdk, records) {
+const LAYOUT_PAGE_SIZE = 1000;
+const LAYOUT_MAX_PAGES = 100;
+
+async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {}) {
   const extra = [];
+  const skipped = [];
   const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
+  // A layout read that fails is not "the form has no elements": the parents are
+  // written either way, so swallowing the error ships a project that claims a
+  // complete layout it does not have. Refuse the pull instead, unless the caller
+  // asked for a partial read and the rows are reported as skipped.
+  const refuse = (spec, reason) => {
+    if (!allowPartial) {
+      throw new AppError('layout_read_failed',
+        `${spec.childTable} rows belonging to ${spec.parentTable} could not be read: ${reason}\n`
+        + 'A project written without them would claim a complete layout it does not have. Nothing was written.',
+        `Ask an instance admin for read access to ${spec.childTable}, or re-run with --partial to pull the rest.`);
+    }
+    skipped.push({ table: spec.childTable, parentTable: spec.parentTable, reason });
+  };
   for (const spec of LAYOUT_CHILD_TABLES) {
     const parentIds = records.filter(r => r.table === spec.parentTable).map(r => r.sys_id);
     if (!parentIds.length) continue;
     for (let i = 0; i < parentIds.length; i += PULL_BATCH_SIZE) {
       const chunk = parentIds.slice(i, i + PULL_BATCH_SIZE);
-      try {
-        const rows = await sdk.listStrict(spec.childTable, new URLSearchParams({
-          sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBY${spec.orderBy}`,
-          sysparm_fields: spec.fields,
-          sysparm_display_value: 'false',
-          sysparm_limit: '1000',
-        }));
+      // One GET capped at 1,000 rows truncates a large layout silently, so the
+      // read pages until a short page proves the end.
+      for (let page = 0; page < LAYOUT_MAX_PAGES; page += 1) {
+        let rows;
+        try {
+          rows = await sdk.listStrict(spec.childTable, new URLSearchParams({
+            sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBY${spec.orderBy}`,
+            sysparm_fields: spec.fields,
+            sysparm_display_value: 'false',
+            sysparm_limit: String(LAYOUT_PAGE_SIZE),
+            sysparm_offset: String(page * LAYOUT_PAGE_SIZE),
+          }));
+        } catch (error) {
+          refuse(spec, firstLine(error?.message ?? error));
+          break;
+        }
         for (const row of rows) {
           const sysId = text(cellValue(row.sys_id));
           if (!isSysId(sysId) || seen.has(`${spec.childTable}:${sysId}`)) continue;
@@ -637,12 +663,14 @@ async function readLayoutChildRecords(sdk, records) {
           }
           extra.push({ sys_id: sysId, table: spec.childTable, fields, code: {}, name: '' });
         }
-      } catch {
-        // Non-fatal: layout elements may be restricted on some instances.
+        if (rows.length < LAYOUT_PAGE_SIZE) break;
+        if (page === LAYOUT_MAX_PAGES - 1) {
+          refuse(spec, `${LAYOUT_MAX_PAGES * LAYOUT_PAGE_SIZE} rows is this pull's paging ceiling and the read was not finished`);
+        }
       }
     }
   }
-  return extra;
+  return { extra, skipped };
 }
 
   if (unreadable.length && !allowPartial) {
@@ -654,8 +682,8 @@ async function readLayoutChildRecords(sdk, records) {
       'Ask an instance admin for read access to those tables, or re-run with --partial to pull what is readable.');
   }
 
-  const layoutChildren = await readLayoutChildRecords(sdk, records);
-  records.push(...layoutChildren);
+  const layout = await readLayoutChildRecords(sdk, records, { allowPartial });
+  records.push(...layout.extra);
 
   // The application row itself is app.yaml; the fields app.yaml cannot carry are
   // reported rather than dropped quietly.
@@ -675,6 +703,7 @@ async function readLayoutChildRecords(sdk, records) {
     repositories,
     records,
     unreadable,
+    layoutSkipped: layout.skipped,
     businessData,
     businessTables: [...owned.data].sort(),
     hiddenFields: Object.fromEntries([...hiddenFields].map(([table, fields]) => [table, [...fields].sort()])),
@@ -875,9 +904,25 @@ function stripInheritedFields(parentTable, parentRecord, child) {
   return stripped;
 }
 
+// A generated `const <name> = …` is TypeScript-free JavaScript that the project
+// reader parses on the way back in, so the name can be no reserved word. The
+// short list this replaces let a column named `case` (and `new`, `package`,
+// `this`, …) produce a file the pull itself could not read.
+const RESERVED_IDENTIFIERS = new Set([
+  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+  'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false',
+  'finally', 'for', 'function', 'if', 'implements', 'import', 'in',
+  'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private',
+  'protected', 'public', 'return', 'static', 'super', 'switch', 'this',
+  'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
+  // Not reserved, but a binding of this name shadows a global or a literal the
+  // generated file and any script around it may rely on.
+  'arguments', 'eval', 'NaN', 'Infinity', 'undefined',
+]);
+
 function toSafeIdentifier(raw, fallback, usedNames) {
   let base = String(raw || '').replace(/[^a-zA-Z0-9_$]/g, '_').replace(/^(\d)/, '_$1');
-  if (!base || base === 'default' || base === 'export' || base === 'const' || base === 'class' || base === 'function') {
+  if (!base || RESERVED_IDENTIFIERS.has(base)) {
     base = fallback;
   }
   if (!usedNames.has(base)) {
@@ -1177,6 +1222,7 @@ export function planProjectFiles(model, {
       version: model.app.version || undefined,
       backend,
       description: model.app.description,
+      grouping: customGrouping ?? undefined,
     }),
     manifest,
     files,

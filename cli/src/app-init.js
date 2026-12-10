@@ -37,13 +37,17 @@ const VERSION_VALUE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
  * byte-identical, and an empty value is omitted rather than written as `null`:
  * the reader treats every unknown key and every wrong type as an error.
  */
-export function appYamlText({ name, scope, sysId, version, backend, description }) {
+export function appYamlText({ name, scope, sysId, version, backend, description, grouping }) {
   const app = { name, scope, ...(sysId ? { sys_id: sysId } : {}), ...(version ? { version } : {}) };
   const doc = {
     version: APP_PROJECT_VERSION,
     app,
     backend,
     ...(description ? { description } : {}),
+    // Project-local grouping rules are authored config, not instance data: the
+    // pull reproduces them so a re-pull of a project that declares them is
+    // byte-identical instead of "an app.yaml that differs".
+    ...(grouping && Object.keys(grouping).length ? { grouping } : {}),
   };
   return dumpYaml(doc, { lineWidth: -1, noRefs: true });
 }

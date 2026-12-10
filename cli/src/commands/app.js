@@ -52,6 +52,7 @@ import { planFluentConversion } from '../app-convert.js';
 import {
   applyProjectPlan, planProjectFiles, pullApplication, readProjectGrouping,
 } from '../app-pull.js';
+import { readAppYamlGrouping } from '../app-project.js';
 import { updateSetFilename } from '../update-set-xml.js';
 import { errUsage, errUsageHint, AppError, CodeAPI } from '../errors.js';
 import { buildRerunCommand, canPrompt, confirmWrite, quoteShellArg } from '../helpers.js';
@@ -625,7 +626,10 @@ export function appCmd(wrap) {
           // children into separate files.
           const tombstones = readProjectTombstones(dir);
           const grouping = readProjectGrouping(dir);
-          const plan = planProjectFiles(model, { backend, tombstones, grouping });
+          // `grouping:` in app.yaml is a rule the reader already validates; the
+          // plan has to be told about it or the key is accepted and does nothing.
+          const customGrouping = readAppYamlGrouping(dir);
+          const plan = planProjectFiles(model, { backend, tombstones, grouping, customGrouping });
           const applied = applyProjectPlan(dir, plan, { force: argv.force === true, dryRun });
           const tombstoned = plan.tombstoned;
 
@@ -652,6 +656,8 @@ export function appCmd(wrap) {
             ] : []),
             ...(model.unreadable.length ? [`  unreadable (${model.unreadable.length}) — pulled with --partial: `
               + model.unreadable.slice(0, 3).map(entry => `${entry.table} ${entry.sys_id}`).join(', ')] : []),
+            ...(model.layoutSkipped?.length ? [`  layout rows not read (${model.layoutSkipped.length}) — pulled with --partial: `
+              + model.layoutSkipped.slice(0, 3).map(entry => `${entry.table} for ${entry.parentTable}`).join(', ')] : []),
             ...(model.businessTables.length
               ? [`  not part of a project (the application's own data tables): ${model.businessTables.join(', ')}`]
               : []),
