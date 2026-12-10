@@ -13,6 +13,7 @@ on:
 # Repository: jacebenson/jsn. Workflow: publish-dev.yml.
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 concurrency:
@@ -29,6 +30,19 @@ jobs:
         working-directory: cli
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The guard inspects the release commit's parent and its diff, so the
+          # publish job needs history rather than a shallow tip.
+          fetch-depth: 0
+
+      # CI validates the commit once. This job used to install dependencies and
+      # rerun the suite for the same tree; instead it requires the completed
+      # post-merge run for this exact commit and refuses anything still running.
+      - name: Verify CI passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: node ../.github/scripts/verify-dev-source.mjs "$(git rev-parse HEAD)"
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -41,15 +55,6 @@ jobs:
       # npm trusted publishing needs npm 11.5.1 or newer for OIDC.
       - name: Update npm for trusted publishing
         run: npm install --global npm@latest
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run tests
-        run: npm test
-
-      - name: Run lint
-        run: npm run lint
 
       - name: Publish dev prerelease
         run: |

@@ -1,14 +1,14 @@
 name: "Release (auto): Sync main -> dev"
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'cli/**'
-      - '.github/workflows/publish-dev.yml'
-      - '.github/workflows/promote-main-to-dev.yml'
+  # CI is the single validation of a main commit. Promoting only after it
+  # succeeds keeps the dev channel downstream of that run instead of racing it
+  # and publishing a commit before its post-merge tests finished.
+  workflow_run:
+    workflows: ["CI: Pull Requests & Main"]
+    types: [completed]
   # Release commits are pushed by the release workflow with GITHUB_TOKEN, which
-  # starts no push workflow, so a release would otherwise leave dev behind.
+  # starts no push workflow, so a release dispatches this explicitly.
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,10 @@ concurrency:
 jobs:
   promote:
     name: Fast-forward dev from main
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     steps:
       - name: Check out main
@@ -30,7 +34,35 @@ jobs:
           fetch-depth: 0
           ref: main
 
+      # A main push that landed while CI was running is already covered by its
+      # own run. Skipping instead of failing keeps the race off the check list.
+      - name: Decide whether this run still describes the main tip
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "promote=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tip=$(git rev-parse origin/main)
+          if [ "$tip" != "$CI_SHA" ]; then
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+            echo "main is at $tip, past the validated $CI_SHA; its own CI run promotes"
+            exit 0
+          fi
+          changed=$(git diff --name-only origin/dev "$CI_SHA" -- \
+            cli/ .github/workflows/publish-dev.yml .github/workflows/promote-main-to-dev.yml)
+          if [ -z "$changed" ]; then
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+            echo "no channel-relevant change since dev; nothing to publish"
+            exit 0
+          fi
+          echo "promote=true" >> "$GITHUB_OUTPUT"
+
       - name: Promote main to dev
+        if: steps.decide.outputs.promote == 'true'
         run: |
           git fetch origin main dev
           expected_dev_sha=$(git rev-parse origin/dev)
@@ -41,6 +73,7 @@ jobs:
       # A GITHUB_TOKEN push does not start another workflow, so dispatch the
       # existing dev publish path explicitly after the promotion succeeds.
       - name: Publish promoted dev package
+        if: steps.decide.outputs.promote == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run publish-dev.yml --ref dev
