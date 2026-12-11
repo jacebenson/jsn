@@ -527,6 +527,10 @@ export function appCmd(wrap) {
             + 'The build\'s sys_app row becomes records/sys_app/, so the update set carries the app\'s version\n'
             + '(from package.json) with the rest of its row: a commit writes the whole row. A row with no\n'
             + 'version is left out, because it would blank the installed app\'s version.\n'
+            + 'A record the build deletes (action="DELETE") becomes a tombstone,\n'
+            + 'records/<table>/<sys_id>.deleted.json, which the build ships as a DELETE. A delete_multiple\n'
+            + 'instruction (clear a record\'s child rows before writing them again) is listed under skipped:\n'
+            + 'the set writes the children but does not clear the ones the source no longer has.\n'
             + 'Example: jsn app convert ./my-fluent-app --out ./my-jsn-app'),
         handler: wrap(async (argv, app) => {
           const source = path.resolve(argv.dir ?? '.');
@@ -538,10 +542,20 @@ export function appCmd(wrap) {
           }
           const dryRun = argv['dry-run'] === true;
           const conversion = planFluentConversion({ dir: source, xmlDir: argv['xml-dir'] });
+          // A row the build deletes is a tombstone, named by its sys_id (the build carries
+          // no name for it); the planner reserves the name so no live record takes it.
+          const tombstones = new Map(conversion.tombstones.map(tombstone => [
+            tombstoneKey(tombstone.table, tombstone.sys_id),
+            { ...tombstone, file: `records/${tombstone.table}/${tombstone.sys_id}${TOMBSTONE_EXTENSION}` },
+          ]));
           const plan = planProjectFiles(
             { app: conversion.app, records: conversion.records },
-            { backend: 'update-set' },
+            { backend: 'update-set', tombstones },
           );
+          for (const tombstone of tombstones.values()) {
+            plan.files.set(tombstone.file,
+              `${JSON.stringify({ sys_id: tombstone.sys_id, table: tombstone.table, deleted: true }, null, 2)}\n`);
+          }
           const applied = applyProjectPlan(out, plan, { force: argv.force === true, dryRun });
           const codeFiles = [...plan.files.keys()].filter(location => location.startsWith('code/')).length;
           const byTable = {};
@@ -558,6 +572,7 @@ export function appCmd(wrap) {
             scope: conversion.app.scope,
             sys_id: conversion.app.sys_id,
             records: conversion.records.length,
+            tombstones: conversion.tombstones.length,
             by_table: byTable,
             code_files: codeFiles,
             written: applied.written.length,
@@ -573,9 +588,11 @@ export function appCmd(wrap) {
                 + `${dryRun ? ' — dry run, nothing was written' : ''}`,
               `  ${conversion.records.length} records, ${codeFiles} code files, from ${conversion.buildRoot}`,
               ...Object.keys(byTable).sort().map(table => `    ${table}: ${byTable[table]}`),
-              ...(conversion.skipped.length
-                ? [`  ${conversion.skipped.length} record(s) skipped (not application records)`]
+              ...(conversion.tombstones.length
+                ? [`  ${conversion.tombstones.length} deleted record(s) written as tombstones; the build ships each as a DELETE`]
                 : []),
+              ...Object.entries(Object.groupBy(conversion.skipped, entry => entry.reason))
+                .map(([reason, entries]) => `  ${entries.length} skipped: ${reason}`),
               'Nothing was written to any instance. The project declares the update-set backend. Next:',
               `  ${buildCommand}   # build the converted project into an update-set XML`,
               `  ${promotion[0]}   # load it on the target instance`,

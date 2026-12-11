@@ -283,9 +283,15 @@ export function normalizeBareAttributes(xml) {
  * - a record nested inside another, which is how the SDK writes a form section
  *   with its elements, or a Flow action with its steps.
  *
- * The element that holds nested records without an `action` of its own is a
- * wrapper, not a record: it carries the section's identity as attributes, and
- * nothing in it is a column. It is structure, and structure does not convert.
+ * An element that holds nested records and no column of its own is a wrapper,
+ * not a record, whether or not it carries an `action`: a form section's carries
+ * none, and a choice list's (`<sys_choice_set action=… field=… table=…>`) does.
+ * Its identity is only attributes, and nothing in it is a column. It is
+ * structure, and structure does not convert.
+ *
+ * Each record keeps its `action`: `DELETE` is a row the source no longer has,
+ * and `delete_multiple` is an instruction (clear the rows its `query` matches),
+ * not a record.
  *
  * A reference arrives as `<sys_scope display_value="x_1234_app">a1b2…</sys_scope>`:
  * the text is the value and the attribute is only a label, so the attribute is
@@ -309,7 +315,10 @@ export function parseRecordXML(xml, file = '') {
   const isRecordElement = tag => Boolean(tag.attributes && Object.hasOwn(tag.attributes, 'action'));
 
   const openRecord = tag => {
-    stack.push({ table: tag.name, values: new Map(), depth, field: null, action: isRecordElement(tag), wrapper: false });
+    stack.push({
+      table: tag.name, values: new Map(), depth, field: null, action: tag.attributes?.action,
+      query: tag.attributes?.query, children: false,
+    });
   };
 
   const closeField = (frame) => {
@@ -332,10 +341,7 @@ export function parseRecordXML(xml, file = '') {
     }
     if (frame.field === null && depth === frame.depth + 1) {
       if (isRecordElement(tag)) {
-        // A wrapper holds records and has no action of its own: it is structure.
-        // A record that already has fields, or an action, only carries a child
-        // record inside one of its fields.
-        if (!frame.action && frame.values.size === 0) frame.wrapper = true;
+        frame.children = true;
         openRecord(tag);
         return;
       }
@@ -367,11 +373,13 @@ export function parseRecordXML(xml, file = '') {
       stack.pop();
       // A wrapper is not a record: nothing in it is a column, and the records it
       // held have already been pushed.
-      if (!frame.wrapper) {
+      if (!(frame.children && frame.values.size === 0)) {
         records.push({
           table: frame.table,
           sys_id: (frame.values.get('sys_id') ?? '').trim(),
           values: frame.values,
+          action: frame.action,
+          ...(frame.action === 'delete_multiple' ? { query: frame.query ?? '' } : {}),
         });
       }
       depth -= 1;
@@ -432,12 +440,17 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
   }
 
   const converted = [];
+  const tombstones = [];
   const skipped = [];
   const seen = new Map();
   let nestedFields = [];
 
   for (const record of records) {
     if (record.table === SYS_APP && !(record.values.get('version') ?? '').trim()) continue;
+    if (record.action === 'delete_multiple') {
+      skipped.push({ table: record.table, sys_id: '', query: record.query, reason: 'delete_multiple instruction, which this format does not carry' });
+      continue;
+    }
     if (NON_RECORD_TABLES.includes(record.table)) {
       skipped.push({ table: record.table, sys_id: record.sys_id, reason: 'not an application record' });
       continue;
@@ -456,6 +469,12 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
         'Remove the duplicate file from dist/app, or re-run "now-sdk build" from a clean dist.');
     }
     seen.set(identity, file);
+    // A row removed from source: the build carries only its identity, so as a live
+    // record it would ship an insert of a blank row. It is the project's deletion.
+    if (record.action === 'DELETE') {
+      tombstones.push({ table: record.table, sys_id: record.sys_id });
+      continue;
+    }
 
     const fields = {};
     const code = {};
@@ -479,7 +498,7 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
     });
   }
 
-  return { app, records: converted, skipped, nestedFields };
+  return { app, records: converted, tombstones, skipped, nestedFields };
 }
 
 /**
@@ -525,5 +544,5 @@ export function planFluentConversion({ dir, xmlDir, backend = 'update-set' }) {
   }
 
   const model = modelFromBuild(records, config, { file: path.relative(root, files[0]) });
-  return { app: model.app, records: model.records, skipped: model.skipped, buildRoot, backend };
+  return { app: model.app, records: model.records, tombstones: model.tombstones, skipped: model.skipped, buildRoot, backend };
 }

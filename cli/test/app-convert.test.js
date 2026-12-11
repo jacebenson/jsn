@@ -199,6 +199,71 @@ test('the SDK nested form section converts to its records without a wrapper', ()
   assert.deepEqual(parsed.nested, [], 'the section wrapper is structure, not a field');
 });
 
+test('a choice set wrapper that carries an action of its own is structure, not a record', () => {
+  // The SDK writes a choice list as a sys_choice_set element, with its own action, holding the
+  // sys_choice_set row and its sys_choice rows; the outer element has no sys_id and no columns.
+  const xml = '<record_update>'
+    + '<sys_choice_set action="INSERT_OR_UPDATE" field="state" table="x_probe_task" version="3" apply_defaults="true">'
+    + `<sys_choice_set action="INSERT_OR_UPDATE" apply_defaults="true"><sys_id>${'6'.repeat(32)}</sys_id>`
+    + '<element>state</element><name>x_probe_task</name></sys_choice_set>'
+    + `<sys_choice action="INSERT_OR_UPDATE"><sys_id>${'7'.repeat(32)}</sys_id><value>open</value></sys_choice>`
+    + `<sys_choice action="INSERT_OR_UPDATE"><sys_id>${'8'.repeat(32)}</sys_id><value>closed</value></sys_choice>`
+    + '</sys_choice_set></record_update>';
+  const parsed = parseRecordXML(xml);
+  assert.deepEqual(parsed.records.map(record => `${record.table}/${record.sys_id[0]}`),
+    ['sys_choice_set/6', 'sys_choice/7', 'sys_choice/8']);
+  const model = modelFromBuild(parsed.records, { scope: 'x_probe', name: 'Probe' });
+  assert.equal(model.records.length, 3);
+});
+
+test('a delete_multiple instruction is reported as skipped, not refused as a record with no sys_id', () => {
+  // An ATF step with inputs: the SDK clears the step's variable values, then writes them again.
+  const step = 'c'.repeat(32);
+  const xml = '<record_update>'
+    + `<sys_atf_step action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id><order>1</order></sys_atf_step>`
+    + `<sys_variable_value action="delete_multiple" query="document_key=${step}"/>`
+    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${'9'.repeat(32)}</sys_id>`
+    + `<document>sys_atf_step</document><document_key>${step}</document_key><value>x</value></sys_variable_value>`
+    + '</record_update>';
+  const model = modelFromBuild(parseRecordXML(xml).records, { scope: 'x_probe', name: 'Probe' });
+  assert.deepEqual(model.records.map(record => record.table).sort(), ['sys_atf_step', 'sys_variable_value']);
+  assert.deepEqual(model.skipped, [{
+    table: 'sys_variable_value', sys_id: '', query: `document_key=${step}`,
+    reason: 'delete_multiple instruction, which this format does not carry',
+  }]);
+});
+
+test('a record the build deletes converts to a tombstone and builds as a DELETE, never an insert', (t) => {
+  // `now-sdk build` writes a record removed from source as action="DELETE" holding only its
+  // identity. Converted as a live record it would ship an insert of a blank row.
+  const project = fluentProject(t, 'deleted');
+  const gone = 'e'.repeat(32);
+  const dir = path.join(project, 'dist', 'app', 'author_elective_update');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `sys_app_module_${gone}.xml`),
+    '<?xml version="1.0"?><record_update table="sys_app_module">'
+    + `<sys_app_module action="DELETE" apply_defaults="true"><sys_id>${gone}</sys_id>`
+    + `<sys_scope display_value="x_snc_probe">${APP_SYS_ID}</sys_scope>`
+    + `<sys_update_name>sys_app_module_${gone}</sys_update_name></sys_app_module></record_update>`);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const converted = convert(t, [project, '--out', out]);
+  assert.equal(converted.status, 0, converted.stderr || converted.stdout);
+  assert.equal(JSON.parse(converted.stdout).data.tombstones, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'records', 'sys_app_module', `${gone}.deleted.json`), 'utf8')),
+    { sys_id: gone, table: 'sys_app_module', deleted: true });
+  assert.ok(!fs.readdirSync(path.join(out, 'records', 'sys_app_module')).some(name => !name.endsWith('.deleted.json')),
+    'no live record file for the deleted row');
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', path.join(out, 'build.xml')], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const xml = fs.readFileSync(path.join(out, 'build.xml'), 'utf8');
+  assert.match(xml, new RegExp(`<name>sys_app_module_${gone}</name>[^]*?<action>DELETE</action>`));
+  assert.match(xml, /sys_app_module action="DELETE"/);
+  assert.doesNotMatch(xml, /sys_app_module action="INSERT_OR_UPDATE"/);
+});
+
 test('two files for one record are refused rather than one silently winning', (t) => {
   const root = tempDir(t, 'duplicate');
   const project = path.join(root, 'fluent-app');

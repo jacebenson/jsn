@@ -16,6 +16,8 @@ jsn app pull x_myco_app --dir ./my-app
 
 A project contains `app.js` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
 
+`jsn app convert <dir>` writes the same layout from a Now SDK (Fluent) project's `now-sdk build` output. A record the build deletes becomes a tombstone (see below), so the update set deletes it rather than writing a blank row. A `delete_multiple` instruction, which the SDK writes to clear a record's child rows (an ATF step's inputs, a flow's steps) before writing them again, is reported as skipped: the update set writes the children, but a child removed from source stays on the instance.
+
 ## Project & package format
 
 ### `app.js`
