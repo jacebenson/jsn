@@ -262,13 +262,13 @@ test('a second run over its own output is a no-op, not a rewrite', (t) => {
   assert.equal(payload.data.removed, 0);
 });
 
-test('the plan writes app.yaml, records/ and code/ in the pull layout', (t) => {
+test('the plan writes app.js, records/ and code/ in the pull layout', (t) => {
   const project = fluentProject(t);
   const config = readFluentConfig(project);
   assert.deepEqual(config, { scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' });
   const conversion = planFluentConversion({ dir: project });
   const plan = planProjectFiles({ app: conversion.app, records: conversion.records });
-  assert.match(plan.appYaml, /name: Probe App/);
+  assert.match(plan.appJs, /"name": "Probe App"/);
   assert.ok([...plan.files.keys()].every(location => (
     location.startsWith('records/') || location.startsWith('code/')
   )));

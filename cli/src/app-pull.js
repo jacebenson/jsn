@@ -62,12 +62,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { load as loadYaml } from 'js-yaml';
 import { AppError, errAPI, errUsage } from './errors.js';
-import { APP_PROJECT_VERSION, isTombstoneFile, readAppProject, tombstoneKey } from './app-project.js';
+import { APP_PROJECT_VERSION, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
 import { extractRecordSource, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
-import { appYamlText } from './app-init.js';
+import { appJsText } from './app-init.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { isSysId } from './resolve-record.js';
 
@@ -702,7 +701,7 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
   const layout = await readLayoutChildRecords(sdk, records, { allowPartial });
   records.push(...layout.extra);
 
-  // The application row itself is app.yaml; the fields app.yaml cannot carry are
+  // The application row itself is app.js; the fields app.js cannot carry are
   // reported rather than dropped quietly.
   let appFields = {};
   try {
@@ -765,7 +764,7 @@ function allocateSlug(taken, record) {
 }
 
 /**
- * The files a pulled application becomes: `app.yaml`, one JSON record per
+ * The files a pulled application becomes: `app.js`, one JSON record per
  * record (or one record file per grouping the project already declares), and
  * one `.js` file per lifted code field.
  *
@@ -782,7 +781,7 @@ function allocateSlug(taken, record) {
  *
  * @param {object} model — from pullApplication
  * @param {{backend?: string, tombstones?: Map<string,object>, grouping?: object|null}} [options]
- * @returns {{appYaml: string, manifest: object, files: Map<string, string>,
+ * @returns {{appJs: string, manifest: object, files: Map<string, string>,
  *   identity: object, tombstoned: object[], grouping: {grouped: object[], dropped: object[], ungrouped: object[]}}}
  */
 const EXTRA_ASSET_FIELDS = Object.freeze({
@@ -1232,7 +1231,7 @@ export function planProjectFiles(model, {
     ...(model.app.description ? { description: model.app.description } : {}),
   };
   return {
-    appYaml: appYamlText({
+    appJs: appJsText({
       name: model.app.name,
       scope: model.app.scope,
       sysId: model.app.sys_id === 'global' ? '' : model.app.sys_id,
@@ -1626,15 +1625,15 @@ export function listProjectFiles(root) {
  * What the project on disk says about its own identity, without reading records.
  *
  * A project whose records do not validate is not a reason to refuse a pull that
- * would fix them, so this reads `app.yaml` alone.
+ * would fix them, so this reads `app.js` alone.
  */
 function readLocalIdentity(root) {
-  const file = path.join(root, 'app.yaml');
+  const file = path.join(root, 'app.js');
   if (!fs.existsSync(file)) return { state: 'create' };
   try {
-    const document = loadYaml(fs.readFileSync(file, 'utf8'));
+    const document = parseAppJs(fs.readFileSync(file, 'utf8'));
     if (!document || typeof document !== 'object' || Array.isArray(document)) {
-      return { state: 'unreadable', reason: 'app.yaml is not a mapping' };
+      return { state: 'unreadable', reason: 'app.js is not a mapping' };
     }
     return { state: 'present', app: document };
   } catch (error) {
@@ -1650,9 +1649,9 @@ function firstLine(message) {
  * Compare the plan with what is already on disk.
  *
  * `edited` files differ from what the instance holds (an unuploaded local edit),
- * `extra` files are in the project but not on the instance, and `appYaml`
+ * `extra` files are in the project but not on the instance, and `appJs`
  * reports whether the local manifest says what this pull would write. The
- * manifest is compared by content, not by formatting: an `app.yaml` that
+ * manifest is compared by content, not by formatting: an `app.js` that
  * declares a different backend or version is a local change like any other.
  */
 export function compareProjectPlan(root, plan) {
@@ -1668,20 +1667,20 @@ export function compareProjectPlan(root, plan) {
   }
   const extra = listProjectFiles(root).filter(location => !plan.files.has(location)).sort();
   const local = readLocalIdentity(root);
-  let appYaml = local.state;
+  let appJs = local.state;
   let detail = '';
   if (local.state === 'present') {
     const changed = manifestChanges(local.app, plan.manifest);
-    appYaml = changed.length ? 'differs' : 'match';
+    appJs = changed.length ? 'differs' : 'match';
     if (changed.length) {
       const named = local.app.app && typeof local.app.app === 'object' ? local.app.app : {};
       const identity = changed.some(key => key.startsWith('app.'));
-      detail = `app.yaml differs from the instance in: ${changed.join(', ')}`
+      detail = `app.js differs from the instance in: ${changed.join(', ')}`
         + (identity ? ` (the file names "${text(named.name)}" [${text(named.scope)}])` : '');
     }
   }
   if (local.state === 'unreadable') detail = local.reason;
-  return { edited, missing, extra, appYaml, detail };
+  return { edited, missing, extra, appJs, detail };
 }
 
 /** The manifest keys whose value on disk differs from what the pull would write. */
@@ -1760,7 +1759,7 @@ function writeFileAtomic(realRoot, target, contents) {
 /** Write a plan into a directory of its own, so it can be read back as a project. */
 function writePlanInto(dir, plan) {
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'app.yaml'), plan.appYaml);
+  fs.writeFileSync(path.join(dir, 'app.js'), plan.appJs);
   // A project the reader accepts always has both, even when it holds nothing:
   // an empty application is still a project.
   for (const directory of ['records', 'code']) fs.mkdirSync(path.join(dir, directory), { recursive: true });
@@ -1942,12 +1941,12 @@ function pruneEmptyDirectories(root) {
 export function applyProjectPlan(root, plan, { force = false, dryRun = false } = {}) {
   const comparison = compareProjectPlan(root, plan);
   const conflicts = [...comparison.edited, ...comparison.extra];
-  if (comparison.appYaml === 'differs') conflicts.unshift('app.yaml');
-  if (comparison.appYaml === 'unreadable') {
+  if (comparison.appJs === 'differs') conflicts.unshift('app.js');
+  if (comparison.appJs === 'unreadable') {
     throw new AppError('invalid_project',
-      `${path.join(root, 'app.yaml')} cannot be read (${comparison.detail}), so jsn cannot tell whether this `
+      `${path.join(root, 'app.js')} cannot be read (${comparison.detail}), so jsn cannot tell whether this `
       + 'directory already holds another application. Nothing was written.',
-      'Fix or move app.yaml, then re-run.');
+      'Fix or move app.js, then re-run.');
   }
   // Before anything in the project is touched: the plan has to be a project the
   // reader accepts. Otherwise a resource name the reader refuses is reported
@@ -1967,14 +1966,14 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
     // change; anything else still stops the pull before a byte is written. A
     // manifest that differs is never reconciled: it carries the project's
     // identity, backend and version.
-    if (comparison.appYaml !== 'differs' && isLayoutOnlyChange(root, plan)) {
+    if (comparison.appJs !== 'differs' && isLayoutOnlyChange(root, plan)) {
       migrated = true;
     } else {
       const listed = conflicts.slice(0, 20).map(entry => `  - ${entry}`).join('\n');
       const more = conflicts.length > 20 ? `\n  ... and ${conflicts.length - 20} more` : '';
       throw new AppError('local_edits',
         `${conflicts.length} local change(s) would be lost:\n${listed}${more}\n`
-        + (comparison.appYaml === 'differs' ? `The local project is not this application: ${comparison.detail}.\n` : '')
+        + (comparison.appJs === 'differs' ? `The local project is not this application: ${comparison.detail}.\n` : '')
         + 'A pulled project is compared with the instance exactly as the instance holds it, so these are either '
         + 'edits that were never uploaded or records the application no longer has. Nothing was written.',
         'Re-run with --force to replace the project with what the instance holds.');
@@ -1989,7 +1988,7 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
     written.push(location);
   };
 
-  if (comparison.appYaml === 'create' || comparison.appYaml === 'differs') write('app.yaml', plan.appYaml);
+  if (comparison.appJs === 'create' || comparison.appJs === 'differs') write('app.js', plan.appJs);
   for (const location of [...plan.files.keys()].sort()) {
     // An unchanged file is left untouched: rewriting it would change its mtime
     // and make an idempotent pull look like a write.
@@ -2029,6 +2028,6 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
     unchanged: plan.files.size - comparison.missing.length - comparison.edited.length,
     replaced: conflicts.length > 0 && !migrated,
     migrated,
-    appYaml: comparison.appYaml,
+    appJs: comparison.appJs,
   };
 }

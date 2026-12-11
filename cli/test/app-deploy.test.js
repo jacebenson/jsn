@@ -44,16 +44,11 @@ const INSTANCE = 'https://dev00000.service-now.com';
 const TRACKER = 'trk1234567890';
 
 // The shared fixture app.yaml has no `app.version` and an update-set backend.
-const PACKAGE_APP_YAML = [
-  'version: 1',
-  'app:',
-  '  name: Demo App',
-  '  scope: x_1_demo',
-  `  sys_id: ${APP_SYS_ID}`,
-  '  version: 1.2.3',
-  'backend: package',
-  '',
-].join('\n');
+const PACKAGE_APP_YAML = `export default ${JSON.stringify({
+  version: 1,
+  app: { name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.2.3' },
+  backend: 'package',
+}, null, 2)};\n`;
 
 const FORM_HTML = '<html><form action="/sys_upload.do" method="post">'
   + '<input name="sysparm_ck" type="hidden" value="tok-abc">'
@@ -565,7 +560,7 @@ test('without --yes the deploy refuses and uploads nothing', async t => {
 test('a build error uploads nothing and asks nothing', async t => {
   // No app.version: the package backend cannot build this project.
   const root = writeAppProject(t, happyProjectSpec({
-    appYaml: PACKAGE_APP_YAML.replace('  version: 1.2.3\n', ''),
+    appYaml: PACKAGE_APP_YAML.replace(/,\n\s+"version": "1\.2\.3"/, ''),
   }));
   const transport = fakeTransport({});
   await assert.rejects(
@@ -708,7 +703,7 @@ test('a code path that resolves outside the project through a link is refused', 
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'records', 'sys_script_include'), { recursive: true });
   fs.mkdirSync(path.join(root, 'code'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'app.yaml'), 'version: 1\napp:\n  name: A\n  scope: global\nbackend: update-set\n');
+  fs.writeFileSync(path.join(root, 'app.js'), 'export default { version: 1, app: { name: "A", scope: "global" }, backend: "update-set" };\n');
   fs.writeFileSync(path.join(root, 'records', 'sys_script_include', 'U.json'), JSON.stringify({
     sys_id: 'a'.repeat(32), table: 'sys_script_include',
     fields: { name: 'U' }, code: { script: 'code/evil.js' },
@@ -806,7 +801,7 @@ test('a plan on a fresh scope lists the app row and every record as adds and wri
   assert.equal(report.written_to_instance, false);
   assert.equal(report.app_record, 'add');
   assert.deepEqual(report.adds, [
-    { table: 'sys_app', sys_id: APP_SYS_ID, file: 'app.yaml' },
+    { table: 'sys_app', sys_id: APP_SYS_ID, file: 'app.js' },
     { table: 'sys_script', sys_id: SYS_ID_A, file: 'records/sys_script/before-query.json' },
     { table: 'sys_script_include', sys_id: SYS_ID_B, file: 'records/sys_script_include/demo-helper.json' },
   ]);
@@ -1064,7 +1059,7 @@ test('a plan problem exits non-zero, and an unmanaged record does not', async t 
 
 test('a project that cannot be packaged fails the plan before reading the instance', async t => {
   const root = writeAppProject(t, happyProjectSpec({
-    appYaml: PACKAGE_APP_YAML.replace('  version: 1.2.3\n', ''),
+    appYaml: PACKAGE_APP_YAML.replace(/,\n\s+"version": "1\.2\.3"/, ''),
   }));
   const transport = fakeTransport({});
   const project = readAppProject(root);

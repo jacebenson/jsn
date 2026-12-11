@@ -26,12 +26,17 @@ import {
   defaultWrappedWarning, metadataLinkSysId, metadataLinkXmlPath, missingDecisions,
 } from '../src/app-metadata-link.js';
 import {
-  writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_YAML,
+  writeAppProject, happyProjectSpec, cliEnv, SYS_ID_A, SYS_ID_B, APP_SYS_ID,
 } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const NOW = new Date('2026-11-26T12:34:56Z');
-const PACKAGE_APP_YAML = DEFAULT_APP_YAML.replace('backend: update-set', '  version: 1.0.0\nbackend: package');
+const PACKAGE_APP_YAML = `export default ${JSON.stringify({
+  version: 1,
+  app: { name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+  backend: 'package',
+  description: 'Demo app for tests',
+}, null, 2)};\n`;
 const GROUP_ID = 'c'.repeat(32);
 
 /** A project with one metadata record and one record on a data table. */

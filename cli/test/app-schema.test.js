@@ -36,16 +36,11 @@ const CLI = path.resolve(import.meta.dirname, '..', 'bin', 'jsn.js');
 const INSTANCE = 'https://dev00000.service-now.com';
 
 // The shared fixture app.yaml is an update-set project with no app.version.
-const PACKAGE_APP_YAML = [
-  'version: 1',
-  'app:',
-  '  name: Demo App',
-  '  scope: x_1_demo',
-  `  sys_id: ${APP_SYS_ID}`,
-  '  version: 1.2.3',
-  'backend: package',
-  '',
-].join('\n');
+const PACKAGE_APP_YAML = `export default ${JSON.stringify({
+  version: 1,
+  app: { name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.2.3' },
+  backend: 'package',
+}, null, 2)};\n`;
 
 // Every column the fixture records use, plus the columns the rejection cases
 // point at. `script` is a code field in both records.

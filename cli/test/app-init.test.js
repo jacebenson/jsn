@@ -1,6 +1,6 @@
 // `jsn app init` — a local app project, and nothing else (#761).
 //
-// The command creates app.yaml, records/ and code/, and never contacts an
+// The command creates app.js, records/ and code/, and never contacts an
 // instance: every case here runs with no profile and no instance URL.
 
 import test from 'node:test';
@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { readAppProject, validateAppProject } from '../src/app-project.js';
-import { initAppProject, appYamlText, DEFAULT_APP_VERSION } from '../src/app-init.js';
+import { initAppProject, appJsText, DEFAULT_APP_VERSION } from '../src/app-init.js';
 import { cliEnv, APP_SYS_ID } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
@@ -27,12 +27,12 @@ const SCOPED = {
   sysId: APP_SYS_ID,
 };
 
-test('creates app.yaml, records/ and code/ for a scoped application', (t) => {
+test('creates app.js, records/ and code/ for a scoped application', (t) => {
   const dir = tempDir(t, 'scoped');
   const result = initAppProject(dir, SCOPED);
 
   assert.equal(result.root, path.resolve(dir));
-  assert.deepEqual([...result.created].sort(), ['app.yaml', 'code', 'records']);
+  assert.deepEqual([...result.created].sort(), ['app.js', 'code', 'records']);
   assert.ok(fs.statSync(path.join(dir, 'records')).isDirectory());
   assert.ok(fs.statSync(path.join(dir, 'code')).isDirectory());
 
@@ -45,12 +45,12 @@ test('creates app.yaml, records/ and code/ for a scoped application', (t) => {
   assert.deepEqual(project.records, []);
 });
 
-test('app.yaml carries exactly the declared identity and backend', (t) => {
+test('app.js carries exactly the declared identity and backend', (t) => {
   const dir = tempDir(t, 'yaml');
   initAppProject(dir, { ...SCOPED, backend: 'package', version: '2.0.1', description: 'Demo app for tests' });
 
-  const text = fs.readFileSync(path.join(dir, 'app.yaml'), 'utf8');
-  assert.equal(text, appYamlText({
+  const text = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');
+  assert.equal(text, appJsText({
     name: 'Demo App',
     scope: 'x_1_demo',
     sysId: APP_SYS_ID,
@@ -96,16 +96,16 @@ test('a sys_id on Global is refused: Global has no application identity', (t) =>
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-test('an existing app.yaml is never replaced', (t) => {
+test('an existing app.js is never replaced', (t) => {
   const dir = tempDir(t, 'exists');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), 'version: 1\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'app.js'), 'version: 1\n', 'utf8');
 
   assert.throws(() => initAppProject(dir, SCOPED), (error) => {
     assert.equal(error.code, 'project_exists');
     assert.match(error.message, /already exists/);
     return true;
   });
-  assert.equal(fs.readFileSync(path.join(dir, 'app.yaml'), 'utf8'), 'version: 1\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), 'version: 1\n');
 });
 
 test('the scope, name, version and backend are validated before anything is written', (t) => {
@@ -153,7 +153,7 @@ test('jsn app init writes a project with no instance and no profile', (t) => {
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'app_yaml', 'backend', 'created', 'dir', 'next_commands', 'scope', 'sys_id',
+    'app', 'app_js', 'backend', 'created', 'dir', 'next_commands', 'scope', 'sys_id',
     'version', 'written_to_instance',
   ]);
   assert.equal(envelope.data.app, 'Demo App');

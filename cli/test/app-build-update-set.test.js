@@ -274,7 +274,7 @@ test('field values are escaped and typed values stay literal', (t) => {
 test('a project with app.sys_id references that scope and keeps ids deterministic', (t) => {
   const sysId = 'c'.repeat(32);
   const spec = happyProjectSpec();
-  spec.appYaml = spec.appYaml.replace(`  sys_id: ${APP_SYS_ID}`, `  sys_id: ${sysId}`);
+  spec.appYaml = spec.appYaml.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${sysId}"`);
   const project = buildFixtureProject(t, spec);
 
   const first = buildAppUpdateSet(project, { now: NOW });

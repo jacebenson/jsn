@@ -857,7 +857,7 @@ export function foreignScopeRefusal({ app, prefix }) {
   return `The application scope "${scope}" uses vendor prefix "${own}", but this instance only accepts `
     + `scoped applications under "x_${prefix}_...". A package with a foreign prefix is not a custom `
     + 'application to this instance: the installer answers "Unable to install third party application" '
-    + 'and installs nothing. Rename the scope (app.yaml app.scope, and the app sys_id stays a new '
+    + 'and installs nothing. Rename the scope (app.js app.scope, and the app sys_id stays a new '
     + 'application) or deploy to an instance whose vendor prefix is the one the scope claims.';
 }
 

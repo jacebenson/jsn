@@ -33,16 +33,21 @@ import {
 import { writeZip, crc32, dosTimestamp } from '../src/zip-writer.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_INCLUDE,
-  SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_YAML,
+  SYS_ID_A, SYS_ID_B, APP_SYS_ID,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
 const NOW = new Date('2026-11-26T12:34:56Z');
 
-// The shared fixture app.yaml has no `app.version` (an update set needs none).
+// The shared fixture app.js has no `app.version` (an update set needs none).
 // The package backend requires one, so package cases swap in this document.
-const PACKAGE_APP_YAML = DEFAULT_APP_YAML.replace('backend: update-set', '  version: 1.0.0\nbackend: package');
+const PACKAGE_APP_YAML = `export default ${JSON.stringify({
+  version: 1,
+  app: { name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+  backend: 'package',
+  description: 'Demo app for tests',
+}, null, 2)};\n`;
 
 // ── readers ──────────────────────────────────────────────────────────────
 
@@ -132,7 +137,7 @@ function parseDocument(xml) {
   return { root, record, order, values, attributes, hasCdata: xml.includes('CDATA') };
 }
 
-/** A validated project whose app.yaml asks for the package backend. */
+/** A validated project whose app.js asks for the package backend. */
 function packageProject(t, overrides = {}) {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML, ...overrides }));
   return { root, project: readAppProject(root) };
@@ -424,37 +429,37 @@ const PACKAGE_REJECTIONS = [
   {
     label: 'a missing app.version',
     app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID },
-    error: /app\.yaml: app\.version is required for the package backend/,
+    error: /app\.js: app\.version is required for the package backend/,
   },
   {
     label: 'a blank app.version',
     app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '   ' },
-    error: /app\.yaml: app\.version is required for the package backend/,
+    error: /app\.js: app\.version is required for the package backend/,
   },
   {
     label: 'a non-string app.version',
     app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: 1 },
-    error: /app\.yaml: app\.version 1 is not a packageable version/,
+    error: /app\.js: app\.version 1 is not a packageable version/,
   },
   {
     label: 'an app.version with a path separator',
     app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0/../0' },
-    error: /app\.yaml: app\.version "1\.0\/\.\.\/0" is not a packageable version/,
+    error: /app\.js: app\.version "1\.0\/\.\.\/0" is not a packageable version/,
   },
   {
     label: 'a missing app.scope',
     app: { name: 'Demo', version: '1.0.0' },
-    error: /app\.yaml: app\.scope is required to package an app/,
+    error: /app\.js: app\.scope is required to package an app/,
   },
   {
     label: 'an app.scope that is not a scope name',
     app: { name: 'Demo', scope: 'not a scope', sys_id: APP_SYS_ID, version: '1.0.0' },
-    error: /app\.yaml: app\.scope "not a scope" is not a valid scope name/,
+    error: /app\.js: app\.scope "not a scope" is not a valid scope name/,
   },
   {
     label: 'a scoped app with no app.sys_id',
     app: { name: 'Demo', scope: 'x_1_demo', version: '1.0.0' },
-    error: /app\.yaml: app\.sys_id is required when app\.scope is "x_1_demo"/,
+    error: /app\.js: app\.sys_id is required when app\.scope is "x_1_demo"/,
   },
   {
     // Every problem is reported at once, not one per run.
@@ -486,7 +491,7 @@ test('a self-referencing app.version is reported, never thrown', () => {
   const version = [];
   version.push(version);
   const errors = validatePackageTarget(bareProject({ name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version })).join('\n');
-  assert.match(errors, /app\.yaml: app\.version of type sequence is not a packageable version/);
+  assert.match(errors, /app\.js: app\.version of type sequence is not a packageable version/);
 });
 
 test('an unusable clock is refused before anything is built', (t) => {
@@ -500,10 +505,12 @@ test('an unusable clock is refused before anything is built', (t) => {
 
 test('a Global project packages with a derived application sys_id', (t) => {
   const root = writeAppProject(t, {
-    appYaml: DEFAULT_APP_YAML
-      .replace(`  sys_id: ${APP_SYS_ID}\n`, '')
-      .replace('scope: x_1_demo', 'scope: global')
-      .replace('backend: update-set', '  version: 2.1.0\nbackend: package'),
+    appYaml: `export default ${JSON.stringify({
+      version: 1,
+      app: { name: 'Demo App', scope: 'global', version: '2.1.0' },
+      backend: 'package',
+      description: 'Demo app for tests',
+    }, null, 2)};\n`,
     code: { 'code/rule.js': 'gs.info(1);\n' },
     records: {
       'sys_script/rule': {
@@ -648,7 +655,7 @@ test('jsn app build --backend package defaults --out to <scope>-<version>.zip', 
   assert.equal(readZip(fs.readFileSync(artifact)).length, 4);
 });
 
-test('jsn app build honours the app.yaml package backend without a flag', (t) => {
+test('jsn app build honours the app.js package backend without a flag', (t) => {
   const root = writeAppProject(t, happyProjectSpec({ appYaml: PACKAGE_APP_YAML }));
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-yaml-'));
   t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
@@ -689,11 +696,11 @@ test('the package backend refuses --out - without writing anything', (t) => {
 });
 
 test('a project that cannot be packaged fails the CLI with exit 1 and leaves no artifact', (t) => {
-  // app.yaml without app.version: the reader accepts it, the package backend
+  // app.js without app.version: the reader accepts it, the package backend
   // does not, and the refusal is the aggregated project error (exit 1).
   for (const appYaml of [
-    PACKAGE_APP_YAML.replace('  version: 1.0.0\n', ''),
-    PACKAGE_APP_YAML.replace('  version: 1.0.0', '  version: "1.0/0"'),
+    PACKAGE_APP_YAML.replace(/,\n\s+"version": "1\.0\.0"/, ''),
+    PACKAGE_APP_YAML.replace('"version": "1.0.0"', '"version": "1.0/0"'),
   ]) {
     const root = writeAppProject(t, happyProjectSpec({ appYaml }));
     const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-bad-'));

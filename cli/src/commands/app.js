@@ -1,15 +1,15 @@
 // `jsn app ...` — local app-project tooling, plus installing a package.
 //
-// `init` creates a project (app.yaml + records/ + code/) locally, and never
+// `init` creates a project (app.js + records/ + code/) locally, and never
 // contacts an instance: creating the configuration is not creating an
 // application. `pull` is the other direction: it downloads an existing
 // application's metadata and code into the same format, read-only on the
 // instance. Apart from `deploy`, which only writes locally, nothing in this
 // family writes to an instance.
 //
-// `build` turns a validated project directory (app.yaml + records/ + code/)
+// `build` turns a validated project directory (app.js + records/ + code/)
 // into a deployable artifact. Two backends exist, and the choice is the
-// project's (`app.yaml` `backend:`) unless `--backend` overrides it:
+// project's (`app.js` `backend:`) unless `--backend` overrides it:
 //
 //   update-set  one XML export the existing importer accepts
 //   package     one native app-package zip (inventory + scope + update records)
@@ -454,7 +454,7 @@ export function appCmd(wrap) {
     builder: y => y
       .command({
         command: 'init',
-        describe: 'Create a local app project: app.yaml, records/ and code/ (never contacts an instance)',
+        describe: 'Create a local app project: app.js, records/ and code/ (never contacts an instance)',
         builder: b => b
           .option('dir', { type: 'string', default: '.', describe: 'Directory to create the project in' })
           .option('name', { type: 'string', describe: 'Application name as the instance shows it (required)' })
@@ -462,8 +462,8 @@ export function appCmd(wrap) {
           .option('sys-id', { type: 'string', describe: 'Application sys_id (required for a scoped application; omit for global)' })
           .option('version', { type: 'string', describe: `App version (default ${DEFAULT_APP_VERSION})` })
           .option('backend', { type: 'string', describe: 'Deployment backend: update-set or package (default: update-set)' })
-          .option('description', { type: 'string', describe: 'One-line description, written to app.yaml' })
-          .epilogue('Local only: writes app.yaml, records/ and code/, and never contacts an instance.\n'
+          .option('description', { type: 'string', describe: 'One-line description, written to app.js' })
+          .epilogue('Local only: writes app.js, records/ and code/, and never contacts an instance.\n'
             + 'Global is an explicit target: pass --scope global. It is never chosen from the directory.\n'
             + 'A scoped project must name the application sys_id the instance holds; jsn app pull reads it\n'
             + 'from an application you already have.\n'
@@ -490,11 +490,11 @@ export function appCmd(wrap) {
             backend: result.app.backend,
             created: result.created,
             written_to_instance: false,
-            app_yaml: result.text,
+            app_js: result.text,
             next_commands: [pullCommand, buildCommand],
           }, {
             summary: `Created app project for "${result.app.name}" (${result.app.scope}) in ${result.root}\n`
-              + `  app.yaml, records/, code/\n`
+              + `  app.js, records/, code/\n`
               + 'Nothing was written to any instance. Next:\n'
               + `  ${pullCommand}   # bring an existing application down\n`
               + `  ${buildCommand}  # build what is here`,
@@ -516,7 +516,7 @@ export function appCmd(wrap) {
           .option('dry-run', { type: 'boolean', describe: 'Report what would be written without touching the directory' })
           .epilogue('Reads the XML that "now-sdk build" wrote under dist/app and the project\'s now.config.json.\n'
             + 'No instance is contacted and the SDK is never run: run "now-sdk build" first.\n'
-            + 'The result is the same project layout "jsn app pull" writes — app.yaml, records/ and code/ —\n'
+            + 'The result is the same project layout "jsn app pull" writes — app.js, records/ and code/ —\n'
             + 'so "jsn app build" works on it unchanged. The project declares backend: update-set, so the\n'
             + 'built XML is promoted with "jsn updatesets import", "preview" and "commit"; "jsn app deploy"\n'
             + 'installs only the package backend and refuses this project.\n'
@@ -592,7 +592,7 @@ export function appCmd(wrap) {
         builder: b => b
           .positional('application', { type: 'string', describe: 'Application scope or sys_id to download' })
           .option('dir', { type: 'string', default: '.', describe: 'Project directory to write' })
-          .option('backend', { type: 'string', describe: 'Backend for a new app.yaml (default: the existing app.yaml backend, else update-set)' })
+          .option('backend', { type: 'string', describe: 'Backend for a new app.js (default: the existing app.js backend, else update-set)' })
           .option('force', { type: 'boolean', describe: 'Replace local edits and remove records the application no longer has' })
           .option('partial', { type: 'boolean', describe: 'Write what is readable when some records cannot be read' })
           .option('allow-mixed', { type: 'boolean', describe: 'Allow pulling an application linked to source control that also has captured update versions' })
@@ -626,7 +626,7 @@ export function appCmd(wrap) {
           // children into separate files.
           const tombstones = readProjectTombstones(dir);
           const grouping = readProjectGrouping(dir);
-          // `grouping:` in app.yaml is a rule the reader already validates; the
+          // `grouping:` in app.js is a rule the reader already validates; the
           // plan has to be told about it or the key is accepted and does nothing.
           const customGrouping = readAppYamlGrouping(dir);
           const plan = planProjectFiles(model, { backend, tombstones, grouping, customGrouping });
@@ -669,7 +669,7 @@ export function appCmd(wrap) {
             ...(hiddenCount ? [`  ${hiddenCount} column(s) are not readable by this account across ${hiddenTables.length} table(s): `
               + hiddenTables.map(table => `${table} (${model.hiddenFields[table].join(', ')})`).slice(0, 5).join('; ')] : []),
             ...(model.notRepresentable.length
-              ? [`  app.yaml cannot carry these application fields, so they were not written: ${model.notRepresentable.join(', ')}`]
+              ? [`  app.js cannot carry these application fields, so they were not written: ${model.notRepresentable.join(', ')}`]
               : []),
             ...(plan.grouping.grouped.length
               ? [`  kept ${plan.grouping.grouped.length} grouped record file(s): `
@@ -705,7 +705,7 @@ export function appCmd(wrap) {
             unchanged: applied.unchanged,
             replaced: applied.replaced,
             layout_upgraded: applied.migrated,
-            app_yaml: applied.appYaml,
+            app_js: applied.appJs,
             // The layout this pull kept: the record files that stayed grouped,
             // the grouped children it did not find, and any pair it could not
             // write into a file.
@@ -740,12 +740,12 @@ export function appCmd(wrap) {
         command: 'build',
         describe: 'Build a local app project into an update-set XML envelope or an app-package zip (local only unless --check-schema)',
         builder: b => b
-          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.js' })
           .option('out', { alias: 'o', type: 'string', describe: 'Write the artifact to this file, or "-" for stdout (update-set only). Default: <app name>.xml, or <scope>-<version>.zip for the package backend' })
-          .option('backend', { type: 'string', describe: 'Deployment backend: update-set or package (default: app.yaml backend)' })
+          .option('backend', { type: 'string', describe: 'Deployment backend: update-set or package (default: app.js backend)' })
           .option('schema', { type: 'string', describe: 'Validate record fields against a versioned offline table-dictionary cache (JSON); no instance is contacted' })
           .option('check-schema', { type: 'boolean', describe: 'Read the table dictionary read-only from the selected instance and validate record fields (requires an instance; no writes)' })
-          .epilogue('Local only: reads app.yaml, records/ and code/, writes one file, and never contacts an instance.\n'
+          .epilogue('Local only: reads app.js, records/ and code/, writes one file, and never contacts an instance.\n'
             + 'Without --schema or --check-schema a record\'s fields are not validated against its table.\n'
             + '--schema <file> validates them against an offline cache (write one with jsn app schema) and stays fully offline.\n'
             + '--check-schema performs one read-only sys_dictionary read (via sys_db_object for inheritance);\n'
@@ -870,7 +870,7 @@ export function appCmd(wrap) {
                 // overrode the project's backend leaves a command it will refuse.
                 + (backend === project.backend ? ''
                   : `\nThe project declares backend "${project.backend}": set "backend: package" `
-                    + '(and app.version) in app.yaml before running that command, because '
+                    + '(and app.version) in app.js before running that command, because '
                     + 'jsn app deploy installs only the package backend.'),
               breadcrumbs: [
                 { action: 'deploy', cmd: deployCommand, description: 'Install the package on the selected instance and verify every record' },
@@ -935,7 +935,7 @@ export function appCmd(wrap) {
         command: 'schema',
         describe: "Write a versioned offline table-dictionary cache from the selected instance (read-only)",
         builder: b => b
-          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.js' })
           .option('out', { alias: 'o', type: 'string', describe: 'Write the cache to this file, or "-" for stdout. Default: schema.json' })
           .epilogue('Read-only: reads sys_db_object (for table inheritance) and sys_dictionary for every record\n'
             + 'table, writes one local JSON file, and never writes to the instance.\n'
@@ -990,7 +990,7 @@ export function appCmd(wrap) {
         describe: 'Tombstone one record (TABLE/SLUG) so the next build ships its deletion — local only, contacts no instance',
         builder: b => b
           .positional('target', { type: 'string', describe: 'Record to remove, as records/<table>/<slug>: e.g. sys_script_include/laptop-utils' })
-          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.js' })
           .epilogue('Local only: reads the project, writes records/<table>/<slug>.deleted.json, and deletes the record\n'
             + 'file it replaces. Nothing is sent to an instance and no row is removed here; the tombstone makes\n'
             + 'the next build carry action="DELETE" for that sys_id, and deploying it stays a separate,\n'
@@ -1099,7 +1099,7 @@ export function appCmd(wrap) {
         command: 'deploy',
         describe: 'Install this package-backend app on the selected instance, verify every record, then publish its flows and actions (writes to the instance); --plan previews without writing',
         builder: b => b
-          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.yaml' })
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.js' })
           .option('plan', { type: 'boolean', describe: 'Read-only preview: add, change, delete and unmanaged records. Writes nothing, so a read-only profile can run it' })
           .option('demo-data', { type: 'boolean', describe: 'Install the app with its demo data (load_demo=true)' })
           .option('allow-deletes', { type: 'boolean', describe: 'Authorize the DELETE members a tombstoned project carries; required when this run cannot ask for confirmation' })
@@ -1138,7 +1138,7 @@ export function appCmd(wrap) {
           if (project.backend !== 'package') {
             throw errUsageHint(
               `This project's backend is "${project.backend}"; jsn app deploy only installs the package backend.\n`
-              + 'Set "backend: package" (and app.version) in app.yaml to deploy a package, or promote the update set instead.',
+              + 'Set "backend: package" (and app.version) in app.js to deploy a package, or promote the update set instead.',
               'jsn updatesets import <file>, then preview and commit',
             );
           }
