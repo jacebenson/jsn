@@ -44,6 +44,8 @@ function approval(state = 'requested', overrides = {}) {
     document_id: field('', ''),
     source_table: field('sc_req_item', 'sc_req_item'),
     comments: field('', ''),
+    order: field('', ''),
+    due_date: field('', ''),
     sys_updated_on: field('2026-12-11 10:00:00', '2026-12-11 10:00:00'),
     sys_updated_by: field('abel.tuter', 'abel.tuter'),
     ...overrides,
@@ -53,11 +55,13 @@ function approval(state = 'requested', overrides = {}) {
 function target() {
   return {
     sys_id: field(DOC),
-    sys_class_name: field('sc_req_item', 'sc_req_item'),
+    sys_class_name: field('sc_req_item', 'Requested Item'),
     number: field('RITM0010001', 'RITM0010001'),
     short_description: field('Laptop request', 'Laptop request'),
     requested_for: field(ABEL, 'Abel Tuter'),
     opened_by: field(ABEL, 'Abel Tuter'),
+    cat_item: field('e'.repeat(32), 'Standard laptop'),
+    request: field('f'.repeat(32), 'REQ0010001'),
     state: field('1', 'Open'),
     approval: field('requested', 'Requested'),
   };
@@ -73,6 +77,7 @@ function fixture(options = {}) {
   const app = {
     writes, calls, output,
     context: { username: 'admin' },
+    session: { profileName: 'dev506821', profile: { instance_url: INSTANCE } },
     config: { activeProfile: 'test', profiles: { test: { skip_confirmations: false } } },
     requireInstance() {},
     getEffectiveInstance: () => INSTANCE,
@@ -96,19 +101,30 @@ function fixture(options = {}) {
       },
       async list(table, params) {
         calls.push(['list', table, params.toString()]);
-        if (table === 'task') return [{ sys_id: field(DOC), number: field('RITM0010001'), sys_class_name: field('sc_req_item'), approval: field('requested'), state: field('1'), short_description: field('Laptop request'), requested_for: field(ABEL) }];
+        if (table === 'task') return [{ sys_id: field(DOC), number: field('RITM0010001'), sys_class_name: field('sc_req_item', 'Requested Item'), approval: field('requested', 'Requested'), state: field('1', 'Open'), short_description: field('Laptop request'), requested_for: field(ABEL, 'Abel Tuter') }];
         if (table === 'sysapproval_approver') return options.rows || [approval(state)];
         if (table === 'sys_user') return [{ sys_id: field(ABEL) }];
         throw new Error(`unexpected list ${table}`);
       },
       async listStrict(table, params) {
         calls.push(['listStrict', table, params.toString()]);
-        if (table === 'task') return [{ sys_id: field(DOC), number: field('RITM0010001') }];
-        if (table !== 'sysapproval_approver') throw new Error(`unexpected listStrict ${table}`);
+    if (table === 'task') return [{ sys_id: field(DOC), number: field('RITM0010001'), sys_class_name: field('sc_req_item', 'Requested Item'), approval: field('requested', 'Requested'), state: field('1', 'Open'), short_description: field('Laptop request'), requested_for: field(ABEL, 'Abel Tuter') }];
+        if (table === 'sc_req_item') {
+          if (options.targetDenied) throw Object.assign(new Error('denied'), { status: 403 });
+          return [target()];
+        }
+        if (options.targetTable && table === options.targetTable) return [target()];
+        if (table !== 'sysapproval_approver') throw Object.assign(new Error(`unexpected listStrict ${table}`), { status: 404 });
         readbacks += 1;
         if (options.staleAfterFirstRead && readbacks > 1) state = 'approved';
         if (options.readbackMismatch && readbacks > 2) state = 'requested';
-        return [{ ...approval(state), sys_id: field(new URLSearchParams(params.toString()).get('sysparm_query').split('=')[1]) }];
+        const id = new URLSearchParams(params.toString()).get('sysparm_query').split('=')[1];
+        const row = options.rows?.[0] ? { ...options.rows[0], sys_id: field(id) } : { ...approval(state), sys_id: field(id) };
+        if (options.driftAfterFirstRead && readbacks > 1) {
+          row.approver = field(ADMIN, 'System Administrator');
+          row.sysapproval = field('9'.repeat(32), 'RITM0099999');
+        }
+        return [row];
       },
       async get(table, id) {
         calls.push(['get', table, id]);
@@ -146,13 +162,23 @@ test('list --mine filters by the effective session user and carries target plus 
   assert.equal(row.approval_id, APPROVAL);
   assert.equal(row.pending, true);
   assert.equal(row.target.type, 'sc_req_item');
+  assert.equal(row.target.sys_class_name, 'sc_req_item');
+  assert.equal(row.target.type_label, 'Requested Item');
   assert.equal(row.target.number, 'RITM0010001');
   assert.equal(row.target.description, 'Laptop request');
   assert.equal(row.requested_for, 'Abel Tuter');
+  assert.equal(row.requested_for_sys_id, ABEL);
+  assert.equal(row.target.requested_for, 'Abel Tuter');
+  assert.equal(row.target.requested_for_sys_id, ABEL);
   assert.equal(row.requester, 'Abel Tuter');
-  assert.equal(row.commands.inspect, `jsn approvals show ${APPROVAL}`);
-  assert.equal(row.commands.approve, `jsn approvals approve ${APPROVAL}`);
-  assert.equal(row.commands.reject, `jsn approvals reject ${APPROVAL}`);
+  assert.equal(row.target.item, 'Standard laptop');
+  assert.equal(row.target.item_sys_id, 'e'.repeat(32));
+  assert.equal(row.commands.inspect, `jsn approvals show ${APPROVAL} --profile dev506821`);
+  assert.equal(row.commands.approve, `jsn approvals approve ${APPROVAL} --profile dev506821`);
+  assert.equal(row.commands.reject, `jsn approvals reject ${APPROVAL} --profile dev506821`);
+  assert.doesNotMatch(row.commands.approve, /--force|--impersonate-writes/);
+  assert.equal(row.target.state, '1');
+  assert.equal(row.target.state_label, 'Open');
 });
 
 test('effective identity falls back to the SDK current-user helper, and unresolved identity fails closed', async () => {
@@ -178,7 +204,7 @@ test('show reads one exact approval, reports inaccessible target context, and ke
   assert.equal(data.target.sys_id, DOC);
   assert.equal(data.target.inaccessible, true);
   assert.match(data.warnings[0].message, /sc_req_item/);
-  assert.equal(data.commands.approve, `jsn approvals approve ${APPROVAL}`);
+  assert.equal(data.commands.approve, `jsn approvals approve ${APPROVAL} --profile dev506821`);
 });
 
 test('--for and history query both approval links without OR widening', async () => {
@@ -193,8 +219,12 @@ test('--for and history query both approval links without OR widening', async ()
   assert.equal(historyQuery, `document_id=${DOC}^NQsysapproval=${DOC}`);
   const data = json(history);
   assert.equal(data.record.sys_id, DOC);
+  assert.equal(data.record.table, 'sc_req_item');
+  assert.equal(data.record.table_label, 'Requested Item');
+  assert.equal(data.record.state, '1');
+  assert.equal(data.record.state_label, 'Open');
   assert.equal(data.approvals[0].approval_id, APPROVAL);
-  assert.equal(data.approvals[0].commands.inspect, `jsn approvals show ${APPROVAL}`);
+  assert.equal(data.approvals[0].commands.inspect, `jsn approvals show ${APPROVAL} --profile dev506821`);
 });
 
 test('approve refuses without confirmation, then verifies the persisted state exactly once', async () => {
@@ -237,6 +267,66 @@ test('human list output names the target and next decision commands', async () =
   assert.match(text, new RegExp(APPROVAL));
   assert.match(text, new RegExp(`jsn approvals approve ${APPROVAL}`));
   assert.match(text, new RegExp(`jsn approvals show ${APPROVAL}`));
+});
+
+test('generated commands pin the effective profile and impersonated actor without adding force gates', async () => {
+  const app = fixture();
+  await run('list', { mine: true, limit: 50, profile: 'dev506821', impersonate: 'abel.tuter' }, app);
+  const row = json(app).records[0];
+  for (const command of [row.commands.inspect, row.commands.approve, row.commands.reject]) {
+    assert.match(command, /--profile dev506821/);
+    assert.match(command, /--impersonate abel\.tuter/);
+    assert.doesNotMatch(command, /--force|--impersonate-writes/);
+  }
+});
+
+test('--query ^NQ is refused before any approver read', async () => {
+  const app = fixture();
+  await assert.rejects(run('list', { mine: true, query: 'x=1^NQstate=approved', limit: 50 }, app), /cannot contain \^NQ/);
+  assert.equal(app.calls.some(call => call[0] === 'list' && call[1] === 'sysapproval_approver'), false);
+});
+
+test('--columns * keeps every raw field plus enrichment', async () => {
+  const app = fixture();
+  await run('list', { mine: true, columns: '*', limit: 50 }, app);
+  const data = json(app);
+  const row = data.records[0];
+  assert.ok(data.columns.includes('comments'));
+  assert.ok(data.columns.includes('order'));
+  assert.ok(data.columns.includes('due_date'));
+  assert.equal(row.comments.display_value, '');
+  assert.equal(row.approval_id, APPROVAL);
+  assert.equal(row.target.number, 'RITM0010001');
+});
+
+test('malformed target IDs are rejected without a read, and non-task documents do not advertise history', async () => {
+  const malformed = fixture({ rows: [approval('requested', { sysapproval: field('abc/../sys_user', 'bad') })] });
+  await run('show', { 'sys-id': APPROVAL }, malformed);
+  assert.equal(malformed.calls.some(call => call[0] === 'listStrict' && call[1] === 'sc_req_item'), false);
+  assert.equal(json(malformed).target.inaccessible, true);
+  assert.match(json(malformed).warnings[0].message, /unusable target sys_id/);
+
+  const document = fixture({
+    targetTable: 'kb_knowledge',
+    rows: [approval('requested', { sysapproval: field('', ''), document_id: field(DOC, 'KB0010001'), source_table: field('kb_knowledge', 'kb_knowledge') })],
+  });
+  await run('show', { 'sys-id': APPROVAL }, document);
+  assert.equal(json(document).commands.history, undefined);
+  assert.match(json(document).commands.target, new RegExp(`records get --table sc_req_item --sys-id ${DOC}`));
+  assert.equal(json(document).target.sys_id, DOC);
+});
+
+test('a decision refuses when the confirmed assignee or target link drifts', async () => {
+  const drift = fixture({ driftAfterFirstRead: true });
+  await assert.rejects(run('approve', { 'sys-id': APPROVAL, force: true }, drift), /changed since it was read/);
+  assert.equal(drift.calls.some(call => call[0] === 'update'), false);
+});
+
+test('submit validates the table and raw sys_id before confirmation or write', async () => {
+  const app = fixture();
+  await assert.rejects(run('submit', { table: '../sys_user', 'sys-id': APPROVAL, force: true }, app), /plain table name/);
+  await assert.rejects(run('submit', { table: 'incident', 'sys-id': 'not-a-sys-id', force: true }, app), /raw 32-character sys_id/);
+  assert.equal(app.calls.some(call => call[0] === 'update'), false);
 });
 
 test('a read-only profile refuses the decision before any write', () => {

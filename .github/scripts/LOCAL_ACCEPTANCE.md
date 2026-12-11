@@ -109,21 +109,29 @@ checks pass and other unsupported fixture surfaces fail/block; it does not claim
 ## Requester approval workflow (opt-in live, one seeded fixture)
 
 The requester-approval check is separate from the pinned readonly producer and is
-never run by CI. It signs in with the named non-admin profile, verifies the session
-identity matches `--actor`, and decides only the seeded approval IDs supplied on the
-command line. It never impersonates, uses admin, creates fixtures, or deletes them.
+never run by CI. It signs in with a coordinator profile, optionally impersonates the
+named actor, and decides only the seeded approval IDs supplied on the command line.
+It verifies the effective session identity matches `--actor` exactly. It never
+decides as the verifier or an admin, creates fixtures, or deletes them.
 
 ```sh
 node .github/scripts/acceptance/requester-approvals.mjs \
-  --profile NAME --actor USER_NAME_OR_SYS_ID \
+  --profile COORDINATOR --impersonate USER_NAME_OR_SYS_ID \
+  --verifier-profile ADMIN_READ_PROFILE \
+  --actor USER_NAME_OR_SYS_ID \
   --approve APPROVAL_SYS_ID [--reject APPROVAL_SYS_ID] \
   --output "$HOME/private-acceptance/requester-approvals" --confirm-writes
 ```
 
-`--output` must be a new directory outside the repository. Each approval must be
-Requested and assigned to the actor. The harness journals the exact approval ID
-before the mutation, reads the persisted state back through `jsn approvals show`,
-and retains the seeded rows (cleanup is deliberately not attempted). Run
+`--verifier-profile` is read-only role proof: it must itself hold `admin`, and it
+must be able to read the actor's complete `sys_user_has_role` list. The harness
+blocks when admin absence is unknown, incomplete or denied. Without a verifier it
+tries the actor session; an incomplete role list blocks. Both profiles must report
+the same instance origin (and match `--target` when supplied). `--output` must be a
+fresh directory outside the repository; an existing journal is never retried.
+Each approval must be Requested and assigned to the actor. The harness journals the
+exact approval ID before the mutation, reads the persisted state back through
+`jsn approvals show`, and retains the seeded rows. Run
 `node --test .github/tests/requester-approvals.test.js` for the offline contract.
 
 

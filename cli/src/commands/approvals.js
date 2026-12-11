@@ -23,6 +23,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList,
   resolveFieldsParam, assertSafeExactMatch, confirmDelete, lookaheadLimit, cutList,
+  buildRerunCommand,
 } from '../helpers.js';
 import { errUsage, errUsageHint, errNotFound } from '../errors.js';
 
@@ -143,23 +144,35 @@ export async function readApprovalRow(app, approverSysID) {
   return row;
 }
 
+function labelOrRaw(rec, field) {
+  return getStringField(rec, field) || raw(rec?.[field]);
+}
+
 function targetBase(targetId, { table = '', sourceTable = '', error = '', inaccessible = false, rec = null } = {}) {
-  const type = rec ? (getStringField(rec, 'sys_class_name') || table) : (table || '');
+  const className = rec ? (raw(rec.sys_class_name) || table) : (table || '');
   return {
     sys_id: targetId,
-    table: type,
+    table: className,
+    type: className,
+    sys_class_name: className,
+    type_label: rec ? getStringField(rec, 'sys_class_name') : '',
     source_table: sourceTable,
-    type,
     number: rec ? getStringField(rec, 'number') : '',
     description: rec
       ? (getStringField(rec, 'short_description') || getStringField(rec, 'description') || getStringField(rec, 'name') || '')
       : '',
-    state: rec ? getStringField(rec, 'state') : '',
-    approval: rec ? getStringField(rec, 'approval') : '',
-    requester: rec ? (getStringField(rec, 'opened_by') || getStringField(rec, 'sys_created_by')) : '',
-    requested_for: rec ? getStringField(rec, 'requested_for') : '',
-    item: rec ? (getStringField(rec, 'cat_item') || getStringField(rec, 'item')) : '',
-    request: rec ? getStringField(rec, 'request') : '',
+    state: rec ? raw(rec.state) : '',
+    state_label: rec ? getStringField(rec, 'state') : '',
+    approval: rec ? raw(rec.approval) : '',
+    approval_label: rec ? getStringField(rec, 'approval') : '',
+    requester: rec ? (labelOrRaw(rec, 'opened_by') || labelOrRaw(rec, 'sys_created_by')) : '',
+    requester_sys_id: rec ? (raw(rec.opened_by) || raw(rec.sys_created_by)) : '',
+    requested_for: rec ? labelOrRaw(rec, 'requested_for') : '',
+    requested_for_sys_id: rec ? raw(rec.requested_for) : '',
+    item: rec ? (labelOrRaw(rec, 'cat_item') || labelOrRaw(rec, 'item')) : '',
+    item_sys_id: rec ? (raw(rec.cat_item) || raw(rec.item)) : '',
+    request: rec ? labelOrRaw(rec, 'request') : '',
+    request_sys_id: rec ? raw(rec.request) : '',
     accessible: !inaccessible,
     inaccessible,
     ...(error ? { error } : {}),
@@ -168,17 +181,28 @@ function targetBase(targetId, { table = '', sourceTable = '', error = '', inacce
 
 function targetLabel(target) {
   if (!target) return '';
-  const head = [target.type, target.number].filter(Boolean).join(' ');
+  const head = [target.type_label || target.type, target.number].filter(Boolean).join(' ');
   if (head && target.description) return `${head} — ${target.description}`;
   if (head) return head;
   return target.description || target.sys_id;
+}
+
+/** Read a target with display values, while every machine identity comes from .value. */
+async function readTargetRecord(app, table, targetId) {
+  const params = new URLSearchParams();
+  params.set('sysparm_query', `sys_id=${targetId}`);
+  params.set('sysparm_limit', '1');
+  params.set('sysparm_display_value', 'all');
+  const [row] = await app.sdk.listStrict(table, params);
+  return row || null;
 }
 
 /**
  * Read the record an approval points at. A task-backed row uses sysapproval
  * plus source_table; a document row uses document_id plus source_table. An
  * undeclared document table is disclosed, never guessed. Reads are ordinary
- * Table API reads, so ACLs remain the provider's decision.
+ * Table API reads with display values, so ACLs remain the provider's decision
+ * and human reference labels do not lose their raw IDs.
  */
 async function readApprovalTarget(app, row) {
   const sysapproval = raw(row.sysapproval);
@@ -187,6 +211,12 @@ async function readApprovalTarget(app, row) {
   const declared = raw(row.source_table);
   if (!targetId) {
     return { target: null, warnings: [{ code: 'target_missing', message: `Approval ${raw(row.sys_id)} has no document_id or sysapproval link; its record is not readable from this row.` }] };
+  }
+  if (!SYS_ID.test(targetId)) {
+    return {
+      target: targetBase(targetId, { sourceTable: declared, inaccessible: true, error: 'invalid_target_id' }),
+      warnings: [{ code: 'target_id_invalid', message: `Approval ${raw(row.sys_id)} has an unusable target sys_id "${targetId}"; no record was read.` }],
+    };
   }
   const linkWarnings = sysapproval && documentID && sysapproval !== documentID
     ? [{ code: 'target_links_differ', message: `Approval ${raw(row.sys_id)} has different sysapproval (${sysapproval}) and document_id (${documentID}) links; the task link was read and both IDs are retained.` }]
@@ -207,14 +237,14 @@ async function readApprovalTarget(app, row) {
     };
   }
   try {
-    const rec = await app.sdk.get(table, targetId);
+    const rec = await readTargetRecord(app, table, targetId);
     if (!rec || raw(rec.sys_id).toLowerCase() !== targetId.toLowerCase()) {
       return {
         target: targetBase(targetId, { table, sourceTable: declared, inaccessible: true }),
         warnings: [...linkWarnings, { code: 'target_not_verified', message: `Approval ${raw(row.sys_id)} points at ${table} ${targetId}, but the read did not return that exact sys_id.` }],
       };
     }
-    const actual = getStringField(rec, 'sys_class_name') || table;
+    const actual = raw(rec.sys_class_name) || table;
     const target = targetBase(targetId, { table: actual, sourceTable: declared, rec });
     const warnings = [...linkWarnings];
     if (declared && declared !== 'task' && actual && actual !== declared) {
@@ -235,21 +265,51 @@ async function readApprovalTarget(app, row) {
   }
 }
 
+/** Build one next command with the effective profile/instance and actor pinned. */
+function approvalCommand(app, argv, tokens) {
+  const profile = argv?.profile || app?.session?.profileName || '';
+  const pinned = [...tokens, ...(argv?.impersonate ? ['--impersonate', argv.impersonate] : [])];
+  return buildRerunCommand({ ...argv, profile }, { rerun: pinned });
+}
+
+function taskBacked(row) {
+  return Boolean(raw(row.sysapproval)) || raw(row.source_table) === 'task';
+}
+
+/**
+ * Reject a user query that starts a new ServiceNow query. `^NQ` would escape
+ * the family's --mine/state leg; ordinary `^OR` remains an AND-scoped atom and
+ * is left to provider semantics.
+ */
+export function assertScopedUserQuery(userQuery) {
+  if (typeof userQuery === 'string' && /\^NQ/i.test(userQuery)) {
+    throw errUsageHint(
+      '--query cannot contain ^NQ: it starts a new query that would bypass --mine, --for or --state. Nothing was sent.',
+      'Use one AND-scoped condition (^OR inside it is allowed), or filter by sys_id/approver explicitly.'
+    );
+  }
+}
+
 /** Decorate an approval row with its target, pending state and safe next commands. */
-function decorateApproval(row, resolved) {
+function decorateApproval(row, resolved, { app = null, argv = null } = {}) {
   const sysID = raw(row.sys_id);
   const state = raw(row.state);
   const pending = state === 'requested';
   const target = resolved?.target || null;
   const commands = {
-    inspect: `jsn approvals show ${sysID}`,
+    inspect: approvalCommand(app, argv, ['approvals', 'show', sysID]),
     ...(pending ? {
-      approve: `jsn approvals approve ${sysID}`,
-      reject: `jsn approvals reject ${sysID}`,
+      approve: approvalCommand(app, argv, ['approvals', 'approve', sysID]),
+      reject: approvalCommand(app, argv, ['approvals', 'reject', sysID]),
     } : {}),
   };
-  if (target) {
-    commands.history = `jsn approvals history ${target.number || target.sys_id}`;
+  const historyRef = target
+    ? (target.accessible ? (target.number || target.sys_id) : '')
+    : (raw(row.sysapproval) || (raw(row.source_table) === 'task' ? raw(row.document_id) : ''));
+  if (historyRef && taskBacked(row)) {
+    commands.history = approvalCommand(app, argv, ['approvals', 'history', historyRef]);
+  } else if (!taskBacked(row) && target?.accessible && target.table && SYS_ID.test(target.sys_id)) {
+    commands.target = approvalCommand(app, argv, ['records', 'get', '--table', target.table, '--sys-id', target.sys_id]);
   }
   return {
     ...row,
@@ -263,14 +323,16 @@ function decorateApproval(row, resolved) {
     target_number: target?.number || '',
     target_description: target?.description || '',
     requested_for: target?.requested_for || '',
+    requested_for_sys_id: target?.requested_for_sys_id || '',
     requester: target?.requester || '',
+    item: target?.item || '',
     commands,
     ...(resolved?.warnings?.length ? { warnings: resolved.warnings } : {}),
   };
 }
 
 /** Fetch distinct targets with a small bounded fan-out and one read each. */
-async function enrichApprovals(app, rows) {
+async function enrichApprovals(app, rows, argv = null) {
   const wanted = new Map();
   for (const row of rows) {
     const id = raw(row.sysapproval) || raw(row.document_id);
@@ -286,7 +348,7 @@ async function enrichApprovals(app, rows) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(TARGET_BATCH, queue.length) }, worker));
-  return rows.map(row => decorateApproval(row, resolved.get(`${raw(row.source_table)}\0${raw(row.sysapproval) || raw(row.document_id)}`)));
+  return rows.map(row => decorateApproval(row, resolved.get(`${raw(row.source_table)}\0${raw(row.sysapproval) || raw(row.document_id)}`), { app, argv }));
 }
 
 /** Raw session identity from the provider, not from a stale profile. */
@@ -435,9 +497,9 @@ function decisionBreadcrumbs(row) {
 }
 
 /** One approval with its target context and exact next commands. */
-async function showApproval(app, approverSysID) {
+async function showApproval(app, approverSysID, argv = null) {
   const row = await readApprovalRow(app, approverSysID);
-  const [decorated] = await enrichApprovals(app, [row]);
+  const [decorated] = await enrichApprovals(app, [row], argv);
   const { target, commands, decision, warnings } = decorated;
   const readable = target ? targetLabel(target) : `approval ${approverSysID}`;
   app.ok({
@@ -459,13 +521,15 @@ async function decideApproval(app, argv, state, label, pastTense) {
   const { row, otherApprover } = await readRequestedApproval(app, argv['sys-id']);
   await confirmDelete(app, argv, confirmMessage(label, row, otherApprover));
 
-  // Confirmation can take time; prove the row is still Requested before the
-  // write. A changed row is not overwritten or retried.
+  // Confirmation can take time; prove the row is still the same Requested row
+  // before the write. A changed row is not overwritten or retried.
   const fresh = await readApprovalRow(app, argv['sys-id']);
-  if (raw(fresh.state) !== 'requested') {
+  const unchanged = ['approver', 'sysapproval', 'document_id', 'source_table']
+    .every(field => raw(fresh[field]).toLowerCase() === raw(row[field]).toLowerCase());
+  if (raw(fresh.state) !== 'requested' || !unchanged) {
     throw errUsageHint(
-      `Approval request ${argv['sys-id']} changed since it was read (now ${getStringField(fresh, 'state') || 'empty'}); nothing was written.`,
-      `Read the current row: jsn approvals show ${argv['sys-id']}`
+      `Approval request ${argv['sys-id']} changed since it was read (state, approver or target link); nothing was written.`,
+      `Read the current row: ${approvalCommand(app, argv, ['approvals', 'show', argv['sys-id']])}`
     );
   }
 
@@ -483,7 +547,7 @@ async function decideApproval(app, argv, state, label, pastTense) {
   app.ok(persisted, {
     summary: `${pastTense} ${getStringField(persisted, 'sysapproval') || getStringField(persisted, 'document_id') || argv['sys-id']}${otherApprover ? ` (approver: ${otherApprover})` : ''}`,
     breadcrumbs: [
-      { action: 'show', cmd: `jsn approvals show ${argv['sys-id']}`, description: 'Read the persisted approval' },
+      { action: 'show', cmd: approvalCommand(app, argv, ['approvals', 'show', argv['sys-id']]), description: 'Read the persisted approval' },
     ],
   });
 }
@@ -514,6 +578,7 @@ export function approvalsCmd(wrap) {
             }
             let mineSysID = '';
             if (argv.mine) mineSysID = await resolveCurrentUserSysID(app);
+            assertScopedUserQuery(argv.query);
             const query = buildApproverQuery({
               state: state || (argv.state === undefined ? 'requested' : ''),
               mineSysID,
@@ -536,7 +601,7 @@ export function approvalsCmd(wrap) {
             if (picked) {
               const pickedID = raw(picked.sys_id);
               if (!SYS_ID.test(pickedID)) throw errUsage(`The selected approval has no usable sys_id (${pickedID || 'empty'}).`);
-              return showApproval(app, pickedID);
+              return showApproval(app, pickedID, argv);
             }
 
             const params = new URLSearchParams();
@@ -548,8 +613,9 @@ export function approvalsCmd(wrap) {
             if (fields) params.set('sysparm_fields', fields);
             if (query) params.set('sysparm_query', query);
             const { records, cut, more } = cutList(await app.sdk.list('sysapproval_approver', params), argv.limit);
-            const enriched = await enrichApprovals(app, records);
-            const shaped = explicitColumns
+            const enriched = await enrichApprovals(app, records, argv);
+            const allColumns = columns.includes('*');
+            const shaped = explicitColumns && !allColumns
               ? enriched.map(row => {
                 const out = {};
                 for (const key of ['sys_id', ...columns, ...DERIVED_FIELDS]) if (Object.hasOwn(row, key)) out[key] = row[key];
@@ -558,10 +624,11 @@ export function approvalsCmd(wrap) {
               : enriched;
             const warnings = [...(cut.warnings || []), ...enriched.flatMap(row => row.warnings || [])];
             const breadcrumbRows = shaped.length === 1 ? enriched.slice(0, 1) : enriched.slice(0, 5);
+            const outputColumns = allColumns ? Object.keys(shaped[0] || {}) : columns;
             app.ok({
               table: 'sysapproval_approver',
               count: shaped.length,
-              columns,
+              columns: outputColumns,
               columnWidths: { approval_id: 34, target_label: 46, requested_for: 22, approver: 24 },
               ...cut,
               records: shaped,
@@ -582,7 +649,7 @@ export function approvalsCmd(wrap) {
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             assertApprovalID(argv['sys-id']);
-            await showApproval(app, argv['sys-id']);
+            await showApproval(app, argv['sys-id'], argv);
           }),
         })
         .command({
@@ -612,13 +679,14 @@ export function approvalsCmd(wrap) {
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
+            if (!TABLE_NAME.test(argv.table)) throw errUsage(`Record table must be a plain table name, not "${argv.table}".`);
+            if (!SYS_ID.test(argv['sys-id'])) throw errUsage(`Record id must be the raw 32-character sys_id, not "${argv['sys-id']}".`);
             await confirmDelete(app, argv, `Submit ${argv.table} ${argv['sys-id']} for approval?`);
-            assertSafeExactMatch(argv['sys-id']);
             const updated = await submitForApproval(app, argv.table, argv['sys-id']);
             app.ok(updated, {
               summary: `Submitted ${argv.table} ${argv['sys-id']} for approval`,
               breadcrumbs: [
-                { action: 'list', cmd: 'jsn approvals list', description: 'See the generated approval requests' },
+                { action: 'list', cmd: approvalCommand(app, argv, ['approvals', 'list']), description: 'See the generated approval requests' },
               ],
             });
           }),
@@ -634,7 +702,7 @@ export function approvalsCmd(wrap) {
             const sysID = raw(rec.sys_id);
             const rows = await approvalRowsForRecord(app, sysID);
             const approvals = rows.map(row => {
-              const decorated = decorateApproval(row, { target: null });
+              const decorated = decorateApproval(row, { target: null }, { app, argv });
               return {
                 ...decorated,
                 links: {
@@ -648,11 +716,15 @@ export function approvalsCmd(wrap) {
               record: {
                 sys_id: sysID,
                 number: getStringField(rec, 'number'),
-                table: getStringField(rec, 'sys_class_name'),
-                approval: getStringField(rec, 'approval'),
-                state: getStringField(rec, 'state'),
+                table: raw(rec.sys_class_name) || 'task',
+                table_label: getStringField(rec, 'sys_class_name'),
+                approval: raw(rec.approval),
+                approval_label: getStringField(rec, 'approval'),
+                state: raw(rec.state),
+                state_label: getStringField(rec, 'state'),
                 description: getStringField(rec, 'short_description') || getStringField(rec, 'description') || '',
-                requested_for: getStringField(rec, 'requested_for'),
+                requested_for: labelOrRaw(rec, 'requested_for'),
+                requested_for_sys_id: raw(rec.requested_for),
               },
               approvals,
               count: approvals.length,
@@ -660,7 +732,7 @@ export function approvalsCmd(wrap) {
             }, {
               summary: `${getStringField(rec, 'number')}: approval=${getStringField(rec, 'approval') || '-'}, ${approvals.length} approver row(s)`,
               breadcrumbs: approvals.length ? [
-                { action: 'list', cmd: `jsn approvals list --for ${getStringField(rec, 'number') || sysID}`, description: 'List approval requests for this record' },
+                { action: 'list', cmd: approvalCommand(app, argv, ['approvals', 'list', '--for', getStringField(rec, 'number') || sysID]), description: 'List approval requests for this record' },
               ] : [],
             });
           }),
