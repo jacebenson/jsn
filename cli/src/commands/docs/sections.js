@@ -1,10 +1,85 @@
-// CommonMark source positions let us slice original text, never reserialize tables/code.
-import * as commonmark from 'commonmark';
+// Source line offsets let us slice original text, never reserialize tables/code.
 import { createHash } from 'node:crypto';
 import { AppError } from '../../errors.js';
 
 export const SECTION_PROTOCOL = 'sections-v1';
 function failure(message) { return new AppError('usage_error', message, 'Use --outline for exact titles and revision-bound IDs.', 400); }
+
+function plainHeadingText(raw) {
+  return raw
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseTopLevelHeadings(body, starts) {
+  const lines = body.split(/\r\n|\n|\r/);
+  const headings = [];
+  let fenceChar = '', fenceLen = 0;
+  let inHtmlBlock = false;
+  let paraStart = -1;
+  let paraLines = [];
+
+  const resetPara = () => { paraStart = -1; paraLines = []; };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fenceChar) {
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) { fenceChar = ''; fenceLen = 0; }
+      continue;
+    }
+    if (inHtmlBlock) {
+      if (/^[ \t]*$/.test(line)) inHtmlBlock = false;
+      continue;
+    }
+    if (/^[ \t]*$/.test(line)) { resetPara(); continue; }
+
+    const fence = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (fence && !(fence[1][0] === '`' && fence[2].includes('`'))) {
+      resetPara();
+      fenceChar = fence[1][0];
+      fenceLen = fence[1].length;
+      continue;
+    }
+
+    if (paraStart !== -1) {
+      const setext = line.match(/^ {0,3}(=+|-+)[ \t]*$/);
+      if (setext) {
+        headings.push({
+          title: plainHeadingText(paraLines.join(' ')),
+          depth: setext[1][0] === '=' ? 1 : 2,
+          start_line: paraStart + 1,
+          start: starts[paraStart],
+        });
+        resetPara();
+        continue;
+      }
+    }
+
+    const atx = line.match(/^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/);
+    if (atx) {
+      resetPara();
+      const rawTitle = (atx[2] || '').replace(/[ \t]+#+[ \t]*$/, '').replace(/^#+[ \t]*$/, '');
+      headings.push({ title: plainHeadingText(rawTitle), depth: atx[1].length, start_line: i + 1, start: starts[i] });
+      continue;
+    }
+
+    if (/^(?: {4}|\t)/.test(line) && paraStart === -1) continue;
+    if (/^ {0,3}>/.test(line) || /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(line)) { resetPara(); continue; }
+    if (/^ {0,3}<(?:!--|!DOCTYPE|\?|\/?[a-zA-Z])/.test(line) && paraStart === -1) { inHtmlBlock = true; continue; }
+
+    if (paraStart === -1) paraStart = i;
+    paraLines.push(line.trim());
+  }
+  return headings;
+}
+
 export function selectDocument(row, { outline = false, section } = {}) {
   if (outline && section !== undefined) throw failure('Use either --outline or --section, not both.');
   if (section !== undefined && !String(section).trim()) throw failure('Section must not be empty.');
@@ -12,17 +87,7 @@ export function selectDocument(row, { outline = false, section } = {}) {
   const body = row.body;
   const starts = [0];
   for (const match of body.matchAll(/\r\n|\n|\r/g)) starts.push(match.index + match[0].length);
-  const ast = new commonmark.Parser().parse(body);
-  const headings = [];
-  for (let node = ast.firstChild; node; node = node.next) {
-    if (node.type !== 'heading') continue; // Never split lists, blockquotes or HTML blocks.
-    let title = '', walker = node.walker(), event;
-    while ((event = walker.next())) {
-      if (event.entering && ['text', 'code'].includes(event.node.type)) title += event.node.literal;
-      if (event.entering && ['softbreak', 'linebreak'].includes(event.node.type)) title += ' ';
-    }
-    headings.push({ title, depth: node.level, start_line: node.sourcepos[0][0], start: starts[node.sourcepos[0][0] - 1] });
-  }
+  const headings = parseTopLevelHeadings(body, starts);
   const identity = createHash('sha256').update(JSON.stringify([SECTION_PROTOCOL, row.path, row.release, row.revision, body])).digest('hex').slice(0, 24);
   const stack = [];
   for (let i = 0; i < headings.length; i++) {
