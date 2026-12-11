@@ -114,8 +114,9 @@ test('rejected input writes nothing', async () => {
     [{ ...base, fields: 'short_description' }, /short_description/],
     [{ ...base, fields: 'location' }, /location/],
     [{ ...base, fields: 'assigned_to.manager' }, /dot-walk/],
-    [{ ...base, users: 'nobody' }, /nobody/],
-    [{ ...base, groups: 'No Group' }, /No Group/],
+    // Lookups name no --identifier-field: create has no such flag.
+    [{ ...base, users: 'nobody' }, { message: 'user not found: nobody', hint: 'No accessible record matched. Check the table/ACLs, or supply the exact user_name or a full sys_id. To find a user_name from a full name, run: jsn users list --query nameLIKEnobody' }],
+    [{ ...base, groups: 'No Group' }, { message: 'group not found: No Group', hint: 'No accessible record matched. Check the table/ACLs, or supply the exact name or a full sys_id.' }],
     [{ ...base, subject: undefined }, /--subject/],
     [{ ...base, body: undefined }, /--body/],
     [{ ...base, template: 'Branded' }, /--template/],

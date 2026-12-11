@@ -579,7 +579,7 @@ async function planCreate(app, argv) {
       fields: ['event_name', 'table'], displayValue: 'false', resource: 'registered event', partial: false });
     if (!inHierarchy(raw(event.table))) throw errUsage(`Event ${argv.event} is registered on ${raw(event.table)}, not ${table}.`);
   }
-  const lookup = (target, matchField, resource) => identifier => resolveRecord(app.sdk, { table: target, identifier, matchField,
+  const lookup = (target, matchField, resource) => identifier => resolveRecord(app.sdk, { table: target, identifier, matchField, fieldOption: null,
     fields: [matchField, ...(target === 'sysevent_email_template' ? ['collection'] : [])], displayValue: 'false', resource, partial: false });
   const userIds = [], groupIds = [];
   for (const user of users) userIds.push(unwrapSysId(await lookup('sys_user', 'user_name', 'user')(user)));

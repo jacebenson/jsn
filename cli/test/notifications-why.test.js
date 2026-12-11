@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { buildCLI } from '../src/cli.js';
+import { notificationsCmd } from '../src/commands/notifications.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
@@ -250,31 +251,45 @@ test('why attributes engine and event evidence, keeps unavailable recipient reas
   }
 });
 
-test('why and preview name the user lookup flag, not the record flag, when the user is not found', async () => {
+test('why names --user-field, not the record flag, when the user is not found', async () => {
   const fixture = startFixture();
   fixture.server.listen(0, '127.0.0.1');
   await once(fixture.server, 'listening');
   try {
-    for (const [args, flag] of [
-      [['notifications', 'why', 'incident', 'INC0010007', 'Alex Ng', '--json'], '--user-field <user_name|email|sys_id>'],
-      [['notifications', 'preview', 'Incident commented for ITIL', 'incident', 'INC0010007', '--user', 'Alex Ng', '--json'], null],
-    ]) {
-      const failure = await runCli(args, { fixture }).then(() => assert.fail('a missing user must fail'), error => error);
-      assert.equal(failure.code, 1);
-      const body = JSON.parse(failure.stdout);
-      assert.equal(body.ok, false);
-      assert.equal(body.code, 'not_found');
-      assert.equal(body.error, 'user not found: Alex Ng');
-      assert.doesNotMatch(body.hint, /--identifier-field/, 'that flag picks the record field in this command');
-      if (flag) assert.ok(body.hint.includes(`use ${flag} for an exact human identifier`), body.hint);
-      else assert.match(body.hint, /supply the exact user_name or a full or longer sys_id/);
-      assert.ok(body.hint.endsWith(`To find a user_name from a full name, run: jsn users list --query 'nameLIKEAlex Ng'`), body.hint);
-    }
-    assert.equal(fixture.calls.filter(call => call.pathname === '/xmlhttp.do').length, 0, 'preview stops before the simulator');
+    const failure = await runCli(['notifications', 'why', 'incident', 'INC0010007', 'Alex Ng', '--json'], { fixture })
+      .then(() => assert.fail('a missing user must fail'), error => error);
+    assert.equal(failure.code, 1);
+    const body = JSON.parse(failure.stdout);
+    assert.deepEqual([body.ok, body.code, body.error], [false, 'not_found', 'user not found: Alex Ng']);
+    assert.equal(body.hint, 'No accessible record matched. Check the table/ACLs, supply a full or longer sys_id, or use --user-field <user_name|email|sys_id> for an exact human identifier.'
+      + " To find a user_name from a full name, run: jsn users list --query 'nameLIKEAlex Ng'");
   } finally {
     fixture.server.closeAllConnections();
     await new Promise(resolve => fixture.server.close(resolve));
   }
+});
+
+test('preview names no record flag for its user, and a user searched by email gets no full-name query', async () => {
+  const commands = [];
+  notificationsCmd(fn => fn).builder({ command(c) { commands.push(c); return this; } });
+  const tables = [];
+  const app = { requireInstance() {}, sdk: { list: async (table, params) => {
+    tables.push(table);
+    const query = params.get('sysparm_query');
+    if (table === 'incident' && query === 'number=INC0010007') return [{ sys_id: pair(RECORD), number: pair('INC0010007') }];
+    if (table === 'sysevent_email_action' && query === 'name=Incident commented for ITIL') return [{ sys_id: pair(ENGINE), name: pair('Incident commented for ITIL'), collection: pair('incident') }];
+    return [];
+  } } };
+  const run = (verb, argv) => commands.find(c => c.command.startsWith(verb)).handler({ table: 'incident', identifier: 'INC0010007', ...argv }, app);
+  await assert.rejects(run('preview', { notification: 'Incident commented for ITIL', user: 'Alex Ng' }), {
+    code: 'not_found', message: 'user not found: Alex Ng',
+    hint: "No accessible record matched. Check the table/ACLs, or supply the exact user_name or a full or longer sys_id. To find a user_name from a full name, run: jsn users list --query 'nameLIKEAlex Ng'",
+  });
+  await assert.rejects(run('why', { user: 'alex@example.com', userField: 'email' }), {
+    code: 'not_found', message: 'user not found: alex@example.com',
+    hint: 'No accessible record matched. Check the table/ACLs, supply a full or longer sys_id, or use --user-field <user_name|email|sys_id> for an exact human identifier.',
+  });
+  assert.deepEqual([...new Set(tables)], ['sysevent_email_action', 'incident', 'sys_user'], 'reads only, and nothing after the user lookup');
 });
 
 test('why keeps sysevent proof when the email index is denied', async () => {

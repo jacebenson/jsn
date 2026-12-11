@@ -80,7 +80,7 @@ export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_
   const sysId = `a full${partial ? ' or longer' : ''} sys_id`;
   error.hint = fieldOption ? `No accessible record matched. Check the table/ACLs, supply ${sysId}, or use ${fieldOption} for an exact human identifier.`
     : `No accessible record matched. Check the table/ACLs, or supply the exact ${matchField} or ${sysId}.`;
-  if (table === 'sys_user' && !isSysId(identifier)) error.hint += ` To find a user_name from a full name, run: jsn users list --query ${quoteShellArg(`nameLIKE${identifier}`)}`;
+  if (table === 'sys_user' && (identifierField || matchField) === 'user_name' && !isSysId(identifier)) error.hint += ` To find a user_name from a full name, run: jsn users list --query ${quoteShellArg(`nameLIKE${identifier}`)}`;
   error.resolution = { ...attempts.at(-1), attempts };
   throw error;
 }
