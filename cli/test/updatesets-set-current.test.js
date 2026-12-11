@@ -10,7 +10,7 @@ const OTHER = 'b'.repeat(32);
 // has selected with this 400 (dev485581, 6 Dec 2026).
 const ALREADY_CURRENT = 'com.glide.ui.concourse.ConcoursePickerGenerator$ConcoursePickerException: Cannot set update set as current';
 
-function fixture({ current = OTHER, picker = null } = {}) {
+function fixture({ current = OTHER, picker = null, restores = null } = {}) {
   const calls = [];
   let output;
   const app = {
@@ -29,7 +29,11 @@ function fixture({ current = OTHER, picker = null } = {}) {
         const name = new URL(endpoint).pathname.split('/').at(-1);
         const body = options.body && JSON.parse(options.body);
         calls.push({ picker: name, method: options.method, body });
-        if (name === 'application') return { result: { current: 'global' } };
+        if (name === 'application') {
+          // Selecting a scope brings back the set the user last had in it.
+          if (options.method === 'PUT' && restores) current = restores;
+          return { result: { current: 'global' } };
+        }
         if (picker) return picker;
         if (options.method === 'PUT') {
           if (body.sysId === current) throw errAPI(400, ALREADY_CURRENT);
@@ -70,6 +74,17 @@ it('still switches scope and set when another set is current', async () => {
   ]);
   assert.equal(f.output().data.already_current, false);
   assert.match(f.output().summary, /^Current update set: Feature/);
+});
+
+it('does not ask the picker again when switching scope already selected the set', async () => {
+  const f = fixture({ current: OTHER, restores: TARGET });
+  await f.command.handler({ name: TARGET }, f.app);
+  assert.deepEqual(writes(f.calls).map(({ picker, body }) => ({ picker, body })), [{ picker: 'application', body: { app_id: 'global' } }]);
+  assert.equal(f.calls.filter(call => call.picker === 'updateset' && call.method === 'PUT').length, 0);
+  assert.equal(f.output().data.sys_id, TARGET);
+  assert.equal(f.output().data.already_current, false);
+  assert.deepEqual(f.output().data.previous_update_set, { name: 'Default', sys_id: OTHER });
+  assert.match(f.output().summary, /^Current update set: Feature — scope switched to Global \(was "Default"\)/);
 });
 
 it('names the set that was current before and how to switch back to it', async () => {

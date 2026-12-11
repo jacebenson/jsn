@@ -1352,7 +1352,8 @@ export function updateSetsCmd(wrap) {
               const scopeName = updateSetApp?.display_value || updateSetApp;
               scopeNote = ` — scope switched to ${scopeName}`;
             }
-            await setCurrentUpdateSet(app.sdk, userSysID, sysID);
+            // Selecting a scope brings back the set last used in it, which can be this one, and the picker refuses a PUT naming the current set.
+            if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
             app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: DATA_RECORDS_NOTE }, {
               summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${DATA_RECORDS_NOTE}`,
