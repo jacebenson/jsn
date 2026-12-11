@@ -103,6 +103,8 @@ export function listsCmd(wrap) {
               'Writes the shared list layout for the table and view: sys_ui_list_element rows, and the sys_ui_list itself when the view has none. Personal lists and related-list layouts are left alone. Needs a write-enabled profile and the capture context any customization write needs.',
               'Every column is checked against the dictionary of the table and the tables it extends, and each dot-walk hop must be a reference, before anything is written.',
               'The new rows go in first and the old ones are deleted only when every insert landed; the list is read back, and anything short of the order asked for exits 1.',
+              'Then the list\'s sys_update_xml row in the selected update set is read; a write that left it missing or unchanged exits 1, since the list would not move with the set. ServiceNow captures a list saved in its list designer, not a Table API write.',
+              'Then the list\'s sys_update_xml row in the selected update set is read: a write that did not land there exits 1, since the list would not move with the set. The platform\'s list designer captures a list; a Table API write may not.',
               'Example: jsn lists set incident --fields "number,short_description,caller_id.email,state" --yes',
             ].join('\n')),
           handler: wrap(async (argv, app) => {
@@ -124,6 +126,7 @@ export function listsCmd(wrap) {
               plan, what: `${table}'s list`,
               rerun: ['jsn', 'lists', 'set', table, '--view', argv.view, '--fields', names.join(','), '--yes'],
               show: `jsn lists show ${table} --view "${argv.view}"`,
+              layout: { table: 'sys_ui_list', sys_id: listId },
               write: async (created) => {
                 let parent = listId;
                 if (!list) {

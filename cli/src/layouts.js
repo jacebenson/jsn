@@ -180,12 +180,25 @@ function updateSetOf(app) {
   return context?.update_set ? { name: context.update_set.name, sys_id: context.update_set.sys_id } : null;
 }
 
+// sys_ui_list and sys_ui_section are update_synch_custom: the list and form designers save them into an update set,
+// and a Table API write to them or their elements is not captured. The layout's update record in the selected set is
+// read before and after, so a write that left it missing or unchanged is never reported as success.
+async function updateRecord(sdk, table, sysId, setId) {
+  const name = raw((await sdk.get(table, sysId))?.sys_update_name);
+  if (!name) throw new Error(`${table} ${sysId} came back without a sys_update_name`);
+  const rows = await sdk.listStrict('sys_update_xml', new URLSearchParams({
+    sysparm_query: `update_set=${setId}^name=${name}`, sysparm_fields: 'sys_id,sys_mod_count,sys_updated_on', sysparm_limit: '2', sysparm_display_value: 'false',
+  }));
+  return { name, stamp: rows.map(row => `${raw(row.sys_id)}:${raw(row.sys_mod_count)}:${raw(row.sys_updated_on)}`).sort().join(',') };
+}
+
 /**
  * Preview unless --yes; else run `write` (the parent rows, then
  * replaceElements) and report. A parent row that fails is reported with what
- * was created before it, never as success.
+ * was created before it, never as success; so is a layout the selected update
+ * set did not capture.
  */
-export async function previewOrWrite(app, argv, { plan, what, rerun, show, write }) {
+export async function previewOrWrite(app, argv, { plan, what, rerun, show, layout, write }) {
   const lines = [`${what}, view ${plan.view}`, `Before: ${plan.before ? plan.before.join(', ') || '(empty)' : '(no layout of its own)'}`, `After:  ${plan.after.join(', ')}`];
   if (plan.creates.length) lines.push(`Creates: ${plan.creates.join(', ')}`);
   if (plan.note) lines.push(plan.note);
@@ -195,6 +208,8 @@ export async function previewOrWrite(app, argv, { plan, what, rerun, show, write
     return app.ok({ ...data, dry_run: true, rerun: command, _formatted: `Dry run, nothing written.\n${lines.join('\n')}\nRerun with --yes to write: ${command}` },
       { summary: `Dry run: would set ${what} to ${plan.after.length} element(s)`, breadcrumbs: [{ action: 'set', cmd: command, description: 'Write this layout' }] });
   }
+  const set = data.update_set;
+  const before = set && layout.sys_id ? (await updateRecord(app.sdk, layout.table, layout.sys_id, set.sys_id)).stamp : '';
   const created = [];
   let result;
   try { result = await write(created); }
@@ -203,11 +218,25 @@ export async function previewOrWrite(app, argv, { plan, what, rerun, show, write
     return app.ok({ ...data, created, failed: [{ error: error.message || String(error) }], verified: false },
       { summary: `Layout write incomplete for ${what}: ${created.length} parent row(s) created before the failure` });
   }
-  const out = { ...data, created, ...result };
-  const status = result.verified ? 'Read back' : `Incomplete or unverified: ${result.failed.length} failed; read back ${result.readback ? result.readback.join(', ') || '(empty)' : 'failed'}`;
+  let capture;
+  if (set && result.verified) {
+    const parent = layout.sys_id || created.find(row => row.table === layout.table)?.sys_id;
+    try {
+      const after = await updateRecord(app.sdk, layout.table, parent, set.sys_id);
+      capture = { update_set: set.name, record: after.name, captured: Boolean(after.stamp) && after.stamp !== before };
+    } catch (error) { capture = { update_set: set.name, captured: null, error: error.message || String(error) }; }
+    if (!capture.captured) process.exitCode = 1;
+  }
+  const out = { ...data, created, ...result, ...(capture ? { capture } : {}) };
+  const missed = capture && !capture.captured;
+  const why = !missed ? '' : capture.captured === null ? `its capture in update set "${set.name}" could not be read: ${capture.error}`
+    : `update set "${set.name}" has no new or changed ${capture.record}, so the layout will not move with the set. Only ServiceNow's list and form designers capture a layout; save it there to add it`;
+  const status = !result.verified ? `Incomplete or unverified: ${result.failed.length} failed; read back ${result.readback ? result.readback.join(', ') || '(empty)' : 'failed'}`
+    : missed ? `Read back, but ${why}.` : 'Read back';
   return app.ok({ ...out, _formatted: `${lines.slice(0, 1).concat(lines.slice(2)).join('\n')}\n${status}` }, {
-    summary: result.verified ? `Set ${what} to ${result.readback.length} element(s), read back`
-      : `Layout write incomplete or unverified for ${what}: ${result.inserted.length} inserted, ${result.deleted.length} deleted, ${result.failed.length} failed`,
+    summary: !result.verified ? `Layout write incomplete or unverified for ${what}: ${result.inserted.length} inserted, ${result.deleted.length} deleted, ${result.failed.length} failed`
+      : missed ? `Layout written and read back but not captured for ${what}: ${why}`
+        : `Set ${what} to ${result.readback.length} element(s), read back`,
     breadcrumbs: [{ action: 'show', cmd: show, description: 'Read the layout back' }],
   });
 }

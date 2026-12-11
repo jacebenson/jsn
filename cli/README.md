@@ -238,7 +238,10 @@ A new section (with its `sys_ui_form` link, and the form itself in a view that
 has none) or list is created when the view has none. The new element rows go in first and the old
 ones are deleted only when every insert landed (a failed insert takes the new
 rows out again), then the layout is read back; anything short of the order
-asked for exits 1.
+asked for exits 1. Last, the layout's `sys_update_xml` row in the selected
+update set is read before and after: ServiceNow captures `sys_ui_list` and
+`sys_ui_section` only when its list and form designers save them, not on a Table
+API write, so a write that left the row missing or unchanged names it and exits 1.
 
 ## Record version history
 
