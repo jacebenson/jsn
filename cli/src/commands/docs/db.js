@@ -103,10 +103,6 @@ export function getDocsSourceMarkdownDir(release) {
   return path.join(getDocsSourceDir(release), 'markdown');
 }
 
-export function getDocsCommunityDir(release) {
-  return path.join(path.dirname(resolveDocsDbPath(release)), 'community');
-}
-
 export function ensureDocsCacheDir() {
   const dir = getDocsCacheDir();
   fs.mkdirSync(dir, { recursive: true });
@@ -115,9 +111,7 @@ export function ensureDocsCacheDir() {
 
 /**
  * Walk one or more markdown source roots, yielding { file, rel } pairs.
- * `rel` is the path stored in the docs table (unique). Roots are passed as
- * { dir, prefix } so community content can live under a `community/` prefix
- * without colliding with the ServiceNowDocs markdown tree.
+ * `rel` is the path stored in the docs table (unique).
  */
 // The caller-selected lexical root is the authorization boundary, not whatever
 // realpath happens to point at. Reject aliases in *every* component (including
@@ -179,10 +173,8 @@ export function* walkDocs(roots) {
 }
 
 export function defaultDocsRoots(opts = {}) {
-  const communityDir = opts.communityDir || getDocsCommunityDir(opts.release);
   return [
     { dir: opts.docsDir || getDocsSourceMarkdownDir(opts.release), prefix: '' },
-    { dir: communityDir, prefix: 'community/' },
   ];
 }
 
