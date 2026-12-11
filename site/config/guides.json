@@ -4,6 +4,7 @@
   "when-to-use": "guides/when-to-use.md",
   "quirks": "guides/quirks.md",
   "safety": "guides/safety.md",
+  "security": "guides/security.md",
   "preferences": "guides/preferences.md",
   "output": "guides/output.md",
   "agents": "guides/agents.md",
