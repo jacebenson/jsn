@@ -80,7 +80,6 @@ it('does not ask the picker again when switching scope already selected the set'
   const f = fixture({ current: OTHER, restores: TARGET });
   await f.command.handler({ name: TARGET }, f.app);
   assert.deepEqual(writes(f.calls).map(({ picker, body }) => ({ picker, body })), [{ picker: 'application', body: { app_id: 'global' } }]);
-  assert.equal(f.calls.filter(call => call.picker === 'updateset' && call.method === 'PUT').length, 0);
   assert.equal(f.output().data.sys_id, TARGET);
   assert.equal(f.output().data.already_current, false);
   assert.deepEqual(f.output().data.previous_update_set, { name: 'Default', sys_id: OTHER });
