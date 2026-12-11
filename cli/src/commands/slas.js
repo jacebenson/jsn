@@ -4,9 +4,9 @@ import { listSlas, showSla, taskSlas, formatSlas } from '../slas.js';
 import { whySlas, formatSlaWhy } from '../slas-why.js';
 
 export function slasCmd(wrap) {
-  const respond = (app, data, mode, summary) => {
+  const respond = (app, data, mode, summary, breadcrumbs) => {
     Object.defineProperty(data, '_formatted', { value: formatSlas(data, mode), enumerable: false });
-    app.ok(data, { summary });
+    app.ok(data, { summary, ...(breadcrumbs ? { breadcrumbs } : {}) });
   };
   return {
     ...deferredFamilyDefinition('slas'),
@@ -27,7 +27,9 @@ export function slasCmd(wrap) {
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await showSla(app.sdk, argv.definition);
-        respond(app, data, 'show', `${data.name} on ${data.table}${data.active ? '' : ' (inactive)'}`);
+        // Machine JSON drops breadcrumbs, so the pointer to the definition's versions is in the data too.
+        data.note = `Earlier versions of this definition are kept: jsn records versions contract_sla ${data.sys_id} lists them, and jsn records revert contract_sla ${data.sys_id} --version <version> puts one back.`;
+        respond(app, data, 'show', `${data.name} on ${data.table}${data.active ? '' : ' (inactive)'}`, [{ action: 'versions', cmd: `jsn records versions contract_sla ${data.sys_id}`, description: 'List the definition\'s versions; jsn records revert --version puts one back' }]);
       }),
     }).command({ command: 'task <task>', describe: 'List the task SLAs on one record: stage, breach, start and breach times, business elapsed and time left',
       builder: sub => sub.positional('task', { type: 'string', describe: 'Task number (INC0010001) or 32-character task sys_id' }),

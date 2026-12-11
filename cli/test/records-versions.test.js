@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordVersions, formatVersions, parsePayload, diffPayloads, lineDiff } from '../src/records/versions.js';
+import { recordsCmd } from '../src/commands/records.js';
+import { captureCommands } from './support/command-test-helpers.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 const id = n => n.toString(16).padStart(32, '0');
@@ -223,4 +225,11 @@ test('real CLI reads only with GETs on a read-only profile, renders human and JS
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('records update help points a change to a record update sets track at its versions and revert', () => {
+  const texts = [];
+  const chain = new Proxy({}, { get: (_, name) => name === 'epilogue' ? text => { texts.push(typeof text === 'function' ? text({}) : text); return chain; } : () => chain });
+  captureCommands(recordsCmd(fn => fn)).find(command => command.command === 'update').builder(chain);
+  assert.match(texts.join('\n'), /To undo a change to a record update sets track, such as a business rule or an SLA definition, put back an earlier version rather than writing the old values: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one\./);
 });

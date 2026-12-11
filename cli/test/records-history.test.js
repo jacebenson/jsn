@@ -9,6 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordHistory, formatHistory } from '../src/records/history.js';
+import { recordsCmd } from '../src/commands/records.js';
+import { captureCommands, findHandler } from './support/command-test-helpers.js';
+import { makeApp } from './support/app-test-helpers.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 const SYS_ID = 'a'.repeat(32);
@@ -155,6 +158,31 @@ test('lookahead reports more changes without claiming a total, and long values a
   assert.match(human, /2026-11-22 10:00:00 {2}alex\.chen {2}priority: "4" -> "3"/);
   assert.doesNotMatch(human, /x{300}/);
   assert.match(human, /--json returns them whole/);
+});
+
+test('a record update sets track names its versions and how to revert one; a data record does not', async () => {
+  const name = `contract_sla_${SYS_ID}`;
+  const record = { sys_id: { value: SYS_ID, display_value: SYS_ID }, sys_class_name: { value: 'contract_sla', display_value: 'SLA Definition' }, sys_update_name: { value: name, display_value: name } };
+  const rows = [audit(2, { tablename: 'contract_sla', fieldname: 'start_condition', oldvalue: 'priority=1^EQ', newvalue: 'priority=1^subcategory=vpn^EQ' })];
+  const { sdk } = fixture({ record, rows });
+  const asked = [];
+  const list = sdk.list;
+  sdk.list = (table, params) => { asked.push(params.get('sysparm_fields')); return list(table, params); };
+  const data = await recordHistory(sdk, { table: 'contract_sla', identifier: SYS_ID });
+  assert.deepEqual(asked, ['sys_id,sys_class_name,sys_update_name'], 'the update name comes with the one record read');
+  assert.deepEqual(data.record, { sys_id: SYS_ID, table: 'contract_sla', found: true, update_name: name });
+  const note = `Earlier versions of this record are kept: jsn records versions contract_sla ${SYS_ID} lists them, and jsn records revert contract_sla ${SYS_ID} --version <version> puts one back.`;
+  assert.deepEqual(data.notes, [note]);
+  assert.ok(formatHistory(data).endsWith(note));
+  const app = makeApp({ sdk: fixture({ record, rows }).sdk });
+  await findHandler(captureCommands(recordsCmd(fn => fn)), 'history')({ table: 'contract_sla', identifier: SYS_ID, limit: 20 }, app);
+  assert.deepEqual(app.lastOk.opts.breadcrumbs, [{ action: 'versions', cmd: `jsn records versions contract_sla ${SYS_ID}`, description: 'List the record\'s versions; jsn records revert --version puts one back' }]);
+  // An incident has no update name, so it gets neither.
+  const incident = makeApp({ sdk: fixture({ rows: [audit(2)] }).sdk });
+  await findHandler(captureCommands(recordsCmd(fn => fn)), 'history')({ table: 'incident', identifier: SYS_ID, limit: 20 }, incident);
+  assert.deepEqual(incident.lastOk.data.notes, []);
+  assert.equal('update_name' in incident.lastOk.data.record, false);
+  assert.equal(incident.lastOk.opts.breadcrumbs, undefined);
 });
 
 test('real CLI reads only with GETs on a read-only profile, renders human and JSON output, and rejects bad input before transport', async () => {

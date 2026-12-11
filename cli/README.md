@@ -278,7 +278,8 @@ first: when (UTC), who, field, old and new value. Each read is keyed on the
 record's raw sys_id and bounded (`--limit` 1-200). A deleted record's history
 still reads by sys_id. An empty history names the audit setting that applies
 (table or field not audited, inserts not audited) and is never reported as
-unchanged. Read-only.
+unchanged. For a record update sets track, a note names `records versions` and
+`records revert --version`, which put a whole earlier version back. Read-only.
 
 ## Group membership
 
@@ -622,7 +623,8 @@ duration or relative duration, schedule, active flag and scope; `--table` and
 `--active` filter it, and `--no-active` lists only inactive ones. `show` takes a
 name or sys_id and adds the start, pause, resume, stop, reset and cancel
 conditions with their readable text, the time zone source, retroactive start,
-condition class and the flow or workflow the definition runs.
+condition class and the flow or workflow the definition runs, and a note naming
+`records versions` and `records revert --version` for its earlier versions.
 
 `task <number|sys_id>` lists every `task_sla` on one record with its definition,
 stage, breach flag, start, planned end (breach) and stop times in UTC, business
