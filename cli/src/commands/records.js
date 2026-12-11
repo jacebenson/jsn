@@ -160,6 +160,7 @@ function recordLookup(argv, { allowPositional = false } = {}) {
   }
   if (sysId !== undefined && argv.identifierField && argv.identifierField !== 'sys_id') throw errUsage('--sys-id cannot be combined with a different --identifier-field.');
   if (positional !== undefined) {
+    assertSafeExactMatch(positional);
     const lookup = {
       table: argv.table,
       identifier: positional,
@@ -177,10 +178,8 @@ function recordLookup(argv, { allowPositional = false } = {}) {
 }
 
 // A positional record is matched exactly: on --identifier-field when given, else sys_id, number or name as the table has them.
-async function positionalLookup(app, argv) {
-  const lookup = recordLookup(argv, { allowPositional: true });
+async function inferMatchField(app, argv, lookup) {
   if (lookup.inferMatch) {
-    assertSafeExactMatch(lookup.identifier);
     lookup.matchField = await inferPositionalMatchField(app.sdk, argv.table);
     delete lookup.inferMatch;
   }
@@ -190,7 +189,7 @@ async function positionalLookup(app, argv) {
 // `records get <table> <record>`, the order records history, versions and revert take. With --table, one positional only.
 function tableFromPositionals(argv) {
   let extra = argv._extraPositionals || [];
-  if (argv.table === undefined && argv.record !== undefined && extra.length) [argv.table, argv.record, extra] = [argv.record, extra[0], extra.slice(1)];
+  if (argv.table === undefined && argv.record !== undefined && (extra.length || argv['sys-id'] !== undefined || argv.identifier !== undefined)) [argv.table, argv.record, extra] = [argv.record, extra[0], extra.slice(1)];
   if (extra.length) throw errUsage(`Unexpected argument${extra.length > 1 ? 's' : ''}: ${extra.join(' ')}. This command takes <table> <record>, or <record> with --table. Quote any value that has spaces.`);
   if (argv.table === undefined) throw errUsageHint('Missing required argument: --table', 'Example: jsn records show incident INC0010001');
 }
@@ -496,7 +495,7 @@ export function recordsCmd(wrap) {
           handler: wrap(async (argv, app) => {
             tableFromPositionals(argv);
             const field = fieldToShow(argv);
-            const lookup = await positionalLookup(app, argv);
+            const lookup = await inferMatchField(app, argv, recordLookup(argv, { allowPositional: true }));
             if (field) return showField(app, field, lookup);
             const fields = argv.columns && argv.columns !== '*' ? argv.columns.split(',') : undefined;
             const record = await getRecord(app.sdk, { ...lookup, fields, displayValue: 'true' });
@@ -573,12 +572,13 @@ export function recordsCmd(wrap) {
             .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends only the supplied fields through the XML import, which merges them into the existing record, so those fields land. It needs the admin role, a UI session, and --yes.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
+            const lookup = recordLookup(argv, { allowPositional: true });
             const warnings = checkDerivedFields(argv.table, recordData);
             for (const w of warnings) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
             await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
-            const lookup = await positionalLookup(app, argv);
+            await inferMatchField(app, argv, lookup);
             const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
@@ -608,7 +608,7 @@ export function recordsCmd(wrap) {
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
-            const lookup = await positionalLookup(app, argv);
+            const lookup = await inferMatchField(app, argv, recordLookup(argv, { allowPositional: true }));
             await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`).catch(async (error) => {
               if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
               throw error;

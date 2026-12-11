@@ -341,7 +341,8 @@ describe('records update/delete take the record as a positional; records get tak
     const { calls, run } = fixture();
     await run(['records', 'show', 'sys_ui_list', SYS_ID]);
     await run(['records', 'get', 'INC0019591', '--table', 'incident']);
-    assert.deepEqual(calls.list, [['sys_ui_list', `sys_id=${SYS_ID}`], ['incident', 'number=INC0019591']]);
+    await run(['records', 'get', 'sys_ui_list', '--sys-id', SYS_ID]);
+    assert.deepEqual(calls.list, [['sys_ui_list', `sys_id=${SYS_ID}`], ['incident', 'number=INC0019591'], ['sys_ui_list', `sys_id=${SYS_ID}`]]);
   });
 
   it('refuses a stray word, a second identifier, an unsafe value or a missing table, and writes nothing', async () => {
@@ -356,8 +357,7 @@ describe('records update/delete take the record as a positional; records get tak
       [['records', 'show', 'INC0019591'], /^Missing required argument: --table/],
     ];
     for (const [args, message] of refused) await assert.rejects(() => run(args), err => message.test(err.message), args.join(' '));
-    assert.deepEqual(calls.list.filter(([table]) => table !== 'sys_db_object'), []);
-    assert.deepEqual([calls.update, calls.delete], [[], []]);
+    assert.deepEqual(calls, { list: [], update: [], delete: [] });
   });
 });
 
