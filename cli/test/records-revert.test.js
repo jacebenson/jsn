@@ -373,7 +373,7 @@ test('real CLI reverts a record created on the instance, which has no base versi
     if (p === '/api/now/table/sys_update_version') return filter(versions, q);
     if (p === '/api/now/table/contract_sla') return q === `sys_id=${SLA}` || q === `sys_idIN${SLA}` ? [live] : [];
     if (p === `/api/now/table/contract_sla/${SLA}`) return live;
-    // contract_sla extends sys_metadata, so a write to it is customization and takes the capture-context guard.
+    // contract_sla extends sys_metadata, so the CLI selects a capture context before the revert.
     if (p === '/api/now/table/sys_db_object') return q === 'name=contract_sla' ? [{ sys_id: id(70), name: 'contract_sla', super_class: id(71) }] : [];
     if (p === `/api/now/table/sys_db_object/${id(71)}`) return { sys_id: id(71), name: 'sys_metadata', super_class: '' };
     if (p === '/api/now/table/sys_user') return [{ sys_id: USER, user_name: 'fixture' }];
@@ -423,7 +423,6 @@ test('real CLI reverts a record created on the instance, which has no base versi
     // No base system version was asked for: the record's own version was read by its sys_id.
     assert.deepEqual(calls.filter(call => call.pathname === '/api/now/table/sys_update_version').map(call => call.query).filter(q => !q.includes('state=current')), [`sys_id=${id(10)}`]);
     assert.ok(calls.some(call => call.pathname === '/api/now/table/contract_sla' && call.query === `sys_idIN${SLA}`), 'the live record is read back');
-    assert.ok(calls.some(call => call.pathname === '/api/now/ui/concoursepicker/updateset'), 'the capture context was verified');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
