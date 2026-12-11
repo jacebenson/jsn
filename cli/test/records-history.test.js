@@ -9,9 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordHistory, formatHistory } from '../src/records/history.js';
-import { recordsCmd } from '../src/commands/records.js';
-import { captureCommands, findHandler } from './support/command-test-helpers.js';
-import { makeApp } from './support/app-test-helpers.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 const SYS_ID = 'a'.repeat(32);
@@ -174,15 +171,10 @@ test('a record update sets track names its versions and how to revert one; a dat
   const note = `To put back an earlier version of this record, list its versions with jsn records versions contract_sla ${SYS_ID}, then revert to one with jsn records revert contract_sla ${SYS_ID} --version <version>.`;
   assert.deepEqual(data.notes, [note]);
   assert.ok(formatHistory(data).endsWith(note));
-  const app = makeApp({ sdk: fixture({ record, rows }).sdk });
-  await findHandler(captureCommands(recordsCmd(fn => fn)), 'history')({ table: 'contract_sla', identifier: SYS_ID, limit: 20 }, app);
-  assert.deepEqual(app.lastOk.opts.breadcrumbs, [{ action: 'versions', cmd: `jsn records versions contract_sla ${SYS_ID}`, description: 'List the record\'s versions; jsn records revert --version puts one back' }]);
-  // An incident has no update name, so it gets neither.
-  const incident = makeApp({ sdk: fixture({ rows: [audit(2)] }).sdk });
-  await findHandler(captureCommands(recordsCmd(fn => fn)), 'history')({ table: 'incident', identifier: SYS_ID, limit: 20 }, incident);
-  assert.deepEqual(incident.lastOk.data.notes, []);
-  assert.equal('update_name' in incident.lastOk.data.record, false);
-  assert.equal(incident.lastOk.opts.breadcrumbs, undefined);
+  // An incident has no update name, so it gets no note.
+  const incident = await recordHistory(fixture({ rows: [audit(2)] }).sdk, { table: 'incident', identifier: SYS_ID });
+  assert.deepEqual(incident.notes, []);
+  assert.equal('update_name' in incident.record, false);
 });
 
 test('real CLI reads only with GETs on a read-only profile, renders human and JSON output, and rejects bad input before transport', async () => {
