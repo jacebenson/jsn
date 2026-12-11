@@ -3,6 +3,7 @@ import { formatCommandList, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
+const KM_API_APP_ID = '19d067c3b7160010dc250bedce11a9f0';
 const MISSING_KNOWLEDGE_API_RE = /requested uri does not represent any resource/i;
 const sysId = /^[a-f0-9]{32}$/i;
 const articleId = value => typeof value === 'string' && (sysId.test(value) || /^KB\d+$/i.test(value));
@@ -80,10 +81,11 @@ async function read(sdk, path, params) {
     response = await sdk.request(`${sdk.baseURL}${API}${path}?${params}`, { method: 'GET' });
   } catch (error) {
     if (error?.status === 400 && MISSING_KNOWLEDGE_API_RE.test(error.message || '')) {
+      const appManagerUrl = `${String(sdk.baseURL || '').replace(/\/+$/, '')}/now/app-manager/home/app/id/${KM_API_APP_ID}/`;
       throw new AppError(
         CodeAPI,
         'The Knowledge API (sn_km_api) is not installed or enabled on this instance.',
-        'Read articles directly with: jsn records list --table kb_knowledge; for ServiceNow product documentation: jsn docs "<search terms>"',
+        `Install or enable it in App Manager: ${appManagerUrl} (knowledge does not fall back to kb_knowledge table reads because sn_km_api enforces Knowledge Management access checks). To read the table directly anyway: jsn records list --table kb_knowledge; for ServiceNow product documentation: jsn docs "<search terms>"`,
         400,
         error
       );
