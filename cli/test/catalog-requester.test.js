@@ -117,10 +117,14 @@ const show = async (fixture, id = 'Standard Laptop') => {
 test('show resolves a name through the requester Catalog API and keeps nested question metadata', async () => {
   const f = requesterFixture();
   const { data, options } = await show(f);
-  assert.deepEqual(f.calls.map(c => c.method), ['GET', 'GET']);
-  assert.ok(f.calls[0].url.includes('/api/sn_sc/servicecatalog/items?'));
-  assert.ok(f.calls[1].url.endsWith(`/api/sn_sc/servicecatalog/items/${ID}`));
-  assert.equal(f.calls.some(c => c.url.startsWith('table:')), false);
+  const catalogCalls = f.calls.filter(c => c.url.startsWith('http'));
+  const tableCalls = f.calls.filter(c => c.url.startsWith('table:'));
+  assert.deepEqual(catalogCalls.map(c => c.method), ['GET', 'GET']);
+  assert.ok(catalogCalls[0].url.includes('/api/sn_sc/servicecatalog/items?'));
+  assert.ok(catalogCalls[1].url.endsWith(`/api/sn_sc/servicecatalog/items/${ID}`));
+  assert.equal(tableCalls.length, 1);
+  assert.match(tableCalls[0].query, new RegExp(`sys_id=${ID}`));
+  assert.equal(f.calls.some(c => c.method !== 'GET'), false);
   assert.equal(data.name, 'Standard Laptop');
   assert.equal(data.sys_id, ID);
   assert.equal(data.variables_source, 'catalog_api');
@@ -156,10 +160,49 @@ test('show resolves a name through the requester Catalog API and keeps nested qu
 test('show by sys_id skips search, and describe/inputs are registered aliases', async () => {
   const f = requesterFixture();
   await show(f, ID);
-  assert.deepEqual(f.calls.map(c => c.method), ['GET']);
-  assert.ok(f.calls[0].url.endsWith(`/items/${ID}`));
+  const catalogCalls = f.calls.filter(c => c.url.startsWith('http'));
+  assert.deepEqual(catalogCalls.map(c => c.method), ['GET']);
+  assert.equal(catalogCalls[0].url.includes('?'), false);
+  assert.ok(catalogCalls[0].url.endsWith(`/items/${ID}`));
   const command = showCommand();
   assert.deepEqual(command.aliases, ['get', 'describe', 'inputs']);
+});
+
+test('category objects and absent active fields are exposed without inventing values', async () => {
+  const item = { ...LAPTOP, category: { sys_id: 'f'.repeat(32), title: 'Hardware' } };
+  delete item.active;
+  const f = requesterFixture({ item });
+  const { data } = await show(f, ID);
+  assert.equal(data.category, 'Hardware');
+  assert.equal(data.active, null);
+});
+
+test('a readable projected definition enriches flow fields without being required for the requester view', async () => {
+  const f = requesterFixture({
+    tableRows: [{
+      sys_id: { value: ID },
+      workflow: { value: 'wf1', display_value: 'Laptop workflow' },
+      delivery_plan: { value: 'dp1', display_value: 'Laptop delivery' },
+    }],
+  });
+  const { data } = await show(f, ID);
+  assert.equal(data.definition_fields_read, true);
+  assert.equal(data.workflow, 'Laptop workflow');
+  assert.equal(data.execution_plan, 'Laptop delivery');
+  assert.equal(data.variables_source, 'catalog_api');
+});
+
+test('a truncated exact-name search discloses truncation and asks for the sys_id, not false no-entitlement', async () => {
+  const many = Array.from({ length: 100 }, (_, index) => ({ sys_id: String(index + 1).padStart(32, '0'), name: `Laptop ${index}` }));
+  const f = requesterFixture({
+    searchItems: many,
+    tableError: Object.assign(new Error('Synthetic table denial'), { status: 403 }),
+  });
+  await assert.rejects(show(f, 'Standard Laptop'), error => /may be truncated/.test(error.message)
+    && /supply the full catalog item sys_id/.test(error.message)
+    && !/No requestable catalog item named/.test(error.message));
+  const search = f.calls.find(call => call.url.includes('/api/sn_sc/servicecatalog/items?'));
+  assert.equal(new URL(search.url).searchParams.get('sysparm_limit'), '100');
 });
 
 test('a denied requester Catalog API is surfaced, never bypassed through the Table API', async () => {
@@ -298,8 +341,9 @@ test('real CLI show runs as a read-only requester against catalog endpoints only
     assert.equal(envelope.ok, true);
     assert.equal(envelope.data.variables_source, 'catalog_api');
     assert.deepEqual(envelope.data.required_variables.sort(), ['is_this_a_replacement', 'storage']);
-    assert.equal(calls.some(c => c.pathname.startsWith('/api/now/table/')), false);
-    assert.deepEqual(calls.filter(c => c.pathname.startsWith('/api/')).map(c => c.method), ['GET', 'GET']);
+    assert.ok(calls.some(c => c.pathname.startsWith('/api/now/table/')), 'optional definition enrichment was attempted');
+    assert.equal(calls.filter(c => c.pathname.startsWith('/api/')).some(c => c.method !== 'GET'), false);
+    assert.deepEqual(calls.filter(c => c.pathname.startsWith('/api/sn_sc/servicecatalog/')).map(c => c.method), ['GET', 'GET']);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

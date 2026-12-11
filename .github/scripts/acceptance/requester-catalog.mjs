@@ -2,14 +2,17 @@
 //
 // This is deliberately separate from the pinned acceptance producer: the pinned
 // files are historical bytes and must not be rewritten. The harness drives the
-// candidate CLI as the requester profile, inspects a requestable item, previews
-// an order, submits exactly once, then reads back the request, requested item,
-// requested-for identity and persisted answers.
+// candidate CLI as the requester (a separately authenticated profile, or an
+// actor through a coordinator profile's isolated --impersonate session),
+// inspects a requestable item, previews an order, submits exactly once, then
+// uses a privileged read-only verifier profile for role evidence and persisted
+// answer reads.
 //
 // No target, host, credential or fixture is hardcoded. Missing inputs or an
-// unverifiable identity stop as `blocked`; a non-passing result never claims
-// coverage. The journal is written before the POST so an interrupted run is not
-// blindly replayed. Deletion is opt-in and limited to the IDs this run created.
+// unverifiable identity/role source stop as `blocked`; a non-passing result
+// never claims coverage. The journal is written before the POST so an
+// interrupted or unverified run is never blindly replayed. This harness does
+// not delete records: the exact retained request/RITM IDs are always reported.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -17,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ID = /^[a-f0-9]{32}$/i;
 const OBJECT = value => value && typeof value === 'object' && !Array.isArray(value);
+const CURRENT_USER_ENDPOINT = '/api/now/table/sys_user?sysparm_query=user_name%3Djavascript%3Ags.getUserName()&sysparm_fields=sys_id,user_name&sysparm_limit=1';
 
 function cliDefault() {
   return fileURLToPath(new URL('../../../cli/bin/jsn.js', import.meta.url));
@@ -35,28 +39,22 @@ export function executeCli(cliPath, args, { env = process.env, cwd, timeoutMs = 
   return new Promise(resolve => {
     const child = spawn(process.execPath, [cliPath, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '', settled = false;
+    const finish = value => { if (settled) return; settled = true; clearTimeout(timer); resolve(value); };
     const timer = setTimeout(() => {
-      if (settled) return;
       child.kill('SIGKILL');
-      resolve({ status: null, signal: 'timeout', stdout, stderr, timedOut: true });
+      finish({ status: null, signal: 'timeout', stdout, stderr, timedOut: true });
     }, timeoutMs);
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-    child.on('error', error => {
-      if (settled) return;
-      settled = true; clearTimeout(timer);
-      resolve({ status: null, signal: 'error', stdout, stderr: `${stderr}${error.message}`, error });
-    });
-    child.on('close', status => {
-      if (settled) return;
-      settled = true; clearTimeout(timer);
-      resolve({ status, signal: null, stdout, stderr });
-    });
+    child.on('error', error => finish({ status: null, signal: 'error', stdout, stderr: `${stderr}${error.message}`, error }));
+    child.on('close', status => finish({ status, signal: null, stdout, stderr }));
   });
 }
 
 export function readEnvironment(env = process.env, { cwd = process.cwd() } = {}) {
   const profile = envString(env, 'JSN_ACCEPTANCE_REQUESTER_PROFILE');
+  const actor = envString(env, 'JSN_ACCEPTANCE_REQUESTER_ACTOR');
+  const verifierProfile = envString(env, 'JSN_ACCEPTANCE_VERIFIER_PROFILE');
   const item = envString(env, 'JSN_ACCEPTANCE_REQUESTER_ITEM');
   const variablesFile = envString(env, 'JSN_ACCEPTANCE_REQUESTER_VARIABLES_FILE');
   const cliPath = envString(env, 'JSN_ACCEPTANCE_CLI') || cliDefault();
@@ -66,7 +64,7 @@ export function readEnvironment(env = process.env, { cwd = process.cwd() } = {})
   const journal = envString(env, 'JSN_ACCEPTANCE_REQUESTER_JOURNAL') || path.join(cwd, 'requester-catalog-journal.jsonl');
   const missing = [];
 
-  if (!profile) missing.push('JSN_ACCEPTANCE_REQUESTER_PROFILE (requester profile name)');
+  if (!profile) missing.push('JSN_ACCEPTANCE_REQUESTER_PROFILE (requester or coordinator profile name)');
   if (!item) missing.push('JSN_ACCEPTANCE_REQUESTER_ITEM (catalog item name or sys_id)');
   if (!variablesFile) missing.push('JSN_ACCEPTANCE_REQUESTER_VARIABLES_FILE (JSON object of answers)');
   if (!fs.existsSync(cliPath)) missing.push(`candidate CLI not found at ${cliPath}`);
@@ -86,10 +84,9 @@ export function readEnvironment(env = process.env, { cwd = process.cwd() } = {})
   }
 
   return {
-    profile, item, variablesFile, variables, cliPath, instance, requestedFor,
+    profile, actor, verifierProfile, item, variablesFile, variables, cliPath, instance, requestedFor,
     quantity: Number(quantity), journal,
     allowWrites: env.JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES === '1',
-    cleanup: env.JSN_ACCEPTANCE_REQUESTER_CLEANUP === '1',
     timeoutMs: Number(env.JSN_ACCEPTANCE_REQUESTER_TIMEOUT_MS) || 120000,
     missing,
   };
@@ -100,32 +97,54 @@ function appendJournal(journal, event) {
   fs.appendFileSync(journal, JSON.stringify(event) + '\n', { mode: 0o600 });
 }
 
-/** True when a prior POST started but no outcome was journalled for that key. */
+/**
+ * True when a prior POST started but no outcome proved it absent. Only a
+ * confirmed `submitted` or a definitively rejected request (no order identity)
+ * clears an attempt; timeout, malformed/unknown responses and post-submit
+ * verification failures stay pending so a second run cannot duplicate an order.
+ */
 export function findUncertainSubmission(journal, key) {
   if (!fs.existsSync(journal)) return null;
   const completed = new Set();
   const started = [];
+  const byAttempt = new Map();
   for (const line of fs.readFileSync(journal, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     let event;
     try { event = JSON.parse(line); } catch { return { key, reason: 'journal is malformed' }; }
     if (event.key !== key) continue;
+    if (event.attempt) byAttempt.set(event.attempt, event);
     if (event.event === 'submission_started') started.push(event.attempt);
-    if (event.event === 'submitted' || event.event === 'submission_failed') completed.add(event.attempt);
+    if (event.event === 'submitted' || event.event === 'submission_rejected') completed.add(event.attempt);
   }
   const pending = started.filter(attempt => !completed.has(attempt));
-  return pending.length ? { key, attempt: pending.at(-1), reason: 'a prior submission did not record an outcome' } : null;
+  if (!pending.length) return null;
+  const attempt = pending.at(-1);
+  const latest = byAttempt.get(attempt) || {};
+  return { key, attempt, reason: 'a prior submission did not record a verifiable outcome',
+    ...(latest.request_id ? { request_id: latest.request_id } : {}),
+    ...(Array.isArray(latest.requested_items) ? { requested_items: latest.requested_items } : {}) };
 }
 
 function parseEnvelope(result, label) {
-  if (result?.timedOut) return { error: `${label} timed out`, timedOut: true };
+  let raw = null;
+  try { raw = JSON.parse(result?.stdout || ''); } catch { raw = null; }
+  if (result?.timedOut) return { error: `${label} timed out`, timedOut: true, raw };
   if (result?.status !== 0) {
-    return { error: `${label} exited ${result?.status ?? result?.signal}: ${sanitize(result?.stderr || result?.stdout)}` };
+    return { error: `${label} exited ${result?.status ?? result?.signal}: ${sanitize(result?.stderr || result?.stdout)}`, raw };
   }
-  let envelope;
-  try { envelope = JSON.parse(result.stdout); } catch { return { error: `${label} did not print a JSON envelope` }; }
-  if (envelope?.ok !== true) return { error: `${label} failed: ${sanitize(envelope?.error || envelope?.code || 'not ok')}` };
-  return { data: envelope.data };
+  if (!raw) return { error: `${label} did not print a JSON envelope`, raw };
+  if (raw.ok !== true) return { error: `${label} failed: ${sanitize(raw.error || raw.code || 'not ok')}`, raw };
+  return { data: raw.data, raw };
+}
+
+/** A 4xx error envelope with no order identity means the POST was not placed. */
+function definitelyRejected(parsed) {
+  if (!parsed?.raw || parsed.raw.ok === true) return false;
+  const status = Number(parsed.raw.status);
+  if (!(status >= 400 && status < 500)) return false;
+  if ([408, 409, 425, 429].includes(status)) return false;
+  return !parsed.raw.data?.request_id && !parsed.data?.request_id;
 }
 
 function valueOf(field) {
@@ -155,14 +174,17 @@ function choiceValue(def, value) {
 function expectedAnswers(definition, supplied) {
   const accepted = new Map();
   for (const [name, value] of Object.entries(supplied)) {
-    if (!answered(value)) continue;
+    if (!answered(value) && typeof value !== 'boolean') continue;
     const def = definition.get(name);
     const values = new Set([String(value)]);
+    // Only the label of the supplied choice is accepted. The item's current
+    // display value can be the old default and must never verify a new answer.
     if (def && Array.isArray(def.choices)) {
       for (const choice of def.choices) if (String(choice.value) === String(value) && choice.label) values.add(String(choice.label));
     }
-    if (def?.display_value) values.add(String(def.display_value));
-    if (typeof value === 'boolean') values.add(value ? 'true' : 'false');
+    if (typeof value === 'boolean') {
+      for (const alias of value ? ['true', '1', 'yes'] : ['false', '0', 'no']) values.add(alias);
+    }
     accepted.set(name, values);
   }
   return accepted;
@@ -177,7 +199,20 @@ function persistedAnswers(record) {
   return rows;
 }
 
-async function verifyOrder({ call, input, order, inspection }) {
+function retainedIds(requestId, requestNumber, requested) {
+  if (!ID.test(requestId || '')) return [];
+  return [
+    ...(typeof requestNumber === 'string' && requestNumber ? [{ table: 'sc_request', sys_id: requestId, number: requestNumber }] : [{ table: 'sc_request', sys_id: requestId }]),
+    ...requested.filter(item => OBJECT(item) && ID.test(item.sys_id || ''))
+      .map(item => ({ table: 'sc_req_item', sys_id: item.sys_id, ...(item.number ? { number: item.number } : {}) })),
+  ];
+}
+
+function expectedFor(input, currentUser) {
+  return input.requestedFor || currentUser.sys_id;
+}
+
+async function verifyOrder({ readCall, input, order, inspection }) {
   const requestId = order.request_id;
   const requestNumber = order.request_number;
   const requested = Array.isArray(order.requested_items) ? order.requested_items.filter(item => OBJECT(item) && ID.test(item.sys_id || '')) : [];
@@ -186,7 +221,7 @@ async function verifyOrder({ call, input, order, inspection }) {
   }
   if (!requested.length) return { error: 'order did not return a requested item (RITM) to verify' };
 
-  const requestRead = parseEnvelope(await call(['records', 'get', '--table', 'sc_request', '--sys-id', requestId, '--json']), 'request readback');
+  const requestRead = parseEnvelope(await readCall(['records', 'get', '--table', 'sc_request', '--sys-id', requestId, '--json']), 'request readback');
   if (requestRead.error) return { error: requestRead.error, request_id: requestId, requested_items: requested };
   if (valueOf(requestRead.data?.sys_id) !== requestId) return { error: 'request readback returned another record', request_id: requestId };
   if (String(requestRead.data?.number ?? '') !== requestNumber) return { error: 'request readback number does not match the submitted order', request_id: requestId, request_number: requestNumber };
@@ -194,12 +229,11 @@ async function verifyOrder({ call, input, order, inspection }) {
   const definitions = new Map((inspection.variables || []).map(variable => [variable.name, variable]));
   const expected = expectedAnswers(definitions, input.variables);
   const verified = [];
-  const notAsserted = [];
   const observed = [];
 
   for (const ritm of requested) {
     if (typeof ritm.number !== 'string' || !ritm.number.trim()) return { error: 'requested item readback has no number', request_id: requestId, requested_items: requested };
-    const read = parseEnvelope(await call(['requests', 'show', ritm.number, '--json']), `requested item ${ritm.number} readback`);
+    const read = parseEnvelope(await readCall(['requests', 'show', ritm.number, '--json']), `requested item ${ritm.number} readback`);
     if (read.error) return { error: read.error, request_id: requestId, requested_items: requested };
     if (valueOf(read.data?.sys_id) !== ritm.sys_id) return { error: `requested item ${ritm.number} readback returned another record`, request_id: requestId, requested_items: requested };
     const rows = persistedAnswers(read.data);
@@ -209,9 +243,9 @@ async function verifyOrder({ call, input, order, inspection }) {
     for (const [name, values] of expected) {
       const def = definitions.get(name);
       const label = def?.label || name;
-      const match = rows.find(row => row.question === label && values.has(row.value));
+      const normal = new Set([...values].map(value => value.toLowerCase()));
+      const match = rows.find(row => row.question === label && (values.has(row.value) || normal.has(row.value.toLowerCase())));
       if (match) verified.push(name);
-      else if (typeof input.variables[name] === 'boolean' && input.variables[name] === false) notAsserted.push(name);
       else return { error: `persisted answer for ${name} did not match ${[...values].join('/')}`, request_id: requestId, requested_items: requested };
     }
   }
@@ -223,21 +257,62 @@ async function verifyOrder({ call, input, order, inspection }) {
     return { error: 'requested-for identity was not readable for verification', request_id: requestId, requested_items: requested };
   }
   return { request_id: requestId, request_number: requestNumber, requested_items: requested, observed,
-    answers_verified: [...new Set(verified)], answers_not_asserted: [...new Set(notAsserted)] };
+    answers_verified: [...new Set(verified)] };
 }
 
-async function cleanupCreated({ call, requestId, requested }) {
-  const deleted = [];
-  const failed = [];
-  for (const ritm of requested) {
-    const result = parseEnvelope(await call(['records', 'delete', '--table', 'sc_req_item', '--sys-id', ritm.sys_id, '--yes', '--json']), `cleanup ${ritm.number}`);
-    if (result.error) failed.push({ table: 'sc_req_item', sys_id: ritm.sys_id, number: ritm.number, error: result.error });
-    else deleted.push({ table: 'sc_req_item', sys_id: ritm.sys_id, number: ritm.number });
+function currentUserFrom(data) {
+  const rows = Array.isArray(data?.result) ? data.result : Array.isArray(data) ? data : [];
+  const user = rows.find(row => OBJECT(row) && (row.user_name || row.sys_id));
+  if (!user) return null;
+  return { sys_id: valueOf(user.sys_id), user_name: valueOf(user.user_name) };
+}
+
+function profilesFromAuthStatus(data) {
+  const list = Array.isArray(data?.profiles) ? data.profiles : [];
+  const map = new Map();
+  for (const profile of list) if (OBJECT(profile) && typeof profile.name === 'string' && typeof profile.instance === 'string') map.set(profile.name, profile.instance);
+  return map;
+}
+
+function sameOrigin(a, b) {
+  try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
+}
+
+function roleNames(role) {
+  return [valueOf(role), displayOf(role)].map(name => String(name || '').toLowerCase()).filter(Boolean);
+}
+
+function roleRows(parsed, label) {
+  if (parsed.error) return { error: parsed.error };
+  if (!Array.isArray(parsed.data?.records)) return { error: `${label} did not return a record list` };
+  const pagination = parsed.data.pagination;
+  if (!OBJECT(pagination) || typeof pagination.has_more !== 'boolean' || !Number.isInteger(Number(pagination.total))) {
+    return { error: `${label} did not prove a complete count` };
   }
-  const requestDelete = parseEnvelope(await call(['records', 'delete', '--table', 'sc_request', '--sys-id', requestId, '--yes', '--json']), 'cleanup request');
-  if (requestDelete.error) failed.push({ table: 'sc_request', sys_id: requestId, error: requestDelete.error });
-  else deleted.push({ table: 'sc_request', sys_id: requestId });
-  return { attempted: true, deleted, failed, retained: failed.map(f => ({ table: f.table, sys_id: f.sys_id, number: f.number })) };
+  if (pagination.has_more || Number(pagination.total) !== parsed.data.records.length) {
+    return { error: `${label} was incomplete` };
+  }
+  return { rows: parsed.data.records };
+}
+
+async function roleEvidence(readCall, authCall, target) {
+  const verifier = parseEnvelope(await authCall(['auth', 'status', '--context']), 'verifier identity read');
+  if (verifier.error) return { error: verifier.error };
+  const verifierId = valueOf(verifier.data?.context?.user?.sys_id) || valueOf(verifier.data?.user?.sys_id);
+  if (!ID.test(verifierId || '')) return { error: 'verifier identity has no sys_id' };
+
+  const verifierAdmin = roleRows(parseEnvelope(await readCall(['records', 'list', '--table', 'sys_user_has_role',
+    '--query', `user=${verifierId}^role.name=admin`, '--columns', 'sys_id,user,role', '--limit', '200']), 'verifier admin membership'), 'verifier admin membership');
+  if (verifierAdmin.error) return { error: verifierAdmin.error };
+  if (!verifierAdmin.rows.some(row => valueOf(row.user) === verifierId && roleNames(row.role).includes('admin'))) {
+    return { error: 'verifier profile has no admin membership evidence' };
+  }
+
+  const targetRows = roleRows(parseEnvelope(await readCall(['records', 'list', '--table', 'sys_user_has_role',
+    '--query', `user=${target.sys_id}`, '--columns', 'sys_id,user,role', '--limit', '1000']), 'requester role list'), 'requester role list');
+  if (targetRows.error) return { error: targetRows.error };
+  const roles = [...new Set(targetRows.rows.flatMap(row => roleNames(row.role)).filter(Boolean))];
+  return { roles, isAdmin: roles.includes('admin') };
 }
 
 /**
@@ -249,12 +324,18 @@ export async function runRequesterCatalog({ env = process.env, cwd = process.cwd
   if (input.missing.length) return { status: 'blocked', stage: 'prerequisites', missing: input.missing };
 
   const base = ['--profile', input.profile, ...(input.instance ? ['--instance', input.instance] : [])];
-  const call = args => run(input.cliPath, [...args, ...base, '--json'], { env, cwd, timeoutMs: input.timeoutMs });
+  const actorArgs = input.actor ? ['--impersonate', input.actor] : [];
+  const call = args => run(input.cliPath, [...args, ...base, ...actorArgs, '--json'], { env, cwd, timeoutMs: input.timeoutMs });
+  const verifierCall = args => run(input.cliPath, [...args, '--profile', input.verifierProfile, ...(input.instance ? ['--instance', input.instance] : []), '--json'], { env, cwd, timeoutMs: input.timeoutMs });
 
-  // 1. Inspect through the requester API. No instance write happens here.
+  // 1. Inspect through the requester API. Definition fallback is not acceptable
+  // here: the run must prove requester-accessible variable information.
   const inspection = parseEnvelope(await call(['catalogitems', 'show', input.item]), 'catalog item inspection');
   if (inspection.error) return { status: 'failed', stage: 'inspect', error: inspection.error };
   const data = inspection.data;
+  if (data?.variables_source !== 'catalog_api') {
+    return { status: 'failed', stage: 'inspect', error: 'catalog item inspection did not use the requester catalog API' };
+  }
   if (data?.variables_reported !== true || !Array.isArray(data?.variables)) {
     return { status: 'failed', stage: 'inspect', error: 'catalog item inspection did not report a readable question list' };
   }
@@ -283,55 +364,84 @@ export async function runRequesterCatalog({ env = process.env, cwd = process.cwd
   if (!input.allowWrites) {
     return { status: 'blocked', stage: 'preview', reason: 'writes are not explicitly enabled; set JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES=1 to submit', item: { sys_id: data.sys_id, name: data.name } };
   }
-
-  // 3. Establish the expected requested-for identity. An explicit input wins;
-  // otherwise the live session user is the authority.
-  let expectedUser = input.requestedFor || '';
-  if (!expectedUser) {
-    const auth = parseEnvelope(await call(['auth', 'status', '--context']), 'requester identity read');
-    if (auth.error) return { status: 'blocked', stage: 'identity', reason: 'requester identity could not be read; set JSN_ACCEPTANCE_REQUESTER_FOR', error: auth.error };
-    expectedUser = valueOf(auth.data?.context?.user?.sys_id) || valueOf(auth.data?.user?.sys_id) || '';
-    if (!expectedUser) return { status: 'blocked', stage: 'identity', reason: 'requester identity has no sys_id; set JSN_ACCEPTANCE_REQUESTER_FOR' };
+  if (!input.verifierProfile) {
+    return { status: 'blocked', stage: 'prerequisites', missing: ['JSN_ACCEPTANCE_VERIFIER_PROFILE (read-only role evidence and persisted-answer verifier)'] };
   }
 
-  // 4. Journal before the only write, and refuse to replay an uncertain one.
-  const key = `${input.profile}|${input.instance}|${data.sys_id}`;
+  // 3. Bind the verifier to the same instance. Same profile is trivially bound;
+  // different profiles are compared from local profile metadata only.
+  if (input.verifierProfile !== input.profile) {
+    const local = parseEnvelope(await run(input.cliPath, ['auth', 'status', '--local', '--json'], { env, cwd, timeoutMs: input.timeoutMs }), 'local profile identity read');
+    if (local.error) return { status: 'blocked', stage: 'identity', reason: 'verifier instance binding could not be read', error: local.error };
+    const instances = profilesFromAuthStatus(local.data);
+    const requesterTarget = input.instance || instances.get(input.profile);
+    const verifierTarget = input.instance || instances.get(input.verifierProfile);
+    if (!requesterTarget || !verifierTarget || !sameOrigin(requesterTarget, verifierTarget)) {
+      return { status: 'blocked', stage: 'identity', reason: 'verifier profile is not bound to the requester instance' };
+    }
+  }
+
+  // 4. Read the effective current user before any write. With --impersonate this
+  // is the only read that proves the actor, not the coordinator, is effective.
+  const current = parseEnvelope(await call(['rest', CURRENT_USER_ENDPOINT]), 'requester current-user read');
+  if (current.error) return { status: 'blocked', stage: 'identity', reason: 'effective requester identity could not be read', error: current.error };
+  const currentUser = currentUserFrom(current.data);
+  if (!currentUser?.sys_id || !currentUser.user_name) return { status: 'blocked', stage: 'identity', reason: 'effective requester identity was incomplete' };
+  if (input.actor && currentUser.user_name.toLowerCase() !== input.actor.toLowerCase()) {
+    return { status: 'blocked', stage: 'identity', reason: `effective identity ${currentUser.user_name} does not match actor ${input.actor}` };
+  }
+
+  // 5. Prove the ordering identity is not admin from complete role evidence read
+  // by a verifier that itself has admin membership. An unreadable or partial
+  // source blocks; a username never proves non-admin on its own.
+  const role = await roleEvidence(verifierCall, verifierCall, currentUser);
+  if (role.error) return { status: 'blocked', stage: 'role', reason: 'requester role evidence is unavailable', error: role.error };
+  if (role.isAdmin) return { status: 'blocked', stage: 'role', reason: 'requester identity has the admin role' };
+
+  // 6. Journal before the only write, and refuse to replay an uncertain one.
+  const expectedUser = expectedFor(input, currentUser);
+  const key = `${input.profile}|${input.actor}|${input.instance}|${data.sys_id}`;
   const uncertain = findUncertainSubmission(input.journal, key);
-  if (uncertain) return { status: 'blocked', stage: 'journal', reason: uncertain.reason, uncertain, item: { sys_id: data.sys_id, name: data.name } };
+  if (uncertain) return { status: 'blocked', stage: 'journal', reason: uncertain.reason, uncertain,
+    ...(uncertain.request_id ? { retained: retainedIds(uncertain.request_id, uncertain.request_number, uncertain.requested_items || []) } : {}),
+    item: { sys_id: data.sys_id, name: data.name } };
   const attempt = `${Date.now()}-${process.pid}`;
   appendJournal(input.journal, {
-    event: 'submission_started', attempt, key, at: now(), profile: input.profile,
+    event: 'submission_started', attempt, key, at: now(), profile: input.profile, actor: input.actor || null,
     item: { sys_id: data.sys_id, name: data.name }, quantity: input.quantity,
     requested_for: expectedUser, variable_names: Object.keys(input.variables || {}),
   });
 
-  const order = parseEnvelope(await call(['catalogitems', 'order', data.sys_id, '--variables-file', input.variablesFile,
-    '--quantity', String(input.quantity), ...(input.requestedFor ? ['--requested-for', input.requestedFor] : []), '--yes']), 'catalog order submission');
+  const orderArgs = ['catalogitems', 'order', data.sys_id, '--variables-file', input.variablesFile,
+    '--quantity', String(input.quantity), ...(input.requestedFor ? ['--requested-for', input.requestedFor] : []), '--yes'];
+  if (input.actor) orderArgs.push('--impersonate-writes');
+  const order = parseEnvelope(await call(orderArgs), 'catalog order submission');
   if (order.error || order.data?.submitted !== true) {
-    appendJournal(input.journal, { event: 'submission_failed', attempt, key, at: now(), error: sanitize(order.error || 'submitted was not true') });
-    return { status: 'failed', stage: 'submit', item: { sys_id: data.sys_id, name: data.name }, error: order.error || 'catalog order did not report submitted=true',
-      submission_uncertain: true, do_not_retry: true };
+    const rejected = definitelyRejected(order);
+    const requestIds = retainedIds(order.raw?.data?.request_id || order.data?.request_id, order.raw?.data?.request_number, order.raw?.data?.requested_items || order.data?.requested_items || []);
+    appendJournal(input.journal, {
+      event: rejected ? 'submission_rejected' : 'submission_unverified', attempt, key, at: now(),
+      error: sanitize(order.error || 'submitted was not true'),
+      request_id: order.raw?.data?.request_id || order.data?.request_id || null,
+      requested_items: order.raw?.data?.requested_items || order.data?.requested_items || [],
+    });
+    return { status: 'failed', stage: 'submit', item: { sys_id: data.sys_id, name: data.name },
+      error: order.error || 'catalog order did not report submitted=true',
+      ...(!rejected ? { submission_uncertain: true, do_not_retry: true } : {}),
+      ...(requestIds.length ? { retained: requestIds } : {}) };
   }
 
-  const verification = await verifyOrder({ call, input: { ...input, requestedFor: expectedUser }, order: order.data, inspection: data });
+  const verification = await verifyOrder({ readCall: verifierCall, input: { ...input, requestedFor: expectedUser }, order: order.data, inspection: data });
   if (verification.error) {
-    appendJournal(input.journal, { event: 'submission_failed', attempt, key, at: now(), error: sanitize(verification.error),
+    appendJournal(input.journal, { event: 'submission_unverified', attempt, key, at: now(), error: sanitize(verification.error),
       request_id: order.data.request_id || null, requested_items: order.data.requested_items || [] });
-    return { status: 'failed', stage: 'verify', item: { sys_id: data.sys_id, name: data.name }, ...verification, do_not_retry: true };
+    return { status: 'failed', stage: 'verify', item: { sys_id: data.sys_id, name: data.name }, ...verification,
+      submission_unverified: true, do_not_retry: true,
+      retained: retainedIds(order.data.request_id, order.data.request_number, order.data.requested_items) };
   }
 
   appendJournal(input.journal, { event: 'submitted', attempt, key, at: now(), request_id: verification.request_id,
     request_number: verification.request_number, requested_items: verification.requested_items, requested_for: expectedUser });
-
-  let cleanup;
-  if (input.cleanup) {
-    cleanup = await cleanupCreated({ call, requestId: verification.request_id, requested: verification.requested_items });
-  } else {
-    cleanup = { attempted: false, retained: [
-      { table: 'sc_request', sys_id: verification.request_id, number: verification.request_number },
-      ...verification.requested_items.map(item => ({ table: 'sc_req_item', sys_id: item.sys_id, number: item.number })),
-    ] };
-  }
 
   return {
     status: 'passed', stage: 'verified',
@@ -341,8 +451,7 @@ export async function runRequesterCatalog({ env = process.env, cwd = process.cwd
     requested_items: verification.requested_items,
     requested_for: expectedUser,
     answers_verified: verification.answers_verified,
-    answers_not_asserted: verification.answers_not_asserted,
-    cleanup,
+    retained: retainedIds(verification.request_id, verification.request_number, verification.requested_items),
   };
 }
 

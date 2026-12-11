@@ -86,8 +86,15 @@ function choiceFromApi(entry, index) {
 }
 
 function isLayoutEntry(entry, friendly) {
-  return LAYOUT_TYPES.has(friendly) || LAYOUT_CODES.has(numberValue(entry?.type))
-    || (Array.isArray(entry?.children) && entry.children.length > 0);
+  return LAYOUT_TYPES.has(friendly) || LAYOUT_CODES.has(numberValue(entry?.type));
+}
+
+/** Provider labels can be strings or objects such as {sys_id, title}. */
+function catalogText(value) {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (object(value)) return firstString(value.title, value.display_value, value.name, value.value, value.sys_id);
+  return String(value);
 }
 
 /** Answerable provider question, with the metadata callers need to answer it. */
@@ -211,7 +218,7 @@ export async function readCatalogApiItem(sdk, sysID) {
 }
 
 /** Find requestable items by text. The result is a list, not an item detail. */
-export async function searchCatalogApiItems(sdk, text, limit = 20) {
+export async function searchCatalogApiItems(sdk, text, limit = 100) {
   const params = new URLSearchParams({ sysparm_text: text, sysparm_limit: String(limit) });
   const response = await sdk.request(`${sdk.baseURL}${CATALOG_API}?${params}`, { method: 'GET' });
   if (!Array.isArray(response?.result) || response.result.some(entry => !object(entry) || !SYS_ID.test(entry.sys_id || ''))) {
@@ -279,6 +286,9 @@ export async function resolveCatalogItemForShow(sdk, identifier) {
           if (isDenial(error)) throw requesterDenial(identifier, error);
           apiError = error;
         }
+      } else if (found.length >= 100) {
+        apiError = new AppError(CodeAPI,
+          `Catalog search for ${identifier} returned ${found.length} matches and may be truncated; supply the full catalog item sys_id.`);
       } else {
         apiError = new AppError(CodeNotFound, `No requestable catalog item named ${identifier} was found.`);
       }
@@ -332,8 +342,27 @@ export async function enrichCatalogItem({ sdk, instanceUrl, sysID, item, apiItem
 
   let definitionError = null;
   let fromDefinition = false;
+  let definitionFieldsRead = false;
   let variables = fromApi ? shapeVariables(apiItem.variables) : [];
   const variableTree = fromApi ? shapeVariableTree(apiItem.variables) : [];
+
+  // Optional, bounded definition enrichment for fields the requester payload
+  // does not carry (flow/workflow/plans). One projected item read; a denial is
+  // ignored and never blocks the requester view.
+  if (fromApi && !item) {
+    try {
+      const p = new URLSearchParams();
+      p.set('sysparm_query', `sys_id=${sysID}`);
+      p.set('sysparm_limit', '1');
+      p.set('sysparm_display_value', 'all');
+      p.set('sysparm_fields', 'sys_id,flow_designer_flow,workflow,delivery_plan,execution_plan');
+      const items = await sdk.list('sc_cat_item', p);
+      item = items[0] || null;
+      definitionFieldsRead = Boolean(item);
+    } catch {
+      item = null;
+    }
+  }
 
   if (!fromApi) {
     try {
@@ -379,15 +408,18 @@ export async function enrichCatalogItem({ sdk, instanceUrl, sysID, item, apiItem
 
   const data = {
     sys_id: sysID,
-    name: getStringField(apiItem, 'name') || getStringField(item, 'name'),
-    short_description: getStringField(apiItem, 'short_description') || getStringField(item, 'short_description'),
-    category: getStringField(apiItem, 'category') || getStringField(item, 'category'),
-    active: getStringField(apiItem, 'active') || getStringField(item, 'active'),
+    name: catalogText(apiItem?.name) || getStringField(item, 'name'),
+    short_description: catalogText(apiItem?.short_description) || getStringField(item, 'short_description'),
+    category: catalogText(apiItem?.category) || getStringField(item, 'category'),
+    active: apiItem && Object.hasOwn(apiItem, 'active')
+      ? (apiItem.active === null || apiItem.active === '' ? null : (typeof apiItem.active === 'boolean' ? apiItem.active : catalogText(apiItem.active)))
+      : (item && Object.hasOwn(item, 'active') ? getStringField(item, 'active') : null),
     url: `${instanceUrl}/sc_cat_item.do?sys_id=${sysID}`,
     flow: flowName || undefined,
     flow_cmd: flowCmd || undefined,
     workflow: getStringField(item, 'workflow') || undefined,
-    execution_plan: getStringField(item, 'execution_plan') || undefined,
+    execution_plan: getStringField(item, 'delivery_plan') || getStringField(item, 'execution_plan') || undefined,
+    definition_fields_read: definitionFieldsRead,
     variables,
     variable_tree: variableTree,
     variables_source: source,

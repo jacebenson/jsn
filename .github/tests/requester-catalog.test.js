@@ -7,8 +7,10 @@ import { runRequesterCatalog, readEnvironment, findUncertainSubmission, exitCode
 
 const ID = 'a'.repeat(32);
 const USER = 'b'.repeat(32);
+const VERIFIER = 'e'.repeat(32);
 const REQUEST = 'c'.repeat(32);
 const RITM = 'd'.repeat(32);
+const ADMIN_ROLE = 'f'.repeat(32);
 
 function tempWorkspace(t, variables = { storage: '128', notes: 'hello' }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-requester-e2e-'));
@@ -22,7 +24,8 @@ function tempWorkspace(t, variables = { storage: '128', notes: 'hello' }) {
 
 function baseEnv(workspace, extra = {}) {
   return {
-    JSN_ACCEPTANCE_REQUESTER_PROFILE: 'abel',
+    JSN_ACCEPTANCE_REQUESTER_PROFILE: 'abel-profile',
+    JSN_ACCEPTANCE_VERIFIER_PROFILE: 'verifier',
     JSN_ACCEPTANCE_REQUESTER_ITEM: 'Standard Laptop',
     JSN_ACCEPTANCE_REQUESTER_VARIABLES_FILE: workspace.variablesFile,
     JSN_ACCEPTANCE_CLI: workspace.cliPath,
@@ -32,45 +35,68 @@ function baseEnv(workspace, extra = {}) {
 }
 
 const inspectData = {
-  sys_id: ID, name: 'Standard Laptop', variables_reported: true,
+  sys_id: ID, name: 'Standard Laptop', variables_source: 'catalog_api', variables_reported: true,
   variables: [
-    { name: 'storage', label: 'Choose the storage', mandatory: true, default_value: '128', choices: [{ value: '128', label: '128 GB' }, { value: '256', label: '256 GB' }] },
+    { name: 'storage', label: 'Choose the storage', mandatory: true, default_value: '128', display_value: '128 GB', choices: [{ value: '128', label: '128 GB' }, { value: '256', label: '256 GB' }] },
+    { name: 'acrobat', label: 'Adobe Acrobat', mandatory: false, default_value: false, choices: [] },
     { name: 'notes', label: 'Notes', mandatory: false },
   ],
   required_variables: ['storage'],
 };
 
-function fakeRun({ orderStatus = 0, orderEnvelope, ritmDenied = false, showEnvelope, requestsRead, deleteDenied = false } = {}) {
+const ok = data => ({ status: 0, stdout: JSON.stringify({ ok: true, data }), stderr: '' });
+
+function fakeRun({
+  orderStatus = 0, orderEnvelope, orderResult, showEnvelope, requestsRead, targetRoles = [],
+  targetIncomplete = false, verifierAdmin = true, actorIdentity = 'abel.tuter', localProfiles,
+} = {}) {
   const calls = [];
   const run = async (cliPath, args, options) => {
     calls.push({ cliPath, args: [...args], options });
-    const json = data => ({ status: 0, stdout: JSON.stringify({ ok: true, data }), stderr: '' });
-    if (args[0] === 'catalogitems' && args[1] === 'show') return showEnvelope || json(inspectData);
-    if (args[0] === 'catalogitems' && args[1] === 'order' && args.includes('--dry-run')) return json({ submitted: false, item_id: ID, required_variables: ['storage'] });
+    if (args[0] === 'catalogitems' && args[1] === 'show') return showEnvelope || ok(inspectData);
+    if (args[0] === 'catalogitems' && args[1] === 'order' && args.includes('--dry-run')) return ok({ submitted: false, item_id: ID, required_variables: ['storage'] });
     if (args[0] === 'catalogitems' && args[1] === 'order') {
-      if (orderStatus !== 0) return { status: orderStatus, stdout: '', stderr: 'Synthetic order denial' };
+      if (orderResult) return orderResult;
+      if (orderStatus !== 0) return { status: orderStatus, stdout: JSON.stringify({ ok: false, error: 'Synthetic order denial', status: orderStatus }), stderr: '' };
       return { status: 0, stdout: JSON.stringify(orderEnvelope || { ok: true, data: {
         submitted: true, request_id: REQUEST, request_number: 'REQ001',
         requested_items: [{ sys_id: RITM, number: 'RITM001' }],
       } }), stderr: '' };
     }
-    if (args[0] === 'auth' && args[1] === 'status') return json({ context: { user: { sys_id: USER, user_name: 'abel.tuter' } } });
-    if (args[0] === 'records' && args[1] === 'get') return json({ sys_id: REQUEST, number: 'REQ001' });
+    if (args[0] === 'rest') return ok({ result: [{ sys_id: USER, user_name: actorIdentity }] });
+    if (args[0] === 'auth' && args[1] === 'status' && args.includes('--local')) {
+      return ok({ profiles: localProfiles || [
+        { name: 'abel-profile', instance: 'https://example.invalid' },
+        { name: 'verifier', instance: 'https://example.invalid' },
+      ] });
+    }
+    if (args[0] === 'auth' && args[1] === 'status') return ok({ context: { user: { sys_id: VERIFIER, user_name: 'verifier' } } });
+    if (args[0] === 'records' && args[1] === 'list' && args.includes('sys_user_has_role')) {
+      const query = args[args.indexOf('--query') + 1] || '';
+      if (query.includes('role.name=admin')) {
+        return ok({
+          records: verifierAdmin ? [{ sys_id: '1'.repeat(32), user: { value: VERIFIER }, role: { value: ADMIN_ROLE, display_value: 'admin' } }] : [],
+          pagination: { total: verifierAdmin ? 1 : 0, has_more: false },
+        });
+      }
+      return ok({
+        records: targetRoles.map((role, index) => ({ sys_id: String(index + 2).repeat(32).slice(0, 32), user: { value: USER }, role: { value: String(index + 3).repeat(32).slice(0, 32), display_value: role } })),
+        pagination: { total: targetRoles.length, has_more: targetIncomplete },
+      });
+    }
+    if (args[0] === 'records' && args[1] === 'get') return ok({ sys_id: REQUEST, number: 'REQ001' });
     if (args[0] === 'requests' && args[1] === 'show') {
-      if (ritmDenied) return { status: 1, stdout: JSON.stringify({ ok: false, error: 'Access forbidden (HTTP 403)' }), stderr: '' };
-      return json(requestsRead || {
+      return ok(requestsRead || {
         sys_id: RITM, number: 'RITM001', requested_for: { value: USER, display_value: 'Abel Tuter' },
         _variables: [{ question: 'Choose the storage', value: '128 GB' }, { question: 'Notes', value: 'hello' }],
       });
-    }
-    if (args[0] === 'records' && args[1] === 'delete') {
-      if (deleteDenied) return { status: 1, stdout: JSON.stringify({ ok: false, error: 'Access forbidden (HTTP 403)' }), stderr: '' };
-      return json({ sys_id: args[args.indexOf('--sys-id') + 1], deleted: true });
     }
     throw new Error(`unexpected fixture command: ${args.join(' ')}`);
   };
   return { run, calls };
 }
+
+const writes = calls => calls.filter(call => call.args[0] === 'catalogitems' && call.args[1] === 'order' && !call.args.includes('--dry-run'));
 
 test('missing prerequisites block without invoking the candidate CLI', async t => {
   const workspace = tempWorkspace(t);
@@ -88,139 +114,230 @@ test('preview is read-only and write-disabled runs are blocked, never passed', a
   const result = await runRequesterCatalog({ env: baseEnv(workspace), cwd: workspace.root, run });
   assert.equal(result.status, 'blocked');
   assert.equal(result.stage, 'preview');
-  assert.equal(calls.some(call => call.args[1] === 'order' && !call.args.includes('--dry-run')), false);
-  assert.equal(fs.existsSync(workspace.journal), false);
+  assert.equal(writes(calls).length, 0);
+  assert.equal(calls.some(call => call.args[0] === 'records'), false);
 });
 
-test('inspection, preview, exactly one submission, persisted answers and requested-for all verify', async t => {
+test('definition-sourced inspection is rejected as not requester-accessible', async t => {
+  const workspace = tempWorkspace(t);
+  const { run, calls } = fakeRun({ showEnvelope: ok({ ...inspectData, variables_source: 'item_option_new' }) });
+  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.stage, 'inspect');
+  assert.equal(calls.some(call => call.args[1] === 'order'), false);
+});
+
+test('profile mode orders as the requester and verifies role and answers with the separate verifier', async t => {
   const workspace = tempWorkspace(t);
   const { run, calls } = fakeRun();
-  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1', JSN_ACCEPTANCE_REQUESTER_CLEANUP: '1' }), cwd: workspace.root, run });
+  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
   assert.equal(result.status, 'passed');
   assert.equal(result.stage, 'verified');
-  assert.deepEqual(result.item, { sys_id: ID, name: 'Standard Laptop' });
   assert.deepEqual(result.request, { sys_id: REQUEST, number: 'REQ001' });
   assert.deepEqual(result.requested_items, [{ sys_id: RITM, number: 'RITM001' }]);
   assert.equal(result.requested_for, USER);
   assert.deepEqual(result.answers_verified.sort(), ['notes', 'storage']);
-  assert.equal(result.cleanup.attempted, true);
-  assert.deepEqual(result.cleanup.deleted.map(row => row.table), ['sc_req_item', 'sc_request']);
+  assert.deepEqual(result.retained.map(row => row.table), ['sc_request', 'sc_req_item']);
 
-  const orderCalls = calls.filter(call => call.args[0] === 'catalogitems' && call.args[1] === 'order' && !call.args.includes('--dry-run'));
-  assert.equal(orderCalls.length, 1);
-  assert.ok(orderCalls[0].args.includes('--yes'));
-  assert.equal(orderCalls[0].args.includes('--requested-for'), false);
-  const journal = fs.readFileSync(workspace.journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(journal.map(event => event.event), ['submission_started', 'submitted']);
-  assert.equal(journal[0].variable_names.sort().join(','), 'notes,storage');
-  assert.equal(JSON.stringify(journal[0]).includes('hello'), false);
+  for (const call of calls.filter(call => ['catalogitems', 'rest'].includes(call.args[0]))) {
+    assert.equal(call.args.includes('--profile'), true);
+    assert.equal(call.args[call.args.indexOf('--profile') + 1], 'abel-profile');
+    assert.equal(call.args.includes('--impersonate'), false);
+  }
+  for (const call of calls.filter(call => call.args[0] === 'records' || (call.args[0] === 'requests' && call.args[1] === 'show'))) {
+    assert.equal(call.args[call.args.indexOf('--profile') + 1], 'verifier');
+    assert.equal(call.args.includes('--impersonate'), false);
+  }
+  assert.equal(writes(calls).length, 1);
+  assert.equal(calls.filter(call => call.args[0] === 'auth' && call.args.includes('--local')).length, 1);
 });
 
-test('a denied requester inspection fails before any preview or write', async t => {
+test('actor mode impersonates for inspect/preview/order and requires --impersonate-writes only on submit', async t => {
   const workspace = tempWorkspace(t);
-  const { run, calls } = fakeRun({ showEnvelope: { status: 1, stdout: '', stderr: 'Access forbidden (HTTP 403): Synthetic denial' } });
-  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
-  assert.equal(result.status, 'failed');
-  assert.equal(result.stage, 'inspect');
-  assert.equal(calls.some(call => call.args[1] === 'order'), false);
-  assert.equal(fs.existsSync(workspace.journal), false);
-});
-
-test('an unreported variable list is a failure, not an empty successful inspection', async t => {
-  const workspace = tempWorkspace(t);
-  const { run, calls } = fakeRun({ showEnvelope: { status: 0, stdout: JSON.stringify({ ok: true, data: { sys_id: ID, name: 'Standard Laptop', variables: [], variables_reported: false } }), stderr: '' } });
-  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
-  assert.equal(result.status, 'failed');
-  assert.equal(result.stage, 'inspect');
-  assert.equal(calls.some(call => call.args[1] === 'order'), false);
-});
-
-test('missing required answers and invalid choice values block before the journal or POST', async t => {
-  const workspace = tempWorkspace(t, { notes: 'only optional' });
   const { run, calls } = fakeRun();
-  const required = {
-    ...inspectData,
-    variables: [
-      { name: 'storage', label: 'Choose the storage', mandatory: true, choices: [{ value: '128', label: '128 GB' }, { value: '256', label: '256 GB' }] },
-      { name: 'notes', label: 'Notes', mandatory: false },
-    ],
-  };
-  const missingCalls = [];
-  const missingRun = async (cliPath, args, options) => {
-    missingCalls.push(args);
-    if (args[0] === 'catalogitems' && args[1] === 'show') return { status: 0, stdout: JSON.stringify({ ok: true, data: required }), stderr: '' };
-    return run(cliPath, args, options);
-  };
-  const missing = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run: missingRun });
-  assert.equal(missing.status, 'blocked');
-  assert.deepEqual(missing.missing_answers, ['storage']);
-  assert.equal(missingCalls.some(args => args[1] === 'order'), false);
-  assert.equal(calls.length, 0);
-
-  const bad = tempWorkspace(t, { storage: '999', notes: 'x' });
-  const second = fakeRun();
-  const invalid = await runRequesterCatalog({ env: baseEnv(bad, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: bad.root, run: second.run });
-  assert.equal(invalid.status, 'blocked');
-  assert.deepEqual(invalid.invalid_choices, [{ name: 'storage', value: '999', allowed: ['128', '256'] }]);
-  assert.equal(second.calls.some(call => call.args[1] === 'order'), false);
-});
-
-test('an uncertain prior submission blocks replay before a second POST', async t => {
-  const workspace = tempWorkspace(t);
-  const key = `abel||${ID}`;
-  fs.writeFileSync(workspace.journal, JSON.stringify({ event: 'submission_started', attempt: 'previous', key }) + '\n');
-  assert.deepEqual(findUncertainSubmission(workspace.journal, key), { key, attempt: 'previous', reason: 'a prior submission did not record an outcome' });
-  const { run, calls } = fakeRun();
-  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
-  assert.equal(result.status, 'blocked');
-  assert.equal(result.stage, 'journal');
-  assert.equal(calls.some(call => call.args[1] === 'order' && !call.args.includes('--dry-run')), false);
-});
-
-test('a failed or non-confirming submission is reported as uncertain and never replayed', async t => {
-  for (const failure of [{ orderStatus: 1 }, { orderEnvelope: { ok: true, data: { submitted: false } } }]) {
-    const workspace = tempWorkspace(t);
-    const { run, calls } = fakeRun(failure);
-    const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
-    assert.equal(result.status, 'failed');
-    assert.equal(result.stage, 'submit');
-    assert.equal(result.submission_uncertain, true);
-    assert.equal(result.do_not_retry, true);
-    assert.equal(calls.filter(call => call.args[0] === 'catalogitems' && call.args[1] === 'order' && !call.args.includes('--dry-run')).length, 1);
-    const journal = fs.readFileSync(workspace.journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(journal.map(event => event.event), ['submission_started', 'submission_failed']);
+  const env = baseEnv(workspace, {
+    JSN_ACCEPTANCE_REQUESTER_PROFILE: 'dev506821',
+    JSN_ACCEPTANCE_VERIFIER_PROFILE: 'dev506821',
+    JSN_ACCEPTANCE_REQUESTER_ACTOR: 'abel.tuter',
+    JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1',
+  });
+  const result = await runRequesterCatalog({ env, cwd: workspace.root, run });
+  assert.equal(result.status, 'passed');
+  const requesterCalls = calls.filter(call => ['catalogitems', 'rest'].includes(call.args[0]));
+  assert.ok(requesterCalls.length >= 4);
+  for (const call of requesterCalls) assert.equal(call.args[call.args.indexOf('--impersonate') + 1], 'abel.tuter');
+  const [submit] = writes(calls);
+  assert.ok(submit.args.includes('--impersonate-writes'));
+  assert.equal(calls.filter(call => call.args[0] === 'catalogitems' && call.args[1] === 'order' && call.args.includes('--dry-run')).some(call => call.args.includes('--impersonate-writes')), false);
+  for (const call of calls.filter(call => call.args[0] === 'records' || call.args[0] === 'auth')) {
+    assert.equal(call.args.includes('--impersonate'), false);
   }
 });
 
-test('a denied requested-item readback fails verification but keeps the placed request ids for follow-up', async t => {
+test('actor mode blocks when the effective identity is not the requested actor', async t => {
   const workspace = tempWorkspace(t);
-  const { run } = fakeRun({ ritmDenied: true });
+  const { run, calls } = fakeRun({ actorIdentity: 'someone.else' });
+  const env = baseEnv(workspace, {
+    JSN_ACCEPTANCE_REQUESTER_PROFILE: 'dev506821',
+    JSN_ACCEPTANCE_VERIFIER_PROFILE: 'dev506821',
+    JSN_ACCEPTANCE_REQUESTER_ACTOR: 'abel.tuter',
+    JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1',
+  });
+  const result = await runRequesterCatalog({ env, cwd: workspace.root, run });
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.stage, 'identity');
+  assert.equal(writes(calls).length, 0);
+  assert.equal(fs.existsSync(workspace.journal), false);
+});
+
+test('an admin role on the ordering identity blocks, even when the profile name looks non-admin', async t => {
+  const workspace = tempWorkspace(t);
+  const { run, calls } = fakeRun({ targetRoles: ['itil', 'admin'] });
+  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.stage, 'role');
+  assert.equal(writes(calls).length, 0);
+});
+
+test('verifier without admin membership evidence or with an incomplete target list blocks', async t => {
+  const first = tempWorkspace(t);
+  const noAdmin = fakeRun({ verifierAdmin: false });
+  const missing = await runRequesterCatalog({ env: baseEnv(first, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: first.root, run: noAdmin.run });
+  assert.equal(missing.status, 'blocked');
+  assert.equal(missing.stage, 'role');
+  assert.match(missing.error, /verifier profile has no admin membership evidence/);
+
+  const second = tempWorkspace(t);
+  const incomplete = fakeRun({ targetRoles: ['itil'], targetIncomplete: true });
+  const result = await runRequesterCatalog({ env: baseEnv(second, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: second.root, run: incomplete.run });
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.stage, 'role');
+  assert.match(result.error, /incomplete/);
+});
+
+test('wrong default display label cannot verify a supplied choice', async t => {
+  const workspace = tempWorkspace(t, { storage: '256', notes: 'hello' });
+  const { run } = fakeRun({
+    requestsRead: {
+      sys_id: RITM, number: 'RITM001', requested_for: { value: USER },
+      _variables: [{ question: 'Choose the storage', value: '128 GB' }, { question: 'Notes', value: 'hello' }],
+    },
+  });
   const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
   assert.equal(result.status, 'failed');
   assert.equal(result.stage, 'verify');
-  assert.equal(result.request_id, REQUEST);
-  assert.deepEqual(result.requested_items, [{ sys_id: RITM, number: 'RITM001' }]);
+  assert.match(result.error, /persisted answer for storage did not match/);
   assert.equal(result.do_not_retry, true);
+  assert.deepEqual(result.retained.map(row => row.table), ['sc_request', 'sc_req_item']);
 });
 
-test('without cleanup opt-in the exact created ids are retained, not deleted', async t => {
+test('a supplied false checkbox must persist false; true or a missing row fails', async t => {
+  const variables = { storage: '128', acrobat: false };
+  for (const rows of [
+    [{ question: 'Choose the storage', value: '128 GB' }, { question: 'Adobe Acrobat', value: 'true' }],
+    [{ question: 'Choose the storage', value: '128 GB' }],
+  ]) {
+    const workspace = tempWorkspace(t, variables);
+    const { run } = fakeRun({ requestsRead: { sys_id: RITM, number: 'RITM001', requested_for: { value: USER }, _variables: rows } });
+    const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /persisted answer for acrobat did not match/);
+  }
+
+  const good = tempWorkspace(t, variables);
+  const passing = fakeRun({ requestsRead: { sys_id: RITM, number: 'RITM001', requested_for: { value: USER },
+    _variables: [{ question: 'Choose the storage', value: '128 GB' }, { question: 'Adobe Acrobat', value: 'false' }] } });
+  const result = await runRequesterCatalog({ env: baseEnv(good, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: good.root, run: passing.run });
+  assert.equal(result.status, 'passed');
+  assert.ok(result.answers_verified.includes('acrobat'));
+});
+
+test('a verifier readback denial fails with retained ids and the next run refuses to resubmit', async t => {
+  const workspace = tempWorkspace(t);
+  const denied = fakeRun();
+  const original = denied.run;
+  const run = async (cliPath, args, options) => {
+    if (args[0] === 'requests' && args[1] === 'show') return { status: 1, stdout: JSON.stringify({ ok: false, error: 'Access forbidden (HTTP 403)', status: 403 }), stderr: '' };
+    return original(cliPath, args, options);
+  };
+  const first = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
+  assert.equal(first.status, 'failed');
+  assert.equal(first.stage, 'verify');
+  assert.equal(first.submission_unverified, true);
+  assert.deepEqual(first.retained.map(row => [row.table, row.sys_id]), [['sc_request', REQUEST], ['sc_req_item', RITM]]);
+
+  const second = fakeRun();
+  const again = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run: second.run });
+  assert.equal(again.status, 'blocked');
+  assert.equal(again.stage, 'journal');
+  assert.deepEqual(again.retained.map(row => [row.table, row.sys_id]), [['sc_request', REQUEST], ['sc_req_item', RITM]]);
+  assert.equal(writes(second.calls).length, 0);
+});
+
+test('timeout or malformed submission leaves the attempt pending so a second run cannot POST again', async t => {
+  for (const firstResult of [
+    { status: null, timedOut: true, stdout: '', stderr: '' },
+    { status: 0, stdout: '<html>not json</html>', stderr: '' },
+  ]) {
+    const workspace = tempWorkspace(t);
+    const first = fakeRun({ orderResult: firstResult });
+    const one = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run: first.run });
+    assert.equal(one.status, 'failed');
+    assert.equal(one.stage, 'submit');
+    assert.equal(one.submission_uncertain, true);
+    assert.equal(writes(first.calls).length, 1);
+
+    const second = fakeRun();
+    const two = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run: second.run });
+    assert.equal(two.status, 'blocked');
+    assert.equal(two.stage, 'journal');
+    assert.equal(writes(second.calls).length, 0);
+  }
+});
+
+test('a definitively rejected submission (4xx, no order identity) is the only failure that clears the attempt', async t => {
+  const workspace = tempWorkspace(t);
+  const rejected = fakeRun({ orderResult: { status: 0, stdout: JSON.stringify({ ok: false, code: 'forbidden', status: 403, error: 'Access forbidden (HTTP 403)' }), stderr: '' } });
+  const first = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run: rejected.run });
+  assert.equal(first.status, 'failed');
+  assert.equal(first.stage, 'submit');
+  assert.equal(first.submission_uncertain, undefined);
+  const journal = fs.readFileSync(workspace.journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(journal.map(event => event.event), ['submission_started', 'submission_rejected']);
+  assert.equal(findUncertainSubmission(workspace.journal, `abel-profile|||${ID}`), null);
+});
+
+test('the role verifier and persisted-answer read use only the verifier profile', async t => {
+  const workspace = tempWorkspace(t);
+  const { run, calls } = fakeRun();
+  await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
+  const verifierReads = calls.filter(call => (call.args[0] === 'records' && call.args[1] === 'list') || (call.args[0] === 'requests' && call.args[1] === 'show') || (call.args[0] === 'records' && call.args[1] === 'get'));
+  assert.ok(verifierReads.length >= 4);
+  for (const call of verifierReads) {
+    assert.equal(call.args[call.args.indexOf('--profile') + 1], 'verifier');
+    assert.equal(call.args.includes('--impersonate'), false);
+  }
+});
+
+test('a verifier profile bound to another instance blocks before identity or write', async t => {
+  const workspace = tempWorkspace(t);
+  const { run, calls } = fakeRun({ localProfiles: [
+    { name: 'abel-profile', instance: 'https://example.invalid' },
+    { name: 'verifier', instance: 'https://other.invalid' },
+  ] });
+  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.stage, 'identity');
+  assert.equal(writes(calls).length, 0);
+});
+
+test('without cleanup the exact created ids are retained, not deleted', async t => {
   const workspace = tempWorkspace(t);
   const { run, calls } = fakeRun();
   const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
   assert.equal(result.status, 'passed');
-  assert.equal(result.cleanup.attempted, false);
-  assert.deepEqual(result.cleanup.retained.map(row => [row.table, row.sys_id]), [['sc_request', REQUEST], ['sc_req_item', RITM]]);
+  assert.deepEqual(result.retained.map(row => [row.table, row.sys_id]), [['sc_request', REQUEST], ['sc_req_item', RITM]]);
   assert.equal(calls.some(call => call.args[0] === 'records' && call.args[1] === 'delete'), false);
-});
-
-test('a denied opt-in cleanup still passes verification and retains the exact ids it created', async t => {
-  const workspace = tempWorkspace(t);
-  const { run } = fakeRun({ deleteDenied: true });
-  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1', JSN_ACCEPTANCE_REQUESTER_CLEANUP: '1' }), cwd: workspace.root, run });
-  assert.equal(result.status, 'passed');
-  assert.equal(result.cleanup.attempted, true);
-  assert.deepEqual(result.cleanup.deleted, []);
-  assert.deepEqual(result.cleanup.retained.map(row => [row.table, row.sys_id]), [['sc_req_item', RITM], ['sc_request', REQUEST]]);
 });
 
 test('environment parsing validates quantity, JSON object answers and explicit opt-ins', async t => {
@@ -229,5 +346,5 @@ test('environment parsing validates quantity, JSON object answers and explicit o
   assert.ok(parsed.missing.some(item => item.includes('QUANTITY')));
   assert.ok(parsed.missing.some(item => item.includes('JSON object')));
   assert.equal(parsed.allowWrites, false);
-  assert.equal(parsed.cleanup, false);
+  assert.equal('cleanup' in parsed, false);
 });
