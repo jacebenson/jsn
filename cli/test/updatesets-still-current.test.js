@@ -46,7 +46,7 @@ it('complete says when the completed set is still the current selection', async 
   const f = fixture({ current: SET });
   await complete(f);
   assert.equal(f.output().data.state, 'complete');
-  assert.equal(f.output().data.note, '"Feature" is complete but still your current update set, and changes made now are not tracked in it. Select the set to work in next, such as the set that was current before (create and set reported it as previous_update_set): jsn updatesets set "<name>".');
+  assert.equal(f.output().data.note, '"Feature" is complete but still your current update set, and changes made now are not tracked in it. Select the set to work in next, or put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.');
   assert.ok(f.output().summary.endsWith(f.output().data.note));
   // The check after the write only reads.
   assert.deepEqual(f.calls.filter(call => call.picker), [{ picker: 'updateset', method: 'GET' }]);
@@ -69,10 +69,16 @@ it('export says when the set is still In progress and still current', async () =
     await f.run('export <name>', { name: 'Feature', out: path.join(dir, 'feature.xml') });
     assert.equal(fs.readFileSync(path.join(dir, 'feature.xml'), 'utf8'), XML);
     assert.equal(f.output().data.note, '"Feature" is still In progress, so changes captured after this export are not in it. Complete it when the work is done: jsn updatesets complete "Feature" --notes "<what it delivers>". '
-      + '"Feature" is also still your current update set, so what you change next is captured in it. When the work is done, select the set that was current before (create and set reported it as previous_update_set): jsn updatesets set "<name>".');
+      + '"Feature" is also still your current update set, so what you change next is captured in it. When the work is done, put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.');
     assert.ok(f.output().summary.endsWith(f.output().data.note));
     assert.equal(f.calls.some(call => call.update || call.method === 'PUT'), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('export of a complete set that is still selected says changes are no longer tracked in it', async () => {
+  const f = fixture({ current: SET, state: 'complete' });
+  await f.run('export <name>', { name: 'Feature', json: true });
+  assert.equal(f.output().data.note, '"Feature" is complete but still your current update set, and changes made now are not tracked in it. Select the set to work in next, or put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.');
 });
 
 it('export adds no note for a complete set that is not current', async () => {
