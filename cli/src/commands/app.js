@@ -521,7 +521,8 @@ export function appCmd(wrap) {
             + 'built XML is promoted with "jsn updatesets import", "preview" and "commit"; "jsn app deploy"\n'
             + 'installs only the package backend and refuses this project.\n'
             + 'Script columns are lifted into code/; sys_update_name and sys_scope are rebuilt by the build,\n'
-            + 'so they are not carried over.\n'
+            + 'so they are not carried over. A column built with no max_length gets the length the SDK\n'
+            + 'uses for its type (40 for most, 32 for a reference); left empty, preview reads it as -1.\n'
             + 'Example: jsn app convert ./my-fluent-app --out ./my-jsn-app'),
         handler: wrap(async (argv, app) => {
           const source = path.resolve(argv.dir ?? '.');

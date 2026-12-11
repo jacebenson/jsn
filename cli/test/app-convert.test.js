@@ -24,6 +24,7 @@ import { cliEnv } from './support/app-project-fixtures.js';
 const CLI = path.resolve('bin/jsn.js');
 const FIXTURE = path.resolve('test/fixtures/fluent-build');
 const EDGE_FIXTURE = path.resolve('test/fixtures/fluent-build-edge');
+const TABLE_FIXTURE = path.resolve('test/fixtures/fluent-build-table');
 const APP_SYS_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const INCLUDE_SYS_ID = '2067e4026f5f4766af30f627091c1540';
 const EDGE_INCLUDE_SYS_ID = 'f'.repeat(32);
@@ -291,6 +292,31 @@ test('the converted project builds without an instance', (t) => {
   const xml = fs.readFileSync(path.join(out, 'build.xml'), 'utf8');
   assert.match(xml, /x_snc_probe\.ProbeUtils/);
   assert.match(xml, /x_snc_probe\.probe\.enabled/);
+});
+
+test('a column the build leaves without a length gets the length the SDK uses for its type', (t) => {
+  // `now-sdk build` (4.11.2) writes an empty <max_length/> for a column whose
+  // source names no maxLength. A retrieved set with no length previews each
+  // column the instance already has as "Invalid new length (-1)".
+  const project = fluentProjectFrom(t, TABLE_FIXTURE, 'table');
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const artifact = path.join(out, 'build.xml');
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', artifact], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const lengths = {};
+  for (const [, payload] of fs.readFileSync(artifact, 'utf8').matchAll(/<payload>([\s\S]*?)<\/payload>/g)) {
+    const text = payload.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+    const column = /<sys_dictionary [^>]*element="([^"]*)"/.exec(text);
+    if (column) lengths[column[1] || '(table)'] = /<max_length>([^<]*)<\/max_length>/.exec(text)?.[1] ?? null;
+  }
+  // The lengths dev485581 holds for these columns after an SDK install; a
+  // declared maxLength is kept, and the table's own row gets none.
+  assert.deepEqual(lengths, { '(table)': null, key_number: '40', borrower: '32', loaned_on: '40', note: '100' });
 });
 
 test('bare-attribute normalization leaves CDATA and quoted values untouched', () => {

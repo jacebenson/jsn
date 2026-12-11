@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<record_update table="sys_documentation">
+  <sys_documentation action="INSERT_OR_UPDATE" apply_defaults="true">
+    <sys_id>2d7d35b7ec594800a507c7a34cd7bbaa</sys_id>
+    <sys_scope display_value="x_snc_loans">b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>
+    <sys_update_name>sys_documentation_x_snc_loans_loan_borrower_en</sys_update_name>
+    <element>borrower</element>
+    <help/>
+    <hint/>
+    <label>Borrower</label>
+    <language>en</language>
+    <name>x_snc_loans_loan</name>
+    <plural>Borrowers</plural>
+    <url/>
+    <url_target/>
+  </sys_documentation>
+</record_update>

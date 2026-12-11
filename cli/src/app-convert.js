@@ -39,6 +39,25 @@ export const NON_RECORD_TABLES = Object.freeze(['sys_update_xml', 'sys_remote_up
 
 const SYS_ID = /^[a-f0-9]{32}$/;
 
+/**
+ * The length the SDK gives a column whose source names no maxLength, by type.
+ *
+ * `now-sdk build` writes such a column with an empty `<max_length/>`, and its
+ * install lets the instance fill in the length. A retrieved update set has no
+ * such step: preview reads the missing length as -1 and stops on every column
+ * the instance already holds ("Length change not allowed. Invalid new length
+ * (-1)"). This is the SDK's own table (`getDefaultMaxLength` in
+ * @servicenow/sdk-build-plugins, which its flow plugin uses for the same gap);
+ * any other type gets 40.
+ */
+export const SDK_DEFAULT_MAX_LENGTH = Object.freeze({
+  conditions: 4000, glide_list: 4000, json: 4000, name_values: 4000, multi_two_lines: 4000, slushbucket: 4000,
+  template_value: 65000, script: 8000, html: 65536, decimal: 20, float: 15, glide_duration: 20, glide_time: 8,
+  domain_id: 32, document_id: 32, reference: 32, GUID: 32, table_name: 80, field_name: 80,
+  string_full_utf8: 255, domain_path: 255, user_roles: 255, password2: 255, email: 255,
+  url: 1024, records: 1024, field_list: 1024, approval_rules: 1024,
+});
+
 /** The project's `now.config.json`: scope, scope sys_id and display name. */
 export function readFluentConfig(dir) {
   const file = path.join(dir, CONFIG_FILE);
@@ -437,6 +456,10 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
       if (typeof value !== 'string' || value === '') continue;
       if (SCRIPT_ELEMENTS.includes(element)) code[element] = value;
       else fields[element] = value;
+    }
+    // A column, not the table's own row, that the build left without a length.
+    if (record.table === 'sys_dictionary' && fields.element && fields.internal_type !== 'collection' && !fields.max_length) {
+      fields.max_length = String(SDK_DEFAULT_MAX_LENGTH[fields.internal_type] ?? 40);
     }
     converted.push({
       sys_id: record.sys_id,
