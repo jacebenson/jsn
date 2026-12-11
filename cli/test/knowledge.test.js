@@ -90,6 +90,22 @@ test('article display converts common HTML tags and entities to readable Markdow
   assert.match(out, /---/);
 });
 
+test('missing sn_km_api error links to App Manager on the target instance and explains no table fallback', async () => {
+  const f = fixture(null);
+  f.app.sdk.request = async (...args) => {
+    f.calls.push(args);
+    throw Object.assign(new Error('Requested URI does not represent any resource'), { status: 400 });
+  };
+  await assert.rejects(f.run('search', { text: 'vpn' }), error => {
+    assert.match(error.message, /sn_km_api/);
+    assert.match(error.hint, /https:\/\/example\.invalid\/now\/app-manager\/home\/app\/id\/19d067c3b7160010dc250bedce11a9f0\//);
+    assert.match(error.hint, /access checks/i);
+    assert.match(error.hint, /jsn records list --table kb_knowledge/);
+    return true;
+  });
+  assert.equal(f.calls.length, 1);
+});
+
 test('knowledge is discoverable to basic users with search/show and the kb alias', () => {
   const registry = buildCLI([]).commandRegistry();
   const config = { activeProfile: 'work', profiles: { work: { username: 'u', instance_url: 'https://example.invalid', command_audience: { mode: 'basic', username: 'u', instance_url: 'https://example.invalid' } } } };
