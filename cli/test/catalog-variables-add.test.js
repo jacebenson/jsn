@@ -9,7 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addCatalogVariable, formatCatalogVariableAdd } from '../src/catalog-variables.js';
-import { resolveItemOptionType } from '../src/helpers.js';
 import { catalogCmd } from '../src/commands/catalog.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { operationOf } from '../src/capabilities.js';
@@ -116,7 +115,14 @@ test('boolean adds a check box, and yes_no still adds the Yes/No select box', as
     assert.equal(sdk.writes[0].body.type, code, type);
     assert.equal(data.variable.friendly_type, code === '7' ? 'check_box' : 'yes_no', type);
   }
-  assert.deepEqual(['boolean', 'BOOLEAN', 'checkbox', 'yesno', 'yes/no'].map(resolveItemOptionType), [7, 7, 7, 1, 1]);
+});
+
+test('catalogitems create --variable makes a boolean a check box and keeps yes_no a Yes/No select box', async () => {
+  const create = findCommand(catalogCmd(wrapHandler), 'create');
+  const sdk = fixtureSdk();
+  const app = makeApp({ sdk });
+  await create.handler({ app, name: 'Parking permit', variable: ['parking:boolean:Parking', 'agree:yes_no:I agree'], _: ['catalogitems', 'create'] }, app);
+  assert.deepEqual(sdk.writes.filter(w => w.table === 'item_option_new').map(w => [w.body.name, w.body.type]), [['parking', 7], ['agree', 1]]);
 });
 
 test('every refusal comes before the first write, and a bad spec makes no request at all', async () => {
