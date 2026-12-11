@@ -243,7 +243,8 @@ async function verifyOrder({ readCall, input, order, inspection }) {
     for (const [name, values] of expected) {
       const def = definitions.get(name);
       const label = def?.label || name;
-      const normal = new Set([...values].map(value => value.toLowerCase()));
+      const normal = typeof input.variables[name] === 'boolean'
+        ? new Set([...values].map(value => value.toLowerCase())) : new Set();
       const match = rows.find(row => row.question === label && (values.has(row.value) || normal.has(row.value.toLowerCase())));
       if (match) verified.push(name);
       else return { error: `persisted answer for ${name} did not match ${[...values].join('/')}`, request_id: requestId, requested_items: requested };

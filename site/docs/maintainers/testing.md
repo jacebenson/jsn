@@ -565,7 +565,9 @@ node .github/scripts/acceptance/requester-catalog.mjs
 
 With an admin coordinator profile, set
 `JSN_ACCEPTANCE_REQUESTER_ACTOR=abel.tuter`; inspect/preview/order add
-`--impersonate abel.tuter`, and only the submit adds `--impersonate-writes`.
+`--impersonate abel.tuter`. Submission and the fixed read-only identity REST
+GET also add `--impersonate-writes`, because jsn guards raw REST as a mutation
+surface regardless of HTTP method; item inspection and preview do not.
 The harness reads the effective current user over REST before any write and
 blocks if it is not the actor. The separately authenticated profile path needs
 no actor and keeps the requester profile for ordering.

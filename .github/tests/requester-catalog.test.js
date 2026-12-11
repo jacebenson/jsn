@@ -352,6 +352,18 @@ test('without cleanup the exact created ids are retained, not deleted', async t 
   assert.equal(calls.some(call => call.args[0] === 'records' && call.args[1] === 'delete'), false);
 });
 
+test('persisted free-text answers must match case exactly', async t => {
+  const workspace = tempWorkspace(t, { storage: '128', notes: 'ExactCase' });
+  const { run } = fakeRun({ requestsRead: {
+    sys_id: RITM, number: 'RITM001', requested_for: { value: USER },
+    _variables: [{ question: 'Choose the storage', value: '128 GB' }, { question: 'Notes', value: 'exactcase' }],
+  } });
+  const result = await runRequesterCatalog({ env: baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES: '1' }), cwd: workspace.root, run });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.stage, 'verify');
+  assert.match(result.error, /persisted answer for notes did not match/);
+});
+
 test('environment parsing validates quantity, JSON object answers and explicit opt-ins', async t => {
   const workspace = tempWorkspace(t, ['not', 'an', 'object']);
   const parsed = readEnvironment(baseEnv(workspace, { JSN_ACCEPTANCE_REQUESTER_QUANTITY: '0' }), { cwd: workspace.root });
