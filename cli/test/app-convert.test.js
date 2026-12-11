@@ -264,6 +264,38 @@ test('a record the build deletes converts to a tombstone and builds as a DELETE,
   assert.doesNotMatch(xml, /sys_app_module action="INSERT_OR_UPDATE"/);
 });
 
+test('a tombstone the build no longer deletes is refused on re-run, and --force removes it', (t) => {
+  // A record deleted in one build and back (same sys_id) in the next: the old tombstone and the
+  // new live file would both claim it, and the project would no longer build.
+  const project = fluentProject(t, 'revived');
+  const include = fs.readdirSync(path.join(project, 'dist', 'app', 'update'))
+    .find(name => name.includes(INCLUDE_SYS_ID));
+  const live = fs.readFileSync(path.join(project, 'dist', 'app', 'update', include), 'utf8');
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include),
+    '<?xml version="1.0"?><record_update table="sys_script_include">'
+    + `<sys_script_include action="DELETE"><sys_id>${INCLUDE_SYS_ID}</sys_id></sys_script_include></record_update>`);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  assert.equal(convert(t, [project, '--out', out]).status, 0);
+  const tombstone = path.join(out, 'records', 'sys_script_include', `${INCLUDE_SYS_ID}.deleted.json`);
+  assert.ok(fs.existsSync(tombstone));
+
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include), live);
+  const before = fs.readdirSync(path.join(out, 'records', 'sys_script_include')).sort();
+  const refused = convert(t, [project, '--out', out]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stdout + refused.stderr, new RegExp(`${INCLUDE_SYS_ID}\\.deleted\\.json`));
+  assert.deepEqual(fs.readdirSync(path.join(out, 'records', 'sys_script_include')).sort(), before, 'nothing written');
+
+  const forced = convert(t, [project, '--out', out, '--force']);
+  assert.equal(forced.status, 0, forced.stderr || forced.stdout);
+  assert.ok(!fs.existsSync(tombstone));
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', path.join(out, 'build.xml')], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+});
+
 test('two files for one record are refused rather than one silently winning', (t) => {
   const root = tempDir(t, 'duplicate');
   const project = path.join(root, 'fluent-app');

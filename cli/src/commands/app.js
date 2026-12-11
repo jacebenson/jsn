@@ -556,7 +556,19 @@ export function appCmd(wrap) {
             plan.files.set(tombstone.file,
               `${JSON.stringify({ sys_id: tombstone.sys_id, table: tombstone.table, deleted: true }, null, 2)}\n`);
           }
+          // A tombstone already in the project that this build no longer deletes (the record is
+          // back, or gone from the build) is a local change like any other file the plan lacks.
+          // It is checked here because the planner never lists tombstones as extra files.
+          const stale = [...readProjectTombstones(out).entries()]
+            .filter(([key]) => !tombstones.has(key)).map(([, tombstone]) => tombstone.file);
+          if (stale.length && argv.force !== true) {
+            throw errUsageHint(`${out} holds ${stale.length} tombstone(s) this build no longer deletes: `
+              + `${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ', ...' : ''}. Nothing was written.`,
+            'Re-run with --force to remove them with the rest of the conversion, or delete them yourself.');
+          }
+          if (!dryRun) for (const file of stale) fs.rmSync(path.join(out, file));
           const applied = applyProjectPlan(out, plan, { force: argv.force === true, dryRun });
+          applied.removed.push(...stale);
           const codeFiles = [...plan.files.keys()].filter(location => location.startsWith('code/')).length;
           const byTable = {};
           for (const record of conversion.records) byTable[record.table] = (byTable[record.table] ?? 0) + 1;
