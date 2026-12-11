@@ -10,6 +10,9 @@ const OPERATIONS = ['read', 'write', 'delete'];
 const ACL_RESULTS = ['passed', 'blocked', 'skipped', 'undefined'];
 const MARK = 'JSN_ACCESS_CHECK:';
 const RULE_LIMIT = 50;
+// The Access Analyzer application's own id, from its ServiceNow Store listing
+// (source_app_id for scope sn_access_analyzer); the same id App Manager uses.
+const ANALYZER_APP_ID = '21d5e77677171110638cfe21fe5a993c';
 const malformed = () => new AppError(CodeAPI, 'The access evaluation returned no readable result.');
 
 export function parseCheckOptions({ user, table, record, operations = 'read,write,delete' }) {
@@ -86,6 +89,11 @@ export async function resolveAnalyzedUser(sdk, options, verb) {
   return findUser(sdk, `${isSysId(options.user) ? 'sys_id' : 'user_name'}=${options.user}`, options.user);
 }
 
+export function analyzerAppManagerUrl(sdk) {
+  const base = String(sdk?.baseURL || '').replace(/\/+$/, '');
+  return base ? `${base}/now/app-manager/home/app/id/${ANALYZER_APP_ID}/` : '';
+}
+
 export function missingAnalyzerFallbackCommands(user, table) {
   const who = user || '<user>';
   const tbl = table || '<table>';
@@ -110,10 +118,11 @@ export async function checkAccess(sdk, input, { asUser }) {
   if (out.missing === 'table') throw errNotFound('table', table);
   if (out.missing === 'record') throw errNotFound(`${table} record`, record);
   if (out.missing === 'analyzer') {
+    const appManagerUrl = analyzerAppManagerUrl(sdk);
     throw errNotFoundHint(
       'Access Analyzer API',
       'sn_access_analyzer.CrossScopeGetDebugLogsAPI',
-      `Install the Access Analyzer application (sn_access_analyzer) on the instance. Without it, inspect access manually with:\n${missingAnalyzerFallbackCommands(user.user_name || options.user, table)}`,
+      `Install or enable the Access Analyzer application (sn_access_analyzer)${appManagerUrl ? ` in App Manager: ${appManagerUrl}` : ' on the instance'}. Without it, inspect access manually with:\n${missingAnalyzerFallbackCommands(user.user_name || options.user, table)}`,
     );
   }
   if (out.error !== 0) throw new AppError(CodeAPI, `Access Analyzer could not evaluate access: ${out.errorMessage || 'no reason given'}.`);
