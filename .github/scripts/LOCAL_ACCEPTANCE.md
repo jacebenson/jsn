@@ -125,8 +125,8 @@ node .github/scripts/acceptance/requester-approvals.mjs \
 
 `--verifier-profile` is read-only role proof: it must itself hold `admin`, and it
 must be able to read the actor's complete `sys_user_has_role` list. The harness
-blocks when admin absence is unknown, incomplete or denied. Without a verifier it
-tries the actor session; an incomplete role list blocks. Both profiles must report
+blocks when admin absence is unknown, incomplete or denied. A verifier is required
+because an empty actor-side role list can be ACL-filtered. Both profiles must report
 the same instance origin (and match `--target` when supplied). `--output` must be a
 fresh directory outside the repository; an existing journal is never retried.
 Each approval must be Requested and assigned to the actor. The harness journals the

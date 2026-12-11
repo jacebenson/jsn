@@ -28,7 +28,7 @@ function fixture({ identity = { sys_id: ABEL, user_name: 'abel.tuter' }, verifie
       const query = args[args.indexOf('--query') + 1] || '';
       if (query.includes('role.name=admin')) {
         const proof = overrides.profile === 'verifier' ? verifierIsAdmin : false;
-        return { exitCode: 0, json: { ok: true, data: { records: proof ? [{ sys_id: 'd'.repeat(32), role: { display_value: 'admin', value: 'admin' } }] : [], pagination: { total: proof ? 1 : 0, hasMore: false } } } };
+        return { exitCode: 0, json: { ok: true, data: { records: proof ? [{ sys_id: 'd'.repeat(32), user: { value: verifier.sys_id }, role: { display_value: 'admin', value: 'f'.repeat(32) } }] : [], pagination: { total: proof ? 1 : 0, hasMore: false } } } };
       }
       return { exitCode: 0, json: { ok: true, data: { records: actorRoles, pagination: { total: actorRoles.length, hasMore: false } } } };
     }
@@ -52,7 +52,7 @@ function fixture({ identity = { sys_id: ABEL, user_name: 'abel.tuter' }, verifie
   return { calls, command, journalAtDecision: () => journalAtDecision };
 }
 
-const baseOptions = (overrides = {}) => ({ profile: 'pdi', impersonate: '', verifierProfile: '', actor: 'abel.tuter', target: '', output: tempOutput(), approve: APPROVAL, reject: '', confirmWrites: true, ...overrides });
+const baseOptions = (overrides = {}) => ({ profile: 'pdi', impersonate: '', verifierProfile: 'verifier', actor: 'abel.tuter', target: '', output: tempOutput(), approve: APPROVAL, reject: '', confirmWrites: true, ...overrides });
 
 test('parseArgs requires profile/actor/raw IDs/out-of-repo output and accepts impersonation plus verifier', () => {
   const output = tempOutput();
@@ -85,6 +85,22 @@ test('a verifier proves admin and attests the actor role list is non-admin', asy
   const report = await runRequesterApprovals({ options: baseOptions({ impersonate: 'abel.tuter', verifierProfile: 'verifier' }), command: f.command });
   assert.equal(report.status, 'passed');
   assert.ok(f.calls.some(call => call.args[0] === 'records' && call.args.some(arg => String(arg).includes('role.name=admin')) && call.overrides.profile === 'verifier'));
+  const identityRead = f.calls.find(call => call.args[0] === 'rest' && call.overrides.profile !== 'verifier');
+  assert.ok(identityRead.args.includes('--impersonate-writes'));
+  assert.equal(identityRead.args[identityRead.args.indexOf('--method') + 1], 'GET');
+  assert.ok(f.calls.find(call => call.args[1] === 'approve').args.includes('--impersonate-writes'));
+  for (const call of f.calls.filter(call => call.args[0] === 'records')) {
+    assert.equal(call.args[call.args.indexOf('--display-values') + 1], 'both');
+  }
+});
+
+test('role proof requires a verifier and does not confuse scoped admin roles with full admin', async () => {
+  const missing = fixture();
+  await assert.rejects(runRequesterApprovals({ options: baseOptions({ verifierProfile: '' }), command: missing.command }), /verifier-profile/);
+  assert.equal(missing.calls.some(call => call.args[1] === 'approve'), false);
+  const scoped = fixture({ actorRoles: [{ role: { display_value: 'catalog_admin' } }] });
+  const report = await runRequesterApprovals({ options: baseOptions(), command: scoped.command });
+  assert.equal(report.status, 'passed');
 });
 
 test('an admin actor role blocks even with a non-admin-sounding user name', async () => {

@@ -3,7 +3,8 @@
 // This is deliberately separate from the pinned acceptance producer: the
 // producer must stay byte-identical, and this workflow mutates one approval
 // that the operator already seeded for the named non-admin actor. It never
-// creates or deletes fixtures, never impersonates, and never decides as admin.
+// creates or deletes fixtures and never decides as admin; isolated impersonation
+// is explicitly selected by the operator.
 //
 // Usage:
 //   node .github/scripts/acceptance/requester-approvals.mjs \
@@ -122,7 +123,8 @@ async function runOne({ action, approvalId, options, command, journal, identity,
   if (!decisionCommand(record.commands?.[action], action, approvalId, options)) throw new Blocked(`${action}: list did not expose a profile/actor-pinned decision command`);
 
   journalAppend(journal, { event: 'prepared', action, approval_id: approvalId, actor: identity.user_name, at: now() });
-  const decided = success(command(['approvals', action, approvalId, '--force', '--json']), `${action} decision`);
+  const decided = success(command(['approvals', action, approvalId, '--force',
+    ...(options.impersonate ? ['--impersonate-writes'] : []), '--json']), `${action} decision`);
   const decidedState = typeof decided?.state === 'string' ? decided.state : decided?.state?.value;
   if (decidedState !== expected) throw new Blocked(`${action}: candidate output did not report ${expected}`);
 
@@ -148,7 +150,9 @@ async function instanceOrigin(command, options, overrides, label) {
 }
 
 async function sessionIdentity(command, options, overrides, label) {
-  const data = success(command(['rest', '/api/now/ui/user/current_user', '--json'], overrides), `${label} identity`);
+  const impersonate = overrides.impersonate ?? options.impersonate;
+  const data = success(command(['rest', '/api/now/ui/user/current_user', '--method', 'GET',
+    ...(impersonate ? ['--impersonate-writes'] : []), '--json'], overrides), `${label} identity`);
   const identity = { sys_id: data?.result?.user_sys_id, user_name: data?.result?.user_name };
   if (!SYS_ID.test(identity.sys_id || '') || !identity.user_name) throw new Blocked(`${label}: candidate could not resolve the session user`);
   return identity;
@@ -158,7 +162,7 @@ function roleRows(result, label) {
   if (!result || !Array.isArray(result.records) || !result.pagination || typeof result.pagination.total !== 'number' || typeof result.pagination.hasMore !== 'boolean') {
     throw new Blocked(`${label}: role visibility is incomplete or unverifiable`);
   }
-  if (result.pagination.hasMore || result.pagination.total > result.records.length) throw new Blocked(`${label}: role list is incomplete`);
+  if (result.pagination.hasMore || result.pagination.total !== result.records.length) throw new Blocked(`${label}: role list is incomplete`);
   return result.records;
 }
 
@@ -167,21 +171,25 @@ async function proveNonAdmin({ command, options, identity }) {
     ? { profile: options.verifierProfile, impersonate: '', identity: await sessionIdentity(command, options, { profile: options.verifierProfile, impersonate: '' }, 'verifier') }
     : { profile: options.profile, impersonate: options.impersonate, identity };
   if (options.verifierProfile) {
-    const proof = success(command(['records', 'list', '--table', 'sys_user_has_role', '--query', `user=${verifier.identity.sys_id}^role.name=admin`, '--columns', 'sys_id', '--limit', '1', '--json'], { profile: verifier.profile, impersonate: '' }), 'verifier admin proof');
-    if (!Array.isArray(proof.records) || proof.records.length === 0) throw new Blocked('verifier: the verifier profile does not hold the admin role; actor role visibility cannot be attested');
+    const proof = success(command(['records', 'list', '--table', 'sys_user_has_role', '--query', `user=${verifier.identity.sys_id}^role.name=admin`, '--columns', 'sys_id,user,role', '--display-values', 'both', '--limit', '200', '--json'], { profile: verifier.profile, impersonate: '' }), 'verifier admin proof');
+    const adminRows = roleRows(proof, 'verifier admin proof');
+    if (!adminRows.some(row => (row.user?.value ?? row.user) === verifier.identity.sys_id && (row.role?.display_value ?? row.role) === 'admin')) {
+      throw new Blocked('verifier: the verifier profile does not hold the admin role; actor role visibility cannot be attested');
+    }
   }
-  const roles = success(command(['records', 'list', '--table', 'sys_user_has_role', '--query', `user=${identity.sys_id}`, '--columns', 'sys_id,role', '--limit', '100', '--json'], { profile: verifier.profile, impersonate: verifier.impersonate }), 'actor roles');
+  const roles = success(command(['records', 'list', '--table', 'sys_user_has_role', '--query', `user=${identity.sys_id}`, '--columns', 'sys_id,user,role', '--display-values', 'both', '--limit', '100', '--json'], { profile: verifier.profile, impersonate: verifier.impersonate }), 'actor roles');
   const rows = roleRows(roles, 'actor roles');
   for (const row of rows) {
     const label = String(row?.role?.display_value ?? row?.role?.value ?? row?.role ?? '').toLowerCase();
     if (!label) throw new Blocked('actor roles: a role row is unreadable; admin absence is unverifiable');
-    if (label === 'admin' || label.includes('admin')) throw new Blocked(`identity: actor ${identity.user_name} holds the admin role`);
+    if (label === 'admin') throw new Blocked(`identity: actor ${identity.user_name} holds the admin role`);
   }
   return rows.length;
 }
 
 export async function runRequesterApprovals({ options, command = defaultCommand(options), now = () => new Date().toISOString() }) {
   if (!options.confirmWrites) throw new Blocked('writes: pass --confirm-writes only after the actor and seeded approval IDs are approved');
+  if (!options.verifierProfile) throw new Blocked('roles: pass --verifier-profile to attest complete actor role visibility');
   fs.mkdirSync(options.output, { recursive: true, mode: 0o700 });
   const journal = path.join(options.output, 'requester-approvals-journal.jsonl');
   const reportFile = path.join(options.output, 'requester-approvals-report.json');
