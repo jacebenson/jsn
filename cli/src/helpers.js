@@ -320,14 +320,16 @@ const SYS_ID = /^[0-9a-f]{32}$/i;
 
 // The platform resolves a reference sent as one of the target's own values (a user name, an email, a number) to
 // that record's sys_id, which matches neither the value sent nor the display value. One read of the referenced
-// record by the stored sys_id says whether the value sent names it; a failed read leaves the field reported.
+// record by the stored sys_id says whether the value sent names it. System columns are left out, since
+// sys_created_by holds a user name on any record; a failed read or another record leaves the field reported.
 async function namesReferenced(app, val, sent) {
   const id = val?.value == null ? '' : String(val.value);
   const table = typeof val?.link === 'string' ? /\/api\/now\/table\/(\w+)\/\w+$/.exec(val.link)?.[1] : null;
   if (!table || !SYS_ID.test(id) || !sent || SYS_ID.test(sent)) return false;
   try {
     const [record] = await app.sdk.list(table, { sysparm_query: `sys_id=${id}`, sysparm_limit: '1', sysparm_display_value: 'false' });
-    return Object.values(record || {}).some(value => typeof value === 'string' && value !== '' && value.toLowerCase() === sent.toLowerCase());
+    if (record?.sys_id !== id) return false;
+    return Object.entries(record).some(([field, value]) => !field.startsWith('sys_') && typeof value === 'string' && value !== '' && value.toLowerCase() === sent.toLowerCase());
   } catch {
     return false;
   }

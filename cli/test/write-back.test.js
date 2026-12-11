@@ -24,11 +24,11 @@ const JOURNALS = new Set(['work_notes', 'comments']);
 function instance() {
   const db = {
     incident: [{ sys_id: INC, number: 'INC0010001', state: '2', assigned_to: ABEL, short_description: 'Printer', work_notes: '', comments: '' }],
-    sys_user: [{ sys_id: ABEL, user_name: 'abel.tuter', name: 'Abel Tuter', manager: '' }, { sys_id: BETH, user_name: 'beth.anglin', name: 'Beth Anglin', manager: '' }],
+    sys_user: [{ sys_id: ABEL, user_name: 'abel.tuter', name: 'Abel Tuter', manager: '', sys_created_by: 'admin' }, { sys_id: BETH, user_name: 'beth.anglin', name: 'Beth Anglin', manager: '', sys_created_by: 'admin' }],
     sys_user_group: [],
   };
   const defaults = { incident: { state: '1', assigned_to: '', short_description: '', work_notes: '', comments: '' }, sys_user: { user_name: '', name: '', manager: '' }, sys_user_group: { name: '', manager: '' } };
-  const journal = [], calls = [];
+  const journal = [], calls = [], deny = new Set();
   const display = (field, value) => field === 'state' ? STATES[value] ?? value : REFERENCES.has(field) ? db.sys_user.find(user => user.sys_id === value)?.name ?? '' : value;
   const store = (row, sent) => {
     for (const [field, value] of Object.entries(sent)) {
@@ -57,7 +57,8 @@ function instance() {
       if (!m) return send([]);
       const [, table, id] = m;
       const fields = url.searchParams.get('sysparm_fields');
-      calls.push({ method: req.method, table, ...(fields ? { fields } : {}) });
+      calls.push({ method: req.method, table, ...(fields ? { fields } : {}), ...(req.method === 'GET' && table === 'sys_user' ? { query: url.searchParams.get('sysparm_query'), limit: url.searchParams.get('sysparm_limit') } : {}) });
+      if (req.method === 'GET' && deny.has(table)) { res.statusCode = 403; res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ error: { message: 'Operation Failed', detail: 'ACL Exception Read Failed' }, status: 'failure' })); }
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
       if (req.method === 'POST') {
         const row = store({ sys_id: String(db[table].length + 2).repeat(32).slice(0, 32), ...(table === 'incident' ? { number: 'INC0010002' } : {}), ...defaults[table] }, body);
@@ -73,7 +74,7 @@ function instance() {
       return send(id ? rows[0] : rows);
     });
   });
-  return { server, db, journal, calls };
+  return { server, db, journal, calls, deny };
 }
 
 async function withCli(test) {
@@ -174,11 +175,16 @@ describe('a reference the instance resolved is not reported as dropped', () => {
     assert.equal(created.stderr, '');
     assert.equal(created.code, 0);
     assert.equal(fake.db.incident.at(-1).assigned_to, BETH);
-    assert.deepEqual(created.calls.map(call => [call.method, call.table, call.fields]), [['POST', 'incident', undefined], ['GET', 'incident', 'sys_id,assigned_to'], ['GET', 'sys_user', undefined]]);
-    const kept = await run(['records', 'update', '--table', 'incident', '--sys-id', INC, '-f', 'assigned_to=no.such.user']);
-    assert.ok(kept.stderr.endsWith(notPersisted('incident', INC, 'update', [['assigned_to', 'no.such.user', ABEL]])), kept.stderr);
+    assert.deepEqual(created.calls.map(call => [call.method, call.table, call.fields ?? call.query, call.limit]), [['POST', 'incident', undefined, undefined], ['GET', 'incident', 'sys_id,assigned_to', undefined], ['GET', 'sys_user', `sys_id=${BETH}`, '1']]);
+    // Abel was created by admin, so admin appears on his record, but only in a system column.
+    const kept = await run(['records', 'update', '--table', 'incident', '--sys-id', INC, '-f', 'assigned_to=admin']);
+    assert.ok(kept.stderr.endsWith(notPersisted('incident', INC, 'update', [['assigned_to', 'admin', ABEL]])), kept.stderr);
     assert.equal(kept.calls.filter(call => call.method !== 'GET').length, 1);
     assert.equal(kept.calls.filter(call => call.table === 'sys_user').length, 1);
+    fake.deny.add('sys_user');
+    const denied = await run(['records', 'create', '--table', 'incident', '-f', 'assigned_to=beth.anglin']);
+    assert.ok(denied.stderr.endsWith(notPersisted('incident', fake.db.incident.at(-1).sys_id, 'create', [['assigned_to', 'beth.anglin', BETH]])), denied.stderr);
+    assert.equal(denied.calls.filter(call => call.method !== 'GET').length, 1);
   }));
 });
 
