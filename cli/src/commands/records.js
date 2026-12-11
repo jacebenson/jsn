@@ -150,7 +150,7 @@ function recordLookup(argv, { allowPositional = false } = {}) {
   if (allowPositional) {
     const supplied = [positional !== undefined, sysId !== undefined, argv.identifier !== undefined].filter(Boolean).length;
     if (supplied === 0) {
-      throw errUsageHint('Supply a positional record identifier, --sys-id, or --identifier.', 'Example: jsn records show INC0010001 --table incident');
+      throw errUsageHint('Supply a positional record identifier, --sys-id, or --identifier.', `Example: jsn records ${['update', 'delete'].includes(argv._?.[1]) ? argv._[1] : 'show'} INC0010001 --table incident`);
     }
     if (supplied > 1) {
       throw errUsage('Supply only one of a positional record identifier, --sys-id, or --identifier.');
@@ -174,6 +174,25 @@ function recordLookup(argv, { allowPositional = false } = {}) {
   return { table: argv.table, identifier: sysId ?? argv.identifier,
     identifierField: sysId !== undefined ? 'sys_id' : (argv.identifierField || 'sys_id'),
     displayValues: argv.displayValues, resource: 'Record' };
+}
+
+// A positional record is matched exactly: on --identifier-field when given, else sys_id, number or name as the table has them.
+async function positionalLookup(app, argv) {
+  const lookup = recordLookup(argv, { allowPositional: true });
+  if (lookup.inferMatch) {
+    assertSafeExactMatch(lookup.identifier);
+    lookup.matchField = await inferPositionalMatchField(app.sdk, argv.table);
+    delete lookup.inferMatch;
+  }
+  return lookup;
+}
+
+// `records get <table> <record>`, the order records history, versions and revert take. With --table, one positional only.
+function tableFromPositionals(argv) {
+  let extra = argv._extraPositionals || [];
+  if (argv.table === undefined && argv.record !== undefined && extra.length) [argv.table, argv.record, extra] = [argv.record, extra[0], extra.slice(1)];
+  if (extra.length) throw errUsage(`Unexpected argument${extra.length > 1 ? 's' : ''}: ${extra.join(' ')}. This command takes <table> <record>, or <record> with --table. Quote any value that has spaces.`);
+  if (argv.table === undefined) throw errUsageHint('Missing required argument: --table', 'Example: jsn records show incident INC0010001');
 }
 
 // The command that owns this table's rows (removeRow in command-families.js), built from the
@@ -462,25 +481,22 @@ export function recordsCmd(wrap) {
         .command({
           command: 'get [record]',
           aliases: ['show'],
+          extraPositionals: true, // `get <table> <record>`: the record arrives as an extra word
           describe: 'Get one record by positional identifier, sys_id, or an explicit identifier field',
           builder: (y) => fieldOption(y)
             .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
-            .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
+            .option('table', { type: 'string', describe: 'Table name (required, or give it before the record)' })
             .option('sys-id', { type: 'string', describe: 'Full or unambiguous partial record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
             .option('display-values', { type: 'string', choices: ['raw', 'display', 'both'], describe: 'Reference values: raw, display or both' })
             .option('columns', { alias: ['c', 'fields'], type: 'string', describe: 'Comma-separated columns (e.g. "number,short_description")' })
             .option('attachments', { type: 'boolean', default: false, describe: 'Also list the record\'s attachments' })
-            .epilogue('Exact lookup precedes sys_id prefix, then suffix. Ambiguous matches fail.\nExample: jsn records show INC0010001 --table incident --json\nExample: jsn records get --table incident --sys-id <sys_id> --json\nExample: jsn records get --table incident --identifier INC0010001 --identifier-field number --json\nExample: jsn records show --table sys_script_include <sys_id> --field script --out script.js'),
+            .epilogue('Exact lookup precedes sys_id prefix, then suffix. Ambiguous matches fail.\nExample: jsn records show INC0010001 --table incident --json\nExample: jsn records show sys_ui_list <sys_id>\nExample: jsn records get --table incident --sys-id <sys_id> --json\nExample: jsn records get --table incident --identifier INC0010001 --identifier-field number --json\nExample: jsn records show --table sys_script_include <sys_id> --field script --out script.js'),
           handler: wrap(async (argv, app) => {
+            tableFromPositionals(argv);
             const field = fieldToShow(argv);
-            const lookup = recordLookup(argv, { allowPositional: true });
-            if (lookup.inferMatch) {
-              assertSafeExactMatch(lookup.identifier);
-              lookup.matchField = await inferPositionalMatchField(app.sdk, argv.table);
-              delete lookup.inferMatch;
-            }
+            const lookup = await positionalLookup(app, argv);
             if (field) return showField(app, field, lookup);
             const fields = argv.columns && argv.columns !== '*' ? argv.columns.split(',') : undefined;
             const record = await getRecord(app.sdk, { ...lookup, fields, displayValue: 'true' });
@@ -539,13 +555,14 @@ export function recordsCmd(wrap) {
           }),
         })
         .command({
-          command: 'update',
+          command: 'update [record]',
           describe: 'Update an existing record',
           builder: (y) => y
+            .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
             .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
             .option('data', { type: 'string', describe: 'JSON fields' })
             .option('data-file', { type: 'string', describe: 'Read JSON payload from file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read JSON payload from stdin (pipe-friendly)' })
@@ -561,7 +578,7 @@ export function recordsCmd(wrap) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
             await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
-            const lookup = recordLookup(argv);
+            const lookup = await positionalLookup(app, argv);
             const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
@@ -581,16 +598,17 @@ export function recordsCmd(wrap) {
           }),
         })
         .command({
-          command: 'delete',
+          command: 'delete [record]',
           describe: 'Delete a record',
           builder: (y) => y
+            .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
             .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id); disambiguates names and legacy sys_ids' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
-            const lookup = recordLookup(argv);
+            const lookup = await positionalLookup(app, argv);
             await confirmDelete(app, argv, `Delete record from ${argv.table} (${lookup.identifier})`).catch(async (error) => {
               if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
               throw error;

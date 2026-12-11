@@ -10,7 +10,8 @@ Query, create, update, delete, bulk-edit, and watch records on any ServiceNow ta
 # List records with an encoded query and specific fields
 jsn records list --table incident --query "priority=1^active=true" --fields number,short_description,state --limit 25
 
-# Get one record by sys_id or identifier
+# Get one record by sys_id or identifier (the table can also come first: jsn records show incident INC0010001)
+jsn records show INC0010001 --table incident
 jsn records get --table incident --sys-id 0123456789abcdef0123456789abcdef
 jsn records get --table incident --identifier INC0010001 --identifier-field number
 
@@ -50,8 +51,9 @@ Writes are the other half of that rule. A date-time in `-f` or `--data` goes to 
 # Create a record
 jsn records create --table incident -f short_description="VPN down" -f urgency=2
 
-# Update a record
+# Update a record, named by sys_id, or by number or name matched exactly
 jsn records update --table incident --sys-id 0123456789abcdef0123456789abcdef -f state=2
+jsn records update INC0010001 --table incident -f state=2
 
 # Edit a large field, such as a script, in a file: save it, edit it, then send it back
 jsn records get --table sys_script_include --sys-id 0123456789abcdef0123456789abcdef --field script --out script.js
