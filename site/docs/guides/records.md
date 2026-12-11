@@ -44,6 +44,8 @@ Lists print date-times as display values in the signed-in user's time zone. When
 
 Writes are the other half of that rule. A date-time in `-f` or `--data` goes to the Table API exactly as typed, and the stored value is UTC, so a time copied from a list or `show` is a display value and moves by your zone offset when written back. Read the record with `--display-values raw` first, or use the raw value from `--display-values both`. A write whose payload carries a date-time of the shape `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field; nothing is converted.
 
+A conditions field, such as an SLA's `start_condition`, takes the encoded query (`active=true^priority=1`). Some show as display text (`Active = true .and. Priority = 1 - Critical`); a write of that text is refused before anything is sent, so read the record with `--display-values raw` and send the raw value.
+
 ## Creating, updating, and deleting
 
 ```bash

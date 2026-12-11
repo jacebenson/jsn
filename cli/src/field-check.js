@@ -35,7 +35,7 @@ export function fieldSuggestions(table, metadata, element) {
 
 // A display condition opens with a capitalised label and a space ("State = Resolved") or joins
 // terms with .and. / .or.; an encoded query opens with a lower-case field or an upper-case keyword.
-const DISPLAY_CONDITION = /^\s*[A-Z][a-z]\w*\s|\s\.(?:and|or)\.\s/;
+const DISPLAY_CONDITION = /^\s*[A-Z][a-z][\w.]*\s|\s\.(?:and|or)\.\s/;
 
 /**
  * Supplied fields that are not columns on the table, with suggestions, and the

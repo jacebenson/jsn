@@ -63,6 +63,9 @@ test('records update and create refuse a condition\'s display text and write not
   const single = appFor('contract_sla', SLA_FIELDS);
   await assert.rejects(findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, data: JSON.stringify({ stop_condition: 'State = Resolved' }) }, single.app), /stop_condition/);
   assert.equal(single.writes.length, 0, 'a one-term display condition is refused too');
+  const dotted = appFor('contract_sla', SLA_FIELDS);
+  await assert.rejects(findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: ['start_condition=Caller.Department = Finance'] }, dotted.app), /start_condition/);
+  assert.equal(dotted.writes.length, 0, 'a dot-walked label is display text too');
 });
 
 test('an encoded query, a non-condition field and an unreadable dictionary are written as before', async () => {
