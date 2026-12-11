@@ -9,7 +9,8 @@ const SET = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
 const XML = '<?xml version="1.0" encoding="UTF-8"?><unload unload_date="2026-12-11 00:00:00"></unload>';
 
-function fixture({ current = SET, state = 'in progress', pickerFails = false } = {}) {
+// movesTo: the set the picker shows once the selected set is complete (dev485581 shows Global's Default, 11 Dec 2026).
+function fixture({ current = SET, state = 'in progress', pickerFails = false, movesTo = null } = {}) {
   const calls = [];
   let output, description = '';
   const row = () => ({ sys_id: { value: SET, display_value: SET }, name: { value: 'Feature', display_value: 'Feature' }, application: { value: 'global', display_value: 'Global' },
@@ -21,6 +22,7 @@ function fixture({ current = SET, state = 'in progress', pickerFails = false } =
       baseURL: 'https://example.invalid',
       async list(table, params) {
         calls.push({ table, query: params.get('sysparm_query') });
+        if (table === 'sys_update_set' && params.get('sysparm_query') === `sys_id=${OTHER}`) return [{ sys_id: OTHER, name: { value: 'Default', display_value: 'Default' } }];
         return table === 'sys_update_set' ? [row()] : [];
       },
       async request(endpoint, options = {}) {
@@ -28,7 +30,7 @@ function fixture({ current = SET, state = 'in progress', pickerFails = false } =
         if (pickerFails) throw new Error('picker unavailable');
         return { result: { current: { sysId: current, name: 'Feature [Global]' } } };
       },
-      async update(table, id, data) { calls.push({ update: table, id, data }); ({ state = state, description = description } = data); return { sys_id: id, ...data }; },
+      async update(table, id, data) { calls.push({ update: table, id, data }); ({ state = state, description = description } = data); if (movesTo && state === 'complete' && current === id) current = movesTo; return { sys_id: id, ...data }; },
       async exportUpdateSet(id) { calls.push({ export: id }); return XML; },
     },
     ok(data, options) { output = { data, ...options }; },
@@ -48,8 +50,15 @@ it('complete says when the completed set is still the current selection', async 
   assert.equal(f.output().data.state, 'complete');
   assert.equal(f.output().data.note, '"Feature" is complete but still your current update set, and changes made now are not tracked in it. Select the set to work in next, or put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.');
   assert.ok(f.output().summary.endsWith(f.output().data.note));
-  // The check after the write only reads.
-  assert.deepEqual(f.calls.filter(call => call.picker), [{ picker: 'updateset', method: 'GET' }]);
+  // The checks before and after the write only read.
+  assert.deepEqual(f.calls.filter(call => call.picker), [{ picker: 'updateset', method: 'GET' }, { picker: 'updateset', method: 'GET' }]);
+});
+
+it('complete says where the selection went when completing the current set moved it', async () => {
+  const f = fixture({ current: SET, movesTo: OTHER });
+  await complete(f);
+  assert.equal(f.output().data.note, 'Completing "Feature" moved your current update set to "Default", so changes made now are captured there. Next, put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.');
+  assert.equal(f.calls.some(call => call.method === 'PUT'), false);
 });
 
 it('complete adds no note when another set is current or the selection cannot be read', async () => {

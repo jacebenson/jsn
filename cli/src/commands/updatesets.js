@@ -405,6 +405,14 @@ async function previousUpdateSet(app, effective) {
 const stillCurrent = (app, sysID) => readEffectiveUpdateSet(app.sdk).then(effective => effective.sys_id === sysID, () => false);
 // By sys_id, as switch_back gives it: every application has its own "Default".
 const PUT_BACK = 'put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.';
+/** After completing the selected set: the picker may keep it, or move to the scope's Default (dev485581 does). */
+async function completionNote(app, set) {
+  const after = await readEffectiveUpdateSet(app.sdk).catch(() => null);
+  if (!after?.sys_id) return '';
+  if (after.sys_id === set.sys_id) return closedButCurrent(set.name);
+  const now = await previousUpdateSet(app, after).catch(() => after);
+  return `Completing "${set.name}" moved your current update set to "${now.name}", so changes made now are captured there. Next, ${PUT_BACK}`;
+}
 /** A closed set stops tracking changes but can stay selected. */
 const closedButCurrent = (name, state = 'complete') => `"${name}" is ${state === 'ignore' ? 'ignored' : 'complete'} but still your current update set, and changes made now are not tracked in it. Select the set to work in next, or ${PUT_BACK}`;
 /** Notes for an export that is not final: the set is still In progress, still selected, or both. */
@@ -1524,6 +1532,7 @@ export function updateSetsCmd(wrap) {
               throw error;
             }
             const data = { state: 'complete', description };
+            const selected = await stillCurrent(app, current.sys_id);
             try {
               await app.sdk.update('sys_update_set', current.sys_id, data);
             } catch (error) {
@@ -1533,7 +1542,7 @@ export function updateSetsCmd(wrap) {
             if (mismatches.length) {
               throw errAPI(200, `Could not verify completion of update set "${current.name}" (${current.sys_id}): ${mismatches.map(item => item.field).join(', ')} did not persist or could not be read. The write may have partially succeeded; inspect the set before retrying.`);
             }
-            const note = await stillCurrent(app, current.sys_id) ? closedButCurrent(current.name) : '';
+            const note = selected ? await completionNote(app, current) : '';
             app.ok({ update_set: current.name, sys_id: current.sys_id, state: 'complete', description, ...(note ? { note } : {}) }, { summary: `Update set marked complete: ${current.name}${note ? `\n${note}` : ''}` });
           }),
         })
