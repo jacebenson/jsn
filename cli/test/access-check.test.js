@@ -31,6 +31,7 @@ const printed = body => `*** Script: JSN_ACCESS_CHECK:${typeof body === 'string'
 function fixture({ output = printed(evaluation()), users = [{ sys_id: USER, user_name: 'abel.tuter' }], rules = [{ sys_id: RULE, name: 'incident query', collection: 'incident', order: '100', condition: '' }], read = [{ sys_id: RECORD }] } = {}) {
   const calls = [], reads = [];
   const sdk = {
+    baseURL: 'https://example.invalid',
     async listStrict(table, params) {
       calls.push({ table, params });
       return table === 'sys_user' ? users : rules;
@@ -153,11 +154,12 @@ test('a missing, refused or malformed answer is never reported as allowed', asyn
   }
 });
 
-test('missing sn_access_analyzer app includes built-in ACL, b4rules, and user-roles fallback hints', async () => {
+test('missing sn_access_analyzer app includes an App Manager link plus the built-in ACL, b4rules, and user-roles fallback hints', async () => {
   const f = fixture({ output: printed({ missing: 'analyzer' }) });
   await assert.rejects(checkAccess(f.sdk, input(), f), (err) => {
     assert.equal(err.code, 'not_found');
     assert.match(err.hint, /sn_access_analyzer/);
+    assert.match(err.hint, /https:\/\/example\.invalid\/now\/app-manager\/home\/app\/id\/21d5e77677171110638cfe21fe5a993c\//);
     assert.match(err.hint, /jsn users roles abel\.tuter --why/);
     assert.match(err.hint, /jsn acls list .*incident/);
     assert.match(err.hint, /jsn b4rules list .*incident/);

@@ -4,7 +4,7 @@
 // rule sweep, and no saved evidence unless --save.
 import { AppError, CodeAPI, errNotFound, errNotFoundHint, errUsage } from './errors.js';
 import { isSysId } from './resolve-record.js';
-import { missingAnalyzerFallbackCommands, parseCheckOptions, resolveAnalyzedUser } from './access-check.js';
+import { analyzerAppManagerUrl, missingAnalyzerFallbackCommands, parseCheckOptions, resolveAnalyzedUser } from './access-check.js';
 import { formatCheckDetail, formatCheckLine, rawAccessValue, recentAnalysisRequests } from './access-analyzer.js';
 
 const MARK = 'JSN_ACCESS_RUN:';
@@ -164,10 +164,11 @@ export async function runAccessAnalysis(sdk, input) {
   if (out.missing === 'table') throw errNotFound('table', options.table);
   if (out.missing === 'record') throw errNotFound(`${options.table} record`, options.record);
   if (out.missing === 'analyzer') {
+    const appManagerUrl = analyzerAppManagerUrl(sdk);
     throw errNotFoundHint(
       'Access Analyzer API',
       'sn_access_analyzer.CrossScopeGetDebugLogsAPI or sn_access_analyzer.CrossScopeEvaluateAccessAPI',
-      `This instance has no public live-evaluation API from the Access Analyzer application. Install or upgrade the Access Analyzer application (sn_access_analyzer) and retry; jsn does not substitute a weaker local check. Without it, inspect access manually with:\n${missingAnalyzerFallbackCommands(user.user_name || options.user, options.table)}`,
+      `This instance has no public live-evaluation API from the Access Analyzer application. Install or upgrade the Access Analyzer application (sn_access_analyzer)${appManagerUrl ? ` in App Manager: ${appManagerUrl}` : ''} and retry; jsn does not substitute a weaker local check. Without it, inspect access manually with:\n${missingAnalyzerFallbackCommands(user.user_name || options.user, options.table)}`,
     );
   }
   if (out.thrown) throw new AppError(CodeAPI, `Access Analyzer threw while evaluating access: ${out.thrown}.`);

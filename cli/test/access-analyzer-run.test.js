@@ -30,6 +30,7 @@ function fixture({ output = evaluation(), users = [{ sys_id: USER, user_name: 'a
   const calls = [], reads = [];
   let requestReads = 0;
   const sdk = {
+    baseURL: 'https://example.invalid',
     authProvider: { getCredentials: async () => ({ auth_method: 'basic' }) },
     async listStrict(table, params) {
       reads.push({ table, params });
@@ -118,6 +119,17 @@ test('more checks than the script prints are reported as truncated, never silent
   const data = await runAccessAnalysis(f.sdk, input({ operations: 'read' }));
   assert.match(formatAccessRun(data), /150 checks ran; the first 100 are listed/);
   assert.ok(f.calls[0].script.includes('checks.length < 100'), 'the script caps what it prints');
+});
+
+test('a missing sn_access_analyzer app links to App Manager on the target instance', async () => {
+  const f = fixture({ output: { api: 'getDebugLogs', missing: 'analyzer' } });
+  await assert.rejects(runAccessAnalysis(f.sdk, input({ operations: 'read' })), (err) => {
+    assert.equal(err.code, 'not_found');
+    assert.match(err.hint, /sn_access_analyzer/);
+    assert.match(err.hint, /https:\/\/example\.invalid\/now\/app-manager\/home\/app\/id\/21d5e77677171110638cfe21fe5a993c\//);
+    assert.match(err.hint, /jsn users roles abel\.tuter --why/);
+    return true;
+  });
 });
 
 test('a provider refusal, a thrown API, unreadable output or a missing operation is a failure, never an empty result', async () => {
