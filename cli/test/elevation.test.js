@@ -407,6 +407,14 @@ test('a kept session from before a role was granted is replaced once, so the rol
   assert.equal(f.posts().length, 1);
 });
 
+test('list on a kept session that offers no role signs in again once and shows a role granted since', async t => {
+  const f = fixture(t, { roles: { security_admin: false }, page: n => (n <= 2 ? noRoles() : undefined) });
+  await listElevation(f.sdk);
+  assert.deepEqual((await listElevation(f.next())).roles, [{ name: 'security_admin', elevated: false }]);
+  assert.equal(signIns(f), 2);
+  assert.equal(f.posts().length, 0);
+});
+
 test('a role still missing on the new session, or a kept session holding an elevated role, sends nothing more', async t => {
   const f = fixture(t, { page: noRoles });
   await listElevation(f.sdk);

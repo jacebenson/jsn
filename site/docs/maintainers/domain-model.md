@@ -298,7 +298,11 @@ until the session is elevated. The form takes the whole set to hold, so the
 request is the current set plus or minus the named roles. It is submitted once,
 its redirect is not followed, and success means the dialog read back holds
 exactly that set. A missing or malformed dialog is an error, never an empty
-list. A role turned on renews the record for the full
+list; the one checkbox with an empty value that a user with no role to elevate
+to is sent reads as no roles. A session learns its roles at sign-in, so a kept
+session restored from the record that lacks the role `enable` names, or offers
+`list` none, and holds no role elevated, is replaced once by a new sign-in
+before the dialog is read again. A role turned on renews the record for the full
 `SESSION_CACHE_TTL_SECONDS`; the cookies and token do not change, and asking
 for a role already on renews nothing, since that skips the prompt. `enable` and
 `disable` are operational mutations: refused on a read-only profile and under
