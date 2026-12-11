@@ -14,13 +14,13 @@ jsn app init --dir ./my-app --name "My App" --scope x_myco_app --sys-id <sys_id>
 jsn app pull x_myco_app --dir ./my-app
 ```
 
-A project contains `app.yaml` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
+A project contains `app.js` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
 
 ## Project & package format
 
-### `app.yaml`
+### `app.js`
 
-Every project starts with an `app.yaml` manifest at its root. `app.version` is required when `backend: package`:
+Every project starts with an `app.js` manifest at its root. `app.version` is required when `backend: package`:
 
 ```yaml
 version: 1

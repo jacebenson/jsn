@@ -1,6 +1,6 @@
 // `jsn app init` — create a local app project (record format v1). Local only.
 //
-// A project is `app.yaml` + `records/` + `code/` (issue #399). Creating the
+// A project is `app.js` + `records/` + `code/` (issue #399). Creating the
 // configuration is not creating an application: nothing here opens a
 // connection, and `jsn app deploy` remains the only command in this family
 // that writes to an instance.
@@ -13,7 +13,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { dump as dumpYaml } from 'js-yaml';
 import { AppError, errUsage } from './errors.js';
 import {
   APP_PROJECT_VERSION, PROJECT_BACKENDS, errInvalidProject, validateAppProject,
@@ -24,20 +23,20 @@ export const DEFAULT_APP_VERSION = '1.0.0';
 // cannot be read back from the instance either, so it is refused here.
 const SYS_ID = /^[a-f0-9]{32}$/;
 // Scope values are `global`, `x_<company code>_<name>` or a vendor scope such as
-// `sn_vendor_app`. The value lands in app.yaml and in the scope document the
+// `sn_vendor_app`. The value lands in app.js and in the scope document the
 // package writer builds, so only that shape is accepted.
 const SCOPE_VALUE = /^[A-Za-z][A-Za-z0-9_.-]*$/;
-// A version lands in app.yaml, in a filename and in the package manifest.
+// A version lands in app.js, in a filename and in the package manifest.
 const VERSION_VALUE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 
 /**
- * The `app.yaml` document, as YAML text.
+ * The `app.js` document, as YAML text.
  *
  * Key order is fixed so a project created twice with the same arguments is
  * byte-identical, and an empty value is omitted rather than written as `null`:
  * the reader treats every unknown key and every wrong type as an error.
  */
-export function appYamlText({ name, scope, sysId, version, backend, description, grouping }) {
+export function appJsText({ name, scope, sysId, version, backend, description, grouping }) {
   const app = { name, scope, ...(sysId ? { sys_id: sysId } : {}), ...(version ? { version } : {}) };
   const doc = {
     version: APP_PROJECT_VERSION,
@@ -46,10 +45,10 @@ export function appYamlText({ name, scope, sysId, version, backend, description,
     ...(description ? { description } : {}),
     // Project-local grouping rules are authored config, not instance data: the
     // pull reproduces them so a re-pull of a project that declares them is
-    // byte-identical instead of "an app.yaml that differs".
+    // byte-identical instead of "an app.js that differs".
     ...(grouping && Object.keys(grouping).length ? { grouping } : {}),
   };
-  return dumpYaml(doc, { lineWidth: -1, noRefs: true });
+  return `export default ${JSON.stringify(doc, null, 2)};\n`;
 }
 
 /** One user-facing refusal for a missing or unusable `init` argument. */
@@ -60,12 +59,12 @@ function requireArgument(value, message) {
 }
 
 /**
- * Create the project directory layout and `app.yaml`.
+ * Create the project directory layout and `app.js`.
  *
  * @param {string} [dir] — project directory (default '.')
  * @param {{name: string, scope: string, sysId?: string, version?: string,
  *   backend?: string, description?: string}} options
- * @returns {{root: string, appYaml: string, text: string, created: string[], app: object}}
+ * @returns {{root: string, appJs: string, text: string, created: string[], app: object}}
  */
 export function initAppProject(dir = '.', options = {}) {
   const root = path.resolve(dir);
@@ -105,14 +104,14 @@ export function initAppProject(dir = '.', options = {}) {
   const description = typeof options.description === 'string' ? options.description.trim() : '';
   if (/[\r\n]/.test(description)) throw errUsage('--description must be a single line.');
 
-  const appYaml = path.join(root, 'app.yaml');
-  if (fs.existsSync(appYaml)) {
+  const appJs = path.join(root, 'app.js');
+  if (fs.existsSync(appJs)) {
     throw new AppError('project_exists',
-      `${appYaml} already exists, so this is already an app project.`,
+      `${appJs} already exists, so this is already an app project.`,
       'Edit it, or choose another --dir. Nothing was written.');
   }
 
-  const text = appYamlText({ name, scope, sysId, version, backend, description });
+  const text = appJsText({ name, scope, sysId, version, backend, description });
   const created = [];
   try {
     for (const directory of ['records', 'code']) {
@@ -126,8 +125,8 @@ export function initAppProject(dir = '.', options = {}) {
     // between the check and the open is refused instead of replaced. The file
     // joins `created` the moment the descriptor exists, so a failed write is
     // cleaned up instead of being left as a half-written manifest.
-    const descriptor = fs.openSync(appYaml, 'wx');
-    created.push('app.yaml');
+    const descriptor = fs.openSync(appJs, 'wx');
+    created.push('app.js');
     try {
       fs.writeFileSync(descriptor, text);
     } finally {
@@ -150,7 +149,7 @@ export function initAppProject(dir = '.', options = {}) {
 
   return {
     root,
-    appYaml,
+    appJs,
     text,
     created,
     app: { name, scope, ...(sysId ? { sys_id: sysId } : {}), version, backend, description },
@@ -158,12 +157,12 @@ export function initAppProject(dir = '.', options = {}) {
 }
 
 /** Undo what this command created, and only that. */
-function removeCreated(root, created, withYaml) {
+function removeCreated(root, created, withManifest) {
   for (const entry of [...created].reverse()) {
-    if (!withYaml && entry === 'app.yaml') continue;
+    if (!withManifest && entry === 'app.js') continue;
     const target = path.join(root, entry);
     try {
-      if (entry === 'app.yaml') fs.rmSync(target, { force: true });
+      if (entry === 'app.js') fs.rmSync(target, { force: true });
       else fs.rmdirSync(target);
     } catch {
       // A directory that gained content is not this command's to remove.

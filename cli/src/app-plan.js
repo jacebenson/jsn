@@ -192,7 +192,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
 
   if (appRows.length === 0) {
     appRecord = 'add';
-    adds.push({ table: 'sys_app', sys_id: appSysId, file: 'app.yaml' });
+    adds.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js' });
   } else if (appRows.length > 1) {
     problems.push(`sys_app: the instance returned ${appRows.length} rows for scope ${app.scope}; an install requires exactly one`);
   } else if (rawText(appRows[0].sys_id) !== appSysId) {
@@ -203,7 +203,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     const differences = rowDifferences(scopeFields, appRows[0], null);
     if (differences.length) {
       appRecord = 'change';
-      changes.push({ table: 'sys_app', sys_id: appSysId, file: 'app.yaml', fields: differences });
+      changes.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js', fields: differences });
     } else {
       appRecord = 'unchanged';
       unchanged += 1;

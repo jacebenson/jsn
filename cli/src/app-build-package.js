@@ -140,21 +140,21 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
   // Validation trims, but the writers and buildInventory read the stored
   // value: " global " would be labelled scoped and written with its spaces.
   if (typeof app.scope === 'string' && app.scope !== scope) {
-    errors.push('app.yaml: app.scope must not have leading or trailing whitespace');
+    errors.push('app.js: app.scope must not have leading or trailing whitespace');
   }
   if (!scope) {
-    errors.push('app.yaml: app.scope is required to package an app');
+    errors.push('app.js: app.scope is required to package an app');
   } else if (!SCOPE_NAME.test(scope)) {
-    errors.push(`app.yaml: app.scope "${scope}" is not a valid scope name `
+    errors.push(`app.js: app.scope "${scope}" is not a valid scope name `
       + '(letters, digits, "_", "." and "-" only)');
   }
 
   if (typeof app.version === 'string' && app.version !== app.version.trim()) {
-    errors.push('app.yaml: app.version must not have leading or trailing whitespace');
+    errors.push('app.js: app.version must not have leading or trailing whitespace');
   }
   if (app.version === undefined || app.version === null
     || (typeof app.version === 'string' && app.version.trim() === '')) {
-    errors.push('app.yaml: app.version is required for the package backend '
+    errors.push('app.js: app.version is required for the package backend '
       + '(a packaged app carries a version on the target instance)');
   } else if (typeof app.version !== 'string' || !VERSION_NAME.test(app.version.trim())) {
     // A non-string never earned a print: JSON.stringify throws on a YAML alias
@@ -165,13 +165,13 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
     } catch {
       shown = `of type ${Array.isArray(app.version) ? 'sequence' : typeof app.version}`;
     }
-    errors.push(`app.yaml: app.version ${shown} is not a packageable version `
+    errors.push(`app.js: app.version ${shown} is not a packageable version `
       + '(expected a string like "1.0.0": letters, digits, ".", "_", "+" and "-", with no spaces or path separators)');
   }
 
   const sysId = typeof app.sys_id === 'string' ? app.sys_id.trim() : '';
   if (scope && scope !== 'global' && !sysId) {
-    errors.push('app.yaml: app.sys_id is required when app.scope is "' + scope + '": '
+    errors.push('app.js: app.sys_id is required when app.scope is "' + scope + '": '
       + 'a scoped package must name the application sys_id its records scope to');
   }
 

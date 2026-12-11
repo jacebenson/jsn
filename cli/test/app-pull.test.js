@@ -12,7 +12,7 @@ import path from 'node:path';
 import { yargs } from '../src/cli-adapter.js';
 import { appCmd } from '../src/commands/app.js';
 import { readAppProject, readProjectTombstones } from '../src/app-project.js';
-import { appYamlText } from '../src/app-init.js';
+import { appJsText } from '../src/app-init.js';
 import { buildPackageZip } from '../src/app-build-package.js';
 import { SDKClient } from '../src/sdk.js';
 import {
@@ -186,7 +186,7 @@ const SECOND = 'e'.repeat(32);
 function tombstoneProject(t, dir) {
   fs.mkdirSync(path.join(dir, 'records', 'sys_script_include'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'code'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'app.yaml'), appYamlText({
+  fs.writeFileSync(path.join(dir, 'app.js'), appJsText({
     name: 'Demo App', scope: 'x_1_demo', sysId: APP, version: '1.2.3',
     backend: 'update-set', description: 'A demo application',
   }), 'utf8');
@@ -456,8 +456,8 @@ test('the plan is deterministic, with stable slugs and code paths', async () => 
     fields: { access: 'package_private', active: 'true', name: 'DemoUtils' },
     code: { script: 'code/sys_script_include/DemoUtils.script.js' },
   });
-  assert.match(first.appYaml, /backend: package/);
-  assert.match(first.appYaml, new RegExp(`sys_id: ${APP}`));
+  assert.match(first.appJs, /"backend": "package"/);
+  assert.match(first.appJs, new RegExp(`"sys_id": "${APP}"`));
 });
 
 test('two records with the same display name get distinct files, by identity', () => {
@@ -501,7 +501,7 @@ test('a fresh plan writes the project, and the second apply writes nothing', asy
 
   const first = applyProjectPlan(dir, plan);
   assert.deepEqual(first.written.sort(), [
-    'app.yaml',
+    'app.js',
     'code/sys_script_include/DemoUtils.script.js',
     'records/sys_dictionary/x_1_demo_cfg.name.json',
     'records/sys_script_include/DemoUtils.json',
@@ -589,26 +589,26 @@ test('a local manifest change is a conflict, and --force replaces the manifest',
   const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'));
   applyProjectPlan(dir, plan);
 
-  const manifest = path.join(dir, 'app.yaml');
-  fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('backend: update-set', 'backend: package'), 'utf8');
+  const manifest = path.join(dir, 'app.js');
+  fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replace('"backend": "update-set"', '"backend": "package"'), 'utf8');
 
   const comparison = compareProjectPlan(dir, plan);
-  assert.equal(comparison.appYaml, 'differs');
+  assert.equal(comparison.appJs, 'differs');
   assert.match(comparison.detail, /backend/);
   assert.throws(() => applyProjectPlan(dir, plan), (error) => {
     assert.equal(error.code, 'local_edits');
-    assert.match(error.message, /app\.yaml/);
+    assert.match(error.message, /app\.js/);
     return true;
   });
-  assert.match(fs.readFileSync(manifest, 'utf8'), /backend: package/, 'the refusal changes nothing');
+  assert.match(fs.readFileSync(manifest, 'utf8'), /"backend": "package"/, 'the refusal changes nothing');
 
   const forced = applyProjectPlan(dir, plan, { force: true });
-  assert.ok(forced.written.includes('app.yaml'));
-  assert.match(fs.readFileSync(manifest, 'utf8'), /backend: update-set/);
+  assert.ok(forced.written.includes('app.js'));
+  assert.match(fs.readFileSync(manifest, 'utf8'), /"backend": "update-set"/);
 
   // An identical manifest is left untouched.
   const again = compareProjectPlan(dir, plan);
-  assert.equal(again.appYaml, 'match');
+  assert.equal(again.appJs, 'match');
 });
 
 test('a linked destination inside the project is refused before anything is written', async (t) => {
@@ -630,24 +630,21 @@ test('a linked destination inside the project is refused before anything is writ
 });
 test('a project that belongs to another application is refused', async (t) => {
   const dir = tempDir(t, 'other-app');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), [
-    'version: 1',
-    'app:',
-    '  name: Other App',
-    '  scope: x_2_other',
-    `  sys_id: ${'f'.repeat(32)}`,
-    'backend: update-set',
-    '',
-  ].join('\n'), 'utf8');
+  fs.writeFileSync(path.join(dir, 'app.js'), appJsText({
+    name: 'Other App',
+    scope: 'x_2_other',
+    sysId: 'f'.repeat(32),
+    backend: 'update-set',
+  }), 'utf8');
 
   const plan = planProjectFiles(await pullApplication(instance(), 'x_1_demo'));
   assert.throws(() => applyProjectPlan(dir, plan), (error) => {
     assert.equal(error.code, 'local_edits');
-    assert.match(error.message, /app\.yaml/);
+    assert.match(error.message, /app\.js/);
     assert.match(error.message, /x_2_other/);
     return true;
   });
-  assert.match(fs.readFileSync(path.join(dir, 'app.yaml'), 'utf8'), /x_2_other/);
+  assert.match(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), /x_2_other/);
 });
 
 // ── grouping (issue #764) ───────────────────────────────────────────────
@@ -661,8 +658,8 @@ const POLICY = '5'.repeat(32);
 const ACTION_A = '6'.repeat(32);
 const ACTION_B = '7'.repeat(32);
 // The manifest this application pulls to, byte for byte: the round trip
-// compares app.yaml too, so it is built from the same writer the pull uses.
-const GROUPED_APP_YAML = appYamlText({
+// compares app.js too, so it is built from the same writer the pull uses.
+const GROUPED_APP_YAML = appJsText({
   name: 'Demo App', scope: 'x_1_demo', sysId: APP, version: '1.2.3', backend: 'package',
 });
 
@@ -730,13 +727,13 @@ async function pullInto(root, rows) {
 function snapshotProject(root) {
   const files = new Map();
   for (const file of listProjectFiles(root)) files.set(file, fs.readFileSync(path.join(root, file)));
-  files.set('app.yaml', fs.readFileSync(path.join(root, 'app.yaml')));
+  files.set('app.js', fs.readFileSync(path.join(root, 'app.js')));
   return files;
 }
 
 test('a pull into a grouped project reproduces it byte for byte', async (t) => {
   const dir = tempDir(t, 'grouped-round-trip');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   // Authored order is not sys_id order: the pull keeps the file's own order.
   const children = [groupedChild(actionRow(ACTION_B, 'state', 'true')), groupedChild(actionRow(ACTION_A, 'priority', 'false'))];
   writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord(children));
@@ -781,7 +778,7 @@ test('a pull into a project with no grouping stays one file per record', async (
 
 test('a child the project does not list is written as its own file', async (t) => {
   const dir = tempDir(t, 'grouped-unlisted');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
 
   const { plan } = await pullInto(dir, [policyRow(), actionRow(ACTION_A, 'priority', 'true'), actionRow(ACTION_B, 'state', 'true')]);
@@ -798,7 +795,7 @@ test('a child the project does not list is written as its own file', async (t) =
 
 test('a grouped child the instance no longer has is dropped, and reported', async (t) => {
   const dir = tempDir(t, 'grouped-removed');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([
     groupedChild(actionRow(ACTION_A, 'priority', 'true')),
     groupedChild(actionRow(ACTION_B, 'state', 'true')),
@@ -832,7 +829,7 @@ test('a grouped child the instance no longer has is dropped, and reported', asyn
 
 test('a parent that lost every grouped child is written as a normal record', async (t) => {
   const dir = tempDir(t, 'grouped-last-child');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
 
   const { plan } = await pullInto(dir, [policyRow()]);
@@ -847,7 +844,7 @@ test('a parent that lost every grouped child is written as a normal record', asy
 
 test('pulling a grouped project twice is idempotent', async (t) => {
   const dir = tempDir(t, 'grouped-idempotent');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
 
   // The instance disagrees about one field, so the first pull rewrites the
@@ -868,7 +865,7 @@ test('pulling a grouped project twice is idempotent', async (t) => {
 
 test('a file that claims a child which cannot be grouped keeps it in its own file', async (t) => {
   const dir = tempDir(t, 'grouped-unpairable');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   // A script include is not a known child of a UI policy: the project is
   // invalid, and the pull must not write the pairing back.
   writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([
@@ -896,7 +893,7 @@ test('a file that claims a child which cannot be grouped keeps it in its own fil
 
 test('a live record named like a tombstone does not take the tombstone path', async (t) => {
   const dir = tempDir(t, 'tombstone-name');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   const tombstoneFile = path.join(dir, 'records', 'sys_script_include', 'DemoUtils.deleted.json');
   fs.mkdirSync(path.dirname(tombstoneFile), { recursive: true });
   fs.writeFileSync(tombstoneFile, `${JSON.stringify({
@@ -927,7 +924,7 @@ test('a live record named like a tombstone does not take the tombstone path', as
 
 test('a generated code path never overwrites an authored one', async (t) => {
   const dir = tempDir(t, 'code-reservation');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   const authored = 'code/sys_script_include/DemoUtils.script.js';
   fs.mkdirSync(path.join(dir, 'code', 'sys_script_include'), { recursive: true });
   fs.writeFileSync(path.join(dir, authored), '// authored by the helper record\n');
@@ -956,7 +953,7 @@ test('a generated code path never overwrites an authored one', async (t) => {
 
 test('a .js parent keeps its children through pull', async (t) => {
   const dir = tempDir(t, 'single-file-group');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   const file = path.join(dir, 'records', 'sys_ui_policy', 'policy.js');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, [
@@ -1027,7 +1024,7 @@ test('jsn app pull downloads the application and writes only local files', async
   assert.equal(data.written_to_instance, false);
   assert.equal(data.dry_run, false);
   assert.deepEqual(data.written.sort(), [
-    'app.yaml',
+    'app.js',
     'records/sys_dictionary/x_1_demo_cfg.name.js',
     'records/sys_script_include/DemoUtils.js',
   ]);
@@ -1044,7 +1041,7 @@ test('jsn app pull downloads the application and writes only local files', async
 
 test('jsn app pull reports the grouping it reproduced', async (t) => {
   const dir = tempDir(t, 'command-grouped');
-  fs.writeFileSync(path.join(dir, 'app.yaml'), GROUPED_APP_YAML);
+  fs.writeFileSync(path.join(dir, 'app.js'), GROUPED_APP_YAML);
   writeRecord(dir, 'sys_ui_policy', 'policy', policyRecord([groupedChild(actionRow(ACTION_A, 'priority', 'true'))]));
   const app = commandApp(instanceOf([policyRow(), actionRow(ACTION_A, 'priority', 'true')]));
 
@@ -1151,7 +1148,7 @@ test('jsn app pull leaves a tombstone whose row is gone alone, and exits 0', asy
 // Four defects the reader, the writer and the pull shared: a layout read that
 // failed or truncated was written out as if complete, a reserved word became a
 // binding the reader could not parse, a const-only script include lost its
-// body, and `grouping:` in app.yaml was accepted and ignored.
+// body, and `grouping:` in app.js was accepted and ignored.
 
 const SECTION = `${'0'.repeat(31)}1`;
 const TABLE_ID = `${'0'.repeat(31)}2`;
@@ -1293,7 +1290,7 @@ test('a script include whose whole body is one const pulls and reads back', asyn
     'the declaration is the script, not envelope metadata to be dropped');
 });
 
-test('an app.yaml grouping rule reaches the pull plan', async (t) => {
+test('an app.js grouping rule reaches the pull plan', async (t) => {
   const dir = tempDir(t, 'grouping-rule');
   // The action input names its parent in `u_model`; the built-in rule keys on
   // `model`, so only the project's own rule can join these two records.
@@ -1305,7 +1302,7 @@ test('an app.yaml grouping rule reaches the pull plan', async (t) => {
   const plain = planProjectFiles(await pullApplication(instanceOf(rows), 'x_1_demo'), { backend: 'package' });
   assert.equal(plain.files.size, 2, 'no rule, no grouping');
 
-  fs.writeFileSync(path.join(dir, 'app.yaml'), appYamlText({
+  fs.writeFileSync(path.join(dir, 'app.js'), appJsText({
     name: 'Demo App',
     scope: 'x_1_demo',
     sysId: APP,

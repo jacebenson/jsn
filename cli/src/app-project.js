@@ -2,7 +2,7 @@
 //
 // A project is a plain directory:
 //
-//   <project>/app.yaml                          project identity + deployment backend
+//   <project>/app.js                          project identity + deployment backend
 //   <project>/records/<table>/<slug>.json       one record per file
 //   <project>/records/<table>/<slug>.js         one record per file, script inline
 //   <project>/records/<table>/<slug>.deleted.json  one committed deletion per file
@@ -101,14 +101,27 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { load as loadYaml } from 'js-yaml';
+import vm from 'node:vm';
 import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 
 export const APP_PROJECT_VERSION = 1;
 export const PROJECT_BACKENDS = ['update-set', 'package'];
-export const APP_YAML_KEYS = Object.freeze(['version', 'app', 'backend', 'description', 'grouping']);
+export const APP_JS_KEYS = Object.freeze(['version', 'app', 'backend', 'description', 'grouping']);
+
+/**
+ * Parse an `app.js` project manifest (`export default { ... }`).
+ * Evaluated in an isolated VM context so repeated reads never hit ESM cache
+ * and project manifests have no ambient access to `process` or `fs`.
+ */
+export function parseAppJs(text) {
+  const source = String(text).replace(/^\uFEFF/, '');
+  const match = source.match(/^((?:\s|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)*)export\s+default\b/);
+  if (!match) throw new SyntaxError('app.js must start with "export default"');
+  const body = source.slice(match[0].length);
+  return vm.runInNewContext(`const __app__ = ${body};\n__app__;`, Object.create(null), { timeout: 1000 });
+}
 export const APP_KEYS = Object.freeze(['name', 'scope', 'sys_id', 'version']);
 export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script', 'children']);
 // A child is a record, not a second authored unit: identity, table and fields
@@ -241,43 +254,43 @@ export function validateAppProject(dir = '.') {
   const errors = [];
   const project = { root, app: {}, backend: '', description: '', records: [], tombstones: [] };
 
-  const appYamlFile = path.join(root, 'app.yaml');
+  const appJsFile = path.join(root, 'app.js');
   let doc;
-  let yamlFailed = false;
+  let manifestFailed = false;
   try {
-    const text = readProjectFile(root, appYamlFile);
+    const text = readProjectFile(root, appJsFile);
     try {
-      doc = loadYaml(text);
+      doc = parseAppJs(text);
     } catch (error) {
-      yamlFailed = true;
-      errors.push(`app.yaml: invalid YAML (${oneLine(error.message)})`);
+      manifestFailed = true;
+      errors.push(`app.js: invalid JS (${oneLine(error.message)})`);
     }
   } catch (error) {
-    yamlFailed = true;
-    errors.push(`app.yaml: cannot read app.yaml (${error.code || oneLine(error.message)})`);
+    manifestFailed = true;
+    errors.push(`app.js: cannot read app.js (${error.code || oneLine(error.message)})`);
   }
 
-  if (!yamlFailed && !isPlainObject(doc)) {
-    errors.push('app.yaml: expected a mapping with version, app, backend and description');
+  if (!manifestFailed && !isPlainObject(doc)) {
+    errors.push('app.js: expected a mapping with version, app, backend and description');
     doc = null;
   }
 
   if (doc) {
     for (const key of Object.keys(doc)) {
-      if (!APP_YAML_KEYS.includes(key)) errors.push(`app.yaml: unknown key "${key}"`);
+      if (!APP_JS_KEYS.includes(key)) errors.push(`app.js: unknown key "${key}"`);
     }
-    if (doc.version !== APP_PROJECT_VERSION) errors.push(`app.yaml: version must be ${APP_PROJECT_VERSION}`);
+    if (doc.version !== APP_PROJECT_VERSION) errors.push(`app.js: version must be ${APP_PROJECT_VERSION}`);
 
     if (!isPlainObject(doc.app)) {
-      errors.push('app.yaml: app must be a mapping with name and scope');
+      errors.push('app.js: app must be a mapping with name and scope');
     } else {
       for (const key of Object.keys(doc.app)) {
-        if (!APP_KEYS.includes(key)) errors.push(`app.yaml: unknown app key "${key}"`);
+        if (!APP_KEYS.includes(key)) errors.push(`app.js: unknown app key "${key}"`);
       }
-      if (typeof doc.app.name !== 'string' || !doc.app.name.trim()) errors.push('app.yaml: app.name is required');
-      if (typeof doc.app.scope !== 'string' || !doc.app.scope.trim()) errors.push('app.yaml: app.scope is required');
+      if (typeof doc.app.name !== 'string' || !doc.app.name.trim()) errors.push('app.js: app.name is required');
+      if (typeof doc.app.scope !== 'string' || !doc.app.scope.trim()) errors.push('app.js: app.scope is required');
       if (doc.app.sys_id !== undefined && (typeof doc.app.sys_id !== 'string' || !SYS_ID.test(doc.app.sys_id))) {
-        errors.push('app.yaml: app.sys_id must be 32 lowercase hexadecimal characters');
+        errors.push('app.js: app.sys_id must be 32 lowercase hexadecimal characters');
       }
       // Issue #399: Global is an explicit project target, never the implicit
       // fallback for a scoped app. Without the application sys_id the writer
@@ -288,14 +301,14 @@ export function validateAppProject(dir = '.') {
       // escaped into an artifact the importer would reject.
       for (const [label, text] of [['name', doc.app.name], ['scope', scope]]) {
         const invalid = typeof text === 'string' ? invalidXmlCharacter(text) : null;
-        if (invalid) errors.push(`app.yaml: app.${label} contains ${invalid}, which XML cannot represent`);
+        if (invalid) errors.push(`app.js: app.${label} contains ${invalid}, which XML cannot represent`);
       }
       // Only a string is an application sys_id. Coercing a rejected value would
       // satisfy the presence check below with something that is not an id, so a
       // YAML number or boolean stays one diagnostic, not two.
       const sysId = typeof doc.app.sys_id === 'string' ? doc.app.sys_id.trim() : '';
       if (scope && scope !== 'global' && !sysId) {
-        errors.push(`app.yaml: app.sys_id is required when app.scope is "${scope}": `
+        errors.push(`app.js: app.sys_id is required when app.scope is "${scope}": `
           + 'a scoped app must name its application sys_id (Global is never an implicit fallback)');
       }
       project.app = {
@@ -307,25 +320,25 @@ export function validateAppProject(dir = '.') {
     }
 
     if (!PROJECT_BACKENDS.includes(doc.backend)) {
-      errors.push(`app.yaml: backend must be one of: ${PROJECT_BACKENDS.join(', ')}`);
+      errors.push(`app.js: backend must be one of: ${PROJECT_BACKENDS.join(', ')}`);
     } else {
       project.backend = doc.backend;
     }
     if (typeof doc.description === 'string') project.description = doc.description;
     if (doc.grouping !== undefined) {
       if (!isPlainObject(doc.grouping)) {
-        errors.push('app.yaml: grouping must be a mapping of parent table to child table rules');
+        errors.push('app.js: grouping must be a mapping of parent table to child table rules');
       } else {
         const customGrouping = {};
         for (const [parentTable, childrenMap] of Object.entries(doc.grouping)) {
           if (!TABLE_NAME.test(parentTable) || !isPlainObject(childrenMap)) {
-            errors.push(`app.yaml: grouping.${parentTable} must be a mapping of child tables`);
+            errors.push(`app.js: grouping.${parentTable} must be a mapping of child tables`);
             continue;
           }
           customGrouping[parentTable] = {};
           for (const [childTable, rule] of Object.entries(childrenMap)) {
             if (!TABLE_NAME.test(childTable) || !isPlainObject(rule) || typeof rule.fk !== 'string' || !FIELD_NAME.test(rule.fk)) {
-              errors.push(`app.yaml: grouping.${parentTable}.${childTable} must specify a valid "fk" field name`);
+              errors.push(`app.js: grouping.${parentTable}.${childTable} must specify a valid "fk" field name`);
               continue;
             }
             const placement = rule.placement === 'nested' ? 'nested' : 'standalone';
@@ -349,9 +362,9 @@ export function validateAppProject(dir = '.') {
   const seenSysIds = new Map();
   const rejected = [];
   const accepted = [];
-  // app.yaml names an application row, and that row has an id like any other: a
+  // app.js names an application row, and that row has an id like any other: a
   // record reusing it would ship two definitions of the same sys_id.
-  if (project.app.sys_id) seenSysIds.set(project.app.sys_id, 'app.yaml');
+  if (project.app.sys_id) seenSysIds.set(project.app.sys_id, 'app.js');
   for (const table of tables) {
     const tableDir = path.join(recordsDir, table);
     let files;
@@ -1070,11 +1083,11 @@ export function readAppProject(dir = '.') {
 }
 
 /**
- * The `grouping:` rules an app.yaml declares, as a pull needs them.
+ * The `grouping:` rules an app.js declares, as a pull needs them.
  *
  * Best effort, like `readProjectGrouping`: a pull runs before anything is
  * written and must not refuse because a project file is malformed — `jsn app
- * build` reports that in full. A missing or unreadable app.yaml, or one with no
+ * build` reports that in full. A missing or unreadable app.js, or one with no
  * `grouping`, returns `null` and the pull behaves exactly as it did before the
  * key was honoured. The rules are validated by the same table, field and
  * placement rules the reader applies, so anything returned here is a rule the
@@ -1083,7 +1096,7 @@ export function readAppProject(dir = '.') {
 export function readAppYamlGrouping(dir = '.') {
   let doc;
   try {
-    doc = loadYaml(fs.readFileSync(path.join(path.resolve(dir), 'app.yaml'), 'utf8'));
+    doc = parseAppJs(fs.readFileSync(path.join(path.resolve(dir), 'app.js'), 'utf8'));
   } catch {
     return null;
   }

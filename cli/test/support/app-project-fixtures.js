@@ -14,16 +14,17 @@ export const SYS_ID_B = 'b'.repeat(32);
 // the implicit fallback, so the happy-path project is a scoped app with one.
 export const APP_SYS_ID = 'd'.repeat(32);
 
-export const DEFAULT_APP_YAML = [
-  'version: 1',
-  'app:',
-  '  name: Demo App',
-  '  scope: x_1_demo',
-  `  sys_id: ${APP_SYS_ID}`,
-  'backend: update-set',
-  'description: Demo app for tests',
-  '',
-].join('\n');
+export const DEFAULT_APP_JS = `export default ${JSON.stringify({
+  version: 1,
+  app: {
+    name: 'Demo App',
+    scope: 'x_1_demo',
+    sys_id: APP_SYS_ID,
+  },
+  backend: 'update-set',
+  description: 'Demo app for tests',
+}, null, 2)};\n`;
+export const DEFAULT_APP_YAML = DEFAULT_APP_JS;
 
 // One script body carrying every byte hazard the envelope must preserve:
 // a leading BOM, CRLF line endings, `<`, `&`, the `]]>` sequence, and
@@ -151,7 +152,7 @@ export function writeAppProject(t, {
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-project-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  if (appYaml !== null) fs.writeFileSync(path.join(root, 'app.yaml'), appYaml);
+  if (appYaml !== null) fs.writeFileSync(path.join(root, 'app.js'), appYaml);
   if (recordsDir) fs.mkdirSync(path.join(root, 'records'), { recursive: true });
   for (const [relative, contents] of Object.entries({ ...code, ...raw })) {
     const file = path.join(root, relative);

@@ -78,7 +78,7 @@ test('a trailing newline is neither added nor removed', (t) => {
 
 test('validation reports every error in one ordered list', (t) => {
   const root = writeAppProject(t, {
-    appYaml: 'version: 2\napp:\n  name: ""\n  scope: ""\nbackend: nope\nmystery: 1\n',
+    appYaml: 'export default { version: 2, app: { name: "", scope: "" }, backend: "nope", mystery: 1 };\n',
     records: {
       'sys_script/before-query': {
         sys_id: 'not-a-sys-id',
@@ -93,11 +93,11 @@ test('validation reports every error in one ordered list', (t) => {
   const { project, errors } = validateAppProject(root);
   assert.equal(project, null);
   const expected = [
-    'app.yaml: unknown key "mystery"',
-    'app.yaml: version must be 1',
-    'app.yaml: app.name is required',
-    'app.yaml: app.scope is required',
-    'app.yaml: backend must be one of: update-set, package',
+    'app.js: unknown key "mystery"',
+    'app.js: version must be 1',
+    'app.js: app.name is required',
+    'app.js: app.scope is required',
+    'app.js: backend must be one of: update-set, package',
     'records/sys_script/before-query.json: sys_id must be 32 lowercase hexadecimal characters',
     'records/sys_script/before-query.json: field "script" is defined in both fields and code',
     'records/sys_script/before-query.json: code.script file not found: code/missing.js (ENOENT)',
@@ -128,83 +128,83 @@ const oneRecord = (patch = {}) => ({ 'sys_script/rule': { ...baseRecord, ...patc
 
 const REJECTIONS = [
   {
-    label: 'missing app.yaml',
+    label: 'missing app.js',
     spec: { appYaml: null, code: baseCode, records: oneRecord() },
-    error: /app\.yaml: cannot read app\.yaml \(ENOENT\)/,
+    error: /app\.js: cannot read app\.js \(ENOENT\)/,
   },
   {
-    label: 'unreadable app.yaml (a directory)',
+    label: 'unreadable app.js (a directory)',
     spec: { code: baseCode, records: oneRecord() },
     setup: root => {
-      fs.rmSync(path.join(root, 'app.yaml'), { force: true });
-      fs.mkdirSync(path.join(root, 'app.yaml'));
+      fs.rmSync(path.join(root, 'app.js'), { force: true });
+      fs.mkdirSync(path.join(root, 'app.js'));
     },
-    error: /app\.yaml: cannot read app\.yaml \(EISDIR\)/,
+    error: /app\.js: cannot read app\.js \(EISDIR\)/,
   },
   {
-    label: 'invalid app.yaml YAML',
-    spec: { appYaml: 'version: [unclosed\n', code: baseCode, records: oneRecord() },
-    error: /app\.yaml: invalid YAML/,
+    label: 'invalid app.js JS',
+    spec: { appYaml: 'export default { version: [unclosed\n', code: baseCode, records: oneRecord() },
+    error: /app\.js: invalid JS/,
   },
   {
-    label: 'app.yaml is not a mapping',
-    spec: { appYaml: '- one\n- two\n', code: baseCode, records: oneRecord() },
-    error: /app\.yaml: expected a mapping/,
+    label: 'app.js is not a mapping',
+    spec: { appYaml: 'export default ["one", "two"];\n', code: baseCode, records: oneRecord() },
+    error: /app\.js: expected a mapping/,
   },
   {
-    label: 'unknown app.yaml key',
-    spec: { appYaml: `${DEFAULT_APP_YAML}owner: someone\n`, code: baseCode, records: oneRecord() },
-    error: /app\.yaml: unknown key "owner"/,
+    label: 'unknown app.js key',
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"backend": "update-set"', '"backend": "update-set", "owner": "someone"'), code: baseCode, records: oneRecord() },
+    error: /app\.js: unknown key "owner"/,
   },
   {
     label: 'unknown app key',
-    spec: { appYaml: DEFAULT_APP_YAML.replace('scope: x_1_demo', 'scope: x_1_demo\n  owner: someone'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: unknown app key "owner"/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"scope": "x_1_demo"', '"scope": "x_1_demo", "owner": "someone"'), code: baseCode, records: oneRecord() },
+    error: /app\.js: unknown app key "owner"/,
   },
   {
     label: 'version is not 1',
-    spec: { appYaml: DEFAULT_APP_YAML.replace('version: 1', 'version: 2'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: version must be 1/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"version": 1', '"version": 2'), code: baseCode, records: oneRecord() },
+    error: /app\.js: version must be 1/,
   },
   {
     label: 'missing app.name',
-    spec: { appYaml: DEFAULT_APP_YAML.replace('  name: Demo App\n', '  name: ""\n'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: app\.name is required/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"name": "Demo App"', '"name": ""'), code: baseCode, records: oneRecord() },
+    error: /app\.js: app\.name is required/,
   },
   {
     label: 'missing app.scope',
-    spec: { appYaml: DEFAULT_APP_YAML.replace('  scope: x_1_demo\n', ''), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: app\.scope is required/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"scope": "x_1_demo",', ''), code: baseCode, records: oneRecord() },
+    error: /app\.js: app\.scope is required/,
   },
   {
     label: 'invalid app.sys_id',
-    spec: { appYaml: DEFAULT_APP_YAML.replace(`  sys_id: ${APP_SYS_ID}`, '  sys_id: NOT-A-SYS-ID'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: app\.sys_id must be 32 lowercase hexadecimal characters/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace(`"sys_id": "${APP_SYS_ID}"`, '"sys_id": "NOT-A-SYS-ID"'), code: baseCode, records: oneRecord() },
+    error: /app\.js: app\.sys_id must be 32 lowercase hexadecimal characters/,
   },
   {
     // Issue #399: a scoped app without an application sys_id must not fall
     // back to Global silently.
     label: 'scoped app without app.sys_id',
     spec: {
-      appYaml: DEFAULT_APP_YAML.replace(`  sys_id: ${APP_SYS_ID}\n`, ''),
+      appYaml: DEFAULT_APP_YAML.replace(`,\n    "sys_id": "${APP_SYS_ID}"`, ''),
       code: baseCode,
       records: oneRecord(),
     },
-    error: /app\.yaml: app\.sys_id is required when app\.scope is "x_1_demo": a scoped app must name its application sys_id \(Global is never an implicit fallback\)/,
+    error: /app\.js: app\.sys_id is required when app\.scope is "x_1_demo": a scoped app must name its application sys_id \(Global is never an implicit fallback\)/,
   },
   {
     label: 'scoped app with an empty app.sys_id',
     spec: {
-      appYaml: DEFAULT_APP_YAML.replace(`  sys_id: ${APP_SYS_ID}`, '  sys_id: ""'),
+      appYaml: DEFAULT_APP_YAML.replace(`"sys_id": "${APP_SYS_ID}"`, '"sys_id": ""'),
       code: baseCode,
       records: oneRecord(),
     },
-    error: /app\.yaml: app\.sys_id is required when app\.scope is "x_1_demo"/,
+    error: /app\.js: app\.sys_id is required when app\.scope is "x_1_demo"/,
   },
   {
     label: 'unknown backend',
-    spec: { appYaml: DEFAULT_APP_YAML.replace('backend: update-set', 'backend: bundle'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: backend must be one of: update-set, package/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"backend": "update-set"', '"backend": "bundle"'), code: baseCode, records: oneRecord() },
+    error: /app\.js: backend must be one of: update-set, package/,
   },
   {
     label: 'missing records directory',
@@ -272,8 +272,8 @@ const REJECTIONS = [
   {
     // A YAML number is not an id; it is reported once, as its own diagnostic.
     label: 'app.sys_id that is not a string',
-    spec: { appYaml: DEFAULT_APP_YAML.replace(`  sys_id: ${APP_SYS_ID}`, '  sys_id: 1234'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: app\.sys_id must be 32 lowercase hexadecimal characters/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace(`"sys_id": "${APP_SYS_ID}"`, '"sys_id": 1234'), code: baseCode, records: oneRecord() },
+    error: /app\.js: app\.sys_id must be 32 lowercase hexadecimal characters/,
   },
   {
     label: 'a field holding a character XML cannot represent',
@@ -284,13 +284,13 @@ const REJECTIONS = [
     // app.name and the normalized app.scope are written into <sys_app>; the
     // scope also becomes the display_value attribute of every record's scope.
     label: 'an app.name holding a character XML cannot represent',
-    spec: { appYaml: DEFAULT_APP_YAML.replace('  name: Demo App', '  name: "Demo \\0 App"'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: app\.name contains U\+0000, which XML cannot represent/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"name": "Demo App"', '"name": "Demo \\u0000 App"'), code: baseCode, records: oneRecord() },
+    error: /app\.js: app\.name contains U\+0000, which XML cannot represent/,
   },
   {
     label: 'an app.scope holding a character XML cannot represent',
-    spec: { appYaml: DEFAULT_APP_YAML.replace('  scope: x_1_demo', '  scope: "x_1_\\0demo"'), code: baseCode, records: oneRecord() },
-    error: /app\.yaml: app\.scope contains U\+0000, which XML cannot represent/,
+    spec: { appYaml: DEFAULT_APP_YAML.replace('"scope": "x_1_demo"', '"scope": "x_1_\\u0000demo"'), code: baseCode, records: oneRecord() },
+    error: /app\.js: app\.scope contains U\+0000, which XML cannot represent/,
   },
   {
     label: 'a code file holding a character XML cannot represent',
@@ -298,10 +298,10 @@ const REJECTIONS = [
     error: /records\/sys_script\/rule\.json: code\.script contains U\+0001, which XML cannot represent/,
   },
   {
-    // app.yaml names the application row, so a record may not claim its id.
+    // app.js names the application row, so a record may not claim its id.
     label: 'a record reusing the app sys_id',
     spec: { code: baseCode, records: oneRecord({ sys_id: APP_SYS_ID }) },
-    error: new RegExp(`records/sys_script/rule\\.json: duplicate sys_id d{32} \\(already used by app\\.yaml\\)`),
+    error: new RegExp(`records/sys_script/rule\\.json: duplicate sys_id d{32} \\(already used by app\\.js\\)`),
   },
   {
     label: 'field defined in both fields and code',
@@ -639,8 +639,8 @@ test('an explicit global scope needs no app.sys_id (#399)', (t) => {
   // Global is a project target you name, not a value that appears by default.
   const root = writeAppProject(t, {
     appYaml: DEFAULT_APP_YAML
-      .replace(`  sys_id: ${APP_SYS_ID}\n`, '')
-      .replace('scope: x_1_demo', 'scope: global'),
+      .replace(`,\n    "sys_id": "${APP_SYS_ID}"`, '')
+      .replace('"scope": "x_1_demo"', '"scope": "global"'),
     code: baseCode,
     records: oneRecord(),
   });
@@ -974,13 +974,13 @@ test('a record file that links outside the project is refused', (t) => {
   expectInvalid(root, /records\/sys_script\/rule\.json: cannot read file \(EOUTSIDE\)/);
 });
 
-test('a non-regular app.yaml is refused instead of blocking the build', { skip: process.platform === 'win32' }, (t) => {
+test('a non-regular app.js is refused instead of blocking the build', { skip: process.platform === 'win32' }, (t) => {
   const root = writeAppProject(t, { code: baseCode, records: oneRecord() });
-  const manifest = path.join(root, 'app.yaml');
+  const manifest = path.join(root, 'app.js');
   fs.rmSync(manifest, { force: true });
   const made = spawnSync('mkfifo', [manifest], { encoding: 'utf8' });
   if (made.status !== 0) return t.skip('mkfifo is unavailable');
-  expectInvalid(root, /app\.yaml: cannot read app\.yaml \(ENOTREG\)/);
+  expectInvalid(root, /app\.js: cannot read app\.js \(ENOTREG\)/);
 });
 
 test('a quoted string may continue across CRLF after a backslash', (t) => {
@@ -1001,7 +1001,7 @@ test('a line comment ends at any JavaScript line terminator', (t) => {
 
 test('app.sys_id must be a string, not a one-element list that stringifies to one', (t) => {
   const root = writeAppProject(t, {
-    appYaml: DEFAULT_APP_YAML.replace(`  sys_id: ${APP_SYS_ID}`, `  sys_id:\n    - ${APP_SYS_ID}`),
+    appYaml: DEFAULT_APP_YAML.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": ["${APP_SYS_ID}"]`),
   });
   expectInvalid(root, /app\.sys_id must be 32 lowercase hexadecimal characters/);
 });

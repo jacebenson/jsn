@@ -28,16 +28,11 @@ const FLOW_B = '2'.repeat(32);
 const ACTION_A = '3'.repeat(32);
 const ACTIVATE_PATH = '/api/now/wfa_fluent/activate_flows';
 
-const PACKAGE_APP_YAML = [
-  'version: 1',
-  'app:',
-  '  name: Demo App',
-  '  scope: x_1_demo',
-  `  sys_id: ${APP_SYS_ID}`,
-  '  version: 1.2.3',
-  'backend: package',
-  '',
-].join('\n');
+const PACKAGE_APP_YAML = `export default ${JSON.stringify({
+  version: 1,
+  app: { name: 'Demo App', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.2.3' },
+  backend: 'package',
+}, null, 2)};\n`;
 
 const FORM_HTML = '<html><form action="/sys_upload.do" method="post">'
   + '<input name="sysparm_ck" type="hidden" value="tok-abc">'
