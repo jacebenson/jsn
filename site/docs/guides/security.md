@@ -10,7 +10,7 @@ A concise reference for InfoSec reviewers, IT administrators, and ServiceNow pla
 - **Direct HTTPS to your instance:** Requests go directly from the workstation to your configured ServiceNow instance URL(s) using standard ServiceNow REST APIs.
 - **No ACL bypass:** Every call authenticates as the user's configured ServiceNow account and is subject to existing ServiceNow roles, ACLs, and audit logging.
 - **No telemetry and no built-in LLM calls:** `jsn` does not collect usage telemetry or analytics, and it does not call OpenAI, Anthropic, or any other AI provider.
-- **Open source, minimal footprint:** MIT-licensed ESM JavaScript (`github.com/jacebenson/jsn`) with Node.js 24+ and two runtime dependencies (`js-yaml`, `saxes`).
+- **Open source, minimal footprint:** MIT-licensed ESM JavaScript (`github.com/jacebenson/jsn`) with Node.js 24+ and one runtime dependency (`saxes`).
 
 ## Network and outbound connections
 

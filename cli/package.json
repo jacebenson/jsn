@@ -24,13 +24,13 @@
   "repository": "https://github.com/jacebenson/jsn",
   "license": "MIT",
   "dependencies": {
-    "js-yaml": "^5.6.0",
     "saxes": "^6.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.16.0",
-    "globals": "^17.15.0"
+    "globals": "^17.15.0",
+    "js-yaml": "^5.6.0"
   },
   "files": [
     "bin/jsn.js",
