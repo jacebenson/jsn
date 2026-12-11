@@ -63,17 +63,6 @@ for (const alias of ['root', 'ancestor', 'inside-root', 'dangling']) {
   });
 }
 
-test('default root selection rejects an aliased community root without replacing good content', t => {
-  const { base, docs, outside } = fixture(t);
-  const communityDir = path.join(base, 'community');
-  if (!link(t, outside, communityDir)) return;
-  const dbPath = path.join(base, 'live.db');
-  ingestDocs({ dbPath, roots: [{ dir: docs }], embed: false });
-  const expected = rows(dbPath);
-  assert.throws(() => ingestDocs({ dbPath, docsDir: docs, communityDir, sourceResource: path.dirname(docs), embed: false }), /source.*(symlink|symbolic|alias)/i);
-  assert.deepEqual(rows(dbPath), expected);
-});
-
 test('snapshot entry point rejects an outside alias before creating any public artifact', t => {
   const { base, outside } = fixture(t);
   const alias = path.join(base, 'alias');

@@ -580,7 +580,7 @@ export function buildCLI() {
     }))
     .onParentDiscovery((argv, { path, subcommands }) => {
       // Reached only for a parent command that declares no default handler of
-      // its own (attachments, docs community, and any future parent) —
+      // its own (attachments and any future parent) —
       // the adapter used to fall through and exit 0 having printed nothing.
       // Children come from the registry, description included, so this list
       // cannot drift from the registrations the way a hand-written one did.
