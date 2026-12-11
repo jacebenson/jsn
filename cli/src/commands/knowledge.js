@@ -1,13 +1,72 @@
-import TurndownService from 'turndown';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCommandList, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
 const MISSING_KNOWLEDGE_API_RE = /requested uri does not represent any resource/i;
-const markdown = new TurndownService();
 const sysId = /^[a-f0-9]{32}$/i;
 const articleId = value => typeof value === 'string' && (sysId.test(value) || /^KB\d+$/i.test(value));
+
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+function decodeEntities(text) {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity) => {
+    const lower = entity.toLowerCase();
+    if (lower in NAMED_ENTITIES) return NAMED_ENTITIES[lower];
+    if (lower.startsWith('#x')) return String.fromCodePoint(parseInt(lower.slice(2), 16));
+    if (lower.startsWith('#')) return String.fromCodePoint(parseInt(lower.slice(1), 10));
+    return match;
+  });
+}
+
+function stripTags(html) {
+  return decodeEntities(html.replace(/<[^>]+>/g, ''));
+}
+
+function htmlToMarkdown(html) {
+  const blocks = [];
+  const hold = value => {
+    const token = `@@JSNBLOCK${blocks.length}@@`;
+    blocks.push(value);
+    return token;
+  };
+  let out = String(html || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<pre\b[^>]*>\s*(?:<code\b[^>]*>)?([\s\S]*?)(?:<\/code>)?\s*<\/pre>/gi,
+      (_, code) => `\n\n${hold(`\`\`\`\n${stripTags(code).replace(/^\n+|\n+$/g, '')}\n\`\`\``)}\n\n`)
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => hold(`\`${stripTags(code)}\``))
+    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi,
+      (_, level, inner) => `\n\n${'#'.repeat(Number(level))} ${inner.trim()}\n\n`)
+    .replace(/<hr\b[^>]*\/?>/gi, '\n\n---\n\n')
+    .replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner) => {
+      const quoted = htmlToMarkdown(inner).split('\n').map(line => (line ? `> ${line}` : '>')).join('\n');
+      return `\n\n${hold(quoted)}\n\n`;
+    })
+    .replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_, inner) => {
+      let n = 0;
+      const items = inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi,
+        (__, item) => `${++n}. ${htmlToMarkdown(item).replace(/\n+/g, '\n   ')}\n`);
+      return `\n\n${hold(items.trimEnd())}\n\n`;
+    })
+    .replace(/<ul\b[^>]*>([\s\S]*?)<\/ul>/gi, (_, inner) => {
+      const items = inner.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi,
+        (__, item) => `- ${htmlToMarkdown(item).replace(/\n+/g, '\n  ')}\n`);
+      return `\n\n${hold(items.trimEnd())}\n\n`;
+    })
+    .replace(/<a\b[^>]*\bhref=(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi,
+      (_, h1, h2, h3, label) => {
+        const href = decodeEntities(h1 ?? h2 ?? h3 ?? '').trim();
+        const text = label.trim();
+        return href ? `[${text || href}](${href})` : text;
+      })
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, __, inner) => `**${inner}**`)
+    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, __, inner) => `_${inner}_`)
+    .replace(/<br\b[^>]*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '');
+  out = decodeEntities(out).replace(/@@JSNBLOCK(\d+)@@/g, (_, idx) => blocks[Number(idx)]);
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 function emit(app, argv, data, summary, breadcrumbs = []) {
   const connection = argv.profile ? ` --profile ${quoteShellArg(argv.profile)}`
@@ -82,7 +141,7 @@ export function knowledgeCmd(wrap) {
           if (!articleId(argv.id)) throw errUsage('Use a KB number or full article sys_id.');
           const article = await read(app.sdk, `/${encodeURIComponent(argv.id)}`, new URLSearchParams());
           if (!sysId.test(article.sys_id || '') || typeof article.content !== 'string') throw errAPI(200, 'Knowledge API returned no readable article content.');
-          emit(app, argv, { ...article, _formatted: `${article.number || argv.id}: ${article.short_description || ''}\n\n${markdown.turndown(article.content)}` },
+          emit(app, argv, { ...article, _formatted: `${article.number || argv.id}: ${article.short_description || ''}\n\n${htmlToMarkdown(article.content)}` },
             article.short_description || article.number || argv.id,
             [{ action: 'search', cmd: 'jsn knowledge search <text>', description: 'Find more articles' }]);
         }) }),

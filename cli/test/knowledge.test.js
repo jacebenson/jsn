@@ -62,6 +62,34 @@ test('article display preserves HTML in JSON and renders text without requesting
   assert.equal(f.calls.length, 1);
 });
 
+test('article display converts common HTML tags and entities to readable Markdown', async () => {
+  const html = [
+    '<style>.x{color:red}</style><script>alert(1)</script>',
+    '<h1>Setup Guide</h1>',
+    '<p>Use <strong>VPN</strong> &amp; <em>SSO</em> with <code>jsn auth</code>.</p>',
+    '<h2>Steps</h2>',
+    '<ul><li>Open <a href="https://example.invalid/docs">Portal</a></li><li>Run:<br>connect</li></ul>',
+    '<ol><li>First</li><li>Second</li></ol>',
+    '<blockquote><p>Note: &lt;admin&gt; only.</p></blockquote>',
+    '<pre><code>jsn status\njsn ping</code></pre>',
+    '<hr>',
+  ].join('\n');
+  const f = fixture({ result: { sys_id: ID, number: 'KB002', content: html, short_description: 'Guide' } });
+  await f.run('show', { id: 'KB002' });
+  const out = f.output[0].data._formatted;
+  assert.equal(f.output[0].data.content, html);
+  assert.doesNotMatch(out, /alert\(1\)|color:red/);
+  assert.match(out, /# Setup Guide/);
+  assert.match(out, /Use \*\*VPN\*\* & _SSO_ with `jsn auth`\./);
+  assert.match(out, /## Steps/);
+  assert.match(out, /- Open \[Portal\]\(https:\/\/example\.invalid\/docs\)/);
+  assert.match(out, /1\. First/);
+  assert.match(out, /2\. Second/);
+  assert.match(out, /> Note: <admin> only\./);
+  assert.match(out, /```\njsn status\njsn ping\n```/);
+  assert.match(out, /---/);
+});
+
 test('knowledge is discoverable to basic users with search/show and the kb alias', () => {
   const registry = buildCLI([]).commandRegistry();
   const config = { activeProfile: 'work', profiles: { work: { username: 'u', instance_url: 'https://example.invalid', command_audience: { mode: 'basic', username: 'u', instance_url: 'https://example.invalid' } } } };
