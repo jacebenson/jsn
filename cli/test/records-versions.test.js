@@ -231,5 +231,5 @@ test('records update help points a change to a record update sets track at its v
   const texts = [];
   const chain = new Proxy({}, { get: (_, name) => name === 'epilogue' ? text => { texts.push(typeof text === 'function' ? text({}) : text); return chain; } : () => chain });
   captureCommands(recordsCmd(fn => fn)).find(command => command.command === 'update').builder(chain);
-  assert.match(texts.join('\n'), /To undo a change to a record update sets track, such as a business rule or an SLA definition, you can put back the whole version from before it: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one, undoing any later change too\. Revert needs admin and background script access\./);
+  assert.match(texts.join('\n'), /To undo a change to a record update sets track, such as a business rule or an SLA definition, revert it to the version before the change instead of writing the old values back: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one\. Revert restores that whole version, so it also undoes any later change, and it needs admin and background script access\./);
 });
