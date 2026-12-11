@@ -1510,6 +1510,21 @@ test('a scope whose vendor prefix is not the instance\'s is refused before anyth
     'a foreign scope sends no request that could install anything');
 });
 
+test('the instance reports its prefix as x_<code>_, which a scope under it matches', async t => {
+  // What a PDI answers (dev485581, 12 Dec 2026: {"result":"x_2317884_"}).
+  const project = projectFor(t);
+  const report = await deploy(project, fakeTransport({ instance: installedInstance(project), vendorPrefix: 'x_1_' }));
+  assert.equal(report.uploaded, true, 'x_1_demo matches the reported prefix x_1_');
+
+  const foreign = fakeTransport({ instance: installedInstance(project), vendorPrefix: 'x_8821_' });
+  await assert.rejects(deploy(project, foreign), error => {
+    assert.equal(error.code, 'usage_error');
+    assert.match(error.message, /only accepts scoped applications under "x_8821_\.\.\."/);
+    return true;
+  });
+  assert.deepEqual(foreign.calls.filter(call => call.method === 'POST'), []);
+});
+
 test('a matching vendor prefix, or an instance that cannot report one, deploys', async t => {
   const project = projectFor(t);
   const matched = fakeTransport({ instance: installedInstance(project), vendorPrefix: '1' });
