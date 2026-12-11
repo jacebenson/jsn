@@ -165,7 +165,7 @@ export async function writeTableCreate(sdk, plan, context) {
   if (written.some(record => record.table === 'sys_db_object')) {
     try { access = await readAccess(sdk, plan.table.name); } catch (failure) { accessError = failure.message || String(failure); }
   }
-  const missing = plan.role?.sys_id && !error ? OPERATIONS.filter(operation => !access.some(acl => acl.operation === operation && acl.active === 'true' && acl.roles.includes(plan.role.sys_id))) : [];
+  const missing = plan.role && !error ? OPERATIONS.filter(operation => !access.some(acl => acl.operation === operation && acl.active === 'true' && acl.roles.includes(plan.role.sys_id))) : [];
   return { written: written.map(({ table, sys_id, data }) => ({ table, sys_id, ...(data.element ? { element: data.element } : { name: data.name }), ...(table === 'sys_choice' ? { value: data.value } : {}) })),
     mismatches, ...(plan.role ? { role: plan.role } : {}), access_controls: access, ...(missing.length ? { missing_acls: missing } : {}), ...(accessError ? { access_error: accessError } : {}),
     verified: !error && !mismatches.length && written.length === records.length && !missing.length, ...(error ? { error } : {}) };
@@ -200,21 +200,24 @@ export const tableCreateHooks = {
     const data = { dry_run: argv.dryRun === true, table: plan.table, columns: plan.columns.map(describeColumn), ...(plan.role ? { role: plan.role } : {}) };
     const send = (out, summary, lines, breadcrumbs = [], warnings = []) => app.ok(human ? { ...out, _formatted: [summary, ...lines].join('\n') } : out, { summary, breadcrumbs, ...(warnings.length ? { meta: { warnings } } : {}) });
     const beyond = parent ? `, beyond what the ACLs on ${parent} allow` : '';
-    const roleAcls = plan.role && `create, read, write and delete ACLs for ${plan.role.created ? 'new' : 'existing'} role ${plan.role.name}`;
+    const manual = !plan.role && String(plan.table.create_access_controls) === 'true';
+    const roleAcls = plan.role ? `create, read, write and delete ACLs for ${plan.role.created ? 'new' : 'existing'} role ${plan.role.name}`
+      : manual ? 'create_access_controls is true, so the platform writes ACLs for user_role' : 'no ACLs of its own';
     if (argv.dryRun === true) return send(data, `Dry run: would create table ${plan.table.name} with ${plan.columns.length} column(s) and ${choices} choice(s)${plan.role ? `, with ${roleAcls}` : ''}; nothing written`,
-      [`Table ${heading}`, ...formatColumns(plan.columns), `Access: ${plan.role ? roleAcls : 'no ACLs of its own'}`], [],
-      plan.role ? [] : [`${plan.table.name} would have no ACLs of its own, so only admin could read or change its records${beyond}. ${ROLE_HINT}`]);
+      [`Table ${heading}`, ...formatColumns(plan.columns), `Access: ${roleAcls}`], [],
+      plan.role || manual ? [] : [`${plan.table.name} would have no ACLs of its own, so only admin could read or change its records${beyond}. ${ROLE_HINT}`]);
     const result = await writeTableCreate(app.sdk, plan, app.mutationContext);
     invalidateAfterMutation(app, 'sys_db_object');
     const tableSysId = result.written.find(record => record.table === 'sys_db_object')?.sys_id ?? null;
     const out = { ...plan.table, sys_id: tableSysId, ...data, table: { ...plan.table, sys_id: tableSysId }, ...result };
     const missing = result.missing_acls || [];
     const problems = [...(result.error ? [`failed: ${result.error}`] : []), ...(result.mismatches.length ? [`${result.mismatches.length} field(s) read back differently`] : []),
-      ...(missing.length ? [`no ${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} or ${missing.at(-1)}` : missing[0]} ACL for role ${plan.role.name} was found${result.access_error ? ` (${result.access_error})` : ''}`] : [])];
+      ...(result.access_error && plan.role ? [`ACLs could not be read back: ${result.access_error}`]
+        : missing.length ? [`no ${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} or ${missing.at(-1)}` : missing[0]} ACL for role ${plan.role.name} was found`] : [])];
     const made = !!tableSysId;
     const warnings = !made || plan.role ? [] : result.access_error ? [`Could not read back the ACLs on ${plan.table.name}: ${result.access_error}`]
       : result.access_controls.length ? [] : [`${plan.table.name} has no ACLs of its own, so only admin can read or change its records${beyond}. ${ROLE_HINT}`];
-    const access = !made ? [] : [`Access: ${plan.role ? `role ${plan.role.name}${plan.role.created ? ' (new)' : ''}; ` : ''}${result.access_controls.length ? `ACLs ${result.access_controls.map(acl => `${acl.operation}${acl.active === 'true' ? '' : ' (inactive)'}`).join(', ')}` : 'no ACLs of its own'}`];
+    const access = !made ? [] : [`Access: ${plan.role ? `role ${plan.role.name}${plan.role.created ? ' (new)' : ''}; ` : ''}${result.access_error ? 'ACLs could not be read back' : result.access_controls.length ? `ACLs ${result.access_controls.map(acl => `${acl.operation}${acl.active === 'true' ? '' : ' (inactive)'}`).join(', ')}` : 'no ACLs of its own'}`];
     send(out, result.verified
       ? `Created table ${plan.table.name} with ${plan.columns.length} column(s) and ${choices} choice(s)${!plan.role ? '' : plan.role.created ? `, and role ${plan.role.name} with create, read, write and delete ACLs` : `, with create, read, write and delete ACLs for role ${plan.role.name}`}; every record read back`
       : `Create incomplete or unverified: ${result.written.length} record(s) made; ${problems.join('; ')}`,

@@ -216,8 +216,9 @@ carry the selected scope's prefix (`u_` in global). Inserts stop at the first
 failure, every record made is read back and listed, and a failure or a
 difference exits 1. `--dry-run` makes the checks and writes nothing.
 
-A table made without `--role` has no ACLs of its own, so only admin can use it
-(beyond any ACLs on its parent), and the result says so. `--role <name>` does
+A table made without `--role` (or `create_access_controls`) has no ACLs of its
+own, so only admin can use it (beyond any ACLs on its parent), and the result
+says so. `--role <name>` does
 what the New Table form's Create access controls does: it sets `user_role` and
 `create_access_controls`, making the role first when none has that name, and the
 platform writes create, read, write and delete ACLs that require the role. jsn

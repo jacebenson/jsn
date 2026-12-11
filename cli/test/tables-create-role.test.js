@@ -10,11 +10,11 @@ const OPERATIONS = ['create', 'read', 'write', 'delete'];
 
 // A Table API stand-in. Creates land in `tables`, so the read-back sees them; a sys_db_object insert with
 // create_access_controls true gets the four table ACLs for its user_role, as the platform's business rule writes them.
-function fakeSdk({ platformAcls = true } = {}) {
+function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }], aclReadError } = {}) {
   const tables = {
     sys_db_object: [{ sys_id: TASK, name: 'task', is_extendable: 'true' }],
     sys_glide_object: ['string', 'integer'].map(name => ({ name })),
-    sys_user_role: [{ sys_id: ITIL, name: 'itil' }],
+    sys_user_role: [...roles],
     sys_security_acl: [], sys_security_acl_role: [], sys_dictionary: [], sys_choice: [],
   };
   const calls = [];
@@ -29,6 +29,7 @@ function fakeSdk({ platformAcls = true } = {}) {
     async listStrict(table, params) {
       const query = params.get('sysparm_query');
       calls.push({ method: 'list', table, query });
+      if (table === 'sys_security_acl' && aclReadError) throw new Error(aclReadError);
       return tables[table].filter(row => query.split('^OR').some(part => part.split('^').every(clause => matches(row, clause))));
     },
     async get(table, sysId) {
@@ -114,6 +115,11 @@ test('without --role the table is made, and the output says plainly it has no AC
 
   const dry = await run(fakeSdk(), { field: ['name=u_other'], dryRun: true });
   assert.deepEqual(dry.meta.meta.warnings, ['u_other would have no ACLs of its own, so only admin could read or change its records. jsn tables create --role <name> has the platform make create, read, write and delete ACLs for a role, as the New Table form does.']);
+
+  // Setting the two fields by hand is the platform's own route to the ACLs, so it gets no warning.
+  const manual = await run(fakeSdk(), { field: ['name=u_other', 'create_access_controls=true', `user_role=${ITIL}`], dryRun: true }, { format: 'styled' });
+  assert.equal(manual.meta.meta, undefined);
+  assert.match(manual.data._formatted, /Access: create_access_controls is true, so the platform writes ACLs for user_role/);
 });
 
 test('when the platform writes no ACLs for the role, the create is reported unverified and exits 1', async () => {
@@ -126,16 +132,35 @@ test('when the platform writes no ACLs for the role, the create is reported unve
   assert.equal(process.exitCode, 1);
 });
 
+test('an ACL read that fails, or a role row with no sys_id, is never reported as success', async () => {
+  const failed = await run(fakeSdk({ aclReadError: 'HTTP 403 Forbidden' }), { field: ['name=u_demo'], role: 'u_demo_user' }, { format: 'styled' });
+  assert.equal(failed.data.verified, false);
+  assert.equal(failed.data.access_error, 'HTTP 403 Forbidden');
+  assert.match(failed.meta.summary, /^Create incomplete or unverified: 2 record\(s\) made; ACLs could not be read back: HTTP 403 Forbidden$/);
+  assert.match(failed.data._formatted, /Access: role u_demo_user \(new\); ACLs could not be read back/);
+  assert.equal(process.exitCode, 1);
+  process.exitCode = exitCode;
+
+  const unread = await run(fakeSdk({ aclReadError: 'HTTP 500' }), { field: ['name=u_demo'] }, { format: 'styled' });
+  assert.deepEqual(unread.meta.meta.warnings, ['Could not read back the ACLs on u_demo: HTTP 500']);
+  assert.doesNotMatch(unread.data._formatted, /no ACLs of its own/);
+
+  const blank = await run(fakeSdk({ roles: [{ sys_id: '', name: 'itil' }] }), { field: ['name=u_demo'], role: 'itil' });
+  assert.equal(blank.data.verified, false);
+  assert.equal(process.exitCode, 1);
+});
+
 test('a bad --role is refused before any write', async () => {
   const cases = [
     [{ field: ['name=u_demo', 'user_role=itil'], role: 'itil' }, {}, /Give --role or user_role and create_access_controls in -f\/--data, not both\. No change was made\./],
     [{ field: ['name=u_demo'], role: 'has space' }, {}, /Role name "has space"/],
     [{ field: ['name=u_demo'], role: '' }, {}, /Role name ""/],
     [{ field: ['name=u_demo'], role: id('d') }, {}, new RegExp(`Role ${id('d')} was not found\\. No change was made\\.`)],
+    [{ field: ['name=u_demo'], role: 'twin' }, { sdk: { roles: [{ sys_id: id('7'), name: 'twin' }, { sys_id: id('8'), name: 'twin' }] } }, /More than one role is named twin\. Give its sys_id\. No change was made\./],
     [{ field: ['name=x_app_demo'], role: 'demo_user' }, { context: { verified: true, scope: 'x_app', application_id: id('e') } }, /New role demo_user must start with x_app\., the prefix of the selected scope x_app\. No change was made\./],
   ];
   for (const [argv, options, message] of cases) {
-    const sdk = fakeSdk();
+    const sdk = fakeSdk(options.sdk);
     await assert.rejects(run(sdk, argv, options), message);
     assert.equal(sdk.writes().length, 0, `no write for ${JSON.stringify(argv)}`);
   }
