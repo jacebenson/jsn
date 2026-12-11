@@ -37,7 +37,7 @@ test('customization writes check the server user against the user the credential
       return send(id ? record : [record]);
     }
     if (table === 'sys_update_set') {
-      const record = { sys_id: set, name: 'Feature', application: scope, state: 'in progress' };
+      const record = { sys_id: set, name: 'Feature', application: scope, state: 'in progress', 'application.scope': 'x_fixture' };
       return send(id ? record : [record]);
     }
     if (table === 'sys_db_object') return send(id ? { sys_id: other, name: 'sys_metadata', super_class: '' } : [{ sys_id: other, name: query.split('=')[1], super_class: other }]);
@@ -102,6 +102,12 @@ test('customization writes check the server user against the user the credential
     assert.equal(result.code, 0, result.stdout + result.stderr);
     assert.equal(JSON.parse(result.stdout).context.mutation.user.user_name, user);
   }
+
+  // With no intent, the refusal names the current selection and the flags for it, and writes nothing.
+  const missing = await jsn(['records', 'create', '--table', 'sys_script', '--data', '{}', '--json'], { SN_USERNAME: 'lane-user', SN_PASSWORD: 'lane-password' });
+  assert.equal(missing.code, 2, missing.stdout + missing.stderr);
+  assert.match(JSON.parse(missing.stdout).hint, /^Current selection: scope x_fixture, update set "Feature"\. If the task intends that selection, rerun with --expect-scope x_fixture --expect-update-set Feature\. .*--force never overrides/);
+  assert.deepEqual(posts(), []);
 
   // auth status judges the session against the same user as the write guard.
   for (const [user, code] of [[null, undefined], ['profile-user', 'account_mismatch']]) {

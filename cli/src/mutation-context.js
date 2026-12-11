@@ -2,10 +2,10 @@
 import process from 'node:process';
 import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
-import { canUsePicker, quoteShellArg } from './helpers.js';
+import { canUsePicker, getStringField, quoteShellArg } from './helpers.js';
 import { confirm } from './prompts.js';
 import { AppError, CodeConfirmationRequired, errUsageHint, unknownTableHint } from './errors.js';
-import { contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
+import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 
 export function needsMutationContext(argv) {
   if (!isMutationCommand(argv)) return false;
@@ -45,12 +45,28 @@ export async function writesCustomization(sdk, argv) {
   return caps.mutationContext !== 'table' || isCustomizationTable(sdk, caps.table || argv.table);
 }
 
+// Refusal aid only: names the selection a retry would have to match, never adopts it.
+// One bounded read; anything but one complete row keeps the generic hint.
+async function missingIntentHint(sdk) {
+  try {
+    const rows = await sdk.listStrict('sys_update_set', new URLSearchParams({
+      sysparm_query: "sys_id=javascript:gs.getPreference('sys_update_set')", sysparm_limit: '2',
+      sysparm_fields: 'name,state,application.scope', sysparm_display_value: 'false',
+    }), { readOnly: true, timeout: 10000 });
+    const [name, state, scope] = rows.length === 1 ? ['name', 'state', 'application.scope'].map(field => getStringField(rows[0], field)) : [];
+    if (!name || !scope) return CONTEXT_HINT;
+    const selection = `Current selection: scope ${scope}, update set "${name}"`;
+    if (!['in progress', 'in_progress'].includes(state?.toLowerCase())) return `${selection} (${state || 'unknown state'}), which cannot capture a write. ${CONTEXT_HINT}`;
+    return `${selection}. If the task intends that selection, rerun with --expect-scope ${quoteShellArg(scope)} --expect-update-set ${quoteShellArg(name)}. ${CONTEXT_HINT}`;
+  } catch { return CONTEXT_HINT; }
+}
+
 export async function guardMutationContext(app, argv, { ask = confirm, rawArgs = process.argv.slice(2) } = {}) {
   if (!app.sdk || !await writesCustomization(app.sdk, argv)) return null;
   const caps = collectCapabilities().get(argv._?.[0]) || {};
   const expected = intendedContext(app, argv);
   const interactive = canUsePicker(app, argv);
-  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.');
+  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', await missingIntentHint(app.sdk));
   // Header application is not an established effective-domain provider contract.
   if (expected.domain !== undefined || app.session?.domain || app.session?.profile?.domain_separation || app.sdk.domain) {
     throw contextFailure('Effective domain cannot be proven for customization writes. X-Now-Domain propagation does not verify domain selection; domain-scoped writes are not supported by this guard.');

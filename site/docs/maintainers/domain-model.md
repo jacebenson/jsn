@@ -1397,7 +1397,9 @@ A capture-context guard checks independently intended scope/update set against
 fresh preferences and effective session pickers before customization writes.
 Bots require explicit `--expect-scope` and `--expect-update-set` or task-local,
 profile-and-origin-bound `write_context`. CLI values override saved fields; current
-preferences never supply intended values. Unknown, incomplete, ambiguous and
+preferences never supply intended values. A refusal for missing intent names the
+current selection and the flags matching it, from one bounded read, in its hint only;
+the write still refuses. Unknown, incomplete, ambiguous and
 mismatched context refuses; nothing switches implicitly. Global + Default retains
 separate exact-operation approval. `--force` cannot override failed verification.
 Machine writes carry `context.mutation`; human writes reuse it for one compact line.
