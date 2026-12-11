@@ -70,6 +70,7 @@ it('names no previous set when the set was already current', async () => {
   assert.equal(Object.hasOwn(f.output().data, 'previous_update_set'), false);
   assert.equal(Object.hasOwn(f.output().data, 'switch_back'), false);
   assert.doesNotMatch(f.output().summary, /was "/);
+  assert.doesNotMatch(f.output().data.note, /put .* back/);
 });
 
 it('still switches scope and set when another set is current', async () => {
@@ -101,6 +102,8 @@ it('names the set that was current before and how to switch back to it', async (
   assert.equal(f.output().data.switch_back, `jsn updatesets set ${OTHER}`);
   assert.deepEqual(f.output().breadcrumbs.map(b => b.cmd), [`jsn updatesets set ${OTHER}`]);
   assert.match(f.output().summary, /was "Default"/);
+  // Agents read the note, not a bare key, so the step back leads it.
+  assert.ok(f.output().data.note.startsWith(`When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. An update set captures configuration`));
 });
 
 it('selects a set named by its sys_id', async () => {

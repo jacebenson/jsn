@@ -402,6 +402,8 @@ async function previousUpdateSet(app, effective) {
   return { name: record ? getStringField(record, 'name') : effective.name, sys_id: effective.sys_id };
 }
 const switchBack = previous => ({ action: 'set', cmd: `jsn updatesets set ${previous.sys_id}`, description: `Switch back to "${previous.name}", the update set that was current before, when done` });
+/** Agents read the note rather than a bare switch_back key, so the step back is a sentence there. */
+const switchBackNote = previous => `When this work is done, put "${previous.name}" back as current: ${switchBack(previous).cmd}.`;
 
 /** Completion refuses duplicate names rather than guessing a mutation target. */
 async function resolveCompletionTarget(app, name) {
@@ -1356,7 +1358,7 @@ export function updateSetsCmd(wrap) {
             // Selecting a scope can bring back this set, and the picker refuses a PUT naming the current set.
             if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: DATA_RECORDS_NOTE }, {
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${DATA_RECORDS_NOTE}` }, {
               summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${DATA_RECORDS_NOTE}`,
               breadcrumbs: [switchBack(previous)],
             });
@@ -1446,7 +1448,7 @@ export function updateSetsCmd(wrap) {
             }
 
             const back = !selectionNote && previous;
-            app.ok(back ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd } : record, {
+            app.ok(back ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: switchBackNote(previous) } : record, {
               summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}`,
               breadcrumbs: [
                 {

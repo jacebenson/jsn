@@ -82,6 +82,7 @@ it('resolves and verifies scope before creating, then selects the new set', asyn
   assert.equal(f.output().data.switch_back, 'jsn updatesets set previous-set');
   assert.ok(f.output().breadcrumbs.some(b => b.cmd === 'jsn updatesets set previous-set'));
   assert.match(f.output().summary, /was "Default"/);
+  assert.equal(f.output().data.note, 'When this work is done, put "Default" back as current: jsn updatesets set previous-set.');
 });
 
 for (const [options, scope, message] of [
@@ -115,4 +116,5 @@ it('reports successful creation separately from failed update-set selection', as
   assert.equal(f.output().data.sys_id, 'created-set');
   assert.match(f.output().summary, /not selected as current: set denied/);
   assert.equal(f.output().data.switch_back, undefined);
+  assert.equal(f.output().data.note, undefined);
 });
