@@ -43,7 +43,7 @@ import { projectRecordCount } from '../app-install-unit.js';
 import {
   checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema, uncheckedRecordsError,
 } from '../app-schema.js';
-import { buildAppUpdateSet } from '../app-build-update-set.js';
+import { buildAppUpdateSet, shippedAppVersion } from '../app-build-update-set.js';
 import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
@@ -524,6 +524,9 @@ export function appCmd(wrap) {
             + 'so they are not carried over. A column built with no max_length gets the length the SDK\n'
             + 'uses for its type (40 for most, 32 for a reference); left empty, preview refuses every\n'
             + 'column the instance already has ("Invalid new length (-1)").\n'
+            + 'The build\'s sys_app row becomes records/sys_app/, so the update set carries the app\'s version\n'
+            + '(from package.json) with the rest of its row: a commit writes the whole row. A row with no\n'
+            + 'version is left out, because it would blank the installed app\'s version.\n'
             + 'Example: jsn app convert ./my-fluent-app --out ./my-jsn-app'),
         handler: wrap(async (argv, app) => {
           const source = path.resolve(argv.dir ?? '.');
@@ -753,7 +756,9 @@ export function appCmd(wrap) {
             + '--check-schema performs one read-only sys_dictionary read (via sys_db_object for inheritance);\n'
             + 'it never writes, and it says which fields it could not check.\n'
             + 'A record is records/<table>/<slug>.json, or one .js file whose script is the code above its default export.\n'
-            + 'update-set: promote with jsn updatesets import, then preview and commit.\n'
+            + 'update-set: promote with jsn updatesets import, then preview and commit. The app\'s version ships\n'
+            + 'only in a records/sys_app record (jsn app convert keeps the SDK build\'s); a commit writes that\n'
+            + 'whole row. Without one the installed app keeps its version, and the build says so.\n'
             + 'package: install the zip with jsn app deploy, or Application Manager → Install from file.\n'
             + 'Example: jsn app build --dir . --out My-App.xml --backend update-set --schema schema.json'),
         handler: wrap(async (argv, app) => {
@@ -881,18 +886,27 @@ export function appCmd(wrap) {
             return;
           }
 
+          const shipped = shippedAppVersion(project);
           const { xml, inspection } = buildAppUpdateSet(project);
           const bytes = Buffer.byteLength(xml, 'utf8');
           const deletes = project.tombstones.length;
           const deleteNote = deletes ? `, ${deletes} deletes` : '';
+          const warnings = shipped.reason
+            ? [`no app version ships, because ${shipped.reason}: committing the set leaves the installed app at the version it has`]
+            : [];
+          const versionLine = shipped.version
+            ? `  app version ${shipped.version} ships in ${shipped.file}; committing the set gives the installed app this version\n`
+            : '';
           const data = {
             app: project.app.name,
             scope: project.app.scope,
+            version: shipped.version,
             backend,
             updates: inspection.count,
             deletes,
             bytes,
             checks,
+            ...(warnings.length ? { warnings } : {}),
             update_set: {
               name: inspection.name,
               sys_id: inspection.sys_id,
@@ -908,11 +922,13 @@ export function appCmd(wrap) {
             if (jsonMode || argv.get) {
               app.ok({ ...data, out: null, xml }, {
                 summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}) on stdout; nothing was written to any instance\n`
-                  + schemaLine.replace(/\n$/, ''),
+                  + `${schemaLine}${versionLine}`.replace(/\n$/, ''),
               });
               return;
             }
-            // Raw XML so `jsn app build --out - > app.xml` pipes cleanly.
+            // Raw XML so `jsn app build --out - > app.xml` pipes cleanly; a
+            // warning goes to stderr, as it does for the other envelope-free formats.
+            for (const warning of warnings) process.stderr.write(`Warning: ${warning}\n`);
             process.stdout.write(xml);
             return;
           }
@@ -922,6 +938,7 @@ export function appCmd(wrap) {
           app.ok({ ...data, out, next_commands: commands }, {
             summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}) for app "${project.app.name}"\n`
               + schemaLine
+              + versionLine
               + `  ${out}\n`
               + 'Nothing was written to any instance. To promote it:\n'
               + commands.map(command => `  ${command}`).join('\n'),

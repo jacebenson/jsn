@@ -69,6 +69,8 @@ test('converts a real build output into a project the reader accepts', (t) => {
   assert.equal(payload.data.scope, 'x_snc_probe');
   assert.equal(payload.data.app, 'Probe App');
   assert.equal(payload.data.sys_id, APP_SYS_ID);
+  // The build's app row names no version, so it is not kept: a commit writes
+  // the whole row and would blank the installed app's version.
   assert.deepEqual(payload.data.by_table, { sys_module: 1, sys_properties: 1, sys_script_include: 1 });
 
   const read = readAppProject(out);
@@ -309,14 +311,25 @@ test('a column the build leaves without a length gets the length the SDK uses fo
   });
   assert.equal(built.status, 0, built.stderr || built.stdout);
   const lengths = {};
+  const appRows = [];
   for (const [, payload] of fs.readFileSync(artifact, 'utf8').matchAll(/<payload>([\s\S]*?)<\/payload>/g)) {
     const text = payload.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
     const column = /<sys_dictionary [^>]*element="([^"]*)"/.exec(text);
     if (column) lengths[column[1] || '(table)'] = /<max_length>([^<]*)<\/max_length>/.exec(text)?.[1] ?? null;
+    if (text.startsWith('<record_update table="sys_app">')) appRows.push(text);
   }
   // The lengths dev485581 holds for these columns after an SDK install; a
   // declared maxLength is kept, and the table's own row gets none.
   assert.deepEqual(lengths, { '(table)': null, key_number: '40', borrower: '32', loaned_on: '40', note: '100' });
+  // The SDK build's app row ships whole, with its version: a commit writes
+  // every field of it, so a field left out would be blanked on the instance.
+  assert.equal(JSON.parse(built.stdout).data.version, '1.0.0');
+  assert.equal(appRows.length, 1);
+  for (const element of ['<version>1.0.0</version>', '<active>true</active>', '<js_level>es_latest</js_level>',
+    '<source>x_snc_loans</source>', '<runtime_access_tracking>permissive</runtime_access_tracking>',
+    '<sys_scope>b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>', '<sys_update_name>sys_app_b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_update_name>']) {
+    assert.ok(appRows[0].includes(element), `${element} in ${appRows[0]}`);
+  }
 });
 
 test('bare-attribute normalization leaves CDATA and quoted values untouched', () => {

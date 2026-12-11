@@ -363,7 +363,8 @@ export function validateAppProject(dir = '.') {
   const rejected = [];
   const accepted = [];
   // app.js names an application row, and that row has an id like any other: a
-  // record reusing it would ship two definitions of the same sys_id.
+  // record reusing it would ship two definitions of the same sys_id. The one
+  // exception is the app's own row in records/sys_app (checked below).
   if (project.app.sys_id) seenSysIds.set(project.app.sys_id, 'app.js');
   for (const table of tables) {
     const tableDir = path.join(recordsDir, table);
@@ -415,6 +416,25 @@ export function validateAppProject(dir = '.') {
     for (const file of files.filter(isTombstoneFile)) {
       const tombstone = validateTombstone({ root, table, tableDir, file, errors, seenSysIds, liveSlugs });
       if (tombstone) project.tombstones.push(tombstone);
+    }
+  }
+
+  // `jsn app convert` keeps the SDK build's whole app row in records/sys_app:
+  // an update-set commit writes every field of a sys_app row, and one rebuilt
+  // from app.js alone would blank the rest. app.js names the same app, so the
+  // two must agree on what they share.
+  const appRow = project.records.find(record => record.table === 'sys_app' && record.sys_id === project.app.sys_id);
+  if (appRow && !String(appRow.fields?.version ?? '').trim()) {
+    errors.push(`${appRow.file}: fields.version is required, because a commit writes the whole row `
+      + 'and a row without one blanks the installed app\'s version');
+  } else if (appRow) {
+    for (const key of ['name', 'scope', 'version']) {
+      const inApp = String(project.app[key] ?? '').trim();
+      const inRow = String(appRow.fields?.[key] ?? '').trim();
+      if (inApp !== inRow) {
+        errors.push(`${appRow.file}: fields.${key} "${inRow}" differs from app.${key} "${inApp}" in app.js; `
+          + 'a commit writes the record\'s, so set both to the same value');
+      }
     }
   }
 
@@ -634,7 +654,7 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
   const sysId = raw.sys_id;
   if (typeof sysId !== 'string' || !SYS_ID.test(sysId)) {
     errors.push(`${display}: sys_id must be 32 lowercase hexadecimal characters`);
-  } else if (seenSysIds.has(sysId)) {
+  } else if (seenSysIds.has(sysId) && !(table === 'sys_app' && seenSysIds.get(sysId) === 'app.js')) {
     errors.push(`${display}: duplicate sys_id ${sysId} (already used by ${seenSysIds.get(sysId)})`);
   } else {
     seenSysIds.set(sysId, display);

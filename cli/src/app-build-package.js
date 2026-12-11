@@ -121,7 +121,7 @@ export function packageFileName(app) {
  *
  * `readAppProject` already rejects a scoped project without an application
  * sys_id; it does not require `app.version` at all, because an update-set
- * export carries no version. A package does — the version is the app's
+ * export carries a version only in a sys_app record. A package does — the version is the app's
  * identity on the target instance and is written into both the scope record and
  * the inventory — so the check lives here and the failures are aggregated the
  * same way the reader aggregates its own.
@@ -196,6 +196,15 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
     }
     if (record.code && Object.prototype.hasOwnProperty.call(record.code, 'sys_id')) {
       errors.push(`${at}: code.sys_id is written by the package backend; remove it from the record`);
+    }
+  }
+
+  // The package writes the app row from app.js (scope/sys_app_<sys_id>.xml), so
+  // a converted project's sys_app record would ship a second, different one.
+  for (const record of project?.records ?? []) {
+    if (record.table === 'sys_app') {
+      errors.push(`${record.file}: the package backend writes the app row from app.js, so a sys_app record `
+        + 'would ship it twice. Build with --backend update-set, or remove the record and set app.version in app.js');
     }
   }
 

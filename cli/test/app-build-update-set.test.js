@@ -27,7 +27,7 @@ import {
 } from '../src/app-build-update-set.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import {
-  writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SYS_ID_A, SYS_ID_B, APP_SYS_ID,
+  writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
 
@@ -437,8 +437,12 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'backend', 'bytes', 'checks', 'deletes', 'out', 'scope', 'update_set', 'updates', 'written_to_instance', 'xml',
+    'app', 'backend', 'bytes', 'checks', 'deletes', 'out', 'scope', 'update_set', 'updates', 'version', 'warnings',
+    'written_to_instance', 'xml',
   ]);
+  // The fixture has no sys_app record, so no version ships, and the build says so.
+  assert.equal(envelope.data.version, null);
+  assert.deepEqual(envelope.data.warnings, ['no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has']);
   // The default build is local-only and says the fields were not checked.
   assert.deepEqual(envelope.data.checks, {
     schema: { checked: false, reason: 'fully offline build: record fields were not validated' },
@@ -462,6 +466,7 @@ test('jsn app build --out - prints raw XML and nothing else', (t) => {
   assert.equal(run.status, 0, run.stderr);
   assert.ok(run.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), run.stdout.slice(0, 80));
   assert.equal(run.stdout.includes('written to any instance'), false);
+  assert.equal(run.stderr, 'Warning: no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has\n', 'the warning reaches a pipe on stderr');
   assert.equal(inspectUpdateSetXML(run.stdout).count, 2);
 });
 
@@ -485,6 +490,7 @@ test('jsn app build writes the artifact, names the promotion commands, and says 
   const emitted = run.stdout.replaceAll("'", '');
   assert.ok(emitted.includes(`jsn updatesets import ${artifact}`), run.stdout);
   assert.ok(run.stdout.includes('Nothing was written to any instance.'), run.stdout);
+  assert.equal(run.stdout.split('no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has').length - 1, 1, `the warning prints once: ${run.stdout}`);
 });
 
 test('jsn app build honours --get and leaves no file behind on a rejected build', (t) => {
@@ -692,4 +698,52 @@ test('children follow their install unit in the update-set envelope', (t) => {
   const policyMember = readEnvelope(xml).members.find(member => member.fields.name === `sys_ui_policy_${POLICY_ID}`);
   assert.equal(policyMember.fields.payload.includes('<sys_ui_policy_action'),
     false, 'the policy payload carries only the policy');
+});
+// ── the app version ships in the app's own record ────────────────────────
+//
+// A committed sys_app update replaces the whole row: on dev485581 a row with
+// only name, scope and version left the app inactive and blanked js_level,
+// source and its license fields. So the version ships only in a full sys_app
+// record (app convert keeps the SDK build's), and the build says which.
+
+const APP_ROW = {
+  sys_id: APP_SYS_ID,
+  table: 'sys_app',
+  fields: {
+    name: 'Demo App', scope: 'x_1_demo', version: '1.1.0', active: 'true', js_level: 'es_latest',
+    source: 'x_1_demo', runtime_access_tracking: 'permissive', package_json: 'x_1_demo/demo/1.1.0/package.json',
+  },
+};
+
+function versionedAppJs(version) {
+  return DEFAULT_APP_JS.replace(`"sys_id": "${APP_SYS_ID}"`, `"sys_id": "${APP_SYS_ID}",\n    "version": ${JSON.stringify(version)}`);
+}
+
+test('jsn app build ships the sys_app record whole and names the version it carries', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.1.0'), records: { 'sys_app/demo-app': APP_ROW } }));
+  const out = path.join(root, 'app.xml');
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--styled'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(root),
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stdout.includes('  app version 1.1.0 ships in records/sys_app/demo-app.json; '
+    + 'committing the set gives the installed app this version\n'), run.stdout);
+  assert.equal(run.stdout.includes('⚠'), false, run.stdout);
+
+  const member = readEnvelope(fs.readFileSync(out, 'utf8')).members.find(m => m.fields.name === `sys_app_${APP_SYS_ID}`);
+  assert.ok(member, 'the app row is a member');
+  assert.equal(member.fields.application, APP_SYS_ID);
+  assert.deepEqual(payloadFields(member.fields.payload), { sys_id: APP_SYS_ID, ...APP_ROW.fields },
+    'every field of the row, so the commit blanks none of them');
+});
+
+test('an app.js version that differs from the sys_app record is refused before anything is written', (t) => {
+  const root = writeAppProject(t, happyProjectSpec({ appYaml: versionedAppJs('1.2.0'), records: { 'sys_app/demo-app': APP_ROW } }));
+  const out = path.join(root, 'app.xml');
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', out, '--json'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(root),
+  });
+  assert.equal(run.status, 1, run.stdout);
+  assert.match(run.stdout + run.stderr, /records\/sys_app\/demo-app\.json: fields\.version \\"1\.1\.0\\" differs from app\.version \\"1\.2\.0\\" in app\.js/);
+  assert.equal(fs.existsSync(out), false, 'no artifact');
 });

@@ -23,6 +23,12 @@
 //
 // One value is filled in: a column the build leaves without a max_length gets
 // the SDK's length for its type (see SDK_DEFAULT_MAX_LENGTH).
+//
+// The build's sys_app row is kept as a record, exactly as built (its own
+// sys_scope and sys_update_name included). It is how the app's version reaches
+// the target, and a committed sys_app update replaces the whole row, so a row
+// rebuilt from app.js alone would blank the rest of it. A row with no version
+// is left out: it would blank the installed app's version.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -431,7 +437,7 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
   let nestedFields = [];
 
   for (const record of records) {
-    if (record.table === SYS_APP) continue;
+    if (record.table === SYS_APP && !(record.values.get('version') ?? '').trim()) continue;
     if (NON_RECORD_TABLES.includes(record.table)) {
       skipped.push({ table: record.table, sys_id: record.sys_id, reason: 'not an application record' });
       continue;
@@ -455,7 +461,7 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
     const code = {};
     for (const [element, value] of record.values) {
       if (element === 'sys_id') continue;
-      if (REBUILT_FIELDS.includes(element)) continue;
+      if (REBUILT_FIELDS.includes(element) && record.table !== SYS_APP) continue;
       if (typeof value !== 'string' || value === '') continue;
       if (SCRIPT_ELEMENTS.includes(element)) code[element] = value;
       else fields[element] = value;
