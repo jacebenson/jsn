@@ -280,10 +280,23 @@ test('generated commands pin the effective profile and impersonated actor withou
   }
 });
 
-test('--query ^NQ is refused before any approver read', async () => {
-  const app = fixture();
-  await assert.rejects(run('list', { mine: true, query: 'x=1^NQstate=approved', limit: 50 }, app), /cannot contain \^NQ/);
-  assert.equal(app.calls.some(call => call[0] === 'list' && call[1] === 'sysapproval_approver'), false);
+test('--query cannot escape the generated mine/state/record filters at its join boundary', async () => {
+  for (const query of ['NQstate=approved', `ORapprover=${ADMIN}`, '^NQstate=approved', `^ORapprover=${ADMIN}`, ` ORapprover=${ADMIN}`, 'x=1^NQstate=approved', `ORDERBYsys_created_on^ORapprover=${ADMIN}`]) {
+    for (const record of ['', DOC]) {
+      const app = fixture();
+      await assert.rejects(run('list', { mine: true, state: 'requested', for: record, query, limit: 50 }, app), /cannot contain \^NQ/);
+      assert.equal(app.calls.length, 0, `no transport read for ${query}`);
+    }
+  }
+});
+
+test('--query preserves ordinary fields, scoped OR conditions and sorting directives', async () => {
+  for (const query of ['order=1', 'state=requested^ORstate=not requested', 'ORDERBYsys_created_on', 'ORDERBYDESCsys_created_on']) {
+    const app = fixture();
+    await run('list', { mine: true, query, limit: 50 }, app);
+    const listed = app.calls.find(call => call[0] === 'list' && call[1] === 'sysapproval_approver');
+    assert.equal(new URLSearchParams(listed[2]).get('sysparm_query'), `state=requested^approver=${ABEL}^${query}`);
+  }
 });
 
 test('--columns * keeps every raw field plus enrichment', async () => {

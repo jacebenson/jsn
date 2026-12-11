@@ -26,6 +26,7 @@ import {
   buildRerunCommand,
 } from '../helpers.js';
 import { errUsage, errUsageHint, errNotFound } from '../errors.js';
+import { parseEncodedQuery } from '../query-parse.js';
 
 // Raw sysapproval_approver.state values (verified live).
 const APPROVAL_STATES = [
@@ -277,14 +278,16 @@ function taskBacked(row) {
 }
 
 /**
- * Reject a user query that starts a new ServiceNow query. `^NQ` would escape
- * the family's --mine/state leg; ordinary `^OR` remains an AND-scoped atom and
- * is left to provider semantics.
+ * Reject new query legs and a leading OR that would bind to generated filters.
+ * OR inside a caller condition remains scoped; ORDERBY is a sort directive.
  */
 export function assertScopedUserQuery(userQuery) {
-  if (typeof userQuery === 'string' && /\^NQ/i.test(userQuery)) {
+  if (typeof userQuery !== 'string') return;
+  const leadingTerm = userQuery.trimStart().replace(/^\^+/, '');
+  const firstCondition = parseEncodedQuery(userQuery.trimStart()).terms.find(term => term.kind !== 'directive');
+  if (/\^NQ/i.test(userQuery) || /^NQ/i.test(leadingTerm) || /^OR(?!DERBY)/.test(leadingTerm) || firstCondition?.connector === 'OR') {
     throw errUsageHint(
-      '--query cannot contain ^NQ: it starts a new query that would bypass --mine, --for or --state. Nothing was sent.',
+      '--query cannot contain ^NQ or start with NQ/OR: it would bypass --mine, --for or --state. Nothing was sent.',
       'Use one AND-scoped condition (^OR inside it is allowed), or filter by sys_id/approver explicitly.'
     );
   }
@@ -570,6 +573,7 @@ export function approvalsCmd(wrap) {
             .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Max records' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
+            assertScopedUserQuery(argv.query);
             const state = normalizeApprovalState(argv.state);
             let recordSysID = '';
             if (argv.for) {
@@ -578,7 +582,6 @@ export function approvalsCmd(wrap) {
             }
             let mineSysID = '';
             if (argv.mine) mineSysID = await resolveCurrentUserSysID(app);
-            assertScopedUserQuery(argv.query);
             const query = buildApproverQuery({
               state: state || (argv.state === undefined ? 'requested' : ''),
               mineSysID,

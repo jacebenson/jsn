@@ -117,15 +117,18 @@ decides as the verifier or an admin, creates fixtures, or deletes them.
 ```sh
 node .github/scripts/acceptance/requester-approvals.mjs \
   --profile COORDINATOR --impersonate USER_NAME_OR_SYS_ID \
-  --verifier-profile ADMIN_READ_PROFILE \
+  --verifier-profile ADMIN_VERIFIER_PROFILE \
   --actor USER_NAME_OR_SYS_ID \
   --approve APPROVAL_SYS_ID [--reject APPROVAL_SYS_ID] \
   --output "$HOME/private-acceptance/requester-approvals" --confirm-writes
 ```
 
-`--verifier-profile` is read-only role proof: it must itself hold `admin`, and it
-must be able to read the actor's complete `sys_user_has_role` list. The harness
-blocks when admin absence is unknown, incomplete or denied. A verifier is required
+`--verifier-profile` is used only for identity and role reads: it must itself hold
+`admin` and be able to read the actor's complete `sys_user_has_role` list. Its
+profile must allow raw REST, so it cannot have jsn's `read_only` protection enabled;
+that protection blocks even the fixed identity GET. The runner never writes as
+the verifier. Do not change an existing protected profile just to run this test.
+The harness blocks when admin absence is unknown, incomplete or denied. A verifier is required
 because an empty actor-side role list can be ACL-filtered. Both profiles must report
 the same instance origin (and match `--target` when supplied). `--output` must be a
 fresh directory outside the repository; an existing journal is never retried.

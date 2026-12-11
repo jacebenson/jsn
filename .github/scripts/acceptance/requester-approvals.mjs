@@ -8,7 +8,8 @@
 //
 // Usage:
 //   node .github/scripts/acceptance/requester-approvals.mjs \
-//     --profile <profile> --actor <user_name|sys_id> \
+//     --profile <profile> --verifier-profile <admin-profile> \
+//     --actor <user_name|sys_id> [--impersonate <user_name|sys_id>] \
 //     --approve <sys_id> [--reject <sys_id>] --output <dir> --confirm-writes
 //
 // The candidate CLI is the only instance entrypoint; no URL or credential is
