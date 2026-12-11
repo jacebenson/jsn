@@ -545,6 +545,32 @@ Omitting
 `--version` tests the current checkout; exact npm versions verify registry integrity
 and candidate identity separately from the pinned producer provenance.
 
+### Requester catalog end-to-end
+
+The #1044 requester scenario is a separate opt-in harness so the pinned
+historical producer is never rewritten. It drives the candidate CLI with the
+requester profile, inspects the item, previews, submits exactly once, and reads
+back the request, RITM, requested-for identity and persisted answers:
+
+```sh
+JSN_ACCEPTANCE_REQUESTER_PROFILE=requester \
+JSN_ACCEPTANCE_REQUESTER_ITEM='Standard Laptop' \
+JSN_ACCEPTANCE_REQUESTER_VARIABLES_FILE=/path/to/answers.json \
+JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES=1 \
+node .github/scripts/acceptance/requester-catalog.mjs
+```
+
+The answer file is a JSON object keyed by catalog variable name. `--requested-for`
+is only passed when `JSN_ACCEPTANCE_REQUESTER_FOR` is set; otherwise the harness
+reads the session user and verifies the RITM points at that user. A preview-only
+run (without `ALLOW_WRITES=1`) exits blocked, never passed. The journal is
+written before the POST, and a started submission without a recorded outcome
+blocks replay. Cleanup is destructive and opt-in via
+`JSN_ACCEPTANCE_REQUESTER_CLEANUP=1`; it deletes only the exact request/RITM
+IDs that run created. Without it (or when deletion is denied) the result
+retains those IDs. The offline contract suite is
+`node --test .github/tests/requester-catalog.test.js`.
+
 ```sh
 ./.github/scripts/test-instance.sh --profile vendor-1 --plan
 ./.github/scripts/test-instance.sh --profile vendor-1 --readonly --dry-run
