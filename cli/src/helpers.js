@@ -316,6 +316,23 @@ function normalizeSupplied(val) {
   return String(val);
 }
 
+const SYS_ID = /^[0-9a-f]{32}$/i;
+
+// The platform resolves a reference sent as one of the target's own values (a user name, an email, a number) to
+// that record's sys_id, which matches neither the value sent nor the display value. One read of the referenced
+// record by the stored sys_id says whether the value sent names it; a failed read leaves the field reported.
+async function namesReferenced(app, val, sent) {
+  const id = val?.value == null ? '' : String(val.value);
+  const table = typeof val?.link === 'string' ? /\/api\/now\/table\/(\w+)\/\w+$/.exec(val.link)?.[1] : null;
+  if (!table || !SYS_ID.test(id) || !sent || SYS_ID.test(sent)) return false;
+  try {
+    const [record] = await app.sdk.list(table, { sysparm_query: `sys_id=${id}`, sysparm_limit: '1', sysparm_display_value: 'false' });
+    return Object.values(record || {}).some(value => typeof value === 'string' && value !== '' && value.toLowerCase() === sent.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Write-back verification for records create/update.
  *
@@ -327,7 +344,8 @@ function normalizeSupplied(val) {
  * Skips sys_* fields (system-managed, already warned by checkDerivedFields)
  * and journal fields, which read back as the rendered journal, never the note sent.
  * Given the write's own reply, re-reads only the fields the reply's raw values
- * do not confirm (a choice label or reference name is confirmed by display value).
+ * do not confirm (a choice label or reference name is confirmed by display value, and a reference resolved
+ * from another of the target's values by one read of the record it stored).
  *
  * @returns {Promise<Array<{field: string, sent: string, got: string}>>}
  */
@@ -345,6 +363,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
     params.set('sysparm_query', `sys_id=${sysID}`);
     params.set('sysparm_limit', '1');
     params.set('sysparm_display_value', 'all');
+    params.set('sysparm_exclude_reference_link', 'false');
     params.set('sysparm_fields', ['sys_id', ...fields].join(','));
     const records = await app.sdk.list(table, params);
     persisted = records[0] || null;
@@ -362,7 +381,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
   for (const field of fields) {
     const sent = normalizeSupplied(sentData[field]);
     const got = getRawValue(persisted[field]);
-    if (!matchesPersisted(sent, persisted[field])) {
+    if (!matchesPersisted(sent, persisted[field]) && !(await namesReferenced(app, persisted[field], sent))) {
       // A password mismatch is reported without the value sent or the stored hash.
       const shown = value => field === 'user_password' && value ? '********' : value;
       mismatches.push({ field, sent: shown(sent), got: shown(got) });
