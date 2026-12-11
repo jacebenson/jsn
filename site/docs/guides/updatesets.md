@@ -39,6 +39,8 @@ jsn -p test updatesets preview "My Feature" --yes
 jsn -p test updatesets commit "My Feature" --yes
 ```
 
+`export` adds a `note` when the set is still In progress or still your current update set, since changes made after the export land in it but not in the file; on plain stdout the note goes to stderr so the XML stays clean. `complete` adds one when the completed set is still selected.
+
 You can also retrieve from a configured remote update source (`jsn updatesets retrieve`) or move individual `sys_update_xml` entries between sets (`jsn updatesets move`).
 
 ## Cross-instance update-set diff

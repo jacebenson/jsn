@@ -401,6 +401,16 @@ async function previousUpdateSet(app, effective) {
   const record = await fetchUpdateSetById(app, effective.sys_id);
   return { name: record ? getStringField(record, 'name') : effective.name, sys_id: effective.sys_id };
 }
+/** Whether the session still has this set selected; a selection that cannot be read only leaves the note out. */
+const stillCurrent = (app, sysID) => readEffectiveUpdateSet(app.sdk).then(effective => effective.sys_id === sysID, () => false);
+const PUT_BACK = 'the set that was current before (create and set reported it as previous_update_set): jsn updatesets set "<name>".';
+/** Notes for an export that is not yet final: the set is still In progress, still selected, or both. */
+async function exportNotes(app, record, name) {
+  const notes = [];
+  if (rawState(record) === 'in progress') notes.push(`"${name}" is still In progress, so changes captured after this export are not in it. Complete it when the work is done: jsn updatesets complete "${name}" --notes "<what it delivers>".`);
+  if (await stillCurrent(app, getStringField(record, 'sys_id'))) notes.push(`"${name}" is ${notes.length ? 'also ' : ''}still your current update set, so what you change next is captured in it. When the work is done, select ${PUT_BACK}`);
+  return notes.join(' ');
+}
 const switchBack = previous => ({ action: 'set', cmd: `jsn updatesets set ${previous.sys_id}`, description: `Switch back to "${previous.name}", the update set that was current before, when done` });
 
 /** Completion refuses duplicate names rather than guessing a mutation target. */
@@ -899,6 +909,7 @@ export function updateSetsCmd(wrap) {
               throw errAPI(200, `Export returned a non-XML response (${trimmed.slice(0, 60)}…) — the instance may need an authenticated session.`);
             }
 
+            const note = await exportNotes(app, record, getStringField(record, 'name'));
             const bytes = Buffer.byteLength(xml, 'utf-8');
             const out = argv.out || (argv.outDir || (process.stdout.isTTY && !argv.stdout && !argv.json && argv.format !== 'json')
               ? path.join(argv.outDir || '.', updateSetFilename(getStringField(record, 'name'))) : null);
@@ -909,7 +920,8 @@ export function updateSetsCmd(wrap) {
                 sys_id: sysID,
                 out,
                 bytes,
-              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes) to ${out}` });
+                ...(note ? { note } : {}),
+              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes) to ${out}${note ? `\n${note}` : ''}` });
               return;
             }
 
@@ -923,10 +935,12 @@ export function updateSetsCmd(wrap) {
                 sys_id: sysID,
                 xml,
                 bytes,
-              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes)` });
+                ...(note ? { note } : {}),
+              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes)${note ? `\n${note}` : ''}` });
               return;
             }
             process.stdout.write(xml + (xml.endsWith('\n') ? '' : '\n'));
+            if (note) process.stderr.write(`${note}\n`);
           }),
         })
         .command({
@@ -1516,7 +1530,9 @@ export function updateSetsCmd(wrap) {
             if (mismatches.length) {
               throw errAPI(200, `Could not verify completion of update set "${current.name}" (${current.sys_id}): ${mismatches.map(item => item.field).join(', ')} did not persist or could not be read. The write may have partially succeeded; inspect the set before retrying.`);
             }
-            app.ok({ update_set: current.name, sys_id: current.sys_id, state: 'complete', description }, { summary: `Update set marked complete: ${current.name}` });
+            const note = await stillCurrent(app, current.sys_id)
+              ? `"${current.name}" is complete but still your current update set, and changes made now are not tracked in it. Select the set to work in next, such as ${PUT_BACK}` : '';
+            app.ok({ update_set: current.name, sys_id: current.sys_id, state: 'complete', description, ...(note ? { note } : {}) }, { summary: `Update set marked complete: ${current.name}${note ? `\n${note}` : ''}` });
           }),
         })
         .command({
