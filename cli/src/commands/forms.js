@@ -113,7 +113,6 @@ export function formsCmd(wrap) {
               'Every field is checked against the dictionary of the table and the tables it extends, and each dot-walk hop must be a reference, before anything is written. Formatters must be active sys_ui_formatter rows for the table, a parent, or global.',
               'The new rows go in first and the old ones are deleted only when every insert landed; the section is read back, and anything short of the order asked for exits 1. Other sections are left alone.',
               'Then the section\'s sys_update_xml row in the selected update set is read; a write that left it missing or unchanged exits 1, since the section would not move with the set. ServiceNow captures a section saved in its form designer, not a Table API write.',
-              'Then the section\'s sys_update_xml row in the selected update set is read: a write that did not land there exits 1, since the section would not move with the set. The platform\'s form designer captures a section; a Table API write may not.',
               'Example: jsn forms set incident --section Notes --fields "work_notes,.split,comments,activity.xml" --yes',
             ].join('\n')),
           handler: wrap(async (argv, app) => {

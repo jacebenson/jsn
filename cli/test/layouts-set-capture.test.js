@@ -151,10 +151,21 @@ test('a capture read that fails is never reported as success', async () => {
   assert.match(data.capture.error, /403/);
 });
 
-test('a preview reads no update records', async () => {
+test('a capture that cannot be read before the write refuses and writes nothing', async () => {
+  const { app, writes } = fixture({
+    captureReadFails: true,
+    lists: [{ sys_id: id(60), name: 'incident', view: 'Default view', sys_scope: { value: 'global', display_value: 'Global' } }],
+    listElements: [{ sys_id: id(61), list_id: id(60), element: 'number', type: '', position: '0' }],
+  });
+  await assert.rejects(listsSet({ table: 'incident', fields: 'category', view: 'Default view', yes: true }, app), /update set "keys" before writing: HTTP 403 denied\. No layout was written\./);
+  assert.equal(writes.length, 0);
+});
+
+test('a preview says the write is checked for capture and reads no update records', async () => {
   const { app, reads, writes } = fixture();
   await listsSet({ table: 'incident', fields: 'number', view: 'Default view', yes: false }, app);
   assert.equal(writes.length, 0);
   assert.equal(reads.filter(r => r.table === 'sys_update_xml').length, 0);
   assert.equal(app.lastOk.data.dry_run, true);
+  assert.match(app.lastOk.data.capture_note, /not a Table API write.*update set "keys"/);
 });

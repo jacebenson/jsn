@@ -104,7 +104,6 @@ export function listsCmd(wrap) {
               'Every column is checked against the dictionary of the table and the tables it extends, and each dot-walk hop must be a reference, before anything is written.',
               'The new rows go in first and the old ones are deleted only when every insert landed; the list is read back, and anything short of the order asked for exits 1.',
               'Then the list\'s sys_update_xml row in the selected update set is read; a write that left it missing or unchanged exits 1, since the list would not move with the set. ServiceNow captures a list saved in its list designer, not a Table API write.',
-              'Then the list\'s sys_update_xml row in the selected update set is read: a write that did not land there exits 1, since the list would not move with the set. The platform\'s list designer captures a list; a Table API write may not.',
               'Example: jsn lists set incident --fields "number,short_description,caller_id.email,state" --yes',
             ].join('\n')),
           handler: wrap(async (argv, app) => {

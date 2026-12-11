@@ -184,7 +184,9 @@ function updateSetOf(app) {
 // and a Table API write to them or their elements is not captured. The layout's update record in the selected set is
 // read before and after, so a write that left it missing or unchanged is never reported as success.
 async function updateRecord(sdk, table, sysId, setId) {
-  const name = raw((await sdk.get(table, sysId))?.sys_update_name);
+  const parent = await sdk.get(table, sysId);
+  if (!parent) throw new Error(`${table} ${sysId} could not be read`);
+  const name = raw(parent.sys_update_name);
   if (!name) throw new Error(`${table} ${sysId} came back without a sys_update_name`);
   const rows = await sdk.listStrict('sys_update_xml', new URLSearchParams({
     sysparm_query: `update_set=${setId}^name=${name}`, sysparm_fields: 'sys_id,sys_mod_count,sys_updated_on', sysparm_limit: '2', sysparm_display_value: 'false',
@@ -205,11 +207,16 @@ export async function previewOrWrite(app, argv, { plan, what, rerun, show, layou
   const command = rerun.map(quoteShellArg).join(' ');
   const data = { ...plan, update_set: updateSetOf(app) };
   if (!argv.yes) {
-    return app.ok({ ...data, dry_run: true, rerun: command, _formatted: `Dry run, nothing written.\n${lines.join('\n')}\nRerun with --yes to write: ${command}` },
+    const capture = data.update_set ? `ServiceNow captures a layout saved in its list or form designer, not a Table API write, so after writing this checks update set "${data.update_set.name}" and exits 1 when the layout is not there.` : '';
+    return app.ok({ ...data, dry_run: true, rerun: command, ...(capture ? { capture_note: capture } : {}), _formatted: `Dry run, nothing written.\n${lines.concat(capture || []).join('\n')}\nRerun with --yes to write: ${command}` },
       { summary: `Dry run: would set ${what} to ${plan.after.length} element(s)`, breadcrumbs: [{ action: 'set', cmd: command, description: 'Write this layout' }] });
   }
   const set = data.update_set;
-  const before = set && layout.sys_id ? (await updateRecord(app.sdk, layout.table, layout.sys_id, set.sys_id)).stamp : '';
+  let before = '';
+  if (set && layout.sys_id) {
+    try { before = (await updateRecord(app.sdk, layout.table, layout.sys_id, set.sys_id)).stamp; }
+    catch (error) { throw errUsage(`Could not read the capture of ${what} in update set "${set.name}" before writing: ${error.message || String(error)}. No layout was written.`); }
+  }
   const created = [];
   let result;
   try { result = await write(created); }
