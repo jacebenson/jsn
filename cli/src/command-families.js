@@ -789,7 +789,7 @@ const deferredFamilies = {
   "approvals": {
     definition: {
       command: "approvals [subcommand]",
-      describe: "Manage approval requests (list, approve, reject, submit, history)",
+      describe: "Manage approval requests (list, show, approve, reject, submit, history)",
       summary: "List, approve, or reject approval requests",
     },
     capabilities: {

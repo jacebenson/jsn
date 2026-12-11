@@ -106,6 +106,27 @@ readback. The deliberately partial HTTP provider fixture proves critical metadat
 checks pass and other unsupported fixture surfaces fail/block; it does not claim
 71 passing provider scenarios. It is not evidence of a live ServiceNow or production-site run.
 
+## Requester approval workflow (opt-in live, one seeded fixture)
+
+The requester-approval check is separate from the pinned readonly producer and is
+never run by CI. It signs in with the named non-admin profile, verifies the session
+identity matches `--actor`, and decides only the seeded approval IDs supplied on the
+command line. It never impersonates, uses admin, creates fixtures, or deletes them.
+
+```sh
+node .github/scripts/acceptance/requester-approvals.mjs \
+  --profile NAME --actor USER_NAME_OR_SYS_ID \
+  --approve APPROVAL_SYS_ID [--reject APPROVAL_SYS_ID] \
+  --output "$HOME/private-acceptance/requester-approvals" --confirm-writes
+```
+
+`--output` must be a new directory outside the repository. Each approval must be
+Requested and assigned to the actor. The harness journals the exact approval ID
+before the mutation, reads the persisted state back through `jsn approvals show`,
+and retains the seeded rows (cleanup is deliberately not attempted). Run
+`node --test .github/tests/requester-approvals.test.js` for the offline contract.
+
+
 ## Catalog adapter v2: retired shell completion
 
 Pinned producer bytes remain unchanged (92 total / 71 readonly scenarios). The
