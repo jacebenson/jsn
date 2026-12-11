@@ -101,6 +101,12 @@ try {
       { name: `ignored spelling read ${query}`, args: ['records', 'list', '--table', 'incident', '--query', query, '--no-count'], rejected: true, zeroWrites: true, local: !schema, recordFree: true, hint },
       { name: `ignored spelling bulk mutation ${query}`, args: ['records', 'bulk', '--table', 'incident', '--query', query, '-f', 'short_description=changed', '--execute', '--force'], rejected: true, zeroWrites: true, local: !schema, recordFree: true, hint },
     ]),
+    // DYNAMIC takes a dynamic filter option's sys_id; the instance answers any other value with no rows, not an error.
+    ...[['caller_idDYNAMIC.nameLIKEfixture', 'caller_id.nameLIKEfixture'], ['caller_idDYNAMICFixture user', 'sys_filter_option_dynamic'], [`caller_idIN_HIERARCHY_DYNAMIC${id('6')}`, 'sys_filter_option_dynamic']].map(([query, hint]) => ({
+      name: `dynamic without an option read ${query}`, args: ['records', 'list', '--table', 'incident', '--query', query, '--no-count'], rejected: true, zeroWrites: true, local: true, recordFree: true, hint })),
+    { name: 'dynamic without an option bulk mutation', args: ['records', 'bulk', '--table', 'incident', '--query', 'caller_idDYNAMIC.nameLIKEfixture', '-f', 'short_description=changed', '--execute', '--force'], rejected: true, zeroWrites: true, local: true, hint: 'caller_id.nameLIKEfixture' },
+    ...[`caller_idDYNAMIC${id('e')}`, `caller_idIN_HIERARCHY_DYNAMIC${id('6')}%40${id('e')}`, 'short_descriptionLIKEDYNAMIC routing'].map(query => ({
+      name: `dynamic option read ${query}`, args: ['records', 'list', '--table', 'incident', '--query', query, '--no-count'], rejected: false, zeroWrites: true })),
     { name: 'AND and or inside a searched value read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKESalt AND pepper or vinegar', '--no-count'], rejected: false, zeroWrites: true },
     { name: 'or before a searched URL holding & read', args: ['records', 'list', '--table', 'incident', '--query', 'short_descriptionLIKEopen or edit nav_to.do?uri=x.do&name=abc', '--no-count'], rejected: false, zeroWrites: true },
     { name: 'AND and OR in one clause read', args: ['records', 'list', '--table', 'incident', '--query', 'name=fixture AND active=true OR short_description=x', '--no-count'], rejected: true, zeroWrites: true, recordFree: true, hint: '(a and b) or c needs ^NQ' },
@@ -169,8 +175,8 @@ try {
       let data; try { data = JSON.parse(result.stdout); } catch { data = null; }
       return { name: item.name, exit: result.code, expectedRejected: item.rejected, writeCount: writes.length, hint: item.hint,
         responseCode: data?.code || null, responseMessage: data?.message || data?.error?.message || null,
-        queryValidation: data?.query_validation || data?.error?.query_validation || null,
-        stderr: result.stderr || '',
+        queryValidation: data?.query_validation || data?.error?.query_validation || data?.data?.query_validation || null,
+        stderr: result.stderr || '', recordReads: calls.filter(call => call.path === '/api/now/table/incident').length,
         queryBytesPreserved: calls.filter(call => call.path === '/api/now/table/incident').every(call => call.query === item.args[item.args.indexOf('--query') + 1] || !call.query),
         passed: (item.rejected ? result.code !== 0 : result.code === 0) && (!item.zeroWrites || writes.length === 0) && data !== null,
       };
@@ -195,6 +201,10 @@ try {
     if (item.queryValidation.query.trim()) assert.ok(item.queryValidation.diagnostics.some(d => d.term), item.name + ': failing term');
     else assert.ok(item.queryValidation.diagnostics.some(d => d.code === 'empty_filter'));
     if (item.hint) assert.ok(item.queryValidation.diagnostics.some(d => d.hint?.includes(item.hint)), `${item.name}: names ${item.hint}`);
+  }
+  for (const item of observed.filter(item => item.name.startsWith('dynamic option read'))) {
+    assert.ok(item.recordReads > 0 && item.queryBytesPreserved, `${item.name}: read with the bytes unchanged`);
+    assert.equal(item.queryValidation?.state, 'unsupported', item.name);
   }
   assert.ok(observed.every(item => item.passed), 'Public CLI query-safety acceptance failed. See per-case observations.');
   const ambiguousQuery = 'caller_id.nameINTERNAL.foo=x';
