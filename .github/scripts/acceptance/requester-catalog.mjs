@@ -286,30 +286,30 @@ function roleRows(parsed, label) {
   if (parsed.error) return { error: parsed.error };
   if (!Array.isArray(parsed.data?.records)) return { error: `${label} did not return a record list` };
   const pagination = parsed.data.pagination;
-  if (!OBJECT(pagination) || typeof pagination.has_more !== 'boolean' || !Number.isInteger(Number(pagination.total))) {
+  if (!OBJECT(pagination) || typeof pagination.hasMore !== 'boolean' || !Number.isInteger(Number(pagination.total))) {
     return { error: `${label} did not prove a complete count` };
   }
-  if (pagination.has_more || Number(pagination.total) !== parsed.data.records.length) {
+  if (pagination.hasMore || Number(pagination.total) !== parsed.data.records.length) {
     return { error: `${label} was incomplete` };
   }
   return { rows: parsed.data.records };
 }
 
-async function roleEvidence(readCall, authCall, target) {
-  const verifier = parseEnvelope(await authCall(['auth', 'status', '--context']), 'verifier identity read');
+async function roleEvidence(readCall, target) {
+  const verifier = parseEnvelope(await readCall(['rest', CURRENT_USER_ENDPOINT, '--method', 'GET']), 'verifier identity read');
   if (verifier.error) return { error: verifier.error };
-  const verifierId = valueOf(verifier.data?.context?.user?.sys_id) || valueOf(verifier.data?.user?.sys_id);
+  const verifierId = currentUserFrom(verifier.data)?.sys_id;
   if (!ID.test(verifierId || '')) return { error: 'verifier identity has no sys_id' };
 
   const verifierAdmin = roleRows(parseEnvelope(await readCall(['records', 'list', '--table', 'sys_user_has_role',
-    '--query', `user=${verifierId}^role.name=admin`, '--columns', 'sys_id,user,role', '--limit', '200']), 'verifier admin membership'), 'verifier admin membership');
+    '--query', `user=${verifierId}^role.name=admin`, '--columns', 'sys_id,user,role', '--display-values', 'both', '--limit', '200']), 'verifier admin membership'), 'verifier admin membership');
   if (verifierAdmin.error) return { error: verifierAdmin.error };
   if (!verifierAdmin.rows.some(row => valueOf(row.user) === verifierId && roleNames(row.role).includes('admin'))) {
     return { error: 'verifier profile has no admin membership evidence' };
   }
 
   const targetRows = roleRows(parseEnvelope(await readCall(['records', 'list', '--table', 'sys_user_has_role',
-    '--query', `user=${target.sys_id}`, '--columns', 'sys_id,user,role', '--limit', '1000']), 'requester role list'), 'requester role list');
+    '--query', `user=${target.sys_id}`, '--columns', 'sys_id,user,role', '--display-values', 'both', '--limit', '1000']), 'requester role list'), 'requester role list');
   if (targetRows.error) return { error: targetRows.error };
   const roles = [...new Set(targetRows.rows.flatMap(row => roleNames(row.role)).filter(Boolean))];
   return { roles, isAdmin: roles.includes('admin') };
@@ -383,7 +383,8 @@ export async function runRequesterCatalog({ env = process.env, cwd = process.cwd
 
   // 4. Read the effective current user before any write. With --impersonate this
   // is the only read that proves the actor, not the coordinator, is effective.
-  const current = parseEnvelope(await call(['rest', CURRENT_USER_ENDPOINT]), 'requester current-user read');
+  const current = parseEnvelope(await call(['rest', CURRENT_USER_ENDPOINT, '--method', 'GET',
+    ...(input.actor ? ['--impersonate-writes'] : [])]), 'requester current-user read');
   if (current.error) return { status: 'blocked', stage: 'identity', reason: 'effective requester identity could not be read', error: current.error };
   const currentUser = currentUserFrom(current.data);
   if (!currentUser?.sys_id || !currentUser.user_name) return { status: 'blocked', stage: 'identity', reason: 'effective requester identity was incomplete' };
@@ -394,7 +395,7 @@ export async function runRequesterCatalog({ env = process.env, cwd = process.cwd
   // 5. Prove the ordering identity is not admin from complete role evidence read
   // by a verifier that itself has admin membership. An unreadable or partial
   // source blocks; a username never proves non-admin on its own.
-  const role = await roleEvidence(verifierCall, verifierCall, currentUser);
+  const role = await roleEvidence(verifierCall, currentUser);
   if (role.error) return { status: 'blocked', stage: 'role', reason: 'requester role evidence is unavailable', error: role.error };
   if (role.isAdmin) return { status: 'blocked', stage: 'role', reason: 'requester identity has the admin role' };
 
@@ -413,7 +414,7 @@ export async function runRequesterCatalog({ env = process.env, cwd = process.cwd
   });
 
   const orderArgs = ['catalogitems', 'order', data.sys_id, '--variables-file', input.variablesFile,
-    '--quantity', String(input.quantity), ...(input.requestedFor ? ['--requested-for', input.requestedFor] : []), '--yes'];
+    '--quantity', String(input.quantity), ...(input.requestedFor ? ['--requested-for', input.requestedFor] : []), '--force'];
   if (input.actor) orderArgs.push('--impersonate-writes');
   const order = parseEnvelope(await call(orderArgs), 'catalog order submission');
   if (order.error || order.data?.submitted !== true) {

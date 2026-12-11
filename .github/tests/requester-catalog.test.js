@@ -56,6 +56,7 @@ function fakeRun({
     if (args[0] === 'catalogitems' && args[1] === 'show') return showEnvelope || ok(inspectData);
     if (args[0] === 'catalogitems' && args[1] === 'order' && args.includes('--dry-run')) return ok({ submitted: false, item_id: ID, required_variables: ['storage'] });
     if (args[0] === 'catalogitems' && args[1] === 'order') {
+      assert.ok(args.includes('--force'), 'the real catalog order confirmation accepts --force, not --yes');
       if (orderResult) return orderResult;
       if (orderStatus !== 0) return { status: orderStatus, stdout: JSON.stringify({ ok: false, error: 'Synthetic order denial', status: orderStatus }), stderr: '' };
       return { status: 0, stdout: JSON.stringify(orderEnvelope || { ok: true, data: {
@@ -63,25 +64,33 @@ function fakeRun({
         requested_items: [{ sys_id: RITM, number: 'RITM001' }],
       } }), stderr: '' };
     }
-    if (args[0] === 'rest') return ok({ result: [{ sys_id: USER, user_name: actorIdentity }] });
+    if (args[0] === 'rest') {
+      if (args.includes('--impersonate') && !args.includes('--impersonate-writes')) {
+        return { status: 1, stdout: JSON.stringify({ ok: false, code: 'confirmation_required' }), stderr: '' };
+      }
+      const profile = args[args.indexOf('--profile') + 1];
+      const verifier = profile === 'verifier' || (profile === 'dev506821' && !args.includes('--impersonate'));
+      return ok({ result: [{ sys_id: verifier ? VERIFIER : USER, user_name: verifier ? 'verifier' : actorIdentity }] });
+    }
     if (args[0] === 'auth' && args[1] === 'status' && args.includes('--local')) {
       return ok({ profiles: localProfiles || [
         { name: 'abel-profile', instance: 'https://example.invalid' },
         { name: 'verifier', instance: 'https://example.invalid' },
       ] });
     }
-    if (args[0] === 'auth' && args[1] === 'status') return ok({ context: { user: { sys_id: VERIFIER, user_name: 'verifier' } } });
+    if (args[0] === 'auth' && args[1] === 'status') return ok({ profiles: [] });
     if (args[0] === 'records' && args[1] === 'list' && args.includes('sys_user_has_role')) {
+      assert.equal(args[args.indexOf('--display-values') + 1], 'both', 'role evidence needs raw identities plus display labels');
       const query = args[args.indexOf('--query') + 1] || '';
       if (query.includes('role.name=admin')) {
         return ok({
           records: verifierAdmin ? [{ sys_id: '1'.repeat(32), user: { value: VERIFIER }, role: { value: ADMIN_ROLE, display_value: 'admin' } }] : [],
-          pagination: { total: verifierAdmin ? 1 : 0, has_more: false },
+          pagination: { total: verifierAdmin ? 1 : 0, hasMore: false },
         });
       }
       return ok({
         records: targetRoles.map((role, index) => ({ sys_id: String(index + 2).repeat(32).slice(0, 32), user: { value: USER }, role: { value: String(index + 3).repeat(32).slice(0, 32), display_value: role } })),
-        pagination: { total: targetRoles.length, has_more: targetIncomplete },
+        pagination: { total: targetRoles.length, hasMore: targetIncomplete },
       });
     }
     if (args[0] === 'records' && args[1] === 'get') return ok({ sys_id: REQUEST, number: 'REQ001' });
@@ -139,7 +148,7 @@ test('profile mode orders as the requester and verifies role and answers with th
   assert.deepEqual(result.answers_verified.sort(), ['notes', 'storage']);
   assert.deepEqual(result.retained.map(row => row.table), ['sc_request', 'sc_req_item']);
 
-  for (const call of calls.filter(call => ['catalogitems', 'rest'].includes(call.args[0]))) {
+  for (const call of calls.filter(call => call.args[0] === 'catalogitems' || (call.args[0] === 'rest' && call.args[call.args.indexOf('--profile') + 1] === 'abel-profile'))) {
     assert.equal(call.args.includes('--profile'), true);
     assert.equal(call.args[call.args.indexOf('--profile') + 1], 'abel-profile');
     assert.equal(call.args.includes('--impersonate'), false);
@@ -152,7 +161,7 @@ test('profile mode orders as the requester and verifies role and answers with th
   assert.equal(calls.filter(call => call.args[0] === 'auth' && call.args.includes('--local')).length, 1);
 });
 
-test('actor mode impersonates for inspect/preview/order and requires --impersonate-writes only on submit', async t => {
+test('actor mode pins the requester and explicitly approves only submission and the identity REST GET', async t => {
   const workspace = tempWorkspace(t);
   const { run, calls } = fakeRun();
   const env = baseEnv(workspace, {
@@ -163,11 +172,14 @@ test('actor mode impersonates for inspect/preview/order and requires --impersona
   });
   const result = await runRequesterCatalog({ env, cwd: workspace.root, run });
   assert.equal(result.status, 'passed');
-  const requesterCalls = calls.filter(call => ['catalogitems', 'rest'].includes(call.args[0]));
+  const requesterCalls = calls.filter(call => ['catalogitems', 'rest'].includes(call.args[0]) && call.args.includes('--impersonate'));
   assert.ok(requesterCalls.length >= 4);
   for (const call of requesterCalls) assert.equal(call.args[call.args.indexOf('--impersonate') + 1], 'abel.tuter');
   const [submit] = writes(calls);
   assert.ok(submit.args.includes('--impersonate-writes'));
+  const identityRead = requesterCalls.find(call => call.args[0] === 'rest');
+  assert.ok(identityRead.args.includes('--impersonate-writes'));
+  assert.equal(identityRead.args[identityRead.args.indexOf('--method') + 1], 'GET');
   assert.equal(calls.filter(call => call.args[0] === 'catalogitems' && call.args[1] === 'order' && call.args.includes('--dry-run')).some(call => call.args.includes('--impersonate-writes')), false);
   for (const call of calls.filter(call => call.args[0] === 'records' || call.args[0] === 'auth')) {
     assert.equal(call.args.includes('--impersonate'), false);
