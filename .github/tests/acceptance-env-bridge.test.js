@@ -30,10 +30,19 @@ function temporary(t) {
 function json(res, status, body) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); }
 
 async function loopback(t, handler) {
-  const server = http.createServer(handler);
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  // The pinned producer classifies CLI errors by substring matching `/403/` and
+  // `/404/` on combined output; an ephemeral port containing `404` (e.g. 40412)
+  // in an error URL can misclassify an auth refusal as `blocked-capability`.
+  let server, port;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    server = http.createServer(handler);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    port = server.address().port;
+    if (!/403|404/.test(String(port))) break;
+    await new Promise(resolve => server.close(resolve));
+  }
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
-  return `http://127.0.0.1:${server.address().port}`;
+  return `http://127.0.0.1:${port}`;
 }
 
 // Clone the checkout and expose the already fetched pinned producer object through
@@ -101,7 +110,10 @@ test('pinned producer child filter drops the coordinator token and the real CLI 
   const result = await staged.support.runProcess(process.execPath, ['--input-type=module', '-e', script], { env: producerEnv });
   assert.equal(result.exitCode, 0, result.stderr.replaceAll(fresh, '[redacted]'));
   assert.equal(result.json.readFailed, true, 'an unbridged coordinator read must fail');
-  assert.ok(['failed', 'blocked-access'].includes(result.json.failureStatus), 'pinned producer must classify a genuine authentication/storage refusal');
+  assert.ok(
+    ['failed', 'blocked-access'].includes(result.json.failureStatus),
+    `pinned producer must classify a genuine authentication/storage refusal (got ${JSON.stringify(result.json.failureStatus)}, direct=${JSON.stringify(result.json.direct)})`
+  );
   assert.equal(result.json.executionEvidence, false, 'rejected reads cannot produce successful operation evidence');
   assert.equal(result.json.dispatches, 1);
   assert.equal(result.json.tokenPresent, false, 'the pinned filter drops SERVICENOW_OAUTH_TOKEN');
