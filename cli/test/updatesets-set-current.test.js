@@ -60,9 +60,16 @@ it('returns ok without writing when the named set is already current', async () 
   assert.deepEqual(writes(f.calls), []);
   assert.equal(f.output().data.sys_id, TARGET);
   assert.equal(f.output().data.already_current, true);
-  assert.deepEqual(f.output().data.previous_update_set, { name: 'Feature', sys_id: TARGET });
-  assert.equal(f.output().data.switch_back, undefined);
   assert.match(f.output().summary, /already current/);
+});
+
+it('names no previous set when the set was already current', async () => {
+  // After create selected the set, a set naming it must not replace the set create reported with the set itself.
+  const f = fixture({ current: TARGET });
+  await f.command.handler({ name: 'Feature' }, f.app);
+  assert.equal(Object.hasOwn(f.output().data, 'previous_update_set'), false);
+  assert.equal(Object.hasOwn(f.output().data, 'switch_back'), false);
+  assert.doesNotMatch(f.output().summary, /was "/);
 });
 
 it('still switches scope and set when another set is current', async () => {

@@ -1335,10 +1335,11 @@ export function updateSetsCmd(wrap) {
               throw errUsage(`Cannot set "${name}" as current — update set is ${stateRaw === 'ignore' ? 'ignored' : 'complete'}.\nView it instead: jsn updatesets show "${name}"`);
             }
             // The picker refuses a PUT naming the set it already has selected
-            // (400 "Cannot set update set as current"), so that case is a no-op.
+            // (400 "Cannot set update set as current"), so that case is a no-op. It names no
+            // previous set: that one is unknown here, and this set would hide the one create named.
             const effective = await readEffectiveUpdateSet(app.sdk);
             if (effective.sys_id === sysID) {
-              app.ok({ update_set: name, sys_id: sysID, already_current: true, previous_update_set: { name, sys_id: sysID }, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
+              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
               return;
             }
             const previous = await previousUpdateSet(app, effective);
