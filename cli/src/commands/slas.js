@@ -28,7 +28,7 @@ export function slasCmd(wrap) {
         app.requireInstance();
         const data = await showSla(app.sdk, argv.definition);
         // Machine JSON drops breadcrumbs, so the pointer to the definition's versions is in the data too.
-        data.note = `Earlier versions of this definition are kept: jsn records versions contract_sla ${data.sys_id} lists them, and jsn records revert contract_sla ${data.sys_id} --version <version> puts one back.`;
+        data.note = `To put back an earlier version of this definition, list its versions with jsn records versions contract_sla ${data.sys_id}, then revert to one with jsn records revert contract_sla ${data.sys_id} --version <version>.`;
         respond(app, data, 'show', `${data.name} on ${data.table}${data.active ? '' : ' (inactive)'}`, [{ action: 'versions', cmd: `jsn records versions contract_sla ${data.sys_id}`, description: 'List the definition\'s versions; jsn records revert --version puts one back' }]);
       }),
     }).command({ command: 'task <task>', describe: 'List the task SLAs on one record: stage, breach, start and breach times, business elapsed and time left',

@@ -171,7 +171,7 @@ test('a record update sets track names its versions and how to revert one; a dat
   const data = await recordHistory(sdk, { table: 'contract_sla', identifier: SYS_ID });
   assert.deepEqual(asked, ['sys_id,sys_class_name,sys_update_name'], 'the update name comes with the one record read');
   assert.deepEqual(data.record, { sys_id: SYS_ID, table: 'contract_sla', found: true, update_name: name });
-  const note = `Earlier versions of this record are kept: jsn records versions contract_sla ${SYS_ID} lists them, and jsn records revert contract_sla ${SYS_ID} --version <version> puts one back.`;
+  const note = `To put back an earlier version of this record, list its versions with jsn records versions contract_sla ${SYS_ID}, then revert to one with jsn records revert contract_sla ${SYS_ID} --version <version>.`;
   assert.deepEqual(data.notes, [note]);
   assert.ok(formatHistory(data).endsWith(note));
   const app = makeApp({ sdk: fixture({ record, rows }).sdk });

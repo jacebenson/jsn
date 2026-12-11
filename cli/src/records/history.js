@@ -77,9 +77,9 @@ export async function recordHistory(sdk, { table, identifier, identifierField, f
   if (missing) notes.push(rows.some(row => raw(row.fieldname) === 'DELETED') ? `No ${table} record has sys_id ${sysId} now; these rows are its history before it was deleted.` : `No ${table} record with sys_id ${sysId} is readable now (deleted, or hidden by ACLs); these are its ${AUDIT} rows.`);
   if (!changes.length) notes.push(await whyEmpty(sdk, tablename, field, since), UNPROVEN);
   if (rows.length > limit) notes.push(limit < 200 ? 'More changes exist; raise --limit (up to 200), or narrow with --field or --since.' : 'More changes exist; narrow with --field or --since (--limit is at its maximum, 200).');
-  // Only a record update sets track has an update name, and its versions can be put back whole.
+  // Only a record update sets track has an update name. It may still have no versions, so the note only points at them.
   const updateName = record ? raw(record.sys_update_name) : '';
-  if (updateName) notes.push(`Earlier versions of this record are kept: jsn records versions ${tablename} ${sysId} lists them, and jsn records revert ${tablename} ${sysId} --version <version> puts one back.`);
+  if (updateName) notes.push(`To put back an earlier version of this record, list its versions with jsn records versions ${tablename} ${sysId}, then revert to one with jsn records revert ${tablename} ${sysId} --version <version>.`);
   return {
     table,
     record: { sys_id: sysId, table: tablename, found: Boolean(record), ...(updateName ? { update_name: updateName } : {}) },

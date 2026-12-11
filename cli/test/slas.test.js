@@ -105,7 +105,7 @@ test('show gives one definition with its conditions, schedule, time zone source,
 test('show names the definition\'s versions and how to revert one, in the data as well as the hints', async () => {
   const app = makeApp({ sdk: fixtureSdk() });
   await findHandler(captureCommands(slasCmd(fn => fn)), 'show')({ definition: 'Priority 1 resolution (1 hour)' }, app);
-  assert.equal(app.lastOk.data.note, `Earlier versions of this definition are kept: jsn records versions contract_sla ${P1} lists them, and jsn records revert contract_sla ${P1} --version <version> puts one back.`);
+  assert.equal(app.lastOk.data.note, `To put back an earlier version of this definition, list its versions with jsn records versions contract_sla ${P1}, then revert to one with jsn records revert contract_sla ${P1} --version <version>.`);
   assert.deepEqual(app.lastOk.opts.breadcrumbs, [{ action: 'versions', cmd: `jsn records versions contract_sla ${P1}`, description: 'List the definition\'s versions; jsn records revert --version puts one back' }]);
 });
 
