@@ -24,7 +24,6 @@
   "repository": "https://github.com/jacebenson/jsn",
   "license": "MIT",
   "dependencies": {
-    "js-yaml": "^5.6.0",
     "saxes": "^6.0.0"
   },
   "devDependencies": {
