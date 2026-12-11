@@ -196,7 +196,7 @@ export function parseEncodedQuery(query) {
       diagnostics.push({ code: 'invalid_dynamic_value', severity: 'error', term: rawClause, field,
         message: `"${rawClause}" uses ${operator}, which takes ${DYNAMIC_TAKES[operator]}, not "${value}", so the instance would answer with no rows rather than an error.`,
         hint: value.startsWith('.') ? `To filter on a field of the referenced record, dot-walk without ${operator}: ${connector}${field}${value}.`
-          : `Use an option's sys_id (jsn records list --table sys_filter_option_dynamic --columns sys_id,label,table), or dot-walk to a field of the referenced record, for example ${field}.nameLIKE<text>.` });
+          : `Use an option's sys_id (jsn records list --table sys_filter_option_dynamic --query "table=<referenced table>" --columns sys_id,label), or dot-walk to a field of the referenced record, for example ${field}.nameLIKE<text>.` });
       continue;
     }
 
