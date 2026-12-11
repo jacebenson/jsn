@@ -79,40 +79,45 @@ function recipientText(config) {
 }
 
 // A group with its own email address and Include members off is emailed at that address
-// only, never its members ("Create a user group"); approval notifications are the exception.
+// only, never its members ("Create a user group"). Approvals reach every member, so they are skipped.
 const GROUP_FIELDS = ['sys_id', 'name', 'email', 'include_members'];
+const membersAlwaysEmailed = notification => /^sysapproval_/.test(raw(notification.collection));
 
 async function readGroups(sdk, ids) {
   const wanted = [...new Set(ids)];
   if (!wanted.length) return null;
-  try {
-    const groups = new Map();
+  const read = await safeRead('the recipient groups', async () => {
+    const rows = [];
     for (let index = 0; index < wanted.length; index += 50) {
       const chunk = wanted.slice(index, index + 50);
-      const rows = await readRows(sdk, 'sys_user_group', `sys_idIN${chunk.join(',')}`, GROUP_FIELDS, { limit: chunk.length, display: 'false' });
-      for (const row of rows) if (row) groups.set(raw(row.sys_id), row);
+      rows.push(...await readRows(sdk, 'sys_user_group', `sys_idIN${chunk.join(',')}`, GROUP_FIELDS, { limit: chunk.length, display: 'false' }));
     }
-    return { status: 'available', groups };
-  } catch (error) {
-    return { status: 'unavailable', reason: `Could not read the recipient groups: ${error.message}` };
-  }
+    return rows;
+  });
+  return read.status === 'available' ? { status: 'available', groups: new Map(read.rows.filter(Boolean).map(row => [raw(row.sys_id), row])) } : read;
 }
 
-const includeMembersOffText = group =>
-  `Include members is off on ${group.name || group.sys_id} (${group.via}): only ${group.email} is emailed, not the group's members.`;
+function includeMembersLines(members) {
+  if (members.status !== 'available') return [`Include members: unavailable. ${members.reason}`];
+  return [...members.off.map(group => `Include members is off on ${group.name || group.sys_id} (${group.via}): only ${group.email} is emailed, not the group's members.`),
+    ...(members.unread ? [`Recipient group(s) ${members.unread.join(', ')} could not be read (deleted or hidden), so their Include members is unknown.`] : [])];
+}
 
 function includeMembers(read, candidates) {
   if (!read || !candidates.length) return undefined;
-  if (read.status !== 'available') return { status: 'unavailable', reason: read.reason };
-  const off = new Map();
+  if (read.status !== 'available') return read;
+  const off = new Map(), unread = new Set();
   for (const { sys_id, via } of candidates) {
     const group = read.groups.get(sys_id);
+    // A recipient group that is not returned is unknown; a field value that is not returned is usually a user.
+    if (!group && via === 'recipient_groups') unread.add(sys_id);
     if (group && raw(group.email).trim() && !truthy(group.include_members) && !off.has(sys_id)) {
       off.set(sys_id, { sys_id, name: raw(group.name) || null, email: raw(group.email).trim(), via });
     }
   }
-  const groups = [...off.values()];
-  return { status: 'available', off: groups, ...(groups.length ? { note: groups.map(includeMembersOffText).join(' ') } : {}) };
+  const members = { status: 'available', off: [...off.values()], ...(unread.size ? { unread: [...unread] } : {}) };
+  const lines = includeMembersLines(members);
+  return lines.length ? { ...members, note: lines.join(' ') } : members;
 }
 
 function triggerText(trigger) {
@@ -217,13 +222,15 @@ function buildShow(wrap) {
         fields: DETAIL_FIELDS, displayValue: displayValue(mode), resource: 'notification',
       });
       record.recipients = recipientConfig(record);
-      const groups = record.recipients.groups.filter(isSysId);
-      const members = includeMembers(await readGroups(app.sdk, groups), groups.map(sys_id => ({ sys_id, via: 'recipient_groups' })));
+      const approval = membersAlwaysEmailed(record);
+      const groups = approval ? [] : record.recipients.groups.filter(isSysId);
+      const members = mode === 'display' && !approval && record.recipients.groups.length
+        ? { status: 'unavailable', reason: 'Display values hide the group sys_ids; run show without --display-values display.' }
+        : includeMembers(await readGroups(app.sdk, groups), groups.map(sys_id => ({ sys_id, via: 'recipient_groups' })));
       if (members) record.recipients.include_members = members;
       record._delivery = await describeNotification(app.sdk, record, { displayValues: mode });
       const id = unwrapSysId(record);
-      const membersText = !members ? '' : members.status === 'available'
-        ? members.off.map(group => `\n  ${includeMembersOffText(group)}`).join('') : `\n  Include members: unavailable. ${members.reason}`;
+      const membersText = members ? includeMembersLines(members).map(line => `\n  ${line}`).join('') : '';
       app.ok(record, {
         summary: `${deliverySummary(record, id)}${membersText}`,
         breadcrumbs: [
@@ -372,7 +379,7 @@ function buildWhy(wrap) {
           : { status: 'unavailable', reason: detailRead.reason || 'The record was not returned.', values: {} };
       }
       // Recipient groups, and sys_ids in the record's recipient fields that turn out to be groups (an assignment group).
-      const groupCandidates = notification => [
+      const groupCandidates = notification => membersAlwaysEmailed(notification) ? [] : [
         ...splitList(notification.recipient_groups).map(sys_id => ({ sys_id, via: 'recipient_groups' })),
         ...(recordDetail.status === 'available' ? splitList(notification.recipient_fields)
           .flatMap(field => splitList(recordDetail.values[field]).map(sys_id => ({ sys_id, via: field }))) : []),
@@ -546,7 +553,7 @@ function renderWhy(data) {
         : notification.evidence.status === 'not_covered' ? 'not covered (flow-triggered)' : notification.evidence.status;
     lines.push(`  ${notification.name} [${notification.generation_type || 'unknown'}, weight ${notification.weight ?? 'unset'}] — ${state}`);
     lines.push(`    Recipients: ${recipientText(notification.recipients)}`);
-    for (const group of notification.recipients.include_members?.off || []) lines.push(`    ${includeMembersOffText(group)}`);
+    if (notification.recipients.include_members?.status === 'available') for (const line of includeMembersLines(notification.recipients.include_members)) lines.push(`    ${line}`);
     for (const event of notification.evidence.events.rows) lines.push(`    Event ${event.name} ${event.sys_created_on || ''} (${event.state || 'state unknown'})`);
     for (const email of notification.evidence.emails.rows) lines.push(`    Email ${email.subject || email.sys_id} to ${email.recipients || '(none)'} state=${email.state || 'unknown'}`);
     if (notification.recipient_log.status === 'available') {

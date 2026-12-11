@@ -541,8 +541,10 @@ Flow-triggered notifications are counted as not covered. A 403 on
 `show` and `why` say when a recipient group has its own email address and
 Include members off (`recipients.include_members`): the platform then emails
 only that address, not the group's members. `why` also checks the groups the
-record's recipient fields name, such as its assignment group. When the groups
-cannot be read, Include members is reported unavailable, never guessed.
+record's recipient fields name, such as its assignment group. Approval
+notifications reach every member, so they are not checked. A recipient group
+that cannot be read is listed as unknown (`unread`), and a failed read is
+reported unavailable; neither is taken as Include members on.
 
 `preview <notification> <table> <number|sys_id>` calls the platform's
 NotificationSimulator over `xmlhttp.do` the same way `jsn scan` calls

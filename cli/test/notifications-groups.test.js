@@ -71,6 +71,20 @@ test('show reads no groups when there are none, and never claims Include members
   assert.equal(unread.data.recipients.include_members.status, 'unavailable');
   assert.match(unread.data.recipients.include_members.reason, /Could not read the recipient groups: Access forbidden/);
   assert.match(unread.meta.summary, /\n {2}Include members: unavailable\. Could not read the recipient groups: Access forbidden/);
+
+  const GONE = id(103);
+  const missing = fakeSdk({ sysevent_email_action: [notification({ recipient_groups: pair(`${MAILBOX},${GONE}`) })], sys_user_group: groups() });
+  const partial = (await run('show', { identifier: NOTIFICATION }, missing)).data.recipients.include_members;
+  assert.deepEqual([partial.off.map(group => group.sys_id), partial.unread], [[MAILBOX], [GONE]], 'a group the read does not return is unknown, not on');
+  assert.match(partial.note, new RegExp(`Recipient group\\(s\\) ${GONE} could not be read \\(deleted or hidden\\), so their Include members is unknown\\.$`));
+
+  const labels = fakeSdk({ sysevent_email_action: [notification({ recipient_groups: pair(MAILBOX, 'Snbx Network') })], sys_user_group: groups() });
+  const hidden = await run('show', { identifier: NOTIFICATION, displayValues: 'display' }, labels);
+  assert.deepEqual(hidden.data.recipients.include_members, { status: 'unavailable', reason: 'Display values hide the group sys_ids; run show without --display-values display.' });
+
+  const approvals = fakeSdk({ sysevent_email_action: [notification({ collection: pair('sysapproval_group', 'Group approval'), recipient_groups: pair(MAILBOX, 'Snbx Network') })], sys_user_group: groups() });
+  assert.equal((await run('show', { identifier: NOTIFICATION }, approvals)).data.recipients.include_members, undefined, 'approvals reach every member');
+  assert.ok([labels, approvals].every(sdk => sdk.calls.every(call => call.table !== 'sys_user_group')));
 });
 
 test('why says when the record\'s assignment group has Include members off, reading groups once and writing nothing', async () => {
