@@ -813,13 +813,13 @@ export function buildRecordPayload(argv = {}, { required = true, data = '--data'
  * Passes through numeric values unchanged.
  */
 export const ITEM_OPTION_TYPE_NAMES = {
-  '1': 1, 'yesno': 1, 'yes/no': 1, 'boolean': 1,
+  '1': 1, 'yesno': 1, 'yes/no': 1,
   '2': 2, 'multilinetext': 2, 'textarea': 2, 'multiline': 2,
   '3': 3, 'multiplechoice': 3,
   '4': 4, 'numericscale': 4, 'rating': 4,
   '5': 5, 'select': 5, 'dropdown': 5, 'choice': 5, 'selectbox': 5,
   '6': 6, 'string': 6, 'text': 6, 'singlelinetext': 6,
-  '7': 7, 'checkbox': 7, 'check': 7,
+  '7': 7, 'checkbox': 7, 'check': 7, 'boolean': 7,
   '8': 8, 'reference': 8, 'lookup': 8,
   '9': 9, 'date': 9,
   '10': 10, 'datetime': 10, 'date/time': 10,
