@@ -237,7 +237,7 @@ export async function previewOrWrite(app, argv, { plan, what, rerun, show, layou
   const out = { ...data, created, ...result, ...(capture ? { capture } : {}) };
   const missed = capture && !capture.captured;
   const why = !missed ? '' : capture.captured === null ? `its capture in update set "${set.name}" could not be read: ${capture.error}`
-    : `update set "${set.name}" has no new or changed ${capture.record}, so the layout will not move with the set. Only ServiceNow's list and form designers capture a layout; save it there to add it`;
+    : `update set "${set.name}" has no new or changed ${capture.record}, so the layout will not move with the set${layout.table === 'sys_ui_section' ? " (a sys_ui_form_sections row there holds the form and its section links, not the section's fields)" : ''}. Only ServiceNow's list and form designers capture a layout; save it there to add it`;
   const status = !result.verified ? `Incomplete or unverified: ${result.failed.length} failed; read back ${result.readback ? result.readback.join(', ') || '(empty)' : 'failed'}`
     : missed ? `Read back, but ${why}.` : 'Read back';
   return app.ok({ ...out, _formatted: `${lines.slice(0, 1).concat(lines.slice(2)).join('\n')}\n${status}` }, {

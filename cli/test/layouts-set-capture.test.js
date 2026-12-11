@@ -126,6 +126,7 @@ test('forms set exits 1 when the section already had an update record and the wr
   assert.equal(process.exitCode, 1);
   assert.deepEqual(data.capture, { update_set: 'keys', record: `sys_ui_section_${id(10)}`, captured: false });
   assert.match(opts.summary, /not captured/);
+  assert.match(opts.summary, /sys_ui_form_sections row there holds the form and its section links, not the section's fields/);
 });
 
 test('both commands report success when the layout lands in the update set', async () => {
