@@ -20,6 +20,9 @@
 //   * `sys_update_name` and `sys_scope` are dropped: both are rebuilt from the
 //     record identity and the application, so carrying the SDK's copy would
 //     give a deploy two sources for one value.
+//
+// One value is filled in: a column the build leaves without a max_length gets
+// the SDK's length for its type (see SDK_DEFAULT_MAX_LENGTH).
 
 import fs from 'node:fs';
 import path from 'node:path';
