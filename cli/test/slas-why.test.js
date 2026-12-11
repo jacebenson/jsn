@@ -96,7 +96,7 @@ test('reads the record, its task SLAs and the active definitions on its table, t
     ['P1 resolution', { start: true, pause: false, stop: false }, 'Attached: in progress.'],
     ['P2 resolution', { start: false, pause: false, stop: false }, 'Not attached: the start condition does not match the record.'],
     ['Response', { start: true, pause: false, stop: true }, 'Not attached: the start condition matches, but so does the stop condition, which stops it attaching.'],
-    ['Unassigned response', { start: true, pause: false, stop: false }, 'Not attached, though the start condition matches and nothing stops it. The SLA engine tests conditions only when the record is saved, so it attaches at the next update unless a contract or service offering rule stops it.']]);
+    ['Unassigned response', { start: true, pause: false, stop: false }, `Not attached, though the start condition matches and nothing stops it. The SLA engine tests conditions only when the record is saved, so it attaches at the next update unless a contract or service offering rule stops it. Save it now by adding a work note with jsn records update --table incident --sys-id ${INC} -f "work_notes=<note>".`]]);
   assert.deepEqual(data.records[3].task_slas, [{ sys_id: id(21), stage: 'cancelled', active: false }], 'task SLAs join on the raw definition sys_id');
   assert.deepEqual([data.count, data.attached, data.case_sensitive, data.more, data.more_task_slas], [4, 1, false, false, false]);
   const human = formatSlaWhy(data);
@@ -219,7 +219,7 @@ test('real CLI runs the posted script on a read-only profile and refuses bad inp
   try {
     const envelope = JSON.parse((await run(['slas', 'why', 'INC0010001', '--json'])).stdout);
     assert.equal(envelope.ok, true);
-    assert.deepEqual(envelope.data.records.map(d => d.verdict.split(':')[0]), ['Attached', 'Not attached', 'Not attached', 'Not attached, though the start condition matches and nothing stops it. The SLA engine tests conditions only when the record is saved, so it attaches at the next update unless a contract or service offering rule stops it.']);
+    assert.deepEqual(envelope.data.records.map(d => d.verdict.split(':')[0]), ['Attached', 'Not attached', 'Not attached', `Not attached, though the start condition matches and nothing stops it. The SLA engine tests conditions only when the record is saved, so it attaches at the next update unless a contract or service offering rule stops it. Save it now by adding a work note with jsn records update --table incident --sys-id ${INC} -f "work_notes=<note>".`]);
     assert.ok(calls.filter(call => call.pathname.startsWith('/api/now/')).every(call => call.method === 'GET'), 'the REST calls are reads');
     const posted = calls.filter(call => call.pathname === '/sys.scripts.do' && call.method === 'POST');
     assert.equal(posted.length, 1, 'one background script');

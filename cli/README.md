@@ -637,7 +637,9 @@ says ACLs can hide rows. All three are reads and work on read-only profiles.
 own table (the SLA engine matches the table exactly), or the one named, and says
 whether it is attached or why it would not attach: inactive, another table, no
 start condition, the start condition not matching, or the stop or cancel
-condition matching too. One background script loads the record and each
+condition matching too. A definition whose start condition matches with nothing
+stopping it attaches only when the record is next saved, so that verdict names
+the `jsn records update` that saves a work note on it. One background script loads the record and each
 definition and tests the start, pause and stop conditions (and resume or cancel
 when they are set to a condition) with the call the engine's `SLAConditionBase`
 makes, honouring `com.snc.sla.condition.case_sensitive`; it writes nothing and
