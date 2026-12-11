@@ -163,7 +163,10 @@ describe('Users command', () => {
 
     for (const [identifier, expectedError, expectedCalls] of [
       // A read tries user_name, sys_id, then sys_id prefix and suffix; a write stops after the two exact lookups.
-      ['ghost', { code: 'not_found', message: 'User not found: ghost' }, name === 'show' ? ['list', 'list', 'list', 'list'] : ['list', 'list']],
+      // The hint names no --identifier-field: users commands have no such flag.
+      ['ghost', { code: 'not_found', message: 'User not found: ghost',
+        hint: `No accessible record matched. Check the table/ACLs, or supply the exact user_name or a full${name === 'show' ? ' or longer' : ''} sys_id. To find a user_name from a full name, run: jsn users list --query nameLIKEghost` },
+      name === 'show' ? ['list', 'list', 'list', 'list'] : ['list', 'list']],
       ['x^OR1=1', /Unsafe identifier/, []],
     ]) {
       it(`${name} rejects ${identifier === 'ghost' ? 'not-found' : 'unsafe'} identifiers without mutating`, async () => {

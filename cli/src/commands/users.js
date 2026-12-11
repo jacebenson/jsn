@@ -63,7 +63,7 @@ export function usersCmd(wrap) {
           describe: 'Show a user by user_name or sys_id',
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const record = await resolveRecord(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User' });
+            const record = await resolveRecord(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', fieldOption: null, resource: 'User' });
             app.ok(record, { summary: `User ${id}` });
           }),
         })
@@ -183,7 +183,7 @@ export function usersCmd(wrap) {
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const recordData = buildRecordPayload(argv);
-            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User', partial: false });
+            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', fieldOption: null, resource: 'User', partial: false });
             const updated = await app.sdk.update('sys_user', sysID, recordData);
             reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID });
             app.ok(updated, {
@@ -201,7 +201,7 @@ export function usersCmd(wrap) {
           builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', resource: 'User', partial: false });
+            const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', fieldOption: null, resource: 'User', partial: false });
             await confirmDelete(app, argv, `Delete user ${id}`, { rerun: ['users', 'delete', id] });
             await app.sdk.delete('sys_user', sysID);
             app.ok({ identifier: id, message: 'User deleted' }, {

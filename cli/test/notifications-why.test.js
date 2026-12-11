@@ -115,10 +115,11 @@ function shape(rows, display) {
 
 function filterRows(rows, query) {
   if (!query) return rows;
-  const exact = String(query).match(/^(name|sys_id|number|user_name)=([^^]+)$/);
+  const exact = String(query).match(/^(name|sys_id|number|user_name)(=|STARTSWITH|ENDSWITH)([^^]+)$/);
   if (!exact) return rows;
-  const [, field, wanted] = exact;
-  return rows.filter(row => String(row[field]?.value ?? row[field] ?? '') === decodeURIComponent(wanted));
+  const [, field, operator, wanted] = exact;
+  const test = { '=': (value, want) => value === want, STARTSWITH: (value, want) => value.startsWith(want), ENDSWITH: (value, want) => value.endsWith(want) }[operator];
+  return rows.filter(row => test(String(row[field]?.value ?? row[field] ?? ''), decodeURIComponent(wanted)));
 }
 
 function xmlAnswer(value) {
@@ -243,6 +244,33 @@ test('why attributes engine and event evidence, keeps unavailable recipient reas
     assert.ok(data.gaps.some(gap => /save_when_no_recipients/.test(gap)));
     assert.ok(data.gaps.some(gap => /SMTP is disabled/.test(gap)));
     assert.ok(fixture.calls.every(call => call.method === 'GET' || call.pathname === '/angular.do'), 'why only reads records');
+  } finally {
+    fixture.server.closeAllConnections();
+    await new Promise(resolve => fixture.server.close(resolve));
+  }
+});
+
+test('why and preview name the user lookup flag, not the record flag, when the user is not found', async () => {
+  const fixture = startFixture();
+  fixture.server.listen(0, '127.0.0.1');
+  await once(fixture.server, 'listening');
+  try {
+    for (const [args, flag] of [
+      [['notifications', 'why', 'incident', 'INC0010007', 'Alex Ng', '--json'], '--user-field <user_name|email|sys_id>'],
+      [['notifications', 'preview', 'Incident commented for ITIL', 'incident', 'INC0010007', '--user', 'Alex Ng', '--json'], null],
+    ]) {
+      const failure = await runCli(args, { fixture }).then(() => assert.fail('a missing user must fail'), error => error);
+      assert.equal(failure.code, 1);
+      const body = JSON.parse(failure.stdout);
+      assert.equal(body.ok, false);
+      assert.equal(body.code, 'not_found');
+      assert.equal(body.error, 'user not found: Alex Ng');
+      assert.doesNotMatch(body.hint, /--identifier-field/, 'that flag picks the record field in this command');
+      if (flag) assert.ok(body.hint.includes(`use ${flag} for an exact human identifier`), body.hint);
+      else assert.match(body.hint, /supply the exact user_name or a full or longer sys_id/);
+      assert.ok(body.hint.endsWith(`To find a user_name from a full name, run: jsn users list --query 'nameLIKEAlex Ng'`), body.hint);
+    }
+    assert.equal(fixture.calls.filter(call => call.pathname === '/xmlhttp.do').length, 0, 'preview stops before the simulator');
   } finally {
     fixture.server.closeAllConnections();
     await new Promise(resolve => fixture.server.close(resolve));

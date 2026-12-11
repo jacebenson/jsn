@@ -12,7 +12,7 @@ async function resolveTargets(sdk, identifier, roleName) {
   assertSafeExactMatch(identifier);
   if (roleName !== undefined && (typeof roleName !== 'string' || !roleName.trim())) throw errUsage('--role needs a role name or sys_id.');
   if (roleName !== undefined) assertSafeExactMatch(roleName);
-  const user = await resolveRecord(sdk, { table: 'sys_user', identifier, matchField: 'user_name', resource: 'User', fields: ['user_name'] });
+  const user = await resolveRecord(sdk, { table: 'sys_user', identifier, matchField: 'user_name', fieldOption: null, resource: 'User', fields: ['user_name'] });
   const role = roleName === undefined ? null
     : await resolveRecord(sdk, { table: 'sys_user_role', identifier: roleName, matchField: 'name', resource: 'Role', fields: ['name'], partial: false });
   return { user: { sys_id: unwrapSysId(user), user_name: raw(user.user_name) }, ...(role ? { role: { sys_id: unwrapSysId(role), name: raw(role.name) } } : {}) };

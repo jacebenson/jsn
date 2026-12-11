@@ -235,7 +235,7 @@ function buildWhy(wrap) {
       });
       const recordId = unwrapSysId(recordRef);
       const user = await resolveRecord(app.sdk, {
-        table: 'sys_user', identifier: argv.user, matchField: argv.userField || 'user_name',
+        table: 'sys_user', identifier: argv.user, matchField: argv.userField || 'user_name', fieldOption: '--user-field <user_name|email|sys_id>',
         fields: ['sys_id', 'user_name', 'name', 'email', 'active', 'notification'], displayValue: 'all', resource: 'user',
       });
       const userId = unwrapSysId(user);
@@ -679,7 +679,7 @@ function buildPreview(wrap) {
       let userId = '';
       if (argv.user) {
         const user = await resolveRecord(app.sdk, {
-          table: 'sys_user', identifier: argv.user, matchField: 'user_name', fields: ['sys_id'], displayValue: 'false', resource: 'user',
+          table: 'sys_user', identifier: argv.user, matchField: 'user_name', fieldOption: null, fields: ['sys_id'], displayValue: 'false', resource: 'user',
         });
         userId = unwrapSysId(user);
       }
