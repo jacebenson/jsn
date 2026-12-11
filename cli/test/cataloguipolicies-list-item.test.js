@@ -16,7 +16,7 @@ const policies = [
   { sys_id: ref(FROM_SET, FROM_SET), short_description: ref('Home address only for Home', 'Home address only for Home'), catalog_item: ref('', ''), variable_set: ref(SET, 'Delivery'), active: ref('true', 'true'), sys_scope: ref('global', 'Global') },
 ];
 
-function fakeApp({ links = null, deny = false, query = '' } = {}) {
+function fakeApp({ links = null, deny = false, stray = false, query = '' } = {}) {
   const calls = [];
   const read = async (table, params) => {
     const q = params.get('sysparm_query');
@@ -27,6 +27,7 @@ function fakeApp({ links = null, deny = false, query = '' } = {}) {
       if (links) return links;
       return q.startsWith(`sc_cat_item=${ITEM}^`) ? [{ sys_id: ref(LINK, LINK), sc_cat_item: ref(ITEM, 'Laptop request'), variable_set: ref(SET, 'Delivery'), 'variable_set.title': ref('Delivery', 'Delivery') }] : [];
     }
+    if (table === 'catalog_ui_policy' && stray && q.startsWith('variable_setIN')) return [{ sys_id: id(98), variable_set: id(99) }];
     if (table === 'catalog_ui_policy') return policies.filter(p => q.includes(`catalog_item=${p.catalog_item.value}`) && p.catalog_item.value || q.includes(`variable_setIN${SET}`) && p.variable_set.value === SET);
     return [];
   };
@@ -53,6 +54,15 @@ describe('cataloguipolicies list --item', () => {
     const filtered = fakeApp({ query: 'active=true' });
     await list(filtered.app, { item: ITEM, query: 'active=true' });
     assert.equal(policyQuery(filtered.calls), `catalog_item=${ITEM}^ORvariable_setIN${SET}^active=true^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id`);
+  });
+
+  it('counts the sets in the note past three, and says when more than 50 are left unread', async () => {
+    const links = Array.from({ length: 51 }, (_, n) => ({ sys_id: ref(id(200 + n), ''), sc_cat_item: ref(ITEM, 'Laptop request'), variable_set: ref(id(100 + n), `Set ${n}`) }));
+    const { app, calls } = fakeApp({ links });
+    await list(app, { item: 'Laptop request' });
+    assert.equal(policyQuery(calls).split('^')[1].split(',').length, 50);
+    assert.equal(app.lastOk.data.note, 'Policies on the 50 variable sets in variable_sets are listed too: Laptop request includes them, so they apply on the item as well.');
+    assert.deepEqual(app.lastOk.data.warnings, ['Laptop request includes more than 50 variable sets; policies on those past the first 50 are not listed.']);
   });
 
   it('lists only the item\'s own policies when it includes no variable set', async () => {
@@ -89,9 +99,17 @@ describe('cataloguipolicies list --item', () => {
     assert.deepEqual(calls.find(call => call[0] === 'catalog_ui_policy' && call[1].startsWith('variable_setIN')), ['catalog_ui_policy', `variable_setIN${SET}^active=true`, '100']);
     assert.deepEqual(app.lastOk.data.warnings, [`Left out: 1 catalog UI policy on the variable set "Delivery", which this item includes, so it applies on the item too. List both with jsn cataloguipolicies list --item ${ITEM}, leaving catalog_item=${ITEM} out of --query.`]);
 
-    const denied = fakeApp({ deny: true, query: `catalog_item=${ITEM}` });
-    await list(denied.app, { query: `catalog_item=${ITEM}` });
-    assert.deepEqual(denied.app.lastOk.data.warnings, [`Only policies on the item itself are listed. If it includes variable sets, their policies are left out. List both with jsn cataloguipolicies list --item ${ITEM}, leaving catalog_item=${ITEM} out of --query.`]);
+    const unknown = `Only policies on the item itself are listed. If it includes variable sets, their policies are left out. List both with jsn cataloguipolicies list --item ${ITEM}, leaving catalog_item=${ITEM} out of --query.`;
+    for (const options of [{ deny: true }, { stray: true }]) {
+      const fallback = fakeApp({ ...options, query: `catalog_item=${ITEM}` });
+      await list(fallback.app, { query: `catalog_item=${ITEM}` });
+      assert.deepEqual(fallback.app.lastOk.data.warnings, [unknown], JSON.stringify(options));
+    }
+
+    const dynamic = `catalog_item=${ITEM}^sys_updated_on>javascript:gs.daysAgoStart(7)`;
+    const script = fakeApp({ query: dynamic });
+    await list(script.app, { query: dynamic });
+    assert.match(script.app.lastOk.data.warnings[0], new RegExp(`leaving catalog_item=${ITEM} and clauses that are not field, operator and literal value out of --query\\.$`));
 
     for (const query of [`catalog_item=${BARE}`, 'active=true', `catalog_item=${ITEM}^ORactive=false`]) {
       const other = fakeApp({ query });

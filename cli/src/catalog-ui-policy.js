@@ -143,7 +143,9 @@ async function itemSets(sdk, itemId) {
 
 // What a --query pinned on one item leaves out, under the same filter. Unreadable means unknown, so the fallback claims nothing.
 async function setPoliciesLeftOut(sdk, itemId, query) {
-  const remedy = `List both with jsn cataloguipolicies list --item ${itemId}, leaving catalog_item=${itemId} out of --query.`;
+  let listable = true;
+  try { constrainQuery(query, 'catalog_item=x'); } catch { listable = false; }
+  const remedy = `List both with jsn cataloguipolicies list --item ${itemId}, leaving catalog_item=${itemId}${listable ? '' : ' and clauses that are not field, operator and literal value'} out of --query.`;
   try {
     const { sets } = await itemSets(sdk, itemId);
     if (!sets.length) return [];
@@ -151,9 +153,9 @@ async function setPoliciesLeftOut(sdk, itemId, query) {
     const rows = await sdk.listStrict('catalog_ui_policy', new URLSearchParams({ sysparm_query: [`variable_setIN${sets.map(set => set.sys_id).join(',')}`, ...rest].join('^'),
       sysparm_fields: 'sys_id,variable_set', sysparm_limit: String(LEFT_OUT_LIMIT), sysparm_display_value: 'false' }));
     if (!rows.length) return [];
+    if (rows.some(row => !sets.some(set => set.sys_id === raw(row?.variable_set)))) throw new Error('a policy on another set');
     // A full page need not reach every set, so it names them all.
     const on = rows.length === LEFT_OUT_LIMIT ? sets : sets.filter(set => rows.some(row => raw(row.variable_set) === set.sys_id));
-    if (!on.length) throw new Error('rows without a set');
     const count = rows.length === LEFT_OUT_LIMIT ? `${LEFT_OUT_LIMIT} or more catalog UI policies` : `${rows.length} catalog UI polic${rows.length === 1 ? 'y' : 'ies'}`;
     return [`Left out: ${count} on ${setNames(on)}, which this item includes, so ${rows.length === 1 ? 'it applies' : 'they apply'} on the item too. ${remedy}`];
   } catch {
@@ -179,7 +181,7 @@ export const itemPolicyList = {
     return {
       query: `catalog_item=${item.sys_id}${sets.length ? `^ORvariable_setIN${sets.map(set => set.sys_id).join(',')}` : ''}`,
       data: { item: { sys_id: item.sys_id, name: item.name }, variable_sets: sets,
-        ...(sets.length ? { note: `Policies on ${setNames(sets)} are listed too: ${item.name} includes ${sets.length > 1 ? 'them' : 'it'}, so they apply on the item as well.` } : {}) },
+        ...(sets.length ? { note: `Policies on ${sets.length > 3 ? `the ${sets.length} variable sets in variable_sets` : setNames(sets)} are listed too: ${item.name} includes ${sets.length > 1 ? 'them' : 'it'}, so they apply on the item as well.` } : {}) },
       ...(more ? { warnings: [`${item.name} includes more than ${SET_LIMIT} variable sets; policies on those past the first ${SET_LIMIT} are not listed.`] } : {}),
     };
   },
