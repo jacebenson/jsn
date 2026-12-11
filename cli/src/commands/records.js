@@ -1065,8 +1065,8 @@ export function recordsCmd(wrap) {
           command: 'revert <table> <identifier>',
           describe: 'Revert a record to its base system version, or to an earlier version of it',
           discoveryTasks: [{
-            phrases: ['undo a change', 'undo a configuration change', 'revert a change', 'put back the earlier version', 'revert to an earlier version', 'go back to a previous version'],
-            args: ['--version', '<version>'], description: 'Put a record update sets track back to one of its earlier versions; list them with jsn records versions',
+            phrases: ['undo a change', 'revert a change', 'put back the earlier version', 'revert to an earlier version', 'revert to a previous version', 'go back to a previous version'],
+            args: [], description: 'Put a record update sets track back to an earlier version (--version, from jsn records versions) or its base system version',
           }],
           builder: (y) => y
             .positional('table', { describe: 'Table name (e.g. sys_script_include)', type: 'string' })

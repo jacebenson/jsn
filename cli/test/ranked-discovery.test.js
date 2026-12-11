@@ -59,12 +59,13 @@ test('task phrases and paraphrases find existing readers and explicitly paramete
     assert.equal(result.invocation, 'jsn records inspect <table> <identifier> --json');
     assert.deepEqual(result.required, ['<table>', '<identifier>']);
   }
-  // The words of a task like missing-sla, where the fix is a revert of a record's own earlier version.
-  for (const query of ['undo a change', 'put back the earlier version', 'revert to an earlier version', 'go back to the previous version', 'revert a change', 'undo a configuration change']) {
+  // A fix that puts a record's own earlier version back.
+  for (const query of ['undo a change', 'put back the earlier version', 'revert to an earlier version', 'revert to the previous version', 'go back to the previous version', 'revert a change']) {
     const result = ranked(cli, query)[0];
-    assert.equal(result.invocation, 'jsn records revert <table> <identifier> --version <version>', query);
-    assert.deepEqual(result.required, ['<table>', '<identifier>', '<version>']);
+    assert.equal(result.invocation, 'jsn records revert <table> <identifier>', query);
+    assert.match(result.description, /--version, from jsn records versions/);
   }
+  assert.equal(ranked(cli, 'revert')[0].invocation, 'jsn records revert <table> <identifier>');
   // Restoring a deleted record stays with undelete.
   assert.match(ranked(cli, 'restore')[0].invocation, /^jsn records undelete /);
   for (const query of ['inherited business rules', 'parent table business rules', 'business rules from ancestors']) {
