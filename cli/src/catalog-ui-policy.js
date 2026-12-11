@@ -9,6 +9,7 @@ import { errUsage, errUsageHint } from './errors.js';
 import { assertSafeExactMatch, quoteShellArg } from './helpers.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 import { assertMutationScope } from './intended-context.js';
+import { constrainQuery } from './constrained-query.js';
 
 export const POLICY_RESULT_MARKER = 'JSN_CATALOG_UI_POLICY_RESULT:';
 const NOTHING = 'Nothing was written.';
@@ -122,6 +123,67 @@ export async function planPolicyCreate(sdk, { payload, item, variableSet, when, 
     rows: wanted.map(action => actionRow(target, action, variables)),
   };
 }
+
+// `list --item`: a variable set's policies have no catalog_item, yet apply on every item that includes the set.
+const SYS_ID = /^[0-9a-f]{32}$/i;
+const SET_LIMIT = 50;
+const LEFT_OUT_LIMIT = 100;
+const text = value => value && typeof value === 'object' ? String(value.display_value ?? value.value ?? '') : String(value ?? '');
+const setNames = sets => `the variable set${sets.length > 1 ? 's' : ''} ${sets.map(set => `"${set.title}"`).join(', ')}`;
+
+// The sets an item includes, joined on raw sys_ids, as catalogitems variables reads them.
+async function itemSets(sdk, itemId) {
+  const rows = await sdk.listStrict('io_set_item', new URLSearchParams({ sysparm_query: `sc_cat_item=${itemId}^variable_setISNOTEMPTY^ORDERBYorder`,
+    sysparm_fields: 'sys_id,sc_cat_item,variable_set,variable_set.title', sysparm_limit: String(SET_LIMIT + 1), sysparm_display_value: 'all' }));
+  if (rows.some(row => raw(row?.sc_cat_item) !== itemId)) throw new Error('io_set_item returned variable sets of another item.');
+  if (rows.some(row => !SYS_ID.test(raw(row.variable_set)))) throw new Error('io_set_item returned a link with no variable set.');
+  const sets = [...new Map(rows.slice(0, SET_LIMIT).map(row => [raw(row.variable_set), { sys_id: raw(row.variable_set), title: text(row['variable_set.title']) || text(row.variable_set) }])).values()];
+  return { sets, more: rows.length > SET_LIMIT };
+}
+
+// What a --query pinned on one item leaves out, under the same filter. Unreadable means unknown, so the fallback claims nothing.
+async function setPoliciesLeftOut(sdk, itemId, query) {
+  const remedy = `List both with jsn cataloguipolicies list --item ${itemId}, leaving catalog_item=${itemId} out of --query.`;
+  try {
+    const { sets } = await itemSets(sdk, itemId);
+    if (!sets.length) return [];
+    const rest = query.split('^').filter(clause => clause && clause !== `catalog_item=${itemId}`);
+    const rows = await sdk.listStrict('catalog_ui_policy', new URLSearchParams({ sysparm_query: [`variable_setIN${sets.map(set => set.sys_id).join(',')}`, ...rest].join('^'),
+      sysparm_fields: 'sys_id,variable_set', sysparm_limit: String(LEFT_OUT_LIMIT), sysparm_display_value: 'false' }));
+    if (!rows.length) return [];
+    // A full page need not reach every set, so it names them all.
+    const on = rows.length === LEFT_OUT_LIMIT ? sets : sets.filter(set => rows.some(row => raw(row.variable_set) === set.sys_id));
+    if (!on.length) throw new Error('rows without a set');
+    const count = rows.length === LEFT_OUT_LIMIT ? `${LEFT_OUT_LIMIT} or more catalog UI policies` : `${rows.length} catalog UI polic${rows.length === 1 ? 'y' : 'ies'}`;
+    return [`Left out: ${count} on ${setNames(on)}, which this item includes, so ${rows.length === 1 ? 'it applies' : 'they apply'} on the item too. ${remedy}`];
+  } catch {
+    return [`Only policies on the item itself are listed. If it includes variable sets, their policies are left out. ${remedy}`];
+  }
+}
+
+export const itemPolicyList = {
+  help: 'A variable set\'s policies have no catalog_item, yet apply on every item that includes the set: jsn cataloguipolicies list --item "Standard Laptop" lists them with the item\'s own.',
+  listOptions: y => y.option('item', { type: 'string', describe: 'Catalog item (exact name or sys_id): its policies and those on its variable sets' }),
+  listFilter: async (argv, app) => {
+    const query = String(argv.query || '');
+    if (argv.item === undefined) {
+      const pinned = /(?:^|\^)catalog_item=([0-9a-f]{32})(?=\^|$)/i.exec(query)?.[1];
+      if (!pinned || /\^(?:OR(?!DERBY)|NQ)/.test(query)) return '';
+      return { warnings: setPoliciesLeftOut(app.sdk, pinned, query) };
+    }
+    if (typeof argv.item !== 'string' || !argv.item.trim() || /[\^\r\n]/.test(argv.item)) throw errUsage('--item takes a catalog item\'s exact name or sys_id (no ^).');
+    if (/(?:^|\^)catalog_item(?![a-z0-9_])/.test(query)) throw errUsage('--item already picks the item; leave catalog_item out of --query, which would drop the policies on its variable sets.');
+    constrainQuery(query, 'catalog_item=x');
+    const item = await resolveTarget(app.sdk, { item: argv.item });
+    const { sets, more } = await itemSets(app.sdk, item.sys_id);
+    return {
+      query: `catalog_item=${item.sys_id}${sets.length ? `^ORvariable_setIN${sets.map(set => set.sys_id).join(',')}` : ''}`,
+      data: { item: { sys_id: item.sys_id, name: item.name }, variable_sets: sets,
+        ...(sets.length ? { note: `Policies on ${setNames(sets)} are listed too: ${item.name} includes ${sets.length > 1 ? 'them' : 'it'}, so they apply on the item as well.` } : {}) },
+      ...(more ? { warnings: [`${item.name} includes more than ${SET_LIMIT} variable sets; policies on those past the first ${SET_LIMIT} are not listed.`] } : {}),
+    };
+  },
+};
 
 /** Every value reaches the script as a JSON literal, never as code. Inserts the policy unless given one, then each action. */
 export function buildPolicyScript({ policyId = '', policy = null, rows }) {

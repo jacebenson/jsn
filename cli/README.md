@@ -461,12 +461,16 @@ sys_data_policy_rule`.
 ## Catalog UI policies
 
 ```sh
-jsn cataloguipolicies list --query catalog_item.name="Standard Laptop"
+jsn cataloguipolicies list --item "Standard Laptop"
 jsn cataloguipolicies show "Asset tag for hardware"
 ```
 
 `cataloguipolicies` (aliases `cataloguipolicy`, `cup`) reads and writes
-`catalog_ui_policy`. `show` finds a policy by its short description and lists
+`catalog_ui_policy`. `list --item` takes an item's exact name or sys_id and
+lists its policies with those on the variable sets it includes (`io_set_item`,
+up to 50 sets): a set's policy has `variable_set` and no `catalog_item`, yet
+applies on every item that includes the set. A `--query` pinned on
+`catalog_item=<sys_id>` warns when it leaves such policies out. `show` finds a policy by its short description and lists
 its actions from `catalog_ui_policy_action` in order, up to 100, joined on the
 policy's raw sys_id: each action's variable, by name and as the `IO:<sys_id>`
 stored in `catalog_variable`, and whether it makes it visible, mandatory or
