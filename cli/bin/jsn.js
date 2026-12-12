@@ -6,7 +6,8 @@
 let loaded;
 process.stdout.on('error', (err) => {
   if (err.code !== 'EPIPE') throw err;
-  if (!loaded?.impersonating()) process.exit(0);
+  // A failed command has set its exit code and returned; a gone reader does not make it a success.
+  if (!loaded?.impersonating()) process.exit(process.exitCode ?? 0);
 });
 
 import('../src/cli.js').then(async (m) => {

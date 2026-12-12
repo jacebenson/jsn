@@ -346,7 +346,7 @@ export class SDKClient {
       let timer;
       let rejection;
       try {
-        const req = new Request(endpoint, { ...opts, redirect: 'error', signal: controller.signal });
+        const req = new Request(endpoint, { ...opts, redirect: 'error', signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal });
         if (prepare) prepare(req);
         // Endpoint requirements and Basic challenge gates are unchanged. OAuth
         // additionally prefers the UI session on otherwise stateless REST unless
@@ -1491,6 +1491,7 @@ export class SDKClient {
     const timeout = opts.timeout || BACKGROUND_SCRIPT_TIMEOUT;
     if (opts.signal?.aborted) throw new AppError('interrupted', 'Interrupted before the background script was sent; nothing ran on the instance.');
     // A cancellable request outlives the deadline so it can carry the platform's answer to a cancel.
+    const drop = new AbortController();
     const run = this.rawRequest(endpoint, {
       method: 'POST',
       headers: {
@@ -1499,9 +1500,15 @@ export class SDKClient {
       },
       body: formBody.toString(),
       timeout: timeout + SCRIPT_CANCEL_WAIT,
+      signal: drop.signal,
     });
     const stop = await stopReason(run, timeout, opts.signal);
-    if (stop) throw scriptStoppedError(stop, timeout, await this._cancelScript(cookies, run), opts.timeoutFlag);
+    if (stop) {
+      const cancel = await this._cancelScript(cookies, run);
+      // Once the stop is reported the request only holds the process open; the instance runs on either way.
+      drop.abort();
+      throw scriptStoppedError(stop, timeout, cancel, opts.timeoutFlag);
+    }
 
     // The response body is needed twice: for the output and for the execution id.
     const html = await run;

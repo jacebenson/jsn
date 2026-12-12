@@ -61,13 +61,16 @@ after(async () => {
 });
 
 describe('CLI adapter production probes', () => {
-  it('exits cleanly when a downstream consumer closes the JSON pipe', { skip: process.platform === 'win32' }, () => {
-    const result = spawnSync('bash', ['-o', 'pipefail', '-c', 'node "$1" version --json | true', '_', CLI], {
+  it('keeps the command\'s own exit code when a downstream consumer closes the JSON pipe', { skip: process.platform === 'win32' }, () => {
+    // An empty config and working directory: with no instance, records list fails as a usage error (exit 2).
+    const config = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-epipe-'));
+    const result = spawnSync('bash', ['-o', 'pipefail', '-c', 'node "$1" version --json | true; echo "version $?"; node "$1" records list --table incident --json | true; echo "failed $?"', '_', CLI], {
       encoding: 'utf-8',
-      cwd: path.resolve('.'),
-      env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
+      cwd: config,
+      env: { ...process.env, XDG_CONFIG_HOME: config, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
     });
-    assert.strictEqual(result.status, 0, result.stderr);
+    fs.rmSync(config, { recursive: true, force: true });
+    assert.strictEqual(result.stdout, 'version 0\nfailed 2\n', result.stderr);
     assert.doesNotMatch(result.stderr, /Unhandled ['"]error['"] event|EPIPE/);
   });
 
