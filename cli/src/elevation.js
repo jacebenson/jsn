@@ -13,8 +13,9 @@ export function parseElevationDialog(html) {
   const form = /<form\b[^>]*\baction="[^"]*ui_page_process\.do\?sys_id=([0-9a-f]{32})[^>]*>([\s\S]*?)<\/form>/i.exec(html);
   const inputs = form?.[2].match(/<input\b[^>]*>/gi) || [];
   const csrf = attribute(inputs.find(tag => attribute(tag, 'name') === 'sysparm_ck') || '', 'value');
+  // A user with no role to elevate to is sent one checkbox whose value is empty.
   const roles = inputs.filter(tag => attribute(tag, 'name') === 'elevated_role')
-    .map(tag => ({ name: attribute(tag, 'value'), elevated: /\schecked(?=[\s=/>])/i.test(tag) }));
+    .map(tag => ({ name: attribute(tag, 'value'), elevated: /\schecked(?=[\s=/>])/i.test(tag) })).filter(role => role.name !== '');
   // A form without its own elevated_roles field is some other page, not a user with no roles.
   if (!csrf || !inputs.some(tag => attribute(tag, 'name') === 'elevated_roles') || roles.some(role => !/^[\w.-]+$/.test(role.name || ''))) {
     throw new AppError(CodeAPI, 'The instance did not return its role elevation dialog, so what this session may elevate to is unknown.', 'Check that the profile\'s user can open Elevate role in the ServiceNow user menu.');
@@ -23,6 +24,17 @@ export function parseElevationDialog(html) {
 }
 
 const readDialog = async sdk => parseElevationDialog(await sdk.rawRequest(`${sdk.baseURL}/elevated_role_dialog.do`, { method: 'GET' }));
+
+// A session learns its roles at sign-in, so a kept one from before a role was granted does not offer it. Such a
+// session is replaced once, unless it holds an elevated role, which a new session would drop.
+async function readCurrentDialog(sdk, wanted) {
+  const dialog = await readDialog(sdk);
+  const names = dialog.roles.map(role => role.name);
+  const missing = wanted ? wanted.some(name => !names.includes(name)) : !names.length;
+  if (!missing || !sdk._sessionFromCache || dialog.roles.some(role => role.elevated)) return dialog;
+  sdk._invalidateSession();
+  return readDialog(sdk);
+}
 
 // kept: later commands reuse this session. browser: a captured session, which is the browser's own.
 async function sessionKind(sdk) {
@@ -34,7 +46,7 @@ async function sessionKind(sdk) {
 }
 
 export async function listElevation(sdk) {
-  const { roles } = await readDialog(sdk);
+  const { roles } = await readCurrentDialog(sdk);
   return { session: await sessionKind(sdk), roles };
 }
 
@@ -69,7 +81,7 @@ async function submit(sdk, dialog, wanted) {
  *   empty disable list means every role; confirm(names) approves an enable
  */
 export async function setElevation(sdk, { enable, disable, confirm }) {
-  let dialog = await readDialog(sdk);
+  let dialog = enable ? await readCurrentDialog(sdk, enable) : await readDialog(sdk);
   const available = dialog.roles.map(role => role.name);
   const requested = enable || (disable.length ? disable : available);
   const unknown = requested.filter(name => !available.includes(name));

@@ -65,9 +65,16 @@ function fixture(t, { roles = { security_admin: false, workspace_list_admin: fal
     throw new Error(`Unexpected request ${req.url}`);
   });
   const posts = () => requests.filter(r => r.path === '/ui_page_process.do');
-  return { sdk, state, requests, posts, saves: () => saves, record: () => record };
+  // Another command on the same profile: it starts from the session the first one kept.
+  const next = () => new SDKClient(BASE, { getCredentials: async () => creds }, {
+    timeout: 500, sessionCache: createSessionCache({ store, instance: BASE, username: 'admin', profileName: 'p', authMethod: creds.auth_method }),
+  });
+  return { sdk, next, state, requests, posts, saves: () => saves, record: () => record };
 }
 const yes = async () => true;
+// What the platform renders for a user with no role to elevate to: one checkbox with no name.
+const noRoles = () => new Response(dialog({}).replace('<input type="HIDDEN"', '<input class="role_input checkbox" type="checkbox" name="elevated_role" id="" checked="checked" value=""><input type="HIDDEN"'));
+const signIns = f => f.requests.filter(r => r.path === '/angular.do').length;
 
 test('list reads the dialog and changes nothing', async t => {
   const f = fixture(t, { roles: { security_admin: true, workspace_list_admin: false } });
@@ -381,4 +388,43 @@ test('spawned CLI: no kept session, a read-only profile, --impersonate and unkno
     assert.match(refused.stdout + refused.stderr, /read-only/i);
     assert.equal(posts(), 0);
   }, { profile: { read_only: true } });
+});
+
+test("the platform's empty role row is a user with no role to elevate to, not some other page", async t => {
+  const f = fixture(t, { page: noRoles, keep: false });
+  assert.deepEqual(await listElevation(f.sdk), { session: 'per_command', roles: [] });
+  await assert.rejects(setElevation(f.sdk, { enable: ['security_admin'], confirm: yes }), /no role this user can elevate to/i);
+  assert.equal(f.posts().length, 0);
+});
+
+test('a kept session from before a role was granted is replaced once, so the role is offered', async t => {
+  const f = fixture(t, { roles: { security_admin: false }, page: n => (n <= 2 ? noRoles() : undefined) });
+  assert.deepEqual((await listElevation(f.sdk)).roles, []);
+  const sdk = f.next();
+  const result = await setElevation(sdk, { enable: ['security_admin'], confirm: yes });
+  assert.deepEqual(result.roles, [{ name: 'security_admin', elevated: true }]);
+  assert.equal(signIns(f), 2, 'the second command signed in again after its kept session offered nothing');
+  assert.equal(f.posts().length, 1);
+});
+
+test('list on a kept session that offers no role signs in again once and shows a role granted since', async t => {
+  const f = fixture(t, { roles: { security_admin: false }, page: n => (n <= 2 ? noRoles() : undefined) });
+  await listElevation(f.sdk);
+  assert.deepEqual((await listElevation(f.next())).roles, [{ name: 'security_admin', elevated: false }]);
+  assert.equal(signIns(f), 2);
+  assert.equal(f.posts().length, 0);
+});
+
+test('a role still missing on the new session, or a kept session holding an elevated role, sends nothing more', async t => {
+  const f = fixture(t, { page: noRoles });
+  await listElevation(f.sdk);
+  await assert.rejects(setElevation(f.next(), { enable: ['security_admin'], confirm: yes }), /no role this user can elevate to/i);
+  assert.equal(signIns(f), 2, 'one new session, not a loop');
+  assert.equal(f.posts().length, 0);
+  t.mock.restoreAll();
+  const held = fixture(t, { roles: { workspace_list_admin: true } });
+  await listElevation(held.sdk);
+  await assert.rejects(setElevation(held.next(), { enable: ['security_admin'], confirm: yes }), /cannot elevate to "security_admin"/);
+  assert.equal(signIns(held), 1, 'an elevated session is never dropped to look again');
+  assert.equal(held.posts().length, 0);
 });
