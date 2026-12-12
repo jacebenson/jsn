@@ -93,7 +93,7 @@ When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching
 
 Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them.
 
-After the install, `jsn app deploy` reads every record back by sys_id and fails on any difference. A column's label row (`sys_documentation`) is the one exception to the sys_id: the platform writes it when the column is inserted, under a sys_id of its own, so the deploy finds it by table, element and language, still compares every other field, and lists it under "label rows the platform made".
+After the install, `jsn app deploy` reads every record back by sys_id and fails on any difference. Two rows of a new table are the exception to the sys_id: the platform writes the table's own row (`sys_db_object`) and each column's label row (`sys_documentation`) itself, under sys_ids of its own. The deploy finds the table row by its name and a label row by table, element and language, still compares every other field, scope included, and lists each under "rows the platform made".
 
 ### Built update set (`.xml`)
 

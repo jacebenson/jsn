@@ -340,27 +340,28 @@ export async function readRow(sdk, table, sysId, fieldNames) {
   return { rows, present };
 }
 
-// The platform writes a column's label row (sys_documentation) itself when the
-// sys_dictionary row is inserted, under a sys_id of its own, so a packaged label
-// for a new column never lands under the sys_id the package carried. The row is
-// still the one for that table, element and language: read by that key, it must
-// be exactly one row, and every field is compared as usual.
+// Two rows of a new table never keep the sys_id the package carried: the platform
+// writes the table's own row (sys_db_object) and each column's label row
+// (sys_documentation) itself, under sys_ids of its own, when the dictionary rows
+// are inserted. Each is still the one row for its natural key: read by that key,
+// it must be exactly one row, and every field is compared as usual.
 const KEY_VALUE = /^[A-Za-z0-9_$.-]*$/;
-export function documentationKeyQuery(record) {
-  if (record.table !== 'sys_documentation') return null;
+export function naturalKeyQuery(record) {
   const { name = '', element = '', language = 'en' } = record.fields ?? {};
   if (!name || ![name, element, language].every(value => KEY_VALUE.test(String(value)))) return null;
+  if (record.table === 'sys_db_object') return `name=${name}`;
+  if (record.table !== 'sys_documentation') return null;
   return `name=${name}^${element ? `element=${element}` : 'elementISEMPTY'}^language=${language}`;
 }
 
 /**
- * Read the installed row a packaged record became: by sys_id, and for a label
- * row the package's sys_id does not name, by its table, element and language.
+ * Read the installed row a packaged record became: by sys_id, and for a table or
+ * label row the package's sys_id does not name, by its natural key.
  * `sysId` is the instance's id for the row; `key` is set when the key found it.
  */
 export async function readInstalledRow(sdk, record, fieldNames) {
   const read = await readRow(sdk, record.table, record.sys_id, fieldNames);
-  const key = read.rows.length ? null : documentationKeyQuery(record);
+  const key = read.rows.length ? null : naturalKeyQuery(record);
   if (!key) return { ...read, sysId: record.sys_id, key: null };
   const found = await sdk.list(record.table, new URLSearchParams({
     sysparm_query: key,

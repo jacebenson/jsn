@@ -64,6 +64,7 @@ const DICTIONARY = {
   sys_ui_policy: { short_description: 'string', table: 'string', active: 'boolean' },
   sys_ui_policy_action: { field: 'string', ui_policy: 'reference', visible: 'boolean' },
   sys_documentation: { name: 'string', element: 'string', label: 'string', plural: 'string', language: 'string' },
+  sys_db_object: { name: 'string', label: 'string', access: 'string' },
 };
 
 function projectFor(t, overrides = {}) {
@@ -148,7 +149,7 @@ function fakeTransport({
       if (!('sys_app' in instance)) return [];
       return [instance.sys_app];
     }
-    // A read by a row's natural key (a label row the platform made itself).
+    // A read by a row's natural key (a table or label row the platform made itself).
     if (instance.byQuery && `${table}?${query}` in instance.byQuery) return instance.byQuery[`${table}?${query}`];
     const match = query.match(/^sys_id=([0-9a-f]{32})$/);
     const found = instance.records?.[`${table}/${match?.[1]}`];
@@ -1773,7 +1774,61 @@ test('the human summary names a label row the platform made and still claims the
   await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
 
   const summary = reported.opts.summary;
-  assert.match(summary, /label rows the platform made under its own sys_id \(1\):/);
+  assert.match(summary, /rows the platform made under its own sys_id \(1\):/);
   assert.ok(summary.includes(`    sys_documentation/${LABEL_ID} is sys_documentation/${PLATFORM_LABEL_ID} (${LABEL_KEY})`), summary);
   assert.match(summary, /The instance holds exactly what was uploaded\./);
+});
+
+// ── a table row the platform made itself ────────────────────────────────
+
+const TABLE_ID = 'e'.repeat(32);
+const PLATFORM_TABLE_ID = '54b165e6c38d9f9068353eec05013185';
+
+function projectWithTable(t) {
+  return projectFor(t, {
+    records: {
+      'sys_db_object/x_1_demo_loan': {
+        sys_id: TABLE_ID,
+        table: 'sys_db_object',
+        fields: { name: 'x_1_demo_loan', label: 'Key loan', access: 'public' },
+      },
+    },
+  });
+}
+
+/** The install as the platform leaves a new table: its row under the platform's own sys_id. */
+function retabledInstance(project, rows) {
+  const instance = installedInstance(project);
+  const packaged = instance.records[`sys_db_object/${TABLE_ID}`];
+  delete instance.records[`sys_db_object/${TABLE_ID}`];
+  instance.byQuery = { 'sys_db_object?name=x_1_demo_loan': rows(packaged) };
+  return instance;
+}
+
+test('a new table\'s row the platform made under its own sys_id verifies by its name', async t => {
+  const project = projectWithTable(t);
+  const transport = fakeTransport({
+    instance: retabledInstance(project, row => [{ ...row, sys_id: PLATFORM_TABLE_ID }]),
+  });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.records.verified, report.records.total);
+  assert.deepEqual(report.matched_by_key,
+    [`sys_db_object/${TABLE_ID} is sys_db_object/${PLATFORM_TABLE_ID} (name=x_1_demo_loan)`]);
+});
+
+test('a table row found by its name still fails on a field, a second row, or another scope', async t => {
+  const project = projectWithTable(t);
+  for (const [rows, expected] of [
+    [row => [{ ...row, sys_id: PLATFORM_TABLE_ID, label: 'Loan' }], `sys_db_object/${TABLE_ID} label: uploaded "Key loan", instance has "Loan"`],
+    [row => [{ ...row, sys_id: PLATFORM_TABLE_ID, sys_scope: 'global' }], `sys_db_object/${TABLE_ID} sys_scope`],
+    [row => [row, { ...row, sys_id: PLATFORM_TABLE_ID }], `sys_db_object/${TABLE_ID}: expected exactly one record, the instance returned 2`],
+  ]) {
+    const transport = fakeTransport({ instance: retabledInstance(project, rows) });
+    await assert.rejects(deploy(project, transport), error => {
+      assert.ok(error.message.includes(expected), error.message);
+      assert.match(error.message, /jsn never reports a mismatched install as deployed/);
+      return true;
+    });
+  }
 });

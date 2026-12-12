@@ -1258,7 +1258,7 @@ export function appCmd(wrap) {
               + `tracker ${report.tracker.label}${report.tracker.percent_complete ? ` (${report.tracker.percent_complete}%)` : ''}\n`
               + `  records verified ${report.records.verified}/${report.records.total}\n`
               + (Array.isArray(report.matched_by_key) && report.matched_by_key.length
-                ? `  label rows the platform made under its own sys_id (${report.matched_by_key.length}):\n`
+                ? `  rows the platform made under its own sys_id (${report.matched_by_key.length}):\n`
                   + report.matched_by_key.map(line => `    ${line}`).join('\n') + '\n'
                 : '')
               + `  ${formatSchemaCheck(report.schema)}\n`
