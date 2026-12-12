@@ -80,11 +80,47 @@ test('docs check validates links, packaged README and stays offline', () => {
     write('cli/package.json', JSON.stringify({ private: true, files: ['bin/jsn.js', 'src/', 'skills/', 'README.md', 'LICENSE'] }, null, 2));
     commit('restore package files');
 
-    // A deleted Markdown file is reported by the diff without breaking the check.
+    // A deleted Markdown file is reported by the diff without breaking the check
+    // when its incoming links were removed in the same commit.
     base = git('rev-parse', 'HEAD');
     fs.rmSync(path.join(cwd, 'docs/docs-install.md'));
     write('docs/guide.md', '# Guide\n\nBack to [root](../README.md).\n');
     commit('delete a guide');
+    result = run(base);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.match(result.stdout, /all tracked Markdown after deleted documentation target\(s\): docs\/docs-install\.md/);
+
+    // A deletion still fails when the referrer is unchanged: a bounded
+    // changed-file scan cannot see that page, so the deleted target forces a
+    // full scan.
+    base = git('rev-parse', 'HEAD');
+    write('docs/docs-install.md', '# Install\n');
+    write('docs/guide.md', '# Guide\n\nBack to [install](docs-install.md).\n');
+    commit('restore the install guide');
+    base = git('rev-parse', 'HEAD');
+    fs.rmSync(path.join(cwd, 'docs/docs-install.md'));
+    commit('delete the guide and leave the link');
+    result = run(base);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /docs\/guide\.md: missing relative link target "docs-install\.md"/);
+
+    // Removing the dangling link restores a pass.
+    base = git('rev-parse', 'HEAD');
+    write('docs/guide.md', '# Guide\n\nBack to [root](../README.md).\n');
+    commit('drop the dangling link');
+    result = run(base);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+
+    // A rename is a deletion plus an addition without rename detection, so
+    // referrers to the old path are validated too.
+    base = git('rev-parse', 'HEAD');
+    write('docs/install-guide.md', '# Install\n');
+    write('docs/guide.md', '# Guide\n\nBack to [install](docs-install.md).\n');
+    commit('point at the old name');
+    base = git('rev-parse', 'HEAD');
+    git('mv', 'docs/install-guide.md', 'docs/install.md');
+    write('docs/guide.md', '# Guide\n\nBack to [install](install.md).\n');
+    commit('rename the guide');
     result = run(base);
     assert.equal(result.status, 0, result.stderr + result.stdout);
 
