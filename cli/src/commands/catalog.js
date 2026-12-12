@@ -1,4 +1,4 @@
-import { getStringField, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList, buildRerunCommand } from '../helpers.js';
+import { getStringField, formatRecordForDisplay, findOmittedColumns, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList, buildRerunCommand } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { catalogOrderCommands } from './catalog-order.js';
 import { resolveSysId, unwrapSysId } from '../resolve-record.js';
@@ -94,16 +94,18 @@ export function catalogCmd(wrap) {
           builder: (y) => y
             .option('limit', { alias: 'l', type: 'number', default: 50 })
             .option('category', { type: 'string', describe: 'Only items whose category title contains this text' })
-            .option('query', { type: 'string', describe: 'Encoded query (e.g. active=true)' }),
+            .option('query', { type: 'string', describe: 'Encoded query (e.g. active=true)' })
+            .option('columns', { alias: ['fields'], type: 'string', describe: 'Comma-separated columns (e.g. "sys_id,name,sys_scope") or "*" for all' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const query = [argv.category && `category.titleLIKE${argv.category}`, argv.query].filter(Boolean).join('^');
+            const columns = argv.columns ? argv.columns.split(',') : ['name', 'short_description', 'category', 'active'];
 
             const picked = await interactiveList({
               app,
               table: 'sc_cat_item',
               singular: 'catalog item',
-              columns: ['name', 'short_description', 'category', 'active'],
+              columns,
               limit: argv.limit,
               query,
               labelField: 'name',
@@ -125,6 +127,24 @@ export function catalogCmd(wrap) {
             p.set('sysparm_query', query ? `${query}^ORDERBYname` : 'ORDERBYname');
             p.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             p.set('sysparm_display_value', 'all');
+            if (argv.columns) {
+              const fields = columns.includes('*') ? null : [...new Set(['sys_id', ...columns])].join(',');
+              if (fields) p.set('sysparm_fields', fields);
+              const { records, cut, more } = cutList(await app.sdk.list('sc_cat_item', p), argv.limit);
+              const missingColumns = fields ? findOmittedColumns(records, columns) : [];
+              const presentColumns = columns.filter(c => !missingColumns.includes(c));
+              const warnings = [
+                ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on sc_cat_item): ${missingColumns.join(', ')}. Run \`jsn columns list --table sc_cat_item\` to inspect valid fields.`] : []),
+                ...(cut.warnings || []),
+              ];
+              return app.ok({
+                table: 'sc_cat_item', count: records.length, columns, ...cut,
+                ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
+                ...(warnings.length ? { warnings } : {}),
+                records: fields ? records.map(r => formatRecordForDisplay(r, presentColumns)) : records,
+                context: { instance_url: app.getEffectiveInstance() },
+              }, { summary: `${records.length} catalog item(s)${more}` });
+            }
             p.set('sysparm_fields', 'name,short_description,category,active');
             const { records, cut, more } = cutList(await app.sdk.list('sc_cat_item', p), argv.limit);
             // Map reference fields to strings for styled/table renderer
