@@ -573,11 +573,19 @@ export function buildCLI() {
     .command(deferredFamily('tower', wrap))
     .command(discoverCmd(wrap, (argv) => visibleCommandRegistry(cliInstance.commandRegistry({ details: true }), app.config, argv), isBuiltIn))
     .demandCommand(1, 'You must specify a command')
-    .onUnknownCommand(({ command, args, globalOptions }) => dispatchExtension({
-      command,
-      args,
-      profile: typeof globalOptions?.profile === 'string' ? globalOptions.profile : undefined,
-    }))
+    .onUnknownCommand(async ({ command, args, preArgs, globalOptions }) => {
+      if (dispatchExtension({
+        command,
+        args,
+        profile: typeof globalOptions?.profile === 'string' ? globalOptions.profile : undefined,
+      })) return true;
+      // Compatibility fallback, not a registered alias: jsn-discover keeps the name.
+      if (command !== 'discover') return false;
+      process.stderr.write('jsn discover is deprecated; use jsn find instead.\n');
+      cliInstance.args = [...preArgs, 'find', ...args];
+      await cliInstance.parse();
+      return true;
+    })
     .onParentDiscovery((argv, { path, subcommands }) => {
       // Reached only for a parent command that declares no default handler of
       // its own (attachments and any future parent) —
