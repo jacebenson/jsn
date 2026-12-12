@@ -11,24 +11,48 @@ import path from 'node:path';
 const root = process.cwd();
 const base = process.argv[2];
 const baseUsable = base && !/^0+$/.test(base);
+const isMarkdown = file => /\.mdx?$/i.test(file);
 
-let changed = true;
+const trackedMarkdown = () => execFileSync('git', ['ls-files', '--', '*.md', '*.mdx'], { cwd: root, encoding: 'utf8' })
+  .split('\n').map(file => file.trim()).filter(Boolean);
+
+let scope = 'all tracked Markdown';
 let markdown;
 try {
-  markdown = baseUsable
-    ? execFileSync('git', ['diff', '--name-only', '--no-renames', '--diff-filter=ACMR', base, 'HEAD'], { cwd: root, encoding: 'utf8' })
-      .split('\n').map(file => file.trim()).filter(file => /\.mdx?$/i.test(file) && fs.existsSync(path.join(root, file)))
-    : execFileSync('git', ['ls-files', '--', '*.md', '*.mdx'], { cwd: root, encoding: 'utf8' })
-      .split('\n').map(file => file.trim()).filter(Boolean);
+  if (baseUsable) {
+    // A rename is reported as a deletion plus an addition because this diff
+    // runs without rename detection, so a renamed page also counts here: the
+    // referrers still point at the old path.
+    const rows = execFileSync('git', ['diff', '--name-status', '--no-renames', base, 'HEAD'], { cwd: root, encoding: 'utf8' })
+      .split('\n').map(line => line.trim()).filter(Boolean)
+      .map(line => {
+        const fields = line.split('\t');
+        return { status: fields[0][0], file: fields[fields.length - 1] };
+      });
+    const deleted = rows.filter(row => row.status === 'D' && isMarkdown(row.file)).map(row => row.file).sort();
+    if (deleted.length) {
+      // Removing a page has to validate the links that pointed at it, and
+      // those referrers are usually unchanged. A full scan covers them; a
+      // bounded changed-file scan cannot see them at all.
+      markdown = trackedMarkdown();
+      scope = `all tracked Markdown after deleted documentation target(s): ${deleted.join(', ')}`;
+    } else {
+      markdown = rows
+        .filter(row => 'ACMRT'.includes(row.status) && isMarkdown(row.file) && fs.existsSync(path.join(root, row.file)))
+        .map(row => row.file);
+      scope = `changed since ${base.slice(0, 12)}`;
+    }
+  } else {
+    markdown = trackedMarkdown();
+  }
 } catch (error) {
   if (!baseUsable && /not a git repository/i.test(String(error.stderr || error.message))) {
     console.error('check-docs: run from a Git checkout of the repository');
     process.exit(1);
   }
   // A missing or unreadable base must not silently narrow the check.
-  changed = false;
-  markdown = execFileSync('git', ['ls-files', '--', '*.md', '*.mdx'], { cwd: root, encoding: 'utf8' })
-    .split('\n').map(file => file.trim()).filter(Boolean);
+  markdown = trackedMarkdown();
+  scope = 'all tracked Markdown';
 }
 
 const failures = [];
@@ -103,7 +127,6 @@ for (const file of markdown.sort()) {
 
 checkPackagedReadme();
 
-const scope = changed && baseUsable ? `changed since ${base.slice(0, 12)}` : 'all tracked Markdown';
 console.log(`Docs check: ${markdown.length} Markdown file(s) ${scope}.`);
 console.log(`Relative links and paths verified: ${relativeLinks}.`);
 console.log(`External links recorded but not fetched: ${externalLinks} (availability is not asserted).`);
