@@ -180,18 +180,119 @@ function updateSetOf(app) {
   return context?.update_set ? { name: context.update_set.name, sys_id: context.update_set.sys_id } : null;
 }
 
-// sys_ui_list and sys_ui_section are update_synch_custom: the list and form designers save them into an update set,
-// and a Table API write to them or their elements is not captured. The layout's update record in the selected set is
-// read before and after, so a write that left it missing or unchanged is never reported as success.
+/** JSON as a script string literal, safe against quotes, newlines and a closing tag. */
+function jsString(value) {
+  return JSON.stringify(String(value ?? '')).replace(/</g, '\\u003c');
+}
+
+// The reader face lists saveRecord, but its second argument is not a documented contract, so the
+// capture script moves the platform's own generated update rows into the selected set rather than guessing.
+// It runs after the layout read back, under the same background-script service jsn eval uses.
+function captureScript({ table, parentId, parentName, set, elementField, elementParent }) {
+  const section = 'sys_ui_section';
+  const list = 'sys_ui_list';
+  const isList = table === list;
+  return `(function () {
+  var SET = ${jsString(set.sys_id)};
+  var setGr = new GlideRecord('sys_update_set');
+  if (!setGr.get(SET)) { gs.info('JSN_CAPTURE_ERROR not found: ' + SET); return; }
+  if (String(setGr.getValue('state')) !== 'in progress') { gs.info('JSN_CAPTURE_ERROR not in progress: ' + SET); return; }
+  var table = ${isList ? jsString(list) : jsString(section)};
+  var parent = new GlideRecord(table);
+  if (!parent.get(${jsString(parentId)})) { gs.info('JSN_CAPTURE_ERROR not found: ' + table + ' ' + ${jsString(parentId)}); return; }
+  var um = new GlideUpdateManager2();
+  var saved = [];
+  saved.push({ table: table, sys_id: parent.getUniqueValue(), name: ${jsString(parentName)} });
+  um.saveRecord(parent);
+  var kids = new GlideRecord(${isList ? jsString('sys_ui_list_element') : jsString('sys_ui_element')});
+  kids.addQuery(${isList ? jsString(elementField) : jsString(elementField)}, ${jsString(elementParent)});
+  kids.orderBy('position');
+  kids.query();
+  while (kids.next()) {
+    saved.push({ table: kids.getTableName(), sys_id: kids.getUniqueValue(), name: kids.getTableName() + '_' + kids.getUniqueValue() });
+    um.saveRecord(kids);
+  }
+  for (var i = 0; i < saved.length; i++) {
+    var entry = saved[i];
+    var row = new GlideRecord('sys_update_xml');
+    row.addQuery('name', entry.name);
+    row.orderByDesc('sys_updated_on');
+    row.query();
+    if (!row.next()) { gs.info('JSN_CAPTURE_ERROR no update row named ' + entry.name); return; }
+    if (row.getValue('update_set') !== SET) { row.setValue('update_set', SET); row.update(); }
+    var filed = new GlideRecord('sys_update_xml');
+    filed.get(row.getUniqueValue());
+    gs.info('JSN_CAPTURE_ROW ' + entry.name + '|' + entry.table + '|' + entry.sys_id + '|' + filed.getValue('update_set'));
+  }
+  gs.info('JSN_CAPTURE_OK');
+})();`;
+}
+
+// sys_ui_list and sys_ui_section are update_synch_custom: a Table API write to them or their elements is
+// not captured on its own. The layout's update name is read before the write (refusing if it cannot be
+// read), then captureLayout runs GlideUpdateManager2 for the parent and elements, moves their update rows
+// into the selected set, and reads the payload back through the ordinary transport. Anything short of every
+// desired element in the selected set's payload exits 1 and is never reported as success.
 async function updateRecord(sdk, table, sysId, setId) {
   const parent = await sdk.get(table, sysId);
   if (!parent) throw new Error(`${table} ${sysId} could not be read`);
   const name = raw(parent.sys_update_name);
   if (!name) throw new Error(`${table} ${sysId} came back without a sys_update_name`);
-  const rows = await sdk.listStrict('sys_update_xml', new URLSearchParams({
-    sysparm_query: `update_set=${setId}^name=${name}`, sysparm_fields: 'sys_id,sys_mod_count,sys_updated_on', sysparm_limit: '2', sysparm_display_value: 'false',
+  const rows = await readUpdateRows(sdk, setId, name);
+  return { name, sys_id: sysId, stamp: stampOf(rows) };
+}
+
+function stampOf(rows) {
+  return rows.map(row => `${raw(row.sys_id)}:${raw(row.sys_mod_count)}:${raw(row.sys_updated_on)}`).sort().join(',');
+}
+
+export async function readUpdateRows(sdk, setId, name) {
+  return sdk.listStrict('sys_update_xml', new URLSearchParams({
+    sysparm_query: `update_set=${setId}^name=${name}`,
+    sysparm_fields: 'sys_id,name,update_set,sys_mod_count,sys_updated_on,payload',
+    sysparm_limit: '5',
+    sysparm_display_value: 'false',
   }));
-  return { name, stamp: rows.map(row => `${raw(row.sys_id)}:${raw(row.sys_mod_count)}:${raw(row.sys_updated_on)}`).sort().join(',') };
+}
+
+/** Run the capture background script and read the update payloads back from the selected set. */
+export async function captureLayout(sdk, { table, parent, elements, set }) {
+  if (!set?.sys_id) throw new Error('no update set was selected to capture into');
+  if (!sdk.runBackgroundScript) throw new Error('the profile cannot run the background script that captures a layout');
+  const parentId = parent.sys_id;
+  const parentName = raw(parent.name);
+  if (!parentId || !parentName) throw new Error(`the layout's ${table} record has no sys_id or update name`);
+  const script = captureScript({
+    table, parentId, parentName, set,
+    elementField: table === 'sys_ui_list' ? 'list_id' : 'sys_ui_section',
+    elementParent: parentId,
+  });
+  const { output } = await sdk.runBackgroundScript(script, '', { finished: /JSN_CAPTURE_OK/ });
+  const text = String(output || '');
+  const error = /JSN_CAPTURE_ERROR (.*)/.exec(text)?.[1];
+  if (error) throw new Error(`the capture background script stopped: ${error.trim()}`);
+  const rows = [...text.matchAll(/JSN_CAPTURE_ROW ([^|\n]*)\|([^|\n]*)\|([^|\n]*)\|([^|\n]*)/g)]
+    .map(m => ({ name: m[1], table: m[2], sys_id: m[3], update_set: m[4] }));
+  if (!rows.length) throw new Error('the capture background script recorded no update rows');
+  for (const row of rows) {
+    if (row.update_set !== set.sys_id) throw new Error(`captured ${row.name || `${row.table} ${row.sys_id}`} into update set ${row.update_set || '(none)'}, not the selected ${set.sys_id}`);
+  }
+  if (!rows.some(row => row.name === parentName)) throw new Error(`the capture background script did not record ${parentName}`);
+  // Read the actual row back through the ordinary transport; the script's report is not the proof.
+  const stored = (await readUpdateRows(sdk, set.sys_id, parentName)).find(row => raw(row.name) === parentName);
+  if (!stored) throw new Error(`update set "${set.name}" has no ${parentName} update row after the capture`);
+  if (raw(stored.update_set) !== set.sys_id) throw new Error(`update set "${set.name}" has ${parentName} filed under ${raw(stored.update_set) || '(none)'}, not the selected set`);
+  const payload = String(raw(stored.payload) ?? '');
+  if (!payload) throw new Error(`update set "${set.name}" captured ${parentName} with an empty payload`);
+  const missing = elements.filter(name => name && !payload.includes(name));
+  if (!payload.includes(parentId) && !payload.includes(parentName)) missing.unshift(parentName);
+  if (missing.length) throw new Error(`update set "${set.name}" captured ${parentName}, but its payload names none of: ${[...new Set(missing)].join(', ')}`);
+  return {
+    name: parentName,
+    sys_id: raw(stored.sys_id),
+    stamp: stampOf([stored]),
+    elements: elements.filter(Boolean),
+  };
 }
 
 /**
@@ -207,14 +308,13 @@ export async function previewOrWrite(app, argv, { plan, what, rerun, show, layou
   const command = rerun.map(quoteShellArg).join(' ');
   const data = { ...plan, update_set: updateSetOf(app) };
   if (!argv.yes) {
-    const capture = data.update_set ? `ServiceNow captures a layout saved in its list or form designer, not a Table API write, so after writing this checks update set "${data.update_set.name}" and exits 1 when the layout is not there.` : '';
+    const capture = data.update_set ? `ServiceNow captures a layout saved in its list or form designer, not a Table API write, so after writing this captures the layout into update set "${data.update_set.name}" with a GlideUpdateManager2 background script, reads the update XML back to confirm it names every element, and exits 1 when it cannot.` : '';
     return app.ok({ ...data, dry_run: true, rerun: command, ...(capture ? { capture_note: capture } : {}), _formatted: `Dry run, nothing written.\n${lines.concat(capture || []).join('\n')}\nRerun with --yes to write: ${command}` },
       { summary: `Dry run: would set ${what} to ${plan.after.length} element(s)`, breadcrumbs: [{ action: 'set', cmd: command, description: 'Write this layout' }] });
   }
   const set = data.update_set;
-  let before = '';
   if (set && layout.sys_id) {
-    try { before = (await updateRecord(app.sdk, layout.table, layout.sys_id, set.sys_id)).stamp; }
+    try { await updateRecord(app.sdk, layout.table, layout.sys_id, set.sys_id); }
     catch (error) { throw errUsage(`Could not read the capture of ${what} in update set "${set.name}" before writing: ${error.message || String(error)}. No layout was written.`); }
   }
   const created = [];
@@ -227,23 +327,24 @@ export async function previewOrWrite(app, argv, { plan, what, rerun, show, layou
   }
   let capture;
   if (set && result.verified) {
-    const parent = layout.sys_id || created.find(row => row.table === layout.table)?.sys_id;
+    const parentId = result.parent?.sys_id || layout.sys_id;
     try {
-      const after = await updateRecord(app.sdk, layout.table, parent, set.sys_id);
-      capture = { update_set: set.name, record: after.name, captured: Boolean(after.stamp) && after.stamp !== before };
+      const parent = await updateRecord(app.sdk, layout.table, parentId, set.sys_id);
+      const after = await captureLayout(app.sdk, { table: layout.table, parent: { sys_id: parent.sys_id, name: parent.name }, elements: plan.after, set });
+      capture = { update_set: set.name, record: after.name, captured: true, elements: after.elements.length };
     } catch (error) { capture = { update_set: set.name, captured: null, error: error.message || String(error) }; }
     if (!capture.captured) process.exitCode = 1;
   }
   const out = { ...data, created, ...result, ...(capture ? { capture } : {}) };
   const missed = capture && !capture.captured;
-  const why = !missed ? '' : capture.captured === null ? `its capture in update set "${set.name}" could not be read: ${capture.error}`
-    : `update set "${set.name}" has no new or changed ${capture.record}, so the layout will not move with the set${layout.table === 'sys_ui_section' ? " (a sys_ui_form_sections row there holds the form and its section links, not the section's fields)" : ''}. Only ServiceNow's list and form designers capture a layout; save it there to add it`;
+  const why = !missed ? '' : `its capture in update set "${set.name}" could not be run or verified: ${capture.error}`;
   const status = !result.verified ? `Incomplete or unverified: ${result.failed.length} failed; read back ${result.readback ? result.readback.join(', ') || '(empty)' : 'failed'}`
-    : missed ? `Read back, but ${why}.` : 'Read back';
+    : missed ? `Read back, but ${why}.`
+      : `Read back and captured into update set "${set.name}"`;
   return app.ok({ ...out, _formatted: `${lines.slice(0, 1).concat(lines.slice(2)).join('\n')}\n${status}` }, {
     summary: !result.verified ? `Layout write incomplete or unverified for ${what}: ${result.inserted.length} inserted, ${result.deleted.length} deleted, ${result.failed.length} failed`
       : missed ? `Layout written and read back but not captured for ${what}: ${why}`
-        : `Set ${what} to ${result.readback.length} element(s), read back`,
+        : `Set ${what} to ${result.readback.length} element(s), read back and captured into update set "${set.name}"`,
     breadcrumbs: [{ action: 'show', cmd: show, description: 'Read the layout back' }],
   });
 }
