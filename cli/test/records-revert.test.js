@@ -1,9 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { recordsCmd } from '../src/commands/records.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { applyRevert } from '../src/records/revert.js';
+import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 const id = n => n.toString(16).padStart(32, '0');
 const ID = id(1);
@@ -223,8 +231,11 @@ test('revert reports an unknown or refused outcome from the script, never succes
   await assert.rejects(unknown.run(), /outcome is unknown.*Admin role required/s);
   assert.equal(unknown.data, undefined);
   const refused = fixture({ output: 'JSN_REVERT:false' });
-  await assert.rejects(refused.run(), /did not revert/);
+  await assert.rejects(refused.run(), /did not revert .*Of its base system versions only the newest can be reverted to/);
   assert.equal(refused.data, undefined);
+  // A version of the record's own is not a base version, so the base rule is not the reason it was refused.
+  const own = fixture({ output: 'JSN_REVERT:false' });
+  await assert.rejects(own.run({ version: id(12) }), error => /did not revert/.test(error.message) && !/base system version/.test(error.message));
 });
 
 test('revert never reports success when the readback does not show the revert', async () => {
@@ -345,4 +356,76 @@ test('revert is registered as a mutation and its help lists its flags', () => {
   assert.equal(result.status, 0, result.stderr);
   for (const flag of ['--version', '--identifier-field', '--force']) assert.ok(result.stdout.includes(flag));
   assert.match(result.stdout, /base system version/);
+  // A record created on the instance has no base version, and --version still reverts it to one of its own.
+  assert.match(result.stdout.replace(/\s+/g, ' '), /A record created on the instance has no base version, so pass --version with one of its own versions from jsn records versions/);
+  assert.doesNotMatch(result.stdout, /records created on the instance have none/);
+});
+
+test('real CLI reverts a record created on the instance, which has no base version, to one of its own versions', async () => {
+  const SLA = id(2), NAME = `contract_sla_${SLA}`, SET_ID = id(60), USER = id(61);
+  const BEFORE = 'priority=1^category=network^EQ', AFTER = 'priority=1^category=network^subcategory=vpn^EQ';
+  const payload = condition => `<?xml version="1.0" encoding="UTF-8"?><record_update table="contract_sla"><contract_sla action="INSERT_OR_UPDATE"><name>P1 response</name><start_condition>${condition}</start_condition><sys_id>${SLA}</sys_id></contract_sla></record_update>`;
+  const own = (n, state, condition, extra = {}) => ({ sys_id: id(n), name: NAME, state, source_table: 'sys_update_set', source: SET_ID, reverted_from: '', sys_recorded_at: String(n), sys_created_on: `2026-12-${n} 10:00:00`, payload: payload(condition), ...extra });
+  let versions = [own(11, 'current', AFTER), own(10, 'previous', BEFORE)];
+  let live = { sys_id: SLA, name: 'P1 response', start_condition: AFTER, sys_update_name: NAME, sys_class_name: 'contract_sla', sys_scope: 'global' };
+  const calls = [];
+  const answer = (p, q) => {
+    if (p === '/api/now/table/sys_update_version') return filter(versions, q);
+    if (p === '/api/now/table/contract_sla') return q === `sys_id=${SLA}` || q === `sys_idIN${SLA}` ? [live] : [];
+    if (p === `/api/now/table/contract_sla/${SLA}`) return live;
+    // contract_sla extends sys_metadata, so the CLI selects a capture context before the revert.
+    if (p === '/api/now/table/sys_db_object') return q === 'name=contract_sla' ? [{ sys_id: id(70), name: 'contract_sla', super_class: id(71) }] : [];
+    if (p === `/api/now/table/sys_db_object/${id(71)}`) return { sys_id: id(71), name: 'sys_metadata', super_class: '' };
+    if (p === '/api/now/table/sys_user') return [{ sys_id: USER, user_name: 'fixture' }];
+    if (p === '/api/now/table/sys_user_preference') return [{ value: q.includes('apps.current_app') ? 'global' : SET_ID, user: USER }];
+    if (p === '/api/now/table/sys_scope/global') return { sys_id: 'global', scope: 'global', name: 'Global' };
+    if (p === '/api/now/table/sys_scope') return [{ sys_id: 'global', scope: 'global', name: 'Global' }];
+    if (p.startsWith('/api/now/table/sys_update_set')) { const row = { sys_id: SET_ID, name: 'SLA fix', application: 'global', state: 'in progress' }; return p.endsWith(SET_ID) ? row : [row]; }
+    if (p === '/api/now/ui/concoursepicker/application') return { current: 'global' };
+    if (p === '/api/now/ui/concoursepicker/updateset') return { current: { sysId: SET_ID } };
+    return undefined;
+  };
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://fixture.invalid');
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push({ method: req.method, pathname: url.pathname, query: url.searchParams.get('sysparm_query') });
+    if (url.pathname === '/angular.do') { res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'JSESSIONID=fixture; Path=/; HttpOnly', 'X-UserToken-Response': 'fixture-token' }); return res.end('{}'); }
+    if (url.pathname === '/sys.scripts.do' && req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<input name="sysparm_ck" type="hidden" value="ck">'); }
+    if (url.pathname === '/sys.scripts.do') {
+      const script = new URLSearchParams(body).get('script');
+      calls.at(-1).script = script;
+      // The platform's revert adds a new current version, reverted from the target, and writes the record.
+      versions = [own(12, 'current', BEFORE, { reverted_from: id(10) }), ...versions.map(row => ({ ...row, state: row.state === 'current' ? 'previous' : 'history' }))];
+      live = { ...live, start_condition: BEFORE };
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      return res.end('<PRE>*** Script: JSN_REVERT:true<BR></PRE>');
+    }
+    const result = answer(url.pathname, url.searchParams.get('sysparm_query') || '');
+    res.writeHead(result === undefined ? 404 : 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result === undefined ? { error: { message: `No fixture for ${req.method} ${url.pathname}` } } : { result }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-records-revert-')));
+  fs.mkdirSync(path.join(dir, 'servicenow'));
+  fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic' } } }));
+  const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
+  const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+  const run = args => promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, ...args], { env, cwd: dir, timeout: 20000 });
+  try {
+    const envelope = JSON.parse((await run(['records', 'revert', 'contract_sla', SLA, '--version', id(10), '--force', '--expect-scope', 'global', '--expect-update-set', 'SLA fix', '--json'])).stdout);
+    assert.equal(envelope.ok, true);
+    assert.deepEqual({ base: envelope.data.base, from: envelope.data.from_version, to: envelope.data.to_version, now: envelope.data.new_version }, { base: false, from: id(11), to: id(10), now: id(12) });
+    const scripts = calls.filter(call => call.pathname === '/sys.scripts.do' && call.method === 'POST');
+    assert.equal(scripts.length, 1, 'one background script');
+    assert.match(scripts[0].script, new RegExp(`revert\\('${id(10)}'\\)`));
+    // No base system version was asked for: the record's own version was read by its sys_id.
+    assert.deepEqual(calls.filter(call => call.pathname === '/api/now/table/sys_update_version').map(call => call.query).filter(q => !q.includes('state=current')), [`sys_id=${id(10)}`]);
+    assert.ok(calls.some(call => call.pathname === '/api/now/table/contract_sla' && call.query === `sys_idIN${SLA}`), 'the live record is read back');
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

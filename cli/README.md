@@ -265,7 +265,8 @@ jsn records revert sys_script_include <sys_id> --version <sys_update_version sys
 upgrade or Store app version), or with `--version` to any earlier version. It
 runs the platform's Revert to this version in a background script after a
 confirmation that names the fields it changes, then reads back the new current
-version and the live record. Records created on the instance have no base.
+version and the live record. A record created on the instance has no base
+version, so revert it to one of its own versions with `--version`.
 
 ```sh
 jsn records history incident INC0010001 --identifier-field number

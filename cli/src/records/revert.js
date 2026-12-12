@@ -102,7 +102,7 @@ export async function applyRevert(sdk, plan, { timeout, timeoutFlag } = {}) {
   gs.print('JSN_REVERT:' + new GlideappUpdateVersion().revert('${to}'));
 })();`, 'global', { timeout, timeoutFlag });
   const said = String(output ?? '');
-  if (said.includes('JSN_REVERT:false')) throw new Error(`The platform did not revert ${name} to version ${to}. Only the newest base system version can be reverted to, and the revert needs the upgrade_admin or delegated_developer role.`);
+  if (said.includes('JSN_REVERT:false')) throw new Error(`The platform did not revert ${name} to version ${to}. ${plan.base ? 'Of its base system versions only the newest can be reverted to, and the' : 'The'} revert needs the upgrade_admin or delegated_developer role.`);
   if (!said.includes('JSN_REVERT:true')) throw new Error(`Revert outcome is unknown; inspect ${table} ${sysId} with jsn records versions before retrying. Script output: ${said || '(none)'}`);
 
   const now = await currentVersion(sdk, name);
