@@ -19,7 +19,7 @@ jsn updatesets set "My Feature"
 jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 ```
 
-`create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; run it when the work is done.
+`create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; their `note` says to run it when the work is done. When the set is already current, `set` changes nothing and reports neither, so keep the ones `create` gave.
 
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
 
