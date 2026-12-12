@@ -202,6 +202,7 @@ and the result names that set, its update name and the update set.
 jsn tables create -f name=u_asset_check -f label="Asset check" --extends task --column u_serial:string:Serial --dry-run
 jsn tables create -f name=u_asset_check -f label="Asset check" --column u_serial:string:Serial --expect-scope global --expect-update-set "My set"
 jsn tables create --data-file table.json --expect-scope x_acme_app --expect-update-set "My set"
+jsn tables create -f name=u_key_loan -f label="Key loan" --extends task --role u_key_loan_user --expect-scope global --expect-update-set "My set"
 ```
 
 Each `--column name:type[:label]` becomes a `sys_dictionary` row. A reference,
@@ -214,6 +215,15 @@ and referenced table exists; with the capture context verified, the name must
 carry the selected scope's prefix (`u_` in global). Inserts stop at the first
 failure, every record made is read back and listed, and a failure or a
 difference exits 1. `--dry-run` makes the checks and writes nothing.
+
+A table made without `--role` (or `create_access_controls`) has no ACLs of its
+own, so only admin can use it (beyond any ACLs on its parent), and the result
+says so. `--role <name>` does
+what the New Table form's Create access controls does: it sets `user_role` and
+`create_access_controls`, making the role first when none has that name, and the
+platform writes create, read, write and delete ACLs that require the role. jsn
+reads them back and exits 1 when any is missing. Grant the role afterwards with
+`jsn grouproles add --group <group> --role <role> --yes`.
 
 ## Form and list layouts
 
