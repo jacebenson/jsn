@@ -7,9 +7,16 @@
 // The check is advisory and runs only on complete metadata. A denied or
 // partial dictionary read must never turn a legitimate write into a refusal,
 // so an unreadable table produces no opinion rather than a warning.
+//
+// The same read refuses one write outright: a conditions field given its
+// display text. jsn's default output shows contract_sla.start_condition as
+// "Active = true .and. Priority = 1 - Critical"; the Table API stores that
+// prose as the condition, which matches nothing, and the write-back check
+// passes because the stored text is what was sent.
 import { readTableMetadata, resolveField } from './query-metadata.js';
 import { createQueryMetadataCache } from './query-cache.js';
 import { metadataIdentity } from './query-validate.js';
+import { errUsageHint } from './errors.js';
 
 const FIELD_NAME = /^[a-z][a-z0-9_]*$/i;
 
@@ -26,27 +33,36 @@ export function fieldSuggestions(table, metadata, element) {
     .slice(0, 3);
 }
 
+// A display condition opens with a capitalised label and a space ("State = Resolved") or joins
+// terms with .and. / .or.; an encoded query opens with a lower-case field or an upper-case keyword.
+const DISPLAY_CONDITION = /^\s*[A-Z][a-z][\w.]*\s|\s\.(?:and|or)\.\s/;
+
 /**
- * Supplied fields that are not columns on the table, with suggestions.
- * Returns [] whenever the answer cannot be established: no fields, no SDK, a
- * table that is not visible, or metadata that is incomplete.
+ * Supplied fields that are not columns on the table, with suggestions, and the
+ * conditions fields given display text. Returns empty lists whenever the answer
+ * cannot be established: no fields, no SDK, or a table that is not visible.
+ * Unknown fields also need complete metadata; a conditions field read is proof enough.
  */
-export async function unknownFields(sdk, table, data, { refresh = false, cache, identity = {} } = {}) {
+export async function checkFields(sdk, table, data, { refresh = false, cache, identity = {} } = {}) {
+  const none = { unknown: [], displayConditions: [] };
   const fields = Object.keys(data || {}).filter(name => name !== 'sys_id' && !name.startsWith('sys_') && FIELD_NAME.test(name));
-  if (!fields.length || !table || typeof sdk?.list !== 'function') return [];
+  if (!fields.length || !table || typeof sdk?.list !== 'function') return none;
   const metaCache = cache || createQueryMetadataCache({ identity });
   try {
     if (refresh) metaCache.refresh(table);
     const cached = refresh ? null : metaCache.get(table)?.payload;
     const metadata = cached || await readTableMetadata(sdk, table);
-    if (!metadata || metadata.state !== 'observed' || metadata.complete === false) return [];
-    if (!cached) metaCache.set(table, metadata);
-    return fields
-      .filter(field => !resolveField(metadata, table, field))
-      .map(field => ({ field, suggestions: fieldSuggestions(table, metadata, field) }));
+    if (!metadata?.fields) return none;
+    const complete = metadata.state === 'observed' && metadata.complete !== false;
+    if (!cached && complete) metaCache.set(table, metadata);
+    return {
+      unknown: complete ? fields.filter(field => !resolveField(metadata, table, field)).map(field => ({ field, suggestions: fieldSuggestions(table, metadata, field) })) : [],
+      displayConditions: fields.filter(field => resolveField(metadata, table, field)?.type === 'conditions'
+        && typeof data[field] === 'string' && DISPLAY_CONDITION.test(data[field])),
+    };
   } catch {
     // The advisory check never blocks or reports on a write it could not evaluate.
-    return [];
+    return none;
   }
 }
 
@@ -56,10 +72,14 @@ export function unknownFieldWarning(table, { field, suggestions }) {
   return `field "${field}" is not a column on ${table}${hint}; the instance drops it without error and the rest of the write still applies`;
 }
 
-/** Print the advisory for every field the table does not have. */
-export function writeUnknownFieldWarnings(app, table, data, { refresh = false } = {}) {
-  return unknownFields(app?.sdk, table, data, { refresh, identity: metadataIdentity(app) }).then(found => {
-    for (const entry of found) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
-    return found;
-  });
+/** Print the advisory for every field the table does not have; refuse a condition's display text before any write. */
+export async function writeUnknownFieldWarnings(app, table, data, { refresh = false } = {}) {
+  const { unknown, displayConditions } = await checkFields(app?.sdk, table, data, { refresh, identity: metadataIdentity(app) });
+  if (displayConditions.length) {
+    const names = displayConditions.map(field => `"${field}"`).join(', ');
+    throw errUsageHint(`${table} ${names} ${displayConditions.length > 1 ? 'are conditions fields' : 'is a conditions field'} and the value is its display text; ServiceNow would store that text as the condition, which matches nothing. Nothing was written.`,
+      `Send the encoded query (field=value^field2=value). Read the current one with: jsn records show --table ${table} <sys_id> --display-values raw --columns ${displayConditions.join(',')}`);
+  }
+  for (const entry of unknown) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
+  return unknown;
 }
