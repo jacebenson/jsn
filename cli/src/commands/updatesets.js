@@ -401,7 +401,30 @@ async function previousUpdateSet(app, effective) {
   const record = await fetchUpdateSetById(app, effective.sys_id);
   return { name: record ? getStringField(record, 'name') : effective.name, sys_id: effective.sys_id };
 }
+/** Whether the session still has this set selected; a selection that cannot be read only leaves the note out. */
+const stillCurrent = (app, sysID) => readEffectiveUpdateSet(app.sdk).then(effective => effective.sys_id === sysID, () => false);
+// By sys_id, as switch_back gives it: every application has its own "Default".
+const PUT_BACK = 'put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.';
+/** After completing the selected set: the picker may keep it, or move to the scope's Default (dev485581 does). */
+async function completionNote(app, set) {
+  const after = await readEffectiveUpdateSet(app.sdk).catch(() => null);
+  if (!after?.sys_id) return '';
+  if (after.sys_id === set.sys_id) return closedButCurrent(set.name);
+  const now = await previousUpdateSet(app, after).catch(() => after);
+  return `Completing "${set.name}" moved your current update set to "${now.name}", so changes made now are captured there. Next, ${PUT_BACK}`;
+}
+/** A closed set stops tracking changes but can stay selected. */
+const closedButCurrent = (name, state = 'complete') => `"${name}" is ${state === 'ignore' ? 'ignored' : 'complete'} but still your current update set, and changes made now are not tracked in it. Select the set to work in next, or ${PUT_BACK}`;
+/** Notes for an export that is not final: the set is still In progress, still selected, or both. */
+async function exportNotes(app, record, name) {
+  const open = rawState(record) === 'in progress';
+  const notes = open ? [`"${name}" is still In progress, so changes captured after this export are not in it. Complete it when the work is done: jsn updatesets complete "${name}" --notes "<what it delivers>".`] : [];
+  if (await stillCurrent(app, getStringField(record, 'sys_id'))) notes.push(open ? `"${name}" is also still your current update set, so what you change next is captured in it. When the work is done, ${PUT_BACK}` : closedButCurrent(name, rawState(record)));
+  return notes.join(' ');
+}
 const switchBack = previous => ({ action: 'set', cmd: `jsn updatesets set ${previous.sys_id}`, description: `Switch back to "${previous.name}", the update set that was current before, when done` });
+/** Agents read the note rather than a bare switch_back key, so the step back is a sentence there. */
+const switchBackNote = previous => `When this work is done, put "${previous.name}" back as current: ${switchBack(previous).cmd}.`;
 
 /** Completion refuses duplicate names rather than guessing a mutation target. */
 async function resolveCompletionTarget(app, name) {
@@ -899,6 +922,7 @@ export function updateSetsCmd(wrap) {
               throw errAPI(200, `Export returned a non-XML response (${trimmed.slice(0, 60)}…) — the instance may need an authenticated session.`);
             }
 
+            const note = await exportNotes(app, record, getStringField(record, 'name'));
             const bytes = Buffer.byteLength(xml, 'utf-8');
             const out = argv.out || (argv.outDir || (process.stdout.isTTY && !argv.stdout && !argv.json && argv.format !== 'json')
               ? path.join(argv.outDir || '.', updateSetFilename(getStringField(record, 'name'))) : null);
@@ -909,7 +933,8 @@ export function updateSetsCmd(wrap) {
                 sys_id: sysID,
                 out,
                 bytes,
-              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes) to ${out}` });
+                ...(note ? { note } : {}),
+              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes) to ${out}${note ? `\n${note}` : ''}` });
               return;
             }
 
@@ -923,10 +948,12 @@ export function updateSetsCmd(wrap) {
                 sys_id: sysID,
                 xml,
                 bytes,
-              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes)` });
+                ...(note ? { note } : {}),
+              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes)${note ? `\n${note}` : ''}` });
               return;
             }
             process.stdout.write(xml + (xml.endsWith('\n') ? '' : '\n'));
+            if (note) process.stderr.write(`${note}\n`);
           }),
         })
         .command({
@@ -1335,10 +1362,11 @@ export function updateSetsCmd(wrap) {
               throw errUsage(`Cannot set "${name}" as current — update set is ${stateRaw === 'ignore' ? 'ignored' : 'complete'}.\nView it instead: jsn updatesets show "${name}"`);
             }
             // The picker refuses a PUT naming the set it already has selected
-            // (400 "Cannot set update set as current"), so that case is a no-op.
+            // (400 "Cannot set update set as current"), so that case is a no-op. It names no
+            // previous set: that one is unknown here, and this set would hide the one create named.
             const effective = await readEffectiveUpdateSet(app.sdk);
             if (effective.sys_id === sysID) {
-              app.ok({ update_set: name, sys_id: sysID, already_current: true, previous_update_set: { name, sys_id: sysID }, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
+              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
               return;
             }
             const previous = await previousUpdateSet(app, effective);
@@ -1352,9 +1380,10 @@ export function updateSetsCmd(wrap) {
               const scopeName = updateSetApp?.display_value || updateSetApp;
               scopeNote = ` — scope switched to ${scopeName}`;
             }
-            await setCurrentUpdateSet(app.sdk, userSysID, sysID);
+            // Selecting a scope can bring back this set, and the picker refuses a PUT naming the current set.
+            if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: DATA_RECORDS_NOTE }, {
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${DATA_RECORDS_NOTE}` }, {
               summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${DATA_RECORDS_NOTE}`,
               breadcrumbs: [switchBack(previous)],
             });
@@ -1444,7 +1473,7 @@ export function updateSetsCmd(wrap) {
             }
 
             const back = !selectionNote && previous;
-            app.ok(back ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd } : record, {
+            app.ok(back ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: switchBackNote(previous) } : record, {
               summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}`,
               breadcrumbs: [
                 {
@@ -1505,6 +1534,7 @@ export function updateSetsCmd(wrap) {
               throw error;
             }
             const data = { state: 'complete', description };
+            const selected = await stillCurrent(app, current.sys_id);
             try {
               await app.sdk.update('sys_update_set', current.sys_id, data);
             } catch (error) {
@@ -1514,7 +1544,8 @@ export function updateSetsCmd(wrap) {
             if (mismatches.length) {
               throw errAPI(200, `Could not verify completion of update set "${current.name}" (${current.sys_id}): ${mismatches.map(item => item.field).join(', ')} did not persist or could not be read. The write may have partially succeeded; inspect the set before retrying.`);
             }
-            app.ok({ update_set: current.name, sys_id: current.sys_id, state: 'complete', description }, { summary: `Update set marked complete: ${current.name}` });
+            const note = selected ? await completionNote(app, current) : '';
+            app.ok({ update_set: current.name, sys_id: current.sys_id, state: 'complete', description, ...(note ? { note } : {}) }, { summary: `Update set marked complete: ${current.name}${note ? `\n${note}` : ''}` });
           }),
         })
         .command({
