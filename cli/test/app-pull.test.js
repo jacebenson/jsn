@@ -365,6 +365,46 @@ test('a short read is an error, not an inventory', async () => {
     });
 });
 
+test('inventory paging is ordered by sys_id and keeps the caller sort', async () => {
+  const sdk = fakeInstance({ tables: { sys_metadata: [] } });
+  await readAll(sdk, 'sys_metadata', { query: 'sys_scope=global', fields: 'sys_id' });
+  await readAll(sdk, 'sys_metadata', { query: 'sys_scope=global^ORDERBYname', fields: 'sys_id' });
+  const reads = sdk.calls.filter(call => call.method === 'listStrict');
+  assert.equal(reads[0].query, 'sys_scope=global^ORDERBYsys_id');
+  assert.equal(reads[1].query, 'sys_scope=global^ORDERBYname^ORDERBYsys_id');
+});
+
+test('a page that repeats a row is refused even when the count matches', async () => {
+  const total = ['1', '2', '3', '4'].map(digit => digit.repeat(32));
+  // Page two returns page one's first row again and never returns the last
+  // record: four rows arrive for a stored count of four, so the row count alone
+  // says the read is complete.
+  const pages = [[{ sys_id: total[0] }, { sys_id: total[1] }], [{ sys_id: total[2] }, { sys_id: total[0] }]];
+  const calls = [];
+  const sdk = {
+    async listStrict(table, params) {
+      calls.push({ method: 'listStrict', table, query: params.get('sysparm_query'), offset: Number(params.get('sysparm_offset')) });
+      return pages[calls.length - 1] || [];
+    },
+    async aggregateCount() { return 4; },
+    async create() { calls.push({ method: 'create' }); throw new Error('the pull must not create'); },
+    async update() { calls.push({ method: 'update' }); throw new Error('the pull must not update'); },
+    async delete() { calls.push({ method: 'delete' }); throw new Error('the pull must not delete'); },
+    async get() { calls.push({ method: 'get' }); throw new Error('the pull must not read through get'); },
+  };
+
+  await assert.rejects(
+    readAll(sdk, 'sys_metadata', { query: 'sys_scope=global', fields: 'sys_id', pageSize: 2 }),
+    (error) => {
+      assert.equal(error.code, 'api_error');
+      assert.match(error.message, new RegExp(`sys_metadata row ${total[0]} on more than one page`));
+      assert.match(error.message, /nothing was changed/);
+      return true;
+    });
+  assert.deepEqual(calls.filter(call => call.method !== 'listStrict'), []);
+  assert.ok(calls.every(call => call.query === 'sys_scope=global^ORDERBYsys_id'));
+});
+
 test('deleted metadata rows are counted, not pulled', async () => {
   const sdk = instance();
   const metadata = await readMetadataRecords(sdk, APP);
