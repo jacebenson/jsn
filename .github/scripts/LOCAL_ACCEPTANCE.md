@@ -106,6 +106,38 @@ readback. The deliberately partial HTTP provider fixture proves critical metadat
 checks pass and other unsupported fixture surfaces fail/block; it does not claim
 71 passing provider scenarios. It is not evidence of a live ServiceNow or production-site run.
 
+## Requester approval workflow (opt-in live, one seeded fixture)
+
+The requester-approval check is separate from the pinned readonly producer and is
+never run by CI. It signs in with a coordinator profile, optionally impersonates the
+named actor, and decides only the seeded approval IDs supplied on the command line.
+It verifies the effective session identity matches `--actor` exactly. It never
+decides as the verifier or an admin, creates fixtures, or deletes them.
+
+```sh
+node .github/scripts/acceptance/requester-approvals.mjs \
+  --profile COORDINATOR --impersonate USER_NAME_OR_SYS_ID \
+  --verifier-profile ADMIN_VERIFIER_PROFILE \
+  --actor USER_NAME_OR_SYS_ID \
+  --approve APPROVAL_SYS_ID [--reject APPROVAL_SYS_ID] \
+  --output "$HOME/private-acceptance/requester-approvals" --confirm-writes
+```
+
+`--verifier-profile` is used only for identity and role reads: it must itself hold
+`admin` and be able to read the actor's complete `sys_user_has_role` list. Its
+profile must allow raw REST, so it cannot have jsn's `read_only` protection enabled;
+that protection blocks even the fixed identity GET. The runner never writes as
+the verifier. Do not change an existing protected profile just to run this test.
+The harness blocks when admin absence is unknown, incomplete or denied. A verifier is required
+because an empty actor-side role list can be ACL-filtered. Both profiles must report
+the same instance origin (and match `--target` when supplied). `--output` must be a
+fresh directory outside the repository; an existing journal is never retried.
+Each approval must be Requested and assigned to the actor. The harness journals the
+exact approval ID before the mutation, reads the persisted state back through
+`jsn approvals show`, and retains the seeded rows. Run
+`node --test .github/tests/requester-approvals.test.js` for the offline contract.
+
+
 ## Catalog adapter v2: retired shell completion
 
 Pinned producer bytes remain unchanged (92 total / 71 readonly scenarios). The
