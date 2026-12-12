@@ -137,15 +137,35 @@ function text(value) {
 }
 
 /**
+ * A paged read is ordered by sys_id.
+ *
+ * An unordered Table API page is not a stable read: the instance may return the
+ * same row on two pages and omit another, and that overlap still adds up to the
+ * aggregate count. Appending ORDERBYsys_id keeps any sort the caller asked for
+ * (encoded-query orders are cumulative) and gives every page a unique tie
+ * breaker, which is what makes offset paging deterministic. It is not snapshot
+ * isolation: the instance still changes underneath a read.
+ */
+function orderedQuery(query) {
+  const base = text(query).trim();
+  return base ? `${base}^ORDERBYsys_id` : 'ORDERBYsys_id';
+}
+
+/**
  * Read every row of a query, and prove the read was the whole query.
  *
  * A page shorter than the requested size ends the read, and the aggregate count
  * is compared with what arrived. A short read is an error: a project built from
  * a truncated inventory would claim a fidelity it does not have.
  *
+ * So is a repeated identity: with a stable order a row cannot legitimately
+ * appear on two pages, so a duplicate means the read overlapped and some other
+ * row was skipped, even when the row count still matches the count.
+ *
  * @returns {Promise<{rows: object[], total: number|null, counted: boolean}>}
  */
 export async function readAll(sdk, table, { query, fields, pageSize = PAGE_SIZE, display = 'false' }) {
+  const ordered = orderedQuery(query);
   let total = null;
   let counted = false;
   try {
@@ -160,14 +180,26 @@ export async function readAll(sdk, table, { query, fields, pageSize = PAGE_SIZE,
   }
 
   const rows = [];
+  const seen = new Set();
   for (let offset = 0; ; offset += pageSize) {
     const page = await sdk.listStrict(table, new URLSearchParams({
-      sysparm_query: query,
+      sysparm_query: ordered,
       sysparm_fields: fields,
       sysparm_display_value: display,
       sysparm_limit: String(pageSize),
       sysparm_offset: String(offset),
     }));
+    for (const row of page) {
+      const id = text(row.sys_id).trim();
+      if (!id) continue;
+      if (seen.has(id)) {
+        throw errAPI(200,
+          `The instance returned ${table} row ${id} on more than one page while reading "${query}", `
+          + 'so this read overlapped and cannot be trusted to be complete. '
+          + 'Refusing to write a project from it; nothing was changed.');
+      }
+      seen.add(id);
+    }
     rows.push(...page);
     if (page.length < pageSize) break;
   }
