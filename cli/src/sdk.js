@@ -1466,10 +1466,20 @@ export class SDKClient {
     // Step 1: Warm up the session by hitting any REST API — this makes
     // ServiceNow issue session cookies for subsequent UI page requests.
     // We capture cookies to forward them (Node.js fetch() has no built-in cookie jar).
-    const cookies = await this._warmSession();
+    // A captured browser session (gck) already owns these cookies and token, so
+    // let the session warm-up reuse it instead of asking for a password.
+    const cookies = await this._warmSession({ allowBrowserSession: true });
 
     // Step 2: GET /sys.scripts.do to extract the CSRF token from the HTML form.
-    const csrfToken = await this._getScriptsPageCSRF(cookies);
+    let csrfToken;
+    try {
+      csrfToken = await this._getScriptsPageCSRF(cookies);
+    } catch (error) {
+      if (this._authMethod === 'gck' && (error?.status === 401 || error?.status === 403)) {
+        throw this._gckExpiredSessionError();
+      }
+      throw error;
+    }
 
     // Step 3: POST the script with form data including the CSRF token.
     const endpoint = `${this.baseURL}/sys.scripts.do`;
@@ -1511,7 +1521,18 @@ export class SDKClient {
     }
 
     // The response body is needed twice: for the output and for the execution id.
-    const html = await run;
+    let html;
+    try {
+      html = await run;
+    } catch (error) {
+      if (this._authMethod === 'gck' && (error?.status === 401 || error?.status === 403)) {
+        throw this._gckExpiredSessionError();
+      }
+      throw error;
+    }
+    if (this._authMethod === 'gck' && !html.includes('sysparm_ck') && /\blogin\.do\b|session_expired/i.test(html)) {
+      throw this._gckExpiredSessionError();
+    }
     const output = this._extractScriptOutput(html);
     const execution_id = html.match(/sys_script_execution_history\.do\?sys_id=([0-9a-f]{32})/)?.[1] || null;
     // The platform ended it (transaction quota, or an admin's kill) before it finished.
@@ -1680,11 +1701,11 @@ export class SDKClient {
       'Use a browser-session (gck) profile: jsn auth login --browser');
   }
 
-  async _warmSession({ fresh = false } = {}) {
+  async _warmSession({ fresh = false, allowBrowserSession = false } = {}) {
     if (this._sessionFailure) throw this._sessionFailure;
     if (this.oauthCookies) return this.oauthCookies;
     if (!this._sessionPromise) {
-      this._sessionPromise = (fresh ? this._initializeSession() : this._restoreOrInitializeSession()).catch(error => {
+      this._sessionPromise = (fresh ? this._initializeSession({ allowBrowserSession }) : this._restoreOrInitializeSession({ allowBrowserSession })).catch(error => {
         if (isTerminalAuthError(error)) this._sessionFailure = error;
         throw error;
       }).finally(() => {
@@ -1699,10 +1720,10 @@ export class SDKClient {
    * credential backend has one for this exact identity and credential material.
    * A miss or an unreadable cache falls through to a normal sign-in.
    */
-  async _restoreOrInitializeSession() {
-    if (!this.sessionCache) return this._initializeSession();
+  async _restoreOrInitializeSession({ allowBrowserSession = false } = {}) {
+    if (!this.sessionCache) return this._initializeSession({ allowBrowserSession });
     let creds;
-    try { creds = await this.authProvider.getCredentials(); } catch { return this._initializeSession(); }
+    try { creds = await this.authProvider.getCredentials(); } catch { return this._initializeSession({ allowBrowserSession }); }
     if (creds) {
       let cached = null;
       try { cached = this.sessionCache.load(creds) || null; } catch { /* miss */ }
@@ -1714,7 +1735,7 @@ export class SDKClient {
         return cached.cookies;
       }
     }
-    return this._initializeSession();
+    return this._initializeSession({ allowBrowserSession });
   }
 
   /** Persist a proven session through the selected credential backend. */
@@ -1769,10 +1790,11 @@ export class SDKClient {
     }
   }
 
-  async _initializeSession() {
+  async _initializeSession({ allowBrowserSession = false } = {}) {
     assertCredentialTransport(this.baseURL);
     this._sessionFromCache = false;
     let challenged = false;
+    let browserSession = false;
     try {
       const creds = await this.authProvider.getCredentials();
       if (!creds || typeof creds !== 'object') {
@@ -1780,14 +1802,34 @@ export class SDKClient {
         error.uiSessionRefusal = true;
         throw error;
       }
-      // A browser-session or token profile carries no password. Before this
-      // guard, the non-OAuth path posted an empty user_password to the UI login
-      // endpoint, spending real failed-login attempts and risking a lockout.
-      // Refuse before any request; OAuth and Basic-with-password keep their
-      // existing session bootstrap.
+      if (allowBrowserSession && creds.auth_method === 'gck') {
+        // A captured browser session already *is* the UI session: the login
+        // flow stored the exact cookies and X-UserToken the browser sent.
+        // Warming it must reuse them as-is; signing in again would need a
+        // password this profile does not have and would discard the capture.
+        // A capture missing either half is unusable (expired or incomplete),
+        // so refuse before any request instead of retrying as another method.
+        browserSession = true;
+        if (!creds.cookies || !creds.access_token) {
+          const error = errAuthHint(
+            'This browser-session credential has no usable cookies or user token, so the captured session has expired or was never captured.',
+            'Re-capture the signed-in browser session with: jsn auth login --browser (or jsn auth refresh --browser). JSN does not sign in with a password for a browser-session profile.',
+          );
+          error.uiSessionRefusal = true;
+          throw error;
+        }
+        this.sessionUserToken = creds.access_token;
+        this.oauthCookies = creds.cookies;
+        this._sessionAuthenticated = true;
+        return this.oauthCookies;
+      }
+      // A token profile (or any non-OAuth profile without a working password)
+      // carries no password. Before this guard, the non-OAuth path posted an
+      // empty user_password to the UI login endpoint, spending real
+      // failed-login attempts and risking a lockout. Refuse before any request;
+      // OAuth and Basic-with-password keep their existing session bootstrap.
       if (creds.auth_method !== 'oauth' && !creds.password) {
-        const method = creds.auth_method === 'gck' ? 'browser-session (gck)'
-          : creds.auth_method === 'token' ? 'token' : (creds.auth_method || 'selected');
+        const method = creds.auth_method === 'token' ? 'token' : (creds.auth_method || 'selected');
         const error = errAuthHint(
           `The ${method} credential has no password, so jsn cannot open the UI session this operation requires.`,
           'No sign-in was sent, and --yes does not bypass this. Use an OAuth profile (jsn auth login) or a Basic profile with a password, or run the instance\'s Import XML manually. This refusal spends no login attempt, so retrying is safe but will not succeed. Older jsn versions could attempt an empty-password login, which counts toward glide.user.max_unlock_attempts and can lock the account; upgrade before retrying with an old binary.',
@@ -1897,6 +1939,12 @@ export class SDKClient {
       // A refusal made before any request is the answer; do not turn it into an
       // empty cookie string that lets a caller fall through to a guest upload.
       if (error?.uiSessionRefusal) throw error;
+      // A browser-session refusal is terminal for the invocation: the capture
+      // cannot be repaired by trying another sign-in, so surface it unchanged.
+      if (browserSession) {
+        if (error?.code === CodeAuth) this._sessionFailure = error;
+        throw error;
+      }
       if (challenged || this._mfaRecognized) throw isTerminalAuthError(error) ? error : errMfaRejected();
       return '';
     }
@@ -2003,6 +2051,14 @@ export class SDKClient {
     return { status: cancelledByPlatform(output) ? 'cancelled' : 'not_confirmed', message, output };
   }
 
+  /** A captured browser session the server no longer honors: recapture, never re-sign-in. */
+  _gckExpiredSessionError() {
+    return errAuthHint(
+      'The captured browser session is no longer accepted by this instance; the UI page returned the login page instead.',
+      'Re-capture the signed-in browser session with: jsn auth login --browser (or jsn auth refresh --browser). JSN does not sign in with a password for a browser-session profile.',
+    );
+  }
+
   async _getScriptsPageCSRF(cookies) {
     const endpoint = `${this.baseURL}/sys.scripts.do`;
     const html = await this.rawRequest(endpoint, {
@@ -2032,6 +2088,7 @@ export class SDKClient {
 
     // Not authorized or couldn't extract token
     if (html.includes('not authorized') || html.includes('login.do')) {
+      if (this._authMethod === 'gck') throw this._gckExpiredSessionError();
       throw new Error('Not authorized to access scripts page. Your OAuth token may not support UI sessions. Try the browser: ' + this.baseURL + '/sys.scripts.do');
     }
     throw new Error('Could not find CSRF token on scripts page (response: ' + html.substring(0, 200) + ')');
