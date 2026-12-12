@@ -1914,7 +1914,7 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
   }
 }
 
-function assertStepReadback(definition, expectedSteps, kind, flowId) {
+function assertStepReadback(definition, expectedSteps, kind, flowId, { changedInputs } = {}) {
   const saved = kind === 'action' ? findExistingActions(definition) : kind === 'subflow' ? findExistingSubflows(definition) : (definition.flowLogicInstances || definition.flowLogics || []);
   for (const expected of expectedSteps) {
     const matches = saved.filter(step => stringValue(step.uiUniqueIdentifier || step.ui_unique_identifier) === expected.uiUniqueIdentifier);
@@ -1931,8 +1931,14 @@ function assertStepReadback(definition, expectedSteps, kind, flowId) {
       if (String(value ?? '') !== String(expected[key])) throw new Error(`Flow ${flowId} ${kind} ${expected.uiUniqueIdentifier} ${key} did not match requested value`);
     }
     if (expected.flowVariables && !requestedContentMatches(actual.flowVariables, expected.flowVariables)) throw new Error(`Flow ${flowId} ${kind} assignments did not match requested content`);
+    // Only the inputs the caller supplied are assertions. A subflow's optional
+    // inputs are filled from its schema when omitted, and the instance may
+    // normalize or default them differently than the request did; comparing
+    // those reported a preservation failure after a write that had succeeded.
+    const requestedInputs = changedInputs instanceof Map ? changedInputs.get(stringValue(expected.uiUniqueIdentifier)) : null;
     if (expected.inputs) {
       for (const input of expected.inputs) {
+        if (requestedInputs && !requestedInputs.has(input.name)) continue;
         const found = inputList(actual).filter(i => i.name === input.name);
         // ProcessFlow reads unwrap GraphQL value envelopes and derive choice
         // display labels (e.g. info -> Info). Compare the semantic value and
@@ -2537,6 +2543,10 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
     const isInsert = !existingSubflowOrders.has(order);
     if (isInsert) {
       const target = sf.subflow ?? sf.subflowSysId;
+      if (registry.has(order)) {
+        const holder = registry.get(order);
+        throw new Error(`Subflow order ${order} is already used by an existing ${holder.kind} in flow ${flowId}; a new subflow can be appended after the last step, and inserting between existing steps is not supported yet. Use an unoccupied order.`);
+      }
       const resolved = await resolveSubflowDefinition(sdk, instance, target, scope);
       const uiUniqueIdentifier = idFactory();
       const entry = register({ ...sf, uiUniqueIdentifier }, 'subflow');
@@ -3457,7 +3467,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
       assertInsertedIdentities(patchResponse, processflow, subflowInserts, 'subflow', flowId);
       assertStepReadback(processflow, [...actionInserts, ...actionUpdates], 'action', flowId);
       assertStepReadback(processflow, [...flowLogicInserts, ...flowLogicUpdates], 'logic', flowId);
-      assertStepReadback(processflow, [...subflowInserts, ...subflowUpdates], 'subflow', flowId);
+      assertStepReadback(processflow, [...subflowInserts, ...subflowUpdates], 'subflow', flowId, { changedInputs: changedSubflowInputs });
       assertLogicPreserved(beforeDefinition, processflow, flowLogicInserts, flowLogicUpdates, flowLogicDeletes, flowId);
       // Only requested values may differ. Preserve array order and opaque fields.
       // `stages` is compared separately below: a stage edit may touch specific

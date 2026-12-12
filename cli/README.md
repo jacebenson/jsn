@@ -202,6 +202,7 @@ and the result names that set, its update name and the update set.
 jsn tables create -f name=u_asset_check -f label="Asset check" --extends task --column u_serial:string:Serial --dry-run
 jsn tables create -f name=u_asset_check -f label="Asset check" --column u_serial:string:Serial --expect-scope global --expect-update-set "My set"
 jsn tables create --data-file table.json --expect-scope x_acme_app --expect-update-set "My set"
+jsn tables create -f name=u_key_loan -f label="Key loan" --extends task --role u_key_loan_user --expect-scope global --expect-update-set "My set"
 ```
 
 Each `--column name:type[:label]` becomes a `sys_dictionary` row. A reference,
@@ -214,6 +215,15 @@ and referenced table exists; with the capture context verified, the name must
 carry the selected scope's prefix (`u_` in global). Inserts stop at the first
 failure, every record made is read back and listed, and a failure or a
 difference exits 1. `--dry-run` makes the checks and writes nothing.
+
+A table made without `--role` (or `create_access_controls`) has no ACLs of its
+own, so only admin can use it (beyond any ACLs on its parent), and the result
+says so. `--role <name>` does
+what the New Table form's Create access controls does: it sets `user_role` and
+`create_access_controls`, making the role first when none has that name, and the
+platform writes create, read, write and delete ACLs that require the role. jsn
+reads them back and exits 1 when any is missing. Grant the role afterwards with
+`jsn grouproles add --group <group> --role <role> --yes`.
 
 ## Form and list layouts
 
@@ -265,7 +275,8 @@ jsn records revert sys_script_include <sys_id> --version <sys_update_version sys
 upgrade or Store app version), or with `--version` to any earlier version. It
 runs the platform's Revert to this version in a background script after a
 confirmation that names the fields it changes, then reads back the new current
-version and the live record. Records created on the instance have no base.
+version and the live record. A record created on the instance has no base
+version, so revert it to one of its own versions with `--version`.
 
 ```sh
 jsn records history incident INC0010001 --identifier-field number
@@ -278,7 +289,8 @@ first: when (UTC), who, field, old and new value. Each read is keyed on the
 record's raw sys_id and bounded (`--limit` 1-200). A deleted record's history
 still reads by sys_id. An empty history names the audit setting that applies
 (table or field not audited, inserts not audited) and is never reported as
-unchanged. Read-only.
+unchanged. For a record update sets track, a note names `records versions` and
+`records revert --version`, which put a whole earlier version back. Read-only.
 
 ## Group membership
 
@@ -461,17 +473,22 @@ sys_data_policy_rule`.
 ## Catalog UI policies
 
 ```sh
-jsn cataloguipolicies list --query catalog_item.name="Standard Laptop"
+jsn cataloguipolicies list --item "Standard Laptop"
 jsn cataloguipolicies show "Asset tag for hardware"
 ```
 
 `cataloguipolicies` (aliases `cataloguipolicy`, `cup`) reads and writes
-`catalog_ui_policy`. `show` finds a policy by its short description and lists
-its actions from `catalog_ui_policy_action` in order, up to 100, joined on the
-policy's raw sys_id: each action's variable, by name and as the `IO:<sys_id>`
-stored in `catalog_variable`, and whether it makes it visible, mandatory or
-read-only (`true`, `false`, or `ignore` for leave alone); `--no-essential`
-skips that read.
+`catalog_ui_policy`. `list --item` takes an item's exact name or sys_id and
+lists its policies with those on the variable sets it includes
+(`io_set_item`, up to 50 sets): a set's policy has `variable_set` and no
+`catalog_item`, yet applies on every item that includes the set. A `--query`
+pinned on `catalog_item=<sys_id>` warns when it leaves such policies out.
+`show` finds a policy by its short description and lists its actions from
+`catalog_ui_policy_action` in order, up to 100, joined on the policy's raw
+sys_id: each action's variable, by name and as the `IO:<sys_id>` stored in
+`catalog_variable`, and whether it makes it visible, mandatory or read-only
+(`true`, `false`, or `ignore` for leave alone); `--no-essential` skips that
+read.
 
 ```sh
 jsn cataloguipolicies create --item "Standard Laptop" --name "Asset tag for hardware" \
@@ -537,6 +554,14 @@ logged it says so and shows the recipient configuration and the record's own
 values in those fields; it never recomputes the platform's recipient rules.
 Flow-triggered notifications are counted as not covered. A 403 on
 `syslog_email` is rendered as unavailable, never as zero.
+
+`show` and `why` say when a recipient group has its own email address and
+Include members off (`recipients.include_members`): the platform then emails
+only that address, not the group's members. `why` also checks the groups the
+record's recipient fields name, such as its assignment group. Approval
+notifications reach every member, so they are not checked. A recipient group
+that cannot be read is listed as unknown (`unread`), and a failed read is
+reported unavailable; neither is taken as Include members on.
 
 `preview <notification> <table> <number|sys_id>` calls the platform's
 NotificationSimulator over `xmlhttp.do` the same way `jsn scan` calls
@@ -622,7 +647,8 @@ duration or relative duration, schedule, active flag and scope; `--table` and
 `--active` filter it, and `--no-active` lists only inactive ones. `show` takes a
 name or sys_id and adds the start, pause, resume, stop, reset and cancel
 conditions with their readable text, the time zone source, retroactive start,
-condition class and the flow or workflow the definition runs.
+condition class and the flow or workflow the definition runs, and a note naming
+`records versions` and `records revert --version` for its earlier versions.
 
 `task <number|sys_id>` lists every `task_sla` on one record with its definition,
 stage, breach flag, start, planned end (breach) and stop times in UTC, business
@@ -637,7 +663,9 @@ says ACLs can hide rows. All three are reads and work on read-only profiles.
 own table (the SLA engine matches the table exactly), or the one named, and says
 whether it is attached or why it would not attach: inactive, another table, no
 start condition, the start condition not matching, or the stop or cancel
-condition matching too. One background script loads the record and each
+condition matching too. A definition whose start condition matches with nothing
+stopping it attaches only when the record is next saved, so that verdict names
+the `jsn records update` that saves a work note on it. One background script loads the record and each
 definition and tests the start, pause and stop conditions (and resume or cancel
 when they are set to a condition) with the call the engine's `SLAConditionBase`
 makes, honouring `com.snc.sla.condition.case_sensitive`; it writes nothing and

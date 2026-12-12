@@ -15,6 +15,11 @@ const CANONICAL = new Set([...SYMBOLIC, ...WORD]);
 const IGNORED = { NOTLIKE: 'NOT LIKE', NOTIN: 'NOT IN' };
 const NO_VALUE = new Set(['ISEMPTY', 'ISNOTEMPTY']);
 const CONNECTOR = /^(OR(?!DERBY)|NQ|EQ|AND)/;
+// DYNAMIC takes a dynamic filter option's sys_id; IN_HIERARCHY_DYNAMIC a hierarchy's and an option's,
+// joined by @. The instance answers any other value with no rows, not an error. Legacy ids are alphanumeric.
+const DYNAMIC = /^([\w.]+?)(IN_HIERARCHY_DYNAMIC|DYNAMIC)/;
+const DYNAMIC_VALUE = { DYNAMIC: /^[0-9a-zA-Z]{32}$/, IN_HIERARCHY_DYNAMIC: /^[0-9a-zA-Z]{32}(?:@|%40)[0-9a-zA-Z]{32}(?:(?:@|%40)\w+)*$/ };
+const DYNAMIC_TAKES = { DYNAMIC: 'the sys_id of a dynamic filter option', IN_HIERARCHY_DYNAMIC: 'a record hierarchy\'s sys_id and a dynamic filter option\'s, joined by @' };
 
 const raw = value => String(value && typeof value === 'object' ? value.value ?? '' : value ?? '');
 
@@ -179,6 +184,19 @@ export function parseEncodedQuery(query) {
       diagnostics.push({ code: 'invalid_operator', severity: 'error', term: rawClause, field: found.field.trim(),
         message: `"${rawClause}" uses ${found.operator}, which ServiceNow ignores, so the condition would match every row.`,
         hint: `Use ${IGNORED[found.operator]}, with a space: ${connector}${clause.slice(0, found.index)}${IGNORED[found.operator]}${clause.slice(found.index + found.operator.length)}.` });
+      continue;
+    }
+
+    // DYNAMIC is the operator only where it follows the field, before any other operator.
+    const dynamic = clause.match(DYNAMIC);
+    if (dynamic && (!found || dynamic[1].length <= found.index) && !DYNAMIC_VALUE[dynamic[2]].test(clause.slice(dynamic[0].length))) {
+      const [, field, operator] = dynamic;
+      const value = clause.slice(dynamic[0].length);
+      terms.push({ kind: 'invalid', raw: rawClause, connector, code: 'invalid_dynamic_value', field, operator });
+      diagnostics.push({ code: 'invalid_dynamic_value', severity: 'error', term: rawClause, field,
+        message: `"${rawClause}" uses ${operator}, which takes ${DYNAMIC_TAKES[operator]}, not "${value}", so the instance would answer with no rows rather than an error.`,
+        hint: value.startsWith('.') ? `To filter on a field of the referenced record, dot-walk without ${operator}: ${connector}${field}${value}.`
+          : `Use an option's sys_id (jsn records list --table sys_filter_option_dynamic --query "table=<referenced table>" --columns sys_id,label), or dot-walk to a field of the referenced record, for example ${field}.nameLIKE<text>.` });
       continue;
     }
 

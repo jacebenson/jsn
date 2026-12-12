@@ -42,7 +42,7 @@ jsn logs follow
 
 # Flows & catalog
 jsn flows list --query "active=true"
-jsn catalogitems list
+jsn catalogitems list --query "nameLIKElaptop" --columns sys_id,name,sys_scope
 jsn cataloguipolicies show "When Is email active is True"
 ```
 

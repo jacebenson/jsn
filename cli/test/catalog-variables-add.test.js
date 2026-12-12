@@ -108,6 +108,23 @@ test('a set is named by title, internal name or sys_id; the variable goes in the
   assert.equal(empty.writes[0].body.order, '100');
 });
 
+test('boolean adds a check box, and yes_no still adds the Yes/No select box', async () => {
+  for (const [type, code] of [['boolean', '7'], ['check_box', '7'], ['yes_no', '1'], ['yesno', '1']]) {
+    const sdk = fixtureSdk();
+    const data = await addCatalogVariable(sdk, { item: id(1), name: 'parking', type, label: 'Parking', yes: true });
+    assert.equal(sdk.writes[0].body.type, code, type);
+    assert.equal(data.variable.friendly_type, code === '7' ? 'check_box' : 'yes_no', type);
+  }
+});
+
+test('catalogitems create --variable makes a boolean a check box and keeps yes_no a Yes/No select box', async () => {
+  const create = findCommand(catalogCmd(wrapHandler), 'create');
+  const sdk = fixtureSdk();
+  const app = makeApp({ sdk });
+  await create.handler({ app, name: 'Parking permit', variable: ['parking:boolean:Parking', 'agree:yes_no:I agree'], _: ['catalogitems', 'create'] }, app);
+  assert.deepEqual(sdk.writes.filter(w => w.table === 'item_option_new').map(w => [w.body.name, w.body.type]), [['parking', 7], ['agree', 1]]);
+});
+
 test('every refusal comes before the first write, and a bad spec makes no request at all', async () => {
   const local = [
     [{ name: '9lives' }, /--name/], [{ name: 'has space' }, /--name/], [{ name: '' }, /--name/],

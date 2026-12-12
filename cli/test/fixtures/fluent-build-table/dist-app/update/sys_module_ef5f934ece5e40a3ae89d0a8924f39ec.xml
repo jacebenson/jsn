@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<record_update>
+  <sys_module action="INSERT_OR_UPDATE" apply_defaults="true">
+    <sys_id>ef5f934ece5e40a3ae89d0a8924f39ec</sys_id>
+    <sys_scope display_value="x_snc_loans">b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>
+    <path>x_snc_loans/loans-probe/1.0.0/bom.json</path>
+    <external_source>false</external_source>
+    <content><![CDATA[{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "serialNumber": "urn:uuid:b5d9f854-c796-47eb-81fc-2d96df581395",
+  "metadata": {
+    "timestamp": "2026-12-11T11:10:37.730Z",
+    "tools": {
+      "components": [
+        {
+          "type": "library",
+          "name": "sdk-build-plugins",
+          "group": "@servicenow",
+          "version": "4.11.2",
+          "author": "ServiceNow"
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "name": "loans-probe",
+      "version": "1.0.0",
+      "bom-ref": "pkg:servicenow/loans-probe@1.0.0?sys_scope_id=b1c2d3e4f5a60718293a4b5c6d7e8f90",
+      "purl": "pkg:servicenow/loans-probe@1.0.0?sys_scope_id=b1c2d3e4f5a60718293a4b5c6d7e8f90"
+    }
+  },
+  "components": [],
+  "dependencies": [
+    {
+      "ref": "pkg:servicenow/loans-probe@1.0.0?sys_scope_id=b1c2d3e4f5a60718293a4b5c6d7e8f90"
+    }
+  ]
+}]]></content>
+  </sys_module>
+</record_update>

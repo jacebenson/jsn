@@ -1,9 +1,9 @@
-import { getStringField, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList, buildRerunCommand } from '../helpers.js';
+import { getStringField, formatRecordForDisplay, findOmittedColumns, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList, buildRerunCommand } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { catalogOrderCommands } from './catalog-order.js';
-import { resolveSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { errUsage, errNotFoundHint } from '../errors.js';
-import { enrichCatalogItem, buildCatalogFormatted } from './catalog/enrich.js';
+import { enrichCatalogItem, buildCatalogFormatted, resolveCatalogItemForShow } from './catalog/enrich.js';
 import { readCatalogVariables, formatCatalogVariables, addCatalogVariable, formatCatalogVariableAdd } from '../catalog-variables.js';
 
 export function catalogCmd(wrap) {
@@ -94,16 +94,18 @@ export function catalogCmd(wrap) {
           builder: (y) => y
             .option('limit', { alias: 'l', type: 'number', default: 50 })
             .option('category', { type: 'string', describe: 'Only items whose category title contains this text' })
-            .option('query', { type: 'string', describe: 'Encoded query (e.g. active=true)' }),
+            .option('query', { type: 'string', describe: 'Encoded query (e.g. active=true)' })
+            .option('columns', { alias: ['fields'], type: 'string', describe: 'Comma-separated columns (e.g. "sys_id,name,sys_scope") or "*" for all' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const query = [argv.category && `category.titleLIKE${argv.category}`, argv.query].filter(Boolean).join('^');
+            const columns = argv.columns ? argv.columns.split(',') : ['name', 'short_description', 'category', 'active'];
 
             const picked = await interactiveList({
               app,
               table: 'sc_cat_item',
               singular: 'catalog item',
-              columns: ['name', 'short_description', 'category', 'active'],
+              columns,
               limit: argv.limit,
               query,
               labelField: 'name',
@@ -125,6 +127,24 @@ export function catalogCmd(wrap) {
             p.set('sysparm_query', query ? `${query}^ORDERBYname` : 'ORDERBYname');
             p.set('sysparm_limit', String(lookaheadLimit(argv.limit)));
             p.set('sysparm_display_value', 'all');
+            if (argv.columns) {
+              const fields = columns.includes('*') ? null : [...new Set(['sys_id', ...columns])].join(',');
+              if (fields) p.set('sysparm_fields', fields);
+              const { records, cut, more } = cutList(await app.sdk.list('sc_cat_item', p), argv.limit);
+              const missingColumns = fields ? findOmittedColumns(records, columns) : [];
+              const presentColumns = columns.filter(c => !missingColumns.includes(c));
+              const warnings = [
+                ...(missingColumns.length ? [`Column(s) not returned by ServiceNow (non-existent or restricted on sc_cat_item): ${missingColumns.join(', ')}. Run \`jsn columns list --table sc_cat_item\` to inspect valid fields.`] : []),
+                ...(cut.warnings || []),
+              ];
+              return app.ok({
+                table: 'sc_cat_item', count: records.length, columns, ...cut,
+                ...(missingColumns.length ? { missing_columns: missingColumns } : {}),
+                ...(warnings.length ? { warnings } : {}),
+                records: fields ? records.map(r => formatRecordForDisplay(r, presentColumns)) : records,
+                context: { instance_url: app.getEffectiveInstance() },
+              }, { summary: `${records.length} catalog item(s)${more}` });
+            }
             p.set('sysparm_fields', 'name,short_description,category,active');
             const { records, cut, more } = cutList(await app.sdk.list('sc_cat_item', p), argv.limit);
             // Map reference fields to strings for styled/table renderer
@@ -150,11 +170,9 @@ export function catalogCmd(wrap) {
           describe: 'Show a catalog item, its questions and required answers',
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            // No field projection: this readable row is also the full definition.
-            const item = await resolveRecord(app.sdk, { table: 'sc_cat_item', identifier: argv.id, matchField: 'name', resource: 'Catalog item' });
-            const id = unwrapSysId(item);
-            if (!id) throw errUsage('The matched record has no readable sys_id; check field ACLs before retrying.');
-            await showItem(app, id, item);
+            // Requester first: the catalog API is what the account can order.
+            // A definition read is only the admin fallback inside the resolver.
+            await showItem(app, argv.id);
           }),
         })
         .command({
@@ -210,12 +228,15 @@ export function catalogCmd(wrap) {
   };
 }
 
-async function showItem(app, sysID, item) {
+async function showItem(app, identifier) {
+  const { sysID, item, apiItem, apiError } = await resolveCatalogItemForShow(app.sdk, identifier);
   const { data, variables, totalVars, source } = await enrichCatalogItem({
     sdk: app.sdk,
     instanceUrl: app.getEffectiveInstance(),
     sysID,
     item,
+    apiItem,
+    apiError,
   });
 
   // Styled-mode rendering (non-enumerable so JSON output stays clean)
@@ -225,8 +246,11 @@ async function showItem(app, sysID, item) {
     configurable: true,
   });
 
+  const provenance = source === 'catalog_api' ? 'the catalog API' : 'item_option_new';
   app.ok(data, {
-    summary: `${data.name} — ${totalVars} question(s) from ${source === 'catalog_api' ? 'the catalog API' : 'item_option_new'}`,
+    summary: data.variables_reported
+      ? `${data.name} — ${totalVars} question(s) from ${provenance}`
+      : `${data.name} — questions unavailable; no readable question list was returned`,
     breadcrumbs: [
       { action: 'list', cmd: 'jsn catalogitems list', description: 'Back to all catalog items' },
       ...(totalVars ? [{ action: 'order', cmd: `jsn catalogitems order ${sysID} --dry-run`, description: 'Preview an order without submitting' }] : []),

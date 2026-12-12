@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<record_update table="sys_module">
+  <sys_module action="INSERT_OR_UPDATE" apply_defaults="true">
+    <sys_id>b29c983f908b43578d453d50fdaf21c4</sys_id>
+    <sys_scope display_value="x_snc_loans">b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>
+    <sys_update_name>sys_module_b29c983f908b43578d453d50fdaf21c4</sys_update_name>
+    <content><![CDATA[{
+  "name": "loans-probe",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "now-sdk build"
+  }
+}]]></content>
+    <external_source>false</external_source>
+    <path>x_snc_loans/loans-probe/1.0.0/package.json</path>
+    <sys_name>x_snc_loans/loans-probe/1.0.0/package.json</sys_name>
+  </sys_module>
+</record_update>

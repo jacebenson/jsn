@@ -25,7 +25,7 @@ async function readTargets(sdk, group, users) {
   const groupOut = { sys_id: unwrapSysId(groupRecord), name: raw(groupRecord.name) };
   const byId = new Map();
   for (const name of names) {
-    const record = await resolveRecord(sdk, { table: 'sys_user', identifier: name, matchField: 'user_name', resource: 'User', fields: ['user_name'], partial: false });
+    const record = await resolveRecord(sdk, { table: 'sys_user', identifier: name, matchField: 'user_name', fieldOption: null, resource: 'User', fields: ['user_name'], partial: false });
     const sysId = unwrapSysId(record);
     if (!sysId || !groupOut.sys_id) throw Object.assign(new Error('Malformed lookup response: no sys_id in the reply'), { code: 'malformed_response' });
     if (!byId.has(sysId)) byId.set(sysId, { sys_id: sysId, user_name: raw(record.user_name) });

@@ -10,6 +10,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listSlas, showSla, taskSlas, formatSlas, SLA_FIELDS } from '../src/slas.js';
 import { isMutationCommand } from '../src/mutations.js';
+import { slasCmd } from '../src/commands/slas.js';
+import { captureCommands, findHandler } from './support/command-test-helpers.js';
+import { makeApp } from './support/app-test-helpers.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 import '../src/command-families.js';
 
@@ -97,6 +100,13 @@ test('show gives one definition with its conditions, schedule, time zone source,
   assert.ok(lines.includes('  Cancel: State = Canceled (state=8^EQ)'));
   assert.ok(lines.includes('  Reset: Assigned to changes (assigned_toVALCHANGES^EQ); completes the running task SLA and attaches a new one'));
   assert.ok(lines.includes(`  Condition class: Simple [${id(70)}]`));
+});
+
+test('show names the definition\'s versions and how to revert one, in the data as well as the hints', async () => {
+  const app = makeApp({ sdk: fixtureSdk() });
+  await findHandler(captureCommands(slasCmd(fn => fn)), 'show')({ definition: 'Priority 1 resolution (1 hour)' }, app);
+  assert.equal(app.lastOk.data.note, `To put back an earlier version of this definition, list its versions with jsn records versions contract_sla ${P1}, then revert to one with jsn records revert contract_sla ${P1} --version <version>.`);
+  assert.deepEqual(app.lastOk.opts.breadcrumbs, [{ action: 'versions', cmd: `jsn records versions contract_sla ${P1}`, description: 'List the definition\'s versions; jsn records revert --version puts one back' }]);
 });
 
 test('task resolves the record through task by number or sys_id and reads its task SLAs by the raw sys_id', async () => {

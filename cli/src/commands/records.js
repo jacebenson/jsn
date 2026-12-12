@@ -569,7 +569,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends only the supplied fields through the XML import, which merges them into the existing record, so those fields land. It needs the admin role, a UI session, and --yes.')),
+            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends only the supplied fields through the XML import, which merges them into the existing record, so those fields land. It needs the admin role, a UI session, and --yes.\nTo undo a change to a record update sets track, such as a business rule or an SLA definition, revert it to the version before the change instead of writing the old values back: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one. Revert restores that whole version, so it also undoes any later change, and it needs admin and background script access.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const lookup = recordLookup(argv, { allowPositional: true });
@@ -1082,6 +1082,10 @@ export function recordsCmd(wrap) {
         .command({
           command: 'revert <table> <identifier>',
           describe: 'Revert a record to its base system version, or to an earlier version of it',
+          discoveryTasks: [{
+            phrases: ['undo a change', 'revert a change', 'put back the earlier version', 'revert to an earlier version', 'revert to a previous version', 'go back to a previous version'],
+            args: [], description: 'Put a record update sets track back to an earlier version (--version, from jsn records versions) or its base system version',
+          }],
           builder: (y) => y
             .positional('table', { describe: 'Table name (e.g. sys_script_include)', type: 'string' })
             .positional('identifier', { describe: 'Record sys_id, or the value of --identifier-field', type: 'string' })
@@ -1089,7 +1093,7 @@ export function recordsCmd(wrap) {
             .option('version', { type: 'string', describe: 'sys_update_version sys_id to revert to (default: the newest base system version)' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
-            .epilogue('Runs the platform\'s Revert to this version (GlideappUpdateVersion.revert) in a background script; it adds a new current version and writes the record. Only the newest base system version can be reverted to, and records created on the instance have none. Needs admin and background script access.\nExample: jsn records revert sys_script_include MyUtil --identifier-field name'),
+            .epilogue('Runs the platform\'s Revert to this version (GlideappUpdateVersion.revert) in a background script; it adds a new current version and writes the record. Without --version it reverts to the newest base system version, the only base version the platform reverts to. A record created on the instance has no base version, so pass --version with one of its own versions from jsn records versions. Needs admin and background script access.\nExample: jsn records revert sys_script_include MyUtil --identifier-field name\nExample: jsn records revert contract_sla <sys_id> --version <sys_update_version sys_id>'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;

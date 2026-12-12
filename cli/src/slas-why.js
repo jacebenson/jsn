@@ -53,7 +53,8 @@ function verdict(d, r, task) {
   else if (!c.start) text = 'Not attached: the start condition does not match the record.';
   else if (c.stop) text = 'Not attached: the start condition matches, but so does the stop condition, which stops it attaching.';
   else if (r.when_to_cancel === 'on_condition' && c.cancel) text = 'Not attached: the start condition matches, but so does the cancel condition, which stops it attaching.';
-  else text = 'Not attached, though the start condition matches and nothing stops it. The SLA engine tests conditions only when the record is saved, so it attaches at the next update unless a contract or service offering rule stops it.';
+  // The table and sys_id were validated before the script ran, so the command is safe to print unquoted.
+  else text = `Not attached, though the start condition matches and nothing stops it. The SLA engine tests conditions only when the record is saved, so it attaches at the next update unless a contract or service offering rule stops it. Save it now by adding a work note with jsn records update --table ${task.table} --sys-id ${task.sys_id} -f "work_notes=<note>".`;
   if (custom) text += ` It uses the ${d.condition_class} condition class, which decides for itself; only its condition strings were tested.`;
   if (d.changes.length) text += ` ${named(d.changes, 'condition uses', 'conditions use')} a changes operator, which matches only while an update is saved, so it reads as no match here.`;
   if (d.errors.length) text += ` ${named(d.errors, 'condition', 'conditions')} threw an error when tested, which the SLA engine counts as no match.`;

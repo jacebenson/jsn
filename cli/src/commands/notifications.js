@@ -78,6 +78,48 @@ function recipientText(config) {
   return parts.length ? parts.join('; ') : 'no recipients configured';
 }
 
+// A group with its own email address and Include members off is emailed at that address
+// only, never its members ("Create a user group"). Approvals reach every member, so they are skipped.
+const GROUP_FIELDS = ['sys_id', 'name', 'email', 'include_members'];
+const membersAlwaysEmailed = notification => /^sysapproval_/.test(raw(notification.collection));
+
+async function readGroups(sdk, ids) {
+  const wanted = [...new Set(ids)];
+  if (!wanted.length) return null;
+  const read = await safeRead('the recipient groups', async () => {
+    const rows = [];
+    for (let index = 0; index < wanted.length; index += 50) {
+      const chunk = wanted.slice(index, index + 50);
+      rows.push(...await readRows(sdk, 'sys_user_group', `sys_idIN${chunk.join(',')}`, GROUP_FIELDS, { limit: chunk.length, display: 'false' }));
+    }
+    return rows;
+  });
+  return read.status === 'available' ? { status: 'available', groups: new Map(read.rows.filter(Boolean).map(row => [raw(row.sys_id), row])) } : read;
+}
+
+function includeMembersLines(members) {
+  if (members.status !== 'available') return [`Include members: unavailable. ${members.reason}`];
+  return [...members.off.map(group => `Include members is off on ${group.name || group.sys_id} (${group.via}): only ${group.email} is emailed, not the group's members.`),
+    ...(members.unread ? [`Recipient group(s) ${members.unread.join(', ')} could not be read (deleted or hidden), so their Include members is unknown.`] : [])];
+}
+
+function includeMembers(read, candidates) {
+  if (!read || !candidates.length) return undefined;
+  if (read.status !== 'available') return read;
+  const off = new Map(), unread = new Set();
+  for (const { sys_id, via } of candidates) {
+    const group = read.groups.get(sys_id);
+    // A recipient group that is not returned is unknown; a field value that is not returned is usually a user.
+    if (!group && via === 'recipient_groups') unread.add(sys_id);
+    if (group && raw(group.email).trim() && !truthy(group.include_members) && !off.has(sys_id)) {
+      off.set(sys_id, { sys_id, name: raw(group.name) || null, email: raw(group.email).trim(), via });
+    }
+  }
+  const members = { status: 'available', off: [...off.values()], ...(unread.size ? { unread: [...unread] } : {}) };
+  const lines = includeMembersLines(members);
+  return lines.length ? { ...members, note: lines.join(' ') } : members;
+}
+
 function triggerText(trigger) {
   if (!trigger) return 'unavailable';
   if (trigger.kind === 'record') {
@@ -180,10 +222,17 @@ function buildShow(wrap) {
         fields: DETAIL_FIELDS, displayValue: displayValue(mode), resource: 'notification',
       });
       record.recipients = recipientConfig(record);
+      const approval = membersAlwaysEmailed(record);
+      const groups = approval ? [] : record.recipients.groups.filter(isSysId);
+      const members = mode === 'display' && !approval && record.recipients.groups.length
+        ? { status: 'unavailable', reason: 'Display values hide the group sys_ids; run show without --display-values display.' }
+        : includeMembers(await readGroups(app.sdk, groups), groups.map(sys_id => ({ sys_id, via: 'recipient_groups' })));
+      if (members) record.recipients.include_members = members;
       record._delivery = await describeNotification(app.sdk, record, { displayValues: mode });
       const id = unwrapSysId(record);
+      const membersText = members ? includeMembersLines(members).map(line => `\n  ${line}`).join('') : '';
       app.ok(record, {
-        summary: deliverySummary(record, id),
+        summary: `${deliverySummary(record, id)}${membersText}`,
         breadcrumbs: [
           { action: 'list', cmd: 'jsn notifications list', description: 'Back to all notifications' },
           { action: 'why', cmd: `jsn notifications why ${quoteShellArg(raw(record.collection) || '<table>')} <number|sys_id> <user>`, description: 'Explain delivery for a record and user' },
@@ -235,7 +284,7 @@ function buildWhy(wrap) {
       });
       const recordId = unwrapSysId(recordRef);
       const user = await resolveRecord(app.sdk, {
-        table: 'sys_user', identifier: argv.user, matchField: argv.userField || 'user_name',
+        table: 'sys_user', identifier: argv.user, matchField: argv.userField || 'user_name', fieldOption: '--user-field <user_name|email|sys_id>',
         fields: ['sys_id', 'user_name', 'name', 'email', 'active', 'notification'], displayValue: 'all', resource: 'user',
       });
       const userId = unwrapSysId(user);
@@ -329,6 +378,13 @@ function buildWhy(wrap) {
           ? { status: 'available', values: Object.fromEntries(recordFields.map(field => [field, detailRead.rows[0][field] ?? null])) }
           : { status: 'unavailable', reason: detailRead.reason || 'The record was not returned.', values: {} };
       }
+      // Recipient groups, and sys_ids in the record's recipient fields that turn out to be groups (an assignment group).
+      const groupCandidates = notification => membersAlwaysEmailed(notification) ? [] : [
+        ...splitList(notification.recipient_groups).map(sys_id => ({ sys_id, via: 'recipient_groups' })),
+        ...(recordDetail.status === 'available' ? splitList(notification.recipient_fields)
+          .flatMap(field => splitList(recordDetail.values[field]).map(sys_id => ({ sys_id, via: field }))) : []),
+      ].filter(candidate => isSysId(candidate.sys_id));
+      const groupsRead = await readGroups(app.sdk, notifications.flatMap(groupCandidates).map(candidate => candidate.sys_id));
 
       const userSetting = raw(user.notification);
       const userFacts = {
@@ -400,6 +456,7 @@ function buildWhy(wrap) {
               : 'not_logged';
         const fields = splitList(notification.recipient_fields);
         const values = Object.fromEntries(fields.map(field => [field, recordDetail.status === 'available' ? recordDetail.values[field] ?? null : null]));
+        const members = includeMembers(groupsRead, groupCandidates(notification));
         return {
           sys_id: id,
           name: shown(notification.name) || raw(notification.name),
@@ -407,7 +464,7 @@ function buildWhy(wrap) {
           generation_type: generation || null,
           trigger: notificationTrigger(notification),
           weight: present(notification.weight) ? raw(notification.weight) : null,
-          recipients: recipientConfig(notification),
+          recipients: { ...recipientConfig(notification), ...(members ? { include_members: members } : {}) },
           subscriptions: {
             status: subscriptionsRead.status,
             ...(subscriptionsRead.status !== 'available' ? { reason: subscriptionsRead.reason } : {
@@ -445,6 +502,7 @@ function buildWhy(wrap) {
       if (flowNotifications.length) gaps.push(`${flowNotifications.length} flow-triggered notification(s) on ${table} were not covered; their evidence lives in flow execution records, not this engine.`);
       if (recipientLog.status === 'unavailable') gaps.push(`Recipient inclusion/exclusion reasons are unavailable: ${recipientLog.reason}`);
       if (recipientLog.status === 'no_email') gaps.push(recipientLog.reason);
+      if (groupsRead?.status === 'unavailable') gaps.push(`Include members is unknown: ${groupsRead.reason}`);
       if (smtp.status === 'configured' && smtp.value === 'false') gaps.push('Outbound SMTP is disabled (glide.email.smtp.active=false); saved emails remain send-ready in the Outbox and were not delivered.');
       if (saveWhenNoRecipients.status === 'not_configured') gaps.push('glide.email.notification.save_when_no_recipients is not configured (platform default is false): with no recipients, no sys_email row is saved, so a missing email is not proof the condition failed.');
       if (saveWhenNoRecipients.status === 'configured' && saveWhenNoRecipients.value === 'false') gaps.push('glide.email.notification.save_when_no_recipients=false: with no recipients, no sys_email row is saved.');
@@ -495,6 +553,7 @@ function renderWhy(data) {
         : notification.evidence.status === 'not_covered' ? 'not covered (flow-triggered)' : notification.evidence.status;
     lines.push(`  ${notification.name} [${notification.generation_type || 'unknown'}, weight ${notification.weight ?? 'unset'}] — ${state}`);
     lines.push(`    Recipients: ${recipientText(notification.recipients)}`);
+    if (notification.recipients.include_members?.status === 'available') for (const line of includeMembersLines(notification.recipients.include_members)) lines.push(`    ${line}`);
     for (const event of notification.evidence.events.rows) lines.push(`    Event ${event.name} ${event.sys_created_on || ''} (${event.state || 'state unknown'})`);
     for (const email of notification.evidence.emails.rows) lines.push(`    Email ${email.subject || email.sys_id} to ${email.recipients || '(none)'} state=${email.state || 'unknown'}`);
     if (notification.recipient_log.status === 'available') {
@@ -579,7 +638,7 @@ async function planCreate(app, argv) {
       fields: ['event_name', 'table'], displayValue: 'false', resource: 'registered event', partial: false });
     if (!inHierarchy(raw(event.table))) throw errUsage(`Event ${argv.event} is registered on ${raw(event.table)}, not ${table}.`);
   }
-  const lookup = (target, matchField, resource) => identifier => resolveRecord(app.sdk, { table: target, identifier, matchField,
+  const lookup = (target, matchField, resource) => identifier => resolveRecord(app.sdk, { table: target, identifier, matchField, fieldOption: null,
     fields: [matchField, ...(target === 'sysevent_email_template' ? ['collection'] : [])], displayValue: 'false', resource, partial: false });
   const userIds = [], groupIds = [];
   for (const user of users) userIds.push(unwrapSysId(await lookup('sys_user', 'user_name', 'user')(user)));
@@ -679,7 +738,7 @@ function buildPreview(wrap) {
       let userId = '';
       if (argv.user) {
         const user = await resolveRecord(app.sdk, {
-          table: 'sys_user', identifier: argv.user, matchField: 'user_name', fields: ['sys_id'], displayValue: 'false', resource: 'user',
+          table: 'sys_user', identifier: argv.user, matchField: 'user_name', fieldOption: null, fields: ['sys_id'], displayValue: 'false', resource: 'user',
         });
         userId = unwrapSysId(user);
       }

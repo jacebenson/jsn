@@ -71,3 +71,48 @@ it('a declared read-only flag exempts the invocation from capture context', () =
   assert.equal(needsMutationContext({ _: ['readonly-probe'] }), true);
   assert.equal(needsMutationContext({ _: ['readonly-probe'], sandbox: 'yes' }), true);
 });
+// The missing-intent refusal names the selection a retry would have to match, from one bounded read, and never adopts it.
+const SELECTION_QUERY = "sys_id=javascript:gs.getPreference('sys_update_set')";
+const GENERIC_HINT = 'Supply --expect-scope and --expect-update-set from the task. Select context explicitly with scopes set / updatesets set, then retry. --force never overrides missing or mismatched intent.';
+function selectionFixture(reply) {
+  const calls = [];
+  const record = (method, args) => { calls.push({ method, args }); };
+  const sdk = { baseURL: 'https://fixture.invalid',
+    listStrict: async (table, params, opts) => { record('listStrict', [table, Object.fromEntries(params), opts]); return reply(); },
+    list: async (...args) => { record('list', args); return []; }, get: async (...args) => { record('get', args); return null; },
+    request: async (...args) => { record('request', args); return {}; },
+    create: async (...args) => record('create', args), update: async (...args) => record('update', args), delete: async (...args) => record('delete', args) };
+  return { app: { config: {}, session: { profileName: 'p' }, sdk }, calls };
+}
+const missingIntent = { _: ['fixture', 'create'] };
+it('a noninteractive write with no intent names the current selection and the exact flags, and reads once and writes nothing', async () => {
+  for (const extra of [{}, { force: true }]) {
+    const { app, calls } = selectionFixture(() => [{ name: 'snbench lane 1', state: 'in progress', 'application.scope': 'global' }]);
+    await assert.rejects(guardMutationContext(app, { ...missingIntent, ...extra }), error => {
+      assert.equal(error.code, 'usage_error');
+      assert.equal(error.message, 'Noninteractive customization writes require intended scope and update set.');
+      assert.equal(error.hint, `Current selection: scope global, update set "snbench lane 1". If the task intends that selection, rerun with --expect-scope global --expect-update-set 'snbench lane 1'. ${GENERIC_HINT}`);
+      return true;
+    });
+    assert.deepEqual(calls, [{ method: 'listStrict', args: ['sys_update_set',
+      { sysparm_query: SELECTION_QUERY, sysparm_limit: '2', sysparm_fields: 'name,state,application.scope', sysparm_display_value: 'false' },
+      { readOnly: true, timeout: 10000 }] }], JSON.stringify(extra));
+  }
+});
+it('the selection is named without flags when it cannot capture, needs approval, or the task gave half its intent', async () => {
+  for (const [row, args, named] of [
+    [{ name: 'Old work', state: 'complete', 'application.scope': 'x_app' }, {}, 'scope x_app, update set "Old work" (complete), which cannot capture a write.'],
+    [{ name: 'Default', state: 'in progress', 'application.scope': 'global' }, {}, 'scope global, update set "Default", which needs approval for each write.'],
+    [{ name: 'Feature', state: 'in progress', 'application.scope': 'global' }, { expectScope: 'x_app' }, 'scope global, update set "Feature".'],
+  ]) {
+    const { app } = selectionFixture(() => [row]);
+    await assert.rejects(guardMutationContext(app, { ...missingIntent, ...args }), { code: 'usage_error', hint: `Current selection: ${named} ${GENERIC_HINT}` });
+  }
+});
+it('when the selection cannot be read the refusal stays as before', async () => {
+  for (const reply of [() => { throw new Error('HTTP 500'); }, () => [], () => [{ name: 'A', state: 'in progress', 'application.scope': 'global' }, { name: 'B', state: 'in progress', 'application.scope': 'global' }], () => [{ name: 'A', state: 'in progress' }], () => [{ state: 'in progress', 'application.scope': 'global' }]]) {
+    const { app, calls } = selectionFixture(reply);
+    await assert.rejects(guardMutationContext(app, missingIntent), { code: 'usage_error', message: 'Noninteractive customization writes require intended scope and update set.', hint: GENERIC_HINT });
+    assert.deepEqual(calls.map(call => call.method), ['listStrict']);
+  }
+});

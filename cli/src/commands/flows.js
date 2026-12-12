@@ -647,7 +647,9 @@ export function flowsCmd(wrap) {
             .option('preview', { type: 'boolean', default: false, describe: 'Validate and show exact before/after input values without saving or versioning' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
             .epilogue('Editable: record_create_or_update trigger table/condition, action inputs/inserts/deletes,\n'
-              + 'flow variables, Flow Logic (If/Else If/Else, Try/Catch, For Each, Do the following until,\n'
+              + 'subflow steps (`subflows`: append a new one after the last step, or update an existing one by\n'
+              + 'its order, with inputs, comment, waitForCompletion and parent placement), flow variables,\n'
+              + 'Flow Logic (If/Else If/Else, Try/Catch, For Each, Do the following until,\n'
               + 'Do the following in Parallel, Make a decision, Set Flow Variables, End Flow, Wait for a\n'
               + 'duration of time), error handling, and stage placement (add a stage, or move flow steps onto\n'
               + 'one with componentIndexes). A service_catalog trigger is created with its\n'

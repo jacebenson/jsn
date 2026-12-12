@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<record_update table="sys_dictionary">
+  <sys_dictionary action="INSERT_OR_UPDATE" element="" table="x_snc_loans_loan" apply_defaults="true">
+    <sys_id>14054732e6154e2fb82f0b8e0229bbed</sys_id>
+    <sys_scope display_value="x_snc_loans">b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>
+    <sys_update_name>sys_dictionary_x_snc_loans_loan_null</sys_update_name>
+    <active>true</active>
+    <attributes/>
+    <audit>false</audit>
+    <element/>
+    <internal_type>collection</internal_type>
+    <name>x_snc_loans_loan</name>
+    <read_only>false</read_only>
+    <sizeclass/>
+    <text_index>false</text_index>
+  </sys_dictionary>
+</record_update>
