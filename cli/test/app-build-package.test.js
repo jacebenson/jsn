@@ -1233,3 +1233,11 @@ test('the build summary counts a child as a record and as its own entry', (t) =>
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /\(2 records, 0 deletes, 4 entries, \d+ bytes\)/);
 });
+test('refuses a sys_app record, which would ship the app row twice', () => {
+  const project = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+    records: [{ file: 'records/sys_app/demo.json', table: 'sys_app', sys_id: APP_SYS_ID, fields: { name: 'Demo', version: '1.0.0' } }],
+  };
+  assert.match(validatePackageTarget(project).join('\n'),
+    /records\/sys_app\/demo\.json: the package backend writes the app row from app\.js, so a sys_app record would ship it twice/);
+});

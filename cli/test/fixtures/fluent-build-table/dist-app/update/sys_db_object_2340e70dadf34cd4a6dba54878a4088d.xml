@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<record_update table="sys_db_object">
+  <sys_db_object action="INSERT_OR_UPDATE" apply_defaults="true">
+    <sys_id>2340e70dadf34cd4a6dba54878a4088d</sys_id>
+    <sys_scope display_value="x_snc_loans">b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>
+    <sys_update_name>sys_db_object_2340e70dadf34cd4a6dba54878a4088d</sys_update_name>
+    <access>public</access>
+    <caller_access/>
+    <create_access_controls>false</create_access_controls>
+    <is_extendable>false</is_extendable>
+    <label>Loan</label>
+    <live_feed_enabled>false</live_feed_enabled>
+    <name>x_snc_loans_loan</name>
+    <number_ref/>
+    <scriptable_table>false</scriptable_table>
+    <super_class/>
+    <user_role/>
+  </sys_db_object>
+</record_update>

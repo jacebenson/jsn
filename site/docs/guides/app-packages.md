@@ -16,6 +16,8 @@ jsn app pull x_myco_app --dir ./my-app
 
 A project contains `app.js` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
 
+`jsn app convert <dir>` writes the same layout from a Now SDK (Fluent) project's `now-sdk build` output. A record the build deletes becomes a tombstone (see below), so the update set deletes it rather than writing a blank row. A `delete_multiple` instruction, which the SDK writes to clear a record's child rows (an ATF step's inputs, a flow's steps) before writing them again, is reported as skipped: the update set writes the children, but a child removed from source stays on the instance.
+
 ## Project & package format
 
 ### `app.js`
@@ -90,6 +92,10 @@ When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching
 ```
 
 Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them.
+
+### Built update set (`.xml`)
+
+When `backend: update-set`, `jsn app build` writes one retrieved update set for `jsn updatesets import`. The app's version ships only in the app's own row in `records/sys_app/`, which `jsn app convert` keeps from the SDK build (the SDK takes the version from `package.json`). Committing a set writes every field of that row, so it ships whole, must name a version, and must match `app.js` on name, scope and version. Convert leaves out a row with no version. A project without that record ships no version: the installed app keeps the one it has, and the build prints a warning. The package backend writes the app row from `app.js` and refuses a `records/sys_app` record.
 
 ## Building and removing records
 

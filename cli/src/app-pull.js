@@ -1936,9 +1936,9 @@ function pruneEmptyDirectories(root) {
  *
  * @param {string} root
  * @param {object} plan — from planProjectFiles
- * @param {{force?: boolean, dryRun?: boolean}} options
+ * @param {{force?: boolean, dryRun?: boolean, removeFiles?: string[]}} options
  */
-export function applyProjectPlan(root, plan, { force = false, dryRun = false } = {}) {
+export function applyProjectPlan(root, plan, { force = false, dryRun = false, removeFiles = [] } = {}) {
   const comparison = compareProjectPlan(root, plan);
   const conflicts = [...comparison.edited, ...comparison.extra];
   if (comparison.appJs === 'differs') conflicts.unshift('app.js');
@@ -1983,6 +1983,12 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
   const written = [];
   const removed = [];
   const realRoot = dryRun ? null : ensureProjectRoot(root);
+  // Validate every explicitly requested removal before the first project write.
+  // In particular, a tombstone discovered through a symlink must not escape the
+  // project root even when a caller has already decided to overwrite local state.
+  if (!dryRun) {
+    for (const location of removeFiles) assertInsideProject(realRoot, path.join(root, location));
+  }
   const write = (location, contents) => {
     if (!dryRun) writeFileAtomic(realRoot, path.join(root, location), contents);
     written.push(location);
@@ -1994,6 +2000,18 @@ export function applyProjectPlan(root, plan, { force = false, dryRun = false } =
     // and make an idempotent pull look like a write.
     if (!comparison.missing.includes(location) && !comparison.edited.includes(location)) continue;
     write(location, plan.files.get(location));
+  }
+  for (const location of removeFiles) {
+    if (!dryRun) {
+      try {
+        fs.rmSync(path.join(root, location));
+      } catch (error) {
+        throw new AppError('write_error',
+          `Cannot remove ${location} from the project: ${error.message}. `
+          + 'Files written before it are in place; nothing on the instance was changed.');
+      }
+    }
+    removed.push(location);
   }
   for (const location of comparison.extra) {
     if (!dryRun) {

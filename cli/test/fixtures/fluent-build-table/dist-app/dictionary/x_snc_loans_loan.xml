@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<database>
+  <element name="x_snc_loans_loan" type="collection" label="Loan" is_extendable="false" text_index="false" read_only="false" audit="false" access="public" caller_access="0" scriptable_table="false" attributes="">
+    <element name="key_number" type="integer" active="true" array="false" audit="false" unique="false" label="Key number" mandatory="false" read_only="false" choice="0" display="false" function_field="false" attributes="" spell_check="false" xml_view="false" table_reference="false" text_index="false" element_reference="false" primary="false" plural="Key numbers"/>
+    <element name="borrower" type="reference" active="true" array="false" audit="false" unique="false" label="Borrower" mandatory="false" read_only="false" choice="0" display="false" function_field="false" attributes="" spell_check="false" xml_view="false" table_reference="false" text_index="false" element_reference="false" primary="false" reference="sys_user" plural="Borrowers"/>
+    <element name="loaned_on" type="glide_date" active="true" array="false" audit="false" unique="false" label="Loaned on" mandatory="false" read_only="false" choice="0" display="false" function_field="false" attributes="" spell_check="false" xml_view="false" table_reference="false" text_index="false" element_reference="false" primary="false" plural="Loaned ons"/>
+    <element name="note" type="string" active="true" array="false" audit="false" unique="false" label="Note" max_length="100" mandatory="false" read_only="false" choice="0" display="false" function_field="false" attributes="" spell_check="false" xml_view="false" table_reference="false" text_index="false" element_reference="false" primary="false" plural="Notes"/>
+  </element>
+</database>

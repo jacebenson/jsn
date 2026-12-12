@@ -24,6 +24,7 @@ import { cliEnv } from './support/app-project-fixtures.js';
 const CLI = path.resolve('bin/jsn.js');
 const FIXTURE = path.resolve('test/fixtures/fluent-build');
 const EDGE_FIXTURE = path.resolve('test/fixtures/fluent-build-edge');
+const TABLE_FIXTURE = path.resolve('test/fixtures/fluent-build-table');
 const APP_SYS_ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const INCLUDE_SYS_ID = '2067e4026f5f4766af30f627091c1540';
 const EDGE_INCLUDE_SYS_ID = 'f'.repeat(32);
@@ -68,6 +69,8 @@ test('converts a real build output into a project the reader accepts', (t) => {
   assert.equal(payload.data.scope, 'x_snc_probe');
   assert.equal(payload.data.app, 'Probe App');
   assert.equal(payload.data.sys_id, APP_SYS_ID);
+  // The build's app row names no version, so it is not kept: a commit writes
+  // the whole row and would blank the installed app's version.
   assert.deepEqual(payload.data.by_table, { sys_module: 1, sys_properties: 1, sys_script_include: 1 });
 
   const read = readAppProject(out);
@@ -196,6 +199,143 @@ test('the SDK nested form section converts to its records without a wrapper', ()
   assert.deepEqual(parsed.nested, [], 'the section wrapper is structure, not a field');
 });
 
+test('a choice set wrapper that carries an action of its own is structure, not a record', () => {
+  // The SDK writes a choice list as a sys_choice_set element, with its own action, holding the
+  // sys_choice_set row and its sys_choice rows; the outer element has no sys_id and no columns.
+  const xml = '<record_update>'
+    + '<sys_choice_set action="INSERT_OR_UPDATE" field="state" table="x_probe_task" version="3" apply_defaults="true">'
+    + `<sys_choice_set action="INSERT_OR_UPDATE" apply_defaults="true"><sys_id>${'6'.repeat(32)}</sys_id>`
+    + '<element>state</element><name>x_probe_task</name></sys_choice_set>'
+    + `<sys_choice action="INSERT_OR_UPDATE"><sys_id>${'7'.repeat(32)}</sys_id><value>open</value></sys_choice>`
+    + `<sys_choice action="INSERT_OR_UPDATE"><sys_id>${'8'.repeat(32)}</sys_id><value>closed</value></sys_choice>`
+    + '</sys_choice_set></record_update>';
+  const parsed = parseRecordXML(xml);
+  assert.deepEqual(parsed.records.map(record => `${record.table}/${record.sys_id[0]}`),
+    ['sys_choice_set/6', 'sys_choice/7', 'sys_choice/8']);
+  const model = modelFromBuild(parsed.records, { scope: 'x_probe', name: 'Probe' });
+  assert.equal(model.records.length, 3);
+});
+
+test('a delete_multiple instruction is reported as skipped, not refused as a record with no sys_id', () => {
+  // An ATF step with inputs: the SDK clears the step's variable values, then writes them again.
+  const step = 'c'.repeat(32);
+  const xml = '<record_update>'
+    + `<sys_atf_step action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id><order>1</order></sys_atf_step>`
+    + `<sys_variable_value action="delete_multiple" query="document_key=${step}"/>`
+    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${'9'.repeat(32)}</sys_id>`
+    + `<document>sys_atf_step</document><document_key>${step}</document_key><value>x</value></sys_variable_value>`
+    + '</record_update>';
+  const model = modelFromBuild(parseRecordXML(xml).records, { scope: 'x_probe', name: 'Probe' });
+  assert.deepEqual(model.records.map(record => record.table).sort(), ['sys_atf_step', 'sys_variable_value']);
+  assert.deepEqual(model.skipped, [{
+    table: 'sys_variable_value', sys_id: '', query: `document_key=${step}`,
+    reason: 'delete_multiple instruction, which this format does not carry',
+  }]);
+});
+
+test('unknown dictionary internal types get the fallback length even for object prototype names', () => {
+  const id = 'd'.repeat(32);
+  const xml = '<record_update table="sys_dictionary"><sys_dictionary>'
+    + `<sys_id>${id}</sys_id><element>probe</element><internal_type>__proto__</internal_type><max_length/>`
+    + '</sys_dictionary></record_update>';
+  const model = modelFromBuild(parseRecordXML(xml).records, { scope: 'x_probe', name: 'Probe' });
+  assert.equal(model.records[0].fields.max_length, '40');
+});
+
+test('a record the build deletes converts to a tombstone and builds as a DELETE, never an insert', (t) => {
+  // `now-sdk build` writes a record removed from source as action="DELETE" holding only its
+  // identity. Converted as a live record it would ship an insert of a blank row.
+  const project = fluentProject(t, 'deleted');
+  const gone = 'e'.repeat(32);
+  const dir = path.join(project, 'dist', 'app', 'author_elective_update');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `sys_app_module_${gone}.xml`),
+    '<?xml version="1.0"?><record_update table="sys_app_module">'
+    + `<sys_app_module action="DELETE" apply_defaults="true"><sys_id>${gone}</sys_id>`
+    + `<sys_scope display_value="x_snc_probe">${APP_SYS_ID}</sys_scope>`
+    + `<sys_update_name>sys_app_module_${gone}</sys_update_name></sys_app_module></record_update>`);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const converted = convert(t, [project, '--out', out]);
+  assert.equal(converted.status, 0, converted.stderr || converted.stdout);
+  assert.equal(JSON.parse(converted.stdout).data.tombstones, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'records', 'sys_app_module', `${gone}.deleted.json`), 'utf8')),
+    { sys_id: gone, table: 'sys_app_module', deleted: true });
+  assert.ok(!fs.readdirSync(path.join(out, 'records', 'sys_app_module')).some(name => !name.endsWith('.deleted.json')),
+    'no live record file for the deleted row');
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', path.join(out, 'build.xml')], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const xml = fs.readFileSync(path.join(out, 'build.xml'), 'utf8');
+  assert.match(xml, new RegExp(`<name>sys_app_module_${gone}</name>[^]*?<action>DELETE</action>`));
+  assert.match(xml, /sys_app_module action="DELETE"/);
+  assert.doesNotMatch(xml, /sys_app_module action="INSERT_OR_UPDATE"/);
+});
+
+test('a tombstone the build no longer deletes is refused on re-run, and --force removes it', (t) => {
+  // A record deleted in one build and back (same sys_id) in the next: the old tombstone and the
+  // new live file would both claim it, and the project would no longer build.
+  const project = fluentProject(t, 'revived');
+  const include = fs.readdirSync(path.join(project, 'dist', 'app', 'update'))
+    .find(name => name.includes(INCLUDE_SYS_ID));
+  const live = fs.readFileSync(path.join(project, 'dist', 'app', 'update', include), 'utf8');
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include),
+    '<?xml version="1.0"?><record_update table="sys_script_include">'
+    + `<sys_script_include action="DELETE"><sys_id>${INCLUDE_SYS_ID}</sys_id></sys_script_include></record_update>`);
+  const out = path.join(path.dirname(project), 'jsn-app');
+  assert.equal(convert(t, [project, '--out', out]).status, 0);
+  const tombstone = path.join(out, 'records', 'sys_script_include', `${INCLUDE_SYS_ID}.deleted.json`);
+  assert.ok(fs.existsSync(tombstone));
+
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include), live);
+  const before = fs.readdirSync(path.join(out, 'records', 'sys_script_include')).sort();
+  const refused = convert(t, [project, '--out', out]);
+  assert.notEqual(refused.status, 0);
+  assert.equal(JSON.parse(refused.stdout).code, 'local_edits');
+  assert.match(refused.stdout + refused.stderr, new RegExp(`${INCLUDE_SYS_ID}\\.deleted\\.json`));
+  assert.deepEqual(fs.readdirSync(path.join(out, 'records', 'sys_script_include')).sort(), before, 'nothing written');
+
+  // A forced conversion can still fail during plan validation. It must not delete
+  // stale tombstones before proving the new project is readable.
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include), live.replaceAll('sys_script_include', 'Foo'));
+  const invalid = convert(t, [project, '--out', out, '--force']);
+  assert.equal(invalid.status, 1, invalid.stdout || invalid.stderr);
+  assert.equal(JSON.parse(invalid.stdout).code, 'plan_unreadable');
+  assert.ok(fs.existsSync(tombstone), 'failed conversion leaves the stale tombstone untouched');
+
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include), live);
+  const forced = convert(t, [project, '--out', out, '--force']);
+  assert.equal(forced.status, 0, forced.stderr || forced.stdout);
+  assert.ok(!fs.existsSync(tombstone));
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', path.join(out, 'build.xml')], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+});
+
+test('forced stale-tombstone cleanup cannot follow a records symlink outside the project', (t) => {
+  if (process.platform === 'win32') t.skip('directory symlinks are unavailable without extra privileges');
+  const project = fluentProject(t, 'tombstone-link');
+  const out = path.join(path.dirname(project), 'jsn-app');
+  assert.equal(convert(t, [project, '--out', out]).status, 0);
+
+  const outside = path.join(path.dirname(project), 'outside-records');
+  const tableDir = path.join(outside, 'x_probe_thing');
+  fs.mkdirSync(tableDir, { recursive: true });
+  const id = 'f'.repeat(32);
+  const tombstone = path.join(tableDir, `${id}.deleted.json`);
+  fs.writeFileSync(tombstone, JSON.stringify({ sys_id: id, table: 'x_probe_thing', deleted: true }));
+  fs.rmSync(path.join(out, 'records'), { recursive: true });
+  fs.symlinkSync(outside, path.join(out, 'records'), 'dir');
+
+  const result = convert(t, [project, '--out', out, '--force']);
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(JSON.parse(result.stdout).code, 'write_error');
+  assert.ok(fs.existsSync(tombstone), 'external tombstone remains untouched');
+});
+
 test('two files for one record are refused rather than one silently winning', (t) => {
   const root = tempDir(t, 'duplicate');
   const project = path.join(root, 'fluent-app');
@@ -291,6 +431,42 @@ test('the converted project builds without an instance', (t) => {
   const xml = fs.readFileSync(path.join(out, 'build.xml'), 'utf8');
   assert.match(xml, /x_snc_probe\.ProbeUtils/);
   assert.match(xml, /x_snc_probe\.probe\.enabled/);
+});
+
+test('a column the build leaves without a length gets the length the SDK uses for its type', (t) => {
+  // `now-sdk build` (4.11.2) writes an empty <max_length/> for a column whose
+  // source names no maxLength. A retrieved set with no length previews each
+  // column the instance already has as "Invalid new length (-1)".
+  const project = fluentProjectFrom(t, TABLE_FIXTURE, 'table');
+  const out = path.join(path.dirname(project), 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const artifact = path.join(out, 'build.xml');
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', artifact], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const lengths = {};
+  const appRows = [];
+  for (const [, payload] of fs.readFileSync(artifact, 'utf8').matchAll(/<payload>([\s\S]*?)<\/payload>/g)) {
+    const text = payload.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+    const column = /<sys_dictionary [^>]*element="([^"]*)"/.exec(text);
+    if (column) lengths[column[1] || '(table)'] = /<max_length>([^<]*)<\/max_length>/.exec(text)?.[1] ?? null;
+    if (text.startsWith('<record_update table="sys_app">')) appRows.push(text);
+  }
+  // The lengths dev485581 holds for these columns after an SDK install; a
+  // declared maxLength is kept, and the table's own row gets none.
+  assert.deepEqual(lengths, { '(table)': null, key_number: '40', borrower: '32', loaned_on: '40', note: '100' });
+  // The SDK build's app row ships whole, with its version: a commit writes
+  // every field of it, so a field left out would be blanked on the instance.
+  assert.equal(JSON.parse(built.stdout).data.version, '1.0.0');
+  assert.equal(appRows.length, 1);
+  for (const element of ['<version>1.0.0</version>', '<active>true</active>', '<js_level>es_latest</js_level>',
+    '<source>x_snc_loans</source>', '<runtime_access_tracking>permissive</runtime_access_tracking>',
+    '<sys_scope>b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>', '<sys_update_name>sys_app_b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_update_name>']) {
+    assert.ok(appRows[0].includes(element), `${element} in ${appRows[0]}`);
+  }
 });
 
 test('bare-attribute normalization leaves CDATA and quoted values untouched', () => {

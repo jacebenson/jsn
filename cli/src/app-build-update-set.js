@@ -21,6 +21,12 @@
 // unshippable for update-set projects while package projects could ship one,
 // for no reason the format justifies.
 //
+// The app's own row ships only as a project record (`app convert` keeps the
+// one the SDK build writes). A committed sys_app update replaces the whole row:
+// on dev485581 a row carrying only name, scope and version left the app
+// inactive and blanked js_level, source and its license fields. So the build
+// never writes one from app.js; it reports the version the record ships.
+//
 // Nothing here contacts an instance; the artifact is a local file.
 
 import { createHash } from 'node:crypto';
@@ -217,6 +223,21 @@ function applicationReference(app) {
     `app.scope "${app.scope}" has no app.sys_id`,
     'A scoped app must name its application sys_id; Global is never an implicit fallback. '
     + 'This is a jsn defect, not a project problem. Nothing was written.');
+}
+
+/**
+ * The app version this set ships, from the project's own sys_app record.
+ *
+ * `reason` says why none ships; it is null for a Global project, which has no
+ * app row and nothing to explain. `file` names the record that carries it.
+ */
+export function shippedAppVersion(project) {
+  const app = project.app;
+  if (app.scope === 'global') return { version: null, file: null, reason: null };
+  const row = project.records.find(record => record.table === 'sys_app' && record.sys_id === app.sys_id);
+  if (!row) return { version: null, file: null, reason: 'the project has no sys_app record for the app' };
+  // The reader refuses an app row without a version.
+  return { version: String(row.fields.version).trim(), file: row.file, reason: null };
 }
 
 /**
