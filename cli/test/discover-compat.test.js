@@ -34,13 +34,13 @@ it('a discover extension wins and its failure never falls back', () => {
     } else {
       fs.writeFileSync(path.join(home, 'jsn-discover'), `#!${process.execPath}\nimport ${JSON.stringify(pathToFileURL(script).href)};\n`, { mode: 0o755 });
     }
-    const result = spawnSync(process.execPath, [fileURLToPath(bin), 'discover', 'some words', '--json'], {
+    const result = spawnSync(process.execPath, [fileURLToPath(bin), 'discover', 'incidents', '--json'], {
       encoding: 'utf8',
       env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home, PATH: home,
         JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
     });
     assert.equal(result.status, 42, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), ['some words', '--json']);
+    assert.deepEqual(JSON.parse(result.stdout), ['incidents', '--json']);
     assert.doesNotMatch(result.stderr, /deprecated/);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
