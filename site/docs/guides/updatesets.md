@@ -39,6 +39,8 @@ jsn -p test updatesets preview "My Feature" --yes
 jsn -p test updatesets commit "My Feature" --yes
 ```
 
+`export` adds a `note` when the set is still In progress, since changes captured after the export are not in the file, and when it is still your current update set; on plain stdout the note goes to stderr so the XML stays clean. When `complete` closes the selected set it adds one saying where the selection is now (an instance can move it to the scope's Default, where later changes are captured) and to run the `switch_back` command `create` or `set` gave.
+
 You can also retrieve from a configured remote update source (`jsn updatesets retrieve`) or move individual `sys_update_xml` entries between sets (`jsn updatesets move`).
 
 ## Cross-instance update-set diff
