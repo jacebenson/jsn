@@ -157,6 +157,26 @@ test('lookahead reports more changes without claiming a total, and long values a
   assert.match(human, /--json returns them whole/);
 });
 
+test('a record update sets track names its versions and how to revert one; a data record does not', async () => {
+  const name = `contract_sla_${SYS_ID}`;
+  const record = { sys_id: { value: SYS_ID, display_value: SYS_ID }, sys_class_name: { value: 'contract_sla', display_value: 'SLA Definition' }, sys_update_name: { value: name, display_value: name } };
+  const rows = [audit(2, { tablename: 'contract_sla', fieldname: 'start_condition', oldvalue: 'priority=1^EQ', newvalue: 'priority=1^subcategory=vpn^EQ' })];
+  const { sdk } = fixture({ record, rows });
+  const asked = [];
+  const list = sdk.list;
+  sdk.list = (table, params) => { asked.push(params.get('sysparm_fields')); return list(table, params); };
+  const data = await recordHistory(sdk, { table: 'contract_sla', identifier: SYS_ID });
+  assert.deepEqual(asked, ['sys_id,sys_class_name,sys_update_name'], 'the update name comes with the one record read');
+  assert.deepEqual(data.record, { sys_id: SYS_ID, table: 'contract_sla', found: true, update_name: name });
+  const note = `To put back an earlier version of this record, list its versions with jsn records versions contract_sla ${SYS_ID}, then revert to one with jsn records revert contract_sla ${SYS_ID} --version <version>.`;
+  assert.deepEqual(data.notes, [note]);
+  assert.ok(formatHistory(data).endsWith(note));
+  // An incident has no update name, so it gets no note.
+  const incident = await recordHistory(fixture({ rows: [audit(2)] }).sdk, { table: 'incident', identifier: SYS_ID });
+  assert.deepEqual(incident.notes, []);
+  assert.equal('update_name' in incident.record, false);
+});
+
 test('real CLI reads only with GETs on a read-only profile, renders human and JSON output, and rejects bad input before transport', async () => {
   const calls = [];
   let { sdk } = fixture({ rows: [audit(2), audit(1, { fieldname: 'state', oldvalue: '1', newvalue: '2' })] });
