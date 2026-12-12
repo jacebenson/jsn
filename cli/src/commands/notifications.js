@@ -235,7 +235,7 @@ function buildWhy(wrap) {
       });
       const recordId = unwrapSysId(recordRef);
       const user = await resolveRecord(app.sdk, {
-        table: 'sys_user', identifier: argv.user, matchField: argv.userField || 'user_name',
+        table: 'sys_user', identifier: argv.user, matchField: argv.userField || 'user_name', fieldOption: '--user-field <user_name|email|sys_id>',
         fields: ['sys_id', 'user_name', 'name', 'email', 'active', 'notification'], displayValue: 'all', resource: 'user',
       });
       const userId = unwrapSysId(user);
@@ -579,7 +579,7 @@ async function planCreate(app, argv) {
       fields: ['event_name', 'table'], displayValue: 'false', resource: 'registered event', partial: false });
     if (!inHierarchy(raw(event.table))) throw errUsage(`Event ${argv.event} is registered on ${raw(event.table)}, not ${table}.`);
   }
-  const lookup = (target, matchField, resource) => identifier => resolveRecord(app.sdk, { table: target, identifier, matchField,
+  const lookup = (target, matchField, resource) => identifier => resolveRecord(app.sdk, { table: target, identifier, matchField, fieldOption: null,
     fields: [matchField, ...(target === 'sysevent_email_template' ? ['collection'] : [])], displayValue: 'false', resource, partial: false });
   const userIds = [], groupIds = [];
   for (const user of users) userIds.push(unwrapSysId(await lookup('sys_user', 'user_name', 'user')(user)));
@@ -679,7 +679,7 @@ function buildPreview(wrap) {
       let userId = '';
       if (argv.user) {
         const user = await resolveRecord(app.sdk, {
-          table: 'sys_user', identifier: argv.user, matchField: 'user_name', fields: ['sys_id'], displayValue: 'false', resource: 'user',
+          table: 'sys_user', identifier: argv.user, matchField: 'user_name', fieldOption: null, fields: ['sys_id'], displayValue: 'false', resource: 'user',
         });
         userId = unwrapSysId(user);
       }

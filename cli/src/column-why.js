@@ -231,7 +231,7 @@ export async function columnWhy(sdk, { column, table: tableOption, field: fieldO
 
   let userEvidence = null;
   if (user) {
-    const userRecord = await resolveRecord(sdk, { table: 'sys_user', identifier: user, matchField: 'user_name', resource: 'User', fields: ['sys_id', 'user_name', 'name'] });
+    const userRecord = await resolveRecord(sdk, { table: 'sys_user', identifier: user, matchField: 'user_name', fieldOption: null, resource: 'User', fields: ['sys_id', 'user_name', 'name'] });
     userEvidence = {
       sys_id: unwrapSysId(userRecord),
       user_name: getStringField(userRecord, 'user_name') || undefined,

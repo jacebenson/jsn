@@ -8,7 +8,7 @@
 // This module is the single deep seam; commands shrink to
 // resolve → mutate → report.
 
-import { assertSafeExactMatch, isHexString } from './helpers.js';
+import { assertSafeExactMatch, isHexString, quoteShellArg } from './helpers.js';
 import { errNotFound, errUsage, AppError, CodeAmbiguous } from './errors.js';
 
 /**
@@ -33,9 +33,10 @@ export function unwrapSysId(record) {
  * Exact lookups precede partial sys_id lookup. Configured human identifiers keep
  * their legacy precedence; identifierField explicitly disambiguates collisions.
  * Each query requests at most two rows so no operation silently picks a match.
+ * fieldOption is the flag the command offers to pick matchField, named in hints; null when it has none.
  */
 export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_id', identifierField,
-  resource, fields, displayValue = 'all', partial = true }) {
+  resource, fields, displayValue = 'all', partial = true, fieldOption = '--identifier-field <field>' }) {
   assertSafeExactMatch(identifier);
   if (typeof identifier !== 'string' || !identifier.trim()) throw errUsage('An identifier is required.');
   for (const value of [table, identifierField || matchField]) {
@@ -56,7 +57,7 @@ export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_
     attempts.push(resolution);
     if (records.length > 1) {
       const error = new AppError(CodeAmbiguous, `Multiple ${resource || 'records'} found matching ${mode} ${field}: ${identifier}`,
-        `Use ${partial ? 'a longer/full' : 'the full'} sys_id or select the exact human field with --identifier-field <field>.`);
+        `Use ${partial ? 'a longer/full' : 'the full'} sys_id${fieldOption ? ` or select the exact human field with ${fieldOption}` : ''}.`);
       error.resolution = { ...resolution, attempts };
       throw error;
     }
@@ -76,7 +77,10 @@ export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_
     if (record) return record;
   }
   const error = errNotFound(resource || matchField, identifier);
-  error.hint = `No accessible record matched. Check the table/ACLs, supply a full${partial ? ' or longer' : ''} sys_id, or use --identifier-field <field> for an exact human identifier.`;
+  const sysId = `a full${partial ? ' or longer' : ''} sys_id`;
+  error.hint = fieldOption ? `No accessible record matched. Check the table/ACLs, supply ${sysId}, or use ${fieldOption} for an exact human identifier.`
+    : `No accessible record matched. Check the table/ACLs, or supply the exact ${matchField} or ${sysId}.`;
+  if (table === 'sys_user' && (identifierField || matchField) === 'user_name' && !isSysId(identifier)) error.hint += ` To find a user_name from a full name, run: jsn users list --query ${quoteShellArg(`nameLIKE${identifier}`)}`;
   error.resolution = { ...attempts.at(-1), attempts };
   throw error;
 }
