@@ -64,7 +64,7 @@ jsn records update --table sys_script_include --sys-id 0123456789abcdef012345678
 jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --force
 ```
 
-Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules).
+Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules). That import needs a UI session from a Basic profile with a password or an OAuth profile. A browser-session (gck) or token profile has no password, so jsn refuses before any sign-in and `--yes` does not bypass it; use the instance's Import XML manually instead. Only failed password logins count toward `glide.user.max_unlock_attempts` and can lock the account; this refusal spends no attempt.
 
 `records create` and `update` warn on stderr when a field sent was not stored (`--strict` exits non-zero). Ticket, `users`, `groups create` and table family create and update print the same per-field warning, except families with their own write path, such as `catalogscripts` and the guided `cataloguipolicies create`. Work notes and comments are not compared, since they read back as the whole journal, and neither are `sys_` fields such as `sys_scope`.
 
