@@ -760,16 +760,37 @@ selection because it submits runtime business requests, not metadata changes.
 A preview only reads and never posts; unknown submission outcomes never cause
 automatic replay. Inputs are catalog variables, not arbitrary fields on an RITM
 or request header. Item inspection is one command — `catalogitems show`, with
-`describe`/`inputs` as aliases — that reads the definition and the catalog API
-and reports which one answered (`variables_source`). Questions are
-`{name, label, type, friendly_type, mandatory, instance_supplied}` plus
-required names; layout entries (containers, labels, HTML and rich text blocks,
-breaks, UI macros) are not questions and are omitted. "Requested
-for" is instance-supplied — the API marks it mandatory, the instance fills it
-from the session, and `--requested-for` overrides it — so it is reported
-separately and never blocks an order. `order` refuses a locally provable missing
-mandatory answer before the confirmation boundary and reports unknown names
-without blocking. `order_now` answers with the request (REQ); the requested item
+`describe`/`inputs` as aliases — that resolves the item through the requester
+catalog API first (by full sys_id, or by exact name through a bounded catalog
+search of up to 100 matches) and reports which source answered
+(`variables_source`). A search that fills the bound reports that it may be
+truncated and asks for the full sys_id instead of claiming the item is not
+requestable. A name that the catalog API cannot serve falls back to the
+definition resolver for an admin/definition view. A 401/403 from the catalog API
+is reported and is never bypassed through the Table API. When the catalog API
+answers, it may also make one projected `sc_cat_item` read for definition-only
+fields (`flow`, `workflow`, `delivery_plan`/`execution_plan`); a denial leaves
+`definition_fields_read` false and never blocks the requester view. Provider
+category objects are read by their `title` (not stringified as
+`[object Object]`), and an absent `active` value stays `null` instead of being
+invented. Questions keep their provider metadata — `{name, label, type,
+friendly_type, mandatory, instance_supplied, active, read_only, order,
+default_value, display_value, id, help_text, max_length, reference,
+reference_qualifier, attributes, choices, group}` — plus required names and
+`variable_tree`, which preserves container/variable-set nesting. A choice
+reports its submitted `value` separately from its display `label`, so a caller
+can answer with `128` while the requester sees `128 GB`. Layout entries
+(containers, labels, HTML and rich text blocks, breaks, UI macros) are not
+questions and are omitted from `variables`, but their children are still
+walked, including children of an inactive container. If the catalog API returns
+an item without a variable list, the definition fallback is tried; if that is
+also denied, `variables_reported` is false and both errors are reported rather
+than presenting an empty question list as fact. "Requested for" is
+instance-supplied — the API marks it mandatory, the instance fills it from the
+session, and `--requested-for` overrides it — so it is reported separately and
+never blocks an order. `order` refuses a locally provable missing mandatory
+answer before the confirmation boundary and reports unknown names without
+blocking. `order_now` answers with the request (REQ); the requested item
 (RITM) identity is a follow-up read whose failure still reports the placed order
 and never triggers a resubmission. `catalogitems variables` is the definition view
 for building items: it joins `item_option_new`, `io_set_item` and
@@ -795,9 +816,13 @@ administrator session is not evidence of an end-user view.
 ## Catalog item enrichment
 
 `src/commands/catalog/enrich.js`. `enrichCatalogItem({ sdk, instanceUrl,
-sysID })` → an enriched catalog item: variables fetched and grouped by variable
-set, flow/workflow/delivery-plan names resolved. Pure async data-shaping —
-no yargs, no output formatting. `catalog.js` keeps wiring, create/submit, list.
+sysID, item?, apiItem? })` → an enriched catalog item: questions from the
+requester catalog API (or the definition fallback), container nesting,
+choice/default metadata, and flow/workflow/delivery-plan names from a definition
+row. `resolveCatalogItemForShow` is the requester-first identifier resolver used
+by `show`/`describe`/`inputs`; `catalog-order.js` reads the same catalog API
+payload and `shapeVariables` output. Pure async data-shaping — no yargs, no
+output formatting. `catalog.js` keeps wiring, create/submit, list.
 
 ## Knowledge search
 

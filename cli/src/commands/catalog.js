@@ -1,9 +1,9 @@
 import { getStringField, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList, buildRerunCommand } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { catalogOrderCommands } from './catalog-order.js';
-import { resolveSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { errUsage, errNotFoundHint } from '../errors.js';
-import { enrichCatalogItem, buildCatalogFormatted } from './catalog/enrich.js';
+import { enrichCatalogItem, buildCatalogFormatted, resolveCatalogItemForShow } from './catalog/enrich.js';
 import { readCatalogVariables, formatCatalogVariables, addCatalogVariable, formatCatalogVariableAdd } from '../catalog-variables.js';
 
 export function catalogCmd(wrap) {
@@ -150,11 +150,9 @@ export function catalogCmd(wrap) {
           describe: 'Show a catalog item, its questions and required answers',
           handler: wrap(async (argv, app) => {
             app.requireInstance();
-            // No field projection: this readable row is also the full definition.
-            const item = await resolveRecord(app.sdk, { table: 'sc_cat_item', identifier: argv.id, matchField: 'name', resource: 'Catalog item' });
-            const id = unwrapSysId(item);
-            if (!id) throw errUsage('The matched record has no readable sys_id; check field ACLs before retrying.');
-            await showItem(app, id, item);
+            // Requester first: the catalog API is what the account can order.
+            // A definition read is only the admin fallback inside the resolver.
+            await showItem(app, argv.id);
           }),
         })
         .command({
@@ -210,12 +208,15 @@ export function catalogCmd(wrap) {
   };
 }
 
-async function showItem(app, sysID, item) {
+async function showItem(app, identifier) {
+  const { sysID, item, apiItem, apiError } = await resolveCatalogItemForShow(app.sdk, identifier);
   const { data, variables, totalVars, source } = await enrichCatalogItem({
     sdk: app.sdk,
     instanceUrl: app.getEffectiveInstance(),
     sysID,
     item,
+    apiItem,
+    apiError,
   });
 
   // Styled-mode rendering (non-enumerable so JSON output stays clean)
@@ -225,8 +226,11 @@ async function showItem(app, sysID, item) {
     configurable: true,
   });
 
+  const provenance = source === 'catalog_api' ? 'the catalog API' : 'item_option_new';
   app.ok(data, {
-    summary: `${data.name} — ${totalVars} question(s) from ${source === 'catalog_api' ? 'the catalog API' : 'item_option_new'}`,
+    summary: data.variables_reported
+      ? `${data.name} — ${totalVars} question(s) from ${provenance}`
+      : `${data.name} — questions unavailable; no readable question list was returned`,
     breadcrumbs: [
       { action: 'list', cmd: 'jsn catalogitems list', description: 'Back to all catalog items' },
       ...(totalVars ? [{ action: 'order', cmd: `jsn catalogitems order ${sysID} --dry-run`, description: 'Preview an order without submitting' }] : []),

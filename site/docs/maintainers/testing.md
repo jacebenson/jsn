@@ -545,6 +545,53 @@ Omitting
 `--version` tests the current checkout; exact npm versions verify registry integrity
 and candidate identity separately from the pinned producer provenance.
 
+### Requester catalog end-to-end
+
+The #1044 requester scenario is a separate opt-in harness so the pinned
+historical producer is never rewritten. It drives the candidate CLI with the
+requester (a separately authenticated profile, or an actor through a coordinator
+profile's isolated `--impersonate` session), inspects the item, previews,
+submits exactly once, and uses a privileged read-only verifier for role evidence
+and persisted answers:
+
+```sh
+JSN_ACCEPTANCE_REQUESTER_PROFILE=requester \
+JSN_ACCEPTANCE_VERIFIER_PROFILE=verifier \
+JSN_ACCEPTANCE_REQUESTER_ITEM='Standard Laptop' \
+JSN_ACCEPTANCE_REQUESTER_VARIABLES_FILE=/path/to/answers.json \
+JSN_ACCEPTANCE_REQUESTER_ALLOW_WRITES=1 \
+node .github/scripts/acceptance/requester-catalog.mjs
+```
+
+With an admin coordinator profile, set
+`JSN_ACCEPTANCE_REQUESTER_ACTOR=abel.tuter`; inspect/preview/order add
+`--impersonate abel.tuter`. Submission and the fixed read-only identity REST
+GET also add `--impersonate-writes`, because jsn guards raw REST as a mutation
+surface regardless of HTTP method; item inspection and preview do not.
+The harness reads the effective current user over REST before any write and
+blocks if it is not the actor. The separately authenticated profile path needs
+no actor and keeps the requester profile for ordering.
+
+The verifier profile is used only for the role evidence and persisted-answer
+readbacks; it is never used to inspect, preview or order. If it differs from the
+requester/coordinator profile, local profile metadata must bind both to the same
+instance origin. The verifier must itself have an `admin` membership row in
+`sys_user_has_role` (read as evidence it can attest the target's complete role
+list); the ordering identity's role list must be complete and must not contain
+`admin`. Unknown or ACL-filtered role evidence blocks; a username alone never
+proves non-admin.
+
+The answer file is a JSON object keyed by catalog variable name. `--requested-for`
+is only passed when `JSN_ACCEPTANCE_REQUESTER_FOR` is set; otherwise the harness
+reads the effective session user and verifies the RITM points at that user. A
+preview-only run (without `ALLOW_WRITES=1`) exits blocked, never passed. The
+journal is written before the POST. Only a confirmed submission or a definitive
+4xx rejection (no order identity) clears an attempt; timeout, malformed/unknown
+responses and post-submit verification failures stay pending so a second run is
+blocked instead of duplicating the order. The harness does not delete records:
+the result always retains the exact request/RITM IDs for operator follow-up. The
+offline contract suite is `node --test .github/tests/requester-catalog.test.js`.
+
 ```sh
 ./.github/scripts/test-instance.sh --profile vendor-1 --plan
 ./.github/scripts/test-instance.sh --profile vendor-1 --readonly --dry-run
