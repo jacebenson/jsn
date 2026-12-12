@@ -18,23 +18,24 @@ const REFERENCES = new Set(['assigned_to', 'manager']);
 const JOURNALS = new Set(['work_notes', 'comments']);
 
 // A fake instance that answers writes the way the Table API does: 200 and the stored record, with an unknown
-// field dropped, a state that is neither a choice value nor its label kept as it was, a reference name that
-// matches no user stored empty, and a journal entry kept apart and read back with an empty raw value.
+// field dropped, a state that is neither a choice value nor its label kept as it was, a reference resolved from
+// a sys_id, name or user name, one that matches no user left as it was, and a journal entry kept apart and read
+// back with an empty raw value.
 function instance() {
   const db = {
-    incident: [{ sys_id: INC, number: 'INC0010001', state: '2', assigned_to: '', short_description: 'Printer', work_notes: '', comments: '' }],
-    sys_user: [{ sys_id: ABEL, user_name: 'abel.tuter', name: 'Abel Tuter', manager: '' }, { sys_id: BETH, user_name: 'beth.anglin', name: 'Beth Anglin', manager: '' }],
+    incident: [{ sys_id: INC, number: 'INC0010001', state: '2', assigned_to: ABEL, short_description: 'Printer', work_notes: '', comments: '' }],
+    sys_user: [{ sys_id: ABEL, user_name: 'abel.tuter', name: 'Abel Tuter', manager: '', sys_created_by: 'admin' }, { sys_id: BETH, user_name: 'beth.anglin', name: 'Beth Anglin', manager: '', sys_created_by: 'admin' }],
     sys_user_group: [],
   };
   const defaults = { incident: { state: '1', assigned_to: '', short_description: '', work_notes: '', comments: '' }, sys_user: { user_name: '', name: '', manager: '' }, sys_user_group: { name: '', manager: '' } };
-  const journal = [], calls = [];
+  const journal = [], calls = [], deny = new Set();
   const display = (field, value) => field === 'state' ? STATES[value] ?? value : REFERENCES.has(field) ? db.sys_user.find(user => user.sys_id === value)?.name ?? '' : value;
   const store = (row, sent) => {
     for (const [field, value] of Object.entries(sent)) {
       if (JOURNALS.has(field)) { journal.push(value); continue; }
       if (!Object.hasOwn(row, field)) continue;
       if (field === 'state') { const code = /^\d+$/.test(value) ? value : Object.keys(STATES).find(key => STATES[key] === value); if (code) row.state = code; continue; }
-      if (REFERENCES.has(field)) { row[field] = db.sys_user.find(user => user.sys_id === value || user.name === value)?.sys_id ?? ''; continue; }
+      if (REFERENCES.has(field)) { row[field] = db.sys_user.find(user => [user.sys_id, user.name, user.user_name].includes(value))?.sys_id ?? row[field]; continue; }
       row[field] = value;
     }
     return row;
@@ -56,7 +57,8 @@ function instance() {
       if (!m) return send([]);
       const [, table, id] = m;
       const fields = url.searchParams.get('sysparm_fields');
-      calls.push({ method: req.method, table, ...(fields ? { fields } : {}) });
+      calls.push({ method: req.method, table, ...(fields ? { fields } : {}), ...(req.method === 'GET' && table === 'sys_user' ? { query: url.searchParams.get('sysparm_query'), limit: url.searchParams.get('sysparm_limit') } : {}) });
+      if (req.method === 'GET' && deny.has(table)) { res.statusCode = 403; res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ error: { message: 'Operation Failed', detail: 'ACL Exception Read Failed' }, status: 'failure' })); }
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
       if (req.method === 'POST') {
         const row = store({ sys_id: String(db[table].length + 2).repeat(32).slice(0, 32), ...(table === 'incident' ? { number: 'INC0010002' } : {}), ...defaults[table] }, body);
@@ -64,14 +66,15 @@ function instance() {
         return send(row);
       }
       if (req.method === 'PUT' || req.method === 'PATCH') return send(store(db[table].find(row => row.sys_id === id), body));
-      const all = url.searchParams.get('sysparm_display_value') === 'all';
+      const all = url.searchParams.get('sysparm_display_value') === 'all', links = url.searchParams.get('sysparm_exclude_reference_link') !== 'true';
+      const link = (field, value) => links && REFERENCES.has(field) && value ? { link: `http://${req.headers.host}/api/now/table/sys_user/${value}` } : {};
       const rows = db[table].filter(row => (!id || row.sys_id === id) && matches(row, url.searchParams.get('sysparm_query')))
         .map(row => Object.fromEntries(Object.entries(row).filter(([field]) => !fields || fields.split(',').includes(field))
-          .map(([field, value]) => [field, all ? { value: JOURNALS.has(field) ? '' : value, display_value: JOURNALS.has(field) ? journal.map(note => `2026-12-06 10:00:00 - Fixture (Work notes)\n${note}\n\n`).join('') : display(field, value) } : value])));
+          .map(([field, value]) => [field, all ? { value: JOURNALS.has(field) ? '' : value, display_value: JOURNALS.has(field) ? journal.map(note => `2026-12-06 10:00:00 - Fixture (Work notes)\n${note}\n\n`).join('') : display(field, value), ...link(field, value) } : value])));
       return send(id ? rows[0] : rows);
     });
   });
-  return { server, db, journal, calls };
+  return { server, db, journal, calls, deny };
 }
 
 async function withCli(test) {
@@ -163,6 +166,25 @@ describe('ticket, user and group writes check what the instance stored', () => {
     const named = await run(['groups', 'create', '--name', 'Facilities', '--manager', 'Beth Anglin']);
     assert.equal(named.stderr, '');
     assert.equal(fake.db.sys_user_group.at(-1).manager, BETH);
+  }));
+});
+
+describe('a reference the instance resolved is not reported as dropped', () => {
+  it('a user name resolved to its sys_id passes with one read of that user; a name the instance did not take still warns', () => withCli(async (run, fake) => {
+    const created = await run(['records', 'create', '--table', 'incident', '-f', 'assigned_to=beth.anglin']);
+    assert.equal(created.stderr, '');
+    assert.equal(created.code, 0);
+    assert.equal(fake.db.incident.at(-1).assigned_to, BETH);
+    assert.deepEqual(created.calls.map(call => [call.method, call.table, call.fields ?? call.query, call.limit]), [['POST', 'incident', undefined, undefined], ['GET', 'incident', 'sys_id,assigned_to', undefined], ['GET', 'sys_user', `sys_id=${BETH}`, '1']]);
+    // Abel was created by admin, so admin appears on his record, but only in a system column.
+    const kept = await run(['records', 'update', '--table', 'incident', '--sys-id', INC, '-f', 'assigned_to=admin']);
+    assert.ok(kept.stderr.endsWith(notPersisted('incident', INC, 'update', [['assigned_to', 'admin', ABEL]])), kept.stderr);
+    assert.equal(kept.calls.filter(call => call.method !== 'GET').length, 1);
+    assert.equal(kept.calls.filter(call => call.table === 'sys_user').length, 1);
+    fake.deny.add('sys_user');
+    const denied = await run(['records', 'create', '--table', 'incident', '-f', 'assigned_to=beth.anglin']);
+    assert.ok(denied.stderr.endsWith(notPersisted('incident', fake.db.incident.at(-1).sys_id, 'create', [['assigned_to', 'beth.anglin', BETH]])), denied.stderr);
+    assert.equal(denied.calls.filter(call => call.method !== 'GET').length, 1);
   }));
 });
 
