@@ -1257,6 +1257,10 @@ export function appCmd(wrap) {
               + `  uploaded ${report.bytes} bytes (${report.entries} entries), `
               + `tracker ${report.tracker.label}${report.tracker.percent_complete ? ` (${report.tracker.percent_complete}%)` : ''}\n`
               + `  records verified ${report.records.verified}/${report.records.total}\n`
+              + (Array.isArray(report.matched_by_key) && report.matched_by_key.length
+                ? `  rows the platform made under its own sys_id (${report.matched_by_key.length}):\n`
+                  + report.matched_by_key.map(line => `    ${line}`).join('\n') + '\n'
+                : '')
               + `  ${formatSchemaCheck(report.schema)}\n`
               + deleteSummaryLines(report.deletes, project)
               + (unverified.length

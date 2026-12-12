@@ -93,6 +93,8 @@ When `backend: package`, `jsn app build` writes `<scope>-<version>.zip` matching
 
 Rows on tables that do not extend `sys_metadata` are automatically wrapped as `sys_metadata_link` snapshots so both installs and upgrades apply them.
 
+After the install, `jsn app deploy` reads every record back by sys_id and fails on any difference. Two rows of a new table are the exception to the sys_id: the platform writes the table's own row (`sys_db_object`) and each column's label row (`sys_documentation`) itself, under sys_ids of its own. The deploy finds the table row by its name and a label row by table, element and language, still compares every other field, scope included, and lists each under "rows the platform made".
+
 ### Built update set (`.xml`)
 
 When `backend: update-set`, `jsn app build` writes one retrieved update set for `jsn updatesets import`. The app's version ships only in the app's own row in `records/sys_app/`, which `jsn app convert` keeps from the SDK build (the SDK takes the version from `package.json`). Committing a set writes every field of that row, so it ships whole, must name a version, and must match `app.js` on name, scope and version. Convert leaves out a row with no version. A project without that record ships no version: the installed app keeps the one it has, and the build prints a warning. The package backend writes the app row from `app.js` and refuses a `records/sys_app` record.

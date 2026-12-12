@@ -63,6 +63,8 @@ const DICTIONARY = {
   // it packages, children included.
   sys_ui_policy: { short_description: 'string', table: 'string', active: 'boolean' },
   sys_ui_policy_action: { field: 'string', ui_policy: 'reference', visible: 'boolean' },
+  sys_documentation: { name: 'string', element: 'string', label: 'string', plural: 'string', language: 'string' },
+  sys_db_object: { name: 'string', label: 'string', access: 'string' },
 };
 
 function projectFor(t, overrides = {}) {
@@ -147,6 +149,8 @@ function fakeTransport({
       if (!('sys_app' in instance)) return [];
       return [instance.sys_app];
     }
+    // A read by a row's natural key (a table or label row the platform made itself).
+    if (instance.byQuery && `${table}?${query}` in instance.byQuery) return instance.byQuery[`${table}?${query}`];
     const match = query.match(/^sys_id=([0-9a-f]{32})$/);
     const found = instance.records?.[`${table}/${match?.[1]}`];
     return found ? [found] : [];
@@ -1663,4 +1667,168 @@ test('a grouped child field missing from the dictionary is refused before upload
   });
   assert.equal(transport.calls.some(call => call.method === 'POST'), false,
     'a refused field check never reaches the upload processor');
+});
+
+// ── a label row the platform made itself ────────────────────────────────
+
+const LABEL_ID = 'c'.repeat(32);
+const PLATFORM_LABEL_ID = 'a07824aec3819f9068353eec05013104';
+const LABEL_KEY = 'name=x_1_demo_loan^element=return_due^language=en';
+
+function projectWithLabel(t) {
+  return projectFor(t, {
+    records: {
+      'sys_documentation/return_due': {
+        sys_id: LABEL_ID,
+        table: 'sys_documentation',
+        fields: { name: 'x_1_demo_loan', element: 'return_due', label: 'Return due', plural: 'Return dues', language: 'en' },
+      },
+    },
+  });
+}
+
+/** The install as the platform leaves it: the label row under its own sys_id. */
+function relabelledInstance(project, rows) {
+  const instance = installedInstance(project);
+  const packaged = instance.records[`sys_documentation/${LABEL_ID}`];
+  delete instance.records[`sys_documentation/${LABEL_ID}`];
+  instance.byQuery = { [`sys_documentation?${LABEL_KEY}`]: rows(packaged) };
+  return instance;
+}
+
+test('a label row the platform made under its own sys_id verifies by its table, element and language', async t => {
+  const project = projectWithLabel(t);
+  const transport = fakeTransport({
+    instance: relabelledInstance(project, row => [{ ...row, sys_id: PLATFORM_LABEL_ID }]),
+  });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.records.verified, report.records.total);
+  assert.deepEqual(report.matched_by_key,
+    [`sys_documentation/${LABEL_ID} is sys_documentation/${PLATFORM_LABEL_ID} (${LABEL_KEY})`]);
+  const reads = transport.calls.filter(call => call.method === 'READ' && call.table === 'sys_documentation');
+  assert.deepEqual(reads.map(call => call.query), [`sys_id=${LABEL_ID}`, LABEL_KEY], 'the sys_id is read first');
+});
+
+test('a label row found by its key still fails on any field the install did not store', async t => {
+  const project = projectWithLabel(t);
+  const transport = fakeTransport({
+    instance: relabelledInstance(project, row => [{ ...row, sys_id: PLATFORM_LABEL_ID, label: 'Due back' }]),
+  });
+  await assert.rejects(deploy(project, transport), error => {
+    assert.match(error.message, /2 of 3 records verified/);
+    assert.match(error.message, new RegExp(`sys_documentation/${LABEL_ID} label: uploaded "Return due", instance has "Due back"`));
+    assert.match(error.message, /jsn never reports a mismatched install as deployed/);
+    return true;
+  });
+});
+
+test('a label row the key finds twice, or not at all, is a failed deploy', async t => {
+  const project = projectWithLabel(t);
+  for (const [rows, count] of [[row => [row, { ...row, sys_id: PLATFORM_LABEL_ID }], 2], [() => [], 0]]) {
+    const transport = fakeTransport({ instance: relabelledInstance(project, rows) });
+    await assert.rejects(deploy(project, transport), error => {
+      assert.match(error.message, new RegExp(`sys_documentation/${LABEL_ID}: expected exactly one record, `
+        + `the instance returned ${count} \\(none by sys_id, ${count} for ${LABEL_KEY.replace(/\^/g, '\\^')}\\)`));
+      return true;
+    });
+  }
+});
+
+test('a plan matches the platform\'s label row as the package\'s, so a redeploy is unchanged and nothing is unmanaged', async t => {
+  const project = projectWithLabel(t);
+  const instance = relabelledInstance(project, row => [{ ...row, sys_id: PLATFORM_LABEL_ID }]);
+  instance.scope = { sys_documentation: [{ sys_id: PLATFORM_LABEL_ID }] };
+  const report = await plan(project, fakeTransport({ instance }));
+
+  assert.deepEqual(report.adds, []);
+  assert.deepEqual(report.changes, []);
+  assert.deepEqual(report.unmanaged, []);
+  assert.deepEqual(report.problems, []);
+});
+
+test('a plan names a label row the key finds twice, or in another scope, as a problem', async t => {
+  const project = projectWithLabel(t);
+  const twice = await plan(project, fakeTransport({
+    instance: relabelledInstance(project, row => [row, { ...row, sys_id: PLATFORM_LABEL_ID }]),
+  }));
+  assert.deepEqual(twice.problems, [`sys_documentation/${LABEL_ID}: the instance holds 2 rows for ${LABEL_KEY}; `
+    + 'the deploy\'s readback requires exactly one']);
+  assert.deepEqual(twice.changes, []);
+
+  const elsewhere = await plan(project, fakeTransport({
+    instance: relabelledInstance(project, row => [{ ...row, sys_id: PLATFORM_LABEL_ID, sys_scope: 'global' }]),
+  }));
+  assert.deepEqual(elsewhere.problems, [`sys_documentation/${LABEL_ID}: the row for ${LABEL_KEY} belongs to scope `
+    + 'global on the instance, so the deploy\'s readback would fail on sys_scope.']);
+});
+
+test('the human summary names a label row the platform made and still claims the exact match', async t => {
+  const project = projectWithLabel(t);
+  const transport = fakeTransport({
+    instance: relabelledInstance(project, row => [{ ...row, sys_id: PLATFORM_LABEL_ID }]),
+  });
+  const app = commandApp(transport);
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
+
+  const summary = reported.opts.summary;
+  assert.match(summary, /rows the platform made under its own sys_id \(1\):/);
+  assert.ok(summary.includes(`    sys_documentation/${LABEL_ID} is sys_documentation/${PLATFORM_LABEL_ID} (${LABEL_KEY})`), summary);
+  assert.match(summary, /The instance holds exactly what was uploaded\./);
+});
+
+// ── a table row the platform made itself ────────────────────────────────
+
+const TABLE_ID = 'e'.repeat(32);
+const PLATFORM_TABLE_ID = '54b165e6c38d9f9068353eec05013185';
+
+function projectWithTable(t) {
+  return projectFor(t, {
+    records: {
+      'sys_db_object/x_1_demo_loan': {
+        sys_id: TABLE_ID,
+        table: 'sys_db_object',
+        fields: { name: 'x_1_demo_loan', label: 'Key loan', access: 'public' },
+      },
+    },
+  });
+}
+
+/** The install as the platform leaves a new table: its row under the platform's own sys_id. */
+function retabledInstance(project, rows) {
+  const instance = installedInstance(project);
+  const packaged = instance.records[`sys_db_object/${TABLE_ID}`];
+  delete instance.records[`sys_db_object/${TABLE_ID}`];
+  instance.byQuery = { 'sys_db_object?name=x_1_demo_loan': rows(packaged) };
+  return instance;
+}
+
+test('a new table\'s row the platform made under its own sys_id verifies by its name', async t => {
+  const project = projectWithTable(t);
+  const transport = fakeTransport({
+    instance: retabledInstance(project, row => [{ ...row, sys_id: PLATFORM_TABLE_ID }]),
+  });
+  const report = await deploy(project, transport);
+
+  assert.equal(report.records.verified, report.records.total);
+  assert.deepEqual(report.matched_by_key,
+    [`sys_db_object/${TABLE_ID} is sys_db_object/${PLATFORM_TABLE_ID} (name=x_1_demo_loan)`]);
+});
+
+test('a table row found by its name still fails on a field, a second row, or another scope', async t => {
+  const project = projectWithTable(t);
+  for (const [rows, expected] of [
+    [row => [{ ...row, sys_id: PLATFORM_TABLE_ID, label: 'Loan' }], `sys_db_object/${TABLE_ID} label: uploaded "Key loan", instance has "Loan"`],
+    [row => [{ ...row, sys_id: PLATFORM_TABLE_ID, sys_scope: 'global' }], `sys_db_object/${TABLE_ID} sys_scope`],
+    [row => [row, { ...row, sys_id: PLATFORM_TABLE_ID }], `sys_db_object/${TABLE_ID}: expected exactly one record, the instance returned 2`],
+  ]) {
+    const transport = fakeTransport({ instance: retabledInstance(project, rows) });
+    await assert.rejects(deploy(project, transport), error => {
+      assert.ok(error.message.includes(expected), error.message);
+      assert.match(error.message, /jsn never reports a mismatched install as deployed/);
+      return true;
+    });
+  }
 });

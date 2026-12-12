@@ -340,6 +340,40 @@ export async function readRow(sdk, table, sysId, fieldNames) {
   return { rows, present };
 }
 
+// Two rows of a new table never keep the sys_id the package carried: the platform
+// writes the table's own row (sys_db_object) and each column's label row
+// (sys_documentation) itself, under sys_ids of its own, when the dictionary rows
+// are inserted. Each is still the one row for its natural key: read by that key,
+// it must be exactly one row, and every field is compared as usual.
+const KEY_VALUE = /^[A-Za-z0-9_$.-]*$/;
+export function naturalKeyQuery(record) {
+  const { name = '', element = '', language = 'en' } = record.fields ?? {};
+  if (!name || ![name, element, language].every(value => KEY_VALUE.test(String(value)))) return null;
+  if (record.table === 'sys_db_object') return `name=${name}`;
+  if (record.table !== 'sys_documentation') return null;
+  return `name=${name}^${element ? `element=${element}` : 'elementISEMPTY'}^language=${language}`;
+}
+
+/**
+ * Read the installed row a packaged record became: by sys_id, and for a table or
+ * label row the package's sys_id does not name, by its natural key.
+ * `sysId` is the instance's id for the row; `key` is set when the key found it.
+ */
+export async function readInstalledRow(sdk, record, fieldNames) {
+  const read = await readRow(sdk, record.table, record.sys_id, fieldNames);
+  const key = read.rows.length ? null : naturalKeyQuery(record);
+  if (!key) return { ...read, sysId: record.sys_id, key: null };
+  const found = await sdk.list(record.table, new URLSearchParams({
+    sysparm_query: key,
+    sysparm_fields: fieldNames.join(','),
+    sysparm_limit: '2',
+    sysparm_display_value: 'false',
+  }));
+  const rows = Array.isArray(found) ? found : [];
+  const present = new Set(rows.length ? Object.keys(rows[0]) : []);
+  return { rows, present, sysId: rows.length === 1 ? rawText(rows[0].sys_id) : record.sys_id, key };
+}
+
 /**
  * Fetch one row by sys_id and fail closed on a malformed answer.
  *
@@ -499,12 +533,14 @@ export async function verifyInstall({ sdk, project, before = null }) {
 
   let verified = 0;
   const skipped = [];
+  const matchedByKey = [];
   for (const record of projectRecords(project)) {
     const fields = recordVerificationFields(record, app);
-    const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
+    const read = await readInstalledRow(sdk, record, fields.map(field => field.name));
     const found = read.rows;
     if (found.length !== 1) {
-      mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`);
+      mismatches.push(`${record.table}/${record.sys_id}: expected exactly one record, the instance returned ${found.length}`
+        + (read.key ? ` (none by sys_id, ${found.length} for ${read.key})` : ''));
       continue;
     }
     const differences = [];
@@ -513,6 +549,8 @@ export async function verifyInstall({ sdk, project, before = null }) {
       // not expose at all, is not a disagreement - it is unverifiable and is
       // reported separately.
       if (field.verify === false) continue;
+      // Found by its key, the row carries the platform's sys_id, not the package's.
+      if (read.key && field.name === 'sys_id') continue;
       if (!read.present.has(field.name)) {
         skipped.push(`${record.table}/${record.sys_id} ${field.name}: not a column on this table`);
         continue;
@@ -523,7 +561,10 @@ export async function verifyInstall({ sdk, project, before = null }) {
       if (difference) differences.push(difference);
     }
     if (differences.length) mismatches.push(...differences);
-    else verified += 1;
+    else {
+      verified += 1;
+      if (read.key) matchedByKey.push(`${record.table}/${record.sys_id} is ${record.table}/${read.sysId} (${read.key})`);
+    }
   }
 
   // A delete is proved by the row being gone after the install *and* having
@@ -541,6 +582,7 @@ export async function verifyInstall({ sdk, project, before = null }) {
     deletes_unverified: deleteChecks.unverified,
     mismatches,
     skipped,
+    matched_by_key: matchedByKey,
   };
 }
 
@@ -972,6 +1014,9 @@ export async function deployAppPackage({
     },
     app_verified: verification.app_verified,
     records: { verified: verification.verified, total: verification.total },
+    // Label rows the platform made under its own sys_id, found and compared by
+    // their table, element and language instead.
+    ...(verification.matched_by_key.length ? { matched_by_key: verification.matched_by_key } : {}),
     // What the pre-upload field check covered, and what it could not resolve
     // from the package alone (an external reference is not a failure).
     schema: schemaChecks,

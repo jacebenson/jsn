@@ -27,7 +27,7 @@
 import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
-import { fieldDifference, rawText, readRow } from './app-deploy.js';
+import { fieldDifference, rawText, readInstalledRow, readRow } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -210,13 +210,23 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     }
   }
 
+  // A label row the platform made under its own sys_id is this package's row,
+  // matched by its key exactly as the deploy's readback matches it.
+  const keyed = [];
   for (const record of projectRecords(project)) {
-    const fields = recordVerificationFields(record, app);
-    const read = await readRow(sdk, record.table, record.sys_id, fields.map(field => field.name));
+    const all = recordVerificationFields(record, app);
+    const read = await readInstalledRow(sdk, record, all.map(field => field.name));
+    const fields = read.key ? all.filter(field => field.name !== 'sys_id') : all;
     if (read.rows.length === 0) {
       adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
       continue;
     }
+    if (read.rows.length > 1) {
+      problems.push(`${record.table}/${record.sys_id}: the instance holds ${read.rows.length} rows for ${read.key}; `
+        + 'the deploy\'s readback requires exactly one');
+      continue;
+    }
+    if (read.key) keyed.push(`${record.table}/${read.sysId}`);
     const row = read.rows[0];
     // A field the target table does not expose is carried in the payload but
     // cannot be compared, exactly as the deploy's readback reports it: never
@@ -230,15 +240,18 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // routine update: the install would move that record into this scope.
     const storedScope = read.present.has('sys_scope') ? rawText(row.sys_scope) : '';
     if (storedScope && storedScope !== appSysId) {
-      problems.push(`${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
-        + `installing this package would move it into ${app.scope}.`);
+      problems.push(read.key
+        ? `${record.table}/${record.sys_id}: the row for ${read.key} belongs to scope ${storedScope} on the instance, `
+          + `so the deploy's readback would fail on sys_scope.`
+        : `${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
+          + `installing this package would move it into ${app.scope}.`);
     }
     const differences = rowDifferences(fields, row, read.present);
     if (differences.length) changes.push({ table: record.table, sys_id: record.sys_id, file: record.file, fields: differences });
     else unchanged += 1;
   }
 
-  const packaged = new Set(projectRecords(project).map(record => `${record.table}/${record.sys_id}`));
+  const packaged = new Set([...projectRecords(project).map(record => `${record.table}/${record.sys_id}`), ...keyed]);
 
   // Tombstones are checked by identity, never inferred from the scope scan: the
   // scan can be truncated or fail, and a delete derived from it would remove a
