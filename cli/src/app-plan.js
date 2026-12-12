@@ -240,8 +240,11 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     // routine update: the install would move that record into this scope.
     const storedScope = read.present.has('sys_scope') ? rawText(row.sys_scope) : '';
     if (storedScope && storedScope !== appSysId) {
-      problems.push(`${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
-        + `installing this package would move it into ${app.scope}.`);
+      problems.push(read.key
+        ? `${record.table}/${record.sys_id}: the row for ${read.key} belongs to scope ${storedScope} on the instance, `
+          + `so the deploy's readback would fail on sys_scope.`
+        : `${record.table}/${record.sys_id} belongs to scope ${storedScope} on the instance; `
+          + `installing this package would move it into ${app.scope}.`);
     }
     const differences = rowDifferences(fields, row, read.present);
     if (differences.length) changes.push({ table: record.table, sys_id: record.sys_id, file: record.file, fields: differences });

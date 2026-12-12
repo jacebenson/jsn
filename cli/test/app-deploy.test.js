@@ -1667,6 +1667,7 @@ test('a grouped child field missing from the dictionary is refused before upload
   assert.equal(transport.calls.some(call => call.method === 'POST'), false,
     'a refused field check never reaches the upload processor');
 });
+
 // ── a label row the platform made itself ────────────────────────────────
 
 const LABEL_ID = 'c'.repeat(32);
@@ -1743,4 +1744,36 @@ test('a plan matches the platform\'s label row as the package\'s, so a redeploy 
   assert.deepEqual(report.changes, []);
   assert.deepEqual(report.unmanaged, []);
   assert.deepEqual(report.problems, []);
+});
+
+test('a plan names a label row the key finds twice, or in another scope, as a problem', async t => {
+  const project = projectWithLabel(t);
+  const twice = await plan(project, fakeTransport({
+    instance: relabelledInstance(project, row => [row, { ...row, sys_id: PLATFORM_LABEL_ID }]),
+  }));
+  assert.deepEqual(twice.problems, [`sys_documentation/${LABEL_ID}: the instance holds 2 rows for ${LABEL_KEY}; `
+    + 'the deploy\'s readback requires exactly one']);
+  assert.deepEqual(twice.changes, []);
+
+  const elsewhere = await plan(project, fakeTransport({
+    instance: relabelledInstance(project, row => [{ ...row, sys_id: PLATFORM_LABEL_ID, sys_scope: 'global' }]),
+  }));
+  assert.deepEqual(elsewhere.problems, [`sys_documentation/${LABEL_ID}: the row for ${LABEL_KEY} belongs to scope `
+    + 'global on the instance, so the deploy\'s readback would fail on sys_scope.']);
+});
+
+test('the human summary names a label row the platform made and still claims the exact match', async t => {
+  const project = projectWithLabel(t);
+  const transport = fakeTransport({
+    instance: relabelledInstance(project, row => [{ ...row, sys_id: PLATFORM_LABEL_ID }]),
+  });
+  const app = commandApp(transport);
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
+
+  const summary = reported.opts.summary;
+  assert.match(summary, /label rows the platform made under its own sys_id \(1\):/);
+  assert.ok(summary.includes(`    sys_documentation/${LABEL_ID} is sys_documentation/${PLATFORM_LABEL_ID} (${LABEL_KEY})`), summary);
+  assert.match(summary, /The instance holds exactly what was uploaded\./);
 });
