@@ -305,6 +305,62 @@ describe('#795 records get positional and show alias', () => {
   });
 });
 
+describe('records update/delete take the record as a positional; records get takes <table> <record>', () => {
+  function fixture() {
+    const calls = { list: [], update: [], delete: [] };
+    const sdk = {
+      list: async (table, params) => {
+        calls.list.push([table, params.get('sysparm_query')]);
+        return [{ sys_id: SYS_ID, number: 'INC0019591', state: '6' }];
+      },
+      update: async (table, id, body) => { calls.update.push([table, id, body]); return { sys_id: SYS_ID, ...body }; },
+      delete: async (table, id) => { calls.delete.push([table, id]); },
+    };
+    const app = { requireInstance() {}, getEffectiveInstance: () => 'https://example.invalid', sdk, ok() {}, output: { getFormat: () => 'json' }, config: { profiles: {}, activeProfile: null } };
+    const run = (args) => { const cli = yargs(args).strictCommands().strictOptions(); cli.command(recordsCmd(fn => async (argv) => fn(argv, app))); return cli.parse(); };
+    return { calls, run };
+  }
+
+  it('records update <number> --table matches the number exactly, with or without --identifier-field', async () => {
+    for (const extra of [['--identifier-field', 'number'], []]) {
+      const { calls, run } = fixture();
+      await run(['records', 'update', '--table', 'incident', 'INC0019591', '-f', 'state=6', ...extra]);
+      assert.deepEqual(calls.list.find(([table]) => table === 'incident'), ['incident', 'number=INC0019591']);
+      assert.deepEqual(calls.update, [['incident', SYS_ID, { state: '6' }]]);
+    }
+  });
+
+  it('records delete <sys_id> --table deletes that record', async () => {
+    const { calls, run } = fixture();
+    await run(['records', 'delete', SYS_ID, '--table', 'incident', '--force']);
+    assert.deepEqual(calls.list, [['incident', `sys_id=${SYS_ID}`]]);
+    assert.deepEqual(calls.delete, [['incident', SYS_ID]]);
+  });
+
+  it('records get <table> <sys_id> reads that record; --table with one positional still works', async () => {
+    const { calls, run } = fixture();
+    await run(['records', 'show', 'sys_ui_list', SYS_ID]);
+    await run(['records', 'get', 'INC0019591', '--table', 'incident']);
+    await run(['records', 'get', 'sys_ui_list', '--sys-id', SYS_ID]);
+    assert.deepEqual(calls.list, [['sys_ui_list', `sys_id=${SYS_ID}`], ['incident', 'number=INC0019591'], ['sys_ui_list', `sys_id=${SYS_ID}`]]);
+  });
+
+  it('refuses a stray word, a second identifier, an unsafe value or a missing table, and writes nothing', async () => {
+    const { calls, run } = fixture();
+    const refused = [
+      [['records', 'update', 'INC0019591', 'extra', '--table', 'incident', '-f', 'state=6'], /^Unexpected argument: extra\./],
+      [['records', 'update', 'INC0019591', '--table', 'incident', '--sys-id', SYS_ID, '-f', 'state=6'], /^Supply only one of/],
+      [['records', 'delete', 'bad^OR1=1', '--table', 'incident', '--force'], /Unsafe identifier/],
+      [['records', 'delete', '--table', 'incident', '--force'], /^Supply a positional record identifier/],
+      [['records', 'show', 'incident', 'INC0019591', 'extra'], /^Unexpected argument: extra\./],
+      [['records', 'get', 'incident', 'INC0019591', '--table', 'incident'], /^Unexpected argument: INC0019591\./],
+      [['records', 'show', 'INC0019591'], /^Missing required argument: --table/],
+    ];
+    for (const [args, message] of refused) await assert.rejects(() => run(args), err => message.test(err.message), args.join(' '));
+    assert.deepEqual(calls, { list: [], update: [], delete: [] });
+  });
+});
+
 // ─── #796: knowledge 400 when sn_km_api is unavailable ───
 
 describe('#796 knowledge missing sn_km_api error', () => {

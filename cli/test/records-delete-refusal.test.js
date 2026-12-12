@@ -12,7 +12,7 @@ function fixture(rows, { failRead = false } = {}) {
   const commands = [];
   const builder = { command(c) { commands.push(c); return this; } };
   recordsCmd(fn => fn).builder(builder);
-  const handler = commands.find(c => c.command === 'delete').handler;
+  const handler = commands.find(c => c.command === 'delete [record]').handler;
   const reads = [];
   const deletes = [];
   const app = {
