@@ -576,7 +576,7 @@ const deferredFamilies = {
       describe: "Manage UI Forms",
     },
     capabilities: {
-      // Layout rows are sys_metadata and captured through their section or list, so the customization default applies.
+      // Layout rows are sys_metadata, so the customization default applies; set checks the layout reached the update set.
       mutationSubcommands: ["set"],
     },
     module: "./commands/forms.js", exportName: "formsCmd",
@@ -588,7 +588,7 @@ const deferredFamilies = {
       describe: "List views for a table",
     },
     capabilities: {
-      // Layout rows are sys_metadata and captured through their section or list, so the customization default applies.
+      // Layout rows are sys_metadata, so the customization default applies; set checks the layout reached the update set.
       mutationSubcommands: ["set"],
     },
     module: "./commands/lists.js", exportName: "listsCmd",

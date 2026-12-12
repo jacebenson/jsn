@@ -248,7 +248,16 @@ A new section (with its `sys_ui_form` link, and the form itself in a view that
 has none) or list is created when the view has none. The new element rows go in first and the old
 ones are deleted only when every insert landed (a failed insert takes the new
 rows out again), then the layout is read back; anything short of the order
-asked for exits 1.
+asked for exits 1. Last, the layout is captured into the selected update set
+through a `GlideUpdateManager2` background script (the same background-script
+service `jsn eval` uses), because ServiceNow does not capture `sys_ui_list` or
+`sys_ui_section` on a plain Table API write. The script refuses unless the
+session's update set is the selected one, records the layout and its element
+rows there, and never moves a row from another set. jsn then parses the update
+XML and requires the exact parent and the ordered elements, types and positions
+that were written. A capture that cannot run, lands in another set, or does not
+match exits 1. Re-running the same layout is not a failure: verification is the
+parsed XML, not a changed timestamp.
 
 ## Record version history
 

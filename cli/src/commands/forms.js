@@ -112,6 +112,7 @@ export function formsCmd(wrap) {
               'Writes sys_ui_element rows (and sys_ui_section, plus its sys_ui_form_section link, when the section is new). Needs a write-enabled profile and the capture context any customization write needs.',
               'Every field is checked against the dictionary of the table and the tables it extends, and each dot-walk hop must be a reference, before anything is written. Formatters must be active sys_ui_formatter rows for the table, a parent, or global.',
               'The new rows go in first and the old ones are deleted only when every insert landed; the section is read back, and anything short of the order asked for exits 1. Other sections are left alone.',
+              'Then a GlideUpdateManager2 background script captures the section and its elements into the selected update set (ServiceNow\'s form designer is not the only writer that can); it refuses unless the session set is the selected one and never moves a row from another set. jsn parses the update XML and requires the exact section and ordered elements, types and positions; a capture that cannot run, lands elsewhere or differs exits 1. Re-running the same layout still passes.',
               'Example: jsn forms set incident --section Notes --fields "work_notes,.split,comments,activity.xml" --yes',
             ].join('\n')),
           handler: wrap(async (argv, app) => {
@@ -153,6 +154,7 @@ export function formsCmd(wrap) {
               plan, what,
               rerun: ['jsn', 'forms', 'set', table, '--view', argv.view, ...(caption ? ['--section', caption] : []), '--fields', names.join(','), '--yes'],
               show: `jsn forms show ${table} --view "${argv.view}"`,
+              layout: { table: 'sys_ui_section', sys_id: sectionId, elements: rows },
               write: async (created) => {
                 let parent = sectionId;
                 const make = async (target, body) => {
@@ -169,7 +171,8 @@ export function formsCmd(wrap) {
                     await make('sys_ui_form_section', { sys_ui_form: owner, sys_ui_section: parent, position });
                   }
                 }
-                return replaceElements(app.sdk, { table: 'sys_ui_element', parentField: 'sys_ui_section', parentId: parent, old, rows });
+                const result = await replaceElements(app.sdk, { table: 'sys_ui_element', parentField: 'sys_ui_section', parentId: parent, old, rows });
+                return { ...result, parent: { sys_id: parent } };
               },
             });
           }),
