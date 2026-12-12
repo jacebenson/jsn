@@ -103,7 +103,7 @@ export function listsCmd(wrap) {
               'Writes the shared list layout for the table and view: sys_ui_list_element rows, and the sys_ui_list itself when the view has none. Personal lists and related-list layouts are left alone. Needs a write-enabled profile and the capture context any customization write needs.',
               'Every column is checked against the dictionary of the table and the tables it extends, and each dot-walk hop must be a reference, before anything is written.',
               'The new rows go in first and the old ones are deleted only when every insert landed; the list is read back, and anything short of the order asked for exits 1.',
-              'Then a GlideUpdateManager2 background script captures the list and its elements into the selected update set (ServiceNow\'s list designer is not the only writer that can), and the update XML is read back. A capture that cannot run, leaves the row missing or unchanged, or names none of this list\'s columns exits 1, since the list would not move with the set.',
+              'Then a GlideUpdateManager2 background script captures the list and its elements into the selected update set (ServiceNow\'s list designer is not the only writer that can); it refuses unless the session set is the selected one and never moves a row from another set. jsn parses the update XML and requires the exact list and ordered elements and positions; a capture that cannot run, lands elsewhere or differs exits 1. Re-running the same layout still passes.',
               'Example: jsn lists set incident --fields "number,short_description,caller_id.email,state" --yes',
             ].join('\n')),
           handler: wrap(async (argv, app) => {
@@ -125,7 +125,7 @@ export function listsCmd(wrap) {
               plan, what: `${table}'s list`,
               rerun: ['jsn', 'lists', 'set', table, '--view', argv.view, '--fields', names.join(','), '--yes'],
               show: `jsn lists show ${table} --view "${argv.view}"`,
-              layout: { table: 'sys_ui_list', sys_id: listId },
+              layout: { table: 'sys_ui_list', sys_id: listId, elements: rows },
               write: async (created) => {
                 let parent = listId;
                 if (!list) {

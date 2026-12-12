@@ -241,10 +241,13 @@ rows out again), then the layout is read back; anything short of the order
 asked for exits 1. Last, the layout is captured into the selected update set
 through a `GlideUpdateManager2` background script (the same background-script
 service `jsn eval` uses), because ServiceNow does not capture `sys_ui_list` or
-`sys_ui_section` on a plain Table API write. The script records the layout and
-its element rows, moves their `sys_update_xml` rows into the selected set, and
-jsn reads the update XML back to confirm it names every element. A capture that
-cannot run, leaves the row unchanged, or omits an element names it and exits 1.
+`sys_ui_section` on a plain Table API write. The script refuses unless the
+session's update set is the selected one, records the layout and its element
+rows there, and never moves a row from another set. jsn then parses the update
+XML and requires the exact parent and the ordered elements, types and positions
+that were written. A capture that cannot run, lands in another set, or does not
+match exits 1. Re-running the same layout is not a failure: verification is the
+parsed XML, not a changed timestamp.
 
 ## Record version history
 
