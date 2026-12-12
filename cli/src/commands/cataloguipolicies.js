@@ -3,7 +3,7 @@ import { buildRerunCommand } from '../helpers.js';
 import { errUsage } from '../errors.js';
 import { invalidateAfterMutation } from '../query-validate.js';
 import { parseWhen, parseActions, checkPolicyPayload, planPolicyCreate, executePolicyCreate, formatPolicyPlan, policyCreateSummary, showCommand,
-  addPolicyAction, removePolicyAction, formatActionChange, actionChangeSummary } from '../catalog-ui-policy.js';
+  addPolicyAction, removePolicyAction, formatActionChange, actionChangeSummary, itemPolicyList } from '../catalog-ui-policy.js';
 
 // --item or --variable-set turns create into the guided path; without them -f/--data insert as before.
 const guided = argv => ['item', 'variable-set', 'when', 'action'].some(flag => argv[flag] !== undefined);
@@ -87,6 +87,7 @@ const actionCommand = (wrap, action) => ({
 export const cataloguipoliciesCmd = wrap => {
   const command = buildProfileCommand('cataloguipolicies', wrap, {
     ...createHooks,
+    ...itemPolicyList,
     extraSubcommands: [
       { name: 'add-action', description: 'Add an action on one variable, previewed first' },
       { name: 'remove-action', description: 'Remove the action on one variable, previewed first' },
