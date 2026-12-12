@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<record_update table="sys_documentation">
+  <sys_documentation action="INSERT_OR_UPDATE" apply_defaults="true">
+    <sys_id>f8e790c08d4c4b24974a477e5ac5e8c3</sys_id>
+    <sys_scope display_value="x_snc_loans">b1c2d3e4f5a60718293a4b5c6d7e8f90</sys_scope>
+    <sys_update_name>sys_documentation_x_snc_loans_loan_loaned_on_en</sys_update_name>
+    <element>loaned_on</element>
+    <help/>
+    <hint/>
+    <label>Loaned on</label>
+    <language>en</language>
+    <name>x_snc_loans_loan</name>
+    <plural>Loaned ons</plural>
+    <url/>
+    <url_target/>
+  </sys_documentation>
+</record_update>

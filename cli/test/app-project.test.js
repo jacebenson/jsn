@@ -304,6 +304,18 @@ const REJECTIONS = [
     error: new RegExp(`records/sys_script/rule\\.json: duplicate sys_id d{32} \\(already used by app\\.js\\)`),
   },
   {
+    // The app's own row may live in records/sys_app, but a commit writes the
+    // record's values, so it must name the app app.js names.
+    label: 'the app row naming another scope than app.js',
+    spec: { records: { 'sys_app/demo-app': { sys_id: APP_SYS_ID, table: 'sys_app', fields: { name: 'Demo App', scope: 'x_1_other', version: '1.0.0' } } } },
+    error: /records\/sys_app\/demo-app\.json: fields\.scope "x_1_other" differs from app\.scope "x_1_demo" in app\.js/,
+  },
+  {
+    label: 'the app row without a version',
+    spec: { records: { 'sys_app/demo-app': { sys_id: APP_SYS_ID, table: 'sys_app', fields: { name: 'Demo App', scope: 'x_1_demo' } } } },
+    error: /records\/sys_app\/demo-app\.json: fields\.version is required, because a commit writes the whole row/,
+  },
+  {
     label: 'field defined in both fields and code',
     spec: { code: baseCode, records: oneRecord({ fields: { name: 'Rule', script: 'stale copy' } }) },
     error: /records\/sys_script\/rule\.json: field "script" is defined in both fields and code/,
