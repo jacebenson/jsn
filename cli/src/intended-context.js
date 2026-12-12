@@ -3,7 +3,7 @@ import { assertSafeExactMatch, getStringField } from './helpers.js';
 import { errUsageHint } from './errors.js';
 import { readEffectiveApplication, readEffectiveUpdateSet } from './context.js';
 
-const CONTEXT_HINT = 'Supply --expect-scope and --expect-update-set from the task. Select context explicitly with scopes set / updatesets set, then retry. --force never overrides missing or mismatched intent.';
+export const CONTEXT_HINT = 'Supply --expect-scope and --expect-update-set from the task. Select context explicitly with scopes set / updatesets set, then retry. --force never overrides missing or mismatched intent.';
 const GLOBAL_APPLICATION = 'global';
 
 export function contextFailure(message, hint = CONTEXT_HINT) {
