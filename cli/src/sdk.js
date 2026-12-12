@@ -1768,6 +1768,26 @@ export class SDKClient {
     let challenged = false;
     try {
       const creds = await this.authProvider.getCredentials();
+      if (!creds || typeof creds !== 'object') {
+        const error = errAuth('No valid credentials were available to open a UI session.');
+        error.uiSessionRefusal = true;
+        throw error;
+      }
+      // A browser-session or token profile carries no password. Before this
+      // guard, the non-OAuth path posted an empty user_password to the UI login
+      // endpoint, spending real failed-login attempts and risking a lockout.
+      // Refuse before any request; OAuth and Basic-with-password keep their
+      // existing session bootstrap.
+      if (creds.auth_method !== 'oauth' && !creds.password) {
+        const method = creds.auth_method === 'gck' ? 'browser-session (gck)'
+          : creds.auth_method === 'token' ? 'token' : (creds.auth_method || 'selected');
+        const error = errAuthHint(
+          `The ${method} credential has no password, so jsn cannot open the UI session this operation requires.`,
+          'No sign-in was sent, and --yes does not bypass this. Use an OAuth profile (jsn auth login) or a Basic profile with a password, or run the instance\'s Import XML manually. This refusal spends no login attempt, so retrying is safe but will not succeed. Older jsn versions could attempt an empty-password login, which counts toward glide.user.max_unlock_attempts and can lock the account; upgrade before retrying with an old binary.',
+        );
+        error.uiSessionRefusal = true;
+        throw error;
+      }
       if (creds.auth_method === 'oauth') {
         const cookieJar = new Map();
         const login = `${this.baseURL}/angular.do?sysparm_type=get_user`;
@@ -1867,6 +1887,9 @@ export class SDKClient {
       if (this._sessionAuthenticated && cookies && this.sessionUserToken) this._persistSession(creds, cookies);
       return cookies;
     } catch (error) {
+      // A refusal made before any request is the answer; do not turn it into an
+      // empty cookie string that lets a caller fall through to a guest upload.
+      if (error?.uiSessionRefusal) throw error;
       if (challenged || this._mfaRecognized) throw isTerminalAuthError(error) ? error : errMfaRejected();
       return '';
     }

@@ -407,7 +407,7 @@ export function reportNotPersisted(mismatches, { action, strict, writeMode, tabl
     const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
     process.stderr.write(`⚠ ${table}: the Table API does not write ${mismatches.length} of these field(s). `
       + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
-      + `(the write goes through the instance's XML import; no eval).\n`);
+      + `(the write goes through the instance's XML import; no eval). That import needs a UI session from a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass it.\n`);
   }
   if (mismatches.length && strict) {
     throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);

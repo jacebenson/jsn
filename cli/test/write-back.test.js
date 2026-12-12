@@ -102,7 +102,7 @@ async function withCli(test) {
 const fieldLines = lines => lines.map(([field, sent, got]) => `⚠ field "${field}" was not persisted (sent: "${sent}", got: "${got}")\n`).join('');
 // records and table families also offer the XML import; ticket, user and group writes are operational data and do not.
 const notPersisted = (table, id, action, lines) => fieldLines(lines)
-  + `⚠ ${table}: the Table API does not write ${lines.length} of these field(s). ${action === 'create' ? 'Repair this record with' : 'Retry with'}: jsn records update --table ${table} --sys-id ${id} --write-mode metadata (the write goes through the instance's XML import; no eval).\n`;
+  + `⚠ ${table}: the Table API does not write ${lines.length} of these field(s). ${action === 'create' ? 'Repair this record with' : 'Retry with'}: jsn records update --table ${table} --sys-id ${id} --write-mode metadata (the write goes through the instance's XML import; no eval). That import needs a UI session from a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass it.\n`;
 
 describe('ticket, user and group writes check what the instance stored', () => {
   it('a ticket update the instance answers with a dropped and a kept field warns with the lines records update prints', () => withCli(async (run) => {
