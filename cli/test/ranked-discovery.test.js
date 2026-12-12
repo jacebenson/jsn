@@ -59,11 +59,21 @@ test('task phrases and paraphrases find existing readers and explicitly paramete
     assert.equal(result.invocation, 'jsn records inspect <table> <identifier> --json');
     assert.deepEqual(result.required, ['<table>', '<identifier>']);
   }
+  // A fix that puts a record's own earlier version back.
+  for (const query of ['undo a change', 'put back the earlier version', 'revert to an earlier version', 'revert to the previous version', 'go back to the previous version', 'revert a change']) {
+    const result = ranked(cli, query)[0];
+    assert.equal(result.invocation, 'jsn records revert <table> <identifier>', query);
+    assert.match(result.description, /--version, from jsn records versions/);
+  }
+  assert.equal(ranked(cli, 'revert')[0].invocation, 'jsn records revert <table> <identifier>');
+  // Restoring a deleted record stays with undelete.
+  assert.match(ranked(cli, 'restore')[0].invocation, /^jsn records undelete /);
   for (const query of ['inherited business rules', 'parent table business rules', 'business rules from ancestors']) {
     assert.equal(ranked(cli, query)[0].invocation, 'jsn tables behavior <table> --category business_rules --json');
   }
   assert.deepEqual(ranked(cli, 'current update set unicorn'), []);
   assert.deepEqual(ranked(cli, 'write work note unicorn'), []);
+  assert.deepEqual(ranked(cli, 'undo a change unicorn'), []);
   assert.deepEqual(ranked(cli, 'quasar nonexistent capability'), []);
 });
 
