@@ -86,7 +86,7 @@ function selectionFixture(reply) {
 }
 const missingIntent = { _: ['fixture', 'create'] };
 it('a noninteractive write with no intent names the current selection and the exact flags, and reads once and writes nothing', async () => {
-  for (const extra of [{}, { force: true }, { expectScope: 'global' }]) {
+  for (const extra of [{}, { force: true }]) {
     const { app, calls } = selectionFixture(() => [{ name: 'snbench lane 1', state: 'in progress', 'application.scope': 'global' }]);
     await assert.rejects(guardMutationContext(app, { ...missingIntent, ...extra }), error => {
       assert.equal(error.code, 'usage_error');
@@ -99,9 +99,15 @@ it('a noninteractive write with no intent names the current selection and the ex
       { readOnly: true, timeout: 10000 }] }], JSON.stringify(extra));
   }
 });
-it('a selected update set that cannot capture is named without offering flags for it', async () => {
-  const { app } = selectionFixture(() => [{ name: 'Old work', state: 'complete', 'application.scope': 'x_app' }]);
-  await assert.rejects(guardMutationContext(app, missingIntent), { code: 'usage_error', hint: `Current selection: scope x_app, update set "Old work" (complete), which cannot capture a write. ${GENERIC_HINT}` });
+it('the selection is named without flags when it cannot capture, needs approval, or the task gave half its intent', async () => {
+  for (const [row, args, named] of [
+    [{ name: 'Old work', state: 'complete', 'application.scope': 'x_app' }, {}, 'scope x_app, update set "Old work" (complete), which cannot capture a write.'],
+    [{ name: 'Default', state: 'in progress', 'application.scope': 'global' }, {}, 'scope global, update set "Default", which needs approval for each write.'],
+    [{ name: 'Feature', state: 'in progress', 'application.scope': 'global' }, { expectScope: 'x_app' }, 'scope global, update set "Feature".'],
+  ]) {
+    const { app } = selectionFixture(() => [row]);
+    await assert.rejects(guardMutationContext(app, { ...missingIntent, ...args }), { code: 'usage_error', hint: `Current selection: ${named} ${GENERIC_HINT}` });
+  }
 });
 it('when the selection cannot be read the refusal stays as before', async () => {
   for (const reply of [() => { throw new Error('HTTP 500'); }, () => [], () => [{ name: 'A', state: 'in progress', 'application.scope': 'global' }, { name: 'B', state: 'in progress', 'application.scope': 'global' }], () => [{ name: 'A', state: 'in progress' }], () => [{ state: 'in progress', 'application.scope': 'global' }]]) {

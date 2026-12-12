@@ -46,8 +46,9 @@ export async function writesCustomization(sdk, argv) {
 }
 
 // Refusal aid only: names the selection a retry would have to match, never adopts it.
-// One bounded read; anything but one complete row keeps the generic hint.
-async function missingIntentHint(sdk) {
+// One bounded read; anything but one complete row keeps the generic hint. Flags are
+// offered only when no intent was given and the set could take the write unapproved.
+async function missingIntentHint(sdk, expected) {
   try {
     const rows = await sdk.listStrict('sys_update_set', new URLSearchParams({
       sysparm_query: "sys_id=javascript:gs.getPreference('sys_update_set')", sysparm_limit: '2',
@@ -57,6 +58,8 @@ async function missingIntentHint(sdk) {
     if (!name || !scope) return CONTEXT_HINT;
     const selection = `Current selection: scope ${scope}, update set "${name}"`;
     if (!['in progress', 'in_progress'].includes(state?.toLowerCase())) return `${selection} (${state || 'unknown state'}), which cannot capture a write. ${CONTEXT_HINT}`;
+    if (scope.toLowerCase() === 'global' && name.toLowerCase() === 'default') return `${selection}, which needs approval for each write. ${CONTEXT_HINT}`;
+    if (expected.scope || expected.update_set) return `${selection}. ${CONTEXT_HINT}`;
     return `${selection}. If the task intends that selection, rerun with --expect-scope ${quoteShellArg(scope)} --expect-update-set ${quoteShellArg(name)}. ${CONTEXT_HINT}`;
   } catch { return CONTEXT_HINT; }
 }
@@ -66,7 +69,7 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const caps = collectCapabilities().get(argv._?.[0]) || {};
   const expected = intendedContext(app, argv);
   const interactive = canUsePicker(app, argv);
-  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', await missingIntentHint(app.sdk));
+  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', await missingIntentHint(app.sdk, expected));
   // Header application is not an established effective-domain provider contract.
   if (expected.domain !== undefined || app.session?.domain || app.session?.profile?.domain_separation || app.sdk.domain) {
     throw contextFailure('Effective domain cannot be proven for customization writes. X-Now-Domain propagation does not verify domain selection; domain-scoped writes are not supported by this guard.');
