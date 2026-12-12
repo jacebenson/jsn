@@ -829,6 +829,10 @@ export function scopeVendorPrefix(scope) {
  * A read failure is not a refusal: an older instance that does not expose the
  * endpoint should still deploy, so this returns '' and the check is skipped.
  *
+ * The endpoint answers with the scope form, `x_2317884_` on a PDI; the bare
+ * code is accepted too. Either way this returns the code alone (`2317884`),
+ * the same shape scopeVendorPrefix takes from a scope.
+ *
  * @param {object} sdk
  * @returns {Promise<string>}
  */
@@ -837,7 +841,7 @@ export async function readVendorPrefix(sdk) {
     const body = await sdk.rawRequest(`${sdk.baseURL}${VENDOR_PREFIX_PATH}`, { method: 'GET' });
     const parsed = JSON.parse(String(body ?? ''));
     const prefix = parsed?.result ?? parsed?.vendorPrefix ?? '';
-    return typeof prefix === 'string' ? prefix.trim().toLowerCase() : '';
+    return typeof prefix === 'string' ? prefix.trim().toLowerCase().replace(/^x_/, '').replace(/_$/, '') : '';
   } catch {
     return '';
   }
