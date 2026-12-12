@@ -562,13 +562,13 @@ export function appCmd(wrap) {
           const stale = [...readProjectTombstones(out).entries()]
             .filter(([key]) => !tombstones.has(key)).map(([, tombstone]) => tombstone.file);
           if (stale.length && argv.force !== true) {
-            throw errUsageHint(`${out} holds ${stale.length} tombstone(s) this build no longer deletes: `
+            throw new AppError('local_edits', `${out} holds ${stale.length} tombstone(s) this build no longer deletes: `
               + `${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ', ...' : ''}. Nothing was written.`,
-            'Re-run with --force to remove them with the rest of the conversion, or delete them yourself.');
+            'Re-run with --force to remove them with the rest of the conversion.');
           }
-          if (!dryRun) for (const file of stale) fs.rmSync(path.join(out, file));
-          const applied = applyProjectPlan(out, plan, { force: argv.force === true, dryRun });
-          applied.removed.push(...stale);
+          const applied = applyProjectPlan(out, plan, {
+            force: argv.force === true, dryRun, removeFiles: stale,
+          });
           const codeFiles = [...plan.files.keys()].filter(location => location.startsWith('code/')).length;
           const byTable = {};
           for (const record of conversion.records) byTable[record.table] = (byTable[record.table] ?? 0) + 1;

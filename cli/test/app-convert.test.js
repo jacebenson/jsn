@@ -233,6 +233,15 @@ test('a delete_multiple instruction is reported as skipped, not refused as a rec
   }]);
 });
 
+test('unknown dictionary internal types get the fallback length even for object prototype names', () => {
+  const id = 'd'.repeat(32);
+  const xml = '<record_update table="sys_dictionary"><sys_dictionary>'
+    + `<sys_id>${id}</sys_id><element>probe</element><internal_type>__proto__</internal_type><max_length/>`
+    + '</sys_dictionary></record_update>';
+  const model = modelFromBuild(parseRecordXML(xml).records, { scope: 'x_probe', name: 'Probe' });
+  assert.equal(model.records[0].fields.max_length, '40');
+});
+
 test('a record the build deletes converts to a tombstone and builds as a DELETE, never an insert', (t) => {
   // `now-sdk build` writes a record removed from source as action="DELETE" holding only its
   // identity. Converted as a live record it would ship an insert of a blank row.
@@ -283,9 +292,19 @@ test('a tombstone the build no longer deletes is refused on re-run, and --force 
   const before = fs.readdirSync(path.join(out, 'records', 'sys_script_include')).sort();
   const refused = convert(t, [project, '--out', out]);
   assert.notEqual(refused.status, 0);
+  assert.equal(JSON.parse(refused.stdout).code, 'local_edits');
   assert.match(refused.stdout + refused.stderr, new RegExp(`${INCLUDE_SYS_ID}\\.deleted\\.json`));
   assert.deepEqual(fs.readdirSync(path.join(out, 'records', 'sys_script_include')).sort(), before, 'nothing written');
 
+  // A forced conversion can still fail during plan validation. It must not delete
+  // stale tombstones before proving the new project is readable.
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include), live.replaceAll('sys_script_include', 'Foo'));
+  const invalid = convert(t, [project, '--out', out, '--force']);
+  assert.equal(invalid.status, 1, invalid.stdout || invalid.stderr);
+  assert.equal(JSON.parse(invalid.stdout).code, 'plan_unreadable');
+  assert.ok(fs.existsSync(tombstone), 'failed conversion leaves the stale tombstone untouched');
+
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', include), live);
   const forced = convert(t, [project, '--out', out, '--force']);
   assert.equal(forced.status, 0, forced.stderr || forced.stdout);
   assert.ok(!fs.existsSync(tombstone));
@@ -294,6 +313,27 @@ test('a tombstone the build no longer deletes is refused on re-run, and --force 
     env: cliEnv(out),
   });
   assert.equal(built.status, 0, built.stderr || built.stdout);
+});
+
+test('forced stale-tombstone cleanup cannot follow a records symlink outside the project', (t) => {
+  if (process.platform === 'win32') t.skip('directory symlinks are unavailable without extra privileges');
+  const project = fluentProject(t, 'tombstone-link');
+  const out = path.join(path.dirname(project), 'jsn-app');
+  assert.equal(convert(t, [project, '--out', out]).status, 0);
+
+  const outside = path.join(path.dirname(project), 'outside-records');
+  const tableDir = path.join(outside, 'x_probe_thing');
+  fs.mkdirSync(tableDir, { recursive: true });
+  const id = 'f'.repeat(32);
+  const tombstone = path.join(tableDir, `${id}.deleted.json`);
+  fs.writeFileSync(tombstone, JSON.stringify({ sys_id: id, table: 'x_probe_thing', deleted: true }));
+  fs.rmSync(path.join(out, 'records'), { recursive: true });
+  fs.symlinkSync(outside, path.join(out, 'records'), 'dir');
+
+  const result = convert(t, [project, '--out', out, '--force']);
+  assert.equal(result.status, 1, result.stdout || result.stderr);
+  assert.equal(JSON.parse(result.stdout).code, 'write_error');
+  assert.ok(fs.existsSync(tombstone), 'external tombstone remains untouched');
 });
 
 test('two files for one record are refused rather than one silently winning', (t) => {

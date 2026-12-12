@@ -487,7 +487,9 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
     }
     // A column, not the table's own row, that the build left without a length.
     if (record.table === 'sys_dictionary' && fields.element && fields.internal_type !== 'collection' && !fields.max_length) {
-      fields.max_length = String(SDK_DEFAULT_MAX_LENGTH[fields.internal_type] ?? 40);
+      fields.max_length = String(Object.hasOwn(SDK_DEFAULT_MAX_LENGTH, fields.internal_type)
+        ? SDK_DEFAULT_MAX_LENGTH[fields.internal_type]
+        : 40);
     }
     converted.push({
       sys_id: record.sys_id,
