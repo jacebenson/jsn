@@ -16,10 +16,12 @@ jobs:
       # asset, redirect, and manifest assertions formerly run separately here.
       - name: Verify website routes and documentation API
         run: docker run --rm --entrypoint bin/test -e SECRET_KEY_BASE=ci-test-only jsn-site:test
-      - name: Verify shared sync, Markdown and public WebMCP guidance
+      # The glob is expanded by the container's shell, so a new test/*.test.mjs
+      # file is picked up without editing this workflow.
+      - name: Verify shared sync, Markdown, acceptance results and public WebMCP guidance
         run: >-
-          docker run --rm --entrypoint node jsn-site:test
-          --test test/sync-docs.test.mjs test/markdown.test.mjs test/webmcp.test.mjs
+          docker run --rm --entrypoint sh jsn-site:test
+          -c 'node --test test/*.test.mjs'
       - name: Extract built URL inventory
         run: |
           container=$(docker create jsn-site:test)

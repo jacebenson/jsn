@@ -148,7 +148,7 @@ After preparing assets, from `site/`:
 ```sh
 RAILS_ENV=test bin/rails db:prepare
 bin/bundle exec ruby -Itest -e 'Dir["test/*_test.rb"].each { |f| require_relative f }'
-node --test test/sync-docs.test.mjs
+node --test test/*.test.mjs
 ```
 
 Tests cover public API/search/reads, input limits, revision mismatch, sanitized
