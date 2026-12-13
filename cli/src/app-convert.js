@@ -35,7 +35,7 @@ import path from 'node:path';
 import { SaxesParser } from 'saxes';
 import { AppError, errUsage } from './errors.js';
 import { SCRIPT_ELEMENTS } from './app-pull.js';
-import { anchorScopeProblem, cleanupKey, parseCleanupQuery } from './app-cleanup.js';
+import { cleanupKey, cleanupScopeProblem, parseCleanupQuery } from './app-cleanup.js';
 
 export const CONFIG_FILE = 'now.config.json';
 export const BUILD_DIR = path.join('dist', 'app');
@@ -527,10 +527,11 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
   ));
 
   // A cleanup is only safe with an anchor from the converted project, and the
-  // instruction itself must be equality-only and scoped to that anchor. The
-  // SDK writes these as `document_key=<parent sys_id>`; a query that names no
-  // converted record (or names several) cannot be carried without guessing, so
-  // conversion fails instead of shipping a lossy project.
+  // instruction itself must be equality-only and name the field by which its
+  // rows reference that anchor. The SDK writes these as
+  // `document_key=<parent sys_id>`; a query that names no converted parent this
+  // way cannot be carried without guessing, so conversion fails instead of
+  // shipping a lossy project.
   const cleanups = new Map();
   for (const instruction of cleanupInstructions) {
     const parsed = parseCleanupQuery(instruction.query);
@@ -543,7 +544,7 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
     const candidates = [];
     for (const record of converted) {
       if (record.table === instruction.table) continue;
-      if (anchorScopeProblem(record, parsed.terms)) continue;
+      if (cleanupScopeProblem(record, instruction.table, parsed.terms)) continue;
       candidates.push(record);
     }
     if (candidates.length === 0) {

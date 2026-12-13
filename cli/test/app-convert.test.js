@@ -305,6 +305,36 @@ test('an unsafe or unanchored delete_multiple is refused, and convert writes not
   assert.ok(!fs.existsSync(out), 'a refused conversion writes no project');
 });
 
+test('a cleanup query scoped by a shared value, not a parent reference, is refused', (t) => {
+  // `value=shared` matches every parent's child rows that carry that value, not
+  // one parent's rows. Conversion must not pick whichever record happens to
+  // hold "shared" as an anchor.
+  const step = 'c'.repeat(32);
+  const config = { scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' };
+  const records = parseRecordXML('<record_update>'
+    + `<sys_hub_step_instance action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id>`
+    + '<label>Step</label><value>shared</value></sys_hub_step_instance>'
+    + '<sys_variable_value action="delete_multiple" query="value=shared"/>'
+    + '</record_update>').records;
+  assert.throws(() => modelFromBuild(records, config), /names no record this build converts/);
+
+  const root = tempDir(t, 'shared-value-cleanup');
+  const project = path.join(root, 'fluent-app');
+  fs.mkdirSync(path.join(project, 'dist', 'app'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'bad.xml'),
+    '<record_update>'
+    + `<sys_hub_step_instance action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id><value>shared</value></sys_hub_step_instance>`
+    + '<sys_variable_value action="delete_multiple" query="value=shared"/>'
+    + '</record_update>');
+  const out = path.join(root, 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.notEqual(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).code, 'unsupported_cleanup');
+  assert.ok(!fs.existsSync(out), 'a refused conversion writes no project');
+});
+
 test('unknown dictionary internal types get the fallback length even for object prototype names', () => {
   const id = 'd'.repeat(32);
   const xml = '<record_update table="sys_dictionary"><sys_dictionary>'

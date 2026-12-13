@@ -16,7 +16,7 @@ jsn app pull x_myco_app --dir ./my-app
 
 A project contains `app.js` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
 
-`jsn app convert <dir>` writes the same layout from a Now SDK (Fluent) project's `now-sdk build` output. A record the build deletes becomes a tombstone (see below), so the update set deletes it rather than writing a blank row. A `delete_multiple` instruction, which the SDK writes to clear a record's child rows (an ATF step's inputs, a flow's steps) before writing them again, becomes a scoped cleanup (see below): the update set ships the platform's `delete_multiple` instruction inside the parent record's payload, before the current children are inserted, so a child removed from source is removed on upgrade. `jsn app convert` refuses an instruction whose query is not plain `field=value` equality or that names no single converted parent; it never drops one silently.
+`jsn app convert <dir>` writes the same layout from a Now SDK (Fluent) project's `now-sdk build` output. A record the build deletes becomes a tombstone (see below), so the update set deletes it rather than writing a blank row. A `delete_multiple` instruction, which the SDK writes to clear a record's child rows (an ATF step's inputs, a flow's steps) before writing them again, becomes a scoped cleanup (see below): the update set ships the platform's `delete_multiple` instruction in the update member that installs the parent, before the current children are inserted (nested children included), so a child removed from source is removed on upgrade. `jsn app convert` refuses an instruction whose query is not plain `field=value` equality, does not name the field that references one converted parent, or names no single converted parent; it never drops one silently.
 
 ## Project & package format
 
@@ -79,7 +79,7 @@ Records may also include a one-level `children` array (`[{ sys_id, table, fields
 }
 ```
 
-4. **Scoped cleanup (`<slug>.cleanup.json`)** — written by `jsn app convert` for a Now SDK `delete_multiple` instruction. It clears the rows of `table` whose fields match `query`, then the project's own records insert the current children. The query must be plain `field=value` terms joined by `^` (no `OR`, ranges or operators), and `anchor_table`/`anchor_sys_id` must name a live record in the project that the query is scoped to. The build writes the instruction into that anchor's update payload as a `delete_multiple` element, ordered before the child inserts:
+4. **Scoped cleanup (`<slug>.cleanup.json`)** — written by `jsn app convert` for a Now SDK `delete_multiple` instruction. It clears the rows of `table` whose fields match `query`, then the project's own records insert the current children. The query must be plain `field=value` terms joined by `^` (no `OR`, ranges or operators), and `anchor_table`/`anchor_sys_id` must name a live record in the project. At least one term must be the field by which the cleared rows reference that record (`document_key=<anchor sys_id>`, or the inherited foreign key for a grouped child), with the anchor's identity as its value; a value the anchor merely shares (`value=shared`, a name or label) is refused because it would clear another parent's children. The anchor may itself be a nested record, in which case the instruction rides in the member that installs it. The build writes the instruction into that member's payload as a `delete_multiple` element before any insert of the cleared table, including nested children:
 
 ```json
 {

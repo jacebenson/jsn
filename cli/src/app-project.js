@@ -107,7 +107,7 @@ import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 import {
-  anchorScopeProblem, CLEANUP_EXTENSION, cleanupKey, isCleanupFile, parseCleanupQuery,
+  CLEANUP_EXTENSION, cleanupKey, cleanupScopeProblem, isCleanupFile, parseCleanupQuery,
 } from './app-cleanup.js';
 
 export const APP_PROJECT_VERSION = 1;
@@ -469,7 +469,7 @@ export function validateAppProject(dir = '.') {
   }
   const seenCleanups = new Map();
   for (const pending of pendingCleanups) {
-    const cleanup = validateCleanup({ ...pending, root, errors, liveByIdentity, seenCleanups });
+    const cleanup = validateCleanup({ ...pending, root, errors, liveByIdentity, seenCleanups, grouping: project.grouping });
     if (cleanup) project.cleanups.push(cleanup);
   }
 
@@ -755,11 +755,12 @@ function validateTombstone({ root, table, tableDir, file, errors, seenSysIds, li
  * Its identity is the table plus the query; a second file naming the same pair
  * would ship the same delete twice. `anchor_table`/`anchor_sys_id` name the
  * project record the instruction belongs to, and the query must be equality-only
- * and name a value that anchor holds (app-cleanup.js). The writer then nests
- * the instruction in that record's update payload, so the platform clears the
- * child rows before the build's inserts run.
+ * and name the field by which the cleared rows reference that anchor (its
+ * identity value). The writer then nests the instruction in that record's
+ * update payload, ahead of the build's inserts, so the platform clears the
+ * child rows before they are written again.
  */
-function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, seenCleanups }) {
+function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, seenCleanups, grouping }) {
   const display = `records/${table}/${file}`;
   const slug = file.slice(0, -CLEANUP_EXTENSION.length);
   let raw;
@@ -815,7 +816,7 @@ function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, 
     }
   }
   if (anchor && parsed.ok) {
-    const problem = anchorScopeProblem(anchor, parsed.terms);
+    const problem = cleanupScopeProblem(anchor, table, parsed.terms, grouping);
     if (problem) errors.push(`${display}: ${problem}`);
   }
   if (typeof raw.query === 'string' && raw.query.trim()) {

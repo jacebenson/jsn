@@ -16,15 +16,18 @@
 //     or `^NQ`;
 //   * no range/operator terms (`LIKE`, `STARTSWITH`, `IN`, `>`, …), so a typo
 //     cannot widen the delete;
-//   * an explicit anchor record (table + sys_id) from the project, and at
-//     least one term whose value is the anchor's sys_id or one of its field
-//     values. The instruction therefore names a record this build ships, not
-//     an unrelated table.
+//   * an explicit anchor record (table + sys_id) from the project, and query
+//     terms that name the field by which the cleaned rows reference that
+//     anchor, with the anchor's own identity as the value. A cleanup therefore
+//     clears only one parent's children; a term whose value the anchor merely
+//     shares (a name, a label, a value column) can never widen it to another
+//     parent's rows.
 //
 // Unsafe or unanchored instructions are refused, never skipped: a skipped
 // cleanup is exactly the silent loss this representation exists to prevent.
 
 import { createHash } from 'node:crypto';
+import { INSTALL_UNIT_DECISIONS } from './app-install-unit.js';
 
 export const CLEANUP_QUERY_MAX = 1024;
 export const CLEANUP_TERMS_MAX = 20;
@@ -93,24 +96,76 @@ export function parseCleanupQuery(query) {
 }
 
 /**
+ * The fields by which a row of `childTable` references a record of
+ * `parentTable`, or null when the pair has no declared relationship.
+ *
+ * Two sources are authoritative: the install-unit table's `inherit` map (the
+ * same fields a grouped child inherits) and a project's custom `grouping` rule.
+ * `sys_variable_value` additionally references any parent by `document_key`;
+ * its sys_id is globally unique, so `document_key=<anchor sys_id>` can only
+ * name that one record. A table with no declared relationship has no safe
+ * cleanup: guessing one from a shared value is exactly the defect this
+ * function prevents.
+ */
+function cleanupRelationships(parentTable, childTable, grouping) {
+  const declared = INSTALL_UNIT_DECISIONS[parentTable]?.[childTable]?.inherit;
+  if (declared && Object.keys(declared).length) {
+    return Object.entries(declared).map(([field, source]) => ({ field, source }));
+  }
+  const custom = grouping?.[parentTable]?.[childTable];
+  if (custom?.fk) return [{ field: custom.fk, source: 'sys_id' }];
+  if (childTable === 'sys_variable_value') return [{ field: 'document_key', source: 'sys_id' }];
+  return null;
+}
+
+/** The anchor's value for one relationship source (`sys_id` or `fields.<name>`). */
+function anchorRelationshipValue(anchor, source) {
+  if (source === 'sys_id') return String(anchor.sys_id ?? '');
+  if (typeof source === 'string' && source.startsWith('fields.')) {
+    return String(anchor.fields?.[source.slice('fields.'.length)] ?? '');
+  }
+  return '';
+}
+
+/**
  * Why `anchor` cannot scope this cleanup, or null when it can.
  *
- * The anchor is the project record the instruction belongs to. The SDK writes
- * `document_key=<parent sys_id>`; other tables name the parent by its update
- * key or name. Either way at least one term must carry a value the anchor
- * actually holds, so the instruction cannot point at another app's records.
+ * A cleanup deletes every row its query matches, so its query has to name the
+ * one parent it belongs to. At least one term must be the field by which the
+ * cleaned table references the anchor, with the anchor's own identity as the
+ * value. Every declared reference field is required: a composite key (a
+ * choice's table plus element) that omitted one half would clear another
+ * parent's rows too.
  *
  * @param {{table: string, sys_id: string, fields?: object}} anchor
+ * @param {string} cleanupTable — the table whose rows the cleanup clears
  * @param {Array<{field: string, value: string}>} terms
+ * @param {object|null} [grouping] — the project's custom grouping rules
  * @returns {string|null}
  */
-export function anchorScopeProblem(anchor, terms) {
+export function cleanupScopeProblem(anchor, cleanupTable, terms, grouping = null) {
   if (!anchor || typeof anchor !== 'object') return 'anchor is missing';
   if (anchor.table === undefined || !anchor.sys_id) return 'anchor has no record identity';
-  const values = new Set([String(anchor.sys_id)]);
-  for (const value of Object.values(anchor.fields ?? {})) values.add(String(value));
-  if (!terms.some(term => values.has(term.value))) {
-    return `no query term names ${anchor.table}/${anchor.sys_id}; a cleanup must be scoped to its anchor record`;
+  if (anchor.table === cleanupTable) {
+    return `a cleanup for ${cleanupTable} is anchored to the same table, so it would clear its own record`;
+  }
+  const relationships = cleanupRelationships(anchor.table, cleanupTable, grouping);
+  if (!relationships) {
+    return `a ${cleanupTable} row is not a declared child of ${anchor.table}, so no query term references that anchor`;
+  }
+  for (const relationship of relationships) {
+    const matches = terms.filter(term => term.field === relationship.field);
+    if (matches.length === 0) {
+      return `query names no ${relationship.field} term, the field by which a ${cleanupTable} row references `
+        + `${anchor.table}/${anchor.sys_id}`;
+    }
+    const expected = anchorRelationshipValue(anchor, relationship.source);
+    if (!expected) {
+      return `anchor ${anchor.table}/${anchor.sys_id} has no value for ${relationship.field} to scope the cleanup`;
+    }
+    if (!matches.every(term => term.value === expected)) {
+      return `query term ${relationship.field}=... does not name anchor ${anchor.table}/${anchor.sys_id}`;
+    }
   }
   return null;
 }
