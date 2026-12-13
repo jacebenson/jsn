@@ -1,0 +1,101 @@
+{
+  "issue": 854,
+  "pull_request": 1103,
+  "generated_at": "2026-12-13",
+  "instance": "https://dev506821.service-now.com",
+  "profile": "dev506821",
+  "capture": {
+    "scope": "global",
+    "update_set": "jsn854-audit-20261213",
+    "ownership": "task-owned, in progress, not applied or completed",
+    "note": "The set could not be deleted (403 for this identity); it holds only rows for deleted disposable fixtures."
+  },
+  "inventory": {
+    "source": "capability registry, cli/src/capabilities.js",
+    "mutating_commands": 81,
+    "table_context": 36,
+    "operational_context": 21,
+    "other_context": 24,
+    "reconciliation": "36 table-context = 35 full-cycle domains + 1 create-only exclusion (spwidgets); 36 + 21 + 24 = 81"
+  },
+  "full_cycle_domains": {
+    "method": "create -> show -> update -> show -> delete -> verify absent",
+    "driven": 35,
+    "passed": 33,
+    "blocked": 2,
+    "failed": 0,
+    "rows_left_behind": 0
+  },
+  "exclusions": [
+    {
+      "command": "spwidgets",
+      "table": "sp_widget",
+      "exposed_verbs": ["create"],
+      "coverage": "create-only",
+      "verified": "create from template/client-script/css files, then deleted through the Table API",
+      "excluded": ["update", "delete"],
+      "reason": "The command exposes create only; its own delete path is not part of the family. Reported separately, never as a full create/update/delete pass."
+    },
+    {
+      "command": "notifications",
+      "table": "sysevent_email_action",
+      "coverage": "not-driven",
+      "reason": "Hand-written family with its own flags, inactive by default; kept outside the generic machinery blast radius for this audit."
+    },
+    {
+      "command": "acls",
+      "table": "sys_security_acl",
+      "coverage": "blocked",
+      "reason": "Insert returns 403 until the session elevates security_admin. Elevation is a security-state change outside this task; only the zero-write refusal was verified."
+    },
+    {
+      "command": "privileges",
+      "table": "sys_scope_privilege",
+      "coverage": "blocked",
+      "reason": "The platform business rule 'Cross Scope Privilege Business Rule' aborts every insert; no fixture can exist without changing instance governance."
+    },
+    {
+      "command": "import",
+      "table": "staging table",
+      "coverage": "blocked",
+      "reason": "import load refuses because a disposable staging table has no active transform map; creating one is a separate fixture domain. Nothing was sent."
+    }
+  ],
+  "additional_live_checks": [
+    { "command": "choices", "verbs": ["create", "update", "delete"], "result": "pass", "rows_left": 0 },
+    { "command": "spwidgets", "verbs": ["create"], "result": "pass", "note": "create-only family; deleted over the Table API" },
+    { "command": "incidents", "verbs": ["create", "update", "delete"], "result": "pass", "rows_left": 0 },
+    { "command": "tickets", "verbs": ["create", "update", "delete"], "result": "pass", "rows_left": 0 },
+    { "command": "read-only profiles (sppages, assignments, uxlists, uxapplicability)", "result": "pass", "note": "help exposes list/show only; no create/update/delete verb" }
+  ],
+  "write_validation_probes": {
+    "candidate": "candidate worktree CLI, --profile dev506821, --expect-scope global --expect-update-set jsn854-audit-20261213",
+    "total": 16,
+    "passed": 16,
+    "table": "u_jsn854_sa2_<timestamp>, created and deleted in the same session",
+    "checks": [
+      { "check": "tables create --dry-run with a columns array", "result": "pass", "detail": "exit 0, no 'columns is not a column' warning" },
+      { "check": "records create --data '{}'", "result": "pass", "detail": "exit 2, no fields to write, zero rows written" },
+      { "check": "records create --data '{\"bad-field\":1}'", "result": "pass", "detail": "exit 2, not a legal field name, zero rows written" },
+      { "check": "records create -f u_bogus=1", "result": "pass", "detail": "exit 2, none of the supplied fields is a column, zero rows written" },
+      { "check": "records create -f sys_bogus=1", "result": "pass", "detail": "exit 2, none of the supplied fields is a column, zero rows written" },
+      { "check": "records update -f u_bogus=1", "result": "pass", "detail": "exit 2; sys_updated_on and u_name unchanged in readback" },
+      { "check": "incidents create -f sys_class_name=incident -f u_bogus=1", "result": "pass", "detail": "exit 0, record created, advisory warning for u_bogus only; deleted" },
+      { "check": "incidents update -f u_bogus=1", "result": "pass", "detail": "exit 2; short_description unchanged in readback" },
+      { "check": "tickets update -f u_bogus=1", "result": "pass", "detail": "exit 2; short_description unchanged in readback" }
+    ]
+  },
+  "invariants": {
+    "unknown_field_policy": "advisory when metadata is complete and at least one supplied field is a column",
+    "refusal_policy": "refuse only when every supplied field is a column the complete dictionary does not have, or before any request when the payload shape is empty or has an illegal key",
+    "metadata_uncertainty": "denied or incomplete dictionary reads produce no opinion: no warning and no refusal",
+    "system_fields": "sys_ fields are checked like any other column; sys_class_name on task/incident is real, sys_bogus is not",
+    "warning_on_refusal": "a refused write prints no 'the rest of the write still applies' advisory"
+  },
+  "blocked": [
+    "ACLs (sys_security_acl): 403 until security_admin elevation; only zero-write refusal verified",
+    "Cross-scope privileges (sys_scope_privilege): platform business rule aborts every insert",
+    "Import sets: import load needs an active transform map on the staging table",
+    "Disposable update set jsn854-audit-20261213 remains in progress; delete returned 403 for this identity"
+  ]
+}

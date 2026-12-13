@@ -4,6 +4,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDevCmd } from '../src/commands/_generic.js';
+import { buildTicketCommands } from '../src/commands/_ticket.js';
+import { ticketsCmd } from '../src/commands/tickets.js';
 import { tableCreateHooks } from '../src/table-create.js';
 import { findHandler } from './support/command-test-helpers.js';
 import { makeApp } from './support/app-test-helpers.js';
@@ -13,7 +15,7 @@ const TABLE = 'u_widget';
 // Tables the fake knows, by name: the columns each has. readTableMetadata reads
 // sys_db_object ancestry then one sys_dictionary request per hierarchy, so the
 // fake answers both from this map and reports a matching total.
-function fakeSdk({ columns = {}, rows = {}, writes = [] } = {}) {
+function fakeSdk({ columns = {}, rows = {}, writes = [], metadataDenied = false } = {}) {
   const dict = table => (columns[table] ?? ['name']).map((element, index) => ({ sys_id: String(index + 1).repeat(32), name: table, element, internal_type: 'string', reference: '' }));
   const sdk = {
     writes,
@@ -21,6 +23,7 @@ function fakeSdk({ columns = {}, rows = {}, writes = [] } = {}) {
       let result;
       const query = String(params.get('sysparm_query') ?? '');
       if (table === 'sys_db_object') {
+        if (metadataDenied) throw Object.assign(new Error('403 Forbidden'), { status: 403 });
         if (query.startsWith('nameSTARTSWITH')) result = [];
         else {
           const named = /^name=(\w+)$/.exec(query)?.[1];
@@ -106,5 +109,102 @@ describe('the records command makes the same refusal', () => {
     await assert.rejects(handler({ table: TABLE, field: ['u_bogus=1'], 'write-mode': 'table' }, app), /is a column on u_widget/);
     assert.deepEqual(sdk.writes, []);
     assert.equal(app.outputCalls.length, 0);
+  });
+
+  it('create refuses an empty JSON payload before the write', async () => {
+    const { recordsCmd } = await import('../src/commands/records.js');
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(recordsCmd(fn => fn), 'create');
+    await assert.rejects(handler({ table: TABLE, data: '{}', 'write-mode': 'table' }, app), /no fields to write/i);
+    assert.deepEqual(sdk.writes, []);
+  });
+});
+
+describe('write-payload shape is checked at every generic ingress', () => {
+  it('refuses an empty JSON payload instead of creating an empty record', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(command(), 'create');
+    await assert.rejects(handler({ data: '{}' }, app), /no fields to write/i);
+    assert.deepEqual(sdk.writes, []);
+    assert.equal(app.outputCalls.length, 0);
+  });
+
+  it('refuses a JSON key that cannot be a column name', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(command(), 'create');
+    await assert.rejects(handler({ data: '{"bad-field":1}' }, app), /"bad-field" is not a legal field name/);
+    assert.deepEqual(sdk.writes, []);
+  });
+
+  it('refuses an empty payload on update', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: { [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo-widget' }] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(command(), 'update');
+    await assert.rejects(handler({ identifier: 'demo-widget', data: '{}' }, app), /no fields to write/i);
+    assert.deepEqual(sdk.writes, []);
+  });
+});
+
+describe('system fields are checked like any other column', () => {
+  it('writes and warns when a real sys_ field accompanies an unknown field', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'sys_class_name'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(command(), 'create');
+    const stderr = await withStderr(() => handler({ field: ['sys_class_name=u_widget', 'u_bogus=1'] }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.match(stderr, /"u_bogus" is not a column on u_widget/);
+  });
+
+  it('refuses a bogus sys_ field when it is the whole payload', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'sys_class_name'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(command(), 'create');
+    await assert.rejects(handler({ field: ['sys_bogus=1'] }, app), /is a column on u_widget/);
+    assert.deepEqual(sdk.writes, []);
+  });
+});
+
+describe('metadata uncertainty stays advisory', () => {
+  it('does not refuse or warn when the dictionary read is denied', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, metadataDenied: true });
+    const app = makeApp({ sdk });
+    const handler = findHandler(command(), 'create');
+    const stderr = await withStderr(() => handler({ field: ['u_bogus=1'] }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.equal(stderr, '');
+  });
+});
+
+describe('ticket families run the same field check', () => {
+  const task = () => fakeSdk({ columns: { task: ['number', 'short_description', 'sys_class_name'] }, rows: { task: [{ sys_id: 'b'.repeat(32), number: 'TKT001', short_description: 'demo' }] } });
+  const ticketCommand = () => buildTicketCommands('task', 'tickets', 't', ['number', 'short_description'], {}, null, fn => fn);
+
+  it('update refuses a payload of only unknown fields and writes nothing', async () => {
+    const sdk = task();
+    const app = makeApp({ sdk });
+    const handler = findHandler(ticketCommand(), 'update');
+    const stderr = await withStderr(() => assert.rejects(handler({ number: 'TKT001', field: ['u_bogus=1'] }, app), /is a column on task/));
+    assert.deepEqual(sdk.writes, []);
+    assert.doesNotMatch(stderr, /the rest of the write still applies/);
+  });
+
+  it('create warns about an unknown field beside a real one', async () => {
+    const sdk = task();
+    const app = makeApp({ sdk });
+    const handler = findHandler(ticketCommand(), 'create');
+    const stderr = await withStderr(() => handler({ description: 'new ticket', field: ['u_bogus=1'] }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.match(stderr, /"u_bogus" is not a column on task/);
+  });
+
+  it('the tickets command refuses an update of only unknown fields', async () => {
+    const sdk = task();
+    const app = makeApp({ sdk });
+    const handler = findHandler(ticketsCmd(fn => fn), 'update');
+    await assert.rejects(handler({ number: 'TKT001', field: ['u_bogus=1'] }, app), /is a column on task/);
+    assert.deepEqual(sdk.writes, []);
   });
 });

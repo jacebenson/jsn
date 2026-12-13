@@ -31,7 +31,8 @@ describe('incident priority goes through the priority lookup', () => {
   it('create --priority 1 reads dl_u_priority and writes impact and urgency only', async () => {
     const f = fixture({ stored: '1' });
     await command(incidentsCmd, 'create').handler({ app: f.app, description: 'VPN down', priority: '1' });
-    assert.deepEqual(f.calls, [{ table: 'dl_u_priority', params: { sysparm_query: 'active=true^priority=1^ORDERBYorder', sysparm_fields: 'impact,urgency,priority,order', sysparm_display_value: 'false', sysparm_limit: '100' } }]);
+    // The shared write-field check reads the dictionary; the priority lookup is the only other read.
+    assert.deepEqual(f.calls.filter(call => call.table !== 'sys_db_object'), [{ table: 'dl_u_priority', params: { sysparm_query: 'active=true^priority=1^ORDERBYorder', sysparm_fields: 'impact,urgency,priority,order', sysparm_display_value: 'false', sysparm_limit: '100' } }]);
     assert.deepEqual(f.writes, [{ table: 'incident', body: { short_description: 'VPN down', impact: '1', urgency: '1' } }]);
     assert.equal(f.app.lastOk.opts.notice, 'Priority 1 comes from impact 1, urgency 1 in dl_u_priority; jsn wrote impact and urgency, not priority.');
   });
@@ -49,7 +50,7 @@ describe('incident priority goes through the priority lookup', () => {
   it('update --priority reads the incident, then the pair, and writes impact and urgency', async () => {
     const f = fixture({ stored: '3' });
     await command(incidentsCmd, 'update').handler({ app: f.app, number: 'INC0010023', priority: '3', field: ['impact=2'] });
-    assert.deepEqual(f.calls.map(call => call.table), ['incident', 'dl_u_priority']);
+    assert.deepEqual(f.calls.map(call => call.table).filter(table => table !== 'sys_db_object'), ['incident', 'dl_u_priority']);
     assert.deepEqual(f.writes, [{ table: 'incident', id: 'inc-sys-id', body: { impact: '2', urgency: '2' } }]);
     assert.match(f.app.lastOk.opts.summary, /^Updated incidents INC0010023\. Priority 3 comes from impact 2, urgency 2/);
   });
@@ -121,7 +122,7 @@ describe('incident priority goes through the priority lookup', () => {
   it('leaves other ticket families writing priority as before', async () => {
     const f = fixture();
     await command(changesCmd, 'create').handler({ app: f.app, description: 'Patch', priority: '2', field: ['impact=3'] });
-    assert.deepEqual([f.calls, f.writes], [[], [{ table: 'change_request', body: { impact: '3', short_description: 'Patch', priority: '2' } }]]);
+    assert.deepEqual([f.calls.filter(call => call.table !== 'sys_db_object'), f.writes], [[], [{ table: 'change_request', body: { impact: '3', short_description: 'Patch', priority: '2' } }]]);
   });
 
   it('shows --priority on the real incidents update help', () => {

@@ -36,7 +36,7 @@ function run(args, env = {}) {
 }
 for (const format of ['--json', '--quiet']) {
   it(`ordinary incident create remains context-free with ${format}`, () => {
-    const result = run(['records', 'create', '--table', 'incident', '--data', '{}', format]);
+    const result = run(['records', 'create', '--table', 'incident', '--data', '{"short_description":"fixture"}', format]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const output = JSON.parse(result.stdout);
     assert.equal(format === '--quiet' ? output.sys_id : output.data.sys_id, 'created');
