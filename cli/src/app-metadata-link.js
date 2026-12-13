@@ -129,6 +129,34 @@ const METADATA_LINK_TABLES = Object.freeze({
     `${SDK_TABLES}/ has no sys_ui_policy_action.now.js in 4.14.3; classified from the platform record `
       + '(the action carries its own sys_update_name and ships as customization). Pending a live confirmation.'),
 
+  // Issue #1085: six tables that extend sys_metadata (or ship as customization
+  // metadata) where wrapping in sys_metadata_link silently drops the target row
+  // on install while keeping only the link record.
+  sys_choice_set: entry(METADATA,
+    'Choice sets are application metadata; wrapping in sys_metadata_link silently drops the choice set row on install.',
+    `${SDK_TABLES}/ has no sys_choice_set.now.js in 4.14.3; classified from issue #1085 live install verification `
+      + '(ships as plain /update/sys_choice_set_<sys_id>.xml metadata).'),
+  sys_ui_list: entry(METADATA,
+    'UI lists are application metadata; wrapping in sys_metadata_link silently drops the list row on install.',
+    `${SDK_TABLES}/ has no sys_ui_list.now.js in 4.14.3; classified from issue #1085 live install verification `
+      + '(ships as plain /update/sys_ui_list_<sys_id>.xml metadata).'),
+  sys_script_email: entry(METADATA,
+    'Notification email scripts are application metadata; wrapping in sys_metadata_link silently drops the script row on install.',
+    `${SDK_TABLES}/ has no sys_script_email.now.js in 4.14.3; classified from issue #1085 live install verification `
+      + '(ships as plain /update/sys_script_email_<sys_id>.xml metadata).'),
+  http_connection: entry(METADATA,
+    'HTTP connection records are application metadata; wrapping in sys_metadata_link silently drops the connection row on install.',
+    `${SDK_TABLES}/ has no http_connection.now.js in 4.14.3; classified from issue #1085 live install verification `
+      + '(ships as plain /update/http_connection_<sys_id>.xml metadata).'),
+  sys_ui_message: entry(METADATA,
+    'UI messages are application metadata; wrapping in sys_metadata_link silently drops the message row on install.',
+    `${SDK_TABLES}/ has no sys_ui_message.now.js in 4.14.3; classified from issue #1085 live install verification `
+      + '(ships as plain /update/sys_ui_message_<sys_id>.xml metadata).'),
+  ts_group: entry(METADATA,
+    'Text search groups are application metadata; wrapping in sys_metadata_link silently drops the group row on install.',
+    `${SDK_TABLES}/ has no ts_group.now.js in 4.14.3; classified from issue #1085 live install verification `
+      + '(ships as plain /update/ts_group_<sys_id>.xml metadata).'),
+
   sys_choice: entry(WRAPPED,
     'sys_choice is not a sys_metadata descendant, so a bare choice row is skipped by an upgrade; its snapshot is what the app carries.',
     'cli/src/command-families.js (choices capability): "sys_choice is not a sys_metadata descendant"; '
