@@ -44,6 +44,8 @@
 // extraction. Extraction uses a small lexer rather than a text search so those
 // constructs are skipped the way a JavaScript parser skips them.
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 
 // Sticky: matched at an explicit lastIndex so no substring is built per token.
@@ -457,7 +459,7 @@ const RESERVED_BINDINGS = new Set([
   'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
 ]);
 
-function evaluateMetadata(literal, bindings) {
+function evaluateMetadata(literal, bindings, { allowArrays = false } = {}) {
   const sandbox = Object.create(null);
   const names = [...bindings.keys()];
   // Each record identifier reaches the literal as a parameter of the arrow that
@@ -499,7 +501,7 @@ function evaluateMetadata(literal, bindings) {
       const childPath = at === 'the default export.children'
         || at.startsWith('the default export.children[')
         || at.startsWith('the default export.children.');
-      if (Array.isArray(v) && !childPath) throw new Error(at + ' is an array');
+      if (Array.isArray(v) && !childPath && !${allowArrays}) throw new Error(at + ' is an array');
       const proto = Array.isArray(v) ? null : Object.getPrototypeOf(v);
       if (!Array.isArray(v) && !(proto === null || Object.getPrototypeOf(proto) === null)) throw new Error(at + ' is a non-plain object');
       if (depth >= MAX_DEPTH) throw new Error(at + ' is an object nested too deeply');
@@ -672,7 +674,7 @@ function extractConstDataBindings(source, bodyTokens) {
     for (const ident of idents) {
       if (!dataBindings.has(ident)) return null;
     }
-    const evaluated = evaluateMetadata(expr, dataBindings);
+    const evaluated = evaluateMetadata(expr, dataBindings, { allowArrays: true });
     if (!evaluated.ok) return null;
     dataBindings.set(nameTok.value, evaluated.metadata);
 
@@ -684,8 +686,23 @@ function extractConstDataBindings(source, bodyTokens) {
   return dataBindings;
 }
 
-export function extractRecordSource(source) {
-  const { tokens, error } = tokensOf(source);
+const DEFAULTS_IMPORT = /^((?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*)import\s*\{[^}]*\}\s*from\s*['"]\.\/defaults\.js['"]\s*;?\s*/;
+
+export function extractRecordSource(source, { dir = null } = {}) {
+  let effectiveSource = source;
+  if (dir) {
+    const m = DEFAULTS_IMPORT.exec(source);
+    if (m) {
+      const defaultsPath = path.join(dir, 'defaults.js');
+      try {
+        const helperText = fs.readFileSync(defaultsPath, 'utf8').replace(/\bexport\s+const\b/g, 'const');
+        effectiveSource = `${m[1]}${helperText}\n\n${source.slice(m[0].length)}`;
+      } catch (err) {
+        return { ok: false, error: `cannot read ./defaults.js: ${err.code || err.message}` };
+      }
+    }
+  }
+  const { tokens, error } = tokensOf(effectiveSource);
   if (error) return { ok: false, error: `invalid JavaScript: ${error}` };
 
   const found = findDefaultExport(tokens);
@@ -719,14 +736,14 @@ export function extractRecordSource(source) {
   }
 
   const exportStart = tokens[found].start;
-  let body = source.slice(0, exportStart);
+  let body = effectiveSource.slice(0, exportStart);
   if (body.endsWith('\r\n')) body = body.slice(0, -2);
   else if (body.endsWith('\n')) body = body.slice(0, -1);
 
-  const literal = source.slice(open.start, tokens[close].end);
+  const literal = effectiveSource.slice(open.start, tokens[close].end);
   const bodyTokens = tokens.slice(0, found);
-  const dataBindings = extractConstDataBindings(source, bodyTokens);
-  const claims = claimedCodeNames(tokens, found + 2, close, source);
+  const dataBindings = extractConstDataBindings(effectiveSource, bodyTokens);
+  const claims = claimedCodeNames(tokens, found + 2, close, effectiveSource);
   const bindings = bindIdentifiers(literalIdentifiers(tokens, found + 2, close));
   if (dataBindings) {
     for (const [name, value] of dataBindings) {

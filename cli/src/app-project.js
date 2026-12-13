@@ -101,12 +101,23 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import vm from 'node:vm';
 import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 
 export const APP_PROJECT_VERSION = 1;
+
+// Flow Designer v2 tables store structured JSON payloads as base64-encoded gzip
+// strings (`H4sI...`). Pull decodes them into readable JS objects/arrays, and
+// the project reader re-encodes them on load so XML/package builds stay exact.
+export const GZIP_JSON_FIELDS = Object.freeze(new Set([
+  'sys_hub_trigger_instance_v2.trigger_inputs',
+  'sys_hub_action_instance_v2.values',
+  'sys_hub_sub_flow_instance_v2.values',
+  'sys_hub_flow_logic_instance_v2.values',
+]));
 export const PROJECT_BACKENDS = ['update-set', 'package'];
 export const APP_JS_KEYS = Object.freeze(['version', 'app', 'backend', 'description', 'grouping']);
 
@@ -544,7 +555,7 @@ function validateSingleFileRecord({ root, table, tableDir, file, errors, seenSys
     return null;
   }
 
-  const extracted = extractRecordSource(source);
+  const extracted = extractRecordSource(source, { dir: path.dirname(path.join(tableDir, file)) });
   if (!extracted.ok) {
     errors.push(`${display}: ${extracted.error}`);
     return null;
@@ -669,7 +680,7 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
   }
 
   const fieldValue = raw.fields === undefined ? {} : raw.fields;
-  const fields = validateFieldMap({ display, prefix: '', fields: fieldValue, errors });
+  const fields = validateFieldMap({ display, prefix: '', table, fields: fieldValue, errors });
 
   const resolved = resolveCodeFields({ root, display, raw, fields,
     errors, allowBody: body !== null, body: body || '', declarations: body ? topLevelDeclarations(body) : [] });
@@ -728,21 +739,27 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
  * so callers never mutate the parsed document, and an empty object when the
  * value is not a mapping (the error is already recorded).
  */
-function validateFieldMap({ display, prefix, fields, errors }) {
+function validateFieldMap({ display, prefix, table = '', fields, errors }) {
   if (!isPlainObject(fields)) {
     errors.push(`${display}: ${prefix}fields must be an object`);
     return {};
   }
+  const normalized = {};
   for (const [name, value] of Object.entries(fields)) {
     if (!FIELD_NAME.test(name)) errors.push(`${display}: ${prefix}field "${name}" is not a valid field name`);
+    if (table && GZIP_JSON_FIELDS.has(`${table}.${name}`) && value !== null && typeof value === 'object') {
+      normalized[name] = gzipSync(JSON.stringify(value)).toString('base64');
+      continue;
+    }
     if (!['string', 'number', 'boolean'].includes(typeof value)) {
       errors.push(`${display}: ${prefix}field "${name}" must be a string, number, or boolean`);
     } else if (typeof value === 'string') {
       const invalid = invalidXmlCharacter(value);
       if (invalid) errors.push(`${display}: ${prefix}field "${name}" contains ${invalid}, which XML cannot represent`);
     }
+    normalized[name] = value;
   }
-  return { ...fields };
+  return normalized;
 }
 
 /**
@@ -828,7 +845,7 @@ function validateChild({ display, parentTable, parentRecord, at, defaultTable, r
   }
 
   const fieldValue = rawChild.fields === undefined ? {} : rawChild.fields;
-  const explicitFields = validateFieldMap({ display, prefix: `${label}: `, fields: fieldValue, errors });
+  const explicitFields = validateFieldMap({ display, prefix: `${label}: `, table: tableName, fields: fieldValue, errors });
   // A child's link to its parent is the install unit's to state, not the
   // author's to restate: `inherit` names the field the platform fills from the
   // parent's sys_id. It applies to every child that names its own table, and

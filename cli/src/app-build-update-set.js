@@ -135,6 +135,7 @@ function recordPayloadElements(record) {
   }
   parts.push(`</${table}>`);
   for (const child of record.children ?? []) {
+    if (record.table === 'sys_dictionary' && child.table === 'sys_choice') continue;
     if (childPlacement(record.table, child.table) === 'nested') {
       parts.push(recordPayloadElements(child));
     }
@@ -300,12 +301,57 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
     };
   };
 
+  const choiceSetMembers = [];
+  for (const record of projectInstallRecords(project)) {
+    if (record.table !== 'sys_dictionary') continue;
+    const choices = (record.children ?? []).filter(c => c.table === 'sys_choice');
+    if (!choices.length) continue;
+    const tableName = record.fields?.name || '';
+    const element = record.fields?.element || '';
+    if (!tableName || !element) continue;
+    const updateName = `sys_choice_${tableName}_${element}`;
+    const choiceSetId = uniqueSysId(`choice-set:${updateName}`, used);
+    used.add(choiceSetId);
+    const memberId = uniqueSysId(`member:sys_choice:${updateName}`, used);
+    used.add(memberId);
+    const setXml = `<sys_choice_set action="INSERT_OR_UPDATE">`
+      + `<element>${escapeXmlText(element)}</element>`
+      + `<name>${escapeXmlText(tableName)}</name>`
+      + `<sys_class_name>sys_choice_set</sys_class_name>`
+      + `<sys_id>${choiceSetId}</sys_id>`
+      + `<sys_name>${escapeXmlText(element)}</sys_name>`
+      + `<sys_package>${escapeXmlText(application)}</sys_package>`
+      + `<sys_scope>${escapeXmlText(application)}</sys_scope>`
+      + `<sys_update_name>${escapeXmlText(updateName)}</sys_update_name>`
+      + `</sys_choice_set>`;
+    const choiceRowsXml = choices.map(c => recordPayloadElements(c)).join('');
+    const payload = `<?xml version="1.0" encoding="UTF-8"?>`
+      + `<record_update>`
+      + `<sys_choice action="INSERT_OR_UPDATE" field="${escapeXmlText(element)}" table="${escapeXmlText(tableName)}" version="3">`
+      + `${setXml}${choiceRowsXml}`
+      + `</sys_choice></record_update>`;
+    choiceSetMembers.push({
+      fields: {
+        sys_id: memberId,
+        name: updateName,
+        category: 'customer',
+        action: 'INSERT_OR_UPDATE',
+        application,
+        remote_update_set: setSysId,
+        target_name: updateName,
+        type: 'Choice list',
+        payload,
+      },
+    });
+  }
+
   // Live records first, deletes last: an importer applies members in document
   // order, so a delete written before an insert/update of the same identity
   // would be undone, and a delete of a row a live record references must run
   // after that record exists.
   const members = [
     ...projectInstallRecords(project).map(record => memberOf(record, 'INSERT_OR_UPDATE', buildRecordPayload(record))),
+    ...choiceSetMembers,
     ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE', buildDeletePayload(tombstone))),
   ];
 

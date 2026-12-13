@@ -1507,3 +1507,209 @@ test('a record the instance no longer has blocks the upgrade instead of being de
   );
   assert.ok(fs.existsSync(path.join(dir, 'records/sys_ui_policy/stray.json')), 'the file is still there');
 });
+
+test('a global application discovers sys_metadata rows by sys_package even when sys_scope is global', async (t) => {
+  const dir = tempDir(t, 'global-app-package');
+  const GLOBAL_APP = 'e'.repeat(32);
+  const FLOW_ID = 'f'.repeat(32);
+  const sdk = fakeInstance({
+    tables: {
+      sys_app: [
+        { sys_id: GLOBAL_APP, name: 'AI in a Box', scope: 'global', version: '3.1.7', short_description: 'Global app' },
+      ],
+      sys_repo_config: [],
+      sys_metadata: [
+        // Record with both sys_scope and sys_package set to the app (must be deduplicated)
+        { sys_id: INCLUDE, sys_scope: GLOBAL_APP, sys_package: GLOBAL_APP, sys_class_name: 'sys_script_include', sys_update_name: `sys_script_include_${INCLUDE}`, sys_name: 'BoxUtil' },
+        // Flow Designer record in a global app: sys_scope is literal "global", sys_package is the app sys_id
+        { sys_id: FLOW_ID, sys_scope: 'global', sys_package: GLOBAL_APP, sys_class_name: 'sys_hub_flow', sys_update_name: `sys_hub_flow_${FLOW_ID}`, sys_name: 'Run AI Agent' },
+      ],
+      sys_db_object: [],
+      sys_dictionary: [
+        { name: 'sys_script_include', element: 'script', internal_type: 'script_plain' },
+      ],
+      sys_script_include: [
+        row({ sys_id: INCLUDE, name: 'BoxUtil', script: SCRIPT }),
+      ],
+      sys_hub_flow: [
+        row({ sys_id: FLOW_ID, name: 'Run AI Agent', status: 'published', type: 'flow' }),
+      ],
+    },
+  });
+
+  const model = await pullApplication(sdk, 'global');
+  const ids = model.records.map(r => r.sys_id);
+  assert.equal(ids.filter(id => id === INCLUDE).length, 1, 'overlapping sys_scope/sys_package row is deduplicated');
+  assert.ok(ids.includes(FLOW_ID), 'flow with sys_scope=global and sys_package=<app> is pulled');
+
+  applyProjectPlan(dir, planProjectFiles(model, { backend: 'package' }));
+  const project = readAppProject(dir);
+  assert.ok(project.records.some(r => r.table === 'sys_hub_flow' && r.sys_id === FLOW_ID));
+});
+
+test('pulling a flow fetches its non-metadata children and their variable values and element mappings', async (t) => {
+  const dir = tempDir(t, 'flow-children');
+  const FLOW_ID = '1'.repeat(32);
+  const TRIGGER_ID = '2'.repeat(32);
+  const ACTION_INST_ID = '3'.repeat(32);
+  const LOGIC_ID = '4'.repeat(32);
+  const VAR_VAL_ID = '5'.repeat(32);
+  const MAPPING_ID = '6'.repeat(32);
+
+  const sdk = fakeInstance({
+    tables: {
+      sys_app: [
+        { sys_id: APP, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0', short_description: '' },
+      ],
+      sys_repo_config: [],
+      sys_metadata: [
+        { sys_id: FLOW_ID, sys_scope: APP, sys_class_name: 'sys_hub_flow', sys_update_name: `sys_hub_flow_${FLOW_ID}`, sys_name: 'Demo Flow' },
+      ],
+      sys_db_object: [],
+      sys_dictionary: [],
+      sys_hub_flow: [
+        row({ sys_id: FLOW_ID, name: 'Demo Flow', status: 'published', type: 'flow' }),
+      ],
+      sys_hub_trigger_instance: [
+        row({ sys_id: TRIGGER_ID, flow: FLOW_ID, trigger_definition: '7'.repeat(32), comment: 'On create' }),
+      ],
+      sys_hub_action_instance: [
+        row({ sys_id: ACTION_INST_ID, flow: FLOW_ID, action_type: '8'.repeat(32), order: '1', comment: 'Log it' }),
+      ],
+      sys_hub_flow_logic: [
+        row({ sys_id: LOGIC_ID, flow: FLOW_ID, logic_definition: '9'.repeat(32), order: '2', comment: 'If active' }),
+      ],
+      sys_variable_value: [
+        row({ sys_id: VAR_VAL_ID, document: 'sys_hub_action_instance', document_key: ACTION_INST_ID, variable: 'a'.repeat(32), value: 'hello world', order: '100' }),
+      ],
+      sys_element_mapping: [
+        row({ sys_id: MAPPING_ID, table: 'var__m_sys_hub_action_input_8', id: ACTION_INST_ID, field: 'message', value: '{{trigger.current.short_description}}' }),
+      ],
+    },
+  });
+
+  const model = await pullApplication(sdk, 'x_1_demo');
+  const tables = new Set(model.records.map(r => r.table));
+  assert.ok(tables.has('sys_hub_flow'));
+  assert.ok(tables.has('sys_hub_trigger_instance'));
+  assert.ok(tables.has('sys_hub_action_instance'));
+  assert.ok(tables.has('sys_hub_flow_logic'));
+  assert.ok(tables.has('sys_variable_value'));
+  assert.ok(tables.has('sys_element_mapping'));
+
+  applyProjectPlan(dir, planProjectFiles(model, { backend: 'package' }));
+  const project = readAppProject(dir);
+  const allRecords = [];
+  const walk = (list) => {
+    for (const r of list || []) {
+      allRecords.push(r);
+      walk(r.children);
+    }
+  };
+  walk(project.records);
+  assert.ok(allRecords.some(r => r.table === 'sys_variable_value' && r.sys_id === VAR_VAL_ID));
+  assert.ok(allRecords.some(r => r.table === 'sys_element_mapping' && r.sys_id === MAPPING_ID));
+  assert.ok(buildPackageZip(project, { now: new Date('2026-11-26T12:34:56Z') }).zip.length > 0);
+});
+
+test('pulling a flow action fetches step instances and their sys_variable_value scripts', async () => {
+  const ACTION_ID = '1'.repeat(32);
+  const STEP_ID = '2'.repeat(32);
+  const VAR_VAL_ID = '3'.repeat(32);
+
+  const sdk = fakeInstance({
+    tables: {
+      sys_app: [
+        { sys_id: APP, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0', short_description: '' },
+      ],
+      sys_repo_config: [],
+      sys_metadata: [
+        { sys_id: ACTION_ID, sys_scope: APP, sys_class_name: 'sys_hub_action_type_definition', sys_update_name: `sys_hub_action_type_definition_${ACTION_ID}`, sys_name: 'Run Script' },
+      ],
+      sys_db_object: [],
+      sys_dictionary: [],
+      sys_hub_action_type_definition: [
+        row({ sys_id: ACTION_ID, name: 'Run Script', access: 'public' }),
+      ],
+      sys_hub_step_instance: [
+        row({ sys_id: STEP_ID, action: ACTION_ID, label: 'Execute', step_type: '4'.repeat(32), order: '1', cid: 'step-1', active: 'true' }),
+      ],
+      sys_variable_value: [
+        row({ sys_id: VAR_VAL_ID, document: 'sys_hub_step_instance', document_key: STEP_ID, variable: '5'.repeat(32), value: '(function execute(inputs, outputs) {})(inputs, outputs);', order: '100' }),
+      ],
+    },
+  });
+
+  const model = await pullApplication(sdk, 'x_1_demo');
+  assert.ok(model.records.some(r => r.table === 'sys_hub_step_instance' && r.sys_id === STEP_ID));
+  assert.ok(model.records.some(r => r.table === 'sys_variable_value' && r.sys_id === VAR_VAL_ID));
+});
+
+test('a refused flow child table read refuses the pull unless --partial is passed', async () => {
+  const FLOW_ID = '1'.repeat(32);
+  const sdk = fakeInstance({
+    tables: {
+      sys_app: [
+        { sys_id: APP, name: 'Demo App', scope: 'x_1_demo', version: '1.0.0', short_description: '' },
+      ],
+      sys_repo_config: [],
+      sys_metadata: [
+        { sys_id: FLOW_ID, sys_scope: APP, sys_class_name: 'sys_hub_flow', sys_update_name: `sys_hub_flow_${FLOW_ID}`, sys_name: 'Demo Flow' },
+      ],
+      sys_db_object: [],
+      sys_dictionary: [],
+      sys_hub_flow: [
+        row({ sys_id: FLOW_ID, name: 'Demo Flow', status: 'published', type: 'flow' }),
+      ],
+    },
+    fail: {
+      sys_hub_action_instance: 'ACL denied on sys_hub_action_instance',
+    },
+  });
+
+  await assert.rejects(
+    () => pullApplication(sdk, 'x_1_demo'),
+    (error) => {
+      assert.equal(error.code, 'layout_read_failed');
+      assert.match(error.message, /sys_hub_action_instance/);
+      return true;
+    },
+  );
+
+  const partial = await pullApplication(sdk, 'x_1_demo', { allowPartial: true });
+  assert.ok(partial.layoutSkipped.some(item => item.table === 'sys_hub_action_instance'));
+});
+
+test('resolveApplication falls back to sys_scope and pulls v2 Flow Designer child tables', async (t) => {
+  const dir = tempDir(t, 'scope-fallback-v2-flow');
+  const FLOW_ID = '1'.repeat(32);
+  const TRIG_V2_ID = '2'.repeat(32);
+  const sdk = fakeInstance({
+    tables: {
+      sys_app: [],
+      sys_scope: [
+        { sys_id: APP, name: 'Card & Book Exchange', scope: 'x_1_cardbook', version: '1.0.0', short_description: '' },
+      ],
+      sys_repo_config: [],
+      sys_metadata: [
+        { sys_id: FLOW_ID, sys_scope: APP, sys_class_name: 'sys_hub_flow', sys_update_name: `sys_hub_flow_${FLOW_ID}`, sys_name: 'Notify New Listing' },
+      ],
+      sys_db_object: [],
+      sys_dictionary: [],
+      sys_hub_flow: [
+        row({ sys_id: FLOW_ID, name: 'Notify New Listing', status: 'draft', type: 'flow', version: '2' }),
+      ],
+      sys_hub_trigger_instance_v2: [
+        row({ sys_id: TRIG_V2_ID, flow: FLOW_ID, trigger_type: 'record_create', trigger_inputs: 'table=x_1_cardbook_listing' }),
+      ],
+    },
+  });
+
+  const model = await pullApplication(sdk, 'x_1_cardbook');
+  assert.equal(model.app.scope, 'x_1_cardbook');
+  assert.ok(model.records.some(r => r.table === 'sys_hub_trigger_instance_v2' && r.sys_id === TRIG_V2_ID));
+
+  applyProjectPlan(dir, planProjectFiles(model, { backend: 'package' }));
+  const project = readAppProject(dir);
+  assert.ok(buildPackageZip(project, { now: new Date('2026-11-26T12:34:56Z') }).zip.length > 0);
+});

@@ -62,8 +62,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { AppError, errAPI, errUsage } from './errors.js';
-import { APP_PROJECT_VERSION, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
+import { APP_PROJECT_VERSION, GZIP_JSON_FIELDS, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
 import { extractRecordSource, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 import { appJsText } from './app-init.js';
@@ -224,21 +225,23 @@ export async function resolveApplication(sdk, identifier) {
   } catch (error) {
     throw errUsage(error.message);
   }
-  for (const field of ['sys_id', 'scope', 'name']) {
-    const rows = await sdk.listStrict(APP_TABLE, new URLSearchParams({
-      sysparm_query: `${field}=${wanted}`,
-      sysparm_fields: APP_FIELDS,
-      sysparm_display_value: 'false',
-      sysparm_limit: '10',
-    }));
-    if (!rows.length) continue;
-    if (rows.length === 1) return normalizeApp(rows[0]);
-    // `scope=global` is shared by every Global application; the canonical
-    // Global record is the one whose sys_id is the literal string "global".
-    const canonical = rows.find(row => text(row.sys_id) === 'global');
-    if (canonical) return normalizeApp(canonical);
-    throw errUsage(`"${wanted}" matches ${rows.length} applications `
-      + `(${rows.map(row => `${text(row.sys_id)} [${text(row.scope)}]`).join(', ')}). Pull one by sys_id.`);
+  for (const table of [APP_TABLE, 'sys_scope']) {
+    for (const field of ['sys_id', 'scope', 'name']) {
+      const rows = await sdk.listStrict(table, new URLSearchParams({
+        sysparm_query: `${field}=${wanted}`,
+        sysparm_fields: APP_FIELDS,
+        sysparm_display_value: 'false',
+        sysparm_limit: '10',
+      }));
+      if (!rows.length) continue;
+      if (rows.length === 1) return normalizeApp(rows[0]);
+      // `scope=global` is shared by every Global application; the canonical
+      // Global record is the one whose sys_id is the literal string "global".
+      const canonical = rows.find(row => text(row.sys_id) === 'global');
+      if (canonical) return normalizeApp(canonical);
+      throw errUsage(`"${wanted}" matches ${rows.length} applications `
+        + `(${rows.map(row => `${text(row.sys_id)} [${text(row.scope)}]`).join(', ')}). Pull one by sys_id.`);
+    }
   }
   throw new AppError('not_found', `No application matches "${wanted}" on this instance.`,
     'List the applications with jsn records list --table sys_app, then pass the scope or sys_id.');
@@ -291,10 +294,30 @@ export async function countVersionRows(sdk, appSysId) {
  * `sys_class_name` is read raw, so it is the record's table name. Deleted
  * records still carry a sys_metadata_delete row and are counted, not pulled.
  */
-export async function readMetadataRecords(sdk, appSysId) {
-  const { rows, total, counted } = await readAll(sdk, METADATA_TABLE, {
+export async function readMetadataRecords(sdk, appSysId, { includePackage = false } = {}) {
+  const scopeRead = await readAll(sdk, METADATA_TABLE, {
     query: `sys_scope=${appSysId}`, fields: META_FIELDS, pageSize: 500,
   });
+  let rows = scopeRead.rows;
+  let total = scopeRead.total;
+  let counted = scopeRead.counted;
+  if (includePackage) {
+    // Global applications (sys_app with scope=global and a 32-char sys_id) own
+    // records whose sys_package is the app's sys_id even when sys_scope is the
+    // literal "global" (common for Flow Designer records).
+    const pkgRead = await readAll(sdk, METADATA_TABLE, {
+      query: `sys_package=${appSysId}`, fields: META_FIELDS, pageSize: 500,
+    });
+    const byId = new Map();
+    for (const row of rows) byId.set(text(row.sys_id).trim(), row);
+    for (const row of pkgRead.rows) {
+      const id = text(row.sys_id).trim();
+      if (id && !byId.has(id)) byId.set(id, row);
+    }
+    rows = [...byId.values()];
+    counted = scopeRead.counted && pkgRead.counted;
+    total = counted ? rows.length : null;
+  }
   const records = [];
   let deleted = 0;
   for (const row of rows) {
@@ -351,12 +374,13 @@ export async function readOwnedTables(sdk, appSysId) {
 export async function readFieldTypes(sdk, tables) {
   const types = new Map();
   const defaults = new Map();
+  const labels = new Map();
   const names = [...tables].filter(Boolean).sort();
   for (let index = 0; index < names.length; index += 20) {
     const chunk = names.slice(index, index + 20);
     const rows = await sdk.listStrict('sys_dictionary', new URLSearchParams({
       sysparm_query: `nameIN${chunk.join(',')}`,
-      sysparm_fields: 'name,element,internal_type,default_value',
+      sysparm_fields: 'name,element,internal_type,default_value,column_label',
       sysparm_display_value: 'false',
       sysparm_limit: '10000',
     }));
@@ -366,17 +390,27 @@ export async function readFieldTypes(sdk, tables) {
       if (!table || !element) continue;
       const internalType = text(row.internal_type);
       const defaultValue = text(row.default_value);
+      const columnLabel = text(row.column_label).replace(/[\r\n]+/g, ' ').trim();
       const key = `${table}.${element}`;
       types.set(key, internalType);
-      // ServiceNow's XML loader defaults omitted booleans to false (it does
-      // NOT apply "true" dictionary defaults like active=true), so only
-      // "false" boolean defaults are safe to omit on pull.
-      if (internalType === 'boolean' && (defaultValue === '' || defaultValue === 'false')) {
-        defaults.set(key, 'false');
+      // Keep boolean fields (true/false) explicit so UI defaults (e.g. active=true)
+      // never diverge from XML loader defaults. Omit non-boolean fields whose
+      // value matches their sys_dictionary default_value (such as the unused
+      // calculation script stub on sys_dictionary).
+      if (internalType !== 'boolean' && defaultValue !== '') {
+        defaults.set(key, defaultValue);
+      }
+      if (internalType === 'boolean' && columnLabel) {
+        const normElem = element.toLowerCase().replace(/[^a-z0-9]+/g, '');
+        const normLabel = columnLabel.toLowerCase().replace(/[^a-z0-9]+/g, '');
+        if (normLabel && normLabel !== normElem) {
+          labels.set(key, columnLabel);
+        }
       }
     }
   }
   types.defaults = defaults;
+  types.labels = labels;
   return types;
 }
 
@@ -480,6 +514,7 @@ export function splitRecordFields(table, values, types) {
   for (const [element, value] of Object.entries(values)) {
     if (isStrippedField(element)) continue;
     const key = `${table}.${element}`;
+    if (defaults && defaults.get(key) === value) continue;
     const type = types.get(key);
     const lift = type ? CODE_TYPES.includes(type) : SCRIPT_ELEMENTS.includes(element);
     if (lift) {
@@ -491,7 +526,6 @@ export function splitRecordFields(table, values, types) {
       continue;
     }
     if (value === '') continue;
-    if (defaults && defaults.get(key) === value) continue;
     fields[element] = value;
   }
   return { fields, code };
@@ -562,7 +596,8 @@ export async function pullApplication(sdk, identifier, { allowPartial = false, a
     }
   }
 
-  const metadata = await readMetadataRecords(sdk, app.sys_id);
+  const includePackage = app.scope === 'global' && app.sys_id !== 'global';
+  const metadata = await readMetadataRecords(sdk, app.sys_id, { includePackage });
   const owned = await readOwnedTables(sdk, app.sys_id);
   const types = await readFieldTypes(sdk, new Set(metadata.records.map(record => record.table)));
 
@@ -643,13 +678,69 @@ const LAYOUT_CHILD_TABLES = Object.freeze([
   { parentTable: 'sys_ui_list', childTable: 'sys_ui_list_element', fk: 'list_id', fields: 'sys_id,list_id,element,position,average_value,max_value,min_value,sum', orderBy: 'position', requireChildren: true },
   { parentTable: 'sys_ui_form', childTable: 'sys_ui_form_section', fk: 'sys_ui_form', fields: 'sys_id,sys_ui_form,sys_ui_section,position', orderBy: 'position', requireChildren: true },
   { parentTable: 'sys_hub_action_type_definition', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
+  { parentTable: 'sys_hub_action_type_definition', childTable: 'sys_hub_action_input', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_action_type_definition', childTable: 'sys_hub_action_output', fk: 'model', orderBy: 'sys_id' },
   { parentTable: 'sys_hub_action_type_snapshot', childTable: 'sys_hub_step_instance', fk: 'action', fields: 'sys_id,action,label,step_type,order,cid,active', orderBy: 'order' },
+  { parentTable: 'sys_hub_action_type_snapshot', childTable: 'sys_hub_action_input', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_action_type_snapshot', childTable: 'sys_hub_action_output', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_step_instance', childTable: 'sys_hub_step_ext_input', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_step_instance', childTable: 'sys_hub_step_ext_output', fk: 'model', orderBy: 'sys_id' },
+  // Flow Designer flows and snapshots carry their triggers, action/subflow
+  // instances, logic blocks, stages and variables in non-sys_metadata tables
+  // (both legacy v1 and modern v2 tables).
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_trigger_instance', fk: 'flow', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_trigger_instance_v2', fk: 'flow', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_action_instance', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_action_instance_v2', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_sub_flow_instance', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_sub_flow_instance_v2', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_flow_logic', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_flow_logic_instance_v2', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_flow_stage', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_flow_input', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_flow_output', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_flow_variable', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_hub_pill_compound', fk: 'attached_to', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_flow_cat_variable_model', fk: 'id', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow', childTable: 'sys_flow_trigger_plan', fk: 'plan_id', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_trigger_instance', fk: 'flow', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_trigger_instance_v2', fk: 'flow', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_action_instance', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_action_instance_v2', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_sub_flow_instance', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_sub_flow_instance_v2', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_flow_logic', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_flow_logic_instance_v2', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_flow_stage', fk: 'flow', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_flow_input', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_flow_output', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_flow_variable', fk: 'model', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_hub_pill_compound', fk: 'attached_to', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_snapshot', childTable: 'sys_flow_cat_variable_model', fk: 'id', orderBy: 'sys_id' },
+  // Grandchildren: step scripts, input values (sys_variable_value) and data
+  // pills (sys_element_mapping) for flow/action instances and steps.
+  { parentTable: 'sys_hub_step_instance', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
+  { parentTable: 'sys_hub_step_instance', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_action_instance', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
+  { parentTable: 'sys_hub_action_instance', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_trigger_instance', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
+  { parentTable: 'sys_hub_trigger_instance', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_sub_flow_instance', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
+  { parentTable: 'sys_hub_sub_flow_instance', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
+  { parentTable: 'sys_hub_flow_logic', childTable: 'sys_variable_value', fk: 'document_key', orderBy: 'order' },
+  { parentTable: 'sys_hub_flow_logic', childTable: 'sys_element_mapping', fk: 'id', orderBy: 'sys_id' },
 ]);
 
 const LAYOUT_PAGE_SIZE = 1000;
 const LAYOUT_MAX_PAGES = 100;
 
-async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {}) {
+const DICTIONARY_CHILD_TABLES = new Set([
+  'sys_hub_flow_input', 'sys_hub_flow_output', 'sys_hub_flow_variable',
+  'sys_hub_action_input', 'sys_hub_action_output',
+  'sys_hub_step_ext_input', 'sys_hub_step_ext_output',
+]);
+
+async function readLayoutChildRecords(sdk, records, { allowPartial = false, defaults = null } = {}) {
   const extra = [];
   const skipped = [];
   const seen = new Set(records.map(r => `${r.table}:${r.sys_id}`));
@@ -667,7 +758,7 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
     skipped.push({ table: spec.childTable, parentTable: spec.parentTable, reason });
   };
   for (const spec of LAYOUT_CHILD_TABLES) {
-    const parentIds = records.filter(r => r.table === spec.parentTable).map(r => r.sys_id);
+    const parentIds = [...records, ...extra].filter(r => r.table === spec.parentTable).map(r => r.sys_id);
     if (!parentIds.length) continue;
     for (let i = 0; i < parentIds.length; i += PULL_BATCH_SIZE) {
       const chunk = parentIds.slice(i, i + PULL_BATCH_SIZE);
@@ -678,13 +769,14 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
       for (let page = 0; page < LAYOUT_MAX_PAGES; page += 1) {
         let rows;
         try {
-          rows = await sdk.listStrict(spec.childTable, new URLSearchParams({
+          const params = new URLSearchParams({
             sysparm_query: `${spec.fk}IN${chunk.join(',')}^ORDERBY${spec.orderBy}`,
-            sysparm_fields: spec.fields,
             sysparm_display_value: 'false',
             sysparm_limit: String(LAYOUT_PAGE_SIZE),
             sysparm_offset: String(page * LAYOUT_PAGE_SIZE),
-          }));
+          });
+          if (spec.fields) params.set('sysparm_fields', spec.fields);
+          rows = await sdk.listStrict(spec.childTable, params);
         } catch (error) {
           refuse(spec, firstLine(error?.message ?? error));
           failed = true;
@@ -697,9 +789,23 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
           seen.add(`${spec.childTable}:${sysId}`);
           const fields = {};
           for (const [key, val] of Object.entries(row)) {
-            if (key === 'sys_id' || key === '_context') continue;
+            if (isStrippedField(key)) continue;
             const s = text(cellValue(val));
-            if (s !== '' && s !== 'false') fields[key] = s;
+            if (s === '') continue;
+            if (defaults) {
+              const def = defaults.get(`${spec.childTable}.${key}`)
+                ?? (DICTIONARY_CHILD_TABLES.has(spec.childTable) ? defaults.get(`sys_dictionary.${key}`) : undefined);
+              if (def !== undefined && def.replace(/\r\n/g, '\n') === s.replace(/\r\n/g, '\n')) continue;
+            }
+            if (GZIP_JSON_FIELDS.has(`${spec.childTable}.${key}`) && s.startsWith('H4sI')) {
+              try {
+                fields[key] = JSON.parse(gunzipSync(Buffer.from(s, 'base64')).toString('utf8'));
+                continue;
+              } catch {
+                // Fall back to raw base64 string if payload is not valid gzipped JSON.
+              }
+            }
+            fields[key] = s;
           }
           extra.push({ sys_id: sysId, table: spec.childTable, fields, code: {}, name: '' });
         }
@@ -730,8 +836,185 @@ async function readLayoutChildRecords(sdk, records, { allowPartial = false } = {
       'Ask an instance admin for read access to those tables, or re-run with --partial to pull what is readable.');
   }
 
-  const layout = await readLayoutChildRecords(sdk, records, { allowPartial });
+async function annotateChoiceDefaultComments(sdk, records) {
+  const defaultCandidates = records.filter(r => (
+    r.table === 'sys_dictionary'
+    && r.fields?.name
+    && r.fields?.element
+    && r.fields?.default_value
+    && (r.fields?.internal_type === 'choice' || (r.fields?.choice && r.fields.choice !== '0'))
+  ));
+  const choiceFieldCandidates = records.filter(r => (
+    r.table === 'sys_dictionary' && r.fields?.choice !== undefined && r.fields.choice !== ''
+  ));
+  if (!defaultCandidates.length && !choiceFieldCandidates.length) return;
+  const tableNames = [...new Set([
+    ...defaultCandidates.map(r => r.fields.name),
+    ...(choiceFieldCandidates.length ? ['sys_dictionary'] : []),
+  ])].sort();
+  const labels = new Map();
+  try {
+    for (let i = 0; i < tableNames.length; i += 20) {
+      const chunk = tableNames.slice(i, i + 20);
+      const rows = await sdk.listStrict('sys_choice', new URLSearchParams({
+        sysparm_query: `nameIN${chunk.join(',')}^inactive=false`,
+        sysparm_fields: 'name,element,value,label',
+        sysparm_display_value: 'false',
+        sysparm_limit: '10000',
+      }));
+      for (const row of rows) {
+        const key = `${text(row.name)}.${text(row.element)}.${text(row.value)}`;
+        const label = text(row.label).replace(/[\r\n]+/g, ' ').trim();
+        if (label && !labels.has(key)) labels.set(key, label);
+      }
+    }
+  } catch {
+    return;
+  }
+  for (const record of defaultCandidates) {
+    const val = record.fields.default_value;
+    const label = labels.get(`${record.fields.name}.${record.fields.element}.${val}`);
+    if (label && label !== val) {
+      record.fieldComments = { ...(record.fieldComments ?? {}), default_value: label };
+    }
+  }
+  for (const record of choiceFieldCandidates) {
+    const val = record.fields.choice;
+    const label = labels.get(`sys_dictionary.choice.${val}`);
+    if (label && label !== val) {
+      record.fieldComments = { ...(record.fieldComments ?? {}), choice: label };
+    }
+  }
+}
+
+async function readChoiceRecords(sdk, records, { allowPartial = false } = {}) {
+  const choiceSets = records.filter(r => r.table === 'sys_choice_set' && r.fields?.name && r.fields?.element);
+  if (!choiceSets.length) return { extra: [], replacedSetIds: new Set(), skipped: [] };
+  const tableNames = [...new Set(choiceSets.map(r => r.fields.name))].sort();
+  const wantedPairs = new Set(choiceSets.map(r => `${r.fields.name}:${r.fields.element}`));
+  const seen = new Set(records.filter(r => r.table === 'sys_choice').map(r => r.sys_id));
+  const extra = [];
+  const skipped = [];
+  for (let i = 0; i < tableNames.length; i += 20) {
+    const chunk = tableNames.slice(i, i + 20);
+    let rows;
+    try {
+      rows = await sdk.listStrict('sys_choice', new URLSearchParams({
+        sysparm_query: `nameIN${chunk.join(',')}^ORDERBYsequence`,
+        sysparm_display_value: 'false',
+        sysparm_limit: '10000',
+      }));
+    } catch (error) {
+      if (!allowPartial) {
+        throw new AppError('layout_read_failed',
+          `sys_choice rows belonging to sys_choice_set could not be read: ${firstLine(error?.message ?? error)}\n`
+          + 'A project written without them would drop the table choices. Nothing was written.',
+          'Ask an instance admin for read access to sys_choice, or re-run with --partial to pull the rest.');
+      }
+      skipped.push({ table: 'sys_choice', parentTable: 'sys_choice_set', reason: firstLine(error?.message ?? error) });
+      return { extra: [], replacedSetIds: new Set(), skipped };
+    }
+    for (const row of rows) {
+      const sysId = text(cellValue(row.sys_id));
+      const name = text(cellValue(row.name));
+      const element = text(cellValue(row.element));
+      if (!isSysId(sysId) || seen.has(sysId) || !wantedPairs.has(`${name}:${element}`)) continue;
+      seen.add(sysId);
+      const fields = {};
+      for (const [key, val] of Object.entries(row)) {
+        if (isStrippedField(key)) continue;
+        const s = text(cellValue(val));
+        if (s !== '') fields[key] = s;
+      }
+      extra.push({ sys_id: sysId, table: 'sys_choice', fields, code: {}, name: '' });
+    }
+  }
+  const replacedSetIds = extra.length ? new Set(choiceSets.map(r => r.sys_id)) : new Set();
+  return { extra, replacedSetIds, skipped };
+}
+
+  const layout = await readLayoutChildRecords(sdk, records, { allowPartial, defaults: types.defaults });
   records.push(...layout.extra);
+  const choices = await readChoiceRecords(sdk, records, { allowPartial });
+  if (choices.replacedSetIds.size) {
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      if (records[i].table === 'sys_choice_set' && choices.replacedSetIds.has(records[i].sys_id)) {
+        records.splice(i, 1);
+      }
+    }
+  }
+  records.push(...choices.extra);
+async function annotateFlowReferenceComments(sdk, records) {
+  const refSpecs = [
+    { childTable: 'sys_hub_action_instance_v2', field: 'action_type', targetTable: 'sys_hub_action_type_base' },
+    { childTable: 'sys_hub_action_instance', field: 'action_type', targetTable: 'sys_hub_action_type_base' },
+    { childTable: 'sys_hub_trigger_instance_v2', field: 'trigger_definition', targetTable: 'sys_hub_trigger_definition' },
+    { childTable: 'sys_hub_trigger_instance', field: 'trigger_definition', targetTable: 'sys_hub_trigger_definition' },
+    { childTable: 'sys_hub_sub_flow_instance_v2', field: 'subflow', targetTable: 'sys_hub_flow' },
+    { childTable: 'sys_hub_sub_flow_instance', field: 'subflow', targetTable: 'sys_hub_flow' },
+    { childTable: 'sys_hub_flow_logic_instance_v2', field: 'logic_definition', targetTable: 'sys_hub_flow_logic_definition' },
+    { childTable: 'sys_hub_flow_logic', field: 'logic_definition', targetTable: 'sys_hub_flow_logic_definition' },
+  ];
+  const byTarget = new Map();
+  for (const spec of refSpecs) {
+    for (const record of records) {
+      if (record.table !== spec.childTable) continue;
+      const id = record.fields?.[spec.field];
+      if (!isSysId(id)) continue;
+      const set = byTarget.get(spec.targetTable) ?? new Set();
+      set.add(id);
+      byTarget.set(spec.targetTable, set);
+    }
+  }
+  if (!byTarget.size) return;
+  const names = new Map();
+  for (const [targetTable, ids] of byTarget) {
+    const idList = [...ids].sort();
+    try {
+      for (let i = 0; i < idList.length; i += 50) {
+        const chunk = idList.slice(i, i + 50);
+        const rows = await sdk.listStrict(targetTable, new URLSearchParams({
+          sysparm_query: `sys_idIN${chunk.join(',')}`,
+          sysparm_fields: 'sys_id,name',
+          sysparm_display_value: 'false',
+          sysparm_limit: String(chunk.length),
+        }));
+        for (const row of rows) {
+          const id = text(cellValue(row.sys_id));
+          const name = text(cellValue(row.name)).replace(/[\r\n]+/g, ' ').trim();
+          if (id && name) names.set(`${targetTable}:${id}`, name);
+        }
+      }
+    } catch {
+      // Best-effort annotation only.
+    }
+  }
+  for (const spec of refSpecs) {
+    for (const record of records) {
+      if (record.table !== spec.childTable) continue;
+      const id = record.fields?.[spec.field];
+      const name = names.get(`${spec.targetTable}:${id}`);
+      if (name) {
+        record.fieldComments = { ...(record.fieldComments ?? {}), [spec.field]: name };
+      }
+    }
+  }
+}
+
+  await annotateChoiceDefaultComments(sdk, records);
+  await annotateFlowReferenceComments(sdk, records);
+  if (types.labels?.size) {
+    for (const record of records) {
+      for (const key of Object.keys(record.fields ?? {})) {
+        if (record.fieldComments?.[key]) continue;
+        const label = types.labels.get(`${record.table}.${key}`)
+          ?? (DICTIONARY_CHILD_TABLES.has(record.table) ? types.labels.get(`sys_dictionary.${key}`) : undefined);
+        if (label) {
+          record.fieldComments = { ...(record.fieldComments ?? {}), [key]: label };
+        }
+      }
+    }
+  }
 
   // The application row itself is app.js; the fields app.js cannot carry are
   // reported rather than dropped quietly.
@@ -835,6 +1118,9 @@ function serializeChildTree(node) {
     table: node.record.table,
     fields: sortedObject(mergedFields),
   };
+  if (node.record.fieldComments) {
+    Object.defineProperty(out, 'fieldComments', { value: node.record.fieldComments, enumerable: false });
+  }
   if (node.children.length) {
     out.children = node.children.map(serializeChildTree);
   }
@@ -879,13 +1165,20 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
     if (record.table === 'sys_dictionary_override' && record.fields.name && record.fields.element) {
       attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`), record);
     } else if (record.table === 'sys_documentation' && record.fields.name) {
-      if (record.fields.element) {
+      const flowDocMatch = record.fields.name.match(/^var__m_sys_hub_(?:flow|action)_(?:input|output|variable)_([0-9a-f]{32})$/);
+      if (flowDocMatch) {
+        const ownerId = flowDocMatch[1];
+        attach(byTableAndId.get(`sys_hub_flow:${ownerId}`)
+          ?? byTableAndId.get(`sys_hub_flow_snapshot:${ownerId}`)
+          ?? byTableAndId.get(`sys_hub_action_type_definition:${ownerId}`)
+          ?? byTableAndId.get(`sys_hub_action_type_snapshot:${ownerId}`), record);
+      } else if (record.fields.element) {
         attach(dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`)
           ?? tablesByName.get(record.fields.name), record);
       } else {
         attach(tablesByName.get(record.fields.name), record);
       }
-    } else if (record.table === 'sys_choice_set' && record.fields.name) {
+    } else if ((record.table === 'sys_choice_set' || record.table === 'sys_choice') && record.fields.name) {
       attach((record.fields.element ? dictsByTableAndElement.get(`${record.fields.name}:${record.fields.element}`) : null)
         ?? tablesByName.get(record.fields.name), record);
     } else if (record.table === 'ua_table_licensing_config' && record.fields.name) {
@@ -916,6 +1209,39 @@ function autoGroupRecords(ordered, claimedByDisk, customGrouping = null) {
       attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.model}`), record);
     } else if (record.table === 'sys_hub_action_type_snapshot' && record.fields.parent_action) {
       attach(byTableAndId.get(`sys_hub_action_type_definition:${record.fields.parent_action}`), record);
+    } else if (record.table === 'sys_hub_flow_snapshot' && record.fields.parent_flow) {
+      attach(byTableAndId.get(`sys_hub_flow:${record.fields.parent_flow}`), record);
+    } else if (record.table === 'sys_hub_pill_compound' && record.fields.attached_to) {
+      attach(byTableAndId.get(`sys_hub_flow:${record.fields.attached_to}`)
+        ?? byTableAndId.get(`sys_hub_flow_snapshot:${record.fields.attached_to}`), record);
+    } else if (record.table === 'sys_flow_cat_variable_model' && record.fields.id) {
+      attach(byTableAndId.get(`sys_hub_flow:${record.fields.id}`)
+        ?? byTableAndId.get(`sys_hub_flow_snapshot:${record.fields.id}`), record);
+    } else if (record.table === 'sys_flow_trigger_plan' && record.fields.plan_id) {
+      attach(byTableAndId.get(`sys_hub_flow:${record.fields.plan_id}`), record);
+    } else if ((record.table === 'sys_hub_trigger_instance' || record.table === 'sys_hub_trigger_instance_v2'
+      || record.table === 'sys_hub_action_instance' || record.table === 'sys_hub_action_instance_v2'
+      || record.table === 'sys_hub_sub_flow_instance' || record.table === 'sys_hub_sub_flow_instance_v2'
+      || record.table === 'sys_hub_flow_logic' || record.table === 'sys_hub_flow_logic_instance_v2'
+      || record.table === 'sys_hub_flow_stage') && record.fields.flow) {
+      attach(byTableAndId.get(`sys_hub_flow:${record.fields.flow}`)
+        ?? byTableAndId.get(`sys_hub_flow_snapshot:${record.fields.flow}`), record);
+    } else if ((record.table === 'sys_hub_flow_input' || record.table === 'sys_hub_flow_output'
+      || record.table === 'sys_hub_flow_variable') && record.fields.model) {
+      attach(byTableAndId.get(`sys_hub_flow:${record.fields.model}`)
+        ?? byTableAndId.get(`sys_hub_flow_snapshot:${record.fields.model}`), record);
+    } else if (record.table === 'sys_variable_value' && record.fields.document_key) {
+      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.document_key}`)
+        ?? byTableAndId.get(`sys_hub_action_instance:${record.fields.document_key}`)
+        ?? byTableAndId.get(`sys_hub_trigger_instance:${record.fields.document_key}`)
+        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${record.fields.document_key}`)
+        ?? byTableAndId.get(`sys_hub_flow_logic:${record.fields.document_key}`), record);
+    } else if (record.table === 'sys_element_mapping' && record.fields.id) {
+      attach(byTableAndId.get(`sys_hub_step_instance:${record.fields.id}`)
+        ?? byTableAndId.get(`sys_hub_action_instance:${record.fields.id}`)
+        ?? byTableAndId.get(`sys_hub_trigger_instance:${record.fields.id}`)
+        ?? byTableAndId.get(`sys_hub_sub_flow_instance:${record.fields.id}`)
+        ?? byTableAndId.get(`sys_hub_flow_logic:${record.fields.id}`), record);
     } else if (record.table === 'sys_properties_category_m2m' && record.fields.category) {
       attach(byTableAndId.get(`sys_properties_category:${record.fields.category}`), record);
     } else if (record.table === 'sys_embedded_tour_step' && record.fields.guide) {
@@ -984,21 +1310,90 @@ function toSafeIdentifier(raw, fallback, usedNames) {
   return unique;
 }
 
-function formatCompactLeafChild(entryObj) {
+const JS_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function jsKey(key) {
+  return JS_IDENTIFIER.test(key) ? key : JSON.stringify(key);
+}
+
+const CHILD_LEAD_FIELDS = [
+  'sequence', 'name', 'label', 'column_label', 'element', 'title',
+  'short_description', 'operation', 'value', 'order', 'position',
+];
+
+function orderChildFields(fields) {
+  const ordered = {};
+  for (const key of CHILD_LEAD_FIELDS) {
+    if (Object.hasOwn(fields, key)) ordered[key] = fields[key];
+  }
+  for (const key of Object.keys(fields).sort()) {
+    if (!Object.hasOwn(ordered, key)) ordered[key] = fields[key];
+  }
+  return ordered;
+}
+
+const CHILD_IDENTITY_FIELDS = new Set(CHILD_LEAD_FIELDS);
+
+function computeSharedDefaults(strippedList) {
+  if (strippedList.length < 2) return null;
+  const firstKeys = Object.keys(strippedList[0]);
+  const shared = {};
+  for (const key of firstKeys) {
+    if (CHILD_IDENTITY_FIELDS.has(key)) continue;
+    let trueCount = 0;
+    let falseCount = 0;
+    let allBool = true;
+    let allSame = true;
+    const firstVal = strippedList[0][key];
+    for (const fields of strippedList) {
+      const val = fields[key];
+      if (val !== firstVal) allSame = false;
+      if (val === 'true') trueCount += 1;
+      else if (val === 'false') falseCount += 1;
+      else allBool = false;
+    }
+    if (allBool) {
+      shared[key] = trueCount >= falseCount ? 'true' : 'false';
+    } else if (allSame && typeof firstVal === 'string' && firstVal.length <= 250) {
+      shared[key] = firstVal;
+    }
+  }
+  const keys = Object.keys(shared).sort();
+  if (keys.length < 2) return null;
+  const ordered = {};
+  for (const key of keys) ordered[key] = shared[key];
+  return ordered;
+}
+
+function formatFieldsObject(fields, indent, { comments = null, spreadName = null, hoistParameter = null } = {}) {
+  const pad = ' '.repeat(indent);
+  const lines = [];
+  if (spreadName) lines.push(`${pad}  ...${spreadName},`);
+  for (const [key, item] of Object.entries(fields)) {
+    const comment = comments && comments[key] ? ` // ${comments[key]}` : '';
+    lines.push(`${pad}  ${jsKey(key)}: ${jsValue(item, indent + 2, null, hoistParameter)},${comment}`);
+  }
+  if (!lines.length) return '{}';
+  return `{\n${lines.join('\n')}\n${pad}}`;
+}
+
+function formatCompactLeafChild(entryObj, fieldComments = null, spreadName = null) {
+  if (fieldComments && Object.keys(fieldComments).length) return null;
   const fields = entryObj.fields ?? {};
   const entries = Object.entries(fields);
   const simple = entries.every(([, v]) => typeof v === 'string' && !v.includes('\n') && v.length <= 60);
   if (!simple || entries.length > 5) return null;
-  const fieldsText = entries.length
-    ? `, "fields": { ${entries.map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`).join(', ')} }`
-    : '';
-  return `{ "sys_id": ${JSON.stringify(entryObj.sys_id)}${fieldsText} }`;
+  const parts = [];
+  if (spreadName) parts.push(`...${spreadName}`);
+  for (const [k, v] of entries) parts.push(`${jsKey(k)}: ${JSON.stringify(v)}`);
+  const fieldsText = parts.length ? `fields: { ${parts.join(', ')} }, ` : '';
+  return `{ ${fieldsText}sys_id: ${JSON.stringify(entryObj.sys_id)} }`;
 }
 
 function sortChildrenByPosition(list) {
   return [...list].sort((a, b) => {
-    const pa = Number(a.fields?.position ?? a.fields?.order);
-    const pb = Number(b.fields?.position ?? b.fields?.order);
+    const pa = Number(a.fields?.sequence ?? a.fields?.position ?? a.fields?.order);
+    const pb = Number(b.fields?.sequence ?? b.fields?.position ?? b.fields?.order);
     if (Number.isFinite(pa) && Number.isFinite(pb) && pa !== pb) return pa - pb;
     return String(a.sys_id).localeCompare(String(b.sys_id));
   });
@@ -1009,9 +1404,244 @@ function sortChildrenByPosition(list) {
  * (`children: { sys_dictionary: [...], ... }`), with inherited parent foreign
  * keys stripped and nested children lifted to top-level `const` bindings.
  */
+function computeObjectArrayDefaults(objList, skipKeys = new Set()) {
+  if (objList.length < 2) return null;
+  const keyCounts = new Map();
+  for (const obj of objList) {
+    for (const [k, v] of Object.entries(obj)) {
+      if (skipKeys.has(k)) continue;
+      if (v !== null && typeof v === 'object' && !(Array.isArray(v) && v.length === 0)) continue;
+      const sig = JSON.stringify(v);
+      const map = keyCounts.get(k) ?? new Map();
+      map.set(sig, (map.get(sig) ?? 0) + 1);
+      keyCounts.set(k, map);
+    }
+  }
+  const shared = {};
+  for (const [key, counts] of keyCounts) {
+    // Only hoist keys present on EVERY object in the group so spreading never
+    // introduces a key an object did not originally carry.
+    let total = 0;
+    let bestSig = null;
+    let bestCount = 0;
+    for (const [sig, count] of counts) {
+      total += count;
+      if (count > bestCount) {
+        bestCount = count;
+        bestSig = sig;
+      }
+    }
+    if (total === objList.length && bestCount >= Math.ceil(objList.length / 2)) {
+      shared[key] = JSON.parse(bestSig);
+    }
+  }
+  const keys = Object.keys(shared).sort();
+  if (keys.length < 2) return null;
+  const ordered = {};
+  for (const key of keys) ordered[key] = shared[key];
+  return ordered;
+}
+
+function collectFlowPayloadObjects(children, outParams, outTriggerInputs, outActionValues) {
+  for (const child of children || []) {
+    const trigList = child.fields?.trigger_inputs;
+    if (Array.isArray(trigList)) {
+      for (const entry of trigList) {
+        if (entry && typeof entry === 'object' && !Array.isArray(entry) && entry.parameter && typeof entry.parameter === 'object') {
+          outTriggerInputs.push(entry);
+          outParams.push(entry.parameter);
+        }
+      }
+    }
+    const valList = child.fields?.values;
+    if (Array.isArray(valList)) {
+      for (const entry of valList) {
+        if (entry && typeof entry === 'object' && !Array.isArray(entry) && entry.parameter && typeof entry.parameter === 'object') {
+          outActionValues.push(entry);
+          outParams.push(entry.parameter);
+        }
+      }
+    }
+    if (child.children) collectFlowPayloadObjects(child.children, outParams, outTriggerInputs, outActionValues);
+  }
+}
+
+const FLOW_CHILD_TABLE_ORDER = [
+  'sys_hub_trigger_instance_v2', 'sys_hub_trigger_instance',
+  'sys_hub_action_instance_v2', 'sys_hub_action_instance',
+  'sys_hub_flow_logic_instance_v2', 'sys_hub_flow_logic',
+  'sys_hub_sub_flow_instance_v2', 'sys_hub_sub_flow_instance',
+  'sys_hub_flow_stage',
+  'sys_hub_flow_input', 'sys_hub_flow_output', 'sys_hub_flow_variable',
+  'sys_documentation',
+  'sys_hub_flow_snapshot',
+];
+
+function sortChildTableNames(parentTable, tableNames) {
+  if (parentTable !== 'sys_hub_flow' && parentTable !== 'sys_hub_flow_snapshot') {
+    return [...tableNames].sort();
+  }
+  const rank = new Map(FLOW_CHILD_TABLE_ORDER.map((t, i) => [t, i]));
+  return [...tableNames].sort((a, b) => {
+    const ra = rank.has(a) ? rank.get(a) : 999;
+    const rb = rank.has(b) ? rank.get(b) : 999;
+    return ra !== rb ? ra - rb : a.localeCompare(b);
+  });
+}
+
+function formatFlowOutlineComment(document) {
+  if (document.table !== 'sys_hub_flow' || !Array.isArray(document.children)) return '';
+  const lines = [];
+  const name = document.fields?.name || document.sys_id;
+  const status = document.fields?.status ? ` (${document.fields.status})` : '';
+  lines.push(`Flow: ${name}${status}`);
+
+  const triggers = document.children.filter(c => c.table === 'sys_hub_trigger_instance_v2' || c.table === 'sys_hub_trigger_instance');
+  for (const trig of triggers) {
+    const tName = trig.fields?.name || trig.fields?.trigger_type || 'Trigger';
+    const tType = trig.fields?.trigger_type ? ` [${trig.fields.trigger_type}]` : '';
+    const tableInput = Array.isArray(trig.fields?.trigger_inputs)
+      ? trig.fields.trigger_inputs.find(i => i?.name === 'table')?.value
+      : '';
+    const onTable = tableInput ? ` on ${tableInput}` : '';
+    lines.push(`Trigger: ${tName}${tType}${onTable}`);
+  }
+
+  const stepTables = new Set([
+    'sys_hub_action_instance_v2', 'sys_hub_action_instance',
+    'sys_hub_flow_logic_instance_v2', 'sys_hub_flow_logic',
+    'sys_hub_sub_flow_instance_v2', 'sys_hub_sub_flow_instance',
+  ]);
+  const steps = document.children
+    .filter(c => stepTables.has(c.table))
+    .sort((a, b) => (Number(a.fields?.order) || 0) - (Number(b.fields?.order) || 0));
+
+  if (steps.length) {
+    lines.push('Steps:');
+    const byUiId = new Map(steps.filter(s => s.fields?.ui_id).map(s => [s.fields.ui_id, s]));
+    const depthOf = (step) => {
+      let d = 0;
+      let cur = step.fields?.parent_ui_id;
+      const seen = new Set();
+      while (cur && byUiId.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        d += 1;
+        cur = byUiId.get(cur).fields?.parent_ui_id;
+      }
+      return d;
+    };
+    for (const step of steps) {
+      const order = step.fields?.order || '?';
+      const indent = '  '.repeat(depthOf(step));
+      const label = step.fieldComments?.action_type
+        || step.fieldComments?.logic_definition
+        || step.fieldComments?.subflow
+        || step.fields?.name
+        || step.table;
+      const note = step.fields?.comment && step.fields.comment !== label
+        ? ` — ${step.fields.comment}`
+        : '';
+      lines.push(`  ${indent}${order}. ${label}${note}`);
+      const vals = Array.isArray(step.fields?.values) ? step.fields.values : [];
+      for (const entry of vals) {
+        if (!entry || typeof entry !== 'object') continue;
+        const val = entry.displayValue || entry.value;
+        if (val === undefined || val === null || val === '') continue;
+        const keyLabel = entry.label || entry.parameter?.label || entry.name;
+        if (!keyLabel) continue;
+        const oneLine = String(val).replace(/\s+/g, ' ').trim();
+        const clipped = oneLine.length > 100 ? `${oneLine.slice(0, 97)}...` : oneLine;
+        lines.push(`  ${indent}   ${keyLabel}: ${clipped}`);
+      }
+    }
+  }
+  return `/*\n${lines.map(l => ` * ${l}`).join('\n')}\n */\n\n`;
+}
+
 function formatRecordWithGroupedChildren(document) {
   const usedNames = new Set();
   const declarations = [];
+  const defaultEntries = [];
+  const defaultKeyUsed = new Set();
+  const defaultsBySignature = new Map();
+  const paramEntries = [];
+  const paramKeyUsed = new Set();
+  const paramBySignature = new Map();
+
+  const registerDefault = (preferredKey, valueObj, comments = null) => {
+    let key = preferredKey;
+    let n = 2;
+    while (defaultKeyUsed.has(key)) {
+      key = `${preferredKey}_${n}`;
+      n += 1;
+    }
+    defaultKeyUsed.add(key);
+    defaultEntries.push({ key, valueObj, comments });
+    return `defaults.${jsKey(key)}`;
+  };
+
+  const allParams = [];
+  const allTriggerInputs = [];
+  const allActionValues = [];
+  collectFlowPayloadObjects(document.children, allParams, allTriggerInputs, allActionValues);
+  const paramDefaults = computeObjectArrayDefaults(allParams, new Set(['id', 'name', 'label', 'type', 'typeLabel', 'order']));
+  const triggerInputDefaults = computeObjectArrayDefaults(allTriggerInputs, new Set(['id', 'name', 'value', 'displayValue', 'parameter', 'label', 'order', 'internalType']));
+  const actionValueDefaults = computeObjectArrayDefaults(allActionValues, new Set(['id', 'name', 'value', 'displayValue', 'parameter', 'label', 'order']));
+  const paramDefaultsRef = paramDefaults ? registerDefault('param', paramDefaults) : null;
+  const triggerInputDefaultsRef = triggerInputDefaults ? registerDefault('trigger_input', triggerInputDefaults) : null;
+  const actionValueDefaultsRef = actionValueDefaults ? registerDefault('action_value', actionValueDefaults) : null;
+  const triggerInputSet = new Set(allTriggerInputs);
+  const actionValueSet = new Set(allActionValues);
+
+  const formatWithDefaults = (obj, indent, defaultsObj, defaultsRef, hoistParam) => {
+    const pad = ' '.repeat(indent);
+    const lines = [];
+    if (defaultsRef) lines.push(`${pad}  ...${defaultsRef},`);
+    for (const [key, item] of Object.entries(obj)) {
+      if (defaultsObj && Object.hasOwn(defaultsObj, key) && JSON.stringify(defaultsObj[key]) === JSON.stringify(item)) {
+        continue;
+      }
+      if (key === 'parameter' && hoistParam) {
+        const ref = hoistParam(item);
+        if (ref) {
+          lines.push(`${pad}  ${jsKey(key)}: ${ref},`);
+          continue;
+        }
+      }
+      lines.push(`${pad}  ${jsKey(key)}: ${jsValue(item, indent + 2, null, hoistParam)},`);
+    }
+    return `{\n${lines.join('\n')}\n${pad}}`;
+  };
+
+  const hoistParameter = (paramObj) => {
+    if (!paramObj || typeof paramObj !== 'object' || Array.isArray(paramObj)) return null;
+    const sig = JSON.stringify(paramObj);
+    if (paramBySignature.has(sig)) return paramBySignature.get(sig);
+    const base = String(paramObj.name || paramObj.id || 'item').replace(/[^a-zA-Z0-9_$]/g, '_').replace(/^(\d)/, '_$1') || 'item';
+    let key = base;
+    let n = 2;
+    while (paramKeyUsed.has(key)) {
+      key = `${base}_${n}`;
+      n += 1;
+    }
+    paramKeyUsed.add(key);
+    const ref = `params.${jsKey(key)}`;
+    paramBySignature.set(sig, ref);
+    const body = paramDefaultsRef
+      ? formatWithDefaults(paramObj, 2, paramDefaults, paramDefaultsRef, null)
+      : jsValue(paramObj, 2);
+    paramEntries.push(`  ${jsKey(key)}: ${body},`);
+    return ref;
+  };
+  hoistParameter.formatEntry = (entryObj, indent) => {
+    if (triggerInputDefaultsRef && triggerInputSet.has(entryObj)) {
+      return formatWithDefaults(entryObj, indent, triggerInputDefaults, triggerInputDefaultsRef, hoistParameter);
+    }
+    if (actionValueDefaultsRef && actionValueSet.has(entryObj)) {
+      return formatWithDefaults(entryObj, indent, actionValueDefaults, actionValueDefaultsRef, hoistParameter);
+    }
+    return null;
+  };
 
   const formatChildrenObject = (parentTable, parentRecord, children, indent) => {
     const pad = ' '.repeat(indent);
@@ -1022,40 +1652,93 @@ function formatRecordWithGroupedChildren(document) {
       byTable.set(child.table, list);
     }
     const tableLines = [];
-    for (const table of [...byTable.keys()].sort()) {
+    for (const table of sortChildTableNames(parentTable, byTable.keys())) {
       const sorted = sortChildrenByPosition(byTable.get(table));
+      const strippedList = sorted.map(child => orderChildFields(stripInheritedFields(parentTable, parentRecord, child)));
+      const sharedDefaults = computeSharedDefaults(strippedList);
+      let defaultsVarName = null;
+      if (sharedDefaults) {
+        const sig = `${table}:${JSON.stringify(sharedDefaults)}`;
+        if (defaultsBySignature.has(sig)) {
+          defaultsVarName = defaultsBySignature.get(sig);
+        } else {
+          const sharedComments = {};
+          for (const key of Object.keys(sharedDefaults)) {
+            const c = sorted.find(ch => ch.fieldComments?.[key])?.fieldComments?.[key];
+            if (c) sharedComments[key] = c;
+          }
+          defaultsVarName = registerDefault(table, sharedDefaults, Object.keys(sharedComments).length ? sharedComments : null);
+          defaultsBySignature.set(sig, defaultsVarName);
+        }
+      }
       let hasCompactLeaf = false;
-      const items = sorted.map((child) => {
-        const stripped = stripInheritedFields(parentTable, parentRecord, child);
+      const items = sorted.map((child, idx) => {
+        const rawStripped = strippedList[idx];
+        const stripped = sharedDefaults
+          ? Object.fromEntries(Object.entries(rawStripped).filter(([k, v]) => sharedDefaults[k] !== v))
+          : rawStripped;
         const hasGrandchildren = Array.isArray(child.children) && child.children.length > 0;
-        if (hasGrandchildren) {
-          const hint = child.fields?.element || child.fields?.name || child.fields?.id || table;
-          const varName = toSafeIdentifier(hint, table, usedNames);
-          const grandBlock = formatChildrenObject(child.table, child, child.children, 2);
+        const isCollection = child.table === 'sys_dictionary' && child.fields?.internal_type === 'collection' && !child.fields?.element;
+        const isFlowStep = parentTable === 'sys_hub_flow' && (
+          child.table === 'sys_hub_trigger_instance_v2' || child.table === 'sys_hub_trigger_instance'
+          || child.table === 'sys_hub_action_instance_v2' || child.table === 'sys_hub_action_instance'
+          || child.table === 'sys_hub_flow_logic_instance_v2' || child.table === 'sys_hub_flow_logic'
+          || child.table === 'sys_hub_sub_flow_instance_v2' || child.table === 'sys_hub_sub_flow_instance'
+        );
+        if (hasGrandchildren || isCollection || isFlowStep) {
+          let hint;
+          if (isCollection) {
+            hint = '_collection';
+          } else if (isFlowStep) {
+            const isTrig = child.table.startsWith('sys_hub_trigger_instance');
+            const label = child.fieldComments?.action_type
+              || child.fieldComments?.logic_definition
+              || child.fieldComments?.subflow
+              || child.fields?.name
+              || child.fields?.trigger_type
+              || table;
+            const orderPad = child.fields?.order ? String(child.fields.order).padStart(2, '0') : '';
+            hint = isTrig ? `trigger_${label}` : `step_${orderPad}_${label}`;
+          } else {
+            hint = child.fields?.element || child.fields?.name || child.fields?.id || table;
+          }
+          const varName = toSafeIdentifier(hint.toLowerCase(), table, usedNames);
           const entries = [
-            `  "sys_id": ${JSON.stringify(child.sys_id)},`,
-            ...(Object.keys(stripped).length ? [`  "fields": ${jsValue(stripped, 2)},`] : []),
-            `  "children": ${grandBlock},`,
+            ...((Object.keys(stripped).length || defaultsVarName)
+              ? [`  fields: ${formatFieldsObject(stripped, 2, { comments: child.fieldComments, spreadName: defaultsVarName, hoistParameter })},`]
+              : []),
+            `  sys_id: ${JSON.stringify(child.sys_id)},`,
+            ...(hasGrandchildren ? [`  children: ${formatChildrenObject(child.table, child, child.children, 2)},`] : []),
           ];
           declarations.push(`const ${varName} = {\n${entries.join('\n')}\n};`);
           return varName;
         }
         const entryObj = {
-          sys_id: child.sys_id,
           ...(Object.keys(stripped).length ? { fields: stripped } : {}),
+          sys_id: child.sys_id,
         };
-        const compact = formatCompactLeafChild(entryObj);
+        const compact = formatCompactLeafChild(entryObj, child.fieldComments, defaultsVarName);
         if (compact) {
           hasCompactLeaf = true;
           return compact;
         }
-        return jsValue(entryObj, indent + 4);
+        if (defaultsVarName || (child.fieldComments && Object.keys(child.fieldComments).length)) {
+          const pad4 = ' '.repeat(indent + 4);
+          const lines = [
+            ...((Object.keys(stripped).length || defaultsVarName)
+              ? [`${pad4}  fields: ${formatFieldsObject(stripped, indent + 6, { comments: child.fieldComments, spreadName: defaultsVarName, hoistParameter })},`]
+              : []),
+            `${pad4}  sys_id: ${JSON.stringify(child.sys_id)},`,
+          ];
+          return `{\n${lines.join('\n')}\n${pad4}}`;
+        }
+        return jsValue(entryObj, indent + 4, null, hoistParameter);
       });
       const allRefs = !hasCompactLeaf && items.every(item => !item.includes('\n'));
       const listText = allRefs
         ? `[${items.join(', ')}]`
         : `[\n${items.map(item => `${pad}    ${item},`).join('\n')}\n${pad}  ]`;
-      tableLines.push(`${pad}  ${JSON.stringify(table)}: ${listText},`);
+      tableLines.push(`${pad}  ${jsKey(table)}: ${listText},`);
     }
     return `{\n${tableLines.join('\n')}\n${pad}}`;
   };
@@ -1063,11 +1746,45 @@ function formatRecordWithGroupedChildren(document) {
   const childrenBlock = formatChildrenObject(document.table, document, document.children, 2);
   const topEntries = Object.entries(document).map(([key, value]) => (
     key === 'children'
-      ? `  "children": ${childrenBlock},`
-      : `  ${JSON.stringify(key)}: ${jsValue(value, 2)},`
+      ? `  children: ${childrenBlock},`
+      : `  ${jsKey(key)}: ${jsValue(value, 2, key === 'fields' ? document.fieldComments : null)},`
   ));
-  const prefix = declarations.length ? `${declarations.join('\n\n')}\n\n` : '';
-  return `${prefix}export default {\n${topEntries.join('\n')}\n};\n`;
+  const outline = formatFlowOutlineComment(document);
+  const splitDefaults = document.table === 'sys_hub_flow' && (defaultEntries.length || paramEntries.length);
+  if (splitDefaults) {
+    const helperDecls = [];
+    const imports = [];
+    if (defaultEntries.length) {
+      const lines = defaultEntries.map(({ key, valueObj, comments }) => (
+        `  ${jsKey(key)}: ${jsValue(valueObj, 2, comments)},`
+      ));
+      helperDecls.push(`export const defaults = {\n${lines.join('\n')}\n};`);
+      imports.push('defaults');
+    }
+    if (paramEntries.length) {
+      helperDecls.push(`export const params = {\n${paramEntries.join('\n')}\n};`);
+      imports.push('params');
+    }
+    const importLine = `import { ${imports.join(', ')} } from './defaults.js';\n\n`;
+    const bodyPrefix = declarations.length ? `${declarations.join('\n\n')}\n\n` : '';
+    return {
+      indexText: `${outline}${importLine}${bodyPrefix}export default {\n${topEntries.join('\n')}\n};\n`,
+      defaultsText: `${helperDecls.join('\n\n')}\n`,
+    };
+  }
+  const topDecls = [];
+  if (defaultEntries.length) {
+    const lines = defaultEntries.map(({ key, valueObj, comments }) => (
+      `  ${jsKey(key)}: ${jsValue(valueObj, 2, comments)},`
+    ));
+    topDecls.push(`const defaults = {\n${lines.join('\n')}\n};`);
+  }
+  if (paramEntries.length) {
+    topDecls.push(`const params = {\n${paramEntries.join('\n')}\n};`);
+  }
+  topDecls.push(...declarations);
+  const prefix = topDecls.length ? `${topDecls.join('\n\n')}\n\n` : '';
+  return `${outline}${prefix}export default {\n${topEntries.join('\n')}\n};\n`;
 }
 
 export function planProjectFiles(model, {
@@ -1168,10 +1885,15 @@ export function planProjectFiles(model, {
           fields: sortedObject(fields),
           ...(children.length ? { children } : {}),
         };
-        const text = children.length
+        const formatted = children.length
           ? formatRecordWithGroupedChildren(document)
           : singleFileRecordText({ body: '' }, document, null);
-        files.set(`records/${record.table}/${slug}.js`, text);
+        if (formatted && typeof formatted === 'object') {
+          files.set(`records/${record.table}/${slug}/index.js`, formatted.indexText);
+          files.set(`records/${record.table}/${slug}/defaults.js`, formatted.defaultsText);
+        } else {
+          files.set(`records/${record.table}/${slug}.js`, formatted);
+        }
         continue;
       }
 
@@ -1208,10 +1930,15 @@ export function planProjectFiles(model, {
         code: sortedObject(code),
         ...(children.length ? { children } : {}),
       };
-      const indexText = children.length
+      const formatted = children.length
         ? formatRecordWithGroupedChildren(document)
         : singleFileRecordText({ body: '' }, document, null);
-      files.set(`${folder}/index.js`, indexText);
+      if (formatted && typeof formatted === 'object') {
+        files.set(`${folder}/index.js`, formatted.indexText);
+        files.set(`${folder}/defaults.js`, formatted.defaultsText);
+      } else {
+        files.set(`${folder}/index.js`, formatted);
+      }
       continue;
     }
 
@@ -1365,22 +2092,27 @@ function allocateCodePath(record, slug, element, files, authoredPaths) {
 }
 
 /** A JS literal for record metadata, indented to sit inside the default export. */
-function jsValue(value, indent) {
+function jsValue(value, indent, comments = null, hoistParameter = null) {
   const pad = ' '.repeat(indent);
   if (Array.isArray(value)) {
     if (!value.length) return '[]';
-    return `[\n${value.map(item => `${pad}  ${jsValue(item, indent + 2)},`).join('\n')}\n${pad}]`;
+    return `[\n${value.map(item => `${pad}  ${jsValue(item, indent + 2, null, hoistParameter)},`).join('\n')}\n${pad}]`;
   }
   if (value && typeof value === 'object') {
+    if (!comments && hoistParameter?.formatEntry) {
+      const formattedEntry = hoistParameter.formatEntry(value, indent);
+      if (formattedEntry) return formattedEntry;
+    }
     const entries = Object.entries(value);
     if (!entries.length) return '{}';
-    return `{\n${entries.map(([key, item]) => (
-      `${pad}  ${JSON.stringify(key)}: ${jsValue(item, indent + 2)},`
-    )).join('\n')}\n${pad}}`;
-  }
-  if (typeof value === 'string' && !value.includes('\r') && (value.includes('\n') || value.length > 100)) {
-    const escaped = value.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
-    return `\`${escaped}\``;
+    return `{\n${entries.map(([key, item]) => {
+      const comment = comments && comments[key] ? ` // ${comments[key]}` : '';
+      if (key === 'parameter' && hoistParameter) {
+        const ref = hoistParameter(item);
+        if (ref) return `${pad}  ${jsKey(key)}: ${ref},${comment}`;
+      }
+      return `${pad}  ${jsKey(key)}: ${jsValue(item, indent + 2, null, hoistParameter)},${comment}`;
+    }).join('\n')}\n${pad}}`;
   }
   return JSON.stringify(value);
 }

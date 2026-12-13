@@ -31,7 +31,7 @@ test('real CLI verifies intended customization context and never writes on refus
     const query = url.searchParams.get('sysparm_query') || '';
     if (table === 'sys_user') return send([{ sys_id: other, user_name: 'fixture-user', name: 'Fixture' }]);
     if (table === 'sys_user_preference') return send(mode === 'unknown' ? [] : [{ value: query.includes('apps.current_app') ? scope : set, user: other }]);
-    if (table === 'sys_scope' && req.method === 'POST') return send({ sys_id: other, ...JSON.parse(body) });
+    if ((table === 'sys_app' || table === 'sys_scope') && req.method === 'POST') return send({ sys_id: other, ...JSON.parse(body) });
     if (table === 'sys_scope' && query.startsWith('scope=x_new_')) return send([]);
     if (table === 'sys_scope') {
       const record = { sys_id: scope, scope: mode === 'global' ? 'global' : 'x_fixture', name: 'Fixture App' };
@@ -109,7 +109,7 @@ test('real CLI verifies intended customization context and never writes on refus
   for (const explicit of [true, false]) {
     const created = await run(['scopes', 'create', '--name', 'New Feature', ...(explicit ? ['--scope', 'x_new_explicit'] : []), ...intent, '--json']);
     assert.equal(created.code, 0, created.stdout + created.stderr);
-    const post = requests.find(r => r.method === 'POST' && r.path.endsWith('/sys_scope'));
+    const post = requests.find(r => r.method === 'POST' && r.path.endsWith('/sys_app'));
     assert.equal(post.body.scope, explicit ? 'x_new_explicit' : 'x_new_feature');
     assert.equal(JSON.parse(created.stdout).context.mutation.application_id, scope);
   }
