@@ -2,6 +2,7 @@ import { CodeAuth, errUsage } from '../errors.js';
 import { quoteShellArg } from '../helpers.js';
 import { parseCount } from '../related-lists.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { positionalMatch } from '../identifier-field.js';
 
 const raw = value => (value && typeof value === 'object' ? String(value.value ?? '') : String(value ?? ''));
 const malformed = message => Object.assign(new Error(message), { code: 'malformed_response' });
@@ -204,7 +205,7 @@ const statsUrl = (table, query) => `/api/now/stats/${table}?${new URLSearchParam
  */
 export async function findReferences(sdk, { table, identifier, identifierField, mode = 'data', planOnly = false, scripts = false, includeLarge = false, limit = 20, maxRequests = 2000, signal, profile, instance } = {}) {
   validate({ mode, scripts, limit, maxRequests });
-  const record = await resolveRecord(sdk, { table, identifier, identifierField, fields: ['sys_class_name', ...LABELS], resource: 'Record' });
+  const record = await resolveRecord(sdk, { table, identifier, ...await positionalMatch(sdk, { table, identifier, identifierField }), fields: ['sys_class_name', ...LABELS], resource: 'Record' });
   const sysId = unwrapSysId(record);
   if (!/^[0-9a-f]{32}$/i.test(sysId)) throw malformed('The matched record has no readable sys_id; check field ACLs before retrying.');
   const cls = isName(raw(record.sys_class_name)) ? raw(record.sys_class_name) : table;
