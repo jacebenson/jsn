@@ -1059,7 +1059,7 @@ export class SDKClient {
       const varsQuery = new URLSearchParams();
       varsQuery.set('sysparm_display_value', 'all');
       varsQuery.set('sysparm_query', `model=${flowSysID}^ORDERBYorder`);
-      varsQuery.set('sysparm_fields', 'sys_id,name,label,type,order');
+      varsQuery.set('sysparm_fields', 'sys_id,name,element,label,type,internal_type,order');
       varsQuery.set('sysparm_limit', '200');
       const records = await this.list('sys_hub_flow_variable', varsQuery);
       if (records) inspection.flowVariables = records;

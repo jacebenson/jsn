@@ -43,6 +43,16 @@ When a flow does not trigger as expected:
 2. Check `jsn flows executions --query "name=<name>" --limit 10` for recent runs and error states.
 3. Check the flow's `sys_scope` and whether the triggering record actually matched the trigger condition.
 
+## Authoring flow manifests
+
+`jsn flows create` and `jsn flows update` accept the manifests `jsn flows export` writes, so an exported flow can be replayed without hand-editing it.
+
+- **Flow variables** are part of a creation manifest and are also accepted by `update`. Each entry is `{ name, label, type, order, mandatory, readonly }`; `uiUniqueIdentifier` is accepted when replaying an export so references stay stable. Creation writes them in the same patch as the trigger and actions and verifies them in the ProcessFlow read-back.
+- **Trigger edits** cover every family the picker offers for creation (`record_create`, `record_update`, `record_create_or_update`, `daily`, `weekly`, `monthly`, `repeat`, `run_once`, `email`, `knowledge_management`, `service_catalog`, `sla_task`, `remote_table_query`). `update` edits declared inputs by name (`trigger.inputs`) or the `table`/`condition` shortcuts where the saved trigger declares them. Changing the trigger family would replace the trigger instance and is refused before any write.
+- **Mid-flow insertion**: add `"insert": true` to a `subflows` entry whose `order` is already occupied. Existing steps at and after that order shift up by one, keeping their identities, nesting, connections and input values. Insertion is its own update: it cannot be combined with actions, logic, trigger, stage or variable edits in the same manifest, and only one insertion is accepted per update.
+
+Remaining limitations: publishing/activation is a separate command, and a flow whose trigger type or logic block has no creation contract is still reported in `unsupported` by `flows export` rather than silently dropped. Preview and read-only runs write nothing.
+
 ## Legacy Workflow Editor (read-only)
 
 `jsn flows` targets **Flow Designer** (`sys_hub_flow`). For legacy **Workflow Editor** definitions (`wf_workflow`), use `jsn workflows`:
