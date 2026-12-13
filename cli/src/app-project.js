@@ -105,7 +105,7 @@ import { gzipSync } from 'node:zlib';
 import vm from 'node:vm';
 import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
-import { childInheritedFields, childPlacement } from './app-install-unit.js';
+import { childInheritedFields, childPlacement, projectRecords } from './app-install-unit.js';
 import {
   CLEANUP_EXTENSION, cleanupKey, cleanupScopeProblem, isCleanupFile, parseCleanupQuery,
 } from './app-cleanup.js';
@@ -459,13 +459,12 @@ export function validateAppProject(dir = '.') {
   // A cleanup is anchored to another table's record, so it is validated after
   // every table's live records are known. Refusing an unresolved anchor is the
   // point: a cleanup with no parent would delete rows no record in this build
-  // owns.
+  // owns. The index is every record the build carries, at any depth — the same
+  // set the writer installs (a Flow action snapshot's step is two levels below
+  // its member) — so the reader and the writer agree on what is live.
   const liveByIdentity = new Map();
-  for (const record of project.records) {
+  for (const record of projectRecords(project)) {
     liveByIdentity.set(`${record.table}\u0000${record.sys_id}`, record);
-    for (const child of record.children ?? []) {
-      liveByIdentity.set(`${child.table}\u0000${child.sys_id}`, child);
-    }
   }
   const seenCleanups = new Map();
   for (const pending of pendingCleanups) {

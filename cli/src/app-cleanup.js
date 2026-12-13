@@ -170,6 +170,35 @@ export function cleanupScopeProblem(anchor, cleanupTable, terms, grouping = null
   return null;
 }
 
+/**
+ * The field/value pairs a cleanup query must name to clear only `anchor`'s rows.
+ *
+ * One entry per declared relationship field, carrying the anchor's own value.
+ * A row of the cleaned table that matches every entry belongs to `anchor`; one
+ * that misses an entry belongs to another parent, so a writer can tell a member
+ * whose rows this cleanup would delete from one that merely ships the same
+ * table. Returns null for the shapes the reader refuses: no declared
+ * relationship, the same table, or an anchor with no value for a field.
+ *
+ * @param {{table: string, sys_id: string, fields?: object}} anchor
+ * @param {string} cleanupTable
+ * @param {object|null} [grouping] — the project's custom grouping rules
+ * @returns {Array<{field: string, value: string}>|null}
+ */
+export function cleanupAnchorTerms(anchor, cleanupTable, grouping = null) {
+  if (!anchor || typeof anchor !== 'object' || !anchor.table || !anchor.sys_id) return null;
+  if (anchor.table === cleanupTable) return null;
+  const relationships = cleanupRelationships(anchor.table, cleanupTable, grouping);
+  if (!relationships) return null;
+  const terms = [];
+  for (const { field, source } of relationships) {
+    const value = anchorRelationshipValue(anchor, source);
+    if (!value) return null;
+    terms.push({ field, value });
+  }
+  return terms;
+}
+
 /** A deterministic file stem for one instruction: `cleanup-<8 hex>`. */
 export function cleanupSlug(table, query) {
   return `cleanup-${createHash('sha1').update(cleanupKey(table, query), 'utf8').digest('hex').slice(0, 8)}`;

@@ -27,7 +27,8 @@
 // order, so the instruction is written before the anchor record and its nested
 // children: if it ran after a nested insert it would delete the rows the same
 // payload just wrote. The anchor's member is also ordered before every other
-// member of the table the cleanup clears, for the same reason.
+// member that ships a row the cleanup's query matches; a member that merely
+// carries the same table under another parent is not a dependency.
 //
 // The app's own row ships only as a project record (`app convert` keeps the
 // one the SDK build writes). A committed sys_app update replaces the whole row:
@@ -41,6 +42,7 @@ import { createHash } from 'node:crypto';
 import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
 import { childPlacement, projectInstallRecords } from './app-install-unit.js';
+import { cleanupAnchorTerms } from './app-cleanup.js';
 
 // Element order is part of the output format: a document serializes the same
 // way every time, and a parsed-then-reserialized document is byte-identical.
@@ -259,28 +261,45 @@ function indexInstallUnits(records) {
   return { owner, found };
 }
 
-/** True when this member's payload writes any row of `table`, nested included. */
-function containsTable(record, table) {
-  if (record.table === table) return true;
-  return (record.children ?? []).some(child => containsTable(child, table));
+/**
+ * True when this member's payload inserts a row of `table` that every
+ * relationship term matches — a row this cleanup's query would delete.
+ *
+ * A row of the same table under another parent carries a different value in
+ * that field (it references its own parent), so it is not part of this
+ * cleanup's scope and needs no ordering edge.
+ */
+function insertsClearedRow(record, table, terms) {
+  if (record.table === table
+    && terms.every(term => String(record.fields?.[term.field] ?? '') === term.value)) return true;
+  return (record.children ?? []).some(child => insertsClearedRow(child, table, terms));
 }
 
 /**
- * Order live install units so every cleanup instruction precedes every row of
- * the table it clears.
+ * Order live install units so every cleanup instruction precedes every row the
+ * cleanup would delete.
  *
  * The platform applies members in document order, and a cleanup deletes by
- * query: if a child insert ran first, the cleanup would remove it. Within the
- * anchor's own payload the writer puts the instruction first (`buildRecordPayload`),
- * so a member that both anchors a cleanup and nests rows of the cleared table
- * needs no edge to itself. An anchor nested inside a member is owned by that
- * member. The order is a stable topological sort — records without a constraint
- * keep their project order — and a constraint cycle is a writer defect, never
+ * query: if a row the query matches were inserted first, the cleanup would
+ * remove it. Within the anchor's own payload the writer puts the instruction
+ * first (`buildRecordPayload`), so a member that both anchors a cleanup and
+ * nests rows of the cleared table needs no edge to itself. An anchor nested
+ * inside a member is owned by that member.
+ *
+ * A dependency is not "this member ships the cleared table" — two grouped
+ * actions that each own a step cleanup would then wait on each other for no
+ * reason. It is "this member ships a row the query actually matches", decided
+ * by the anchor's declared reference fields and its own values: the scopes of
+ * two anchors are disjoint, so a row under one never matches the other's
+ * query.
+ *
+ * The order is a stable topological sort — records without a constraint keep
+ * their project order — and a constraint cycle is a writer defect, never
  * guessed around.
  *
  * @returns {{records: object[], cleanupsByOwner: Map<string, object[]>}}
  */
-function orderForCleanups(records, cleanups) {
+function orderForCleanups(records, cleanups, grouping = null) {
   const { owner, found } = indexInstallUnits(records);
   const predecessors = new Map(records.map(record => [recordIdentity(record), new Set()]));
   const cleanupsByOwner = new Map();
@@ -297,6 +316,16 @@ function orderForCleanups(records, cleanups) {
         `cleanup for ${cleanup.table} is anchored to the same table, so it would clear its own record`,
         'This is a jsn defect; the project reader refuses this shape. Nothing was written.');
     }
+    // Which rows this query clears, in the anchor's own terms. Unknown here
+    // means the reader's declared-relationship check was bypassed, so refuse
+    // rather than guess an order that could delete a row this build ships.
+    const terms = cleanupAnchorTerms(found.get(anchorKey), cleanup.table, grouping);
+    if (!terms) {
+      throw new AppError('writer_error',
+        `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `
+        + 'but the pair declares no reference field to scope the query',
+        'This is a jsn defect, not a project problem. Nothing was written.');
+    }
     const ownerKey = owner.get(anchorKey);
     const owned = cleanupsByOwner.get(ownerKey) ?? [];
     owned.push(cleanup);
@@ -305,7 +334,7 @@ function orderForCleanups(records, cleanups) {
       const targetKey = recordIdentity(record);
       // The instruction runs before this payload's own inserts.
       if (targetKey === ownerKey) continue;
-      if (!containsTable(record, cleanup.table)) continue;
+      if (!insertsClearedRow(record, cleanup.table, terms)) continue;
       predecessors.get(targetKey).add(ownerKey);
     }
   }
@@ -478,10 +507,11 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   }
 
   // A cleanup rides in the payload of the install unit that carries its anchor,
-  // and that unit is ordered before every other member of the table the cleanup
-  // clears. Instructions are emitted before the unit's own records so a nested
-  // child insert cannot be deleted by a cleanup in the same payload.
-  const { records: orderedRecords, cleanupsByOwner } = orderForCleanups(installRecords, cleanups);
+  // and that unit is ordered before every other member holding a row the
+  // cleanup's query matches. Instructions are emitted before the unit's own
+  // records so a nested child insert cannot be deleted by a cleanup in the same
+  // payload.
+  const { records: orderedRecords, cleanupsByOwner } = orderForCleanups(installRecords, cleanups, project.grouping);
   const members = [
     ...orderedRecords.map(record => memberOf(record, 'INSERT_OR_UPDATE',
       buildRecordPayload(record, cleanupsByOwner.get(recordIdentity(record)) ?? []))),
