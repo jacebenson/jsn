@@ -6,6 +6,8 @@ const VERSION = 'sys_update_version';
 const FIELDS = 'sys_id,name,state,source_table,source,reverted_from,sys_created_on,payload';
 const BASE_TABLES = ['sys_upgrade_history', 'sys_store_app'];
 const ID = /^[0-9a-f]{32}$/;
+// A version's number as jsn records versions lists it: 1 is the newest, up to its 200-row cap.
+const NUMBER = /^(?:[1-9]\d?|1\d\d|200)$/;
 // Update names and table names go into a background script; nothing outside this set does.
 const NAME = /^[A-Za-z0-9_.$-]+$/;
 
@@ -28,8 +30,8 @@ async function readRows(sdk, table, ids, fields) {
   return byId;
 }
 
-export async function planRevert(sdk, { table, identifier, identifierField, version } = {}) {
-  if (version !== undefined && !ID.test(String(version))) throw errUsage('--version must be the 32-character sys_id of a sys_update_version row; list them with jsn records versions.');
+export async function planRevert(sdk, { table, identifier, identifierField, version: asked } = {}) {
+  if (asked !== undefined && !ID.test(String(asked)) && !NUMBER.test(String(asked))) throw errUsage('--version must be a version number as jsn records versions lists it (1 is the newest, up to 200) or the 32-character sys_id of a sys_update_version row.');
   if (table === 'sys_choice') throw errUsage('A choice is saved as part of its field\'s choice list, so revert the list instead: jsn records revert sys_choice_set <sys_id>, where the list\'s name and element match the choice\'s.');
   const record = await resolveRecord(sdk, { table, identifier, identifierField, fields: ['sys_update_name', 'sys_class_name'], resource: 'Record', partial: false });
   const sysId = unwrapSysId(record);
@@ -40,6 +42,16 @@ export async function planRevert(sdk, { table, identifier, identifierField, vers
   if (!NAME.test(name)) throw errUsage(`The update name ${name} holds characters jsn will not put into a script.`);
 
   const current = await currentVersion(sdk, name);
+  let version = asked;
+  const number = asked !== undefined && NUMBER.test(String(asked)) ? Number(asked) : undefined;
+  if (number) {
+    // The same order jsn records versions numbers them in.
+    const rows = await read(sdk, VERSION, `name=${name}^ORDERBYDESCsys_recorded_at^ORDERBYDESCsys_id`, 'sys_id,name', number, 'false');
+    if (rows.some(row => raw(row.name) !== name)) throw malformed(`${VERSION} returned a row for another record than ${name}.`);
+    if (rows.length < number) throw errUsage(`Version ${number} does not exist; ${name} has ${rows.length} version(s). List them with jsn records versions ${table} ${sysId}.`);
+    version = raw(rows[number - 1].sys_id);
+    if (!ID.test(version)) throw malformed(`Version ${number} of ${name} has no readable sys_id.`);
+  }
   const query = version ? `sys_id=${version}` : `name=${name}^source_tableIN${BASE_TABLES.join(',')}^ORDERBYDESCsys_recorded_at^ORDERBYDESCsys_id`;
   const [target] = await read(sdk, VERSION, query, FIELDS, 1, 'false');
   if (version && (raw(target?.sys_id) !== version || raw(target.name) !== name)) throw errUsage(`${version} is not a version of ${name}; list them with jsn records versions ${table} ${sysId}.`);
@@ -74,12 +86,13 @@ export async function planRevert(sdk, { table, identifier, identifierField, vers
   return {
     table: recordTable, sys_id: sysId, update_name: name, base, from_version: raw(current.sys_id), to_version: raw(target.sys_id),
     to_source: { source_table: raw(target.source_table), source: raw(target.source), created_on: raw(target.sys_created_on) },
-    changes, changed_fields: changed, checks,
+    changes, changed_fields: changed, checks, ...(number ? { to_number: number } : {}),
   };
 }
 
 export function revertQuestion(plan) {
-  const to = plan.base ? `its base system version ${plan.to_version} (${plan.to_source.source_table})` : `version ${plan.to_version} (${plan.to_source.source_table}, recorded ${plan.to_source.created_on})`;
+  const version = plan.to_number ? `${plan.to_number} [${plan.to_version}]` : plan.to_version;
+  const to = plan.base ? `its base system version ${version} (${plan.to_source.source_table})` : `version ${version} (${plan.to_source.source_table}, recorded ${plan.to_source.created_on})`;
   const others = plan.changes.filter(change => change.sys_id !== plan.sys_id).length;
   return `Revert ${plan.table} ${plan.update_name} to ${to}; changes ${plan.changed_fields.join(', ') || 'no fields of the record itself'}${others ? ` and ${others} other record(s) in the update` : ''}`;
 }

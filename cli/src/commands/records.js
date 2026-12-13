@@ -1090,10 +1090,10 @@ export function recordsCmd(wrap) {
             .positional('table', { describe: 'Table name (e.g. sys_script_include)', type: 'string' })
             .positional('identifier', { describe: 'Record sys_id, or the value of --identifier-field', type: 'string' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. name' })
-            .option('version', { type: 'string', describe: 'sys_update_version sys_id to revert to (default: the newest base system version)' })
+            .option('version', { type: 'string', describe: 'Version to revert to: its number as jsn records versions lists it (1 is the newest) or its sys_id (default: the newest base system version)' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
-            .epilogue('Runs the platform\'s Revert to this version (GlideappUpdateVersion.revert) in a background script; it adds a new current version and writes the record. Without --version it reverts to the newest base system version, the only base version the platform reverts to. A record created on the instance has no base version, so pass --version with one of its own versions from jsn records versions. Needs admin and background script access.\nExample: jsn records revert sys_script_include MyUtil --identifier-field name\nExample: jsn records revert contract_sla <sys_id> --version <sys_update_version sys_id>'),
+            .epilogue('Runs the platform\'s Revert to this version (GlideappUpdateVersion.revert) in a background script; it adds a new current version and writes the record. Without --version it reverts to the newest base system version, the only base version the platform reverts to. A record created on the instance has no base version, so pass --version with one of its own versions from jsn records versions. Needs admin and background script access.\nExample: jsn records revert sys_script_include MyUtil --identifier-field name\nExample: jsn records revert contract_sla <sys_id> --version 2\nExample: jsn records revert contract_sla <sys_id> --version <sys_update_version sys_id>'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
