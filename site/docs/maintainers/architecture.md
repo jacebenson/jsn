@@ -521,7 +521,8 @@ and generic table classification through `sys_metadata` ancestry. Read-only and
 command confirmation gates are independent. Domain-scoped customization refuses
 until effective transport semantics can be proven. See the update-set guide.
 Automatic read banners and their context requests are retired. Explicit
-`auth status --context` reports one selected profile, with an offline `--local` mode.
+`auth status --context` reports one selected profile, with an offline `--local` mode;
+`updatesets current` reports what the guard would refuse in that selection.
 
 
 ### 2026-10-28: Fixed filters remain invariant in constrained table views

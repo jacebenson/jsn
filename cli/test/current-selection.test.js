@@ -20,7 +20,7 @@ const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 const SCOPE = 'a'.repeat(32), SET = 'b'.repeat(32), OTHER = 'c'.repeat(32), USER = 'd'.repeat(32);
 
-function fixture(state = {}) {
+function fixture(state = {}, session = {}) {
   const s = { scope: 'x_fixture', setName: 'Feature', setState: 'in progress', setApp: SCOPE, sessionApp: SCOPE, sessionSet: SET, setPreference: true, ...state };
   const calls = [];
   let output;
@@ -50,7 +50,7 @@ function fixture(state = {}) {
     async create(table) { calls.push({ method: 'POST', table }); },
     async update(table) { calls.push({ method: 'PATCH', table }); },
   };
-  const app = { sdk, requireInstance() {}, ok(data, options) { output = { data, ...options }; } };
+  const app = { sdk, session, requireInstance() {}, ok(data, options) { output = { data, ...options }; } };
   const handlerOf = (factory) => {
     const commands = [];
     const y = { epilogue: () => y, command: (value) => { commands.push(value); return y; } };
@@ -65,7 +65,7 @@ function fixture(state = {}) {
 
 const writes = calls => calls.filter(call => call.method !== 'GET');
 
-test('updatesets current and scopes current read the selection without writing, and name the flags a write needs', async () => {
+test('updatesets current and scopes current read the selection without writing, and never offer flags to copy', async () => {
   for (const factory of [updateSetsCmd, scopesCmd]) {
     const f = fixture();
     await f.run(factory);
@@ -77,9 +77,9 @@ test('updatesets current and scopes current read the selection without writing, 
     assert.equal(data.writes_ready, true);
     assert.equal(data.approval_required, false);
     assert.deepEqual(data.problems, []);
-    assert.deepEqual(data.expect_flags, ['--expect-scope', 'x_fixture', '--expect-update-set', 'Feature']);
+    assert.equal(Object.hasOwn(data, 'expect_flags'), false);
     assert.equal(summary, 'Scope x_fixture; update set "Feature" (in progress)');
-    assert.match(data._formatted, /^Scope: {6}x_fixture \(a{32}\)\nUpdate set: Feature \(b{32}\), in progress\nUser: {7}fixture-user\nWrites: {5}If the task intends this selection, pass --expect-scope x_fixture --expect-update-set Feature\.$/);
+    assert.match(data._formatted, /^Scope: {6}x_fixture \(a{32}\)\nUpdate set: Feature \(b{32}\), in progress\nUser: {7}fixture-user\nWrites: {5}The context check passes when --expect-scope and --expect-update-set from the task name this selection\.$/);
     assert.equal(Object.keys(data).includes('_formatted'), false);
     assert.deepEqual(writes(f.calls), []);
   }
@@ -87,32 +87,25 @@ test('updatesets current and scopes current read the selection without writing, 
   assert.equal(isMutationCommand({ _: ['scopes', 'current'] }), false);
 });
 
-test('Global + Default needs approval and is named by sys_id, since every scope has a Default set', async () => {
-  const f = fixture({ scope: 'global', setName: 'Default', setApp: 'global', sessionApp: 'global' });
-  await f.run();
-  const { data } = f.output();
-  assert.equal(data.writes_ready, true);
-  assert.equal(data.approval_required, true);
-  assert.deepEqual(data.expect_flags, ['--expect-scope', 'global', '--expect-update-set', SET]);
-  assert.match(data._formatted, /--force only after the user approves this exact write \(Global \+ Default\)/);
-  assert.deepEqual(writes(f.calls), []);
-});
-
 test('a selection the write guard would refuse is reported with the reason, never as ready', async () => {
-  for (const [label, state, reason] of [
-    ['complete set', { setState: 'complete' }, /is complete, so it cannot capture a write/],
-    ['set in another application', { setApp: OTHER }, /belongs to another application \(c{32}\) than scope x_fixture/],
-    ['session on another set', { sessionSet: OTHER }, /session picker shows scope a{32} and update set c{32}, not the saved selection/],
-    ['session unreadable', { pickerError: 'HTTP 403' }, /session picker could not be read \(HTTP 403\)/],
+  for (const [label, state, reason, { session = {}, exitCode, approval = false, fix = true } = {}] of [
+    ['complete set', { setState: 'complete' }, /^Selected capture update set is not in progress\.$/],
+    ['set in another application', { setApp: OTHER }, /^Selected scope and update set belong to different applications\.$/],
+    ['session on another set', { sessionSet: OTHER }, /^Effective session context differs from the selected preferences\.$/],
+    ['Global + Default', { scope: 'global', setName: 'Default', setApp: 'global', sessionApp: 'global' }, /^Mutation in Global scope \+ Default update set requires explicit approval/, { approval: true }],
+    ['read-only profile', {}, /^Profile "ro" is read-only\. Mutations are blocked\.$/, { session: { readOnly: true, profileName: 'ro' }, fix: false }],
+    ['session unreadable', { pickerError: 'HTTP 403' }, /^The session picker could not be read \(HTTP 403\)/, { exitCode: 1, fix: false }],
   ]) {
-    const f = fixture(state);
-    await f.run();
+    const f = fixture(state, session);
+    process.exitCode = undefined;
+    try { await f.run(); } finally { assert.equal(process.exitCode, exitCode, label); process.exitCode = undefined; }
     const { data } = f.output();
     assert.equal(data.writes_ready, false, label);
+    assert.equal(data.approval_required, approval, label);
     assert.equal(data.problems.length, 1, label);
     assert.match(data.problems[0], reason, label);
-    assert.equal(Object.hasOwn(data, 'expect_flags'), false, label);
     assert.match(data._formatted, /Writes: {5}Refused: /, label);
+    assert.equal(/jsn updatesets set "<name>"/.test(data._formatted), fix, label);
     assert.deepEqual(writes(f.calls), [], label);
   }
 });
@@ -136,7 +129,7 @@ test('find reaches updatesets current, after the existing auth status --context 
   assert.ok(invocations('current scope').includes('jsn scopes current'));
 });
 
-test('real CLI: updatesets current on a read-only profile prints JSON and text, and rejects extra arguments', async t => {
+test('real CLI: updatesets current runs on a read-only profile, prints JSON and text, and rejects extra arguments', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-current-'));
   const requests = [];
   const server = http.createServer(async (req, res) => {
@@ -172,11 +165,12 @@ test('real CLI: updatesets current on a read-only profile prints JSON and text, 
   assert.equal(json.code, 0, json.stdout + json.stderr);
   const { data } = JSON.parse(json.stdout);
   assert.equal(data.scope, 'x_fixture');
-  assert.deepEqual(data.expect_flags, ['--expect-scope', 'x_fixture', '--expect-update-set', 'My Feature']);
+  assert.deepEqual(data.update_set, { name: 'My Feature', sys_id: SET, state: 'in progress', application: SCOPE });
+  assert.deepEqual(data.problems, ['Profile "fixture" is read-only. Mutations are blocked.']);
   const text = await run(['scopes', 'current', '--styled']);
   assert.equal(text.code, 0, text.stdout + text.stderr);
   assert.match(text.stdout, /Update set: My Feature \(b{32}\), in progress/);
-  assert.match(text.stdout, /pass --expect-scope x_fixture --expect-update-set 'My Feature'\./);
+  assert.match(text.stdout, /Writes: {5}Refused: Profile "fixture" is read-only/);
   const extra = await run(['updatesets', 'current', 'Feature', '--json']);
   assert.notEqual(extra.code, 0);
   assert.equal(JSON.parse(extra.stdout).ok, false);

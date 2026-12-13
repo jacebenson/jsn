@@ -64,6 +64,15 @@ async function missingIntentHint(sdk, expected) {
   } catch { return CONTEXT_HINT; }
 }
 
+// The selection checks every customization write runs; updatesets current reports them without writing.
+export function selectionProblems(context) {
+  return [
+    context.application_id !== context.update_set.application_id && 'Selected scope and update set belong to different applications.',
+    !['in progress', 'in_progress'].includes(context.update_set.state.toLowerCase()) && 'Selected capture update set is not in progress.',
+  ].filter(Boolean);
+}
+export const needsApproval = context => context.scope.toLowerCase() === 'global' && context.update_set.name.toLowerCase() === 'default';
+
 export async function guardMutationContext(app, argv, { ask = confirm, rawArgs = process.argv.slice(2) } = {}) {
   if (!app.sdk || !await writesCustomization(app.sdk, argv)) return null;
   const caps = collectCapabilities().get(argv._?.[0]) || {};
@@ -93,8 +102,8 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const signedIn = app.session?.username && app.auth.signInUsername();
   if (signedIn && context.user.user_name !== signedIn) throw contextFailure('Current user differs from the user the selected credentials sign in as.');
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
-  if (context.application_id !== context.update_set.application_id) fail('Selected scope and update set belong to different applications.');
-  if (!['in progress', 'in_progress'].includes(context.update_set.state.toLowerCase())) fail('Selected capture update set is not in progress.');
+  const [problem] = selectionProblems(context);
+  if (problem) fail(problem);
   if (sentScope) {
     const scope = await sentScope;
     if ((scope.sys_id?.value ?? scope.sys_id) !== context.application_id) fail('Intended scope does not match fresh selected scope.');
@@ -116,7 +125,7 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   context.source = 'fresh_preferences_and_session';
   context.expected = expected;
   context.diagnostics = [];
-  context.approval_required = context.scope.toLowerCase() === 'global' && context.update_set.name.toLowerCase() === 'default';
+  context.approval_required = needsApproval(context);
   context.approved = false;
   if (interactive && (!expected.scope || !expected.update_set) && !context.approval_required) {
     if (!await ask({ message: `Confirm customization in scope ${context.scope}; update set ${context.update_set.name} (${context.update_set.sys_id})?`, default: false })) fail('Customization context was not confirmed.');

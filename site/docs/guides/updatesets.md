@@ -26,7 +26,7 @@ jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
 
-`current` reads the saved selection and the session picker and changes neither. It says whether a customization write would pass the context check: when it would, `expect_flags` holds the `--expect-scope` and `--expect-update-set` values for that selection (a `Default` set by sys_id, since every scope has one), to pass only if the task intends it; when it would not, `problems` says why. With no update set selected it fails and names `jsn updatesets set`.
+`current` reads the saved selection and the session pickers and changes neither. `writes_ready` says whether a customization write would pass the context check, and `problems` lists what it would refuse: a set that is not in progress or belongs to another application, a session that differs from the saved selection, Global + Default (which needs approval for each write), or a read-only profile. It names no `--expect-*` values: those still come from the task. With no update set selected it fails and names `jsn updatesets set`; an unreadable session picker exits 1.
 
 ## Transfer an update set
 
