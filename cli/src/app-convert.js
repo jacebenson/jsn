@@ -415,7 +415,7 @@ function recordName(table, values, sysId) {
  * row is what the instance will hold; `now.config.json` supplies the identity
  * when a project builds only metadata.
  */
-export function modelFromBuild(records, config, { file = '' } = {}) {
+export function modelFromBuild(records, config, { file = '', schema = null } = {}) {
   const sysApp = records.find(record => record.table === SYS_APP);
   const app = sysApp
     ? {
@@ -444,6 +444,13 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
   const skipped = [];
   const seen = new Map();
   let nestedFields = [];
+  const droppedMap = new Map();
+  const recordDropped = (table, field) => {
+    const key = `${table}.${field}`;
+    const existing = droppedMap.get(key) ?? { table, field, count: 0 };
+    existing.count += 1;
+    droppedMap.set(key, existing);
+  };
 
   for (const record of records) {
     if (record.table === SYS_APP && !(record.values.get('version') ?? '').trim()) continue;
@@ -478,10 +485,15 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
 
     const fields = {};
     const code = {};
+    const knownNonCols = SDK_NON_COLUMN_FIELDS[record.table];
     for (const [element, value] of record.values) {
       if (element === 'sys_id') continue;
       if (REBUILT_FIELDS.includes(element) && record.table !== SYS_APP) continue;
       if (typeof value !== 'string' || value === '') continue;
+      if (knownNonCols?.has(element) || (schema && !isKnownColumn(schema, record.table, element))) {
+        recordDropped(record.table, element);
+        continue;
+      }
       if (SCRIPT_ELEMENTS.includes(element)) code[element] = value;
       else fields[element] = value;
     }
@@ -500,14 +512,35 @@ export function modelFromBuild(records, config, { file = '' } = {}) {
     });
   }
 
-  return { app, records: converted, tombstones, skipped, nestedFields };
+  const dropped_non_columns = [...droppedMap.values()].sort((a, b) => (
+    a.table.localeCompare(b.table) || a.field.localeCompare(b.field)
+  ));
+  return { app, records: converted, tombstones, skipped, nestedFields, dropped_non_columns };
+}
+
+// Fields that `now-sdk build` writes into its XML that are not real columns on
+// the target table (ignored by ServiceNow's installer, but rejected by
+// `jsn app deploy`'s strict dictionary check; #1082).
+export const SDK_NON_COLUMN_FIELDS = Object.freeze({
+  sys_choice: Object.freeze(new Set(['inactive_on_update'])),
+  sys_hub_action_instance_v2: Object.freeze(new Set(['active'])),
+  sys_hub_step_instance: Object.freeze(new Set(['active'])),
+  sys_transform_map: Object.freeze(new Set(['coalesce'])),
+});
+
+function isKnownColumn(schema, table, element) {
+  const cols = schema?.tables?.[table];
+  if (!cols) return true;
+  if (Array.isArray(cols)) return cols.length === 0 || cols.includes(element);
+  const keys = Object.keys(cols);
+  return keys.length === 0 || Object.hasOwn(cols, element);
 }
 
 /**
  * Read a Fluent project's build output and return the plan for a jsn project.
  * Nothing is written: the caller applies the plan.
  */
-export function planFluentConversion({ dir, xmlDir, backend = 'update-set' }) {
+export function planFluentConversion({ dir, xmlDir, backend = 'update-set', schema = null }) {
   const root = path.resolve(dir);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
     throw errUsage(`${root} is not a directory: convert reads a Now SDK project, not a file.`);
@@ -545,6 +578,14 @@ export function planFluentConversion({ dir, xmlDir, backend = 'update-set' }) {
       'Export the record as a flat XML record, or open an issue with the field name and its table.');
   }
 
-  const model = modelFromBuild(records, config, { file: path.relative(root, files[0]) });
-  return { app: model.app, records: model.records, tombstones: model.tombstones, skipped: model.skipped, buildRoot, backend };
+  const model = modelFromBuild(records, config, { file: path.relative(root, files[0]), schema });
+  return {
+    app: model.app,
+    records: model.records,
+    tombstones: model.tombstones,
+    skipped: model.skipped,
+    dropped_non_columns: model.dropped_non_columns,
+    buildRoot,
+    backend,
+  };
 }

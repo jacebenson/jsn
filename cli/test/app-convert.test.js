@@ -588,3 +588,62 @@ test('conversion advertises the update-set promotion path, not app deploy', (t) 
   });
   assert.equal(help.status, 0, help.stderr || help.stdout);
 });
+
+test('conversion drops known Now SDK non-column XML fields and reports them (#1082)', (t) => {
+  const dir = tempDir(t, 'sdk-non-columns');
+  fs.writeFileSync(path.join(dir, 'now.config.json'), JSON.stringify({
+    scope: 'x_1_demo',
+    scopeId: 'a'.repeat(32),
+    name: 'Demo App',
+  }));
+  const updateDir = path.join(dir, 'dist/app/update');
+  fs.mkdirSync(updateDir, { recursive: true });
+  fs.writeFileSync(path.join(updateDir, 'sys_choice_demo.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<record_update>
+  <sys_choice action="INSERT_OR_UPDATE">
+    <sys_id>${'1'.repeat(32)}</sys_id>
+    <name>x_1_demo_item</name>
+    <element>status</element>
+    <label>Open</label>
+    <value>open</value>
+    <inactive_on_update>false</inactive_on_update>
+  </sys_choice>
+</record_update>`);
+  fs.writeFileSync(path.join(updateDir, 'sys_hub_action_instance_v2_demo.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<record_update>
+  <sys_hub_action_instance_v2 action="INSERT_OR_UPDATE">
+    <sys_id>${'2'.repeat(32)}</sys_id>
+    <active>true</active>
+    <order>1</order>
+  </sys_hub_action_instance_v2>
+</record_update>`);
+  fs.writeFileSync(path.join(updateDir, 'sys_hub_step_instance_demo.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<record_update>
+  <sys_hub_step_instance action="INSERT_OR_UPDATE">
+    <sys_id>${'3'.repeat(32)}</sys_id>
+    <active>true</active>
+    <label>Script step</label>
+  </sys_hub_step_instance>
+</record_update>`);
+  fs.writeFileSync(path.join(updateDir, 'sys_transform_map_demo.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<record_update>
+  <sys_transform_map action="INSERT_OR_UPDATE">
+    <sys_id>${'4'.repeat(32)}</sys_id>
+    <name>Import Map</name>
+    <coalesce>false</coalesce>
+  </sys_transform_map>
+</record_update>`);
+
+  const plan = planFluentConversion({ dir });
+  const byTable = new Map(plan.records.map(r => [r.table, r]));
+  assert.equal(Object.hasOwn(byTable.get('sys_choice').fields, 'inactive_on_update'), false);
+  assert.equal(Object.hasOwn(byTable.get('sys_hub_action_instance_v2').fields, 'active'), false);
+  assert.equal(Object.hasOwn(byTable.get('sys_hub_step_instance').fields, 'active'), false);
+  assert.equal(Object.hasOwn(byTable.get('sys_transform_map').fields, 'coalesce'), false);
+  assert.deepEqual(plan.dropped_non_columns, [
+    { table: 'sys_choice', field: 'inactive_on_update', count: 1 },
+    { table: 'sys_hub_action_instance_v2', field: 'active', count: 1 },
+    { table: 'sys_hub_step_instance', field: 'active', count: 1 },
+    { table: 'sys_transform_map', field: 'coalesce', count: 1 },
+  ]);
+});
