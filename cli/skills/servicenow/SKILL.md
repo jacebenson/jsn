@@ -23,7 +23,7 @@ Always check `jsn find` before reaching for `records`, `eval`, or `rest`.
 ## Development
 
 1. Choose or create the application scope and update set.
-2. Pass `--expect-scope <scope>` and `--expect-update-set <set>` on customization writes (or set `write_context` in `.servicenow/config.json`). Never derive intended values from current preferences; inspect context with `jsn updatesets current` (or `jsn auth status --context`).
+2. Pass `--expect-scope <scope>` and `--expect-update-set <set>` on customization writes (or set `write_context` in `.servicenow/config.json`). Never derive intended values from current preferences; inspect context with `jsn auth status --context`.
 3. Verify changes on the instance, report where they were captured, and complete the update set with notes when finished.
 4. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
 
