@@ -105,3 +105,47 @@ Added to `cli/test/flow-variables-trigger-insertion.test.js`:
   `sys_hub_flow_variable`;
 - mid-flow insertion renumbers a nested action and its parent logic block
   while preserving identities.
+
+## Follow-up review-fix live verification (2026-12-13)
+
+Re-ran against `dev506821` under the same `flock` lock with this worktree's
+absolute `cli/bin/jsn.js`. Update set: `jsn1102 followup probe 20261213173843`
+(`5099f68b4709d350adfb0b02d16d4309`), left in progress. The previous update set
+and `global` scope were selected again afterwards, and both fixtures were
+deleted under the same lock (`flows list --query nameLIKEjsn1102 followup`
+returned 0).
+
+Disposable draft fixtures: subflow `jsn1102 followup child 20261213173843`
+(`3c99764f4785d350adfb0b02d16d43e8`) with one `record_id` input and output;
+parent flow `jsn1102 followup parent 20261213173843`
+(`18a932074709d350adfb0b02d16d43fd`) with a `daily` trigger and two subflow
+steps at orders 1 and 2.
+
+1. **Combined insertion refusal** — `flows update` with an `insert: true`
+   entry at order 1 plus a second subflow entry at order 2 was refused with
+   `A subflow insertion shifts existing step orders and cannot be combined
+   with another subflow entry…`. The exported manifest after the attempt was
+   structurally identical to the pre-attempt export: no write.
+2. **Invalid table type refusal** — `{"trigger":{"table":123}}` was refused
+   with `Flow update trigger table must be a non-empty string`; the exported
+   manifest was again unchanged: no write.
+3. **Logic-block renumbering** — inserted an `If` logic block at order 3, then
+   inserted a subflow at order 1. The change log recorded `logic 3 → 4`,
+   `subflow 2 → 3`, and `subflow 1 → 2`; the read-back returned the logic at
+   order 4 with the native `flowlogic` type. The fixture now asserts that
+   `type: "flowlogic"` discriminator on the exact update wire.
+4. **Update variable read-back** — `{"flowVariables":[{"name":"probe_counter",
+   "type":"integer"}]}` succeeded and the change log showed the inserted
+   variable. The ProcessFlow read-back and the exported manifest both carried
+   `probe_counter` as `integer`. A provider that acknowledges the insert but
+   returns no variable is now a post-write failure, not a false success.
+
+## Follow-up fixture coverage
+
+Added to `cli/test/flow-variables-trigger-insertion.test.js`:
+
+- insertion plus another subflow entry is refused before any write;
+- numeric/boolean `trigger.table` values are refused before any write;
+- the logic-order shift carries `type: "flowlogic"` on the wire;
+- update flow-variable inserts are read back and verified, and an acknowledged
+  but dropped insert fails instead of reporting success.

@@ -305,7 +305,7 @@ export function validateFlowManifest(manifest) {
     } else if (!SUPPORTED_TRIGGER_TYPES.has(String(trigger.type))) {
       throw new Error(`Unsupported trigger.type "${trigger.type}"; supported families are ${[...SUPPORTED_TRIGGER_TYPES].join(', ')}`);
     }
-    if (trigger.table !== undefined && !String(trigger.table).trim()) throw new Error('Trigger table must not be empty');
+    if (trigger.table !== undefined && (typeof trigger.table !== 'string' || !trigger.table.trim())) throw new Error('Trigger table must be a non-empty string');
     if (trigger.condition !== undefined && typeof trigger.condition !== 'string') throw new Error('Record trigger condition must be a string');
     if (trigger.condition && !SIMPLE_CONDITION_RE.test(trigger.condition)) {
       throw new Error('Record trigger condition uses an unsupported encoded-query condition subset');
@@ -1087,6 +1087,25 @@ function assertStagesPlaced(processflow, stageInserts, flowId) {
   }
 }
 
+/**
+ * Flow-variable inserts are accepted by the provider even when it drops them:
+ * the GraphQL call returns SUCCESS with an empty list and the mutation reports
+ * no error. Verify the read-back after every write that inserts variables.
+ */
+function assertFlowVariablesReadback(processflow, expected, flowId, { created = false } = {}) {
+  if (!expected.length) return;
+  const subject = created ? `Created flow ${flowId}` : `Flow ${flowId}`;
+  const savedVariables = processflow.flowVariables || [];
+  if (!Array.isArray(savedVariables)) throw new Error(`${subject} flow-variable read-back was not a list`);
+  for (const exp of expected) {
+    const matches = savedVariables.filter(v => stringValue(v?.name) === exp.name);
+    if (matches.length !== 1) throw new Error(`${subject} did not persist flow variable "${exp.name}" in ProcessFlow read-back`);
+    const saved = matches[0];
+    if (stringValue(saved.type) && stringValue(saved.type) !== exp.type) throw new Error(`${subject} flow variable "${exp.name}" type did not match the requested ${exp.type}`);
+    if (stringValue(saved.label) && stringValue(saved.label) !== exp.label) throw new Error(`${subject} flow variable "${exp.name}" label did not match the requested ${exp.label}`);
+  }
+}
+
 function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigger, manifest, actionInstances, inserted, inputInserts = [], outputInserts = [], flowVariableInserts = [] }) {
   const returnedFlowId = stringValue(processflow.flowId || processflow.flow_id || processflow.sysId || processflow.sys_id);
   if (returnedFlowId && returnedFlowId !== flowId) throw new Error(`ProcessFlow read-back returned a different flow ID (${returnedFlowId})`);
@@ -1157,15 +1176,7 @@ function verifyCreatedFlowReadback({ flowId, processflow, trigger, insertedTrigg
     }
   }
   if (flowVariableInserts.length) {
-    const savedVariables = processflow.flowVariables || [];
-    if (!Array.isArray(savedVariables)) throw new Error(`Created flow ${flowId} flow-variable read-back was not a list`);
-    for (const expected of flowVariableInserts) {
-      const matches = savedVariables.filter(v => stringValue(v?.name) === expected.name);
-      if (matches.length !== 1) throw new Error(`Created flow ${flowId} did not persist flow variable "${expected.name}" in ProcessFlow read-back`);
-      const saved = matches[0];
-      if (stringValue(saved.type) && stringValue(saved.type) !== expected.type) throw new Error(`Created flow ${flowId} flow variable "${expected.name}" type did not match the requested ${expected.type}`);
-      if (stringValue(saved.label) && stringValue(saved.label) !== expected.label) throw new Error(`Created flow ${flowId} flow variable "${expected.name}" label did not match the requested ${expected.label}`);
-    }
+    assertFlowVariablesReadback(processflow, flowVariableInserts, flowId, { created: true });
   }
 }
 
@@ -1483,10 +1494,15 @@ export function validateFlowUpdateManifest(manifest) {
   // Insertion renumbers the existing steps it shifts, so mixing it with other
   // order-addressed edits would make the target of every other entry ambiguous.
   // Keep the operation self-contained and deterministic.
-  const insertingSubflow = (Array.isArray(manifest.subflows) ? manifest.subflows : (Array.isArray(manifest.subFlows) ? manifest.subFlows : []))
-    .filter(entry => entry && entry.insert === true);
+  const subflowEntries = Array.isArray(manifest.subflows) ? manifest.subflows : (Array.isArray(manifest.subFlows) ? manifest.subFlows : []);
+  const insertingSubflow = subflowEntries.filter(entry => entry && entry.insert === true);
   if (insertingSubflow.length > 1) throw new Error('A flow update may insert one subflow in the middle of the flow at a time; split multiple insertions into separate updates so each shift is unambiguous');
   if (insertingSubflow.length) {
+    // Every other entry in the same array is order-addressed against the
+    // pre-shift layout, so its target would move under it during planning. The
+    // stale order mapping cannot be detected after the write, so refuse now.
+    const otherSubflows = subflowEntries.filter(entry => entry && entry.insert !== true);
+    if (otherSubflows.length) throw new Error(`A subflow insertion shifts existing step orders and cannot be combined with another subflow entry in one manifest; send the insertion as its own update`);
     const conflicting = ['trigger', 'actions', 'flowLogics', 'logic', 'stages', 'stageTemplate', 'stageSet', 'errorHandling', 'errorHandler', 'inputs', 'outputs', 'deleteInputs', 'deleteOutputs', 'deleteSteps', 'delete', 'deleteOrders', 'flowVariables', 'variables']
       .filter(key => manifest[key] !== undefined);
     if (conflicting.length) throw new Error(`A subflow insertion shifts existing step orders and cannot be combined with ${conflicting.join(', ')} in one manifest; send the insertion as its own update`);
@@ -1498,7 +1514,7 @@ export function validateFlowUpdateManifest(manifest) {
     if (manifest.trigger.type !== undefined && !SUPPORTED_TRIGGER_TYPES.has(String(manifest.trigger.type))) {
       throw new Error(`Unsupported trigger.type "${manifest.trigger.type}" in a flow update; supported families are ${[...SUPPORTED_TRIGGER_TYPES].join(', ')}`);
     }
-    if (manifest.trigger.table !== undefined && !String(manifest.trigger.table).trim()) throw new Error('Flow update trigger table must not be empty');
+    if (manifest.trigger.table !== undefined && (typeof manifest.trigger.table !== 'string' || !manifest.trigger.table.trim())) throw new Error('Flow update trigger table must be a non-empty string');
     if (manifest.trigger.condition !== undefined && typeof manifest.trigger.condition !== 'string') throw new Error('Flow update trigger condition must be a string');
     if (manifest.trigger.inputs !== undefined) {
       if (!manifest.trigger.inputs || typeof manifest.trigger.inputs !== 'object' || Array.isArray(manifest.trigger.inputs)) throw new Error('Flow update trigger inputs must be an object');
@@ -2743,7 +2759,9 @@ async function planManifestSteps({ manifest, beforeDefinition, existingActions, 
       else if (entry.kind === 'logic') logicUiMap.set(newOrder, entry.uiUniqueIdentifier);
       else subflowUiMap.set(newOrder, entry.uiUniqueIdentifier);
       if (entry.kind === 'action') actionUpdates.push({ uiUniqueIdentifier: entry.uiUniqueIdentifier, type: 'action', order: newOrder });
-      else if (entry.kind === 'logic') flowLogicUpdates.push({ uiUniqueIdentifier: entry.uiUniqueIdentifier, type: 'logic', order: newOrder });
+      // All native flow-logic mutations carry the `flowlogic` discriminator;
+      // `logic` is the input kind, not a provider value.
+      else if (entry.kind === 'logic') flowLogicUpdates.push({ uiUniqueIdentifier: entry.uiUniqueIdentifier, type: 'flowlogic', order: newOrder });
       else {
         const id = findId(entry, ['sysId', 'sys_id', 'id']);
         if (!id) throw new Error(`Existing subflow at order ${oldOrder} has no identity to renumber`);
@@ -3657,6 +3675,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
       assertInsertedIdentities(patchResponse, processflow, actionInserts, 'action', flowId);
       assertInsertedIdentities(patchResponse, processflow, flowLogicInserts, 'logic', flowId);
       assertInsertedIdentities(patchResponse, processflow, subflowInserts, 'subflow', flowId);
+      assertFlowVariablesReadback(processflow, flowVariableInserts, flowId);
       assertStepReadback(processflow, [...actionInserts, ...actionUpdates], 'action', flowId);
       assertStepReadback(processflow, [...flowLogicInserts, ...flowLogicUpdates], 'logic', flowId);
       assertStepReadback(processflow, [...subflowInserts, ...subflowUpdates], 'subflow', flowId, { changedInputs: changedSubflowInputs });

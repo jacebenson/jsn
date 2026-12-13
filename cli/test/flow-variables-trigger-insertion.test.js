@@ -274,6 +274,32 @@ test('flows update inserts a subflow mid-flow by shifting existing step orders a
   assert.equal(result.processflow.subFlowInstances.find(sf => sf.uiUniqueIdentifier === 'ui-1').order, '2');
 });
 
+test('an insertion combined with another subflow entry is refused before any write', async () => {
+  const harness = buildHarness({
+    subFlowInstances: [
+      { id: 'sf-sys-2', order: '2', uiUniqueIdentifier: 'sf-2-ui', subflowSysId: 'snap-2', inputs: [] },
+      { id: 'sf-sys-4', order: '4', uiUniqueIdentifier: 'sf-4-ui', subflowSysId: 'snap-4', inputs: [] },
+    ],
+  });
+
+  await assert.rejects(
+    () => updateFlowFromManifest(
+      harness.sdk,
+      'https://example.service-now.com',
+      FLOW_ID,
+      {
+        subflows: [
+          { subflow: SUBFLOW_ID, order: 2, insert: true, inputs: { parent_table: 'sc_req_item' } },
+          { subflow: SUBFLOW_ID, order: 4, inputs: { parent_table: 'change_request' } },
+        ],
+      },
+      { idFactory: harness.idFactory, capturePolls: 0 },
+    ),
+    /cannot be combined with another subflow entry/,
+  );
+  assert.equal(harness.writes(), 0, 'a combined insertion must be refused before any write');
+});
+
 test('insertion preview and a conflicting manifest write nothing', async () => {
   const harness = buildHarness({
     actionInstances: [{ id: 'act-2', order: '2', uiUniqueIdentifier: 'act-2-ui', actionTypeSysId: 'd1c56ec50b30030085c083eb37673a50', inputs: [] }],
@@ -303,6 +329,77 @@ test('insertion preview and a conflicting manifest write nothing', async () => {
     /cannot be combined with trigger/,
   );
   assert.equal(harness.writes(), 0, 'a rejected manifest must not write');
+});
+
+test('an update verifies inserted flow variables and refuses a provider that drops them', async () => {
+  const harness = buildHarness({ flowVariables: [] });
+
+  await assert.rejects(
+    () => updateFlowFromManifest(
+      harness.sdk,
+      'https://example.service-now.com',
+      FLOW_ID,
+      { flowVariables: [{ name: 'counter', type: 'integer' }] },
+      { idFactory: harness.idFactory, capturePolls: 0 },
+    ),
+    /Flow .* did not persist flow variable "counter"/,
+  );
+  assert.equal(harness.writes(), 1, 'the provider acknowledged the insert without persisting it');
+});
+
+test('an update accepts inserted flow variables when the provider read-back contains them', async () => {
+  const harness = buildHarness({ flowVariables: [] });
+  const originalRequest = harness.sdk.request.bind(harness.sdk);
+  harness.sdk.request = async (url, opts = {}) => {
+    const response = await originalRequest(url, opts);
+    if (url.includes('/api/now/graphql') && opts.body) {
+      const { query } = JSON.parse(opts.body);
+      if (query.includes('flowVariables: {insert:')) {
+        harness.state.flowVariables.push({ name: 'counter', label: 'counter', type: 'integer', order: '1' });
+      }
+    }
+    return response;
+  };
+
+  const result = await updateFlowFromManifest(
+    harness.sdk,
+    'https://example.service-now.com',
+    FLOW_ID,
+    { flowVariables: [{ name: 'counter', type: 'integer' }] },
+    { idFactory: harness.idFactory, capturePolls: 0 },
+  );
+
+  assert.equal(result.processflow.flowVariables[0].name, 'counter');
+  assert.equal(harness.writes(), 1);
+});
+
+test('numeric and boolean trigger.table values are refused before any write', async () => {
+  const harness = buildHarness({
+    triggerInstances: [{
+      id: 'trig-record',
+      sysId: 'trig-record',
+      name: 'Record',
+      type: 'record_create_or_update',
+      triggerType: 'Record',
+      triggerDefinitionId: 'dddddddddddddddddddddddddddddddd',
+      metadata: '{}',
+      inputs: [input('table', 'incident')],
+    }],
+  });
+
+  for (const table of [123, true]) {
+    await assert.rejects(
+      () => updateFlowFromManifest(
+        harness.sdk,
+        'https://example.service-now.com',
+        FLOW_ID,
+        { trigger: { table } },
+        { idFactory: harness.idFactory, capturePolls: 0 },
+      ),
+      /trigger table must be a non-empty string/,
+    );
+  }
+  assert.equal(harness.writes(), 0, 'a rejected table type must not write');
 });
 
 test('buildFlowVariableInserts maps types and keeps supplied identities in attributes', () => {
@@ -565,7 +662,7 @@ test('mid-flow insertion renumbers nested actions and their parent logic block',
   );
 
   const query = harness.patch();
-  assert.match(query, /flowLogics: \{.*update: \[.*uiUniqueIdentifier: "logic-2-ui".*order: "3"/);
+  assert.match(query, /flowLogics: \{.*update: \[.*uiUniqueIdentifier: "logic-2-ui".*type: "flowlogic".*order: "3"/);
   assert.match(query, /actions: \{.*update: \[.*uiUniqueIdentifier: "act-nested-ui".*order: "3➛1"/);
   assert.equal(result.processflow.flowLogicInstances.find(logic => logic.uiUniqueIdentifier === 'logic-2-ui').order, '3');
   assert.equal(result.processflow.actionInstances.find(action => action.uiUniqueIdentifier === 'act-nested-ui').order, '3➛1');
