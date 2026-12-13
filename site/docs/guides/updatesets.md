@@ -11,6 +11,9 @@ Create, select, complete, diff, and transfer ServiceNow update sets from the ter
 jsn updatesets list --query "state=in progress"
 jsn updatesets show "My Feature"
 
+# Show the current scope and update set (read-only; scopes current is the same)
+jsn updatesets current
+
 # Create and select an update set
 jsn updatesets create --name "My Feature" --scope global
 jsn updatesets set "My Feature"
@@ -22,6 +25,8 @@ jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 `create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; their `note` says to run it when the work is done. When the set is already current, `set` changes nothing and reports neither, so keep the ones `create` gave.
 
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
+
+`current` reads the saved selection and the session picker and changes neither. It says whether a customization write would pass the context check: when it would, `expect_flags` holds the `--expect-scope` and `--expect-update-set` values for that selection (a `Default` set by sys_id, since every scope has one), to pass only if the task intends it; when it would not, `problems` says why. With no update set selected it fails and names `jsn updatesets set`.
 
 ## Transfer an update set
 
