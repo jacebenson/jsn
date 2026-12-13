@@ -1,70 +1,82 @@
 # Issue 854: generic write validation on a live PDI
 
-Executed 2026-12-13 against `dev506821` with the candidate CLI from PR #1103.
-Every mutation ran in the task-owned global update set `jsn854-audit-20261213`,
-with the scope and set asserted on each command. The sanitized machine-readable
-report is [854-write-validation.json](854-write-validation.json).
+Executed 2026-12-13 against the disposable PDI recorded as `https://example.service-now.com`
+(profile redacted per the evidence README). Every mutation ran in the task-owned global
+update set `jsn854-audit-20261213`, with the scope and set asserted on each command.
+The machine-readable report is [854-write-validation.json](854-write-validation.json).
+This file and the JSON are both committed; the raw captures are hashed in the JSON
+`sources` section and are not committed because they contain the observed hostname.
+
+## Candidates
+
+- Original domain matrix: `d5121199eece9b9e1bbaa07e0aea87f73b004f31`.
+- Original 16-step follow-up probes: `2e80b93beaf6094ba3827a9ae60816942eed06d1`.
+- New bulk/tables candidate probes: `da6f4effdff14a66e6b2e52216abd830eff2214e`.
+
+The SHA distinguishes the revision each capture exercised; it is not a claim that any
+older run covered the later fixes.
 
 ## Inventory
 
-The capability registry reports **81** mutating commands: **36** table-context,
-**21** operational and **24** other. The 36 table-context commands reconcile as
-**35** full-cycle domains plus **1** create-only exclusion, `spwidgets`
-(36 + 21 + 24 = 81).
+The capability registry reports **81** mutating commands:
+**36** table-context, **21** operational
+and **24** other (36 + 21 + 24 = 81).
 
-## Generic domains
+The table-context set is enumerated in the JSON. **35** of the **36** were driven
+`create -> show -> update -> show -> delete -> verify absent`: **33 passed,
+2 blocked, 0 failed**, with no rows left behind. The remaining
+table-context command, `spwidgets`, is create-only and is reported separately, never as a
+full pass. The **45 non-table commands** are listed in the JSON and are explicitly **not**
+covered by this matrix; only the targeted checks below were run for named commands.
 
-35 domains were driven `create -> show -> update -> show -> delete -> verify
-absent`: **33 passed, 2 blocked, 0 failed**, with no rows left behind.
+## Domains
 
 | Result | Count | Commands |
 | --- | --- | --- |
-| Pass | 33 | see the JSON domain evidence |
+| Pass | 33 | `aliases`, `appmenu`, `appmodules`, `asyncrules`, `b4rules`, `catalogscripts`, `cataloguipolicies`, `clientscripts`, `columns`, `datapolicies`, `email`, `fixscripts`, `includes`, `listcontrols`, `properties`, `records`, `relationships`, `restmessage`, `roles`, `rules`, `scheduledjobs`, `schedules`, `scriptactions`, `soapmessages`, `tables`, `triggers`, `uiactions`, `uimacros`, `uipages`, `uipolicies`, `usercriteria`, `uxscripts`, `views` |
 | Blocked | 2 | `acls`, `privileges` |
 
-Blocked is not verified. `acls` needs `security_admin` elevation (a
-security-state change outside this task), and `privileges` is aborted by the
-platform's Cross Scope Privilege Business Rule. Import sets remain blocked for
-the same reason as before: `import load` needs an active transform map on the
-disposable staging table, so nothing was sent.
+Blocked is not verified. `acls` needs `security_admin` elevation (a security-state change
+outside this task), and `privileges` is aborted by the platform's Cross Scope Privilege
+Business Rule. `import load` is also blocked: the disposable staging table has no active
+transform map, so nothing was sent.
 
-## Exclusions, machine-readable
+## Original 16-step follow-up probes
 
-- `spwidgets` (`sp_widget`): **create-only**. Create from files was verified and
-  the row was deleted over the Table API; update and delete are not exposed by
-  the command and are not claimed.
-- `notifications` (`sysevent_email_action`): hand-written family with its own
-  flags, inactive by default; not driven live in this audit.
-- `acls`, `privileges`, `import`: blocked as above.
+The raw summary records **16 steps, all passed**, but they are not
+16 validation checks: **10 checks**, **4 setup steps** and
+**2 cleanup steps**. The JSON lists every check; the previous report's 9-item
+list omitted the aggregate zero-rows check. Commands for these steps were not persisted in
+the raw capture; the recorded probe script and its hash are the command provenance.
 
-The JSON `exclusions` array carries the same facts with explicit
-`coverage`/`verified`/`reason` fields so a report can count them instead of
-reading prose.
+## New candidate probes (bulk and tables update)
 
-## Review-follow-up probes
+**10 recorded steps, all passed**: **5 checks**,
+**2 setup** and **3 cleanup**, on a disposable table created and
+deleted in the same session. Each check's exact argv and rendered command are in the JSON.
 
-16 candidate live checks, **16 passed**, on a disposable table created and
-deleted in the same session:
-
-- `tables create --dry-run` with a `columns` array: exit 0, no spurious
-  "columns is not a column" warning.
-- `records create --data '{}'`: refused before any request, zero rows.
-- `records create --data '{"bad-field":1}'`: refused as an illegal field name,
-  zero rows.
-- all-unknown create (`-f u_bogus=1`) and bogus system field
-  (`-f sys_bogus=1`): refused, zero rows.
-- all-unknown update: refused; `sys_updated_on` and the stored value unchanged.
-- real system field plus an unknown one
-  (`sys_class_name=incident -f u_bogus=1`): written with only the advisory for
-  `u_bogus`.
-- ticket families (`incidents` and `tickets`): all-unknown update refused, the
-  stored `short_description` unchanged.
+- `bulk --set '{}'`: refused before count, preview or write; the seed row's `u_name` was unchanged.
+- `bulk --set '{"u_bogus":1}'`: refused before count, preview or write; row unchanged.
+- `bulk --set '{"u_name":"...","u_bogus":1}'`: the known key was written, the unknown key was
+  warned about and sent, and the read-back reported the unknown key as not persisted (exit 1)
+  instead of passing the write silently.
+- `tables update` with only the create-owned `columns` array: refused before write; the label
+  was unchanged.
+- `tables update` with `label` plus `columns`: the label was written, and `columns` was warned
+  about as an unknown `sys_db_object` column instead of being skipped as it was on create.
 
 ## Policy
 
-Unknown fields stay advisory when the dictionary read is complete and at least
-one supplied field is a column. A denied or incomplete dictionary read produces
-no opinion (no warning, no refusal). Payload shape is checked without metadata:
-an empty object and a key that cannot be a field name are refused before any
-request. A refused write prints no "the rest of the write still applies"
-advisory.
+Unknown fields stay advisory when complete metadata shows at least one supplied field is a
+column. A denied or incomplete dictionary read produces no opinion (no warning, no refusal).
+An ACL-filtered dictionary can return a field subset that looks complete; that subset cannot
+be detected, so no refusal is claimed against it, and no identity, role, ACL or security
+setting was changed to make a check pass. Payload shape is checked without metadata: an
+empty object and a key that cannot be a field name are refused before any request. A refused
+write prints no "the rest of the write still applies" advisory.
+
+## Verification
+
+- `npm test`: **3492 pass, 0 fail, 1 skipped** (3493 tests).
+- `npm run lint`: clean.
+- `node --test test/generic-write-validation.test.js`: **24 pass, 0 fail**.
