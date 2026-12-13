@@ -107,6 +107,11 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       inherit: Object.freeze({ name: 'fields.name', element: 'fields.element' }),
       reason: 'A column choice set is its own update member with its own sys_update_name.',
     }),
+    sys_choice: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ name: 'fields.name', element: 'fields.element' }),
+      reason: 'Choice rows do not extend sys_metadata and travel nested inside their sys_choice_set update document.',
+    }),
   }),
   sys_hub_action_type_definition: Object.freeze({
     sys_hub_action_input: Object.freeze({
@@ -157,6 +162,226 @@ export const INSTALL_UNIT_DECISIONS = Object.freeze({
       placement: 'nested',
       inherit: Object.freeze({ model: 'sys_id' }),
       reason: 'Flow Designer step outputs travel nested inside their parent step/action update document.',
+    }),
+    sys_variable_value: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ document_key: 'sys_id' }),
+      reason: 'Flow Designer step variable values (including scripts) do not extend sys_metadata and travel nested inside their parent update document.',
+    }),
+    sys_element_mapping: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'Flow Designer step data-pill mappings do not extend sys_metadata and travel nested inside their parent update document.',
+    }),
+  }),
+  sys_hub_flow: Object.freeze({
+    sys_hub_flow_snapshot: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ parent_flow: 'sys_id' }),
+      reason: 'Published Flow Designer flow snapshots travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_trigger_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer trigger instances do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_trigger_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 trigger instances do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_action_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer action instances do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_action_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 action instances do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_sub_flow_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer subflow instances do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_sub_flow_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 subflow instances do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_flow_logic: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer logic blocks do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_flow_logic_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 logic blocks do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_flow_stage: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer stages do not extend sys_metadata and travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_flow_input: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer flow inputs travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_flow_output: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer flow outputs travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_flow_variable: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer flow variables travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_hub_pill_compound: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ attached_to: 'sys_id' }),
+      reason: 'Flow Designer pill transformations travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_flow_cat_variable_model: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'Flow Designer catalog variable models travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_flow_trigger_plan: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ plan_id: 'sys_id' }),
+      reason: 'Flow Designer trigger plans travel nested inside their sys_hub_flow update document.',
+    }),
+    sys_documentation: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer variable documentation (var__m_sys_hub_flow_*) travels nested inside its sys_hub_flow update document.',
+    }),
+  }),
+  sys_hub_flow_snapshot: Object.freeze({
+    sys_hub_trigger_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer snapshot trigger instances travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_trigger_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 snapshot trigger instances travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_action_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer snapshot action instances travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_action_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 snapshot action instances travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_sub_flow_instance: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer snapshot subflow instances travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_sub_flow_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 snapshot subflow instances travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_flow_logic: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer snapshot logic blocks travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_flow_logic_instance_v2: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer v2 snapshot logic blocks travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_flow_stage: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ flow: 'sys_id' }),
+      reason: 'Flow Designer snapshot stages travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_flow_input: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer snapshot inputs travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_flow_output: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer snapshot outputs travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_flow_variable: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ model: 'sys_id' }),
+      reason: 'Flow Designer snapshot variables travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_hub_pill_compound: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ attached_to: 'sys_id' }),
+      reason: 'Flow Designer snapshot pill transformations travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_flow_cat_variable_model: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'Flow Designer snapshot catalog variable models travel nested inside their sys_hub_flow_snapshot update document.',
+    }),
+    sys_documentation: Object.freeze({
+      placement: 'nested',
+      reason: 'Flow Designer snapshot variable documentation travels nested inside its sys_hub_flow_snapshot update document.',
+    }),
+  }),
+  sys_hub_action_instance: Object.freeze({
+    sys_variable_value: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ document_key: 'sys_id' }),
+      reason: 'Flow Designer action instance input values travel nested inside their parent flow update document.',
+    }),
+    sys_element_mapping: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'Flow Designer action instance data-pill mappings travel nested inside their parent flow update document.',
+    }),
+  }),
+  sys_hub_trigger_instance: Object.freeze({
+    sys_variable_value: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ document_key: 'sys_id' }),
+      reason: 'Flow Designer trigger instance input values travel nested inside their parent flow update document.',
+    }),
+    sys_element_mapping: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'Flow Designer trigger instance data-pill mappings travel nested inside their parent flow update document.',
+    }),
+  }),
+  sys_hub_sub_flow_instance: Object.freeze({
+    sys_variable_value: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ document_key: 'sys_id' }),
+      reason: 'Flow Designer subflow instance input values travel nested inside their parent flow update document.',
+    }),
+    sys_element_mapping: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'Flow Designer subflow instance data-pill mappings travel nested inside their parent flow update document.',
+    }),
+  }),
+  sys_hub_flow_logic: Object.freeze({
+    sys_variable_value: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ document_key: 'sys_id' }),
+      reason: 'Flow Designer logic block input values travel nested inside their parent flow update document.',
+    }),
+    sys_element_mapping: Object.freeze({
+      placement: 'nested',
+      inherit: Object.freeze({ id: 'sys_id' }),
+      reason: 'Flow Designer logic block data-pill mappings travel nested inside their parent flow update document.',
     }),
   }),
   sys_properties_category: Object.freeze({

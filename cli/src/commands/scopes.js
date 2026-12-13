@@ -207,10 +207,11 @@ export function scopesCmd(wrap) {
             if (existing.length > 0) {
               throw new Error(`Scope '${scope}' already exists. Use a different name or --scope flag.`);
             }
-            const record = await app.sdk.create('sys_scope', {
+            const record = await app.sdk.create('sys_app', {
               name: argv.name,
               scope,
               short_description: argv.name,
+              version: '1.0.0',
             });
             app.ok(record, {
               summary: `Created scope: ${scope}`,
