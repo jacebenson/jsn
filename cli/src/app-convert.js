@@ -503,9 +503,16 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
         ? SDK_DEFAULT_MAX_LENGTH[fields.internal_type]
         : 40);
     }
+    const fileParts = String(record.file || '').split(/[/\\]+/);
+    const install = fileParts.includes('unload.demo')
+      ? 'demo'
+      : fileParts.includes('unload')
+        ? 'new_only'
+        : undefined;
     converted.push({
       sys_id: record.sys_id,
       table: record.table,
+      ...(install ? { install } : {}),
       fields,
       code,
       name: recordName(record.table, record.values, record.sys_id),

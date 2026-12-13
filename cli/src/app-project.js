@@ -109,6 +109,21 @@ import { childInheritedFields, childPlacement } from './app-install-unit.js';
 
 export const APP_PROJECT_VERSION = 1;
 
+// Human-readable install-timing policy on a record (#1086), mapped to
+// ServiceNow's package directory names (KB0689588):
+//   always   (default, omitted) -> update      (new installs and every upgrade)
+//   new_only                    -> unload      (new installs only)
+//   demo                        -> unload.demo (new installs with demo data)
+export const INSTALL_DIRECTORIES = Object.freeze({
+  always: 'update',
+  new_only: 'unload',
+  demo: 'unload.demo',
+});
+
+export function installDirectory(install) {
+  return INSTALL_DIRECTORIES[install] ?? 'update';
+}
+
 // Flow Designer v2 tables store structured JSON payloads as base64-encoded gzip
 // strings (`H4sI...`). Pull decodes them into readable JS objects/arrays, and
 // the project reader re-encodes them on load so XML/package builds stay exact.
@@ -134,7 +149,7 @@ export function parseAppJs(text) {
   return vm.runInNewContext(`const __app__ = ${body};\n__app__;`, Object.create(null), { timeout: 1000 });
 }
 export const APP_KEYS = Object.freeze(['name', 'scope', 'sys_id', 'version']);
-export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'fields', 'code', 'script', 'children']);
+export const RECORD_KEYS = Object.freeze(['sys_id', 'table', 'install', 'fields', 'code', 'script', 'children']);
 // A child is a record, not a second authored unit: identity, table and fields
 // only. `code`/`script` would need a body in the same file (already claimed by
 // the parent) and `children` would make grouping recursive.
@@ -710,6 +725,14 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
     if (invalid) errors.push(`${display}: code.${entry.name} contains ${invalid}, which XML cannot represent`);
   }
 
+  let install;
+  if (raw.install !== undefined) {
+    if (typeof raw.install !== 'string' || !Object.hasOwn(INSTALL_DIRECTORIES, raw.install)) {
+      errors.push(`${display}: install must be one of "always", "new_only", or "demo"`);
+    } else if (raw.install !== 'always') {
+      install = raw.install;
+    }
+  }
   return {
     table,
     slug: file.endsWith('/index.js')
@@ -717,6 +740,7 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
       : file.slice(0, -path.extname(file).length),
     file: display,
     sys_id: typeof sysId === 'string' ? sysId : '',
+    ...(install ? { install } : {}),
     fields: { ...fields },
     code: Object.fromEntries(resolved.map(entry => [entry.name, { path: entry.path, text: entry.text }])),
     children: validateChildren({

@@ -44,6 +44,7 @@
 // instead of shipping on a guess.
 
 import { escapeXmlText, escapeXmlAttribute, derivedSysId } from './app-build-update-set.js';
+import { installDirectory } from './app-project.js';
 
 export const METADATA = 'metadata';
 export const WRAPPED = 'wrapped';
@@ -195,7 +196,7 @@ export function metadataLinkSysId(record) {
 
 /** `update/sys_metadata_link_<link sys_id>.xml` — the inventory's path, no leading slash. */
 export function metadataLinkXmlPath(record) {
-  return `update/${METADATA_LINK_TABLE}_${metadataLinkSysId(record)}.xml`;
+  return `${installDirectory(record.install)}/${METADATA_LINK_TABLE}_${metadataLinkSysId(record)}.xml`;
 }
 
 /**
@@ -230,7 +231,7 @@ export function metadataLinkFields({ record, appSysId, innerXml }) {
     { name: 'sys_id', value: metadataLinkSysId(record) },
     { name: 'sys_scope', value: String(appSysId) },
     { name: 'sys_update_name', value: `${METADATA_LINK_TABLE}_${metadataLinkSysId(record)}` },
-    { name: 'directory', value: METADATA_LINK_DIRECTORY },
+    { name: 'directory', value: installDirectory(record.install) },
     { name: 'documentkey', value: String(record.sys_id) },
     { name: 'tablename', value: String(record.table) },
     { name: 'sys_name', value: snapshotLabel(record) },
