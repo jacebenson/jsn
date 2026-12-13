@@ -45,7 +45,7 @@ import { escapeXmlText, escapeXmlAttribute, derivedSysId } from './app-build-upd
 import {
   METADATA, WRAPPED, buildMetadataLinkXml, decisionFor, defaultWrappedWarning, metadataLinkXmlPath,
 } from './app-metadata-link.js';
-import { errInvalidProject } from './app-project.js';
+import { errInvalidProject, installDirectory } from './app-project.js';
 import { childPlacement, projectInstallRecords, projectRecords } from './app-install-unit.js';
 import { writeZip } from './zip-writer.js';
 
@@ -84,7 +84,7 @@ export function scopeXmlPath(app) {
 
 /** `update/<table>_<sys_id>.xml` — the inventory's path, no leading slash. */
 export function recordXmlPath(record) {
-  return `${UPDATE_DIR}/${record.table}_${record.sys_id}.xml`;
+  return `${installDirectory(record.install)}/${record.table}_${record.sys_id}.xml`;
 }
 
 /**

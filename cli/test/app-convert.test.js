@@ -18,7 +18,8 @@ import {
   listBuildXML, modelFromBuild, normalizeBareAttributes, parseRecordXML,
   planFluentConversion, readFluentConfig,
 } from '../src/app-convert.js';
-import { planProjectFiles } from '../src/app-pull.js';
+import { applyProjectPlan, planProjectFiles } from '../src/app-pull.js';
+import { buildAppPackage } from '../src/app-build-package.js';
 import { cliEnv } from './support/app-project-fixtures.js';
 
 const CLI = path.resolve('bin/jsn.js');
@@ -646,4 +647,54 @@ test('conversion drops known Now SDK non-column XML fields and reports them (#10
     { table: 'sys_hub_step_instance', field: 'active', count: 1 },
     { table: 'sys_transform_map', field: 'coalesce', count: 1 },
   ]);
+});
+
+test('conversion preserves unload and unload.demo folders as install: new_only / demo and package build routes them (#1086)', (t) => {
+  const dir = tempDir(t, 'sdk-folders');
+  fs.writeFileSync(path.join(dir, 'now.config.json'), JSON.stringify({
+    scope: 'x_1_demo',
+    scopeId: 'a'.repeat(32),
+    name: 'Demo App',
+  }));
+  for (const [folder, table, id, field, value] of [
+    ['update', 'sys_script_include', '1'.repeat(32), 'name', 'AlwaysUtil'],
+    ['unload', 'sys_alias', '2'.repeat(32), 'name', 'NewInstallAlias'],
+    ['unload.demo', 'sys_properties', '3'.repeat(32), 'name', 'x_1_demo.demo_flag'],
+  ]) {
+    const outDir = path.join(dir, 'dist/app', folder);
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, `${table}_${id}.xml`), `<?xml version="1.0" encoding="UTF-8"?>
+<record_update>
+  <${table} action="INSERT_OR_UPDATE">
+    <sys_id>${id}</sys_id>
+    <${field}>${value}</${field}>
+  </${table}>
+</record_update>`);
+  }
+
+  const converted = planFluentConversion({ dir, backend: 'package' });
+  const byId = new Map(converted.records.map(r => [r.sys_id, r]));
+  assert.equal(byId.get('1'.repeat(32)).install, undefined);
+  assert.equal(byId.get('2'.repeat(32)).install, 'new_only');
+  assert.equal(byId.get('3'.repeat(32)).install, 'demo');
+
+  const out = path.join(path.dirname(dir), 'jsn-folders-app');
+  const filePlan = planProjectFiles({
+    app: { ...converted.app, version: '1.0.0' },
+    records: converted.records,
+    tombstones: converted.tombstones,
+  }, { backend: 'package' });
+  applyProjectPlan(out, filePlan);
+  const project = readAppProject(out);
+  const projById = new Map(project.records.map(r => [r.sys_id, r]));
+  assert.equal(projById.get('2'.repeat(32)).install, 'new_only');
+  assert.equal(projById.get('3'.repeat(32)).install, 'demo');
+
+  const pkg = buildAppPackage(project);
+  const entryNames = pkg.entries.map(e => e.name);
+  assert.ok(entryNames.some(n => n.startsWith('/update/') && n.includes('1'.repeat(32))), entryNames.join(', '));
+  const unloadEntry = pkg.entries.find(e => e.name.startsWith('/unload/'));
+  assert.ok(unloadEntry, entryNames.join(', '));
+  assert.match(unloadEntry.bytes.toString('utf8'), /<directory>unload<\/directory>/);
+  assert.ok(entryNames.some(n => n.startsWith('/unload.demo/') && n.includes('3'.repeat(32))), entryNames.join(', '));
 });
