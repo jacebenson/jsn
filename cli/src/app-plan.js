@@ -144,14 +144,24 @@ async function scanScopeTable(sdk, table, appSysId) {
  */
 async function checkPlanFields({ sdk, project, schema }) {
   try {
-    const dictionary = schema ?? await readInstanceSchema(sdk, [...new Set(project.records.map(record => record.table))].sort());
+    const dictionary = schema ?? await readInstanceSchema(sdk, [...new Set(projectRecords(project).map(record => record.table))].sort());
     const outcome = checkRecordsAgainstSchema(project, dictionary);
     const problems = [...outcome.errors];
     for (const entry of outcome.unchecked) {
       problems.push(`${entry.file}: no columns were read for table "${entry.table}", so this record was not checked`);
     }
+    const newTables = new Set();
+    for (const record of projectRecords(project)) {
+      if (record.table !== 'sys_db_object') continue;
+      const name = rawText(record.fields?.name).trim();
+      const cols = name ? dictionary?.tables?.[name] : null;
+      if (name && (!cols || (Array.isArray(cols) ? cols.length === 0 : Object.keys(cols).length === 0))) {
+        newTables.add(name);
+      }
+    }
     return {
       problems,
+      newTables,
       report: {
         checked: true,
         source: schema ? 'file' : 'instance',
@@ -163,7 +173,7 @@ async function checkPlanFields({ sdk, project, schema }) {
     };
   } catch (error) {
     const reason = oneLine(error?.message) || String(error);
-    return { problems: [`record fields could not be checked: ${reason}`], report: { checked: false, error: reason } };
+    return { problems: [`record fields could not be checked: ${reason}`], newTables: new Set(), report: { checked: false, error: reason } };
   }
 }
 
@@ -230,10 +240,18 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     }
   }
 
+  // Tables created by sys_db_object in this package do not exist on the target
+  // instance yet, so rows on them are always adds and must not be queried.
+  const packageTables = fieldCheck.newTables ?? new Set();
+
   // A label row the platform made under its own sys_id is this package's row,
   // matched by its key exactly as the deploy's readback matches it.
   const keyed = [];
   for (const record of projectRecords(project)) {
+    if (packageTables.has(record.table)) {
+      adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
+      continue;
+    }
     const all = recordVerificationFields(record, app);
     let read;
     try {
@@ -290,6 +308,7 @@ export async function planAppPackage({ sdk, project, schema = null }) {
 
 
   for (const table of managedTables(project)) {
+    if (packageTables.has(table)) continue;
     const scanned = await scanScopeTable(sdk, table, appSysId);
     if (scanned.error) {
       unscanned.push({

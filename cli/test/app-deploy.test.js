@@ -64,6 +64,7 @@ const DICTIONARY = {
   sys_ui_policy: { short_description: 'string', table: 'string', active: 'boolean' },
   sys_ui_policy_action: { field: 'string', ui_policy: 'reference', visible: 'boolean' },
   sys_documentation: { name: 'string', element: 'string', label: 'string', plural: 'string', language: 'string' },
+  sys_dictionary: { name: 'string', element: 'string', internal_type: 'string', column_label: 'string' },
   sys_db_object: { name: 'string', label: 'string', access: 'string' },
 };
 
@@ -1886,4 +1887,54 @@ test('a table row found by its name still fails on a field, a second row, or ano
       return true;
     });
   }
+});
+
+test('a plan for a package that adds a new table checks child dictionary/documentation and reports rows on the new table as adds (#1083)', async t => {
+  const COL_ID = '5'.repeat(32);
+  const DOC_ID = '6'.repeat(32);
+  const ITEM_ID = '7'.repeat(32);
+  const project = projectFor(t, {
+    records: {
+      'sys_db_object/x_1_demo_item': {
+        sys_id: TABLE_ID,
+        table: 'sys_db_object',
+        fields: { name: 'x_1_demo_item', label: 'Demo item' },
+        children: [
+          {
+            sys_id: COL_ID,
+            table: 'sys_dictionary',
+            fields: { name: 'x_1_demo_item', element: 'title', internal_type: 'string', column_label: 'Title' },
+          },
+          {
+            sys_id: DOC_ID,
+            table: 'sys_documentation',
+            fields: { name: 'x_1_demo_item', element: 'title', label: 'Title', language: 'en' },
+          },
+        ],
+      },
+      'x_1_demo_item/first': {
+        sys_id: ITEM_ID,
+        table: 'x_1_demo_item',
+        fields: { title: 'Hello' },
+      },
+    },
+  });
+
+  // Instance does NOT have x_1_demo_item yet — reading it throws 400 Invalid table.
+  const transport = fakeTransport({
+    instance: {
+      records: {},
+      errors: {
+        x_1_demo_item: Object.assign(new Error('API error (status 400): Invalid table x_1_demo_item: no table has that name on this instance.'), { status: 400 }),
+      },
+    },
+  });
+
+  const report = await plan(project, transport);
+  assert.deepEqual(report.problems, [], `expected no problems, got: ${JSON.stringify(report.problems)}`);
+  assert.ok(report.adds.some(a => a.table === 'x_1_demo_item' && a.sys_id === ITEM_ID), 'row on new table is planned as an add');
+  assert.ok(report.adds.some(a => a.table === 'sys_dictionary' && a.sys_id === COL_ID), 'child dictionary row is planned as an add');
+  assert.ok(report.adds.some(a => a.table === 'sys_documentation' && a.sys_id === DOC_ID), 'child documentation row is planned as an add');
+  const invalidTableReads = transport.calls.filter(c => c.table === 'x_1_demo_item');
+  assert.equal(invalidTableReads.length, 0, 'plan never queries a table that the package itself creates');
 });
