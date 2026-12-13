@@ -12,9 +12,11 @@ This file and the JSON are both committed; the raw captures are hashed in the JS
 - Original domain matrix: `d5121199eece9b9e1bbaa07e0aea87f73b004f31`.
 - Original 16-step follow-up probes: `2e80b93beaf6094ba3827a9ae60816942eed06d1`.
 - New bulk/tables candidate probes: `da6f4effdff14a66e6b2e52216abd830eff2214e`.
+- Final code/test commit and CI head: `d3c5ab54580abfa4dfbf085a00b0461abc910f77`.
 
 The SHA distinguishes the revision each capture exercised; it is not a claim that any
-older run covered the later fixes.
+older run covered the later fixes. The new live probes ran before the group/user create
+coverage landed; that later slice is unit-verified only.
 
 ## Inventory
 

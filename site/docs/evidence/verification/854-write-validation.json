@@ -17,10 +17,15 @@
     },
     "new_candidate_probes": {
       "sha": "da6f4effdff14a66e6b2e52216abd830eff2214e",
-      "source": "run from the subagent-sa-2-e5fd0a9b worktree after the bulk/tables/group/user fixes"
+      "source": "run from the subagent-sa-2-e5fd0a9b worktree after the bulk/tables and group/user update fixes; group/user create coverage landed later and is unit-verified only"
+    },
+    "final_code_and_ci": {
+      "sha": "d3c5ab54580abfa4dfbf085a00b0461abc910f77",
+      "source": "final commit exercised by the local full suite/lint and by the PR checks; no live probe was re-run on it"
     }
   },
   "local_verification": {
+    "candidate_sha": "d3c5ab54580abfa4dfbf085a00b0461abc910f77",
     "full_suite": {
       "command": "npm test",
       "tests": 3495,
