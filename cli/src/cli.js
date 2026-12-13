@@ -15,7 +15,7 @@ import { renderHelp, renderTips } from './help.js';
 import { isMutationCommand, refreshMutationCommands } from './mutations.js';
 import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from './impersonation.js';
 import { maybeShowHome } from './welcome.js';
-import { isLocalPreview, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
+import { isLocalPreview, isExecutionCommand, isReadOnlyAllowedCommand, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
 import { resolveRuntimePreferences } from './preferences.js';
 import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, writeError, AppError, CodeUsage, errUsageHint } from './errors.js';
@@ -314,20 +314,7 @@ export function buildCLI() {
             hint: 'Run this command in an interactive terminal, or ask a person to change the profile AI access level.',
           });
         }
-        const execCmd = (argv._[0] || '').toString();
-        const execSub = (argv._[1] || '').toString();
-        const execSubcommands = {
-          atf: ['run', 'run-suite'],
-          app: ['deploy'],
-          fixscripts: ['run'],
-          midservers: ['execute'],
-          scan: ['run'],
-          flows: ['test'],
-          actions: ['test'],
-        };
-        const isExecuteCmd = ['eval', 'rest', 'graphql'].includes(execCmd)
-          || Boolean(execSubcommands[execCmd]?.includes(execSub));
-        if (app.session?.aiAccess === 'AI:W' && isExecuteCmd) {
+        if (app.session?.aiAccess === 'AI:W' && isExecutionCommand(argv)) {
           guardExit(argv, {
             code: 'ai_access_denied',
             message: `Profile "${app.session.profileName}" is set to AI:W (write-only). Execution commands require AI:X.`,
@@ -343,8 +330,7 @@ export function buildCLI() {
             // raw stack trace).
             guardExit(argv, { code: err.code || 'usage', message: err.message, hint: err.hint });
           }
-          const isDomainSwitch = cmd === 'domains' && ['set', 'session-set', 'session-reset'].includes(execSub);
-          if (app.session?.readOnly === true && !isDomainSwitch) {
+          if (app.session?.readOnly === true && !isReadOnlyAllowedCommand(argv)) {
             guardExit(argv, {
               code: 'read_only',
               message: `Profile "${app.session.profileName}" is read-only. Mutations are blocked.`,

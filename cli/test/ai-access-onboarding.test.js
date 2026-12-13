@@ -58,6 +58,9 @@ test('AI:W profile blocks all execution commands before any request', () => {
   });
   const blockedCommands = [
     ['eval', '--script', 'gs.info("hi")'],
+    ['rest', '/api/now/table/incident'],
+    ['graphql', '--query', '{ __typename }'],
+    ['app', 'deploy'],
     ['atf', 'run', '0123456789abcdef0123456789abcdef'],
     ['atf', 'run-suite', '0123456789abcdef0123456789abcdef'],
     ['fixscripts', 'run', '0123456789abcdef0123456789abcdef'],
@@ -65,6 +68,8 @@ test('AI:W profile blocks all execution commands before any request', () => {
     ['scan', 'run', '--suite', '0123456789abcdef0123456789abcdef'],
     ['flows', 'test', '0123456789abcdef0123456789abcdef'],
     ['actions', 'test', '0123456789abcdef0123456789abcdef'],
+    ['records', 'find', '0123456789abcdef0123456789abcdef'],
+    ['customizations', 'revert', '--scope', 'global'],
   ];
   for (const args of blockedCommands) {
     const blocked = runJsn(['--profile', 'demo', ...args, '--json'], env);

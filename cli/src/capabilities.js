@@ -249,3 +249,147 @@ export function operationOf(argv, caps = collectCapabilities()) {
 export function isLocalPreview(argv, caps = collectCapabilities()) {
   return argv.dryRun === true && caps.get(argv._?.[0])?.localPreviewSubcommands?.some(sub => sub.split(' ').every((part, index) => argv._?.[index + 1] === part)) === true;
 }
+
+function matchesDeclaredSubcommands(argv, subcommands) {
+  if (!Array.isArray(subcommands) || subcommands.length === 0) return false;
+  const tokens = argv?._ || [];
+  return subcommands.some(sub => {
+    const parts = sub === '' ? [] : sub.split(' ');
+    return parts.every((part, index) => tokens[index + 1] === part);
+  });
+}
+
+/**
+ * True when the invocation names a declared execution command/subcommand
+ * (blocked on AI:W profiles before any transport call).
+ */
+export function isExecutionCommand(argv, caps = collectCapabilities()) {
+  const tokens = argv?._ || [];
+  return matchesDeclaredSubcommands(argv, caps.get(tokens[0])?.executionSubcommands);
+}
+
+/**
+ * True when the invocation names a declared intentional read-only exception
+ * (e.g. `domains set` / `session-set` / `session-reset` on read-only profiles).
+ */
+export function isReadOnlyAllowedCommand(argv, caps = collectCapabilities()) {
+  const tokens = argv?._ || [];
+  return matchesDeclaredSubcommands(argv, caps.get(tokens[0])?.readOnlyAllowedSubcommands);
+}
+
+const isStringArray = v => Array.isArray(v) && v.every(item => typeof item === 'string');
+const isStringArrayRecord = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+  && Object.values(v).every(isStringArray);
+
+const CAPABILITY_SCHEMA = {
+  encodedQuery: v => typeof v === 'boolean',
+  executionSubcommands: isStringArray,
+  filteredMutationSubcommands: isStringArray,
+  localPreviewSubcommands: isStringArray,
+  mutationContext: v => v === 'operational' || v === 'table' || v === 'customization',
+  mutationContextExemptSubcommands: isStringArray,
+  mutationContextReadMethods: isStringArray,
+  mutationContextReadOnlyFlags: isStringArray,
+  mutationReadOnlyFlags: isStringArrayRecord,
+  mutationSubcommands: isStringArray,
+  noImpersonateSubcommands: isStringArray,
+  noInstance: v => typeof v === 'boolean',
+  operations: v => Boolean(v) && typeof v === 'object' && !Array.isArray(v),
+  queryTable: v => typeof v === 'string' || typeof v === 'function',
+  readOnlyAllowedSubcommands: isStringArray,
+  removeRow: v => Boolean(v) && typeof v === 'object' && !Array.isArray(v),
+  skipContextHeader: v => typeof v === 'boolean',
+  skipContextHeaderSubcommands: isStringArray,
+  skipDailyChecks: v => typeof v === 'boolean',
+  table: v => typeof v === 'string',
+  transactionScopeOption: v => typeof v === 'string',
+};
+
+const SCHEMA_DESCRIPTIONS = {
+  encodedQuery: 'a boolean',
+  executionSubcommands: 'an array of strings',
+  filteredMutationSubcommands: 'an array of strings',
+  localPreviewSubcommands: 'an array of strings',
+  mutationContext: '"operational", "table", or "customization"',
+  mutationContextExemptSubcommands: 'an array of strings',
+  mutationContextReadMethods: 'an array of strings',
+  mutationContextReadOnlyFlags: 'an array of strings',
+  mutationReadOnlyFlags: 'a map of subcommand -> string[]',
+  mutationSubcommands: 'an array of strings',
+  noImpersonateSubcommands: 'an array of strings',
+  noInstance: 'a boolean',
+  operations: 'an object',
+  queryTable: 'a string or function',
+  readOnlyAllowedSubcommands: 'an array of strings',
+  removeRow: 'an object',
+  skipContextHeader: 'a boolean',
+  skipContextHeaderSubcommands: 'an array of strings',
+  skipDailyChecks: 'a boolean',
+  table: 'a string',
+  transactionScopeOption: 'a string',
+};
+
+function hasCommandPath(rootNode, pathStr) {
+  if (pathStr === '') return true;
+  const parts = pathStr.split(' ');
+  let current = rootNode;
+  for (const part of parts) {
+    if (typeof current.build === 'function') current.build();
+    const next = (current.children || []).find(
+      child => child.name === part || (Array.isArray(child.aliases) && child.aliases.includes(part)),
+    );
+    if (!next) return false;
+    current = next;
+  }
+  return true;
+}
+
+/**
+ * Validate the capability registry against the built CLI command tree:
+ *  - every registered root command has an explicit capability declaration
+ *  - every capability key is known and has the expected type
+ *  - every declared mutation, execution, or read-only-allowed subcommand path
+ *    exists on its root command in the CLI tree
+ *
+ * @param {object} cli — from buildCLI()
+ * @param {Map<string, object>} [caps]
+ * @returns {string[]} list of validation errors (empty when valid)
+ */
+export function validateCapabilities(cli, caps = collectCapabilities()) {
+  const errors = [];
+  const rootNodes = new Map();
+  for (const child of cli?.root?.children || []) {
+    rootNodes.set(child.name, child);
+    if (!caps.has(child.name)) {
+      errors.push(`missing capability declaration for registered root command "${child.name}"`);
+    }
+  }
+
+  for (const [name, cap] of caps) {
+    if (!cap || typeof cap !== 'object' || Array.isArray(cap)) {
+      errors.push(`${name}: capability declaration must be an object`);
+      continue;
+    }
+    for (const [key, value] of Object.entries(cap)) {
+      const check = CAPABILITY_SCHEMA[key];
+      if (!check) {
+        errors.push(`${name}: unknown capability key "${key}"`);
+        continue;
+      }
+      if (!check(value)) {
+        errors.push(`${name}: capability "${key}" must be ${SCHEMA_DESCRIPTIONS[key]}`);
+      }
+    }
+    const rootNode = rootNodes.get(name);
+    if (!rootNode) continue;
+    for (const field of ['mutationSubcommands', 'executionSubcommands', 'readOnlyAllowedSubcommands']) {
+      if (!isStringArray(cap[field])) continue;
+      for (const sub of cap[field]) {
+        if (!hasCommandPath(rootNode, sub)) {
+          errors.push(`${name}: ${field} declares unknown subcommand path "${sub}"`);
+        }
+      }
+    }
+  }
+  return errors;
+}
