@@ -1241,3 +1241,103 @@ test('refuses a sys_app record, which would ship the app row twice', () => {
   assert.match(validatePackageTarget(project).join('\n'),
     /records\/sys_app\/demo\.json: the package backend writes the app row from app\.js, so a sys_app record would ship it twice/);
 });
+
+// ── #1085: metadata tables and sys_choice_set packaging ──────────────────
+
+test('issue #1085: six metadata tables ship as plain /update/<table>_<sys_id>.xml without sys_metadata_link', () => {
+  const tables = [
+    'sys_choice_set',
+    'sys_ui_list',
+    'sys_script_email',
+    'http_connection',
+    'sys_ui_message',
+    'ts_group',
+  ];
+  const records = tables.map((table, i) => ({
+    file: `records/${table}/item-${i}.js`,
+    table,
+    sys_id: String(i + 1).repeat(32),
+    fields: { name: `demo_${table}` },
+  }));
+  const project = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+    records,
+  };
+  const built = packageOf(project);
+  assert.deepEqual(built.warnings, [], 'none of the six metadata tables should trigger a default-wrapped warning');
+  const names = built.entries.map(item => item.name);
+  for (const record of records) {
+    assert.ok(names.includes(`/update/${record.table}_${record.sys_id}.xml`),
+      `expected plain update entry for ${record.table}`);
+    assert.equal(names.some(n => n.includes(`sys_metadata_link_${record.sys_id}`)), false,
+      `${record.table} must not be wrapped in sys_metadata_link`);
+  }
+});
+
+test('issue #1085: sys_choice children of sys_dictionary ship as /update/sys_choice_<table>_<element>.xml with sys_choice_set', () => {
+  const dictId = 'a'.repeat(32);
+  const choice1Id = 'b'.repeat(32);
+  const choice2Id = 'c'.repeat(32);
+  const project = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+    records: [{
+      file: 'records/sys_dictionary/state.js',
+      table: 'sys_dictionary',
+      sys_id: dictId,
+      fields: { name: 'x_1_demo_item', element: 'state', internal_type: 'string' },
+      children: [
+        {
+          sys_id: choice1Id,
+          table: 'sys_choice',
+          fields: { name: 'x_1_demo_item', element: 'state', label: 'Draft', value: 'draft', sequence: '10' },
+        },
+        {
+          sys_id: choice2Id,
+          table: 'sys_choice',
+          fields: { name: 'x_1_demo_item', element: 'state', label: 'Published', value: 'published', sequence: '20' },
+        },
+      ],
+    }],
+  };
+  const { entries, archive, warnings } = packageOf(project);
+  assert.deepEqual(warnings, []);
+  const names = entries.map(item => item.name);
+  assert.ok(names.includes('/update/sys_choice_x_1_demo_item_state.xml'),
+    `expected sys_choice_set entry, got: ${names.join(', ')}`);
+  assert.equal(names.some(n => n.includes('sys_metadata_link')), false,
+    'sys_choice must not be wrapped in sys_metadata_link');
+
+  const dictXml = entry(archive, `/update/sys_dictionary_${dictId}.xml`).bytes.toString('utf8');
+  assert.equal(dictXml.includes('<sys_choice'), false, 'sys_dictionary XML must not inline sys_choice rows');
+
+  const choiceXml = entry(archive, '/update/sys_choice_x_1_demo_item_state.xml').bytes.toString('utf8');
+  assert.match(choiceXml, /<sys_choice action="INSERT_OR_UPDATE" field="state" table="x_1_demo_item" version="3">/);
+  assert.match(choiceXml, /<sys_choice_set action="INSERT_OR_UPDATE">/);
+  assert.match(choiceXml, /<sys_update_name>sys_choice_x_1_demo_item_state<\/sys_update_name>/);
+  assert.match(choiceXml, /<label>Draft<\/label>/);
+  assert.match(choiceXml, /<label>Published<\/label>/);
+});
+
+test('issue #1085: standalone sys_choice records ship as /update/sys_choice_<table>_<element>.xml with sys_choice_set', () => {
+  const choice1Id = 'd'.repeat(32);
+  const project = {
+    app: { name: 'Demo', scope: 'x_1_demo', sys_id: APP_SYS_ID, version: '1.0.0' },
+    records: [{
+      file: 'records/sys_choice/draft.js',
+      table: 'sys_choice',
+      sys_id: choice1Id,
+      fields: { name: 'x_1_demo_item', element: 'kind', label: 'Book', value: 'book', sequence: '10' },
+    }],
+  };
+  const { entries, archive } = packageOf(project);
+  const names = entries.map(item => item.name);
+  assert.ok(names.includes('/update/sys_choice_x_1_demo_item_kind.xml'),
+    `expected sys_choice_set entry, got: ${names.join(', ')}`);
+  assert.equal(names.some(n => n.includes('sys_metadata_link')), false,
+    'standalone sys_choice must not be wrapped in sys_metadata_link');
+
+  const choiceXml = entry(archive, '/update/sys_choice_x_1_demo_item_kind.xml').bytes.toString('utf8');
+  assert.match(choiceXml, /<sys_choice action="INSERT_OR_UPDATE" field="kind" table="x_1_demo_item" version="3">/);
+  assert.match(choiceXml, /<sys_choice_set action="INSERT_OR_UPDATE">/);
+  assert.match(choiceXml, /<label>Book<\/label>/);
+});

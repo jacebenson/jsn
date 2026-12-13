@@ -377,6 +377,9 @@ export function buildRecordXml(record, app, { packageFields = true, placement = 
   ];
   for (const child of record.children ?? []) {
     if (placement(record.table, child.table) === 'nested') {
+      // sys_choice children of sys_dictionary are emitted as a dedicated
+      // /update/sys_choice_<table>_<element>.xml <sys_choice_set> document.
+      if (record.table === 'sys_dictionary' && child.table === 'sys_choice') continue;
       lines.push(...recordElementLines(child, app));
     }
   }
@@ -632,29 +635,104 @@ export function buildAppPackage(project, { now = new Date(), wrapping = decision
 
   const warnings = [];
   const warns = new Set();
+
+  // Issue #1085: ServiceNow's app package installer refuses sys_choice inside
+  // sys_metadata_link ("Skipped Error"). Collect both nested sys_choice
+  // children of sys_dictionary and standalone sys_choice records with
+  // (name, element) and emit one native /update/sys_choice_<table>_<element>.xml
+  // document per (table, element) pair wrapping them in <sys_choice_set>.
+  const choiceGroups = new Map();
+  const addChoiceToGroup = (tableName, element, choice) => {
+    const key = `${tableName}\0${element}`;
+    let group = choiceGroups.get(key);
+    if (!group) {
+      group = { tableName, element, choices: [] };
+      choiceGroups.set(key, group);
+    }
+    group.choices.push(choice);
+  };
+  for (const record of ordered) {
+    if (record.table === 'sys_dictionary') {
+      const tableName = record.fields?.name || '';
+      const element = record.fields?.element || '';
+      if (tableName && element) {
+        for (const child of record.children ?? []) {
+          if (child.table === 'sys_choice') {
+            addChoiceToGroup(tableName, element, child);
+          }
+        }
+      }
+    }
+  }
+
+  const recordFiles = [];
+  for (const record of ordered) {
+    if (record.table === 'sys_choice' && record.fields?.name && record.fields?.element) {
+      addChoiceToGroup(record.fields.name, record.fields.element, record);
+      continue;
+    }
+    const decision = decisions.get(record.sys_id);
+    if (decision.decision === METADATA) {
+      recordFiles.push({ name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app), 'utf8') });
+      continue;
+    }
+    // One warning per table: two defaulted rows on the same table are one
+    // maintainer decision, and the summary should not repeat it per record.
+    if (decision.explicit !== true && !warns.has(record.table)) {
+      warns.add(record.table);
+      warnings.push(defaultWrappedWarning(record.table));
+    }
+    // The wrapper carries the record's identity and content only — no
+    // sys_scope/sys_update_name write instructions, which are the package's
+    // bookkeeping and not the row's fields. The installer scopes the row
+    // from the snapshot and computes the update name itself.
+    const innerXml = buildRecordXml(record, app, { packageFields: false });
+    recordFiles.push({
+      name: metadataLinkXmlPath(record),
+      bytes: Buffer.from(buildMetadataLinkXml({ record, app, appSysId, innerXml }), 'utf8'),
+    });
+  }
+
+  const choiceSetFiles = [...choiceGroups.values()]
+    .sort((a, b) => a.tableName.localeCompare(b.tableName) || a.element.localeCompare(b.element))
+    .map(({ tableName, element, choices }) => {
+      const updateName = `sys_choice_${tableName}_${element}`;
+      const choiceSetId = derivedSysId('jsn-app-choice-set', appSysId, updateName);
+      const lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<record_update>',
+        `  <sys_choice action="INSERT_OR_UPDATE" field="${escapeXmlAttribute(element)}" table="${escapeXmlAttribute(tableName)}" version="3">`,
+        '    <sys_choice_set action="INSERT_OR_UPDATE">',
+        `      <element>${escapeXmlText(element)}</element>`,
+        `      <name>${escapeXmlText(tableName)}</name>`,
+        '      <sys_class_name>sys_choice_set</sys_class_name>',
+        `      <sys_id>${choiceSetId}</sys_id>`,
+        `      <sys_name>${escapeXmlText(element)}</sys_name>`,
+        `      <sys_package>${escapeXmlText(appSysId)}</sys_package>`,
+        `      <sys_scope display_value="${escapeXmlAttribute(app.scope)}">${escapeXmlText(appSysId)}</sys_scope>`,
+        `      <sys_update_name>${escapeXmlText(updateName)}</sys_update_name>`,
+        '    </sys_choice_set>',
+      ];
+      for (const choice of choices) {
+        const fields = recordVerificationFields(choice, app)
+          .filter(field => field.name !== 'sys_scope' && field.name !== 'sys_update_name');
+        lines.push('    <sys_choice action="INSERT_OR_UPDATE">');
+        for (const field of fields) {
+          lines.push(`      <${field.name}>${escapeXmlText(field.value)}</${field.name}>`);
+        }
+        lines.push('    </sys_choice>');
+      }
+      lines.push('  </sys_choice>', '</record_update>', '');
+      return {
+        name: `${UPDATE_DIR}/${updateName}.xml`,
+        bytes: Buffer.from(lines.join('\n'), 'utf8'),
+      };
+    });
+
   const files = [
     { name: scopeXmlPath(app), bytes: Buffer.from(buildScopeXml(project), 'utf8') },
-    ...ordered.map(record => {
-      const decision = decisions.get(record.sys_id);
-      if (decision.decision === METADATA) {
-        return { name: recordXmlPath(record), bytes: Buffer.from(buildRecordXml(record, app), 'utf8') };
-      }
-      // One warning per table: two defaulted rows on the same table are one
-      // maintainer decision, and the summary should not repeat it per record.
-      if (decision.explicit !== true && !warns.has(record.table)) {
-        warns.add(record.table);
-        warnings.push(defaultWrappedWarning(record.table));
-      }
-      // The wrapper carries the record's identity and content only — no
-      // sys_scope/sys_update_name write instructions, which are the package's
-      // bookkeeping and not the row's fields. The installer scopes the row
-      // from the snapshot and computes the update name itself.
-      const innerXml = buildRecordXml(record, app, { packageFields: false });
-      return {
-        name: metadataLinkXmlPath(record),
-        bytes: Buffer.from(buildMetadataLinkXml({ record, app, appSysId, innerXml }), 'utf8'),
-      };
-    }),
+    ...recordFiles,
+    ...choiceSetFiles,
     // Tombstones last: the installer applies entries in order, so every add and
     // update lands before any delete removes a row they might reference.
     ...deletes.map(tombstone => ({
