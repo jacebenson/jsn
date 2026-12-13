@@ -26,6 +26,7 @@ import {
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
+import { cleanupFile } from '../src/app-cleanup.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
@@ -437,7 +438,7 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'backend', 'bytes', 'checks', 'deletes', 'out', 'scope', 'update_set', 'updates', 'version', 'warnings',
+    'app', 'backend', 'bytes', 'checks', 'cleanups', 'deletes', 'out', 'scope', 'update_set', 'updates', 'version', 'warnings',
     'written_to_instance', 'xml',
   ]);
   // The fixture has no sys_app record, so no version ships, and the build says so.
@@ -655,6 +656,140 @@ test('adding a tombstone changes the set identity so the delete cannot be "alrea
     'a project that gained a delete is a different set, not a rebuild of the old one');
   assert.notEqual(after.set.remote_sys_id, before.set.remote_sys_id);
 });
+// ── query-scoped child cleanup (issue #1098) ─────────────────────────────
+//
+// The rehearsal below applies each generated envelope the way the platform
+// does: members in document order, each payload element in order, and a
+// delete_multiple element removes every row of its table whose fields satisfy
+// the query. The platform behavior itself was verified live on dev506821; this
+// test pins the artifact's semantics and ordering.
+
+function applyEnvelope(xml, state) {
+  const termMatch = (row, query) => query.split('^').every((term) => {
+    const equals = term.indexOf('=');
+    return String(row.fields?.[term.slice(0, equals)] ?? '') === term.slice(equals + 1);
+  });
+  const apply = (operation) => {
+    if (operation.action === 'delete_multiple') {
+      for (const [key, row] of [...state]) {
+        if (row.table === operation.table && termMatch(row, operation.query)) state.delete(key);
+      }
+      return;
+    }
+    const key = `${operation.table}/${operation.fields.sys_id}`;
+    if (operation.action === 'DELETE') state.delete(key);
+    else state.set(key, { table: operation.table, fields: operation.fields });
+  };
+  for (const member of readEnvelope(xml).members) {
+    const parser = new SaxesParser();
+    let depth = 0;
+    let current = null;
+    let field = null;
+    parser.on('opentag', (tag) => {
+      depth += 1;
+      if (depth === 2) {
+        current = {
+          table: tag.name,
+          action: tag.attributes.action || 'INSERT_OR_UPDATE',
+          query: tag.attributes.query || '',
+          fields: {},
+        };
+      } else if (depth === 3) {
+        field = tag.name;
+        current.fields[field] = '';
+      }
+    });
+    const append = (value) => { if (depth === 3 && field) current.fields[field] += value; };
+    parser.on('text', append);
+    parser.on('cdata', append);
+    parser.on('closetag', () => {
+      if (depth === 2 && current) {
+        apply(current);
+        current = null;
+      } else if (depth === 3) {
+        field = null;
+      }
+      depth -= 1;
+    });
+    parser.write(member.fields.payload).close();
+  }
+}
+
+test('two-version rehearsal removes one child, keeps the other and unrelated rows', (t) => {
+  const STEP = 'c'.repeat(32);
+  const CHILD_A = 'a'.repeat(32);
+  const CHILD_B = 'b'.repeat(32);
+  const OTHER_PARENT = 'd'.repeat(32);
+  const OTHER_CHILD = 'e'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const cleanup = {
+    table: 'sys_variable_value',
+    cleanup: true,
+    query,
+    anchor_table: 'sys_atf_step',
+    anchor_sys_id: STEP,
+  };
+  const projectFor = (children) => readAppProject(writeAppProject(t, {
+    records: {
+      'sys_atf_step/step': { sys_id: STEP, table: 'sys_atf_step', fields: { order: '1' } },
+      ...children,
+    },
+    raw: { [cleanupFile('sys_variable_value', query)]: `${JSON.stringify(cleanup, null, 2)}\n` },
+  }));
+
+  const v1 = buildAppUpdateSet(projectFor({
+    'sys_variable_value/a': { sys_id: CHILD_A, table: 'sys_variable_value', fields: { document: 'sys_atf_step', document_key: STEP, value: 'keep' } },
+    'sys_variable_value/b': { sys_id: CHILD_B, table: 'sys_variable_value', fields: { document: 'sys_atf_step', document_key: STEP, value: 'remove' } },
+  }), { now: NOW });
+  assert.deepEqual(v1.inspection.payload_operations, [
+    { table: 'sys_atf_step', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_variable_value', action: 'delete_multiple', count: 1 },
+    { table: 'sys_variable_value', action: 'INSERT_OR_UPDATE', count: 2 },
+  ]);
+
+  const state = new Map([
+    [`sys_atf_step/${OTHER_PARENT}`, { table: 'sys_atf_step', fields: { sys_id: OTHER_PARENT, order: '2' } }],
+    [`sys_variable_value/${OTHER_CHILD}`, {
+      table: 'sys_variable_value', fields: { sys_id: OTHER_CHILD, document: 'sys_atf_step', document_key: OTHER_PARENT, value: 'unrelated' },
+    }],
+  ]);
+  applyEnvelope(v1.xml, state);
+  assert.equal(state.get(`sys_variable_value/${CHILD_A}`).fields.value, 'keep');
+  assert.equal(state.get(`sys_variable_value/${CHILD_B}`).fields.value, 'remove');
+
+  // Version two: the source dropped child B. The build emits the cleanup and
+  // the retained child only.
+  const v2 = buildAppUpdateSet(projectFor({
+    'sys_variable_value/a': { sys_id: CHILD_A, table: 'sys_variable_value', fields: { document: 'sys_atf_step', document_key: STEP, value: 'keep' } },
+  }), { now: NOW });
+  applyEnvelope(v2.xml, state);
+
+  assert.ok(state.has(`sys_atf_step/${STEP}`), 'the anchor survives');
+  assert.equal(state.get(`sys_variable_value/${CHILD_A}`).fields.value, 'keep');
+  assert.ok(!state.has(`sys_variable_value/${CHILD_B}`), 'the removed child is gone');
+  assert.ok(state.has(`sys_atf_step/${OTHER_PARENT}`), 'an unrelated parent is untouched');
+  assert.equal(state.get(`sys_variable_value/${OTHER_CHILD}`).fields.value, 'unrelated');
+  assert.equal(state.size, 4);
+});
+
+test('a project whose cleanup anchor is missing is refused before writing', (t) => {
+  const STEP = 'c'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const root = writeAppProject(t, {
+    records: {
+      'sys_variable_value/a': { sys_id: 'a'.repeat(32), table: 'sys_variable_value', fields: { document_key: STEP, value: 'keep' } },
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({
+        table: 'sys_variable_value', cleanup: true, query,
+        anchor_table: 'sys_atf_step', anchor_sys_id: STEP,
+      }, null, 2)}\n`,
+    },
+  });
+  assert.throws(() => readAppProject(root), /anchor sys_atf_step\/[a-f0-9]+ is not a live record/);
+});
+
+
 // ── grouped records (issue #764) ─────────────────────────────────────────
 //
 // The update-set envelope follows the same per-table placement as the package:

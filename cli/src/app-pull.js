@@ -64,7 +64,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { AppError, errAPI, errUsage } from './errors.js';
-import { APP_PROJECT_VERSION, GZIP_JSON_FIELDS, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
+import { APP_PROJECT_VERSION, GZIP_JSON_FIELDS, isCleanupFile, isTombstoneFile, parseAppJs, readAppProject, tombstoneKey } from './app-project.js';
 import { extractRecordSource, topLevelDeclarations } from './app-record-js.js';
 import { childInheritedFields, childPlacement } from './app-install-unit.js';
 import { appJsText } from './app-init.js';
@@ -1788,7 +1788,7 @@ function formatRecordWithGroupedChildren(document) {
 }
 
 export function planProjectFiles(model, {
-  backend = 'update-set', tombstones = new Map(), grouping = null, format = 'js', customGrouping = null,
+  backend = 'update-set', tombstones = new Map(), cleanups = new Map(), grouping = null, format = 'js', customGrouping = null,
 } = {}) {
   const files = new Map();
   const used = new Map();
@@ -1831,6 +1831,16 @@ export function planProjectFiles(model, {
     const taken = used.get(tombstone.table) ?? new Set();
     used.set(tombstone.table, taken);
     taken.add(tombstoneStem(tombstone).toLowerCase());
+  }
+
+  // A cleanup file is a destination of its own too: a live record whose derived
+  // slug collides with `cleanup-<hash>` would write over the instruction and
+  // silently erase the cleanup.
+  for (const cleanup of cleanups.values()) {
+    const taken = used.get(cleanup.table) ?? new Set();
+    used.set(cleanup.table, taken);
+    const stem = cleanup.file.split('/').pop().slice(0, -'.cleanup.json'.length);
+    taken.add(stem.toLowerCase());
   }
 
   // Authored code paths are layout owned by the record that names them. Every
@@ -2364,7 +2374,8 @@ function resolveGrouping(grouping, byIdentity) {
  * Every live project file under records/ and code/, as a project-relative path.
  *
  * A tombstone is a committed deletion, not an unmanaged record: it is never
- * listed here, so cleanup never treats it as extra and never removes it.
+ * listed here, so cleanup never treats it as extra and never removes it. A
+ * scoped cleanup is the same kind of committed instruction.
  */
 export function listProjectFiles(root) {
   const found = [];
@@ -2378,7 +2389,8 @@ export function listProjectFiles(root) {
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(target);
-      else if (entry.isFile() && /\.(json|js)$/.test(entry.name) && !isTombstoneFile(entry.name)) {
+      else if (entry.isFile() && /\.(json|js)$/.test(entry.name)
+        && !isTombstoneFile(entry.name) && !isCleanupFile(entry.name)) {
         found.push(path.relative(root, target).split(path.sep).join('/'));
       }
     }

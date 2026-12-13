@@ -25,6 +25,7 @@ import { inflateRawSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { SaxesParser } from 'saxes';
 import { readAppProject } from '../src/app-project.js';
+import { cleanupFile } from '../src/app-cleanup.js';
 import {
   buildAppPackage, buildDeleteXml, buildInventory, buildRecordXml, buildScopeXml, packageAppSysId,
   packageFileName, recordXmlPath, scopeXmlPath, validatePackageTarget,
@@ -995,6 +996,43 @@ test('jsn app build --backend package refuses a tombstoned project and writes no
   assert.equal(envelope.code, 'invalid_project');
   assert.match(envelope.error, /--backend update-set/);
   assert.match(envelope.error, new RegExp(`jsn records delete --table sys_script_include --sys-id ${GONE_SYS_ID}`));
+});
+
+test('the package backend refuses a query-scoped cleanup instead of dropping it', (t) => {
+  const STEP = 'c'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const root = writeAppProject(t, {
+    appYaml: PACKAGE_APP_YAML,
+    records: {
+      'sys_atf_step/step': { sys_id: STEP, table: 'sys_atf_step', fields: { order: '1' } },
+      'sys_variable_value/a': {
+        sys_id: 'a'.repeat(32), table: 'sys_variable_value',
+        fields: { document: 'sys_atf_step', document_key: STEP, value: 'keep' },
+      },
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({
+        table: 'sys_variable_value', cleanup: true, query,
+        anchor_table: 'sys_atf_step', anchor_sys_id: STEP,
+      }, null, 2)}\n`,
+    },
+  });
+  const project = readAppProject(root);
+  assert.throws(() => buildAppPackage(project), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, /package backend cannot carry the query-scoped cleanup/);
+    assert.match(error.message, /--backend update-set/);
+    return true;
+  });
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-pkg-cleanup-'));
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const out = path.join(outDir, 'demo.zip');
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--backend', 'package',
+    '--out', out, '--json'], { encoding: 'utf8', timeout: 30000, env: cliEnv(root) });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(fs.existsSync(out), false, 'a refused cleanup build writes no archive');
+  assert.equal(JSON.parse(run.stdout).code, 'invalid_project');
 });
 
 // ── grouped records (issue #764) ─────────────────────────────────────────

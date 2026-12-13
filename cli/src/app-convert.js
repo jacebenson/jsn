@@ -35,6 +35,7 @@ import path from 'node:path';
 import { SaxesParser } from 'saxes';
 import { AppError, errUsage } from './errors.js';
 import { SCRIPT_ELEMENTS } from './app-pull.js';
+import { anchorScopeProblem, cleanupKey, parseCleanupQuery } from './app-cleanup.js';
 
 export const CONFIG_FILE = 'now.config.json';
 export const BUILD_DIR = path.join('dist', 'app');
@@ -291,7 +292,8 @@ export function normalizeBareAttributes(xml) {
  *
  * Each record keeps its `action`: `DELETE` is a row the source no longer has,
  * and `delete_multiple` is an instruction (clear the rows its `query` matches),
- * not a record.
+ * not a record. The instruction becomes a scoped cleanup (app-cleanup.js), not
+ * a skipped line: a removal the source asked for cannot be dropped silently.
  *
  * A reference arrives as `<sys_scope display_value="x_1234_app">a1b2…</sys_scope>`:
  * the text is the value and the attribute is only a label, so the attribute is
@@ -441,6 +443,7 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
 
   const converted = [];
   const tombstones = [];
+  const cleanupInstructions = [];
   const skipped = [];
   const seen = new Map();
   let nestedFields = [];
@@ -455,7 +458,7 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
   for (const record of records) {
     if (record.table === SYS_APP && !(record.values.get('version') ?? '').trim()) continue;
     if (record.action === 'delete_multiple') {
-      skipped.push({ table: record.table, sys_id: '', query: record.query, reason: 'delete_multiple instruction, which this format does not carry' });
+      cleanupInstructions.push({ table: record.table, query: String(record.query ?? '').trim() });
       continue;
     }
     if (NON_RECORD_TABLES.includes(record.table)) {
@@ -522,7 +525,52 @@ export function modelFromBuild(records, config, { file = '', schema = null } = {
   const dropped_non_columns = [...droppedMap.values()].sort((a, b) => (
     a.table.localeCompare(b.table) || a.field.localeCompare(b.field)
   ));
-  return { app, records: converted, tombstones, skipped, nestedFields, dropped_non_columns };
+
+  // A cleanup is only safe with an anchor from the converted project, and the
+  // instruction itself must be equality-only and scoped to that anchor. The
+  // SDK writes these as `document_key=<parent sys_id>`; a query that names no
+  // converted record (or names several) cannot be carried without guessing, so
+  // conversion fails instead of shipping a lossy project.
+  const cleanups = new Map();
+  for (const instruction of cleanupInstructions) {
+    const parsed = parseCleanupQuery(instruction.query);
+    if (!parsed.ok) {
+      throw new AppError('unsupported_cleanup',
+        `A ${instruction.table} delete_multiple instruction has an unsafe or malformed query `
+        + `"${instruction.query || '(empty)'}": ${parsed.reason}. Nothing was written.`,
+        'Re-run "now-sdk build", or fix the instruction so its query is plain field=value equality scoped to its parent record.');
+    }
+    const candidates = [];
+    for (const record of converted) {
+      if (record.table === instruction.table) continue;
+      if (anchorScopeProblem(record, parsed.terms)) continue;
+      candidates.push(record);
+    }
+    if (candidates.length === 0) {
+      throw new AppError('unsupported_cleanup',
+        `A ${instruction.table} delete_multiple instruction with query "${instruction.query}" `
+        + 'names no record this build converts, so there is no safe anchor for its cleanup. Nothing was written.',
+        'Rebuild so the instruction is scoped to a parent record the build emits, or open an issue with the table and query.');
+    }
+    if (candidates.length > 1) {
+      throw new AppError('ambiguous_cleanup',
+        `A ${instruction.table} delete_multiple instruction with query "${instruction.query}" `
+        + `could belong to ${candidates.map(record => `${record.table}/${record.sys_id}`).join(', ')}. Nothing was written.`,
+        'Rebuild so each cleanup names exactly one parent record; jsn will not guess which rows to remove.');
+    }
+    const anchor = candidates[0];
+    const cleanup = {
+      table: instruction.table,
+      query: instruction.query,
+      anchor_table: anchor.table,
+      anchor_sys_id: anchor.sys_id,
+    };
+    cleanups.set(cleanupKey(cleanup.table, cleanup.query), cleanup);
+  }
+  return {
+    app, records: converted, tombstones, cleanups: [...cleanups.values()],
+    skipped, nestedFields, dropped_non_columns,
+  };
 }
 
 // Fields that `now-sdk build` writes into its XML that are not real columns on
@@ -590,6 +638,7 @@ export function planFluentConversion({ dir, xmlDir, backend = 'update-set', sche
     app: model.app,
     records: model.records,
     tombstones: model.tombstones,
+    cleanups: model.cleanups,
     skipped: model.skipped,
     dropped_non_columns: model.dropped_non_columns,
     buildRoot,

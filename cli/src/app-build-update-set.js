@@ -21,6 +21,13 @@
 // unshippable for update-set projects while package projects could ship one,
 // for no reason the format justifies.
 //
+// Query-scoped cleanups (#1098) are written the way the platform writes them:
+// a `delete_multiple` element, with its `query` attribute, inside the payload
+// of the record it is anchored to. The platform applies it as a query delete,
+// so the build's child inserts (in later members) restore the current set. The
+// anchor member is ordered before every member of the table the cleanup
+// clears, because a cleanup that ran after its inserts would delete them too.
+//
 // The app's own row ships only as a project record (`app convert` keeps the
 // one the SDK build writes). A committed sys_app update replaces the whole row:
 // on dev485581 a row carrying only name, scope and version left the app
@@ -105,8 +112,10 @@ export function escapeXmlAttribute(value) {
  * `payload` is escaped once more when it is placed in the envelope: the
  * inspector reads it as text, never as nested envelope elements.
  */
-export function buildRecordPayload(record) {
-  return `<record_update table="${escapeXmlAttribute(record.table)}">${recordPayloadElements(record)}</record_update>`;
+export function buildRecordPayload(record, cleanups = []) {
+  const instructions = cleanups.map(buildCleanupElement).join('');
+  return `<record_update table="${escapeXmlAttribute(record.table)}">`
+    + `${recordPayloadElements(record)}${instructions}</record_update>`;
 }
 
 /**
@@ -167,6 +176,19 @@ export function buildDeletePayload(tombstone) {
 }
 
 /**
+ * One scoped child cleanup as the platform's own instruction element.
+ *
+ * `<table action="delete_multiple" query="…"/>` is what `now-sdk build` writes
+ * and what a retrieved update set carries; the platform deletes every row the
+ * query matches. The query is already validated as plain, scoped equality by
+ * app-cleanup.js, so there is no operator to widen it here.
+ */
+export function buildCleanupElement(cleanup) {
+  return `<${cleanup.table} action="delete_multiple" `
+    + `query="${escapeXmlAttribute(cleanup.query)}"/>`;
+}
+
+/**
  * A stable fingerprint of everything the set carries.
  *
  * The instance keeps an update set by its sys_id, and `importUpdateSet`
@@ -179,7 +201,7 @@ export function buildDeletePayload(tombstone) {
  * is: adding a delete to a project otherwise rebuilt the same set id, and the
  * target answered "already loaded" with the pre-delete payload.
  */
-export function contentFingerprint(records, tombstones = []) {
+export function contentFingerprint(records, tombstones = [], cleanups = []) {
   const canonical = records.map(record => [
     record.table,
     record.sys_id,
@@ -197,7 +219,67 @@ export function contentFingerprint(records, tombstones = []) {
     ])] : []),
   ]);
   const deletes = tombstones.map(tombstone => [tombstone.table, tombstone.sys_id, 'DELETE']);
-  return createHash('sha256').update(JSON.stringify([...canonical, ...deletes])).digest('hex').slice(0, 16);
+  // A changed cleanup is a changed payload: reusing a set id the target already
+  // holds would keep the old instruction (`already_loaded`).
+  const cleanupTerms = cleanups.map(cleanup => [
+    cleanup.table, cleanup.query, cleanup.anchor_table, cleanup.anchor_sys_id, 'delete_multiple',
+  ]);
+  return createHash('sha256')
+    .update(JSON.stringify([...canonical, ...deletes, ...cleanupTerms]))
+    .digest('hex').slice(0, 16);
+}
+
+/**
+ * Order live records so every cleanup anchor precedes every record of the table
+ * that cleanup clears.
+ *
+ * The platform applies members in document order, and a cleanup deletes by
+ * query: if a child insert ran first, the cleanup would remove it. The order is
+ * a stable topological sort — records without a constraint keep their project
+ * order — and a constraint cycle is a writer defect, never guessed around.
+ */
+function orderForCleanups(records, cleanups) {
+  const identity = record => `${record.table}\u0000${record.sys_id}`;
+  const index = new Map(records.map((record, position) => [identity(record), position]));
+  const predecessors = new Map(records.map(record => [identity(record), new Set()]));
+  for (const cleanup of cleanups) {
+    const anchorKey = `${cleanup.anchor_table}\u0000${cleanup.anchor_sys_id}`;
+    if (!index.has(anchorKey)) {
+      throw new AppError('writer_error',
+        `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `
+        + 'which is not a live record in the project',
+        'This is a jsn defect, not a project problem. Nothing was written.');
+    }
+    if (cleanup.anchor_table === cleanup.table) {
+      throw new AppError('writer_error',
+        `cleanup for ${cleanup.table} is anchored to the same table, so it would clear its own record`,
+        'This is a jsn defect; the project reader refuses this shape. Nothing was written.');
+    }
+    for (const record of records) {
+      if (record.table !== cleanup.table) continue;
+      predecessors.get(identity(record)).add(anchorKey);
+    }
+  }
+  const remaining = new Set(records.map(identity));
+  const ordered = [];
+  while (remaining.size) {
+    let picked = null;
+    for (const record of records) {
+      const key = identity(record);
+      if (!remaining.has(key)
+        || ![...predecessors.get(key)].every(parent => !remaining.has(parent))) continue;
+      picked = record;
+      break;
+    }
+    if (!picked) {
+      throw new AppError('writer_error',
+        'cleanup anchors form a cycle, so no safe member order exists',
+        'This is a jsn defect, not a project problem. Nothing was written.');
+    }
+    remaining.delete(identity(picked));
+    ordered.push(picked);
+  }
+  return ordered;
 }
 
 function uniqueSysId(seed, used) {
@@ -253,12 +335,13 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   const name = project.app.name;
   const application = applicationReference(project.app);
   const tombstones = Array.isArray(project.tombstones) ? project.tombstones : [];
+  const cleanups = Array.isArray(project.cleanups) ? project.cleanups : [];
   // Content-scoped identity: a changed build gets a new set, an identical one
   // keeps its id and stays idempotent on re-import. Tombstones are part of it:
   // a project that gained a delete must not reuse a set id the target already
   // holds, or the import answers "already loaded" and the delete never lands.
   const installRecords = projectInstallRecords(project);
-  const fingerprint = contentFingerprint(installRecords, tombstones);
+  const fingerprint = contentFingerprint(installRecords, tombstones, cleanups);
   const setSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'retrieved', fingerprint);
   const remoteSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'source', fingerprint);
   const used = new Set([setSysId]);
@@ -300,6 +383,14 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
       },
     };
   };
+
+  const cleanupsByAnchor = new Map();
+  for (const cleanup of cleanups) {
+    const key = `${cleanup.anchor_table}\u0000${cleanup.anchor_sys_id}`;
+    const list = cleanupsByAnchor.get(key) ?? [];
+    list.push(cleanup);
+    cleanupsByAnchor.set(key, list);
+  }
 
   const choiceSetMembers = [];
   for (const record of projectInstallRecords(project)) {
@@ -349,8 +440,12 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   // order, so a delete written before an insert/update of the same identity
   // would be undone, and a delete of a row a live record references must run
   // after that record exists.
+  // A cleanup rides in the payload of the record it is anchored to, and that
+  // record is ordered before every member of the table the cleanup clears.
+  const orderedRecords = orderForCleanups(projectInstallRecords(project), cleanups);
   const members = [
-    ...projectInstallRecords(project).map(record => memberOf(record, 'INSERT_OR_UPDATE', buildRecordPayload(record))),
+    ...orderedRecords.map(record => memberOf(record, 'INSERT_OR_UPDATE',
+      buildRecordPayload(record, cleanupsByAnchor.get(`${record.table}\u0000${record.sys_id}`) ?? []))),
     ...choiceSetMembers,
     ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE', buildDeletePayload(tombstone))),
   ];
