@@ -21,9 +21,10 @@ export const importCmd = (wrap) => withWrites(buildDevCmd('import', 'sys_import_
     // table_name; `name` and `sys_target_table` are not fields on it.
     labelField: 'number',
     identifierField: 'number',
-    showDescribe: 'Show an import set by number or sys_id, or the newest one loaded by a data source or transform map of that name',
+    showDescribe: 'Show an import set by number or sys_id, the newest one from a data source of that name, or the newest one in the staging table of a transform map of that name',
     identifierRequired: true,
     resolveIdentifier: async (argv, app) => {
+      if (argv.identifierField) return argv.identifier;
       app.requireInstance();
       const { identifier, from } = await resolveImportShowTarget(app.sdk, argv.identifier);
       argv.resolvedFrom = from;
@@ -38,9 +39,10 @@ export const importCmd = (wrap) => withWrites(buildDevCmd('import', 'sys_import_
     onShow: async (record, app, argv) => {
       const sysID = getStringField(record, 'sys_id') || '';
       if (!sysID) return;
-      const from = argv?.resolvedFrom && Object.entries(argv.resolvedFrom)[0];
-      if (from) record._resolved_from = argv.resolvedFrom;
-      const origin = from ? [`  Newest import set of ${from[0].replace('_', ' ')} ${from[1].name}`] : [];
+      const { data_source: source, transform_map: map } = argv?.resolvedFrom || {};
+      if (source || map) record._resolved_from = argv.resolvedFrom;
+      const origin = source ? [`  Newest import set from data source ${source.name}`]
+        : map ? [`  Newest import set in staging table ${map.source_table} (transform map ${map.name})`] : [];
       try {
         const count = await detailCount(app.sdk, 'sys_import_set_row', `sys_import_set=${sysID}`);
         record._import_rows = { count };
