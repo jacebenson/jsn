@@ -25,7 +25,7 @@ function specializedCommandBreadcrumbs(table) {
 }
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
-import { writeUnknownFieldWarnings } from '../field-check.js';
+import { checkWriteFields } from '../field-check.js';
 import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
 import { watchRecord } from '../record-watch.js';
@@ -534,7 +534,7 @@ export function recordsCmd(wrap) {
             for (const w of warnings) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
-            await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
+            await checkWriteFields(app, argv.table, recordData, { action: 'create', refresh: argv['refresh-metadata'] });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
               const sysID = newRecordSysId();
@@ -577,7 +577,7 @@ export function recordsCmd(wrap) {
             for (const w of warnings) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
-            await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
+            await checkWriteFields(app, argv.table, recordData, { action: 'update', refresh: argv['refresh-metadata'] });
             await inferMatchField(app, argv, lookup);
             const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {

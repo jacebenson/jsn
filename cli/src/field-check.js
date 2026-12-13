@@ -83,3 +83,26 @@ export async function writeUnknownFieldWarnings(app, table, data, { refresh = fa
   for (const entry of unknown) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
   return unknown;
 }
+
+/**
+ * The field-name check every generic write runs before it sends anything.
+ *
+ * Unknown fields are advisory while at least one supplied field is a column:
+ * the instance drops only the unknown ones. A payload with no column at all is
+ * refused outright — the Table API would still accept it, leaving an empty
+ * record on create and a needless revision on update. `ownedFields` names the
+ * payload keys a family's own create hook consumes (tables create takes a
+ * `columns` array), which are not columns and must not be counted.
+ */
+export async function checkWriteFields(app, table, data, { action = 'write', refresh = false, ownedFields = [] } = {}) {
+  const owned = new Set(ownedFields);
+  const checked = owned.size ? Object.fromEntries(Object.entries(data || {}).filter(([field]) => !owned.has(field))) : data;
+  const unknown = await writeUnknownFieldWarnings(app, table, checked, { refresh });
+  if (!unknown.length) return unknown;
+  const supplied = Object.keys(checked || {}).filter(field => field !== 'sys_id' && !field.startsWith('sys_'));
+  if (!supplied.length || !supplied.every(field => unknown.some(entry => entry.field === field))) return unknown;
+  const names = supplied.map(field => `"${field}"`).join(', ');
+  const effect = action === 'create' ? 'the write would create an empty record' : 'the update would change nothing';
+  throw errUsageHint(`None of the supplied fields (${names}) is a column on ${table}, so ${effect}. Nothing was written.`,
+    `List the table's columns with: jsn columns list --table ${table}`);
+}

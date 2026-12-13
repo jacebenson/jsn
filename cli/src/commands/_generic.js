@@ -5,7 +5,7 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg, verifyWriteBack, reportNotPersisted, withDateTimeWriteHelp } from '../helpers.js';
-import { writeUnknownFieldWarnings } from '../field-check.js';
+import { checkWriteFields } from '../field-check.js';
 import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
@@ -108,6 +108,10 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     });
   }
   const scopeValidation = opts.scopeValidation || false;
+  // A family's own payload keys (tables create's `columns` array) are consumed
+  // by its create hook and are not columns, so the field-name check skips them.
+  const payloadFields = opts.payloadFields || [];
+  const checkPayloadFields = (app, data, action) => checkWriteFields(app, table, data, { action, ownedFields: payloadFields });
   const writeWarnings = (record, data) => {
     const warnings = [...(opts.writeWarnings?.(record) || []), ...writeZoneWarnings(data)];
     return warnings.length ? { meta: { warnings } } : {};
@@ -305,7 +309,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
           handler: wrap(async (argv, app) => {
             const recordData = await writePayload(argv, app);
             await opts.validatePayload?.(recordData, app, argv);
-            await writeUnknownFieldWarnings(app, table, recordData);
+            await checkPayloadFields(app, recordData, 'create');
             // A family's create hook gets the plain insert, for the payloads it leaves alone.
             return opts.create ? opts.create(argv, app, recordData, insertRecord) : insertRecord(argv, app, recordData);
           }),
@@ -331,7 +335,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const sysID = unwrapSysId(record);
             const recordData = await writePayload(argv, app);
             await opts.validatePayload?.(recordData, app, argv);
-            await writeUnknownFieldWarnings(app, table, recordData);
+            await checkPayloadFields(app, recordData, 'update');
             if (opts.update) return opts.update(argv, app, recordData, record);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
