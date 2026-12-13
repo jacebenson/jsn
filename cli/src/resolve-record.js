@@ -45,9 +45,9 @@ export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_
   const explicit = identifierField !== undefined;
   const firstField = identifierField || (isSysId(identifier) ? 'sys_id' : matchField);
   const attempts = [];
-  async function lookup(field, operator, mode) {
+  async function lookup(field, operator, mode, value = identifier) {
     const params = new URLSearchParams({
-      sysparm_query: `${field}${operator}${identifier}`,
+      sysparm_query: `${field}${operator}${value}`,
       sysparm_limit: '2', sysparm_display_value: displayValue,
     });
     if (fields?.length) params.set('sysparm_fields', [...new Set(['sys_id', ...fields])].join(','));
@@ -62,6 +62,11 @@ export async function resolveRecord(sdk, { table, identifier, matchField = 'sys_
       throw error;
     }
     return records[0];
+  }
+  // Global's sys_id is the literal "global", and custom apps can also report scope=global, so its canonical row wins.
+  if (table === 'sys_scope' && !explicit && identifier.toLowerCase() === 'global') {
+    const record = await lookup('sys_id', '=', 'exact', 'global');
+    if (record) return record;
   }
   let record = await lookup(firstField, '=', 'exact');
   if (record) return record;
