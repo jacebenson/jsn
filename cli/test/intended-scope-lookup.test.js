@@ -14,9 +14,9 @@ const TWIN = { sys_id: 'b'.repeat(32), scope: 'x_snb_twin', name: 'x_snb_app' };
 const SET = { sys_id: 'd'.repeat(32), name: 'snbench lane 3', application: 'global', state: 'in progress' };
 
 // Global and "snbench lane 3" are selected. sys_scope reads match `field=value` terms joined by
-// ^OR case-insensitively, as the instance's collation does; a read with no query is the
-// suggestion read. Nothing here can write, so a refusal provably wrote nothing.
-function instance(scopes = [GLOBAL, SAME_VALUE, APP]) {
+// ^OR case-insensitively, as the instance's collation does; the ORDERBYscope read is the
+// suggestion read, and `page` is what it returns. Nothing here can write, so a refusal provably wrote nothing.
+function instance(scopes = [GLOBAL, SAME_VALUE, APP], page = scopes) {
   const scopeQueries = [];
   const limit = params => Number(params.get('sysparm_limit'));
   const app = { config: {}, session: { profileName: 'p' }, sdk: {
@@ -28,7 +28,7 @@ function instance(scopes = [GLOBAL, SAME_VALUE, APP]) {
       if (table === 'sys_update_set') return [SET];
       assert.equal(table, 'sys_scope');
       scopeQueries.push(query);
-      if (!query) return scopes.slice(0, limit(params));
+      if (query === 'ORDERBYscope') return page.slice(0, limit(params));
       const terms = query.split('^OR').map(term => term.split('='));
       return scopes.filter(row => terms.some(([field, value]) => String(row[field]).toLowerCase() === value.toLowerCase())).slice(0, limit(params));
     },
@@ -53,7 +53,7 @@ it('a value that matches no scope says so and names the nearest scope', async ()
   const { app, scopeQueries } = instance();
   await assert.rejects(guardMutationContext(app, write('Gloabl')), error => {
     assert.equal(error.code, 'usage_error');
-    assert.equal(error.message, '"Gloabl" is not a scope on this instance; did you mean "global"?');
+    assert.equal(error.message, '"Gloabl" matches no readable scope on this instance; did you mean "global"?');
     assert.match(error.hint, /jsn scopes list/);
     return true;
   });
@@ -62,10 +62,15 @@ it('a value that matches no scope says so and names the nearest scope', async ()
 
 it('a value far from every scope gets no guess', async () => {
   await assert.rejects(guardMutationContext(instance().app, write('customer_service_management')),
-    { code: 'usage_error', message: '"customer_service_management" is not a scope on this instance.' });
+    { code: 'usage_error', message: '"customer_service_management" matches no readable scope on this instance.' });
 });
 
 it('a value that matches two scopes names both and asks for the sys_id', async () => {
   await assert.rejects(guardMutationContext(instance([GLOBAL, APP, TWIN]).app, write('x_snb_app')),
     { code: 'usage_error', message: `"x_snb_app" matches more than one sys_scope: ${APP.sys_id} (Snb App), ${TWIN.sys_id} (x_snb_app). Pass the sys_id instead.` });
+});
+
+it('Global is suggested even when the suggestion page is cut before its row', async () => {
+  await assert.rejects(guardMutationContext(instance([GLOBAL, APP], [APP]).app, write('Gloabl')),
+    { message: '"Gloabl" matches no readable scope on this instance; did you mean "global"?' });
 });

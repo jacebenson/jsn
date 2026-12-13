@@ -40,10 +40,12 @@ export function sendRead(read) {
 
 const raw = (record, key) => record?.[key]?.value ?? record?.[key];
 // Failure path only: one bounded read of scope values, nearest by edit distance to the value or the name.
+// An instance can hold more scopes than the page, so Global, which always exists, is always ranked.
 async function nearestScope(sdk, identifier) {
   try {
     const wanted = identifier.toLowerCase();
-    const rows = await sdk.list('sys_scope', new URLSearchParams({ sysparm_fields: 'scope,name', sysparm_limit: '500', sysparm_display_value: 'false' }));
+    const rows = [{ scope: 'global', name: 'Global' }, ...await sdk.list('sys_scope', new URLSearchParams({
+      sysparm_query: 'ORDERBYscope', sysparm_fields: 'scope,name', sysparm_limit: '1000', sysparm_display_value: 'false' }))];
     const [best] = rows.map(row => [raw(row, 'scope'), Math.min(...['scope', 'name'].map(key => levenshtein(wanted, String(raw(row, key) || '').toLowerCase())))])
       .filter(([scope]) => scope).sort((a, b) => a[1] - b[1]);
     return best && best[1] <= Math.max(2, Math.floor(wanted.length / 3)) ? best[0] : '';
@@ -64,9 +66,9 @@ export async function exactContextRecord(sdk, table, field, identifier, onMissin
   if (!records.length && onMissing) throw onMissing();
   if (!records.length && table === 'sys_scope') {
     const near = await nearestScope(sdk, identifier);
-    throw contextFailure(`"${identifier}" is not a scope on this instance${near ? `; did you mean "${near}"?` : '.'}`, `Pass the scope value or name from jsn scopes list. ${CONTEXT_HINT}`);
+    throw contextFailure(`"${identifier}" matches no readable scope on this instance${near ? `; did you mean "${near}"?` : '.'}`, `Pass the scope value or name from jsn scopes list. ${CONTEXT_HINT}`);
   }
-  if (!records.length) throw contextFailure(`No ${table} matches "${identifier}" on this instance.`);
+  if (!records.length) throw contextFailure(`No readable ${table} matches "${identifier}" on this instance.`);
   if (records.length > 1) throw contextFailure(`"${identifier}" matches more than one ${table}: ${records.map(row => `${raw(row, 'sys_id')} (${getStringField(row, 'name') || 'unnamed'})`).join(', ')}. Pass the sys_id instead.`);
   if (!raw(records[0], 'sys_id')) throw contextFailure(`Intended ${table} "${identifier}" came back without a sys_id, so it is unreadable.`);
   return records[0];
