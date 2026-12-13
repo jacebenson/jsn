@@ -31,7 +31,7 @@ export const flowsCmdDefinition = {
   aliases: ['flow'],
   describe: 'Manage Flow Designer flows',
 };
-declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings', 'triggers create', 'triggers publish', 'subflows create'] });
+declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings', 'triggers create', 'triggers publish', 'subflows create'], executionSubcommands: ['test'] });
 export const flowsCmd = wrap => ({ ...flowsCmdDefinition, load: () => require('./commands/flows.js').flowsCmd(wrap) });
 
 export const workflowsCmdDefinition = {
@@ -47,7 +47,7 @@ export const midserversCmdDefinition = {
   aliases: ['midserver', 'mid'],
   describe: 'Manage ServiceNow MID Servers and run commands through them',
 };
-declareCapabilities('midservers', { queryTable: 'ecc_agent', mutationContext: 'operational', mutationSubcommands: ['add', 'remove', 'execute', 'start', 'stop', 'validate'] });
+declareCapabilities('midservers', { queryTable: 'ecc_agent', mutationContext: 'operational', mutationSubcommands: ['add', 'remove', 'execute', 'start', 'stop', 'validate'], executionSubcommands: ['execute'] });
 export const midserversCmd = wrap => ({ ...midserversCmdDefinition, load: () => require('./commands/midservers.js').midserversCmd(wrap) });
 
 export const subscriptionsCmdDefinition = {
@@ -60,7 +60,7 @@ export const customizationsCmdDefinition = {
   command: 'customizations [subcommand]',
   describe: 'Capture and compare customization evidence locally, or revert an application\'s customised files',
 };
-declareCapabilities('customizations', { noInstance: true, skipDailyChecks: true, mutationSubcommands: ['revert'] });
+declareCapabilities('customizations', { noInstance: true, skipDailyChecks: true, mutationSubcommands: ['revert'], executionSubcommands: ['revert'] });
 export const customizationsCmd = wrap => ({ ...customizationsCmdDefinition, load: () => require('./commands/customizations.js').customizationsCmd(wrap) });
 
 export const skippedUpdatesCmdDefinition = {
@@ -146,7 +146,7 @@ const deferredFamilies = {
   schedules: profileFamily("schedules", "./commands/_simple.js", "schedulesCmd", {
     // cmn_schedule extends business_calendar, an Application File; its entries (cmn_schedule_span) are data.
     mutationSubcommands: ["entries add", "entries update"], mutationContextExemptSubcommands: ["entries add", "entries update"] }),
-  fixscripts: profileFamily("fixscripts", "./commands/_simple.js", "fixscriptsCmd", { mutationSubcommands: ["run"] }),
+  fixscripts: profileFamily("fixscripts", "./commands/_simple.js", "fixscriptsCmd", { mutationSubcommands: ["run"], executionSubcommands: ["run"] }),
   asyncrules: profileFamily("asyncrules", "./commands/_simple.js", "asyncrulesCmd"),
   triggers: profileFamily("triggers", "./commands/_simple.js", "triggersCmd"),
   assignments: profileFamily("assignments", "./commands/_simple.js", "assignmentsCmd"),
@@ -245,6 +245,7 @@ const deferredFamilies = {
       mutationContext: "table",
       filteredMutationSubcommands: ["delete-many", "bulk"],
       mutationSubcommands: ["create", "update", "delete", "delete-many", "bulk", "undelete", "revert", "import", "find"],
+      executionSubcommands: ["find"],
       mutationContextExemptSubcommands: ["import", "find"],
       localPreviewSubcommands: ["import"],
       noImpersonateSubcommands: ["watch"],
@@ -282,6 +283,7 @@ const deferredFamilies = {
       describe: "Search and read knowledge articles through the Knowledge API",
       summary: "Search and read knowledge articles",
     },
+    capabilities: { mutationSubcommands: [] },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
   "snippets": {
@@ -289,6 +291,7 @@ const deferredFamilies = {
       command: "snippets [subcommand]",
       describe: "Save and re-run named query snippets (stored locally, no instance contact except run)",
     },
+    capabilities: { mutationSubcommands: [] },
     module: "./commands/snippets.js", exportName: "snippetsCmd",
   },
   "users": {
@@ -408,6 +411,7 @@ const deferredFamilies = {
       command: "codesearch [subcommand]",
       describe: "Search code across ServiceNow artifacts with read-only GraphQL queries",
     },
+    capabilities: { mutationSubcommands: [] },
     module: "./commands/codesearch.js", exportName: "codesearchCmd",
   },
   "upgrade": {
@@ -444,6 +448,7 @@ const deferredFamilies = {
       transactionScopeOption: "scope",
       mutationContextExemptSubcommands: ["test"],
       mutationSubcommands: ["create", "update", "edit", "delete", "test"],
+      executionSubcommands: ["test"],
     },
     module: "./commands/_simple.js", exportName: "actionsCmd",
   },
@@ -623,6 +628,7 @@ const deferredFamilies = {
       // requirement, read-only refusal and help all derive from this one
       // declaration.
       mutationSubcommands: ["deploy"],
+      executionSubcommands: ["deploy"],
       // An install writes application records, not a record in a chosen table:
       // there is no capture context (scope + update set) to verify.
       mutationContextExemptSubcommands: ["deploy"],
@@ -656,6 +662,7 @@ const deferredFamilies = {
       queryTable: "domain",
       mutationContext: "operational",
       mutationSubcommands: ["set", "session-set", "session-reset"],
+      readOnlyAllowedSubcommands: ["set", "session-set", "session-reset"],
     },
     module: "./commands/domains.js", exportName: "domainsCmd",
   },
@@ -681,6 +688,7 @@ const deferredFamilies = {
     capabilities: {
       transactionScopeOption: "scope",
       mutationSubcommands: [""],
+      executionSubcommands: [""],
       mutationContextReadOnlyFlags: ["sandbox"],
     },
     module: "./commands/eval.js", exportName: "evalCmd",
@@ -694,6 +702,7 @@ const deferredFamilies = {
       encodedQuery: false,
       operations: { '': argv => ({ POST: 'create', PUT: 'update', PATCH: 'update', DELETE: 'delete' })[String(argv.method || 'GET').toUpperCase()] || null },
       mutationSubcommands: [""],
+      executionSubcommands: [""],
       mutationContextReadMethods: ["GET", "HEAD", "OPTIONS"],
     },
     module: "./commands/rest.js", exportName: "restCmd",
@@ -745,6 +754,7 @@ const deferredFamilies = {
       queryTable: argv => argv._?.[2] !== "list" ? undefined : argv._?.[1] === "suites" ? "scan_check_suite"
         : argv._?.[1] === "checks" ? require("./scan.js").CHECK_TABLES[argv.type] || "scan_check" : undefined,
       mutationSubcommands: ["checks create", "checks update", "checks delete", "checks activate", "checks deactivate", "suites create", "suites update", "suites delete", "suites activate", "suites deactivate", "suites add-check", "suites remove-check", "run", "cancel"],
+      executionSubcommands: ["run"],
     },
     module: "./commands/scan.js", exportName: "scanCmd",
   },
@@ -817,6 +827,7 @@ const deferredFamilies = {
     capabilities: {
       encodedQuery: false,
       mutationSubcommands: [""],
+      executionSubcommands: [""],
     },
     module: "./commands/graphql.js", exportName: "graphqlCmd",
   },
@@ -844,6 +855,7 @@ const deferredFamilies = {
       // Runs act on records; create writes test metadata, captured in the update set.
       mutationContextExemptSubcommands: ["run", "run-suite"],
       mutationSubcommands: ["run", "run-suite", "create", "suites create"],
+      executionSubcommands: ["run", "run-suite"],
       localPreviewSubcommands: ["create", "suites create"],
     },
     module: "./commands/atf.js", exportName: "atfCmd",
