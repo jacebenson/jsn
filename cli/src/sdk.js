@@ -609,7 +609,7 @@ export class SDKClient {
   async request(endpoint, opts = {}) {
     // Some provider mutations are GET-shaped. Keep this local replay policy
     // out of fetch options rather than treating their HTTP method as read-only.
-    const { timeout = this.timeout, readOnly = false, stateful = false, touchLastSeen, domain = this.domain, responseMetadata, ...requestOptions } = opts;
+    const { timeout = this.timeout, readOnly = false, stateful = false, touchLastSeen, domain = this.domain, responseMetadata, responseClock, ...requestOptions } = opts;
     if (readOnly && (requestOptions.method || 'GET').toUpperCase() !== 'GET') throw new Error('Read-only SDK requests require GET');
     return this._retryRateLimited(requestOptions.method, () => this._withAuthenticatedRequest(endpoint, requestOptions, {
       timeout,
@@ -632,6 +632,8 @@ export class SDKClient {
         responseMetadata.total = count !== null && /^\d+$/.test(count) && Number.isSafeInteger(Number(count))
           ? Number(count) : undefined;
       }
+      // The instance's own time, for callers that measure ages; no count(*), unlike responseMetadata.
+      if (responseClock) responseClock.date = resp.headers.get('Date') || undefined;
       if (resp.status === 204 || body === '') return null;
       let parsed;
       try { parsed = JSON.parse(body); } catch { throw errNotJSON(resp.status, body, this._forbiddenContext(requestOptions)); }
