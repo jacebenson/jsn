@@ -1153,6 +1153,8 @@ export function appCmd(wrap) {
           .option('allow-deletes', { type: 'boolean', describe: 'Authorize the DELETE members a tombstoned project carries; required when this run cannot ask for confirmation' })
           .option('yes', { type: 'boolean', describe: 'Confirm installing this package on the selected target' })
           .option('schema', { type: 'string', describe: 'Validate record fields against a versioned offline table-dictionary cache (JSON) instead of reading sys_dictionary from the instance' })
+          .option('wait', { type: 'number', describe: 'Seconds to wait for the install tracker before timing out (default 600)' })
+          .option('resume', { type: 'string', describe: 'Resume waiting on an existing install tracker sys_id, then verify and publish without re-uploading' })
           .epilogue('Writes to the instance: builds the package in memory, validates every record field against the\n'
             + 'target table\'s dictionary (a read-only sys_dictionary read, or --schema <file>), then uploads it\n'
             + 'through the platform app upload processor, waits for the install tracker, and reads the application\n'
@@ -1189,6 +1191,24 @@ export function appCmd(wrap) {
               + 'Set "backend: package" (and app.version) in app.js to deploy a package, or promote the update set instead.',
               'jsn updatesets import <file>, then preview and commit',
             );
+          }
+
+          const resumeId = typeof argv.resume === 'string' ? argv.resume.trim() : '';
+          if (resumeId && !/^[0-9a-f]{32}$/i.test(resumeId)) {
+            throw errUsageHint(
+              `--resume expects a 32-character execution tracker sys_id, got "${resumeId}".`,
+              'Pass the tracker sys_id printed by a timed-out jsn app deploy run.',
+            );
+          }
+          if (resumeId && argv.plan === true) {
+            throw errUsageHint('--resume cannot be combined with --plan.', 'Run --resume without --plan to finish an in-progress install.');
+          }
+          let waitMs;
+          if (argv.wait !== undefined) {
+            if (!Number.isFinite(argv.wait) || argv.wait <= 0) {
+              throw errUsageHint(`--wait must be a positive number of seconds, got "${argv.wait}".`, 'Example: --wait 1200');
+            }
+            waitMs = Math.round(argv.wait * 1000);
           }
 
           // An untrusted cache is a usage error before anything else happens.
@@ -1228,14 +1248,20 @@ export function appCmd(wrap) {
           // A declined install must upload nothing at all.
           if (!await confirmDeployInstall(argv, app, project)) return;
 
+          const deployOpts = {
+            rerun: rerunCommand,
+            ...(app._deployOptions || {}),
+            ...(waitMs !== undefined ? { tracker: { ...(app._deployOptions?.tracker || {}), timeoutMs: waitMs } } : {}),
+          };
           const report = await deployAppPackage({
             sdk: app.sdk,
             project,
-            built,
+            built: resumeId ? null : built,
             demoData: argv['demo-data'] === true,
             schema,
             schemaFile: schema ? argv.schema : '',
-            options: { rerun: rerunCommand, ...(app._deployOptions || {}) },
+            resume: resumeId,
+            options: deployOpts,
           });
 
           const appRecordCommand = `jsn records get sys_app ${quoteShellArg(report.sys_id)}`;
