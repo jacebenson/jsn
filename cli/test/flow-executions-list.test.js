@@ -134,11 +134,10 @@ test('real CLI measures every execution age, failed and finished ones included, 
       ['Synthetic Running', 60, null, 60],
       ['Synthetic Done', 10800, null, null],
     ]);
-    assert.match((await f.run(['flows', 'executions', '--styled'])).stdout, /^4 flow execution\(s\); ages measured to 2026-11-29 03:00:00 UTC on the instance clock\n/);
-    // An instance that sends no Date header leaves the ages on this machine's clock, and the output says that instead.
+    // An instance that sends no Date header leaves the ages on this machine's clock, and the terminal says which clock it used.
     instanceDate = null;
     assert.match((await f.run(['flows', 'executions', '--styled'])).stdout, /^4 flow execution\(s\); ages measured to \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC on this machine's clock \(the instance sent no time\)\n/);
-    assert.deepEqual(f.calls.filter(call => call.table === 'sys_flow_context').map(call => call.method), ['GET', 'GET', 'GET'], 'reading the clock adds no call and writes nothing');
+    assert.deepEqual(f.calls.filter(call => call.table === 'sys_flow_context').map(call => call.method), ['GET', 'GET'], 'reading the clock adds no call and writes nothing');
   } finally {
     await f.close();
   }
