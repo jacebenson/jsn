@@ -27,7 +27,7 @@
 import { validatePackageTarget, packageAppSysId, packagedDeletes, recordVerificationFields, scopeVerificationFields } from './app-build-package.js';
 import { errInvalidProject } from './app-project.js';
 import { checkRecordsAgainstSchema, readInstanceSchema } from './app-schema.js';
-import { fieldDifference, rawText, readInstalledRow, readRow } from './app-deploy.js';
+import { fieldDifference, rawText, readInstalledRowStrict } from './app-deploy.js';
 import { projectRecords } from './app-install-unit.js';
 
 // One page of Table API rows. The unmanaged scan asks only for sys_id, so this
@@ -81,15 +81,24 @@ function rowDifferences(fields, row, present) {
 /**
  * Read the application row exactly as the deploy's readback does: by scope, at
  * most two rows, raw values.
+ *
+ * The strict seam is what tells "the scope has no app row" apart from "the
+ * response could not be read": a 2xx body without a result array throws here
+ * instead of arriving as an empty list, so the plan can never call a malformed
+ * answer a new application.
  */
 async function readAppRows(sdk, project, fields) {
-  const rows = await sdk.list('sys_app', new URLSearchParams({
-    sysparm_query: `scope=${project.app.scope}`,
-    sysparm_fields: fields.map(field => field.name).join(','),
-    sysparm_limit: '2',
-    sysparm_display_value: 'false',
-  }));
-  return Array.isArray(rows) ? rows : [];
+  try {
+    const rows = await sdk.listStrict('sys_app', new URLSearchParams({
+      sysparm_query: `scope=${project.app.scope}`,
+      sysparm_fields: fields.map(field => field.name).join(','),
+      sysparm_limit: '2',
+      sysparm_display_value: 'false',
+    }));
+    return { rows: Array.isArray(rows) ? rows : [] };
+  } catch (error) {
+    return { error };
+  }
 }
 
 /** One first line of an instance's complaint, bounded so a report stays readable. */
@@ -108,7 +117,9 @@ function oneLine(message) {
  */
 async function scanScopeTable(sdk, table, appSysId) {
   try {
-    const rows = await sdk.list(table, new URLSearchParams({
+    // Strict: a malformed body must become an unscanned table, not an empty
+    // scope that reports the package as leaving everything alone.
+    const rows = await sdk.listStrict(table, new URLSearchParams({
       sysparm_query: `sys_scope=${appSysId}`,
       sysparm_fields: 'sys_id',
       sysparm_limit: String(SCAN_LIMIT),
@@ -164,13 +175,15 @@ async function checkPlanFields({ sdk, project, schema }) {
  */
 export async function planAppPackage({ sdk, project, schema = null }) {
   // A project that cannot be packaged must not produce a plan: the preview is
-  // of what a deploy would upload, and a deploy would refuse this project.
-  const errors = validatePackageTarget(project, { allowTombstones: true });
+  // of what a deploy would upload, and a deploy would refuse this project. That
+  // includes a committed tombstone: the package installer ignores
+  // action="DELETE" members, so a delete the preview advertised here could
+  // never happen at deploy time.
+  const errors = validatePackageTarget(project);
   if (errors.length) throw errInvalidProject(errors);
 
   const app = project.app;
   const appSysId = packageAppSysId(app);
-  const tombstones = packagedDeletes(project);
   const adds = [];
   const changes = [];
   const deletes = [];
@@ -181,8 +194,9 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   let unchanged = 0;
 
   const scopeFields = scopeVerificationFields(project);
-  const appRows = await readAppRows(sdk, project, scopeFields);
-  let appRecord = 'conflict';
+  const appRead = await readAppRows(sdk, project, scopeFields);
+  const appRows = appRead.rows ?? [];
+  let appRecord = 'unreadable';
 
   // The deploy refuses a field the target table does not have, so the preview
   // checks it too. A plan that says "ready" followed by a deploy that says
@@ -190,12 +204,18 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   const fieldCheck = await checkPlanFields({ sdk, project, schema });
   problems.push(...fieldCheck.problems);
 
-  if (appRows.length === 0) {
+  if (appRead.error) {
+    const reason = oneLine(appRead.error?.message) || String(appRead.error);
+    problems.push(`sys_app: the application row could not be read (${reason}), so this plan cannot say `
+      + 'whether the scope already exists or would be added.');
+  } else if (appRows.length === 0) {
     appRecord = 'add';
     adds.push({ table: 'sys_app', sys_id: appSysId, file: 'app.js' });
   } else if (appRows.length > 1) {
+    appRecord = 'conflict';
     problems.push(`sys_app: the instance returned ${appRows.length} rows for scope ${app.scope}; an install requires exactly one`);
   } else if (rawText(appRows[0].sys_id) !== appSysId) {
+    appRecord = 'conflict';
     const owner = rawText(appRows[0].sys_id) || '(no sys_id)';
     problems.push(`sys_app: scope ${app.scope} on the instance belongs to app ${owner}, not the package's ${appSysId}. `
       + 'The installer refuses a scope that already exists, so this deploy would fail.');
@@ -215,7 +235,17 @@ export async function planAppPackage({ sdk, project, schema = null }) {
   const keyed = [];
   for (const record of projectRecords(project)) {
     const all = recordVerificationFields(record, app);
-    const read = await readInstalledRow(sdk, record, all.map(field => field.name));
+    let read;
+    try {
+      // Strict, as the tombstone read is: an unreadable row must not present
+      // itself as an absent one, which the plan would report as an add.
+      read = await readInstalledRowStrict(sdk, record, all.map(field => field.name));
+    } catch (error) {
+      const reason = oneLine(error?.message) || String(error);
+      problems.push(`${record.table}/${record.sys_id}: the instance's row could not be read (${reason}), `
+        + 'so this plan cannot say whether it exists or would be added.');
+      continue;
+    }
     const fields = read.key ? all.filter(field => field.name !== 'sys_id') : all;
     if (read.rows.length === 0) {
       adds.push({ table: record.table, sys_id: record.sys_id, file: record.file });
@@ -253,24 +283,10 @@ export async function planAppPackage({ sdk, project, schema = null }) {
 
   const packaged = new Set([...projectRecords(project).map(record => `${record.table}/${record.sys_id}`), ...keyed]);
 
-  // Tombstones are checked by identity, never inferred from the scope scan: the
-  // scan can be truncated or fail, and a delete derived from it would remove a
-  // row the project never asked to delete.
-  for (const tombstone of tombstones) {
-    const read = await readRow(sdk, tombstone.table, tombstone.sys_id, ['sys_id']);
-    deletes.push({
-      table: tombstone.table,
-      sys_id: tombstone.sys_id,
-      file: tombstone.file,
-      ...(tombstone.name ? { name: tombstone.name } : {}),
-      // Present: the deploy will remove this row. Absent: it is already gone,
-      // and the DELETE member is a no-op the plan reports rather than hides.
-      present: read.rows.length > 0,
-    });
-    // The id is the package's: the unmanaged scan sees it in scope and must not
-    // report it as a record this package leaves alone.
-    packaged.add(`${tombstone.table}/${tombstone.sys_id}`);
-  }
+  // No delete ever comes from the preview: the build above already refused a
+  // project carrying one, because the package installer ignores action="DELETE"
+  // members (#791, #1069). `deletes` stays in the report so a consumer reads one
+  // shape, and it is always empty for a plan that exists at all.
 
 
   for (const table of managedTables(project)) {
@@ -306,11 +322,9 @@ export async function planAppPackage({ sdk, project, schema = null }) {
     adds,
     changes,
     deletes,
-    // The deploy gate's input: a plan that carries deletes is a plan for a
-    // destructive install. Surfaced here so a caller deciding whether to pass
-    // --allow-deletes reads the same fact the deploy reads, instead of
-    // re-deriving it from the project.
-    requires_allow_deletes: tombstones.length > 0,
+    // The deploy gate's input: a package plan never carries a delete, because a
+    // tombstoned project is refused before the plan is built.
+    requires_allow_deletes: false,
     unmanaged,
     unscanned_tables: unscanned,
     // Fields carried in the payload that the target tables do not expose: the
