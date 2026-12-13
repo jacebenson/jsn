@@ -135,6 +135,10 @@ function fakeTransport({
 
   sdk.list = async (table, params) => {
     calls.push({ method: 'READ', table, query: params?.get('sysparm_query'), fields: params?.get('sysparm_fields') });
+    // A table the fixture marks malformed answers with a body that carries no
+    // result array — what a 2xx with an HTML page or an error envelope looks
+    // like after the lenient seam has swallowed it.
+    if (instance?.malformed?.[table]) return instance.malformed[table];
     if (table === 'sys_scope') {
       return scopeExists ? [{ sys_id: APP_SYS_ID }] : [];
     }
@@ -161,9 +165,16 @@ function fakeTransport({
   // only the reads that verify the install.
   sdk.listStrict = async (table, params) => {
     if (table !== 'sys_db_object' && table !== 'sys_dictionary') {
-      // A strict identity read (tombstone presence) goes through the same
-      // instance model as the lenient ones, and is recorded as a READ.
-      return sdk.list(table, params);
+      // A strict identity read (tombstone presence, the plan's reads) goes
+      // through the same instance model as the lenient ones, and is recorded as
+      // a READ. It mirrors the real seam: a body without a result array throws.
+      const rows = await sdk.list(table, params);
+      if (!Array.isArray(rows)) {
+        const error = new Error(`Malformed table response for ${table}: expected a JSON envelope with a result array`);
+        error.code = 'malformed_response';
+        throw error;
+      }
+      return rows;
     }
     calls.push({ method: 'SCHEMA', table });
     if (table === 'sys_db_object') {
@@ -967,6 +978,57 @@ test('a table the scope scan cannot read is reported as unscanned, not as an emp
   assert.deepEqual(report.problems, []);
 });
 
+// ── malformed reads are not empty reads (#1069) ──────────────────────────
+//
+// The lenient seam turns a 2xx body without a result array into []. A preview
+// that reads that as "nothing is there" claims records will be added and that
+// the scope holds nothing — a plan built on an answer the instance never gave.
+// The preview uses the strict seam and reports the read as unavailable.
+
+test('a malformed app-row read is a plan problem, not a new application', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  instance.malformed = { sys_app: { error: 'no result envelope' } };
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.equal(report.app_record, 'unreadable');
+  assert.equal(report.adds.some(add => add.table === 'sys_app'), false, 'an unreadable row is never an add');
+  assert.equal(report.problems.length, 1);
+  assert.match(report.problems[0], /sys_app: the application row could not be read \(Malformed table response for sys_app/);
+  assert.match(planSummary(report, INSTANCE), /problem: sys_app: the application row could not be read/);
+  // Still read-only: the preview reports what it could not read.
+  assert.ok(transport.calls.every(call => call.method === 'READ' || call.method === 'SCHEMA'), JSON.stringify(transport.calls));
+});
+
+test('a malformed record read is a plan problem, not an add', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project);
+  delete instance.records[`sys_script/${SYS_ID_A}`];
+  instance.malformed = { sys_script: {} };
+  const transport = fakeTransport({ instance });
+  const report = await plan(project, transport);
+
+  assert.equal(report.adds.some(add => add.table === 'sys_script'), false, 'an unreadable row is never an add');
+  assert.ok(report.problems.some(problem => problem.startsWith(`sys_script/${SYS_ID_A}: the instance's row could not be read`)),
+    JSON.stringify(report.problems));
+  // The scope scan of the same table is strict too: an unreadable body does not
+  // become "this package leaves nothing behind here".
+  assert.ok(report.unscanned_tables.some(table => table.table === 'sys_script'
+    && /Malformed table response for sys_script/.test(table.reason)), JSON.stringify(report.unscanned_tables));
+  assert.deepEqual(report.unmanaged, []);
+});
+
+test('a genuinely empty instance is still reported as adds, not as unreadable', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({});
+  const report = await plan(project, transport);
+
+  assert.equal(report.app_record, 'add');
+  assert.equal(report.problems.length, 0);
+  assert.equal(report.counts.adds, projectRecords(project).length + 1);
+});
+
 test('a scope already owned by another application is a plan problem', async t => {
   const project = projectFor(t);
   const instance = installedInstance(project);
@@ -1267,11 +1329,12 @@ test('a read-only profile runs the plan against a real scope, twice, with GET-on
   assert.equal(fixtureInstance.requests.some(call => call.path === '/sn_appclient_upload_processor.do'), false);
 });
 
-// ── committed tombstones (#763) ──────────────────────────────────────────
+// ── committed tombstones (#763, #1069) ───────────────────────────────────
 //
-// A tombstone is the only source of a delete. The plan reports it with whether
-// the row is still there; a deploy verifies it by absence; and an unattended
-// deploy refuses without --allow-deletes, before any request is sent.
+// A tombstone is the only source of a delete, and the package backend cannot
+// perform one (ServiceNow's installer ignores action="DELETE" members). The
+// build refuses such a project; so does the preview, with the same errors, so
+// a plan can never advertise a delete the deploy would not do.
 
 const GONE_SYS_ID = 'c'.repeat(32);
 
@@ -1298,47 +1361,39 @@ async function unattended(t, body) {
   return body();
 }
 
-test('a plan lists a tombstone as a delete with whether the row is there, never as unmanaged', async t => {
+test('a plan refuses a tombstoned project for the same reason the build does, and advertises no delete', async t => {
   const project = projectWithDelete(t);
   const instance = installedInstance(project);
-  // The row is still in scope AND still readable by id: the deploy will delete
-  // it. The unmanaged scan sees the same id and must not report it.
+  // The row is still in scope AND still readable by id: the deploy could delete
+  // it — except the package backend cannot, so the preview refuses up front
+  // rather than printing a delete that would never happen.
   instance.scope = { sys_script_include: [{ sys_id: GONE_SYS_ID, sys_scope: APP_SYS_ID }] };
   instance.records[`sys_script_include/${GONE_SYS_ID}`] = { sys_id: GONE_SYS_ID, sys_scope: APP_SYS_ID };
   const transport = fakeTransport({ instance });
-  const report = await plan(project, transport);
 
-  assert.deepEqual(report.deletes, [{
-    table: 'sys_script_include',
-    sys_id: GONE_SYS_ID,
-    file: 'records/sys_script_include/laptop-utils.deleted.json',
-    name: 'LaptopUtils',
-    present: true,
-  }]);
-  assert.deepEqual(report.unmanaged, [], 'the tombstoned row is managed, not unmanaged');
-  assert.deepEqual(report.adds, []);
-  assert.deepEqual(report.changes, []);
-  assert.equal(report.counts.deletes, 1);
-  assert.equal(report.requires_allow_deletes, true, 'the deploy gate can read this flag');
-  const summary = planSummary(report, INSTANCE);
-  assert.match(summary, new RegExp(`delete\\s+sys_script_include/${GONE_SYS_ID}`));
-  assert.match(summary, /present: the deploy will delete it/);
-  // The preview also reads the table dictionary (#789), so a strict read is as
-  // read-only as a plain one: nothing but reads may be sent.
-  assert.ok(transport.calls.every(call => call.method === 'READ' || call.method === 'SCHEMA'),
-    'a plan still writes nothing');
+  await assert.rejects(plan(project, transport), error => {
+    assert.equal(error.code, 'invalid_project');
+    assert.match(error.message, new RegExp(`sys_script_include/${GONE_SYS_ID}`));
+    assert.match(error.message, /ignores action="DELETE" members/);
+    assert.match(error.message, /--backend update-set/);
+    return true;
+  });
+  assert.deepEqual(transport.calls, [], 'a refused project sends no request, so nothing is read or written');
 });
 
-test('a tombstone whose row is already gone is reported absent, and is still not unmanaged', async t => {
-  const project = projectWithDelete(t);
-  const transport = fakeTransport({ instance: installedInstance(project) });
-  const report = await plan(project, transport);
-
-  assert.equal(report.deletes.length, 1);
-  assert.equal(report.deletes[0].present, false);
-  assert.equal(report.counts.deletes, 1);
-  assert.deepEqual(report.unmanaged, []);
-  assert.match(planSummary(report, INSTANCE), /already absent: the delete is a no-op/);
+test('a plan and a deploy answer the same way about a tombstoned project', async t => {
+  await unattended(t, async () => {
+    const project = projectWithDelete(t);
+    const transport = fakeTransport({ instance: installedInstance(project) });
+    // Same refusal from both paths: the preview is not a second opinion about
+    // what a package may delete.
+    const planned = await plan(project, transport).then(() => null, error => error);
+    const deployed = await deploy(project, transport).then(() => null, error => error);
+    assert.ok(planned && deployed);
+    assert.equal(planned.code, deployed.code);
+    assert.deepEqual(planned.errors, deployed.errors);
+    assert.deepEqual(transport.calls, []);
+  });
 });
 
 test('deploy and jsn app deploy refuse a tombstoned package before any request', async t => {

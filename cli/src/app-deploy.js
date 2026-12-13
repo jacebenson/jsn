@@ -375,6 +375,33 @@ export async function readInstalledRow(sdk, record, fieldNames) {
 }
 
 /**
+ * The strict twin of readInstalledRow, for a preview.
+ *
+ * A preview decides what will be added, so "the row is not there" and "the
+ * response could not be read" must never look alike: the lenient seam answers
+ * [] for a 2xx body without a result array, and the plan would print that as an
+ * add. Both reads go through the strict seam, and a malformed answer throws.
+ */
+export async function readInstalledRowStrict(sdk, record, fieldNames) {
+  const read = await readRowStrict(sdk, record.table, record.sys_id, fieldNames);
+  const key = read.rows.length ? null : naturalKeyQuery(record);
+  if (!key) return { ...read, sysId: record.sys_id, key: null };
+  const found = await sdk.listStrict(record.table, new URLSearchParams({
+    sysparm_query: key,
+    sysparm_fields: fieldNames.join(','),
+    sysparm_limit: '2',
+    sysparm_display_value: 'false',
+  }));
+  if (!Array.isArray(found)) {
+    const error = new Error(`Malformed table response for ${record.table}: expected a result array`);
+    error.code = 'malformed_response';
+    throw error;
+  }
+  const present = new Set(found.length ? Object.keys(found[0]) : []);
+  return { rows: found, present, sysId: found.length === 1 ? rawText(found[0].sys_id) : record.sys_id, key };
+}
+
+/**
  * Fetch one row by sys_id and fail closed on a malformed answer.
  *
  * The lenient `list` seam turns any body without a `result` array into `[]`,
