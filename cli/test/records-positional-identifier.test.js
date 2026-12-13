@@ -57,11 +57,14 @@ test('--identifier-field and a full sys_id keep their exact lookups, and a delet
   assert.equal(deleted.calls.find(call => call.table === 'sys_audit').query.split('^')[1], `documentkey=${SYS_ID}`);
 });
 
-test('a table jsn does not know falls back to sys_id when the dictionary is unreadable, and an unsafe identifier reads nothing', async () => {
+test('a table jsn does not know falls back to sys_id when the dictionary is unreadable, and an unsafe or blank identifier reads nothing', async () => {
   const { calls, run } = fixture();
   await assert.rejects(run('journal', { table: 'u_widget', identifier: 'WID0001' }), { code: 'not_found' });
   assert.equal(calls.filter(call => call.table === 'u_widget')[0].query, 'sys_id=WID0001');
   const unsafe = fixture();
   await assert.rejects(unsafe.run('history', { table: 'u_widget', identifier: 'WID0001^ORactive=true' }), /Unsafe identifier/);
   assert.deepEqual(unsafe.calls, []);
+  const blank = fixture();
+  await assert.rejects(blank.run('versions', { table: 'u_widget', identifier: ' ' }), /An identifier is required/);
+  assert.deepEqual(blank.calls, []);
 });

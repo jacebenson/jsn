@@ -51,6 +51,6 @@ export async function inferPositionalMatchField(sdk, table) {
  */
 export async function positionalMatch(sdk, { table, identifier, identifierField }) {
   assertSafeExactMatch(identifier);
-  if (identifierField !== undefined || typeof identifier !== 'string' || isSysId(identifier)) return { identifierField };
+  if (identifierField !== undefined || typeof identifier !== 'string' || !identifier.trim() || isSysId(identifier)) return { identifierField };
   return { matchField: await inferPositionalMatchField(sdk, table) };
 }
