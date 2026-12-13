@@ -227,12 +227,32 @@ async function startInstall({ sdk, project, zip, demoData = false }) {
  * @param {object} [options] — waitForCicdProgress seams (timeoutMs, pollMs, wait, now)
  * @returns {Promise<object>} the terminal normalized progress
  */
+function resumeCommandFor(rerun, tracker) {
+  const base = String(rerun || 'jsn app deploy --dir <project> --yes').trim();
+  if (base.includes('--resume')) return base.replace(/--resume\s+\S+/, `--resume ${tracker}`);
+  return `${base} --resume ${tracker}`;
+}
+
 export async function awaitInstall(sdk, tracker, options = {}) {
   // The tracker is the same sn_cicd progress endpoint preview/commit poll, so
   // the waiting is the same code. Only the label a human reads differs.
-  const progress = await waitForCicdProgress(sdk, {
-    result: { links: { progress: { id: tracker } } },
-  }, { ...options, operation: 'app install', inspectHint: 'Application Manager → Installed apps' });
+  let progress;
+  try {
+    progress = await waitForCicdProgress(sdk, {
+      result: { links: { progress: { id: tracker } } },
+    }, { ...options, operation: 'app install', inspectHint: 'Application Manager → Installed apps' });
+  } catch (error) {
+    if (error instanceof AppError && /Timed out after/i.test(error.message)) {
+      const resumeCmd = resumeCommandFor(options.rerun, tracker);
+      throw new AppError(
+        error.code,
+        `${error.message}\nInstall tracker sys_id: ${tracker}`,
+        `To keep waiting on this install, verify every record, and publish flows without re-uploading:\n  ${resumeCmd}`,
+        error.status,
+      );
+    }
+    throw error;
+  }
 
   if (!isSuccessfulProgress(progress)) {
     const detail = progress.message ? `: ${progress.message}` : '';
@@ -950,12 +970,63 @@ export function foreignScopeRefusal({ app, prefix }) {
  * @returns {Promise<object>} the deploy report
  */
 export async function deployAppPackage({
-  sdk, project, built = null, demoData = false, schema = null, schemaFile = '', options = {},
+  sdk, project, built = null, demoData = false, schema = null, schemaFile = '', resume = '', options = {},
 }) {
   const app = project.app;
+  const appSysId = packageAppSysId(app);
+  const trackerOpts = { ...(options.tracker || {}), rerun: options.rerun };
+
+  if (resume) {
+    const progress = await awaitInstall(sdk, resume, trackerOpts);
+    const verification = await verifyInstall({ sdk, project, before: new Map() });
+    if (verification.mismatches.length) {
+      const listed = verification.mismatches.map(line => `  - ${line}`).join('\n');
+      const error = new AppError(
+        CodeAPI,
+        `The app installed, but the instance does not hold what was uploaded: `
+        + `${verification.verified} of ${verification.total} records verified, `
+        + `${verification.mismatches.length} disagreement(s).\n${listed}\n`
+        + 'This deploy failed: jsn never reports a mismatched install as deployed.',
+        `Inspect the installed app (sys_app ${appSysId}, scope ${app.scope}) and re-run: ${options.rerun || 'jsn app deploy --dir <project> --yes'}`,
+        0,
+      );
+      error.report = { ...verification, tracker: resume, app_sys_id: appSysId };
+      throw error;
+    }
+    const activation = await activatePackagedDesignerRecords(sdk, project, options);
+    return {
+      app: app.name,
+      scope: app.scope,
+      version: app.version,
+      sys_id: appSysId,
+      backend: 'package',
+      installed: true,
+      resumed: true,
+      bytes: 0,
+      entries: 0,
+      tracker: {
+        id: resume,
+        status: progress.status,
+        label: progress.label,
+        percent_complete: progress.percent_complete,
+        message: progress.message,
+      },
+      records: {
+        verified: verification.verified,
+        total: verification.total,
+        app_verified: verification.app_verified,
+      },
+      matched_by_key: verification.matched_by_key,
+      unverified_fields: verification.unverified_fields,
+      deletes: { verified: 0, total: 0, already_absent: 0, unverified: [] },
+      schema: { checked: false, source: 'resumed' },
+      warnings: [],
+      activation,
+    };
+  }
+
   // A build failure throws here, before the first request: nothing is uploaded.
   const artifact = built ?? buildPackageZip(project, { now: options.now });
-  const appSysId = packageAppSysId(app);
   // A table classified by the default wrapping decision must stay visible on
   // the write path too: the upload changes rows in that table, and a silent
   // default is exactly what the build summary refuses to be.
@@ -994,7 +1065,7 @@ export async function deployAppPackage({
   if (refused) throw new AppError(CodeUsage, refused, 'Nothing was uploaded and nothing was written.');
 
   const { tracker } = await startInstall({ sdk, project: { app }, zip: artifact.zip, demoData });
-  const progress = await awaitInstall(sdk, tracker, options.tracker);
+  const progress = await awaitInstall(sdk, tracker, trackerOpts);
 
   const verification = await verifyInstall({ sdk, project, before: beforeDeletes });
   if (verification.mismatches.length) {

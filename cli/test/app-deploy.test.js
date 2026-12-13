@@ -1938,3 +1938,60 @@ test('a plan for a package that adds a new table checks child dictionary/documen
   const invalidTableReads = transport.calls.filter(c => c.table === 'x_1_demo_item');
   assert.equal(invalidTableReads.length, 0, 'plan never queries a table that the package itself creates');
 });
+
+test('an install tracker timeout names the tracker sys_id and the --resume command (#1084)', async t => {
+  const project = projectFor(t);
+  let clock = 0;
+  const transport = fakeTransport({
+    progress: [
+      { status: '1', status_label: 'Running', percent_complete: 45 },
+      { status: '1', status_label: 'Running', percent_complete: 50 },
+    ],
+    instance: installedInstance(project),
+  });
+
+  await assert.rejects(
+    deployAppPackage({
+      sdk: transport.sdk,
+      project,
+      options: {
+        rerun: 'jsn app deploy --dir /tmp/demo --yes',
+        tracker: {
+          timeoutMs: 5000,
+          pollMs: 1,
+          wait: async () => { clock += 6000; },
+          now: () => clock,
+        },
+      },
+    }),
+    error => {
+      assert.match(error.message, new RegExp(TRACKER));
+      assert.match(error.hint, new RegExp(`--resume\\s+${TRACKER}`));
+      return true;
+    },
+  );
+});
+
+test('deploy --resume waits on an existing tracker and verifies without re-uploading (#1084)', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({
+    progress: [
+      { status: '1', status_label: 'Running', percent_complete: 80 },
+      { status: '2', status_label: 'Successful', percent_complete: 100 },
+    ],
+    instance: installedInstance(project),
+  });
+
+  const report = await deployAppPackage({
+    sdk: transport.sdk,
+    project,
+    resume: TRACKER,
+    options: { tracker: { pollMs: 1, wait: async () => {} } },
+  });
+
+  assert.equal(report.resumed, true);
+  assert.equal(report.tracker.id, TRACKER);
+  assert.equal(report.records.verified, report.records.total);
+  const uploads = transport.calls.filter(c => String(c.path || '').includes('sn_appclient_upload_processor'));
+  assert.equal(uploads.length, 0, 'resume must never upload the package again');
+});
