@@ -118,6 +118,7 @@ export function groupsCmd(wrap) {
             if (!recordData.name) {
               throw new Error('name is required (use --name or --data)');
             }
+            await checkWriteFields(app, 'sys_user_group', recordData, { action: 'create' });
             const record = await app.sdk.create('sys_user_group', recordData);
             const sysId = getStringField(record, 'sys_id');
             reportNotPersisted(await verifyWriteBack(app, 'sys_user_group', sysId, recordData, record), { action: 'create', table: 'sys_user_group', sysId });

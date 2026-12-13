@@ -310,3 +310,25 @@ describe('other arbitrary-payload update commands share the field check', () => 
     assert.match(stderr, /"u_bogus" is not a column on sys_user/);
   });
 });
+
+describe('group and user creates warn about a dropped key beside a required one', () => {
+  it('groups create writes the required name and warns about the unknown key', async () => {
+    const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(groupsCmd(fn => fn), 'create');
+    const stderr = await withStderr(() => handler({ name: 'demo-group', field: ['u_bogus=1'] }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.deepEqual(sdk.writes[0][2], { u_bogus: '1', name: 'demo-group' });
+    assert.match(stderr, /"u_bogus" is not a column on sys_user_group/);
+  });
+
+  it('users create writes the required user_name and warns about the unknown key', async () => {
+    const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(usersCmd(fn => fn), 'create');
+    const stderr = await withStderr(() => handler({ username: 'demo.user', field: ['u_bogus=1'] }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.deepEqual(sdk.writes[0][2], { u_bogus: '1', user_name: 'demo.user' });
+    assert.match(stderr, /"u_bogus" is not a column on sys_user/);
+  });
+});

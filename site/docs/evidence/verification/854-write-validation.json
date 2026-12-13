@@ -23,8 +23,8 @@
   "local_verification": {
     "full_suite": {
       "command": "npm test",
-      "tests": 3493,
-      "passed": 3492,
+      "tests": 3495,
+      "passed": 3494,
       "failed": 0,
       "skipped": 1
     },
@@ -34,8 +34,8 @@
     },
     "targeted": {
       "command": "node --test test/generic-write-validation.test.js",
-      "tests": 24,
-      "passed": 24,
+      "tests": 26,
+      "passed": 26,
       "failed": 0,
       "skipped": 0
     }

@@ -160,6 +160,7 @@ export function usersCmd(wrap) {
             if (!recordData.user_name) {
               throw new Error('user_name is required (use --username or --data)');
             }
+            await checkWriteFields(app, 'sys_user', recordData, { action: 'create' });
             const record = await app.sdk.create('sys_user', recordData);
             const sysId = getStringField(record, 'sys_id');
             reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysId, recordData, record), { action: 'create', table: 'sys_user', sysId });

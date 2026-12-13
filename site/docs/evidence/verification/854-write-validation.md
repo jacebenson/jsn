@@ -77,6 +77,6 @@ write prints no "the rest of the write still applies" advisory.
 
 ## Verification
 
-- `npm test`: **3492 pass, 0 fail, 1 skipped** (3493 tests).
+- `npm test`: **3494 pass, 0 fail, 1 skipped** (3495 tests).
 - `npm run lint`: clean.
-- `node --test test/generic-write-validation.test.js`: **24 pass, 0 fail**.
+- `node --test test/generic-write-validation.test.js`: **26 pass, 0 fail**.
