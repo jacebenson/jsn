@@ -7,6 +7,7 @@ import {
   updateFlowFromManifest,
 } from '../src/flow-create.js';
 import { exportFlowToManifest } from '../src/flow-export.js';
+import { SDKClient } from '../src/sdk.js';
 
 const FLOW_ID = '7fcb9d9c33c117502c4a04cb9d5c7bb9';
 const SUBFLOW_ID = '208339b31b8f45106f23da49b04bcb15';
@@ -342,4 +343,230 @@ test('export replays sys_hub_flow_variable fallback rows with their element name
   });
   assert.deepEqual(exported.manifest.flowVariables, [{ name: 'counter', label: 'Counter', type: 'Integer', order: 1 }]);
   assert.equal(exported.unsupported.some(u => u.kind === 'flow_variables'), false);
+});
+
+test('a condition passed through trigger.inputs resets derived metadata and verifies it on read-back', async () => {
+  const harness = buildHarness({
+    triggerInstances: [{
+      id: 'trig-record',
+      sysId: 'trig-record',
+      name: 'Record',
+      type: 'record_create_or_update',
+      triggerType: 'Record',
+      triggerDefinitionId: 'dddddddddddddddddddddddddddddddd',
+      metadata: JSON.stringify({ query_parse: { predicates: [{ type: 'comparison', field: 'short_description', operator: '=', value: 'old' }] } }),
+      inputs: [input('table', 'incident'), input('condition', 'short_description=old')],
+    }],
+  });
+  const originalRequest = harness.sdk.request.bind(harness.sdk);
+  harness.sdk.request = async (url, opts = {}) => {
+    const response = await originalRequest(url, opts);
+    if (url.includes('/api/now/graphql') && opts.body) {
+      const { query } = JSON.parse(opts.body);
+      if (query.includes('triggerInstances: {update:')) {
+        const trigger = harness.state.triggerInstances[0];
+        trigger.inputs = [input('table', 'incident'), input('condition', 'state=6')];
+        // The instance derives predicate metadata from the condition input; the
+        // command must not read this as an omission that changed metadata.
+        trigger.metadata = JSON.stringify({ query_parse: { predicates: [{ type: 'comparison', field: 'state', operator: '=', value: '6' }] } });
+      }
+    }
+    return response;
+  };
+
+  const result = await updateFlowFromManifest(
+    harness.sdk,
+    'https://example.service-now.com',
+    FLOW_ID,
+    { trigger: { inputs: { condition: 'state=6' } } },
+    {
+      idFactory: harness.idFactory,
+      capturePolls: 0,
+      readTableDescriptor: async () => ({ table: 'incident', label: 'Incident', displayField: 'number' }),
+    },
+  );
+
+  assert.equal(result.flow.id, FLOW_ID);
+  assert.equal(harness.writes(), 1);
+  const query = harness.patch();
+  assert.match(query, /triggerInstances: \{update: \[/);
+  assert.match(query, /metadata: "\{\}"/);
+  assert.match(query, /name: "condition"/);
+  assert.match(query, /value: "state=6"/);
+});
+
+test('a condition shortcut and trigger.inputs.condition together are refused before any write', async () => {
+  const harness = buildHarness({});
+  await assert.rejects(
+    () => updateFlowFromManifest(
+      harness.sdk,
+      'https://example.service-now.com',
+      FLOW_ID,
+      { trigger: { condition: 'state=6', inputs: { condition: 'state=5' } } },
+      { idFactory: harness.idFactory, capturePolls: 0 },
+    ),
+    /not both/,
+  );
+  assert.equal(harness.writes(), 0);
+});
+
+test('scalar trigger.inputs values are sent as strings, matching creation and read-back', async () => {
+  const harness = buildHarness({
+    triggerInstances: [{
+      id: 'trig-daily',
+      sysId: 'trig-daily',
+      name: 'Daily',
+      type: 'daily',
+      triggerType: 'Scheduled',
+      triggerDefinitionId: 'dddddddddddddddddddddddddddddddd',
+      metadata: '{}',
+      inputs: [input('priority', '1'), input('run_on_extended', 'true')],
+    }],
+  });
+  const originalRequest = harness.sdk.request.bind(harness.sdk);
+  harness.sdk.request = async (url, opts = {}) => {
+    const response = await originalRequest(url, opts);
+    if (url.includes('/api/now/graphql') && opts.body) {
+      const { query } = JSON.parse(opts.body);
+      if (query.includes('triggerInstances: {update:')) {
+        const trigger = harness.state.triggerInstances[0];
+        const values = new Map([
+          ['priority', '3'],
+          ['run_on_extended', 'false'],
+        ]);
+        trigger.inputs = trigger.inputs.map(field => input(field.name, values.get(field.name) ?? field.value.value));
+      }
+    }
+    return response;
+  };
+
+  const result = await updateFlowFromManifest(
+    harness.sdk,
+    'https://example.service-now.com',
+    FLOW_ID,
+    { trigger: { inputs: { priority: 3, run_on_extended: false } } },
+    { idFactory: harness.idFactory, capturePolls: 0 },
+  );
+
+  assert.equal(result.flow.id, FLOW_ID);
+  assert.match(harness.patch(), /value: "3"/);
+  assert.match(harness.patch(), /value: "false"/);
+  assert.equal(result.processflow.triggerInstances[0].inputs.find(field => field.name === 'priority').value.value, '3');
+});
+
+test('export unwraps display-value envelopes for variable order, mandatory, read-only and identity', () => {
+  const envelope = value => ({ display_value: value, value });
+  const exported = exportFlowToManifest({
+    flow: { sysID: FLOW_ID, name: 'Harness Flow', type: 'flow' },
+    payload: {},
+    flowVariables: [{
+      name: envelope('var__m_sys_hub_flow_variable_7fcb9d9c33c117502c4a04cb9d5c7bb9'),
+      element: envelope('flagged'),
+      label: envelope('Flagged'),
+      internal_type: envelope('True/False'),
+      order: envelope('2'),
+      mandatory: envelope('true'),
+      read_only: envelope('true'),
+      attributes: envelope('element_mapping_provider=com.glide.flow_design.action.data.FlowDesignVariableMapper,uiType=boolean,uiTypeLabel=True/False,uiUniqueId=8c1c6fde-5d40-4299-aecd-8b7d44cd988b'),
+    }],
+  });
+
+  assert.deepEqual(exported.manifest.flowVariables, [{
+    name: 'flagged',
+    label: 'Flagged',
+    type: 'boolean',
+    type_label: 'True/False',
+    order: 2,
+    mandatory: true,
+    readonly: true,
+    uiUniqueIdentifier: '8c1c6fde-5d40-4299-aecd-8b7d44cd988b',
+  }]);
+});
+
+test('inspectFlow requests the provider fields the variable export consumes', async () => {
+  const sdk = new SDKClient('https://example.service-now.com', {});
+  let variableFields = '';
+  sdk.request = async () => { throw new Error('no processflow'); };
+  sdk.list = async (table, params) => {
+    if (table === 'sys_hub_flow') return [{ sys_id: FLOW_ID, name: 'Harness Flow', active: 'false', type: 'flow' }];
+    if (table === 'sys_hub_flow_variable') {
+      variableFields = params.get('sysparm_fields');
+      return [{
+        sys_id: 'var-1',
+        name: { display_value: 'var__m_sys_hub_flow_variable_7fcb9d9c33c117502c4a04cb9d5c7bb9', value: 'var__m_sys_hub_flow_variable_7fcb9d9c33c117502c4a04cb9d5c7bb9' },
+        element: { display_value: 'counter', value: 'counter' },
+        label: { display_value: 'Counter', value: 'Counter' },
+        internal_type: { display_value: 'Integer', value: 'Integer' },
+        order: { display_value: '1', value: '1' },
+        mandatory: { display_value: 'true', value: 'true' },
+        read_only: { display_value: 'false', value: 'false' },
+        attributes: { display_value: 'uiType=integer,uiTypeLabel=Integer,uiUniqueId=var-ui-1', value: 'uiType=integer,uiTypeLabel=Integer,uiUniqueId=var-ui-1' },
+      }];
+    }
+    return [];
+  };
+
+  const inspection = await sdk.inspectFlow(FLOW_ID);
+  for (const field of ['mandatory', 'read_only', 'attributes']) assert.match(variableFields, new RegExp(`(^|,)${field}(,|$)`));
+  assert.deepEqual(exportFlowToManifest(inspection).manifest.flowVariables, [{
+    name: 'counter',
+    label: 'Counter',
+    type: 'integer',
+    type_label: 'Integer',
+    order: 1,
+    mandatory: true,
+    uiUniqueIdentifier: 'var-ui-1',
+  }]);
+});
+
+test('mid-flow insertion renumbers nested actions and their parent logic block', async () => {
+  const harness = buildHarness({
+    actionInstances: [
+      { id: 'act-1', order: '9', uiUniqueIdentifier: 'act-1-ui', actionTypeSysId: 'd1c56ec50b30030085c083eb37673a50', inputs: [] },
+      { id: 'act-nested', order: '2➛1', parent: 'logic-2-ui', parentUiId: 'logic-2-ui', uiUniqueIdentifier: 'act-nested-ui', actionTypeSysId: 'd1c56ec50b30030085c083eb37673a50', inputs: [] },
+    ],
+    flowLogicInstances: [{ id: 'logic-2', order: '2', uiUniqueIdentifier: 'logic-2-ui', definitionId: 'e9060aa2c3013010ace8b740ad40dd51', inputs: [] }],
+  });
+  const originalRequest = harness.sdk.request.bind(harness.sdk);
+  harness.sdk.request = async (url, opts = {}) => {
+    const response = await originalRequest(url, opts);
+    if (url.includes('/api/now/graphql') && opts.body) {
+      const { query } = JSON.parse(opts.body);
+      if (query.includes('subflows: {insert:')) {
+        harness.state.flowLogicInstances[0].order = '3';
+        harness.state.actionInstances[0].order = '10';
+        harness.state.actionInstances[1].order = '3➛1';
+        harness.state.subFlowInstances.push({
+          id: 'sf-new',
+          order: '2',
+          uiUniqueIdentifier: 'ui-1',
+          subflowSysId: SUBFLOW_SNAPSHOT_ID,
+          inputs: [{
+            id: SUBFLOW_SCHEMA[0].id,
+            name: 'parent_table',
+            children: [],
+            displayField: '',
+            scriptActive: false,
+            value: 'sc_req_item',
+            parameter: SUBFLOW_SCHEMA[0],
+          }],
+        });
+      }
+    }
+    return response;
+  };
+
+  const result = await updateFlowFromManifest(
+    harness.sdk,
+    'https://example.service-now.com',
+    FLOW_ID,
+    { subflows: [{ subflow: SUBFLOW_ID, order: 2, insert: true, inputs: { parent_table: 'sc_req_item' } }] },
+    { idFactory: harness.idFactory, capturePolls: 0 },
+  );
+
+  const query = harness.patch();
+  assert.match(query, /flowLogics: \{.*update: \[.*uiUniqueIdentifier: "logic-2-ui".*order: "3"/);
+  assert.match(query, /actions: \{.*update: \[.*uiUniqueIdentifier: "act-nested-ui".*order: "3➛1"/);
+  assert.equal(result.processflow.flowLogicInstances.find(logic => logic.uiUniqueIdentifier === 'logic-2-ui').order, '3');
+  assert.equal(result.processflow.actionInstances.find(action => action.uiUniqueIdentifier === 'act-nested-ui').order, '3➛1');
 });

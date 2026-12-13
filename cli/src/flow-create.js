@@ -6,6 +6,7 @@ import { createVerifiedFlowVersion } from './flow-versioning.js';
 import { extractFlowCaptureMeta } from './flow-clone-capture.js';
 import { readFlowTrigger } from './flow-trigger-templates.js';
 import {
+  CONDITION_INPUT_NAMES,
   SUPPORTED_TRIGGER_TYPES,
   TRIGGER_DEFINITION_TABLE,
   buildTriggerInputs,
@@ -1503,6 +1504,15 @@ export function validateFlowUpdateManifest(manifest) {
       if (!manifest.trigger.inputs || typeof manifest.trigger.inputs !== 'object' || Array.isArray(manifest.trigger.inputs)) throw new Error('Flow update trigger inputs must be an object');
       if (Object.keys(manifest.trigger.inputs).length === 0) throw new Error('Flow update trigger inputs must contain at least one declared input');
       if (Object.values(manifest.trigger.inputs).some(v => v !== null && !['string', 'number', 'boolean'].includes(typeof v))) throw new Error('Flow update trigger input values must be scalar (string, number, or boolean)');
+      const conditionKeys = Object.keys(manifest.trigger.inputs).filter(key => CONDITION_INPUT_NAMES.includes(key));
+      if (manifest.trigger.condition !== undefined && conditionKeys.length) {
+        throw new Error(`Specify the trigger condition either as trigger.condition or trigger.inputs.${conditionKeys[0]}, not both`);
+      }
+      if (Object.prototype.hasOwnProperty.call(manifest.trigger.inputs, 'condition')) {
+        const condition = manifest.trigger.inputs.condition;
+        if (typeof condition !== 'string') throw new Error('Flow update trigger.inputs.condition must be a string');
+        if (condition && !SIMPLE_CONDITION_RE.test(condition)) throw new Error('Flow update trigger.inputs.condition uses an unsupported encoded-query condition subset');
+      }
     }
     if (manifest.trigger.table === undefined && manifest.trigger.condition === undefined && manifest.trigger.inputs === undefined) throw new Error('Flow update trigger must specify table, condition and/or inputs');
     if (manifest.trigger.condition && !SIMPLE_CONDITION_RE.test(manifest.trigger.condition)) throw new Error('Flow update trigger condition uses an unsupported encoded-query condition subset');
@@ -1679,7 +1689,10 @@ function updatedTrigger(flow, manifest, descriptor) {
   const conditionInput = conditionInputFor(inputs);
   const requestedNames = new Set();
   const applyValue = (input, value) => {
-    const wrapped = wrappedValue(value);
+    // Creation stringifies every trigger input, and the instance stores the
+    // scalar as a string. Normalize here too, otherwise a boolean or number in
+    // an update is acknowledged but fails the post-write read-back comparison.
+    const wrapped = wrappedValue(value === null ? '' : String(value));
     input.value = wrapped;
     input.displayValue = wrapped;
     requestedNames.add(input.name);
@@ -1698,8 +1711,18 @@ function updatedTrigger(flow, manifest, descriptor) {
   for (const [name, value] of Object.entries(manifest.trigger.inputs || {})) {
     const input = byName.get(name);
     if (!input) throw new Error(`Trigger input "${name}" is not part of the saved trigger; declared inputs: ${[...byName.keys()].join(', ') || '(none)'}`);
-    applyValue(input, value === null ? '' : value);
+    applyValue(input, value);
   }
+  // A condition written through the generic `inputs` map takes the same
+  // instance-derived metadata path as the `condition` shortcut. Without this
+  // the provider re-derives `query_parse` and the read-back sees metadata it
+  // believes an omitted field changed, failing after the mutation.
+  const conditionName = conditionInput?.name;
+  const conditionInputs = manifest.trigger.inputs || {};
+  const conditionChanged = manifest.trigger.condition !== undefined || Object.prototype.hasOwnProperty.call(conditionInputs, conditionName);
+  const conditionValue = manifest.trigger.condition !== undefined
+    ? manifest.trigger.condition
+    : (Object.prototype.hasOwnProperty.call(conditionInputs, conditionName) ? conditionInputs[conditionName] : undefined);
   const id = findId(existing, ['sysId', 'sys_id', 'id', 'triggerId']);
   if (!id) throw new Error('Saved record trigger has no usable identity');
   const changed = inputs.filter(input => requestedNames.has(input.name));
@@ -1712,8 +1735,8 @@ function updatedTrigger(flow, manifest, descriptor) {
     value: input.value,
     displayValue: input.displayValue,
   })) };
-  const conditionName = conditionInput?.name;
-  if (manifest.trigger.condition !== undefined && conditionName === 'condition') {
+  const conditionMetadataDerived = conditionChanged && conditionName === 'condition';
+  if (conditionMetadataDerived) {
     // The instance re-derives predicate metadata from the condition input; see
     // DEFAULT_TRIGGER_METADATA. The read-back check below still proves the
     // derived predicate matches what was asked for.
@@ -1726,6 +1749,8 @@ function updatedTrigger(flow, manifest, descriptor) {
     currentTable: tableInput ? inputRawValue(tableInput) : '',
     changedInputs: [...requestedNames],
     conditionInputName: conditionName,
+    conditionMetadataDerived,
+    conditionValue,
   };
 }
 
@@ -3229,7 +3254,8 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
   const changes = [];
   let triggerUpdate;
   let triggerChangedInputs = [];
-  let triggerConditionInputName = '';
+  let triggerConditionMetadataDerived = false;
+  let triggerConditionValue;
   if (manifest.trigger !== undefined) {
     const currentTrigger = findArray(beforeDefinition, 'triggerInstances')[0];
     const existingTable = inputRawValue(inputList(currentTrigger).find(input => input.name === 'table'));
@@ -3244,7 +3270,8 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
     const triggerPlan = updatedTrigger(beforeDefinition, manifest, descriptor);
     triggerUpdate = triggerPlan.update;
     triggerChangedInputs = triggerPlan.changedInputs;
-    triggerConditionInputName = triggerPlan.conditionInputName || '';
+    triggerConditionMetadataDerived = triggerPlan.conditionMetadataDerived;
+    triggerConditionValue = triggerPlan.conditionValue;
     triggerUpdates.push(triggerUpdate);
     for (const name of triggerChangedInputs) {
       changes.push({ component: 'trigger', input: name, before: inputRawValue(inputList(currentTrigger).find(field => field.name === name)), after: inputRawValue(triggerUpdate.inputs.find(field => field.name === name)) });
@@ -3742,8 +3769,8 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
           const afterInput = readbackInputs.find(input => input.name === requested.name);
           if (!afterInput || inputRawValue(afterInput) !== inputRawValue(requested)) throw new Error(`Flow ${flowId} trigger input ${requested.name} readback did not match the requested value`);
         }
-        if (manifest.trigger.condition !== undefined && triggerConditionInputName === 'condition') {
-          assertPredicateMetadataMatches(readbackTrigger.metadata, manifest.trigger.condition, `Flow ${flowId} trigger`);
+        if (triggerConditionMetadataDerived) {
+          assertPredicateMetadataMatches(readbackTrigger.metadata, triggerConditionValue, `Flow ${flowId} trigger`);
           const beforeMetadata = stripPredicates(parseMaybeJson(beforeTrigger.metadata, {}));
           const afterMetadata = stripPredicates(parseMaybeJson(readbackTrigger.metadata, {}));
           if (JSON.stringify(beforeMetadata) !== JSON.stringify(afterMetadata)) throw new Error(`Flow ${flowId} trigger metadata changed fields omitted by the manifest`);

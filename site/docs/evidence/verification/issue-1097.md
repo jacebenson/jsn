@@ -56,3 +56,52 @@ malformed-variable zero-write refusal, export fallback replay, non-record
 trigger input editing, family-change refusal before any write, mid-flow
 insertion order shifting with identity preservation, preview zero-write, and
 the insertion/other-edit conflict refusal.
+
+## Review-fix live verification (2026-12-13)
+
+Re-ran against `dev506821` under the same lock with the worktree's absolute
+`cli/bin/jsn.js`. Update set: `jsn1102 fix probe 20261213162656`
+(`a029aac74785d350adfb0b02d16d433b`), left in progress (not completed).
+
+Disposable draft flow `jsn1102 record vars 20261213162656`
+(`8129aac74785d350adfb0b02d16d43b9`) carried a `record_create_or_update`
+trigger on `incident` with `condition: state=1` and one `integer` flow variable
+(`counter`, mandatory, read-only). Results:
+
+1. **Condition through `trigger.inputs`** — `flows update` with
+   `{"trigger":{"inputs":{"condition":"state=6"}}}` returned
+   `before state=1 → after state=6` and finished. The update patch sent
+   `metadata: "{}"` on the same instance-derived-predicate path as the
+   `condition` shortcut, and the post-write read-back accepted the derived
+   `query_parse` predicate. No `metadata changed when the condition was
+   omitted` error and no post-write failure.
+2. **Scalar normalization** — `{"trigger":{"inputs":{"run_on_extended":true}}}`
+   returned `before false → after true`; the value is sent as the string
+   `"true"`, matching creation and the stored read-back.
+3. **Variable export fidelity** — `flows export` returned
+   `flowVariables: [{name: counter, label: Counter, type: integer, order: 1,
+   mandatory: true, readonly: true, uiUniqueIdentifier: a2e2a13b-…}]`. The
+   `sys_hub_flow_variable` read requests `mandatory,read_only,attributes` and
+   unwraps the `display_value=all` envelopes for order/flags/identity.
+
+Cleanup: the probe flow was deleted under the same lock; `flows list --query
+nameLIKEjsn1102` returned 0. Two earlier probe runs in this session
+(`jsn1102 fix probe 20261213162524`, `…162558`) were also deleted but their
+update sets remain in progress; no update set was completed.
+
+## Review-fix fixture coverage
+
+Added to `cli/test/flow-variables-trigger-insertion.test.js`:
+
+- condition through `trigger.inputs` resets derived metadata and passes
+  read-back, including the derived `query_parse` predicate;
+- `trigger.condition` plus `trigger.inputs.condition` is refused before any
+  write;
+- boolean/number inputs are sent as strings and match the read-back;
+- display-value envelopes are unwrapped for variable order, mandatory,
+  read-only and `uiUniqueId` identity, with `attributes` supplying
+  `uiType`/`uiTypeLabel`;
+- `inspectFlow` requests `mandatory,read_only,attributes` from
+  `sys_hub_flow_variable`;
+- mid-flow insertion renumbers a nested action and its parent logic block
+  while preserving identities.

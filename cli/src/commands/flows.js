@@ -356,7 +356,7 @@ export function flowsCmd(wrap) {
             })
             .epilogue('Reads the flow definition via ProcessFlow API (read-only) and serializes it into a clean\n'
               + 'JSON manifest compatible with `jsn flows create --data-file` and `jsn flows update --data-file`.\n'
-              + 'Unsupported trigger types, flow logic blocks, or flow variables are reported in `unsupported`\n'
+              + 'Unsupported trigger types or flow logic blocks are reported in `unsupported`\n'
               + 'and `warnings` rather than silently dropped.\n'
               + `Documentation: ${docLink('flows')}`),
           handler: wrap(async (argv, app) => {

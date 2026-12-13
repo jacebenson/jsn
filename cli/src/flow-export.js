@@ -22,9 +22,32 @@ function unwrapString(value) {
   return String(value);
 }
 
+function unwrapBoolean(value) {
+  if (value === true) return true;
+  const raw = unwrapString(value).trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
+}
+
+// `attributes` is a comma-joined `key=value` string on var_dictionary rows.
+// Flow variable rows carry the provider type, display label and identity there
+// instead of in dedicated columns.
+function parseAttributes(value) {
+  const attributes = {};
+  for (const part of unwrapString(value).split(',')) {
+    const separator = part.indexOf('=');
+    if (separator <= 0) continue;
+    const key = part.slice(0, separator).trim();
+    const raw = part.slice(separator + 1).trim();
+    if (key) attributes[key] = raw;
+  }
+  return attributes;
+}
+
 function parseOrder(value) {
   if (Number.isInteger(value) && value > 0) return value;
-  const raw = String(value ?? '').trim();
+  // Table reads use sysparm_display_value=all, so every field is a
+  // {display_value, value} envelope. Read through it before parsing.
+  const raw = unwrapString(value).trim();
   if (!raw) return null;
   const tail = raw.includes('➛') ? raw.split('➛').pop() : raw;
   const parsed = Number.parseInt(tail, 10);
@@ -77,7 +100,7 @@ function mapSubflowIO(items) {
     if (label) entry.label = label;
     const type = unwrapString(item.type || item.internal_type).trim();
     if (type) entry.type = type;
-    if (item.mandatory === true || item.mandatory === 'true') entry.mandatory = true;
+    if (unwrapBoolean(item.mandatory)) entry.mandatory = true;
     const defaultValue = item.defaultValue ?? item.default_value;
     if (defaultValue !== undefined && defaultValue !== null && defaultValue !== '') {
       entry.defaultValue = typeof defaultValue === 'object' ? unwrapString(defaultValue) : defaultValue;
@@ -377,15 +400,16 @@ export function exportFlowToManifest(inspection) {
       if (!name) continue;
       const entry = { name };
       if (label) entry.label = label;
-      const type = unwrapString(variable.type || variable.internal_type || variable.type_label).trim();
+      const attributes = parseAttributes(variable.attributes);
+      const type = unwrapString(variable.type || attributes.uiType || variable.internal_type || variable.type_label).trim();
       if (type) entry.type = type;
-      const typeLabel = unwrapString(variable.type_label).trim();
+      const typeLabel = unwrapString(variable.type_label || attributes.uiTypeLabel).trim();
       if (typeLabel && typeLabel !== type) entry.type_label = typeLabel;
       const order = parseOrder(variable.order);
       if (order !== null) entry.order = order;
-      if (variable.mandatory === true || variable.mandatory === 'true') entry.mandatory = true;
-      if (variable.readonly === true || variable.readonly === 'true') entry.readonly = true;
-      const uiId = unwrapString(variable.uiUniqueIdentifier || variable.ui_unique_identifier).trim();
+      if (unwrapBoolean(variable.mandatory)) entry.mandatory = true;
+      if (unwrapBoolean(variable.readonly ?? variable.read_only)) entry.readonly = true;
+      const uiId = unwrapString(variable.uiUniqueIdentifier || variable.ui_unique_identifier || attributes.uiUniqueId).trim();
       if (uiId) entry.uiUniqueIdentifier = uiId;
       flowVariables.push(entry);
     }
