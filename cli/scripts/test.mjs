@@ -1,10 +1,47 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+
+// Ambient state a developer's shell can carry into the suite. Tests that want one
+// of these set it explicitly, so inheriting one only makes a result depend on the
+// machine it ran on.
+const AMBIENT_PERSONAL = [
+  'SERVICENOW_OAUTH_TOKEN', 'SERVICENOW_OAUTH_CLIENT_ID', 'SERVICENOW_INSTANCE_URL', 'SERVICENOW_FORMAT',
+  'SN_USERNAME', 'SN_PASSWORD', 'JSN_PROFILE', 'JSN_ALWAYS_WARM_SESSION', 'BW_SESSION', 'JSN_BW_BIN',
+  'DOCS_STORAGE_DIR', 'JSN_DOCS_URL', 'JSN_SCHEDULES_MANIFEST_URL',
+];
+
+/**
+ * The environment every suite child gets: task-owned home, config, cache and data
+ * directories, and no inherited credential, session or instance.
+ *
+ * Isolation belongs here, once, rather than in each fixture: a test that no longer
+ * overrides HOME/XDG still cannot read the developer's profiles. A test that wants
+ * ambient behavior (an injected HOME, a broken config, a credential) passes its own
+ * `base`, exactly as the environment-variable suites already do.
+ */
+export function suiteEnv({ base = process.env, home, tmp = os.tmpdir(), overrides = {} } = {}) {
+  const env = { ...base };
+  for (const name of AMBIENT_PERSONAL) delete env[name];
+  const isolatedHome = home ?? path.join(tmp, 'home');
+  return {
+    ...env,
+    HOME: isolatedHome,
+    // Windows resolves os.homedir() from USERPROFILE, not HOME.
+    USERPROFILE: isolatedHome,
+    XDG_CONFIG_HOME: path.join(isolatedHome, '.config'),
+    XDG_CACHE_HOME: path.join(isolatedHome, '.cache'),
+    JSN_DATA_HOME: path.join(isolatedHome, '.jsn'),
+    // A test that deliberately exercises an injected home, config or credential
+    // overrides the defaults here rather than re-creating them.
+    ...overrides,
+  };
+}
+
 function collect(directory) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const filename = path.join(directory, entry.name);
@@ -12,22 +49,42 @@ function collect(directory) {
     return entry.isFile() && entry.name.endsWith('.test.js') ? [filename] : [];
   });
 }
-// macOS puts os.tmpdir() under the /var symlink, which the path guards refuse, so tests get its
-// real path. Node ignores TMPDIR on Windows.
-const realTmp = process.platform === 'win32' ? {} : { TMPDIR: fs.realpathSync(os.tmpdir()) };
-// Keep fixture local data separate from the developer's personal data.
-const dataHome = fs.mkdtempSync(path.join(realTmp.TMPDIR ?? os.tmpdir(), 'jsn-suite-data-'));
-try {
-  const result = spawnSync(process.execPath, [
-    '--experimental-test-module-mocks', '--test', `--test-concurrency=${Math.max(4, os.availableParallelism())}`,
-    ...process.argv.slice(2), ...collect(path.join(root, 'test')).sort(),
-    // Login now preflights credential storage. The suite runs on machines with
-    // no unlocked keyring and in CI with none at all, so it declares the
-    // documented plaintext opt-in once here; storage-specific suites override
-    // this with their own injected stores and isolated environments.
-  ], { cwd: root, stdio: 'inherit', env: { ...process.env, ...realTmp, JSN_DATA_HOME: path.join(dataHome, '.jsn'), JSN_NO_SESSION_CACHE: '1', JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE: '1' } });
-  if (result.error) throw result.error;
-  process.exitCode = result.status ?? 1;
-} finally {
-  fs.rmSync(dataHome, { recursive: true, force: true });
+
+function main() {
+  // macOS puts os.tmpdir() under the /var symlink, which the path guards refuse, so tests get its
+  // real path. Node ignores TMPDIR on Windows.
+  const realTmp = process.platform === 'win32' ? {} : { TMPDIR: fs.realpathSync(os.tmpdir()) };
+  // One task-owned directory holds the suite's home, config, cache and data, so no
+  // child can reach the developer's own. Removed when the run ends.
+  const taskRoot = fs.mkdtempSync(path.join(realTmp.TMPDIR ?? os.tmpdir(), 'jsn-suite-'));
+  const home = path.join(taskRoot, 'home');
+  for (const directory of [home, path.join(home, '.config'), path.join(home, '.cache')]) {
+    fs.mkdirSync(directory, { recursive: true });
+  }
+  try {
+    const result = spawnSync(process.execPath, [
+      '--experimental-test-module-mocks', '--test', `--test-concurrency=${Math.max(4, os.availableParallelism())}`,
+      ...process.argv.slice(2), ...collect(path.join(root, 'test')).sort(),
+      // Login now preflights credential storage. The suite runs on machines with
+      // no unlocked keyring and in CI with none at all, so it declares the
+      // documented plaintext opt-in once here; storage-specific suites override
+      // this with their own injected stores and isolated environments.
+    ], {
+      cwd: root,
+      stdio: 'inherit',
+      env: {
+        ...suiteEnv({ home }),
+        ...realTmp,
+        // The suite owns its credential store; a real keyring must never be reached.
+        JSN_NO_SESSION_CACHE: '1',
+        JSN_ALLOW_PLAINTEXT_CREDENTIAL_STORAGE: '1',
+      },
+    });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    fs.rmSync(taskRoot, { recursive: true, force: true });
+  }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
