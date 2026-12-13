@@ -110,8 +110,10 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
   const scopeValidation = opts.scopeValidation || false;
   // A family's own payload keys (tables create's `columns` array) are consumed
   // by its create hook and are not columns, so the field-name check skips them.
+  // Only create consumes them: an update sends the same key to the Table API,
+  // where it is an unknown column and must be warned about or refused.
   const payloadFields = opts.payloadFields || [];
-  const checkPayloadFields = (app, data, action) => checkWriteFields(app, table, data, { action, ownedFields: payloadFields });
+  const checkPayloadFields = (app, data, action) => checkWriteFields(app, table, data, { action, ownedFields: action === 'create' ? payloadFields : [] });
   const writeWarnings = (record, data) => {
     const warnings = [...(opts.writeWarnings?.(record) || []), ...writeZoneWarnings(data)];
     return warnings.length ? { meta: { warnings } } : {};

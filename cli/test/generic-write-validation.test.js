@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { buildDevCmd } from '../src/commands/_generic.js';
 import { buildTicketCommands } from '../src/commands/_ticket.js';
 import { ticketsCmd } from '../src/commands/tickets.js';
+import { groupsCmd } from '../src/commands/groups.js';
+import { usersCmd } from '../src/commands/users.js';
 import { tableCreateHooks } from '../src/table-create.js';
 import { findHandler } from './support/command-test-helpers.js';
 import { makeApp } from './support/app-test-helpers.js';
@@ -15,10 +17,11 @@ const TABLE = 'u_widget';
 // Tables the fake knows, by name: the columns each has. readTableMetadata reads
 // sys_db_object ancestry then one sys_dictionary request per hierarchy, so the
 // fake answers both from this map and reports a matching total.
-function fakeSdk({ columns = {}, rows = {}, writes = [], metadataDenied = false } = {}) {
+function fakeSdk({ columns = {}, rows = {}, writes = [], metadataDenied = false, count = 0 } = {}) {
   const dict = table => (columns[table] ?? ['name']).map((element, index) => ({ sys_id: String(index + 1).repeat(32), name: table, element, internal_type: 'string', reference: '' }));
   const sdk = {
     writes,
+    counts: [],
     listStrict: async (table, params, options = {}) => {
       let result;
       const query = String(params.get('sysparm_query') ?? '');
@@ -42,7 +45,7 @@ function fakeSdk({ columns = {}, rows = {}, writes = [], metadataDenied = false 
     create: async (table, body) => { writes.push(['create', table, body]); return { sys_id: 'f'.repeat(32), ...body }; },
     update: async (table, id, body) => { writes.push(['update', table, id, body]); return { sys_id: id, ...body }; },
     delete: async (table, id) => { writes.push(['delete', table, id]); },
-    aggregateCount: async () => 0,
+    aggregateCount: async (table, query) => { sdk.counts.push({ table, query }); return count; },
   };
   return sdk;
 }
@@ -206,5 +209,104 @@ describe('ticket families run the same field check', () => {
     const handler = findHandler(ticketsCmd(fn => fn), 'update');
     await assert.rejects(handler({ number: 'TKT001', field: ['u_bogus=1'] }, app), /is a column on task/);
     assert.deepEqual(sdk.writes, []);
+  });
+});
+
+describe('bulk updates validate the --set payload before count, preview or mutation', () => {
+  const rows = () => ({ [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo', u_bogus: '1' }] });
+
+  it('refuses an empty --set without counting or writing', async () => {
+    const { recordsCmd } = await import('../src/commands/records.js');
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: rows(), count: 1 });
+    const app = makeApp({ sdk });
+    const handler = findHandler(recordsCmd(fn => fn), 'bulk');
+    await assert.rejects(handler({ table: TABLE, query: 'name=demo', set: '{}', execute: true, force: true, limit: 200 }, app), /no fields to write/i);
+    assert.deepEqual(sdk.counts, []);
+    assert.deepEqual(sdk.writes, []);
+    assert.equal(app.outputCalls.length, 0);
+  });
+
+  it('refuses an all-unknown --set without counting or writing', async () => {
+    const { recordsCmd } = await import('../src/commands/records.js');
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: rows(), count: 1 });
+    const app = makeApp({ sdk });
+    const handler = findHandler(recordsCmd(fn => fn), 'bulk');
+    await assert.rejects(handler({ table: TABLE, query: 'name=demo', set: '{"u_bogus":1}', execute: true, force: true, limit: 200 }, app), /is a column on u_widget/);
+    assert.deepEqual(sdk.counts, []);
+    assert.deepEqual(sdk.writes, []);
+  });
+
+  it('warns about an unknown key beside a known one and sends both, dropping neither silently', async () => {
+    const { recordsCmd } = await import('../src/commands/records.js');
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: rows(), count: 1 });
+    const app = makeApp({ sdk });
+    const handler = findHandler(recordsCmd(fn => fn), 'bulk');
+    const stderr = await withStderr(() => handler({ table: TABLE, query: 'name=demo', set: '{"name":"renamed","u_bogus":1}', execute: true, force: true, limit: 200 }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.deepEqual(sdk.writes[0][3], { name: 'renamed', u_bogus: 1 });
+    assert.match(stderr, /"u_bogus" is not a column on u_widget/);
+    // The fake does not apply writes, so the read-back is unverified and the
+    // handler signals exit 1; that is not the behaviour under test here.
+    process.exitCode = 0;
+  });
+});
+
+describe('a tables update does not skip its columns key as if create consumed it', () => {
+  const tablesCommand = () => buildDevCmd('tables', 'sys_db_object', [], ['name'], fn => fn, {
+    identifierField: 'name', ...tableCreateHooks,
+  });
+
+  it('refuses an update whose only key is the create-only columns array', async () => {
+    const sdk = fakeSdk({ columns: { sys_db_object: ['name', 'label', 'super_class'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(tablesCommand(), 'update');
+    await assert.rejects(handler({ identifier: 'demo_table', data: JSON.stringify({ columns: [{ name: 'u_a' }] }) }, app), /is a column on sys_db_object/);
+    assert.deepEqual(sdk.writes, []);
+  });
+
+  it('warns about columns beside a real key and still writes, without dropping either', async () => {
+    const sdk = fakeSdk({ columns: { sys_db_object: ['name', 'label', 'super_class'] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(tablesCommand(), 'update');
+    const stderr = await withStderr(() => handler({ identifier: 'demo_table', data: JSON.stringify({ label: 'Renamed', columns: [{ name: 'u_a' }] }) }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.deepEqual(sdk.writes[0][3], { label: 'Renamed', columns: [{ name: 'u_a' }] });
+    assert.match(stderr, /"columns" is not a column on sys_db_object/);
+  });
+});
+
+describe('other arbitrary-payload update commands share the field check', () => {
+  it('groups update refuses an all-unknown payload and writes nothing', async () => {
+    const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] }, rows: { sys_user_group: [{ sys_id: 'a'.repeat(32), name: 'demo-group' }] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(groupsCmd(fn => fn), 'update');
+    await assert.rejects(handler({ identifier: 'demo-group', field: ['u_bogus=1'] }, app), /is a column on sys_user_group/);
+    assert.deepEqual(sdk.writes, []);
+  });
+
+  it('groups update warns and writes when one key is a column', async () => {
+    const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] }, rows: { sys_user_group: [{ sys_id: 'a'.repeat(32), name: 'demo-group' }] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(groupsCmd(fn => fn), 'update');
+    const stderr = await withStderr(() => handler({ identifier: 'demo-group', field: ['description=updated', 'u_bogus=1'] }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.match(stderr, /"u_bogus" is not a column on sys_user_group/);
+  });
+
+  it('users update refuses an all-unknown payload and writes nothing', async () => {
+    const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] }, rows: { sys_user: [{ sys_id: 'a'.repeat(32), user_name: 'demo.user' }] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(usersCmd(fn => fn), 'update');
+    await assert.rejects(handler({ identifier: 'demo.user', field: ['u_bogus=1'] }, app), /is a column on sys_user/);
+    assert.deepEqual(sdk.writes, []);
+  });
+
+  it('users update warns and writes when one key is a column', async () => {
+    const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] }, rows: { sys_user: [{ sys_id: 'a'.repeat(32), user_name: 'demo.user' }] } });
+    const app = makeApp({ sdk });
+    const handler = findHandler(usersCmd(fn => fn), 'update');
+    const stderr = await withStderr(() => handler({ identifier: 'demo.user', field: ['email=demo@example.com', 'u_bogus=1'] }, app));
+    assert.equal(sdk.writes.length, 1);
+    assert.match(stderr, /"u_bogus" is not a column on sys_user/);
   });
 });

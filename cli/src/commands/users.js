@@ -5,6 +5,7 @@ import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
 import { basicAuthReport, formatBasicAuthReport } from '../basic-auth-report.js';
+import { checkWriteFields } from '../field-check.js';
 import { errUsage } from '../errors.js';
 
 export function usersCmd(wrap) {
@@ -184,6 +185,9 @@ export function usersCmd(wrap) {
             const id = argv.identifier;
             const recordData = buildRecordPayload(argv);
             const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', fieldOption: null, resource: 'User', partial: false });
+            // Validate the arbitrary payload before writing: an all-unknown
+            // update would otherwise be a silently verified no-op.
+            await checkWriteFields(app, 'sys_user', recordData, { action: 'update' });
             const updated = await app.sdk.update('sys_user', sysID, recordData);
             reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID });
             app.ok(updated, {

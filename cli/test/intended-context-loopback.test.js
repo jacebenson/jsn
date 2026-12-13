@@ -43,6 +43,7 @@ test('real CLI verifies intended customization context and never writes on refus
     }
     if (table === 'sys_dictionary') {
       const rows = [{ name: 'sys_script', element: 'active', internal_type: 'boolean', reference: '' },
+        { name: 'sys_script', element: 'name', internal_type: 'string', reference: '' },
         { name: 'sys_metadata', element: 'sys_id', internal_type: 'string', reference: '' }];
       res.setHeader('X-Total-Count', String(rows.length)); return send(rows);
     }

@@ -873,6 +873,9 @@ export function recordsCmd(wrap) {
             // Validate the complete original filter before confirmation, count or any write.
             await assertWriteQuery(app, { table: argv.table, query: argv.query, refresh: argv['refresh-metadata'] });
             const set = buildRecordPayload({ ...argv, data: argv.set }, { data: '--set' });
+            // Validate the payload before the count, the preview or any write: an
+            // all-unknown set would otherwise report a count and a verified no-op.
+            await checkWriteFields(app, argv.table, set, { action: 'update', refresh: argv['refresh-metadata'] });
             // No default, so a typed --dry-run wins over --execute and --no-dry-run implies --execute.
             const dryRun = argv['dry-run'] ?? !argv.execute;
             if (!dryRun && (!Number.isSafeInteger(argv.limit) || argv.limit < 1)) throw errUsage('--limit must be a positive safe integer.');
