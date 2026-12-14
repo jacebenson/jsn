@@ -234,6 +234,16 @@ export function validatePackageTarget(project, { allowTombstones = false } = {})
     }
   }
 
+  // A query-scoped cleanup is an instruction the package installer does not
+  // apply either. Shipping the package without it would keep a child the source
+  // removed, which is the silent loss #1098 is about; the update-set backend is
+  // the path that carries it.
+  for (const cleanup of project?.cleanups ?? []) {
+    errors.push(`${cleanup.file}: the package backend cannot carry the query-scoped cleanup `
+      + `for ${cleanup.table} ("${cleanup.query}"). `
+      + 'Use the update-set backend (jsn app build --backend update-set) to ship delete_multiple cleanup');
+  }
+
   return errors;
 }
 

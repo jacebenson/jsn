@@ -1,5 +1,6 @@
 import { errUsage } from '../errors.js';
 import { resolveRecord, unwrapSysId, isSysId } from '../resolve-record.js';
+import { positionalMatch } from '../identifier-field.js';
 import { readTableAudit } from '../table-audit.js';
 import { timeClause } from '../time-window.js';
 
@@ -42,7 +43,7 @@ export async function recordHistory(sdk, { table, identifier, identifierField, f
   let record = null;
   let missing = null;
   try {
-    record = await resolveRecord(sdk, { table, identifier, identifierField, fields: ['sys_class_name', 'sys_update_name'], resource: 'Record', partial: !bySysId });
+    record = await resolveRecord(sdk, { table, identifier, ...await positionalMatch(sdk, { table, identifier, identifierField }), fields: ['sys_class_name', 'sys_update_name'], resource: 'Record', partial: !bySysId });
   } catch (error) {
     if (!bySysId || error.code !== 'not_found') throw error;
     missing = error;

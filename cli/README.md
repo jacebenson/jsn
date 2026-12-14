@@ -290,7 +290,7 @@ version and the live record. A record created on the instance has no base
 version, so revert it to one of its own versions with `--version`.
 
 ```sh
-jsn records history incident INC0010001 --identifier-field number
+jsn records history incident INC0010001
 jsn records history incident <sys_id> --field assigned_to --since 2026-11-01
 jsn records history incident <sys_id> --get data.changes.0.user
 ```

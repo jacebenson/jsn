@@ -176,6 +176,9 @@ const formatColumns = columns => columns.map(item => `  ${item.name.padEnd(24)} 
 
 // Hooks for the generic `tables create`: the same -f/--data payload, plus columns and a parent.
 export const tableCreateHooks = {
+  // `columns` is this family's own payload key: planTableCreate expands it into
+  // sys_dictionary rows and never inserts it on sys_db_object.
+  payloadFields: ['columns'],
   createOptions: y => y
     .option('column', { type: 'string', array: true, describe: 'Column as name:type[:label]; repeatable. References and choices go in a columns array in --data' })
     .option('extends', { type: 'string', describe: 'Parent table name, written as super_class' })

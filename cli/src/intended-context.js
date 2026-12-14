@@ -1,6 +1,7 @@
 // Intent comes from the task, never from the current provider preferences.
 import { assertSafeExactMatch, getStringField } from './helpers.js';
 import { errUsageHint } from './errors.js';
+import { levenshtein } from './query-parse.js';
 import { readEffectiveApplication, readEffectiveUpdateSet } from './context.js';
 
 export const CONTEXT_HINT = 'Supply --expect-scope and --expect-update-set from the task. Select context explicitly with scopes set / updatesets set, then retry. --force never overrides missing or mismatched intent.';
@@ -38,16 +39,38 @@ export function sendRead(read) {
 }
 
 const raw = (record, key) => record?.[key]?.value ?? record?.[key];
+// Failure path only: one bounded read of scope values, nearest by edit distance to the value or the name.
+// An instance can hold more scopes than the page, so Global, which always exists, is always ranked.
+async function nearestScope(sdk, identifier) {
+  try {
+    const wanted = identifier.toLowerCase();
+    const rows = [{ scope: 'global', name: 'Global' }, ...await sdk.list('sys_scope', new URLSearchParams({
+      sysparm_query: 'ORDERBYscope', sysparm_fields: 'scope,name', sysparm_limit: '1000', sysparm_display_value: 'false' }))];
+    const [best] = rows.map(row => [raw(row, 'scope'), Math.min(...['scope', 'name'].map(key => levenshtein(wanted, String(raw(row, key) || '').toLowerCase())))])
+      .filter(([scope]) => scope).sort((a, b) => a[1] - b[1]);
+    return best && best[1] <= Math.max(2, Math.floor(wanted.length / 3)) ? best[0] : '';
+  } catch { return ''; }
+}
+
 export async function exactContextRecord(sdk, table, field, identifier, onMissing) {
   if (typeof identifier !== 'string' || !identifier.trim()) throw contextFailure(`Missing intended ${table} identifier.`);
   assertSafeExactMatch(identifier);
-  const byId = /^[a-f0-9]{32}$/i.test(identifier) || identifier === 'global';
+  // The canonical Global record's sys_id is the literal 'global'. Matched by value it can tie with
+  // a custom application that also reports scope=global, so any casing of Global is read by sys_id.
+  const isGlobal = table === 'sys_scope' ? identifier.toLowerCase() === 'global' : identifier === 'global';
+  const byId = /^[a-f0-9]{32}$/i.test(identifier) || isGlobal;
   const records = await sdk.list(table, new URLSearchParams({
-    sysparm_query: `${byId ? 'sys_id' : field}=${identifier}${!byId && table === 'sys_scope' ? `^ORname=${identifier}` : ''}`,
+    sysparm_query: `${byId ? 'sys_id' : field}=${isGlobal ? 'global' : identifier}${!byId && table === 'sys_scope' ? `^ORname=${identifier}` : ''}`,
     sysparm_limit: '2', sysparm_display_value: 'all',
   }));
   if (!records.length && onMissing) throw onMissing();
-  if (records.length !== 1 || !raw(records[0], 'sys_id')) throw contextFailure(`Intended ${table} is missing, unreadable or ambiguous.`);
+  if (!records.length && table === 'sys_scope') {
+    const near = await nearestScope(sdk, identifier);
+    throw contextFailure(`"${identifier}" matches no readable scope on this instance${near ? `; did you mean "${near}"?` : '.'}`, `Pass the scope value or name from jsn scopes list. ${CONTEXT_HINT}`);
+  }
+  if (!records.length) throw contextFailure(`No readable ${table} matches "${identifier}" on this instance.`);
+  if (records.length > 1) throw contextFailure(`"${identifier}" matches more than one ${table}: ${records.map(row => `${raw(row, 'sys_id')} (${getStringField(row, 'name') || 'unnamed'})`).join(', ')}. Pass the sys_id instead.`);
+  if (!raw(records[0], 'sys_id')) throw contextFailure(`Intended ${table} "${identifier}" came back without a sys_id, so it is unreadable.`);
   return records[0];
 }
 

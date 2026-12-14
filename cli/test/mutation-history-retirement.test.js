@@ -55,13 +55,13 @@ test('real CLI mutations preserve output without creating or touching retired hi
     assert.match(unconfirmed.stdout + unconfirmed.stderr, /confirm|force/i);
     assertNoHistory();
     env.FIXTURE_FAIL = '1';
-    const failed = run(['records', 'create', '--table', 'u_custom', '--data', '{}', '--instance', 'https://fixture.example.test', '--json']);
+    const failed = run(['records', 'create', '--table', 'u_custom', '--data', '{"name":"fixture"}', '--instance', 'https://fixture.example.test', '--json']);
     assert.notEqual(failed.status, 0);
     assert.equal(JSON.parse(failed.stdout).ok, false);
     assertNoHistory();
     delete env.FIXTURE_FAIL;
     delete env.JSN_DATA_HOME;
-    const defaultHome = run(['records', 'create', '--table', 'u_custom', '--data', '{}', '--instance', 'https://fixture.example.test', '--json']);
+    const defaultHome = run(['records', 'create', '--table', 'u_custom', '--data', '{"name":"fixture"}', '--instance', 'https://fixture.example.test', '--json']);
     assert.equal(defaultHome.status, 0, defaultHome.stderr + defaultHome.stdout);
     assertNoHistory();
     env.JSN_DATA_HOME = directory;
@@ -69,7 +69,7 @@ test('real CLI mutations preserve output without creating or touching retired hi
     const retained = path.join(directory, 'history.db');
     fs.writeFileSync(retained, 'opaque retained user data');
     const before = fs.statSync(retained);
-    const successful = run(['records', 'create', '--table', 'u_custom', '--data', '{}', '--instance', 'https://fixture.example.test', '--json']);
+    const successful = run(['records', 'create', '--table', 'u_custom', '--data', '{"name":"fixture"}', '--instance', 'https://fixture.example.test', '--json']);
     assert.equal(successful.status, 0, successful.stderr + successful.stdout);
     for (const args of [['history'], ['history', 'list'], ['history', 'prune']]) {
       const retired = run([...args, '--json']);

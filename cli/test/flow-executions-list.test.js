@@ -28,7 +28,7 @@ function contexts(now) {
   ];
 }
 
-async function cliFixture() {
+async function cliFixture({ rows = contexts, instanceDate } = {}) {
   const calls = [];
   // One clock for the served rows and the expected values, so a second ticking over between them cannot fail the test.
   const now = Date.now();
@@ -37,7 +37,9 @@ async function cliFixture() {
     const table = url.pathname.split('/').pop();
     calls.push({ method: req.method, table, query: url.searchParams.get('sysparm_query'), display: url.searchParams.get('sysparm_display_value') });
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ result: table === 'sys_flow_context' ? contexts(now) : [] }));
+    // Node stamps its own Date unless told otherwise; a fixture instance can run on another clock or send none.
+    if (instanceDate) { res.sendDate = false; const date = instanceDate(); if (date) res.setHeader('Date', date); }
+    res.end(JSON.stringify({ result: table === 'sys_flow_context' ? rows(now) : [] }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -106,6 +108,36 @@ test('real CLI lists start times in raw UTC, works out ages from them, and reads
     const summary = JSON.parse((await f.run(['flows', 'executions', '--summary', '--json'])).stdout);
     assert.deepEqual(summary.data.summary.by_flow['Synthetic Done'].duration_seconds, { count: 1, min: 11.198, max: 11.198, average: 11.198 });
     assert.ok(f.calls.filter(call => call.table === 'sys_flow_context').every(call => call.method === 'GET'));
+  } finally {
+    await f.close();
+  }
+});
+
+test('real CLI measures every execution age, failed and finished ones included, against the instance clock and says so', async () => {
+  // The instance's clock is weeks away from this machine's, so an age measured locally cannot pass.
+  let instanceDate = () => new Date('2026-11-29T03:00:00Z').toUTCString();
+  const rows = () => [
+    { sys_id: field(id(1)), name: field('Synthetic Failed'), state: field('ERROR', 'Error'), started: field('2026-11-29 01:30:00', '2026-11-28 17:30:00'), ended: field('2026-11-29 01:30:05'), sys_created_on: field('2026-11-29 01:29:58') },
+    { sys_id: field(id(2)), name: field('Synthetic Waiting'), state: field('WAITING', 'Waiting'), started: field(''), sys_created_on: field('2026-11-29 02:00:00', '2026-11-28 18:00:00') },
+    { sys_id: field(id(3)), name: field('Synthetic Running'), state: field('IN_PROGRESS', 'In Progress'), started: field('2026-11-29 02:59:00'), sys_created_on: field('2026-11-29 02:58:59') },
+    { sys_id: field(id(4)), name: field('Synthetic Done'), state: field('COMPLETE', 'Complete'), started: field('2026-11-29 00:00:00'), ended: field('2026-11-29 00:00:11'), sys_created_on: field('2026-11-28 23:59:59') },
+  ];
+  const f = await cliFixture({ rows, instanceDate: () => instanceDate?.() });
+  try {
+    const envelope = JSON.parse((await f.run(['flows', 'executions', '--since', '3h', '--json'])).stdout);
+    assert.equal(envelope.data.context.as_of, '2026-11-29 03:00:00');
+    assert.equal(envelope.data.context.clock, 'instance');
+    const ages = envelope.data.executions.map(row => [row.flow, row.age_seconds, row.waiting_age_seconds, row.execution_age_seconds]);
+    assert.deepEqual(ages, [
+      ['Synthetic Failed', 5400, null, null],
+      ['Synthetic Waiting', 3600, 3600, null],
+      ['Synthetic Running', 60, null, 60],
+      ['Synthetic Done', 10800, null, null],
+    ]);
+    // An instance that sends no Date header leaves the ages on this machine's clock, and the terminal says which clock it used.
+    instanceDate = null;
+    assert.match((await f.run(['flows', 'executions', '--styled'])).stdout, /^4 flow execution\(s\); ages measured to \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC on this machine's clock \(the instance sent no time\)\n/);
+    assert.deepEqual(f.calls.filter(call => call.table === 'sys_flow_context').map(call => call.method), ['GET', 'GET'], 'reading the clock adds no call and writes nothing');
   } finally {
     await f.close();
   }

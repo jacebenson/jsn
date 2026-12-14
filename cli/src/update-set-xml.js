@@ -56,6 +56,9 @@ export function inspectUpdateSetXML(xml) {
     if (update.sys_class_name && update.sys_class_name !== 'sys_update_xml') throw errUsage('Invalid update XML class');
     seen.add(update.sys_id.toLowerCase());
     // Payload XML stays inert; parse it solely to describe the affected table.
+    // A cleanup instruction (`delete_multiple`) may precede the member's primary
+    // record so it runs before that record's nested child inserts; it is an
+    // instruction, not the payload's primary table, so it never sets `table`.
     const payload = new SaxesParser(); let table = '', depth = 0, primary = '';
     payload.on('doctype', () => { throw errUsage('DOCTYPE is not allowed in update payloads'); });
     payload.on('opentag', tag => {
@@ -63,13 +66,13 @@ export function inspectUpdateSetXML(xml) {
       if (depth === 1 && tag.name !== 'record_update') throw errUsage('Expected a record_update payload');
       if (depth === 1) table = tag.attributes.table || '';
       if (depth === 2) {
-        if (!primary) {
+        const action = tag.attributes.action || 'platform_default';
+        if (!primary && action !== 'delete_multiple') {
           primary = tag.name;
           if (table && table !== primary) throw errUsage('Payload table does not match its primary record');
           table = primary;
           if (tag.attributes.action && tag.attributes.action !== update.action) throw errUsage('Payload action does not match the update member action');
         }
-        const action = tag.attributes.action || 'platform_default';
         if (!['INSERT_OR_UPDATE', 'INSERT', 'UPDATE', 'DELETE', 'delete_multiple', 'platform_default'].includes(action)) throw errUsage('Unsupported payload record action');
         const key = `${tag.name}:${action}`;
         const operation = payloadOperations.get(key) || { table: tag.name, action, count: 0 };

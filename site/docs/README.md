@@ -10,6 +10,7 @@ feature references named by `site/data/showcase-data.json` on their feature page
   [safety and mutations](guides/safety.md), [security and IT approval](guides/security.md),
   [output](guides/output.md)
 - [Agent usage](guides/agents.md), [CLI guide](guides/cli-guide.md)
+- [SDK and JSN development](guides/sdk-development.md)
 - [Workflow preferences](guides/preferences.md)
 - [Flows](guides/flows.md), [records](guides/records.md),
   [update sets](guides/updatesets.md), [MID Server](guides/midservers.md),

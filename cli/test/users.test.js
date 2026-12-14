@@ -109,7 +109,10 @@ describe('Users command', () => {
         delete: async (...args) => { calls.push(['delete', ...args]); },
       } });
       await handler(name)({ app, identifier: 'todelete', ...(name === 'update' ? { data: '{"active":false}' } : { force: true }) });
-      assert.deepEqual(calls, [
+      // The update also reads dictionary metadata to check the payload; assert
+      // the mutation destination and body, not that metadata read.
+      const mutationCalls = calls.filter(([operation, table]) => !(operation === 'list' && table === 'sys_db_object'));
+      assert.deepEqual(mutationCalls, [
         ['list', 'sys_user', { sysparm_query: 'user_name=todelete', sysparm_limit: '2', sysparm_display_value: 'all', sysparm_fields: 'sys_id' }],
         name === 'update' ? ['update', 'sys_user', 'abc123', { active: false }] : ['delete', 'sys_user', 'abc123'],
       ]);

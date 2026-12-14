@@ -21,6 +21,15 @@
 // unshippable for update-set projects while package projects could ship one,
 // for no reason the format justifies.
 //
+// Query-scoped cleanups (#1098) are written the way the platform writes them:
+// a `delete_multiple` element, with its `query` attribute, inside the payload
+// of the record it is anchored to. The platform applies a payload in document
+// order, so the instruction is written before the anchor record and its nested
+// children: if it ran after a nested insert it would delete the rows the same
+// payload just wrote. The anchor's member is also ordered before every other
+// member that ships a row the cleanup's query matches; a member that merely
+// carries the same table under another parent is not a dependency.
+//
 // The app's own row ships only as a project record (`app convert` keeps the
 // one the SDK build writes). A committed sys_app update replaces the whole row:
 // on dev485581 a row carrying only name, scope and version left the app
@@ -33,6 +42,7 @@ import { createHash } from 'node:crypto';
 import { inspectUpdateSetXML } from './update-set-xml.js';
 import { AppError } from './errors.js';
 import { childPlacement, projectInstallRecords } from './app-install-unit.js';
+import { cleanupAnchorTerms } from './app-cleanup.js';
 
 // Element order is part of the output format: a document serializes the same
 // way every time, and a parsed-then-reserialized document is byte-identical.
@@ -105,8 +115,12 @@ export function escapeXmlAttribute(value) {
  * `payload` is escaped once more when it is placed in the envelope: the
  * inspector reads it as text, never as nested envelope elements.
  */
-export function buildRecordPayload(record) {
-  return `<record_update table="${escapeXmlAttribute(record.table)}">${recordPayloadElements(record)}</record_update>`;
+export function buildRecordPayload(record, cleanups = []) {
+  // Instructions first: a record's own payload may nest children of the table
+  // the cleanup clears, and the platform applies the document in order.
+  const instructions = cleanups.map(buildCleanupElement).join('');
+  return `<record_update table="${escapeXmlAttribute(record.table)}">`
+    + `${instructions}${recordPayloadElements(record)}</record_update>`;
 }
 
 /**
@@ -167,6 +181,33 @@ export function buildDeletePayload(tombstone) {
 }
 
 /**
+ * One scoped child cleanup as the platform's own instruction element.
+ *
+ * `<table action="delete_multiple" query="…"/>` is what `now-sdk build` writes
+ * and what a retrieved update set carries; the platform deletes every row the
+ * query matches. The query is already validated as plain, scoped equality by
+ * app-cleanup.js, so there is no operator to widen it here.
+ */
+export function buildCleanupElement(cleanup) {
+  return `<${cleanup.table} action="delete_multiple" `
+    + `query="${escapeXmlAttribute(cleanup.query)}"/>`;
+}
+
+function contentTerms(record) {
+  return [
+    record.table,
+    record.sys_id,
+    Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value)]),
+    Object.entries(record.code ?? {}).map(([name, entry]) => [name, entry.text]),
+    // A child is content too: grouping changes the payload, so a project that
+    // only edits a child must not reuse the set id of the previous build
+    // (`already_loaded` would keep the stale payload). Descendants are part of
+    // a child for the same reason: a Flow action's step holds its own values.
+    ...(record.children?.length ? [record.children.map(contentTerms)] : []),
+  ];
+}
+
+/**
  * A stable fingerprint of everything the set carries.
  *
  * The instance keeps an update set by its sys_id, and `importUpdateSet`
@@ -179,25 +220,144 @@ export function buildDeletePayload(tombstone) {
  * is: adding a delete to a project otherwise rebuilt the same set id, and the
  * target answered "already loaded" with the pre-delete payload.
  */
-export function contentFingerprint(records, tombstones = []) {
-  const canonical = records.map(record => [
-    record.table,
-    record.sys_id,
-    Object.entries(record.fields ?? {}).map(([name, value]) => [name, String(value)]),
-    Object.entries(record.code ?? {}).map(([name, entry]) => [name, entry.text]),
-    // A child is content too: grouping changes the payload, so a project that
-    // only edits a child must not reuse the set id of the previous build
-    // (`already_loaded` would keep the stale payload). Absent children add
-    // nothing, so a project that does not use grouping keeps its previous id.
-    ...(record.children?.length ? [record.children.map(child => [
-      child.table,
-      child.sys_id,
-      Object.entries(child.fields ?? {}).map(([name, value]) => [name, String(value)]),
-      Object.entries(child.code ?? {}).map(([name, entry]) => [name, entry.text]),
-    ])] : []),
-  ]);
+export function contentFingerprint(records, tombstones = [], cleanups = []) {
+  const canonical = records.map(contentTerms);
   const deletes = tombstones.map(tombstone => [tombstone.table, tombstone.sys_id, 'DELETE']);
-  return createHash('sha256').update(JSON.stringify([...canonical, ...deletes])).digest('hex').slice(0, 16);
+  // A changed cleanup is a changed payload: reusing a set id the target already
+  // holds would keep the old instruction (`already_loaded`).
+  const cleanupTerms = cleanups.map(cleanup => [
+    cleanup.table, cleanup.query, cleanup.anchor_table, cleanup.anchor_sys_id, 'delete_multiple',
+  ]);
+  return createHash('sha256')
+    .update(JSON.stringify([...canonical, ...deletes, ...cleanupTerms]))
+    .digest('hex').slice(0, 16);
+}
+
+/** One record identity as a map key: `<table>\u0000<sys_id>`. */
+function recordIdentity(record) {
+  return `${record.table}\u0000${record.sys_id}`;
+}
+
+/**
+ * Every record an install unit carries, mapped to the top-level member that
+ * emits it.
+ *
+ * A cleanup may be anchored to a nested record (a Flow action's step), which is
+ * not a member of its own: the instruction has to ride in the member that
+ * installs it. `found` is every record the project emits, so an anchor that is
+ * not installed at all is still refused.
+ */
+function indexInstallUnits(records) {
+  const owner = new Map();
+  const found = new Map();
+  const visit = (record, rootKey) => {
+    const key = recordIdentity(record);
+    const root = rootKey ?? key;
+    found.set(key, record);
+    owner.set(key, root);
+    for (const child of record.children ?? []) visit(child, root);
+  };
+  for (const record of records) visit(record, null);
+  return { owner, found };
+}
+
+/**
+ * True when this member's payload inserts a row of `table` that every
+ * relationship term matches — a row this cleanup's query would delete.
+ *
+ * A row of the same table under another parent carries a different value in
+ * that field (it references its own parent), so it is not part of this
+ * cleanup's scope and needs no ordering edge.
+ */
+function insertsClearedRow(record, table, terms) {
+  if (record.table === table
+    && terms.every(term => String(record.fields?.[term.field] ?? '') === term.value)) return true;
+  return (record.children ?? []).some(child => insertsClearedRow(child, table, terms));
+}
+
+/**
+ * Order live install units so every cleanup instruction precedes every row the
+ * cleanup would delete.
+ *
+ * The platform applies members in document order, and a cleanup deletes by
+ * query: if a row the query matches were inserted first, the cleanup would
+ * remove it. Within the anchor's own payload the writer puts the instruction
+ * first (`buildRecordPayload`), so a member that both anchors a cleanup and
+ * nests rows of the cleared table needs no edge to itself. An anchor nested
+ * inside a member is owned by that member.
+ *
+ * A dependency is not "this member ships the cleared table" — two grouped
+ * actions that each own a step cleanup would then wait on each other for no
+ * reason. It is "this member ships a row the query actually matches", decided
+ * by the anchor's declared reference fields and its own values: the scopes of
+ * two anchors are disjoint, so a row under one never matches the other's
+ * query.
+ *
+ * The order is a stable topological sort — records without a constraint keep
+ * their project order — and a constraint cycle is a writer defect, never
+ * guessed around.
+ *
+ * @returns {{records: object[], cleanupsByOwner: Map<string, object[]>}}
+ */
+function orderForCleanups(records, cleanups, grouping = null) {
+  const { owner, found } = indexInstallUnits(records);
+  const predecessors = new Map(records.map(record => [recordIdentity(record), new Set()]));
+  const cleanupsByOwner = new Map();
+  for (const cleanup of cleanups) {
+    const anchorKey = `${cleanup.anchor_table}\u0000${cleanup.anchor_sys_id}`;
+    if (!found.has(anchorKey)) {
+      throw new AppError('writer_error',
+        `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `
+        + 'which is not a live record in the project',
+        'This is a jsn defect, not a project problem. Nothing was written.');
+    }
+    if (cleanup.anchor_table === cleanup.table) {
+      throw new AppError('writer_error',
+        `cleanup for ${cleanup.table} is anchored to the same table, so it would clear its own record`,
+        'This is a jsn defect; the project reader refuses this shape. Nothing was written.');
+    }
+    // Which rows this query clears, in the anchor's own terms. Unknown here
+    // means the reader's declared-relationship check was bypassed, so refuse
+    // rather than guess an order that could delete a row this build ships.
+    const terms = cleanupAnchorTerms(found.get(anchorKey), cleanup.table, grouping);
+    if (!terms) {
+      throw new AppError('writer_error',
+        `cleanup for ${cleanup.table} names anchor ${cleanup.anchor_table}/${cleanup.anchor_sys_id}, `
+        + 'but the pair declares no reference field to scope the query',
+        'This is a jsn defect, not a project problem. Nothing was written.');
+    }
+    const ownerKey = owner.get(anchorKey);
+    const owned = cleanupsByOwner.get(ownerKey) ?? [];
+    owned.push(cleanup);
+    cleanupsByOwner.set(ownerKey, owned);
+    for (const record of records) {
+      const targetKey = recordIdentity(record);
+      // The instruction runs before this payload's own inserts.
+      if (targetKey === ownerKey) continue;
+      if (!insertsClearedRow(record, cleanup.table, terms)) continue;
+      predecessors.get(targetKey).add(ownerKey);
+    }
+  }
+  const remaining = new Set(records.map(recordIdentity));
+  const ordered = [];
+  while (remaining.size) {
+    let picked = null;
+    for (const record of records) {
+      const key = recordIdentity(record);
+      if (!remaining.has(key)
+        || ![...predecessors.get(key)].every(parent => !remaining.has(parent))) continue;
+      picked = record;
+      break;
+    }
+    if (!picked) {
+      throw new AppError('writer_error',
+        'cleanup anchors form a cycle, so no safe member order exists',
+        'This is a jsn defect, not a project problem. Nothing was written.');
+    }
+    remaining.delete(recordIdentity(picked));
+    ordered.push(picked);
+  }
+  return { records: ordered, cleanupsByOwner };
 }
 
 function uniqueSysId(seed, used) {
@@ -253,12 +413,13 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   const name = project.app.name;
   const application = applicationReference(project.app);
   const tombstones = Array.isArray(project.tombstones) ? project.tombstones : [];
+  const cleanups = Array.isArray(project.cleanups) ? project.cleanups : [];
   // Content-scoped identity: a changed build gets a new set, an identical one
   // keeps its id and stays idempotent on re-import. Tombstones are part of it:
   // a project that gained a delete must not reuse a set id the target already
   // holds, or the import answers "already loaded" and the delete never lands.
   const installRecords = projectInstallRecords(project);
-  const fingerprint = contentFingerprint(installRecords, tombstones);
+  const fingerprint = contentFingerprint(installRecords, tombstones, cleanups);
   const setSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'retrieved', fingerprint);
   const remoteSysId = derivedSysId('jsn-app-set', project.app.scope, name, 'source', fingerprint);
   const used = new Set([setSysId]);
@@ -302,7 +463,7 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
   };
 
   const choiceSetMembers = [];
-  for (const record of projectInstallRecords(project)) {
+  for (const record of installRecords) {
     if (record.table !== 'sys_dictionary') continue;
     const choices = (record.children ?? []).filter(c => c.table === 'sys_choice');
     if (!choices.length) continue;
@@ -345,12 +506,15 @@ export function buildUpdateSetDocument(project, { now = new Date() } = {}) {
     });
   }
 
-  // Live records first, deletes last: an importer applies members in document
-  // order, so a delete written before an insert/update of the same identity
-  // would be undone, and a delete of a row a live record references must run
-  // after that record exists.
+  // A cleanup rides in the payload of the install unit that carries its anchor,
+  // and that unit is ordered before every other member holding a row the
+  // cleanup's query matches. Instructions are emitted before the unit's own
+  // records so a nested child insert cannot be deleted by a cleanup in the same
+  // payload.
+  const { records: orderedRecords, cleanupsByOwner } = orderForCleanups(installRecords, cleanups, project.grouping);
   const members = [
-    ...projectInstallRecords(project).map(record => memberOf(record, 'INSERT_OR_UPDATE', buildRecordPayload(record))),
+    ...orderedRecords.map(record => memberOf(record, 'INSERT_OR_UPDATE',
+      buildRecordPayload(record, cleanupsByOwner.get(recordIdentity(record)) ?? []))),
     ...choiceSetMembers,
     ...tombstones.map(tombstone => memberOf(tombstone, 'DELETE', buildDeletePayload(tombstone))),
   ];

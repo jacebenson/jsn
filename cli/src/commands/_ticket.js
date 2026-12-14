@@ -10,6 +10,7 @@ import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
 import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
+import { checkWriteFields } from '../field-check.js';
 import { article, plural, listExample } from '../profile-command-definitions.js';
 
 const priorityHelp = 'Priority such as 1, from the instance\'s priority lookup; writes impact and urgency';
@@ -196,6 +197,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
               throw new Error('short_description is required (use --description, -f short_description=..., or --data)');
             }
             const lookup = opts.priorityLookup && argv.priority !== undefined ? await applyPriority(app.sdk, argv.priority, recordData) : null;
+            await checkWriteFields(app, table, recordData, { action: 'create' });
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
             const sysId = getStringField(record, 'sys_id');
@@ -228,6 +230,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             if (opts.priorityLookup) checkPriorityInput(recordData, table, priority);
             const current = await resolveRecord(app.sdk, { table, identifier: number, identifierField: argv.identifierField, matchField: opts.identifierField || 'number', resource: displayName, fields: priority === undefined ? ['sys_id'] : ['sys_id', 'impact', 'urgency'], partial: false });
             const lookup = priority !== undefined ? await applyPriority(app.sdk, priority, recordData, current) : null;
+            await checkWriteFields(app, table, recordData, { action: 'update' });
             const updated = await updateRecord(app.sdk, { table, record: current, data: recordData });
             invalidateAfterMutation(app, table);
             const sysId = unwrapSysId(current);

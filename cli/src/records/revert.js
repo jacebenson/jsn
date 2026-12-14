@@ -1,5 +1,6 @@
 import { errUsage } from '../errors.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { positionalMatch } from '../identifier-field.js';
 import { diffPayloads, formatChanges, malformed, parsePayload, raw, read } from './versions.js';
 
 const VERSION = 'sys_update_version';
@@ -33,7 +34,7 @@ async function readRows(sdk, table, ids, fields) {
 export async function planRevert(sdk, { table, identifier, identifierField, version: asked } = {}) {
   if (asked !== undefined && !ID.test(String(asked)) && !NUMBER.test(String(asked))) throw errUsage('--version must be a version number as jsn records versions lists it (1 is the newest, up to 200) or the 32-character sys_id of a sys_update_version row.');
   if (table === 'sys_choice') throw errUsage('A choice is saved as part of its field\'s choice list, so revert the list instead: jsn records revert sys_choice_set <sys_id>, where the list\'s name and element match the choice\'s.');
-  const record = await resolveRecord(sdk, { table, identifier, identifierField, fields: ['sys_update_name', 'sys_class_name'], resource: 'Record', partial: false });
+  const record = await resolveRecord(sdk, { table, identifier, ...await positionalMatch(sdk, { table, identifier, identifierField }), fields: ['sys_update_name', 'sys_class_name'], resource: 'Record', partial: false });
   const sysId = unwrapSysId(record);
   if (!ID.test(sysId)) throw malformed('The matched record has no readable sys_id; check field ACLs before retrying.');
   // Read back from the record's own class: a parent table does not return a child class's columns.

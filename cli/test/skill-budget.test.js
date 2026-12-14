@@ -45,6 +45,37 @@ test('the skill gives the round trip for a large field', () => {
   assert.match(line, /records update [^\n]*-f <name>=@<file>/);
 });
 
+test('the skill routes Fluent compilation to the Now SDK and keeps JSN operational', () => {
+  const text = read();
+  assert.match(text, /Now SDK \(Fluent\)/,
+    'the skill must name the Now SDK as the Fluent compiler');
+  assert.match(text, /now-sdk build/, 'the skill must leave compilation to now-sdk build');
+  assert.match(text, /jsn app convert/, 'the skill must route SDK build output through jsn app convert');
+  assert.match(text, /jsn updatesets import/, 'the skill must promote a converted project through update sets');
+  assert.doesNotMatch(text, /jsn (?:compiles|replaces) (?:the )?(?:Fluent|Now SDK)/i,
+    'the skill must not claim JSN replaces the Fluent compiler');
+});
+
+test('the skill checks release and scoped/global documentation before writing an API', () => {
+  const text = read();
+  assert.match(text, /jsn docs releases/);
+  assert.match(text, /jsn docs [^\n]*--release/s);
+  assert.match(text, /scoped (?:or|and) global/i);
+  assert.match(text, /(?:missing|no) documentation[^\n]*(?:uncertainty|stop)/i,
+    'missing documentation must stop the agent rather than invite an invented method');
+});
+
+test('the skill defers update-set completion to an explicit human request', () => {
+  const text = read();
+  assert.match(text, /(?:complete|completing)[^\n]*(?:only when|explicitly asks)/i);
+  assert.doesNotMatch(text, /complete the update set with notes when finished/i,
+    'completion must not be presented as an automatic end to development');
+});
+
+test('the skill links the worked SDK and JSN development example', () => {
+  assert.match(read(), /https:\/\/jsn\.jace\.pro\/docs\/sdk-development\//);
+});
+
 test('the skill keeps one rule per line, with no repeated bullet', () => {
   const bullets = read().split('\n').filter(line => line.startsWith('- '));
   const seen = new Map();

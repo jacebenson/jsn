@@ -183,6 +183,29 @@ describe('Skill hermesSkillDir', () => {
 });
 
 describe('Packaged skill lifecycle', () => {
+  it('installs the updated skill into every supported target', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-skill-targets-'));
+    const env = { ...process.env, HOME: directory, USERPROFILE: directory,
+      XDG_CONFIG_HOME: path.join(directory, '.config'), JSN_DATA_HOME: directory,
+      JSN_HERMES_BASE_DIR: path.join(directory, '.hermes'),
+      JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', JSN_NO_HEADER: '1' };
+    try {
+      const result = spawnSync(process.execPath, ['bin/jsn.js', 'skill', 'install', '--target', 'all', '--json'],
+        { cwd: new URL('..', import.meta.url), env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      const installed = JSON.parse(result.stdout).data.installed;
+      const bundled = fs.readFileSync(new URL('../skills/servicenow/SKILL.md', import.meta.url), 'utf8');
+      assert.equal(Object.keys(installed).length, 9, 'every supported target must receive a copy');
+      for (const [target, file] of Object.entries(installed)) {
+        assert.equal(fs.readFileSync(file, 'utf8'), bundled, `${target} received stale skill content`);
+        assert.match(fs.readFileSync(file, 'utf8'), /Now SDK \(Fluent\)/, `${target} is missing SDK routing`);
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('detects same-version edits immediately and replaces all recorded copies offline', async () => {
     const { spawnSync } = await import('node:child_process');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-skill-lifecycle-'));

@@ -6,7 +6,10 @@
 //
 // The check is advisory and runs only on complete metadata. A denied or
 // partial dictionary read must never turn a legitimate write into a refusal,
-// so an unreadable table produces no opinion rather than a warning.
+// so an unreadable table produces no opinion rather than a warning. Payload
+// shape is different: an empty object or a key that cannot be a field name is
+// wrong without asking the instance anything, so it is refused at every
+// ingress before the metadata read.
 //
 // The same read refuses one write outright: a conditions field given its
 // display text. jsn's default output shows contract_sla.start_condition as
@@ -42,10 +45,12 @@ const DISPLAY_CONDITION = /^\s*[A-Z][a-z][\w.]*\s|\s\.(?:and|or)\.\s/;
  * conditions fields given display text. Returns empty lists whenever the answer
  * cannot be established: no fields, no SDK, or a table that is not visible.
  * Unknown fields also need complete metadata; a conditions field read is proof enough.
+ * sys_ fields are checked like any other column: sys_class_name is real on task
+ * and sys_bogus is not, and the payload decides whether a write happens.
  */
 export async function checkFields(sdk, table, data, { refresh = false, cache, identity = {} } = {}) {
   const none = { unknown: [], displayConditions: [] };
-  const fields = Object.keys(data || {}).filter(name => name !== 'sys_id' && !name.startsWith('sys_') && FIELD_NAME.test(name));
+  const fields = Object.keys(data || {}).filter(name => name !== 'sys_id' && FIELD_NAME.test(name));
   if (!fields.length || !table || typeof sdk?.list !== 'function') return none;
   const metaCache = cache || createQueryMetadataCache({ identity });
   try {
@@ -72,13 +77,63 @@ export function unknownFieldWarning(table, { field, suggestions }) {
   return `field "${field}" is not a column on ${table}${hint}; the instance drops it without error and the rest of the write still applies`;
 }
 
+function raiseDisplayConditions(table, displayConditions) {
+  const names = displayConditions.map(field => `"${field}"`).join(', ');
+  throw errUsageHint(`${table} ${names} ${displayConditions.length > 1 ? 'are conditions fields' : 'is a conditions field'} and the value is its display text; ServiceNow would store that text as the condition, which matches nothing. Nothing was written.`,
+    `Send the encoded query (field=value^field2=value). Read the current one with: jsn records show --table ${table} <sys_id> --display-values raw --columns ${displayConditions.join(',')}`);
+}
+
 /** Print the advisory for every field the table does not have; refuse a condition's display text before any write. */
 export async function writeUnknownFieldWarnings(app, table, data, { refresh = false } = {}) {
   const { unknown, displayConditions } = await checkFields(app?.sdk, table, data, { refresh, identity: metadataIdentity(app) });
-  if (displayConditions.length) {
-    const names = displayConditions.map(field => `"${field}"`).join(', ');
-    throw errUsageHint(`${table} ${names} ${displayConditions.length > 1 ? 'are conditions fields' : 'is a conditions field'} and the value is its display text; ServiceNow would store that text as the condition, which matches nothing. Nothing was written.`,
-      `Send the encoded query (field=value^field2=value). Read the current one with: jsn records show --table ${table} <sys_id> --display-values raw --columns ${displayConditions.join(',')}`);
+  if (displayConditions.length) raiseDisplayConditions(table, displayConditions);
+  for (const entry of unknown) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
+  return unknown;
+}
+
+// Payload shape needs no instance read: an empty write and a key that cannot
+// name a column are wrong on their face. Refusing them here covers every
+// ingress that shares this check, including `--data '{}'` and keys like
+// "bad-field" that the field-name filter would otherwise drop unexamined.
+function checkPayloadShape(table, data, action) {
+  const names = Object.keys(data || {});
+  const invalid = names.filter(name => !FIELD_NAME.test(name));
+  if (invalid.length) {
+    const shown = invalid.map(name => `"${name}"`).join(', ');
+    throw errUsageHint(`${shown} ${invalid.length > 1 ? 'are' : 'is'} not a legal field name on ${table}: a column name starts with a letter and holds only letters, digits and underscores. Nothing was written.`,
+      `List the table's columns with: jsn columns list --table ${table}`);
+  }
+  if (!names.length) {
+    const effect = action === 'create' ? 'the write would create an empty record' : 'the update would change nothing';
+    throw errUsageHint(`The payload has no fields to write on ${table}, so ${effect}. Nothing was written.`,
+      `List the table's columns with: jsn columns list --table ${table}`);
+  }
+}
+
+/**
+ * The field-name check every generic write runs before it sends anything.
+ *
+ * Unknown fields are advisory while at least one supplied field is a column:
+ * the instance drops only the unknown ones. A payload with no column at all is
+ * refused outright — the Table API would still accept it, leaving an empty
+ * record on create and a needless revision on update — and the advisory is not
+ * printed for a refused write, so it cannot claim the rest of it applies.
+ * `ownedFields` names the payload keys a family's own create hook consumes
+ * (tables create takes a `columns` array), which are not columns and must not
+ * be counted.
+ */
+export async function checkWriteFields(app, table, data, { action = 'write', refresh = false, ownedFields = [] } = {}) {
+  checkPayloadShape(table, data, action);
+  const owned = new Set(ownedFields);
+  const checked = owned.size ? Object.fromEntries(Object.entries(data || {}).filter(([field]) => !owned.has(field))) : data;
+  const { unknown, displayConditions } = await checkFields(app?.sdk, table, checked, { refresh, identity: metadataIdentity(app) });
+  if (displayConditions.length) raiseDisplayConditions(table, displayConditions);
+  const supplied = Object.keys(checked || {}).filter(field => field !== 'sys_id');
+  if (unknown.length && supplied.length && supplied.every(field => unknown.some(entry => entry.field === field))) {
+    const names = supplied.map(field => `"${field}"`).join(', ');
+    const effect = action === 'create' ? 'the write would create an empty record' : 'the update would change nothing';
+    throw errUsageHint(`None of the supplied fields (${names}) is a column on ${table}, so ${effect}. Nothing was written.`,
+      `List the table's columns with: jsn columns list --table ${table}`);
   }
   for (const entry of unknown) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
   return unknown;
