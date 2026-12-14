@@ -1061,7 +1061,9 @@ export class SDKClient {
       const varsQuery = new URLSearchParams();
       varsQuery.set('sysparm_display_value', 'all');
       varsQuery.set('sysparm_query', `model=${flowSysID}^ORDERBYorder`);
-      varsQuery.set('sysparm_fields', 'sys_id,name,label,type,order');
+      // var_dictionary rows carry the replayable type, display label and
+      // identity in `attributes`; `mandatory`/`read_only` are real columns.
+      varsQuery.set('sysparm_fields', 'sys_id,name,element,label,internal_type,order,mandatory,read_only,attributes');
       varsQuery.set('sysparm_limit', '200');
       const records = await this.list('sys_hub_flow_variable', varsQuery);
       if (records) inspection.flowVariables = records;

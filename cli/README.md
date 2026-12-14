@@ -277,11 +277,13 @@ records tracked by update sets have them.
 
 ```sh
 jsn records revert sys_script_include MyUtil --identifier-field name
+jsn records revert sys_script_include <sys_id> --version 2
 jsn records revert sys_script_include <sys_id> --version <sys_update_version sys_id>
 ```
 
 `records revert` puts a record back to its base system version (the newest
-upgrade or Store app version), or with `--version` to any earlier version. It
+upgrade or Store app version), or with `--version` to any earlier version, given
+by its number in `records versions` (1 is the newest) or its sys_id. It
 runs the platform's Revert to this version in a background script after a
 confirmation that names the fields it changes, then reads back the new current
 version and the live record. A record created on the instance has no base

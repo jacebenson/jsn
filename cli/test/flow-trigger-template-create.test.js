@@ -39,6 +39,7 @@ const TEMPLATE_TRIGGER_VALUES = [
 function fixtureServer({ published = true } = {}) {
   const requests = [];
   let savedTrigger = null;
+  let savedVariables = [];
   let versionCreated = false;
 
   const server = http.createServer(async (req, res) => {
@@ -86,6 +87,9 @@ function fixtureServer({ published = true } = {}) {
         },
       };
     } else if (url.pathname === '/api/now/graphql' && req.method === 'POST') {
+      if (bodyText.includes('flowVariables: {insert:')) {
+        savedVariables = [{ name: 'counter', label: 'Counter', type: 'integer', order: 1 }];
+      }
       savedTrigger = {
         id: CREATED_TRIGGER_ID,
         sysId: CREATED_TRIGGER_ID,
@@ -124,6 +128,7 @@ function fixtureServer({ published = true } = {}) {
             actionInstances: [],
             flowLogicInstances: [],
             subFlowInstances: [],
+            flowVariables: savedVariables,
             stages: {},
             labelCacheAsJsonString: '[]',
           },
@@ -277,4 +282,42 @@ test('flows create with trigger template is refused on a read-only profile with 
   assert.match(result.stdout + result.stderr, /read-only|read_only/i);
   const writes = requests.filter(r => r.method !== 'GET');
   assert.equal(writes.length, 0, 'expected zero write requests');
+});
+
+test('flows create writes flow variables in the creation patch and verifies read-back', async () => {
+  const { result, requests } = await runFlowsCreate({
+    name: 'Variable Flow',
+    scope: 'global',
+    trigger: { template: 'Active Incident Created' },
+    actions: [],
+    flowVariables: [
+      { name: 'counter', label: 'Counter', type: 'integer', order: 1 },
+    ],
+  });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const envelope = JSON.parse(result.stdout);
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.data.flow.id, CREATED_FLOW_ID);
+
+  const gqlCall = requests.find(r => r.pathname === '/api/now/graphql' && r.method === 'POST');
+  assert.ok(gqlCall, 'expected GraphQL flow patch request');
+  const gqlBody = JSON.parse(gqlCall.body);
+  assert.match(gqlBody.query, /flowVariables: \{insert: \[/);
+  assert.match(gqlBody.query, /name: "counter"/);
+  assert.match(gqlBody.query, /type: "integer"/);
+  assert.match(gqlBody.query, /flowVariables \{ inserts \{ sysId uiUniqueIdentifier \} \}/);
+});
+
+test('flows create refuses a malformed flow variable before any write', async () => {
+  const { result, requests } = await runFlowsCreate({
+    name: 'Bad Variable Flow',
+    scope: 'global',
+    trigger: { template: 'Active Incident Created' },
+    actions: [],
+    flowVariables: [{ label: 'Counter', type: 'integer', unknownField: true }],
+  });
+  assert.notEqual(result.code, 0);
+  assert.match(result.stdout + result.stderr, /unsupported|requires a non-empty name/i);
+  const writes = requests.filter(r => r.method !== 'GET' && r.pathname !== '/angular.do');
+  assert.equal(writes.length, 0, `expected zero write requests, got ${writes.map(w => `${w.method} ${w.pathname}`).join(', ')}`);
 });

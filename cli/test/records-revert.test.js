@@ -78,7 +78,7 @@ function fixture({ versions = VERSIONS(), output = 'JSN_REVERT:true', after, upd
 }
 
 test('revert refuses a malformed --version before any request', async () => {
-  for (const version of ['12', `${id(11)}0`, "x'); gs.print('y", '']) {
+  for (const version of ['0', '201', '1.5', '-1', '02', `${id(11)}0`, "x'); gs.print('y", '']) {
     const f = fixture();
     await assert.rejects(f.run({ version }), /--version must be/);
     assert.deepEqual(f.reads, []);
@@ -224,6 +224,43 @@ test('revert to an explicit earlier version uses that version', async () => {
   assert.equal(f.data.base, false);
   assert.equal(f.data.to_version, id(12));
   assert.equal(f.data.to_source.created_on, '2026-11-12 10:00:00');
+});
+
+test('revert --version takes the number records versions lists, newest first, and reverts to that version\'s sys_id', async () => {
+  const f = fixture({ after: (rows, live) => ({ rows: [version(14, 'current', 'sys_update_set', 'var custom = 1;', { reverted_from: id(12) }), ...rows.map(row => row.state === 'current' ? { ...row, state: 'previous' } : row)], live: { ...live, active: 'true', script: 'var custom = 1;' } }) });
+  await f.run({ version: '2' });
+  const versionReads = f.reads.filter(r => r.table === 'sys_update_version');
+  assert.deepEqual([versionReads[1].sysparm_query, versionReads[1].sysparm_limit, versionReads[1].sysparm_display_value],
+    [`name=${KEY}^ORDERBYDESCsys_recorded_at^ORDERBYDESCsys_id`, '2', 'false']);
+  assert.equal(versionReads[2].sysparm_query, `sys_id=${id(12)}`);
+  assert.match(f.scripts[0].script, new RegExp(`revert\\('${id(12)}'\\)`));
+  assert.equal(f.data.to_version, id(12));
+});
+
+test('revert --version by number names the version in the confirmation and reruns by sys_id', async () => {
+  const previous = process.env.JSN_NO_PROMPTS;
+  process.env.JSN_NO_PROMPTS = '1';
+  try {
+    const f = fixture();
+    await assert.rejects(f.run({ force: false, version: '2' }), (error) => {
+      assert.match(error.message, new RegExp(`to version 2 \\[${id(12)}\\]`));
+      assert.match(error.hint, new RegExp(`--version ${id(12)} --force`));
+      return true;
+    });
+    const base = fixture();
+    await assert.rejects(base.run({ force: false, version: '3' }), new RegExp(`to its base system version 3 \\[${id(11)}\\]`));
+    assert.deepEqual([...f.scripts, ...base.scripts], []);
+  } finally {
+    if (previous === undefined) delete process.env.JSN_NO_PROMPTS; else process.env.JSN_NO_PROMPTS = previous;
+  }
+});
+
+test('revert --version by number refuses a number past the last version, and the current version, with no script', async () => {
+  const past = fixture();
+  await assert.rejects(past.run({ version: '4' }), /Version 4 does not exist; sys_script_include_\w+ has 3 version\(s\)/);
+  const current = fixture();
+  await assert.rejects(current.run({ version: '1' }), /is the current version/);
+  assert.deepEqual([...past.scripts, ...current.scripts], []);
 });
 
 test('revert reports an unknown or refused outcome from the script, never success', async () => {

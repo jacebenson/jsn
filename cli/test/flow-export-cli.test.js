@@ -260,7 +260,7 @@ test('jsn flows export serializes a subflow with inputs, outputs, and Assign Sub
   assert.doesNotThrow(() => validateFlowManifest(manifest));
 });
 
-test('jsn flows export labels unsupported triggers, logic blocks, and flow variables honestly', async () => {
+test('jsn flows export labels unsupported triggers and logic blocks, and exports flow variables replayably', async () => {
   const flowRecord = {
     sys_id: UNSUPPORTED_FLOW_ID,
     name: 'Complex Legacy Flow',
@@ -305,11 +305,12 @@ test('jsn flows export labels unsupported triggers, logic blocks, and flow varia
 
   const envelope = JSON.parse(result.stdout);
   assert.equal(envelope.ok, true);
-  const { unsupported, warnings } = envelope.data;
+  const { unsupported, warnings, manifest } = envelope.data;
   assert.ok(unsupported.some(u => u.kind === 'trigger' && u.type === 'custom_unsupported_trigger'), JSON.stringify(unsupported));
   assert.ok(unsupported.some(u => u.kind === 'logic' && u.order === 1 && /Call a Workflow/i.test(u.name)), JSON.stringify(unsupported));
-  assert.ok(unsupported.some(u => u.kind === 'flow_variables'), JSON.stringify(unsupported));
-  assert.ok(warnings.length >= 3, JSON.stringify(warnings));
+  assert.equal(unsupported.some(u => u.kind === 'flow_variables'), false, JSON.stringify(unsupported));
+  assert.deepEqual(manifest.flowVariables, [{ name: 'counter', label: 'Counter', type: 'integer' }]);
+  assert.ok(warnings.length >= 2, JSON.stringify(warnings));
 });
 
 test('jsn flows export fails cleanly when flow is not found', async () => {
