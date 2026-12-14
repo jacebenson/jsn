@@ -26,7 +26,7 @@ COPY --from=indexer /app/cli/src /app/cli/src
 COPY site/ ./
 # Docs are copied for source-link validation, not publication: only the
 # guides/features allowlists in config and MarkdownGuide can render a route,
-# so maintainer and evidence Markdown stay non-public and the negative tests
+# so maintainer Markdown stays non-public and the negative tests
 # assert their URLs still 404.
 COPY --from=assets /app/site/public ./public
 COPY --from=assets /app/site/config/features.json ./config/features.json

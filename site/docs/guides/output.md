@@ -126,8 +126,6 @@ explicit nondefault read-only profile, JSON, extraction and human output, and
 proves generic get still performs a single table read without metadata requests.
 No ServiceNow instance calls are required.
 
-Connected-PDI terminal counts and scope limits: `docs/verification/317-metadata.md`.
-
 ## Related-list counts and lazy navigation
 
 Specialized record `show` commands can opt into supplementary related-list
