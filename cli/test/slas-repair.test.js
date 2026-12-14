@@ -24,7 +24,7 @@ const MATCHES = { 'priority=1': true };
 // One instance: tasks, definitions, task SLAs and the properties, as the Table API and the background script
 // each see them. The platform's SLARepair is a stand-in that rebuilds a task's SLAs from the definitions whose
 // start condition matches; every call the scripts make is recorded.
-function instance({ tasks = TASKS, properties = { 'com.snc.sla.repair.enabled': 'true' }, scriptProperties, repairAttaches = true, repairs = true, output } = {}) {
+function instance({ tasks = TASKS, properties = { 'com.snc.sla.repair.enabled': 'true' }, scriptProperties, repairAttaches = true, repairs = true, throwsAfterDelete = false, output } = {}) {
   let next = 100;
   const taskSlas = [{ sys_id: id(next++), task: HAS, sla: P1, stage: 'in_progress', active: 'true' }];
   const calls = [], scriptCalls = [], records = new WeakMap();
@@ -42,6 +42,7 @@ function instance({ tasks = TASKS, properties = { 'com.snc.sla.repair.enabled': 
       scriptCalls.push(['repairBySysId', sysId, table]);
       if (!repairs) return;
       for (let i = taskSlas.length - 1; i >= 0; i--) if (taskSlas[i].task === sysId) taskSlas.splice(i, 1);
+      if (throwsAfterDelete) throw new Error('Repair stopped part way');
       if (repairAttaches) for (const d of DEFINITIONS) if (MATCHES[d.start]) taskSlas.push({ sys_id: id(next++), task: sysId, sla: d.sys_id, stage: 'in_progress', active: 'true' });
     } };
   }
@@ -143,6 +144,9 @@ test('a repair the instance refused, did not report, or that left an SLA missing
   const idle = await repairSlas(instance({ repairs: false }).sdk, { tasks: ['INC0010001'], yes: true });
   assert.deepEqual([idle.ok, idle.records[0].status], [false, 'unverified'], 'the same task SLA rows after a repair mean it did not rebuild them');
   assert.match(formatSlaRepair(idle), /unverified: the task SLAs are the same rows as before/);
+  const broke = await repairSlas(instance({ throwsAfterDelete: true }).sdk, { tasks: ['INC0010001'], yes: true });
+  assert.deepEqual([broke.ok, broke.writes_performed, broke.records[0].status, broke.records[0].error, broke.records[0].after.length, broke.records[0].removed.map(d => d.name)],
+    [false, true, 'not_repaired', 'Repair stopped part way', 0, ['P1 response']], 'a repair that threw part way is read back and counted as a write');
 });
 
 test('repair is a mutation; the real CLI refuses it on a read-only profile with no request, previews and repairs on a write profile', async () => {

@@ -93,7 +93,8 @@ export async function repairSlas(sdk, { tasks: identifiers, yes = false } = {}) 
   for (const [i, r] of records.entries()) {
     const result = results[i];
     const before = r.task_slas;
-    const after = result.repaired ? (await taskSlas(sdk, r.task.sys_id)).records.map(brief) : before;
+    // A repair that threw may have deleted rows before it stopped, so any record it reached is read back.
+    const after = result.found ? (await taskSlas(sdk, r.task.sys_id)).records.map(brief) : before;
     const stillMissing = without(r.missing, defs(after));
     const same = before.length > 0 && before.length === after.length && before.every(t => after.some(a => a.sys_id === t.sys_id));
     const status = !result.repaired ? 'not_repaired' : same ? 'unverified' : stillMissing.length ? 'still_missing' : 'repaired';
@@ -101,7 +102,7 @@ export async function repairSlas(sdk, { tasks: identifiers, yes = false } = {}) 
       added: without(defs(after), defs(before)), removed: without(defs(before), defs(after)), still_missing: stillMissing });
   }
   const repaired = rows.filter(r => r.status === 'repaired').length;
-  return { dry_run: false, writes_performed: results.some(r => r.repaired), execution, records: rows, count: rows.length, repaired, ok: repaired === rows.length };
+  return { dry_run: false, writes_performed: results.some(r => r.found), execution, records: rows, count: rows.length, repaired, ok: repaired === rows.length };
 }
 
 const label = task => `${task.number || task.sys_id} (${task.table}) [${task.sys_id}]`;
