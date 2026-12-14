@@ -20,7 +20,7 @@ jsn flows publish "My Flow"
 jsn flows clone "Source Flow" --name "New Flow"
 ```
 
-`executions` matches the flow name recorded on each run; when names repeat or a flow was renamed, filter on `--query "flow=<flow sys_id>"`. `publish` and `clone` ask first in a terminal. With no terminal, add `--force` once the change is approved, and name the selected scope and update set with `--expect-scope` and `--expect-update-set`.
+`executions` matches the flow name recorded on each run; when names repeat or a flow was renamed, filter on `--query "flow=<flow sys_id>"`. Every run carries `age_seconds` from its start, whatever its state, measured to the instance's clock; `context.as_of` gives that time in UTC, and the list's terminal summary names it. `publish` and `clone` ask first in a terminal. With no terminal, add `--force` once the change is approved, and name the selected scope and update set with `--expect-scope` and `--expect-update-set`.
 
 Use `jsn actions` to inspect Flow Designer actions; `jsn flows show` also inspects subflows.
 

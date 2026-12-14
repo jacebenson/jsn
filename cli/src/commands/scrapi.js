@@ -2,7 +2,7 @@
 //
 // The 'create' subcommand lets you build a full Scripted REST API in one call:
 //   jsn scrapi create \
-//     --name "SL Managed Services" --service-id managed_services --namespace slapi \
+//     --name "SL Managed Services" --service-id managed_services \
 //     --resource create=POST:/create:./create.js \
 //     --resource comment=POST:/comment:./comment.js
 
@@ -149,7 +149,7 @@ export function scrapiCmd(wrap) {
             }, {
               summary: `${records.length} operation(s)${more}`,
               breadcrumbs: [
-                { action: 'create', cmd: 'jsn scrapi create --name "My API" --service-id my-api --namespace myapp --resource get=GET:/items:./script.js', description: 'Create a new REST API' },
+                { action: 'create', cmd: 'jsn scrapi create --name "My API" --service-id my-api --resource get=GET:/items:./script.js', description: 'Create a new REST API' },
                 { action: 'show', cmd: 'jsn scrapi show <name>', description: 'Show operation details' },
               ],
             });
@@ -259,7 +259,7 @@ export function scrapiCmd(wrap) {
             }, {
               summary: `API: ${defName} — ${childOps.length} resource(s)`,
               breadcrumbs: [
-                { action: 'create', cmd: 'jsn scrapi create --name "..." --service-id ... --namespace ... --resource ...', description: 'Create a new API' },
+                { action: 'create', cmd: 'jsn scrapi create --name "..." --service-id ... --resource ...', description: 'Create a new API' },
                 { action: 'list', cmd: 'jsn scrapi list', description: 'Back to all operations' },
               ],
             });
@@ -339,7 +339,7 @@ export function scrapiCmd(wrap) {
           builder: (y) => y
             .option('name', { type: 'string', demandOption: true, describe: 'API name (e.g. "SL Managed Services")' })
             .option('service-id', { type: 'string', demandOption: true, describe: 'Service ID (e.g. "managed_services")' })
-            .option('namespace', { type: 'string', demandOption: true, describe: 'API namespace (e.g. "slapi")' })
+            .option('namespace', { type: 'string', describe: 'API namespace (default: the instance sets it, as the form does: the company code in Global, else the scope)' })
             .option('resource', {
               type: 'string',
               array: true,
@@ -380,10 +380,11 @@ export function scrapiCmd(wrap) {
             }
 
             // 3. Create the API definition (sys_ws_definition)
+            // Left out, the field's default (ScriptedRESTAPINamespaceCreator) sets it from the session's scope.
             const definitionData = {
               name: apiName,
               service_id: serviceId,
-              namespace,
+              ...(namespace ? { namespace } : {}),
               description,
             };
             if (scopeSysId) {
@@ -417,13 +418,21 @@ export function scrapiCmd(wrap) {
             // 5. Report
             const instanceURL = app.getEffectiveInstance();
             const apiURL = `${instanceURL}/sys_ws_definition.do?sys_id=${defSysId}`;
+            const usedNamespace = getStringField(definition, 'namespace') || namespace || null;
+            const baseUri = getStringField(definition, 'base_uri') || null;
+            const scopeName = app.mutationContext?.scope || argv.scope || 'current';
+            const source = scopeName === 'global' ? 'company code of the global scope' : `${scopeName} scope`;
+            const namespaceNote = namespace ? ''
+              : usedNamespace ? `Namespace ${usedNamespace} was set by the instance from the ${source}. `
+                : 'The instance set the namespace; the reply did not show it (find it with jsn scrapi search). ';
 
             app.ok({
               api_definition: {
                 sys_id: defSysId,
                 name: apiName,
                 service_id: serviceId,
-                namespace,
+                namespace: usedNamespace,
+                base_uri: baseUri,
                 link: apiURL,
               },
               operations: operations.map((op, i) => ({
@@ -432,8 +441,8 @@ export function scrapiCmd(wrap) {
                 relative_path: resources[i].relativePath,
               })),
             }, {
-              summary: `Created API "${apiName}" with ${operations.length} operation(s)`,
-              notice: `View API: ${apiURL}`,
+              summary: `Created API "${apiName}" with ${operations.length} operation(s)${usedNamespace ? ` in namespace ${usedNamespace}` : ''}`,
+              notice: `${namespaceNote}View API: ${apiURL}`,
               breadcrumbs: [
                 { action: 'show', cmd: `jsn scrapi list --query "web_service_definition=${defSysId}"`, description: 'List operations for this API' },
                 { action: 'add', cmd: `jsn scrapi add-resource --api "${serviceId}" --name <name>=METHOD:/path:./script.js`, description: 'Add another resource' },
@@ -459,7 +468,7 @@ export function scrapiCmd(wrap) {
       console.log('  jsn scrapi list');
       console.log('  jsn scrapi show my_operation');
       console.log('  jsn scrapi create \\');
-      console.log('    --name "My API" --service-id my-api --namespace myapp \\');
+      console.log('    --name "My API" --service-id my-api \\');
       console.log('    --resource "create=POST:/create:./create.js" \\');
       console.log('    --resource "list=GET:/list:./list.js"');
     },

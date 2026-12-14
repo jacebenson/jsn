@@ -3,7 +3,7 @@ import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQue
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings, writeZoneMeta } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
-import { loadFieldCatalog } from '../why-checks.js';
+import { inferPositionalMatchField } from '../identifier-field.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
 import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
@@ -102,46 +102,6 @@ function getDefaultColumns(table) {
 function confirmMetadataWrite(argv) {
   if (argv.yes) return;
   throw errUsage('--write-mode metadata writes in system context and skips business rules; pass --yes to confirm the write.');
-}
-
-const KNOWN_IDENTIFIER_FIELDS = {
-  incident: 'number',
-  task: 'number',
-  change_request: 'number',
-  change_task: 'number',
-  problem: 'number',
-  sc_request: 'number',
-  sc_req_item: 'number',
-  sc_task: 'number',
-  kb_knowledge: 'number',
-  sn_customerservice_case: 'number',
-  sn_hr_core_case: 'number',
-  dmn_demand: 'number',
-  rm_story: 'number',
-  rm_epic: 'number',
-  sys_user: 'user_name',
-  sys_user_group: 'name',
-  cmdb_ci: 'name',
-  cmdb_ci_server: 'name',
-  sys_script_include: 'name',
-  sys_script: 'name',
-  sys_hub_flow: 'name',
-  sys_properties: 'name',
-  sys_user_role: 'name',
-};
-
-async function inferPositionalMatchField(sdk, table) {
-  if (Object.hasOwn(KNOWN_IDENTIFIER_FIELDS, table)) return KNOWN_IDENTIFIER_FIELDS[table];
-  if (typeof sdk?.listStrict === 'function') {
-    try {
-      const catalog = await loadFieldCatalog(sdk, table);
-      if (catalog.fields.has('number')) return 'number';
-      if (catalog.fields.has('name')) return 'name';
-    } catch {
-      // Non-admin callers may not be able to read sys_dictionary; fall back to sys_id.
-    }
-  }
-  return 'sys_id';
 }
 
 function recordLookup(argv, { allowPositional = false } = {}) {
@@ -1066,8 +1026,8 @@ export function recordsCmd(wrap) {
           }],
           builder: (y) => y
             .positional('table', { describe: 'Table name (e.g. sys_script_include)', type: 'string' })
-            .positional('identifier', { describe: 'Record sys_id, or the value of --identifier-field', type: 'string' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. name' })
+            .positional('identifier', { describe: 'Record sys_id, number or name, or the value of --identifier-field', type: 'string' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default: number or name as the table has them, then sys_id), e.g. name' })
             .option('limit', { type: 'number', default: 20, describe: 'Max versions, and max captured updates, newest first (1-200)' })
             .option('diff', { type: 'number', describe: 'Compare version N (1 = newest) to the current version' })
             .epilogue('Versions come from sys_update_version by the record\'s sys_update_name; current means the version in state current, not the live record.\nExample: jsn records versions sys_script_include MyUtil --identifier-field name --diff 2'),
@@ -1088,8 +1048,8 @@ export function recordsCmd(wrap) {
           }],
           builder: (y) => y
             .positional('table', { describe: 'Table name (e.g. sys_script_include)', type: 'string' })
-            .positional('identifier', { describe: 'Record sys_id, or the value of --identifier-field', type: 'string' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. name' })
+            .positional('identifier', { describe: 'Record sys_id, number or name, or the value of --identifier-field', type: 'string' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default: number or name as the table has them, then sys_id), e.g. name' })
             .option('version', { type: 'string', describe: 'sys_update_version sys_id to revert to (default: the newest base system version)' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
@@ -1124,12 +1084,12 @@ export function recordsCmd(wrap) {
           builder: (y) => y
             .positional('table', { describe: 'Table name (e.g. incident)', type: 'string' })
             .positional('identifier', { describe: 'Record sys_id or number', type: 'string' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. number' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default: number or name as the table has them, then sys_id), e.g. number' })
             .option('comments', { type: 'boolean', describe: 'Only comments' })
             .option('work-notes', { type: 'boolean', describe: 'Only work notes' })
             .option('element', { type: 'string', describe: 'Only this journal element, e.g. approval_history' })
             .option('limit', { type: 'number', default: 20, describe: 'Max entries, newest first (1-200)' })
-            .epilogue('Entries come from sys_journal_field by element_id, so entries the platform stored under another name (incident notes also appear under name=task) are included. Times are UTC as the Table API returns them, not the caller\'s time zone; the record\'s rendered comments/work_notes string cannot be queried.\nExample: jsn records journal incident INC0010001 --identifier-field number --work-notes --limit 5'),
+            .epilogue('Entries come from sys_journal_field by element_id, so entries the platform stored under another name (incident notes also appear under name=task) are included. Times are UTC as the Table API returns them, not the caller\'s time zone; the record\'s rendered comments/work_notes string cannot be queried.\nExample: jsn records journal incident INC0010001 --work-notes --limit 5'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const selected = [argv.comments, argv.workNotes, argv.element].filter(Boolean).length;
@@ -1150,12 +1110,12 @@ export function recordsCmd(wrap) {
           }],
           builder: (y) => y
             .positional('table', { describe: 'Table name (e.g. incident)', type: 'string' })
-            .positional('identifier', { describe: 'Record sys_id, or the value of --identifier-field', type: 'string' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. number' })
+            .positional('identifier', { describe: 'Record sys_id, number or name, or the value of --identifier-field', type: 'string' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default: number or name as the table has them, then sys_id), e.g. number' })
             .option('field', { type: 'string', describe: 'Only changes to this field' })
             .option('since', { type: 'string', describe: 'Only changes since a relative window (30m, 2h, 7d) or UTC date/time (YYYY-MM-DD[ HH:MM:SS])' })
             .option('limit', { type: 'number', default: 20, describe: 'Max changes, newest first (1-200)' })
-            .epilogue('Changes come from sys_audit by the record\'s own table and raw sys_id, so a deleted record\'s history still reads by sys_id. Values are stored strings: reference fields hold sys_ids. Times are UTC. Inserts are audited only when glide.sys.audit_inserts is true; import sets, update set applies, Import XML and upgrades are never audited. sys_audit is admin-read by default.\nExample: jsn records history incident INC0010001 --identifier-field number --field assigned_to'),
+            .epilogue('Changes come from sys_audit by the record\'s own table and raw sys_id, so a deleted record\'s history still reads by sys_id. Values are stored strings: reference fields hold sys_ids. Times are UTC. Inserts are audited only when glide.sys.audit_inserts is true; import sets, update set applies, Import XML and upgrades are never audited. sys_audit is admin-read by default.\nExample: jsn records history incident INC0010001 --field assigned_to'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const { recordHistory, formatHistory } = await import('../records/history.js');
@@ -1200,8 +1160,8 @@ export function recordsCmd(wrap) {
           }],
           builder: (y) => y
             .positional('table', { describe: 'Table name (e.g. sys_user_group)', type: 'string' })
-            .positional('identifier', { describe: 'Record sys_id, or the value of --identifier-field', type: 'string' })
-            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id), e.g. name' })
+            .positional('identifier', { describe: 'Record sys_id, number or name, or the value of --identifier-field', type: 'string' })
+            .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default: number or name as the table has them, then sys_id), e.g. name' })
             .option('mode', { type: 'string', choices: ['data', 'system'], default: 'data', describe: 'data: records on ordinary tables; system: configuration (sys_metadata tables, conditions, properties, defaults)' })
             .option('plan', { type: 'boolean', describe: 'Read the dictionary and list the count queries without running any' })
             .option('scripts', { type: 'boolean', describe: 'With --mode system, also scan script fields (business rules, script includes, client scripts, UI actions, ...)' })

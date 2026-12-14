@@ -2,6 +2,7 @@ import { SaxesParser } from 'saxes';
 import { errUsage } from '../errors.js';
 import { assertSafeExactMatch } from '../helpers.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { positionalMatch } from '../identifier-field.js';
 
 const VERSION = 'sys_update_version';
 const UPDATE = 'sys_update_xml';
@@ -134,7 +135,7 @@ async function payloadOf(sdk, query, name, expectOne) {
 
 export async function recordVersions(sdk, { table, identifier, identifierField, limit = 20, diff } = {}) {
   validate(limit, diff);
-  const record = await resolveRecord(sdk, { table, identifier, identifierField, fields: ['sys_update_name', 'sys_class_name'], resource: 'Record' });
+  const record = await resolveRecord(sdk, { table, identifier, ...await positionalMatch(sdk, { table, identifier, identifierField }), fields: ['sys_update_name', 'sys_class_name'], resource: 'Record' });
   const sysId = unwrapSysId(record);
   if (!/^[0-9a-f]{32}$/i.test(sysId)) throw malformed('The matched record has no readable sys_id; check field ACLs before retrying.');
   const updateName = raw(record.sys_update_name);

@@ -126,11 +126,12 @@ A minimal generic tool contract looks like this:
 Tool: shell
 Command: jsn <specific command> --json
 Rules:
-- Check jsn auth status first.
+- Invoke instance commands directly; JSN authenticates at the point of use.
 - Use --profile when the target instance matters.
 - Prefer read-only commands.
 - Ask before mutations.
 - Never run logout unless explicitly requested.
+- Run jsn auth status only for explicit diagnostics.
 ```
 
 That is enough to use JSN from a homegrown agent, a CI task, or another model runner without building a custom ServiceNow connector.
@@ -139,4 +140,4 @@ That is enough to use JSN from a homegrown agent, a CI task, or another model ru
 
 JSN does not give an agent permission to bypass ServiceNow ACLs, approvals, or instance policy. It does not hide mutations behind an agent abstraction. The command, profile, scope, update set, and output remain visible and inspectable.
 
-[Install JSN](/docs/install/) · [Configure authentication](/docs/setup/) · [Use JSN safely](/docs/safety/) · [Agent skill feature](/features/servicenow-agent-skill-installer/)
+[Install JSN](/docs/install/) · [Configure authentication](/docs/setup/) · [Use JSN safely](/docs/safety/) · [Agent skill feature](/features/servicenow-agent-skill-installer/)  · [SDK and JSN development](/docs/sdk-development/)

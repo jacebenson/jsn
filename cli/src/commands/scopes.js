@@ -2,6 +2,7 @@ import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExac
 import { deferredFamilyDefinition } from '../command-families.js';
 import { requireCurrentUserSysId, setCurrentApplication } from '../context.js';
 import { unwrapSysId } from '../resolve-record.js';
+import { currentSelectionCommand } from '../current-selection.js';
 
 /**
  * Resolve a scope identifier to a single sys_scope record.
@@ -163,6 +164,7 @@ export function scopesCmd(wrap) {
             app.ok(detail, { summary: `Scope ${argv.scope}` });
           }),
         })
+        .command(currentSelectionCommand(wrap, 'scopes'))
         .command({
           command: 'set [scope]',
           describe: 'Set the current application scope (interactive picker when run bare)',
@@ -231,6 +233,7 @@ export function scopesCmd(wrap) {
         console.log('Commands:');
         console.log('  list           List application scopes');
         console.log('  show <scope>   Show a scope');
+        console.log('  current        Show the current scope and update set (read-only)');
         console.log('  set  [scope]   Set the current application scope (picker when run bare)');
         console.log('  create         Create a new application scope');
         console.log('\nRun "jsn scopes <command> --help" for details.');

@@ -6,7 +6,7 @@ import { canUsePicker } from '../helpers.js';
 import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { showFlowExecution, formatFlowExecution } from '../flow-execution.js';
 import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
-import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts, formatFlowContextSummary, aggregateFlowContextMappings, mergeFlowContextStats, buildFlowContextQuery } from '../flow-context.js';
+import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts, formatFlowContextSummary, aggregateFlowContextMappings, mergeFlowContextStats, buildFlowContextQuery, instanceClock, utcStamp } from '../flow-context.js';
 import { docLink } from '../docs-links.js';
 import { inspectFlow } from '../flow-inspection.js';
 import { exportFlowToManifest, formatFlowExport } from '../flow-export.js';
@@ -281,8 +281,12 @@ export function flowsCmd(wrap) {
             params.set('sysparm_limit', String(argv.summary ? argv.limit : lookaheadLimit(argv.limit)));
             params.set('sysparm_fields', [...fields].join(','));
             params.set('sysparm_display_value', 'all');
-            const { records, cut, more } = cutList(await app.sdk.list('sys_flow_context', params), argv.limit);
-            const executions = records.map(record => normalizeFlowContext(record));
+            const receipt = {};
+            const { records, cut, more } = cutList(await app.sdk.list('sys_flow_context', params, { responseClock: receipt }), argv.limit);
+            // Ages run to the instance's clock, read off the same response; this machine's clock only when it sent none.
+            const instanceNow = instanceClock(receipt.date);
+            const now = instanceNow || new Date();
+            const executions = records.map(record => normalizeFlowContext(record, { now }));
             const sampledSummary = summarizeFlowContexts(executions);
             let executionSummary = sampledSummary;
             if (argv.summary) {
@@ -303,13 +307,13 @@ export function flowsCmd(wrap) {
               summary: executionSummary,
               executions: argv.summary ? undefined : executions,
               _formatted: argv.summary ? formatFlowContextSummary(executionSummary) : undefined,
-              context: { instance_url: app.getEffectiveInstance(), timezone: 'UTC' },
+              context: { instance_url: app.getEffectiveInstance(), timezone: 'UTC', as_of: utcStamp(now), clock: instanceNow ? 'instance' : 'local' },
               // Last, so CSV columns keep their places; a terminal lists no rows here, so the warning says read.
               ...(more && { ...cut, warnings: [`Only the first ${argv.limit} executions were read; raise --limit for the rest.`] }),
             };
             app.ok(data, { summary: argv.summary
               ? `${executionSummary.total_count ?? executions.length} matching flow execution(s), ${executions.length} sampled`
-              : `${executions.length} flow execution(s)${more}` });
+              : `${executions.length} flow execution(s)${more}; ages measured to ${utcStamp(now)} UTC on ${instanceNow ? 'the instance clock' : "this machine's clock (the instance sent no time)"}` });
           }),
         })
         .command({

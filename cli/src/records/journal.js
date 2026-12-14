@@ -1,6 +1,7 @@
 import { errUsage } from '../errors.js';
 import { assertSafeExactMatch } from '../helpers.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
+import { positionalMatch } from '../identifier-field.js';
 
 const JOURNAL = 'sys_journal_field';
 const FIELDS = 'sys_id,element_id,name,element,value,sys_created_on,sys_created_by';
@@ -29,7 +30,7 @@ export async function recordJournal(sdk, { table, identifier, identifierField, e
   const elements = element ? [element] : [];
   validate({ limit, elements });
   const record = await resolveRecord(sdk, {
-    table, identifier, identifierField,
+    table, identifier, ...await positionalMatch(sdk, { table, identifier, identifierField }),
     fields: ['sys_class_name', 'comments', 'work_notes', 'comments_and_work_notes'],
     resource: 'Record',
   });

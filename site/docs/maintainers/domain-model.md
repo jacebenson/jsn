@@ -981,9 +981,12 @@ show` (`_methods`), `soapmessages show` (`_functions`) and `aliases show`
 (`_connections`). The rows are data in every format, with `has_more` and the
 row ACL caveat, in the form `--display-values` asks for; a row whose parent
 reference is another record is an error. `import show` puts its row count in
-`_import_rows`. These hooks never write to stdout: `buildDevCmd` passes the
-lines an `onShow` hook returns to the styled view. Ticket commands and profiles
-with essential relationships ignore them.
+`_import_rows`. Import sets have no name, so `import show` reads a value that is
+not an import set number or sys_id as a data source name (its newest set) or a
+transform map name (the newest set in its staging table, whoever loaded it), and
+records which in `_resolved_from`. These hooks never write to stdout:
+`buildDevCmd` passes the lines an `onShow` hook returns to the styled view.
+Ticket commands and profiles with essential relationships ignore them.
 
 ## REST message call log
 
@@ -1233,7 +1236,7 @@ Dispatch is not success; log and artifact readback are required.
 
 ## Flow execution
 
-`src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts. Dates and ages come from the raw UTC values, never the display values, which are in the user's zone; `run_time` is an Integer of milliseconds (its display value carries thousands separators), so `duration_seconds` keeps millisecond precision.
+`src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts. Dates and ages come from the raw UTC values, never the display values, which are in the user's zone; `run_time` is an Integer of milliseconds (its display value carries thousands separators), so `duration_seconds` keeps millisecond precision. `age_seconds` is the context's age from its start (`sys_created_on` when no start field is set) in every state. `flows executions` measures ages to the instance's clock, read from the `Date` header of the same Table API response (`responseClock` on `sdk.list`), so it costs no request and no script; `context.as_of` reports that time in UTC, and `context.clock` is `local` when the instance sent no `Date` header and this machine's clock stood in.
 
 `src/flow-execution.js` owns one run's detail for `flows executions show`. It reads the context, its definition, the context's Error rows in `sys_flow_log` and the action and step instances named in each row's `action` path, all by raw sys_id. `step_data.recorded` is false when the run's reporting level was Off, and `step_data.values_recorded` is true only for Full and Trace (null when the run does not say which level), because the flow log survives at any level and step inputs and outputs do not.
 
@@ -1439,6 +1442,9 @@ operational exemptions; table-backed commands use provider table ancestry.
 propagation is not proof of effective domain. See the update-set guide for limits.
 Reads never automatically print or probe context. `auth status --context` explicitly
 reports the selected profile; `--local` makes no requests and verifies nothing live.
+`updatesets current` (and `scopes current`) reads the same selection and the session
+pickers, and lists what the guard would refuse from the guard's own selection checks; it
+names no `--expect-*` values.
 
 
 ## Documentation snapshot

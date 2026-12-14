@@ -26,6 +26,7 @@ import {
   buildRecordPayload, escapeXmlText, updateSetTimestamp, derivedSysId, contentFingerprint,
 } from '../src/app-build-update-set.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
+import { cleanupFile } from '../src/app-cleanup.js';
 import {
   writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
@@ -437,7 +438,7 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   const envelope = JSON.parse(run.stdout);
   assert.equal(envelope.ok, true);
   assert.deepEqual(Object.keys(envelope.data).sort(), [
-    'app', 'backend', 'bytes', 'checks', 'deletes', 'out', 'scope', 'update_set', 'updates', 'version', 'warnings',
+    'app', 'backend', 'bytes', 'checks', 'cleanups', 'deletes', 'out', 'scope', 'update_set', 'updates', 'version', 'warnings',
     'written_to_instance', 'xml',
   ]);
   // The fixture has no sys_app record, so no version ships, and the build says so.
@@ -655,6 +656,457 @@ test('adding a tombstone changes the set identity so the delete cannot be "alrea
     'a project that gained a delete is a different set, not a rebuild of the old one');
   assert.notEqual(after.set.remote_sys_id, before.set.remote_sys_id);
 });
+// ── query-scoped child cleanup (issue #1098) ─────────────────────────────
+//
+// The rehearsal below applies each generated envelope the way the platform
+// does: members in document order, each payload element in order, and a
+// delete_multiple element removes every row of its table whose fields satisfy
+// the query. The platform behavior itself was verified live on dev506821; this
+// test pins the artifact's semantics and ordering. The two cases below
+// (a cleanup anchored below a snapshot, two grouped owners with their own
+// cleanups) change only which anchor identities are resolved and which member
+// dependencies are drawn: the emitted element, its query and its position
+// inside the owner's payload are unchanged, so they need no new live run and
+// no new live result is claimed for them.
+
+/**
+ * Every record/instruction element in one payload, in document (pre-)order.
+ *
+ * A payload nests: a Flow action holds its steps, and a step holds its variable
+ * values. The platform applies those elements in document order, so the reader
+ * has to keep the nesting rather than flatten it or treat a child record as a
+ * field of its parent.
+ */
+function payloadOperations(payload) {
+  const parser = new SaxesParser();
+  const operations = [];
+  const stack = [];
+  const openOperation = () => [...stack].reverse().find(frame => frame.kind === 'operation');
+  parser.on('opentag', (tag) => {
+    if (tag.attributes && Object.hasOwn(tag.attributes, 'action')) {
+      const operation = {
+        table: tag.name,
+        action: tag.attributes.action,
+        query: tag.attributes.query || '',
+        fields: {},
+      };
+      operations.push(operation);
+      stack.push({ kind: 'operation', operation });
+      return;
+    }
+    const parent = openOperation();
+    if (parent) parent.operation.fields[tag.name] = '';
+    stack.push({ kind: 'field', name: tag.name });
+  });
+  const append = (value) => {
+    const top = stack[stack.length - 1];
+    if (top?.kind !== 'field') return;
+    const parent = openOperation();
+    if (parent) parent.operation.fields[top.name] += value;
+  };
+  parser.on('text', append);
+  parser.on('cdata', append);
+  parser.on('closetag', () => stack.pop());
+  parser.write(payload).close();
+  return operations;
+}
+
+function applyEnvelope(xml, state) {
+  const termMatch = (row, query) => query.split('^').every((term) => {
+    const equals = term.indexOf('=');
+    return String(row.fields?.[term.slice(0, equals)] ?? '') === term.slice(equals + 1);
+  });
+  const apply = (operation) => {
+    if (operation.action === 'delete_multiple') {
+      for (const [key, row] of [...state]) {
+        if (row.table === operation.table && termMatch(row, operation.query)) state.delete(key);
+      }
+      return;
+    }
+    const key = `${operation.table}/${operation.fields.sys_id}`;
+    if (operation.action === 'DELETE') state.delete(key);
+    else state.set(key, { table: operation.table, fields: operation.fields });
+  };
+  for (const member of readEnvelope(xml).members) {
+    for (const operation of payloadOperations(member.fields.payload)) apply(operation);
+  }
+}
+
+test('two-version rehearsal removes one child, keeps the other and unrelated rows', (t) => {
+  const STEP = 'c'.repeat(32);
+  const CHILD_A = 'a'.repeat(32);
+  const CHILD_B = 'b'.repeat(32);
+  const OTHER_PARENT = 'd'.repeat(32);
+  const OTHER_CHILD = 'e'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const cleanup = {
+    table: 'sys_variable_value',
+    cleanup: true,
+    query,
+    anchor_table: 'sys_atf_step',
+    anchor_sys_id: STEP,
+  };
+  const projectFor = (children) => readAppProject(writeAppProject(t, {
+    records: {
+      'sys_atf_step/step': { sys_id: STEP, table: 'sys_atf_step', fields: { order: '1' } },
+      ...children,
+    },
+    raw: { [cleanupFile('sys_variable_value', query)]: `${JSON.stringify(cleanup, null, 2)}\n` },
+  }));
+
+  const v1 = buildAppUpdateSet(projectFor({
+    'sys_variable_value/a': { sys_id: CHILD_A, table: 'sys_variable_value', fields: { document: 'sys_atf_step', document_key: STEP, value: 'keep' } },
+    'sys_variable_value/b': { sys_id: CHILD_B, table: 'sys_variable_value', fields: { document: 'sys_atf_step', document_key: STEP, value: 'remove' } },
+  }), { now: NOW });
+  assert.deepEqual(v1.inspection.payload_operations, [
+    { table: 'sys_variable_value', action: 'delete_multiple', count: 1 },
+    { table: 'sys_atf_step', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_variable_value', action: 'INSERT_OR_UPDATE', count: 2 },
+  ]);
+
+  const state = new Map([
+    [`sys_atf_step/${OTHER_PARENT}`, { table: 'sys_atf_step', fields: { sys_id: OTHER_PARENT, order: '2' } }],
+    [`sys_variable_value/${OTHER_CHILD}`, {
+      table: 'sys_variable_value', fields: { sys_id: OTHER_CHILD, document: 'sys_atf_step', document_key: OTHER_PARENT, value: 'unrelated' },
+    }],
+  ]);
+  applyEnvelope(v1.xml, state);
+  assert.equal(state.get(`sys_variable_value/${CHILD_A}`).fields.value, 'keep');
+  assert.equal(state.get(`sys_variable_value/${CHILD_B}`).fields.value, 'remove');
+
+  // Version two: the source dropped child B. The build emits the cleanup and
+  // the retained child only.
+  const v2 = buildAppUpdateSet(projectFor({
+    'sys_variable_value/a': { sys_id: CHILD_A, table: 'sys_variable_value', fields: { document: 'sys_atf_step', document_key: STEP, value: 'keep' } },
+  }), { now: NOW });
+  applyEnvelope(v2.xml, state);
+
+  assert.ok(state.has(`sys_atf_step/${STEP}`), 'the anchor survives');
+  assert.equal(state.get(`sys_variable_value/${CHILD_A}`).fields.value, 'keep');
+  assert.ok(!state.has(`sys_variable_value/${CHILD_B}`), 'the removed child is gone');
+  assert.ok(state.has(`sys_atf_step/${OTHER_PARENT}`), 'an unrelated parent is untouched');
+  assert.equal(state.get(`sys_variable_value/${OTHER_CHILD}`).fields.value, 'unrelated');
+  assert.equal(state.size, 4);
+});
+
+test('a cleanup anchored to a top-level record runs before its nested child inserts', (t) => {
+  // A Flow Designer step carries its variable values nested inside its own
+  // update document. A cleanup appended after those inserts would delete the
+  // children the same payload just wrote.
+  const STEP = 'c'.repeat(32);
+  const CHILD_A = 'a'.repeat(32);
+  const CHILD_B = 'b'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const cleanup = {
+    table: 'sys_variable_value',
+    cleanup: true,
+    query,
+    anchor_table: 'sys_hub_step_instance',
+    anchor_sys_id: STEP,
+  };
+  const projectFor = (children) => readAppProject(writeAppProject(t, {
+    records: {
+      'sys_hub_step_instance/step': {
+        sys_id: STEP,
+        table: 'sys_hub_step_instance',
+        fields: { label: 'Step' },
+        children,
+      },
+    },
+    raw: { [cleanupFile('sys_variable_value', query)]: `${JSON.stringify(cleanup, null, 2)}\n` },
+  }));
+
+  const v1 = buildAppUpdateSet(projectFor([
+    { sys_id: CHILD_A, table: 'sys_variable_value', fields: { value: 'keep' } },
+    { sys_id: CHILD_B, table: 'sys_variable_value', fields: { value: 'remove' } },
+  ]), { now: NOW });
+  assert.deepEqual(v1.inspection.payload_operations, [
+    { table: 'sys_variable_value', action: 'delete_multiple', count: 1 },
+    { table: 'sys_hub_step_instance', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_variable_value', action: 'INSERT_OR_UPDATE', count: 2 },
+  ], 'the instruction precedes the record whose nested children it clears');
+
+  const state = new Map();
+  applyEnvelope(v1.xml, state);
+  assert.ok(state.has(`sys_variable_value/${CHILD_A}`), 'the first version inserts child A');
+  assert.ok(state.has(`sys_variable_value/${CHILD_B}`), 'the first version inserts child B');
+
+  const v2 = buildAppUpdateSet(projectFor([
+    { sys_id: CHILD_A, table: 'sys_variable_value', fields: { value: 'keep' } },
+  ]), { now: NOW });
+  assert.notEqual(v2.document.set.sys_id, v1.document.set.sys_id,
+    'dropping a nested child is a new set, not an already-loaded rebuild');
+  applyEnvelope(v2.xml, state);
+
+  assert.ok(state.has(`sys_hub_step_instance/${STEP}`), 'the anchor survives');
+  assert.equal(state.get(`sys_variable_value/${CHILD_A}`).fields.value, 'keep',
+    'the retained nested child is inserted after the cleanup, not deleted by it');
+  assert.ok(!state.has(`sys_variable_value/${CHILD_B}`), 'the removed nested child is gone');
+});
+
+test('a cleanup anchored to a nested record is carried in its install unit', (t) => {
+  // A pulled Flow action groups its steps as nested children; the step's own
+  // variable values are nested under the step. The cleanup belongs to that
+  // step, which is not a top-level install record of its own.
+  const ACTION = '1'.repeat(32);
+  const STEP = 'c'.repeat(32);
+  const CHILD_A = 'a'.repeat(32);
+  const CHILD_B = 'b'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const root = writeAppProject(t, {
+    records: {
+      'sys_hub_action_type_definition/action': {
+        sys_id: ACTION,
+        table: 'sys_hub_action_type_definition',
+        fields: { name: 'Action' },
+        children: [{
+          sys_id: STEP,
+          table: 'sys_hub_step_instance',
+          fields: { label: 'Step' },
+          children: [
+            { sys_id: CHILD_A, table: 'sys_variable_value', fields: { value: 'keep' } },
+          ],
+        }],
+      },
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({
+        table: 'sys_variable_value', cleanup: true, query,
+        anchor_table: 'sys_hub_step_instance', anchor_sys_id: STEP,
+      }, null, 2)}\n`,
+    },
+  });
+  const project = readAppProject(root);
+  const built = buildAppUpdateSet(project, { now: NOW });
+  assert.deepEqual(built.inspection.payload_operations, [
+    { table: 'sys_variable_value', action: 'delete_multiple', count: 1 },
+    { table: 'sys_hub_action_type_definition', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_hub_step_instance', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_variable_value', action: 'INSERT_OR_UPDATE', count: 1 },
+  ], 'the nested anchor rides in its parent install unit');
+
+  const state = new Map([
+    [`sys_variable_value/${CHILD_B}`, {
+      table: 'sys_variable_value', fields: { document_key: STEP, value: 'remove' },
+    }],
+  ]);
+  applyEnvelope(built.xml, state);
+  assert.ok(state.has(`sys_hub_action_type_definition/${ACTION}`), 'the action installs');
+  assert.ok(!state.has(`sys_variable_value/${CHILD_B}`), 'the cleanup clears the removed step value');
+  assert.ok(state.has(`sys_variable_value/${CHILD_A}`), 'the current step value survives');
+  assert.equal(state.get(`sys_variable_value/${CHILD_A}`).fields.document_key, STEP,
+    'the nested value still references the step');
+});
+
+test('a cleanup scoped by a value the anchor merely shares is refused', (t) => {
+  // `value=shared` matches many unrelated parents' children. Only the field
+  // that references the anchor can scope a cleanup, never a value the anchor
+  // happens to hold.
+  const STEP = 'c'.repeat(32);
+  const query = 'value=shared';
+  const root = writeAppProject(t, {
+    records: {
+      'sys_hub_step_instance/step': {
+        sys_id: STEP, table: 'sys_hub_step_instance', fields: { label: 'Step', value: 'shared' },
+      },
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({
+        table: 'sys_variable_value', cleanup: true, query,
+        anchor_table: 'sys_hub_step_instance', anchor_sys_id: STEP,
+      }, null, 2)}\n`,
+    },
+  });
+  assert.throws(() => readAppProject(root), /document_key|references|scoped/);
+});
+
+test('a project whose cleanup anchor is missing is refused before writing', (t) => {
+  const STEP = 'c'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const root = writeAppProject(t, {
+    records: {
+      'sys_variable_value/a': { sys_id: 'a'.repeat(32), table: 'sys_variable_value', fields: { document_key: STEP, value: 'keep' } },
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({
+        table: 'sys_variable_value', cleanup: true, query,
+        anchor_table: 'sys_atf_step', anchor_sys_id: STEP,
+      }, null, 2)}\n`,
+    },
+  });
+  assert.throws(() => readAppProject(root), /anchor sys_atf_step\/[a-f0-9]+ is not a live record/);
+});
+
+test('a cleanup anchored below a snapshot is read and ordered by its install unit', (t) => {
+  // A pulled Flow action nests action → snapshot → step → value, and the
+  // snapshot is a standalone install member whose step is nested. The reader
+  // has to resolve the anchor at that depth just as the writer does, or a
+  // valid project is refused with "anchor is not a live record".
+  const ACTION = '1'.repeat(32);
+  const SNAP = '2'.repeat(32);
+  const STEP = 'c'.repeat(32);
+  const KEEP = 'a'.repeat(32);
+  const STALE = 'b'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const root = writeAppProject(t, {
+    records: {
+      'sys_hub_action_type_definition/action': {
+        sys_id: ACTION,
+        table: 'sys_hub_action_type_definition',
+        fields: { name: 'Action' },
+        children: [{
+          sys_id: SNAP,
+          table: 'sys_hub_action_type_snapshot',
+          fields: {},
+          children: [{
+            sys_id: STEP,
+            table: 'sys_hub_step_instance',
+            fields: { label: 'Step' },
+            children: [{ sys_id: KEEP, table: 'sys_variable_value', fields: { value: 'keep' } }],
+          }],
+        }],
+      },
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({
+        table: 'sys_variable_value', cleanup: true, query,
+        anchor_table: 'sys_hub_step_instance', anchor_sys_id: STEP,
+      }, null, 2)}\n`,
+    },
+  });
+
+  // The read is a CLI outcome too: the build must not reject a project whose
+  // anchor sits two levels under the emitted member.
+  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', '-', '--json'], {
+    encoding: 'utf8', timeout: 30000, env: cliEnv(root),
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const envelope = JSON.parse(run.stdout);
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.data.cleanups, 1);
+
+  const built = buildAppUpdateSet(readAppProject(root), { now: NOW });
+  assert.deepEqual(built.inspection.payload_operations, [
+    { table: 'sys_hub_action_type_definition', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_variable_value', action: 'delete_multiple', count: 1 },
+    { table: 'sys_hub_action_type_snapshot', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_hub_step_instance', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_variable_value', action: 'INSERT_OR_UPDATE', count: 1 },
+  ], 'the cleanup rides in the snapshot member and precedes its nested step rows');
+
+  const state = new Map([
+    [`sys_variable_value/${STALE}`, { table: 'sys_variable_value', fields: { document_key: STEP, value: 'stale' } }],
+  ]);
+  applyEnvelope(built.xml, state);
+  assert.ok(!state.has(`sys_variable_value/${STALE}`), 'the removed value is cleared');
+  assert.equal(state.get(`sys_variable_value/${KEEP}`).fields.value, 'keep',
+    'the retained value is written after the cleanup, not deleted by it');
+});
+
+test('two install units each carrying their own cleanup are not a cycle', (t) => {
+  // Two grouped Flow actions each own one step cleanup. Their identities are
+  // disjoint: a cleanup scoped to step S1 never touches step S2's rows, so no
+  // member order is required between them. Treating "contains a row of the
+  // cleared table" as the dependency made each action wait on the other.
+  const A1 = '1'.repeat(32);
+  const A2 = '2'.repeat(32);
+  const S1 = 'c'.repeat(32);
+  const S2 = 'e'.repeat(32);
+  const KEEP1 = 'a'.repeat(32);
+  const KEEP2 = 'b'.repeat(32);
+  const STALE1 = 'f'.repeat(32);
+  const STALE2 = '9'.repeat(32);
+  const action = (id, name, step, value) => ({
+    sys_id: id,
+    table: 'sys_hub_action_type_definition',
+    fields: { name },
+    children: [{
+      sys_id: step,
+      table: 'sys_hub_step_instance',
+      fields: { label: name },
+      children: [{ sys_id: value, table: 'sys_variable_value', fields: { value: name } }],
+    }],
+  });
+  const cleanup = (step) => `${JSON.stringify({
+    table: 'sys_variable_value', cleanup: true, query: `document_key=${step}`,
+    anchor_table: 'sys_hub_step_instance', anchor_sys_id: step,
+  }, null, 2)}\n`;
+  const root = writeAppProject(t, {
+    records: {
+      'sys_hub_action_type_definition/a1': action(A1, 'A1', S1, KEEP1),
+      'sys_hub_action_type_definition/a2': action(A2, 'A2', S2, KEEP2),
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', `document_key=${S1}`)]: cleanup(S1),
+      [cleanupFile('sys_variable_value', `document_key=${S2}`)]: cleanup(S2),
+    },
+  });
+
+  const built = buildAppUpdateSet(readAppProject(root), { now: NOW });
+  assert.deepEqual(built.inspection.payload_operations, [
+    { table: 'sys_variable_value', action: 'delete_multiple', count: 2 },
+    { table: 'sys_hub_action_type_definition', action: 'INSERT_OR_UPDATE', count: 2 },
+    { table: 'sys_hub_step_instance', action: 'INSERT_OR_UPDATE', count: 2 },
+    { table: 'sys_variable_value', action: 'INSERT_OR_UPDATE', count: 2 },
+  ], 'each member carries its own cleanup and keeps the project order');
+
+  const state = new Map([
+    [`sys_variable_value/${STALE1}`, { table: 'sys_variable_value', fields: { document_key: S1, value: 'stale' } }],
+    [`sys_variable_value/${STALE2}`, { table: 'sys_variable_value', fields: { document_key: S2, value: 'stale' } }],
+  ]);
+  applyEnvelope(built.xml, state);
+  assert.ok(!state.has(`sys_variable_value/${STALE1}`), 'the first action clears its own removed value');
+  assert.ok(!state.has(`sys_variable_value/${STALE2}`), 'the second action clears its own removed value');
+  assert.ok(state.has(`sys_variable_value/${KEEP1}`), 'the first action keeps its current value');
+  assert.ok(state.has(`sys_variable_value/${KEEP2}`), 'the second action keeps its current value');
+});
+
+test('a member that rows the cleanup would delete still waits for its owner', (t) => {
+  // A value stored at top level that references the anchor is a row the
+  // cleanup's query matches. It is not the anchor's own member, so the owner
+  // must run first: otherwise the cleanup deletes the row this build ships.
+  // Narrowing the edge must not drop a dependency that really exists.
+  const STEP = 'c'.repeat(32);
+  const OWN_CHILD = 'a'.repeat(32);
+  const TOP_LEVEL_ROW = 'b'.repeat(32);
+  const query = `document_key=${STEP}`;
+  const root = writeAppProject(t, {
+    records: {
+      'sys_hub_step_instance/step': {
+        sys_id: STEP,
+        table: 'sys_hub_step_instance',
+        fields: { label: 'Step' },
+        children: [{ sys_id: OWN_CHILD, table: 'sys_variable_value', fields: { value: 'own' } }],
+      },
+      'sys_variable_value/extra': {
+        sys_id: TOP_LEVEL_ROW,
+        table: 'sys_variable_value',
+        fields: { document_key: STEP, value: 'extra' },
+      },
+    },
+    raw: {
+      [cleanupFile('sys_variable_value', query)]: `${JSON.stringify({
+        table: 'sys_variable_value', cleanup: true, query,
+        anchor_table: 'sys_hub_step_instance', anchor_sys_id: STEP,
+      }, null, 2)}\n`,
+    },
+  });
+
+  const built = buildAppUpdateSet(readAppProject(root), { now: NOW });
+  assert.deepEqual(built.inspection.payload_operations, [
+    { table: 'sys_variable_value', action: 'delete_multiple', count: 1 },
+    { table: 'sys_hub_step_instance', action: 'INSERT_OR_UPDATE', count: 1 },
+    { table: 'sys_variable_value', action: 'INSERT_OR_UPDATE', count: 2 },
+  ], 'the cleanup is the first operation, before every value row it would match');
+
+  const state = new Map();
+  applyEnvelope(built.xml, state);
+  assert.ok(state.has(`sys_variable_value/${TOP_LEVEL_ROW}`),
+    'the top-level row survives because the cleanup already ran');
+  assert.ok(state.has(`sys_variable_value/${OWN_CHILD}`), 'the nested row survives');
+});
+
+
 // ── grouped records (issue #764) ─────────────────────────────────────────
 //
 // The update-set envelope follows the same per-table placement as the package:

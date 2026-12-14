@@ -15,6 +15,7 @@
   "midservers": "guides/midservers.md",
   "store": "guides/store.md",
   "app-packages": "guides/app-packages.md",
+  "sdk-development": "guides/sdk-development.md",
   "instance-inventory-comparison": "guides/instance-inventory-comparison.md",
   "workspaces": "guides/workspaces.md"
 }
