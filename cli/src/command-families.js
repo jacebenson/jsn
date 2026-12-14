@@ -527,9 +527,9 @@ const deferredFamilies = {
   "slas": {
     definition: {
       command: "slas [subcommand]",
-      describe: "Inspect SLA definitions and the task SLAs on a record (read-only)",
+      describe: "Inspect SLA definitions and the task SLAs on a record, and repair the task SLAs on records",
     },
-    capabilities: { queryTable: "contract_sla", mutationSubcommands: [] },
+    capabilities: { queryTable: "contract_sla", mutationContext: "operational", mutationSubcommands: ["repair"], operations: { repair: "update" } },
     module: "./commands/slas.js", exportName: "slasCmd",
   },
   "reports": {

@@ -651,6 +651,8 @@ jsn slas task INC0010001
 jsn slas task INC0010001 --get data.breached
 jsn slas why INC0010001
 jsn slas why INC0010001 "Priority 1 resolution (4 hour)" --format styled
+jsn slas repair INC0010002 INC0010003
+jsn slas repair INC0010002 INC0010003 --yes
 ```
 
 `list` reads SLA definitions (`contract_sla`) with their table, type and target,
@@ -676,7 +678,8 @@ whether it is attached or why it would not attach: inactive, another table, no
 start condition, the start condition not matching, or the stop or cancel
 condition matching too. A definition whose start condition matches with nothing
 stopping it attaches only when the record is next saved, so that verdict names
-the `jsn records update` that saves a work note on it. One background script loads the record and each
+the `jsn records update` that saves a work note on it, which starts the SLA
+from now, and `jsn slas repair`, which rebuilds it from the record's history. One background script loads the record and each
 definition and tests the start, pause and stop conditions (and resume or cancel
 when they are set to a condition) with the call the engine's `SLAConditionBase`
 makes, honouring `com.snc.sla.condition.case_sensitive`; it writes nothing and
@@ -685,6 +688,25 @@ so a changes operator reads as no match. A definition with its own condition
 class is decided by that class, so only its condition strings are tested, and
 contract and service offering rules are not tested. It needs a profile that can
 run background scripts and tests at most 100 definitions.
+
+`repair <number|sys_id>...` rebuilds the task SLAs on up to 20 records with the
+platform's `SLARepair` script include, as the task form's Repair SLAs link
+does. The platform has no REST API for a repair. Without `--yes` it previews:
+it finds every record first (a missing record, or a number two tables share,
+stops the whole run), checks that `com.snc.sla.repair.enabled` is true, runs
+`why` on each record and lists its task SLAs and the definitions a repair would
+attach, and writes nothing. With `--yes`, one background script, fixed inside
+jsn and given only the validated tables and sys_ids, checks the property again
+and calls `repairBySysId` for each record, with a rollback context. A repair
+deletes every task SLA on the record and rebuilds them from its history with
+the definitions as they are now, so start and breach times come from the
+history, SLA flows run again and can notify, and the platform writes an SLA
+repair log. jsn then reads each record's task SLAs back and reports what was
+added and removed. It exits 1 when a record was not repaired, when its task
+SLAs are the same rows as before, or when a definition the preview expected is
+still missing. A record named twice is repaired once. It needs a write profile
+that can run background scripts; read-only profiles are refused before any
+request.
 
 ## Reports
 
