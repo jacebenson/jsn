@@ -68,7 +68,25 @@ export function readImportFile(file, limit) {
   return rows;
 }
 
-/** Prove the table is a staging table, every column exists on it, and a transform map reads it. */
+// A header that is not a column name is matched to the one column whose label it is, case-insensitively,
+// since a CSV loaded through the form names its columns by label. Read only when some header is not a name.
+async function columnsByLabel(sdk, table, own, headers) {
+  const rows = await sdk.listStrict('sys_dictionary', new URLSearchParams({ sysparm_query: `name=${table}^elementISNOTEMPTY`,
+    sysparm_fields: 'element,column_label', sysparm_limit: '1000', sysparm_display_value: 'false' }));
+  const key = value => String(value ?? '').trim().toLowerCase();
+  const mapping = {};
+  const unknown = [];
+  for (const header of headers) {
+    const hits = [...new Set(rows.filter(row => key(row?.column_label) && key(row.column_label) === key(header) && Object.hasOwn(own, String(row.element))).map(row => String(row.element)))];
+    if (hits.length > 1) throw errUsage(`"${header}" is the label of more than one column on ${table}: ${hits.join(', ')}. Use the column name as the header. No rows sent.`);
+    if (hits.length) mapping[header] = hits[0];
+    else unknown.push(header);
+  }
+  if (unknown.length) throw errUsage(`Unknown column(s) on ${table}: ${unknown.join(', ')}. A header must be a column name or label of the staging table (jsn columns list --table ${table}). No rows sent.`);
+  return mapping;
+}
+
+/** Prove the table is a staging table, every column exists on it (by name or label), and a transform map reads it. */
 export async function checkStagingTable(sdk, table, columns) {
   const metadata = await readTableMetadata(sdk, table);
   if (metadata.state !== 'observed') {
@@ -76,11 +94,20 @@ export async function checkStagingTable(sdk, table, columns) {
     throw errUsage(`${metadata.reason || `Cannot read the metadata for ${table}`}.${hint} No rows sent.`);
   }
   if (!metadata.hierarchy.includes('sys_import_set_row')) throw errUsage(`${table} is not an import set staging table (it does not extend sys_import_set_row). No rows sent.`);
-  const unknown = columns.filter(column => !Object.hasOwn(metadata.fields[table] || {}, column));
-  if (unknown.length) throw errUsage(`Unknown column(s) on ${table}: ${unknown.join(', ')}. Use the staging table's column names (jsn columns list --table ${table}). No rows sent.`);
+  const own = metadata.fields[table] || {};
+  const unknown = columns.filter(column => !Object.hasOwn(own, column));
+  const mapping = unknown.length ? await columnsByLabel(sdk, table, own, unknown) : {};
+  for (const [target, headers] of Map.groupBy(columns, column => mapping[column] ?? column)) {
+    if (headers.length > 1) throw errUsage(`Headers ${headers.join(' and ')} both load into ${target}. No rows sent.`);
+  }
   const maps = await activeTransformMaps(sdk, table);
   if (!maps.length) throw errUsage(`No active transform map for ${table} is visible to this identity (none exists, or sys_transform_map is ACL-hidden), so a load would only stage rows. No rows sent.`);
-  return maps;
+  return { maps, mapping };
+}
+
+/** Rename each row's label headers to the column names checkStagingTable matched them to. */
+export function renameColumns(rows, mapping) {
+  return rows.map(row => Object.fromEntries(Object.entries(row).map(([column, value]) => [mapping[column] ?? column, value])));
 }
 
 // shortcut: Robust Transform Engine (sys_robust_import_set_transformer) tables are not read; add them when someone needs them.

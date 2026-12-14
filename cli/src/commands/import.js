@@ -2,7 +2,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { buildDevCmd } from './_generic.js';
 import { getStringField, quoteShellArg } from '../helpers.js';
 import { errUsage } from '../errors.js';
-import { readImportFile, checkStagingTable, loadImportRows, loadRerun, formatLoad, activeTransformMaps, readImportSet, checkTransformable,
+import { readImportFile, checkStagingTable, renameColumns, loadImportRows, loadRerun, formatLoad, activeTransformMaps, readImportSet, checkTransformable,
   transformImportSet, transformResult, readImportRuns, formatImportRuns, readImportMaps, formatImportMaps,
   resolveImportShowTarget, IMPORT_SHOW_HINT } from '../import-sets.js';
 import { detailCount } from './_detail-count.js';
@@ -131,28 +131,31 @@ function withWrites(base, wrap) {
           .option('file', { type: 'string', demandOption: true, describe: 'Rows as .json (array, or { "records": [...] }) or .csv with a header row' })
           .option('yes', { type: 'boolean', default: false, describe: 'Send the rows; each one is transformed as it loads' })
           .option('limit', { type: 'number', default: 200, describe: 'Safety cap: refuse a file with more rows than this' })
-          .epilogue('Keys are the staging table\'s column names. Without --yes, checks the file, the columns and the active transform maps, and sends nothing.\n'
+          .epilogue('Keys are the staging table\'s column names, or their labels (matched case-insensitively). Without --yes, checks the file, the columns and the active transform maps, and sends nothing.\n'
             + 'With --yes, posts one row at a time (POST /api/now/import/<table>), which transforms it synchronously, and prints each outcome:\n'
             + 'inserted, updated, ignored, skipped or error, with the target table and sys_id. Stops at the first failed request.'),
         handler: wrap(async (argv, app) => {
           if (!/^[a-zA-Z0-9_]+$/.test(argv.table || '')) throw errUsage('The staging table name must be letters, digits and underscores.');
-          const rows = readImportFile(argv.file, argv.limit);
+          const read = readImportFile(argv.file, argv.limit);
+          const { maps, mapping } = await checkStagingTable(app.sdk, argv.table, [...new Set(read.flatMap(row => Object.keys(row)))]);
+          const rows = renameColumns(read, mapping);
           const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
-          const maps = await checkStagingTable(app.sdk, argv.table, columns);
+          const mapped = Object.keys(mapping).length ? { column_mapping: mapping } : {};
+          const byLabel = mapped.column_mapping ? `. Matched by label: ${Object.entries(mapping).map(([header, column]) => `${header} -> ${column}`).join(', ')}` : '';
           if (!argv.yes) {
             const rerun = loadRerun(argv.table, argv.file, argv.limit);
-            return app.ok({ dry_run: true, staging_table: argv.table, rows: rows.length, columns, transform_maps: maps, rerun }, {
-              summary: `Dry run: ${rows.length} row(s) would load into ${argv.table} through ${maps.length} transform map(s); nothing sent`,
+            return app.ok({ dry_run: true, staging_table: argv.table, rows: rows.length, columns, ...mapped, transform_maps: maps, rerun }, {
+              summary: `Dry run: ${rows.length} row(s) would load into ${argv.table} through ${maps.length} transform map(s); nothing sent${byLabel}`,
               breadcrumbs: [{ action: 'load', cmd: rerun, description: 'Send the rows' }],
             });
           }
-          const data = await loadImportRows(app.sdk, argv.table, rows);
+          const data = { ...await loadImportRows(app.sdk, argv.table, rows), ...mapped };
           Object.defineProperty(data, '_formatted', { value: formatLoad(data), enumerable: false });
           const counts = Object.entries(data.counts).map(([status, n]) => `${n} ${status}`).join(', ');
           const failed = data.failed > 0 || data.not_sent > 0;
           app.ok(data, {
             summary: failed ? `Import load had errors: ${data.failed} row(s) failed, ${data.not_sent} not sent (${counts})`
-              : `Loaded ${data.total} row(s) into ${argv.table}: ${counts}`,
+              : `Loaded ${data.total} row(s) into ${argv.table}: ${counts}${byLabel}`,
             breadcrumbs: data.import_sets.map(set => ({ action: 'rows', cmd: `jsn records list --table sys_import_set_row --query "sys_import_set.number=${set}"`, description: `Rows of ${set}` })),
           });
           if (failed) process.exitCode = 1;
