@@ -34,6 +34,7 @@ async function fixture(t) {
     appsCurrentApp: null,
     updateSetApplication: GLOBAL,
     failApplicationPicker: false,
+    sameValueApp: null,
   };
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -71,7 +72,10 @@ async function fixture(t) {
     if (table === 'sys_scope') {
       if (id === GLOBAL) return send(globalScope);
       if (id === APP_ID) return send(appScope);
-      if (query.includes(`sys_id=${GLOBAL}`) || query.includes(`scope=${GLOBAL}`) || query.includes(`name=${GLOBAL}`)) return send([globalScope]);
+      // Matched case-insensitively, as the instance does; a custom app may also report scope=global.
+      if (query.includes(`sys_id=${GLOBAL}`)) return send([globalScope]);
+      if (query === 'ORDERBYscope') return send([globalScope, appScope]);
+      if (query.toLowerCase().includes(`scope=${GLOBAL}`) || query.toLowerCase().includes(`name=${GLOBAL}`)) return send(state.sameValueApp ? [state.sameValueApp, globalScope] : [globalScope]);
       if (query.includes('x_fixture')) return send([appScope]);
       return send([]);
     }
@@ -209,6 +213,20 @@ test('#561 wrong --expect-scope and --expect-update-set refuse verified Global w
   assert.deepEqual(f.writes(), []);
   const wrongSet = await f.run([...WRITE, '--expect-scope', GLOBAL, '--expect-update-set', 'Missing Set']);
   assert.notEqual(wrongSet.code, 0, wrongSet.stdout + wrongSet.stderr);
-  assert.match(JSON.parse(wrongSet.stdout).error, /Intended sys_update_set is missing/);
+  assert.match(JSON.parse(wrongSet.stdout).error, /No readable sys_update_set matches "Missing Set" on this instance/);
+  assert.deepEqual(f.writes(), []);
+});
+
+test('--expect-scope Global verifies Global beside an app that also reports scope=global; a misspelling names the nearest', async t => {
+  const f = await fixture(t);
+  f.state.pickerApplication = GLOBAL;
+  f.state.sameValueApp = { sys_id: 'd'.repeat(32), scope: GLOBAL, name: 'TEST_APP_CHECK' };
+  const created = await f.run([...WRITE, '--expect-scope', 'Global', '--expect-update-set', 'Global Feature Set']);
+  assert.equal(created.code, 0, created.stdout + created.stderr);
+  assert.equal(JSON.parse(created.stdout).context.mutation.application_id, GLOBAL);
+  assert.equal(f.writes().length, 1);
+  const misspelt = await f.run([...WRITE, '--expect-scope', 'Gloabl', '--expect-update-set', 'Global Feature Set']);
+  assert.notEqual(misspelt.code, 0, misspelt.stdout + misspelt.stderr);
+  assert.equal(JSON.parse(misspelt.stdout).error, '"Gloabl" matches no readable scope on this instance; did you mean "global"?');
   assert.deepEqual(f.writes(), []);
 });

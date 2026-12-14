@@ -863,3 +863,24 @@ test('an unattended scan run asks for approval without claiming a delete', async
   assert.deepEqual(f.requests, []);
   assert.deepEqual(f.writes, []);
 });
+
+test('scan --scope resolves any casing of global to the canonical Global scope beside an app that also reports scope=global', async () => {
+  const f = fixture();
+  f.rows('sys_scope').push({ sys_id: 'f'.repeat(32), scope: 'global', name: 'TEST_APP_CHECK' }, { sys_id: 'global', scope: 'global', name: 'Global' });
+  const list = f.sdk.list, queries = [];
+  f.sdk.list = f.sdk.listStrict = async (table, params) => {
+    if (table !== 'sys_scope') return list(table, params);
+    const query = params.get('sysparm_query');
+    queries.push(query);
+    const [field, value] = query.split('=');
+    return f.rows('sys_scope').filter(row => String(row[field] ?? '').toLowerCase() === value.toLowerCase()).slice(0, Number(params.get('sysparm_limit')));
+  };
+  for (const scope of ['global', 'Global', 'GLOBAL']) {
+    queries.length = 0;
+    const plan = await prepareScan(f.sdk, { scope });
+    assert.deepEqual(plan.target, { kind: 'scope', sys_id: 'global', name: 'global' });
+    assert.deepEqual(queries, ['sys_id=global']);
+  }
+  const plan = await prepareScan(f.sdk, { scope: 'x_test' });
+  assert.equal(plan.target.sys_id, TARGET);
+});
