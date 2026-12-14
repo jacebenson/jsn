@@ -191,6 +191,29 @@ class DocsLinksTest < Minitest::Test
     end
   end
 
+  # Deleted evidence archives must not be rewritten to live main-branch paths.
+  # Historical compatibility lives only in the redirect registry below.
+  def test_removed_evidence_sources_do_not_rewrite_to_live_main_urls
+    %w[
+      verification/260-remote-mid.md
+      research/506-catalog-expansion.md
+      verification/docs-targeted/human-walkthrough.html
+    ].each do |href|
+      assert_nil MarkdownGuide.safe_link(href, 'install'), "#{href} must not resolve to a deleted main path"
+    end
+  end
+
+  def test_verification_compatibility_aliases_target_immutable_historical_artifacts
+    immutable = 'https://github.com/jacebenson/jsn/blob/f41b69df6aace8e1a8b4e013f0e2a3fdd4fcd42a/site/docs/evidence/verification/'
+    legacy = JSON.parse(File.read(Rails.root.join('config/legacy-guide-urls.json')))
+    aliases = legacy.select { |old, _| old.start_with?('/verification/') }
+    assert_equal 16, aliases.length
+    aliases.each do |old, target|
+      assert target.start_with?(immutable), "#{old} -> #{target}"
+      refute target.include?('/blob/main/site/docs/evidence/'), "#{old} still points at main"
+    end
+  end
+
   def test_source_link_fragment_precedence_and_source_only_boundary
     assert_equal '/docs/flows/#flow-definition-search',
       MarkdownGuide.safe_link('flow-search.md', 'install')

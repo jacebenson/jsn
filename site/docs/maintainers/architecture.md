@@ -316,7 +316,7 @@ Mutation commands require the instance, respect read-only profile boundaries, an
 
 ### Verification is project-owned
 
-Contributor verification instructions live in `docs/verification/`, with executable helpers in `cli/scripts/`. General product knowledge lives in `docs/`, so verification
+Contributor verification instructions and executable helpers live under `cli/scripts/` and `.github/`. General product knowledge lives in `site/docs/`, so verification
 procedures and product description do not drift into one document.
 
 ### Skipped batches require preview-bound consent
@@ -890,18 +890,9 @@ out; the rest were Disabled or startup triggers. See
 
 ### One directory per owner at the repository root
 
-The repository root holds `cli/`, `docs/`, `site/`, and GitHub metadata under
-`.github/`, plus the files npm and Git require. Everything else lives with the
-thing that owns it: website assets and preview helpers under `site/scripts/`,
-CLI acceptance and docs-publishing helpers under `cli/scripts/`, contributor
-research under `docs/research/`, repo-only CI tooling under `.github/scripts/`,
-and contributor verification guides under `docs/verification/`.
+The repository root holds `cli/`, `site/`, and `.github/`, plus the files npm and Git require. Everything else lives with the thing that owns it: website assets and preview helpers under `site/scripts/`, CLI acceptance and docs-publishing helpers under `cli/scripts/`, and repo-only CI tooling under `.github/scripts/`.
 
 Verification uses neutral contributor documentation rather than personal agent orchestration or skill autodiscovery. Run `node cli/scripts/verify-jsn.mjs` from the repository root. The manual instance lane uses independently configured GitHub environments, not local profile state.
-
-Recorded verification evidence under `docs/verification/` keeps the command paths
-it captured. Those files describe runs that happened at the time, so later layout
-changes do not rewrite them.
 
 ### Documentation source roots are lexical authorization boundaries
 
@@ -921,7 +912,7 @@ between validation and read, nor a prohibition on hard-linked files.
 
 ## JSN feature map
 
-This is the product map for JSN. The verification guide under `docs/verification/` describes how to prove selected surfaces work. It is not a second product map.
+This is the product map for JSN. The [testing guide](testing.md) describes how to prove selected surfaces work. It is not a second product map.
 
 | Surface | User entry point | Implementation | Proof |
 | --- | --- | --- | --- |
@@ -936,7 +927,7 @@ This is the product map for JSN. The verification guide under `docs/verification
 | Performance and diagnostics | `perf`, logs, transactions, snippets, and inspect commands | `src/commands/perf.js`, related command modules | Read-only command checks and focused tests |
 | GraphQL | `graphql` with positional, `--query`, `--query-file`, or `--stdin` documents | `src/commands/graphql.js`, `src/sdk.js` | Bounded authenticated query plus command/transport tests |
 
-For proof details, start with the [verification guide](../evidence/verification/README.md). Add a feature here only when the command exists in the source and its user-visible behavior is understood.
+For proof details, start with the [testing guide](testing.md). Add a feature here only when the command exists in the source and its user-visible behavior is understood.
 
 ## JSN current state
 
@@ -944,8 +935,7 @@ For proof details, start with the [verification guide](../evidence/verification/
 
 - The repository is a Node.js ESM CLI with no build step.
 - `bin/jsn.js` is the executable entry point and `src/cli.js` registers the command surface.
-- The project-local verification guide lives under `docs/verification/`.
-- Verification evidence belongs under `.verification/evidence/` and must not contain credentials or raw environment dumps.
+- The project-local verification entry point is `node cli/scripts/verify-jsn.mjs`.
 - The local documentation fixture provides the safe, instance-free drive for documentation status and search.
 
 ### Known limits

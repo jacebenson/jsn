@@ -5,6 +5,17 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 const { load } = createRequire(new URL('../../cli/package.json', import.meta.url))('js-yaml');
 
+test('repository artifact policy runs before change selection on every PR', () => {
+  const workflow = load(fs.readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8'));
+  const job = workflow.jobs.changes;
+  const guardIndex = job.steps.findIndex(step => step.run === 'node --test cli/test/repository-layout.test.js');
+  assert.ok(guardIndex >= 0, 'the always-required changes job must enforce repository layout');
+  assert.equal(job.if, undefined);
+  assert.equal(job.steps[guardIndex].if, undefined);
+  assert.equal(job.steps[guardIndex]['continue-on-error'], undefined);
+  assert.ok(guardIndex < job.steps.findIndex(step => step.id === 'changes'));
+});
+
 test('required Tests gate rejects GitHub tooling failures without rerunning the CLI suite', () => {
   const workflow = load(fs.readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8'));
   const job = workflow.jobs.workflows;

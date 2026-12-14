@@ -128,9 +128,6 @@ class MarkdownGuide
       return "#{slug}##{fragment}" if slug.start_with?('/')
       return "/docs/#{slug}/#{fragment ? "##{fragment}" : ''}"
     end
-    if (evidence = href.match(%r{\A(verification|research)/(.+)\z}))
-      return "https://github.com/jacebenson/jsn/blob/main/site/docs/evidence/#{evidence[1]}/#{evidence[2]}"
-    end
     # A source-relative link to a published guide resolves to that guide.
     target = SOURCES.key(basename)
     target ||= SOURCES.keys.find { |key| basename == "#{key}.md" }
