@@ -28,6 +28,7 @@ import { dispatchExtension, listExtensionsOnPath } from './extensions.js';
 // their implementation on path resolution; only the modules cli.js itself uses
 // at build time (discover, version, skill) are imported eagerly.
 import { discoverCmd } from './commands/find.js';
+import { mcpCmd } from './commands/mcp.js';
 
 
 import { versionCmd } from './commands/version.js';
@@ -555,6 +556,7 @@ export function buildCLI() {
     .command(deferredFamily('rest', wrap))
     .command(skillCmd(wrap))
     .command(docsCmd(wrap))
+    .command(mcpCmd(wrap, { surface: () => cliInstance, buildCLI, version: getVersion() }))
     .command(versionCmd(wrap))
     .command(deferredFamily('upgrade', wrap))
     .command(deferredFamily('document', wrap))

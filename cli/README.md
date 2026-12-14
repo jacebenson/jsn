@@ -1012,7 +1012,7 @@ Every command on the profile is elevated, in any terminal, until `disable` or un
 
 ## AI agents
 
-Inspect the bundled skill with `jsn skill show`, then use `jsn skill install` to select your agent or `jsn skill install --target hermes` for Hermes. Reinstall after upgrading JSN; reinstalling replaces recorded copies, including local edits. See [agent installation](https://jsn.jace.pro/docs/agents/).
+Inspect the bundled skill with `jsn skill show`, then use `jsn skill install` to select your agent or `jsn skill install --target hermes` for Hermes. Reinstall after upgrading JSN; reinstalling replaces recorded copies, including local edits. See [agent installation](https://jsn.jace.pro/docs/agents/). Clients without a shell tool can run the local stdio server with `jsn mcp --profile <name>`; see [local MCP](https://jsn.jace.pro/docs/mcp/).
 
 ## Local prompt experiment
 
