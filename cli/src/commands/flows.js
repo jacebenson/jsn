@@ -360,7 +360,7 @@ export function flowsCmd(wrap) {
             })
             .epilogue('Reads the flow definition via ProcessFlow API (read-only) and serializes it into a clean\n'
               + 'JSON manifest compatible with `jsn flows create --data-file` and `jsn flows update --data-file`.\n'
-              + 'Unsupported trigger types, flow logic blocks, or flow variables are reported in `unsupported`\n'
+              + 'Unsupported trigger types or flow logic blocks are reported in `unsupported`\n'
               + 'and `warnings` rather than silently dropped.\n'
               + `Documentation: ${docLink('flows')}`),
           handler: wrap(async (argv, app) => {
@@ -614,6 +614,8 @@ export function flowsCmd(wrap) {
               + 'encoded-query string ("work_notes=Note^description=Text") or a flat key-value object\n'
               + '({"work_notes": "Note", "description": "Text"}). Record-trigger data pills use\n'
               + '`{{<TriggerName>_1.<output>}}` (for example `{{Created or Updated_1.current}}`).\n'
+              + 'A `flowVariables` array (`{name, label, type, order, mandatory, readonly}`) is written in the same\n'
+              + 'creation patch as the trigger and actions and verified on read-back.\n'
               + 'To create a subflow, use `jsn flows subflows create`.'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
@@ -650,9 +652,12 @@ export function flowsCmd(wrap) {
             .option('data-file', { type: 'string', describe: 'Read the update manifest from a JSON file' })
             .option('preview', { type: 'boolean', default: false, describe: 'Validate and show exact before/after input values without saving or versioning' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
-            .epilogue('Editable: record_create_or_update trigger table/condition, action inputs/inserts/deletes,\n'
-              + 'subflow steps (`subflows`: append a new one after the last step, or update an existing one by\n'
-              + 'its order, with inputs, comment, waitForCompletion and parent placement), flow variables,\n'
+            .epilogue('Editable: any supported trigger family\'s declared inputs (`trigger.inputs`), plus the\n'
+              + 'record trigger table/condition shortcuts; changing the trigger family is refused because it\n'
+              + 'would replace the trigger instance. Action inputs/inserts/deletes,\n'
+              + 'subflow steps (`subflows`: append a new one after the last step, update an existing one by\n'
+              + 'its order, or place a new one at an occupied order with `insert: true` to shift later steps up),\n'
+              + 'flow variables,\n'
               + 'Flow Logic (If/Else If/Else, Try/Catch, For Each, Do the following until,\n'
               + 'Do the following in Parallel, Make a decision, Set Flow Variables, End Flow, Wait for a\n'
               + 'duration of time), error handling, and stage placement (add a stage, or move flow steps onto\n'

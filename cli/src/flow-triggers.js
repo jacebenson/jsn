@@ -63,7 +63,7 @@ export const EXCLUDED_TRIGGER_TYPES = new Map([
 // maps onto whichever of these the chosen definition declares.
 const TABLE_INPUT_NAMES = ['table', 'u_table', 'target_table'];
 // Same idea for the encoded-query condition.
-const CONDITION_INPUT_NAMES = ['condition', 'email_conditions', 'business_calendar_condition'];
+export const CONDITION_INPUT_NAMES = ['condition', 'email_conditions', 'business_calendar_condition'];
 
 // Trigger input types this CLI can prompt for. Anything else must be supplied
 // through --data-file so its complete schema and value are preserved.

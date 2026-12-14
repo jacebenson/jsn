@@ -22,9 +22,32 @@ function unwrapString(value) {
   return String(value);
 }
 
+function unwrapBoolean(value) {
+  if (value === true) return true;
+  const raw = unwrapString(value).trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
+}
+
+// `attributes` is a comma-joined `key=value` string on var_dictionary rows.
+// Flow variable rows carry the provider type, display label and identity there
+// instead of in dedicated columns.
+function parseAttributes(value) {
+  const attributes = {};
+  for (const part of unwrapString(value).split(',')) {
+    const separator = part.indexOf('=');
+    if (separator <= 0) continue;
+    const key = part.slice(0, separator).trim();
+    const raw = part.slice(separator + 1).trim();
+    if (key) attributes[key] = raw;
+  }
+  return attributes;
+}
+
 function parseOrder(value) {
   if (Number.isInteger(value) && value > 0) return value;
-  const raw = String(value ?? '').trim();
+  // Table reads use sysparm_display_value=all, so every field is a
+  // {display_value, value} envelope. Read through it before parsing.
+  const raw = unwrapString(value).trim();
   if (!raw) return null;
   const tail = raw.includes('➛') ? raw.split('➛').pop() : raw;
   const parsed = Number.parseInt(tail, 10);
@@ -77,7 +100,7 @@ function mapSubflowIO(items) {
     if (label) entry.label = label;
     const type = unwrapString(item.type || item.internal_type).trim();
     if (type) entry.type = type;
-    if (item.mandatory === true || item.mandatory === 'true') entry.mandatory = true;
+    if (unwrapBoolean(item.mandatory)) entry.mandatory = true;
     const defaultValue = item.defaultValue ?? item.default_value;
     if (defaultValue !== undefined && defaultValue !== null && defaultValue !== '') {
       entry.defaultValue = typeof defaultValue === 'object' ? unwrapString(defaultValue) : defaultValue;
@@ -92,9 +115,9 @@ function mapSubflowIO(items) {
  * manifest compatible with `jsn flows create --data-file` and
  * `jsn flows update --data-file`.
  *
- * Any unsupported trigger types, flow logic blocks, or flow variables are
- * labeled explicitly in `unsupported` and `warnings` rather than silently
- * dropped.
+ * Any unsupported trigger types or flow logic blocks are labeled explicitly in
+ * `unsupported` and `warnings` rather than silently dropped. Flow variables are
+ * exported as a replayable `flowVariables` list.
  */
 export function exportFlowToManifest(inspection) {
   const flow = inspection?.flow && typeof inspection.flow === 'object' ? inspection.flow : {};
@@ -349,20 +372,48 @@ export function exportFlowToManifest(inspection) {
     if (stages.length > 0) manifest.stages = stages;
   }
 
-  // Flow variables: flows create does not yet support flowVariables in creation manifests
-  const rawVars = Array.isArray(inspection?.flowVariables) && inspection.flowVariables.length
-    ? inspection.flowVariables
-    : (Array.isArray(payload.flowVariables) ? payload.flowVariables : []);
+  // Flow variables: replayed through creation or update with the same type,
+  // label, order and identity the flow carries, so downstream references stay
+  // resolvable instead of being reported as an unsupported construct.
+  const payloadVars = Array.isArray(payload.flowVariables) && payload.flowVariables.length
+    ? payload.flowVariables
+    : [];
+  const rawVars = payloadVars.length
+    ? payloadVars
+    : (Array.isArray(inspection?.flowVariables) ? inspection.flowVariables : []);
   if (rawVars.length > 0) {
-    const names = rawVars.map(v => unwrapString(v?.name || v?.label).trim()).filter(Boolean);
-    const reason = `Flow variables (${names.join(', ') || rawVars.length}) are not supported by jsn flows create; apply them via jsn flows update`;
-    unsupported.push({
-      kind: 'flow_variables',
-      count: rawVars.length,
-      names,
-      reason,
-    });
-    warnings.push(reason);
+    const flowVariables = [];
+    for (const variable of rawVars) {
+      if (!variable || typeof variable !== 'object') continue;
+      // ProcessFlow payloads carry the variable's `name`; sys_hub_flow_variable
+      // rows carry the model back-reference in `name` and the real variable
+      // name in `element`. Prefer the element so the export replays a name the
+      // creation manifest accepts instead of `var__m_sys_hub_flow_variable_…`.
+      const refName = unwrapString(variable.name);
+      const element = unwrapString(variable.element).trim();
+      const label = unwrapString(variable.label).trim();
+      const name = element
+        || (/^var__m_/.test(refName)
+          ? (label || refName).toLowerCase().replace(/[^a-z0-9_]/g, '').replace(/^(\d)/, '_$1')
+          : refName.trim())
+        || label.toLowerCase().replace(/[^a-z0-9_]/g, '');
+      if (!name) continue;
+      const entry = { name };
+      if (label) entry.label = label;
+      const attributes = parseAttributes(variable.attributes);
+      const type = unwrapString(variable.type || attributes.uiType || variable.internal_type || variable.type_label).trim();
+      if (type) entry.type = type;
+      const typeLabel = unwrapString(variable.type_label || attributes.uiTypeLabel).trim();
+      if (typeLabel && typeLabel !== type) entry.type_label = typeLabel;
+      const order = parseOrder(variable.order);
+      if (order !== null) entry.order = order;
+      if (unwrapBoolean(variable.mandatory)) entry.mandatory = true;
+      if (unwrapBoolean(variable.readonly ?? variable.read_only)) entry.readonly = true;
+      const uiId = unwrapString(variable.uiUniqueIdentifier || variable.ui_unique_identifier || attributes.uiUniqueId).trim();
+      if (uiId) entry.uiUniqueIdentifier = uiId;
+      flowVariables.push(entry);
+    }
+    if (flowVariables.length > 0) manifest.flowVariables = flowVariables;
   }
 
   return {
