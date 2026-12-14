@@ -316,8 +316,9 @@ Mutation commands require the instance, respect read-only profile boundaries, an
 
 ### Verification is project-owned
 
-Contributor verification instructions and executable helpers live under `cli/scripts/` and `.github/`. General product knowledge lives in `site/docs/`, so verification
-procedures and product description do not drift into one document.
+Contributor verification instructions live in [the testing guide](testing.md),
+with executable helpers under `cli/scripts/` and `.github/`. Product descriptions
+stay separate from verification procedures.
 
 ### Skipped batches require preview-bound consent
 

@@ -24,8 +24,8 @@ test('tracked root directories are limited to .github, cli, and site', () => {
 test('task evidence and blocker reports stay in PRs and CI artifacts, not the repository', () => {
   const unexpected = repositoryFiles().filter(file => {
     const parts = file.split('/');
-    return parts.slice(0, -1).some(part => /^\.?(?:evidence|blockers?)$/i.test(part))
-      || /^\.?(?:evidence|blockers?)\.(?:mdx?|txt|json|html)$/i.test(parts.at(-1));
+    return parts.slice(0, -1).some(part => /^\.?(?:task[-_])?(?:evidence|blockers?)(?:$|[-_])/i.test(part))
+      || /^\.?(?:evidence|blockers?)(?:[-_].*)?\.(?:mdx?|txt|json|html)$/i.test(parts.at(-1));
   }).sort();
   assert.deepEqual(unexpected, [],
     `Do not commit evidence or blockers folders/reports. Put run results and blockers in the PR or CI artifacts; keep durable knowledge in normal docs. Remove: ${unexpected.join(', ')}`);

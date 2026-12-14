@@ -34,6 +34,10 @@ test('repository policy rejects added evidence and blocker reports without banni
       ['site/BLOCKERS.md', false],
       ['cli/.blockers/run.txt', true],
       ['.github/evidence.json', false],
+      ['site/docs/evidence-report.md', true],
+      ['site/docs/evidence-archive/run.json', false],
+      ['site/.task-evidence/run.json', true],
+      ['site/docs/blockers-release.md', false],
     ]) {
       write(file);
       if (staged) git('add', file);

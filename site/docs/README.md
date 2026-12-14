@@ -33,7 +33,7 @@ feature references named by `site/data/showcase-data.json` on their feature page
 
 Maintainer documents are retained for contributors. They are not published as app
 routes; there is no catch-all Markdown route. Old public guide and legacy URLs
-redirect to the exact surviving page or section through
+redirect to the surviving page, section, or immutable archived artifact through
 `site/config/legacy-guide-urls.json`.
 
 Website data and public assets remain under `site/data/` and `site/static/`.
