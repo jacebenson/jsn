@@ -16,7 +16,7 @@ jsn app pull x_myco_app --dir ./my-app
 
 A project contains `app.js` (name, scope, sys_id) and a `records/` directory organized by table (`.json` or `.js` record files).
 
-`jsn app convert <dir>` writes the same layout from a Now SDK (Fluent) project's `now-sdk build` output. A record the build deletes becomes a tombstone (see below), so the update set deletes it rather than writing a blank row. A `delete_multiple` instruction, which the SDK writes to clear a record's child rows (an ATF step's inputs, a flow's steps) before writing them again, is reported as skipped: the update set writes the children, but a child removed from source stays on the instance.
+`jsn app convert <dir>` writes the same layout from a Now SDK (Fluent) project's `now-sdk build` output. A record the build deletes becomes a tombstone (see below), so the update set deletes it rather than writing a blank row. A `delete_multiple` instruction, which the SDK writes to clear a record's child rows (an ATF step's inputs, a flow's steps) before writing them again, becomes a scoped cleanup (see below): the update set ships the platform's `delete_multiple` instruction in the update member that installs the parent, before the current children are inserted (nested children included), so a child removed from source is removed on upgrade. `jsn app convert` refuses an instruction whose query is not plain `field=value` equality, does not name the field that references one converted parent, or names no single converted parent; it never drops one silently.
 
 ## Project & package format
 
@@ -37,7 +37,7 @@ description: Demo application
 
 ### Record files (`records/<table>/`)
 
-Every record lives in a directory named after its ServiceNow table (`table` inside the file must match the directory name). Three file forms are supported:
+Every record lives in a directory named after its ServiceNow table (`table` inside the file must match the directory name). Four file forms are supported:
 
 1. **Inline script record (`<slug>.js`)** — script body at the top, one blank line, then `export default` metadata. `script: LaptopUtils` binds the top-level symbol in the file (or use a relative path like `'./code/laptop-utils.js'`):
 
@@ -78,6 +78,20 @@ Records may also include a one-level `children` array (`[{ sys_id, table, fields
   "name": "LaptopUtils"
 }
 ```
+
+4. **Scoped cleanup (`<slug>.cleanup.json`)** — written by `jsn app convert` for a Now SDK `delete_multiple` instruction. It clears the rows of `table` whose fields match `query`, then the project's own records insert the current children. The query must be plain `field=value` terms joined by `^` (no `OR`, ranges or operators), and `anchor_table`/`anchor_sys_id` must name a live record in the project. At least one term must be the field by which the cleared rows reference that record (`document_key=<anchor sys_id>`, or the inherited foreign key for a grouped child), with the anchor's identity as its value; a value the anchor merely shares (`value=shared`, a name or label) is refused because it would clear another parent's children. The anchor may itself be a nested record at any depth — a Flow action's snapshot nested under the action, with the step under the snapshot — and the reader resolves it exactly as the writer does; the instruction then rides in the top-level member that installs it. The build writes the instruction into that member's payload as a `delete_multiple` element before any insert of the cleared table, including nested children. The anchor's member is also ordered before any other member that ships a row the query actually matches (same table and same reference value); a member that merely carries the cleared table under another parent is not a dependency, so two grouped records that each own their own cleanup do not wait on each other:
+
+```json
+{
+  "table": "sys_variable_value",
+  "cleanup": true,
+  "query": "document_key=22222222222222222222222222222222",
+  "anchor_table": "sys_atf_step",
+  "anchor_sys_id": "22222222222222222222222222222222"
+}
+```
+
+A cleanup is an update-set feature. The package backend refuses a project that carries one rather than shipping an install that keeps a child the source removed; build with `--backend update-set` to ship it.
 
 - Do not set `sys_scope` or `sys_update_name` manually — the builder generates both.
 

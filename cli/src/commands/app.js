@@ -36,9 +36,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
-  errInvalidProject, readAppProject, readProjectTombstones, tombstoneKey, validateAppProject,
+  errInvalidProject, readAppProject, readProjectCleanups, readProjectTombstones, tombstoneKey, validateAppProject,
   TABLE_NAME, TOMBSTONE_EXTENSION,
 } from '../app-project.js';
+import { cleanupFile, cleanupKey } from '../app-cleanup.js';
 import { projectRecordCount } from '../app-install-unit.js';
 import {
   checkRecordsAgainstSchema, formatSchemaCheck, loadSchemaFile, readInstanceSchema, uncheckedRecordsError,
@@ -529,8 +530,11 @@ export function appCmd(wrap) {
             + 'version is left out, because it would blank the installed app\'s version.\n'
             + 'A record the build deletes (action="DELETE") becomes a tombstone,\n'
             + 'records/<table>/<sys_id>.deleted.json, which the build ships as a DELETE. A delete_multiple\n'
-            + 'instruction (clear a record\'s child rows before writing them again) is listed under skipped:\n'
-            + 'the set writes the children but does not clear the ones the source no longer has.\n'
+            + 'instruction (clear a record\'s child rows before writing them again) becomes a scoped cleanup,\n'
+            + 'records/<table>/cleanup-<hash>.cleanup.json, which the build ships inside its anchor record\'s\n'
+            + 'payload as delete_multiple: the platform clears the query\'s rows, then the build inserts the\n'
+            + 'current ones. An instruction whose query is not plain field=value equality, or names no single\n'
+            + 'converted parent, is refused rather than dropped.\n'
             + 'Example: jsn app convert ./my-fluent-app --out ./my-jsn-app'),
         handler: wrap(async (argv, app) => {
           const source = path.resolve(argv.dir ?? '.');
@@ -548,21 +552,39 @@ export function appCmd(wrap) {
             tombstoneKey(tombstone.table, tombstone.sys_id),
             { ...tombstone, file: `records/${tombstone.table}/${tombstone.sys_id}${TOMBSTONE_EXTENSION}` },
           ]));
+          // A delete_multiple instruction becomes a scoped cleanup file; the
+          // planner reserves its name so no live record takes it.
+          const cleanups = new Map(conversion.cleanups.map(cleanup => [
+            cleanupKey(cleanup.table, cleanup.query),
+            { ...cleanup, file: cleanupFile(cleanup.table, cleanup.query) },
+          ]));
           const plan = planProjectFiles(
             { app: conversion.app, records: conversion.records },
-            { backend: 'update-set', tombstones },
+            { backend: 'update-set', tombstones, cleanups },
           );
           for (const tombstone of tombstones.values()) {
             plan.files.set(tombstone.file,
               `${JSON.stringify({ sys_id: tombstone.sys_id, table: tombstone.table, deleted: true }, null, 2)}\n`);
           }
-          // A tombstone already in the project that this build no longer deletes (the record is
-          // back, or gone from the build) is a local change like any other file the plan lacks.
-          // It is checked here because the planner never lists tombstones as extra files.
-          const stale = [...readProjectTombstones(out).entries()]
+          for (const cleanup of cleanups.values()) {
+            plan.files.set(cleanup.file, `${JSON.stringify({
+              table: cleanup.table,
+              cleanup: true,
+              query: cleanup.query,
+              anchor_table: cleanup.anchor_table,
+              anchor_sys_id: cleanup.anchor_sys_id,
+            }, null, 2)}\n`);
+          }
+          // A tombstone or cleanup already in the project that this build no longer
+          // emits is a local change like any other file the plan lacks. They are
+          // checked here because the planner never lists them as extra files.
+          const staleTombstones = [...readProjectTombstones(out).entries()]
             .filter(([key]) => !tombstones.has(key)).map(([, tombstone]) => tombstone.file);
+          const staleCleanups = [...readProjectCleanups(out).entries()]
+            .filter(([key]) => !cleanups.has(key)).map(([, cleanup]) => cleanup.file);
+          const stale = [...staleTombstones, ...staleCleanups];
           if (stale.length && argv.force !== true) {
-            throw new AppError('local_edits', `${out} holds ${stale.length} tombstone(s) this build no longer deletes: `
+            throw new AppError('local_edits', `${out} holds ${stale.length} delete/cleanup file(s) this build no longer emits: `
               + `${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ', ...' : ''}. Nothing was written.`,
             'Re-run with --force to remove them with the rest of the conversion.');
           }
@@ -585,6 +607,7 @@ export function appCmd(wrap) {
             sys_id: conversion.app.sys_id,
             records: conversion.records.length,
             tombstones: conversion.tombstones.length,
+            cleanups: conversion.cleanups.length,
             by_table: byTable,
             code_files: codeFiles,
             written: applied.written.length,
@@ -602,6 +625,9 @@ export function appCmd(wrap) {
               ...Object.keys(byTable).sort().map(table => `    ${table}: ${byTable[table]}`),
               ...(conversion.tombstones.length
                 ? [`  ${conversion.tombstones.length} deleted record(s) written as tombstones; the build ships each as a DELETE`]
+                : []),
+              ...(conversion.cleanups.length
+                ? [`  ${conversion.cleanups.length} query-scoped child cleanup(s) written; the build ships each as delete_multiple`]
                 : []),
               ...Object.entries(Object.groupBy(conversion.skipped, entry => entry.reason))
                 .map(([reason, entries]) => `  ${entries.length} skipped: ${reason}`),
@@ -919,7 +945,9 @@ export function appCmd(wrap) {
           const { xml, inspection } = buildAppUpdateSet(project);
           const bytes = Buffer.byteLength(xml, 'utf8');
           const deletes = project.tombstones.length;
+          const cleanups = project.cleanups.length;
           const deleteNote = deletes ? `, ${deletes} deletes` : '';
+          const cleanupNote = cleanups ? `, ${cleanups} scoped cleanups` : '';
           const warnings = shipped.reason
             ? [`no app version ships, because ${shipped.reason}: committing the set leaves the installed app at the version it has`]
             : [];
@@ -933,6 +961,7 @@ export function appCmd(wrap) {
             backend,
             updates: inspection.count,
             deletes,
+            cleanups,
             bytes,
             checks,
             ...(warnings.length ? { warnings } : {}),
@@ -950,7 +979,7 @@ export function appCmd(wrap) {
             // swallow --get.
             if (jsonMode || argv.get) {
               app.ok({ ...data, out: null, xml }, {
-                summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}) on stdout; nothing was written to any instance\n`
+                summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}${cleanupNote}) on stdout; nothing was written to any instance\n`
                   + `${schemaLine}${versionLine}`.replace(/\n$/, ''),
               });
               return;
@@ -965,7 +994,7 @@ export function appCmd(wrap) {
           const out = writeArtifact(argv.out === undefined ? updateSetFilename(project.app.name) : argv.out, xml);
           const commands = nextCommands(out, inspection.name);
           app.ok({ ...data, out, next_commands: commands }, {
-            summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}) for app "${project.app.name}"\n`
+            summary: `Built update set "${inspection.name}" (${inspection.count} updates${deleteNote}${cleanupNote}) for app "${project.app.name}"\n`
               + schemaLine
               + versionLine
               + `  ${out}\n`

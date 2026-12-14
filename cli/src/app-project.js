@@ -105,7 +105,10 @@ import { gzipSync } from 'node:zlib';
 import vm from 'node:vm';
 import { AppError } from './errors.js';
 import { extractRecordSource, hasCode, recordSymbolName, topLevelDeclarations } from './app-record-js.js';
-import { childInheritedFields, childPlacement } from './app-install-unit.js';
+import { childInheritedFields, childPlacement, projectRecords } from './app-install-unit.js';
+import {
+  CLEANUP_EXTENSION, cleanupKey, cleanupScopeProblem, isCleanupFile, parseCleanupQuery,
+} from './app-cleanup.js';
 
 export const APP_PROJECT_VERSION = 1;
 
@@ -160,6 +163,9 @@ export const RECORD_EXTENSIONS = Object.freeze(['.json', '.js']);
 // in a project that asks for a delete.
 export const TOMBSTONE_EXTENSION = '.deleted.json';
 export const TOMBSTONE_KEYS = Object.freeze(['sys_id', 'table', 'deleted', 'name']);
+// A scoped cleanup is a `.json` file whose name ends this way (issue #1098):
+// the project's record of a Now SDK `delete_multiple` instruction.
+export const CLEANUP_KEYS = Object.freeze(['table', 'cleanup', 'query', 'anchor_table', 'anchor_sys_id']);
 
 // Validation failures are a local input problem, not a usage mistake in the
 // command line: `jsn app build` exits 1 (not the usage class's exit 2) and
@@ -278,7 +284,7 @@ function looksLikePath(value) {
 export function validateAppProject(dir = '.') {
   const root = path.resolve(dir);
   const errors = [];
-  const project = { root, app: {}, backend: '', description: '', records: [], tombstones: [] };
+  const project = { root, app: {}, backend: '', description: '', records: [], tombstones: [], cleanups: [] };
 
   const appJsFile = path.join(root, 'app.js');
   let doc;
@@ -388,6 +394,7 @@ export function validateAppProject(dir = '.') {
   const seenSysIds = new Map();
   const rejected = [];
   const accepted = [];
+  const pendingCleanups = [];
   // app.js names an application row, and that row has an id like any other: a
   // record reusing it would ship two definitions of the same sys_id. The one
   // exception is the app's own row in records/sys_app (checked below).
@@ -407,7 +414,8 @@ export function validateAppProject(dir = '.') {
             }
             return [];
           }
-          if (isTombstoneFile(entry.name) || RECORD_EXTENSIONS.some(extension => entry.name.endsWith(extension))) {
+          if (isCleanupFile(entry.name) || isTombstoneFile(entry.name)
+            || RECORD_EXTENSIONS.some(extension => entry.name.endsWith(extension))) {
             return [entry.name];
           }
           return [];
@@ -423,7 +431,7 @@ export function validateAppProject(dir = '.') {
     // edits. The build itself is order-independent — a project with both files
     // is invalid either way.
     const liveSlugs = new Map();
-    for (const file of files.filter(name => !isTombstoneFile(name))) {
+    for (const file of files.filter(name => !isTombstoneFile(name) && !isCleanupFile(name))) {
       const before = errors.length;
       const record = validateRecord({ root, table, tableDir, file, errors, seenSysIds, customGrouping: project.grouping });
       if (record) {
@@ -439,10 +447,29 @@ export function validateAppProject(dir = '.') {
         accepted.push(record);
       }
     }
+    for (const file of files.filter(isCleanupFile)) {
+      pendingCleanups.push({ table, tableDir, file });
+    }
     for (const file of files.filter(isTombstoneFile)) {
       const tombstone = validateTombstone({ root, table, tableDir, file, errors, seenSysIds, liveSlugs });
       if (tombstone) project.tombstones.push(tombstone);
     }
+  }
+
+  // A cleanup is anchored to another table's record, so it is validated after
+  // every table's live records are known. Refusing an unresolved anchor is the
+  // point: a cleanup with no parent would delete rows no record in this build
+  // owns. The index is every record the build carries, at any depth — the same
+  // set the writer installs (a Flow action snapshot's step is two levels below
+  // its member) — so the reader and the writer agree on what is live.
+  const liveByIdentity = new Map();
+  for (const record of projectRecords(project)) {
+    liveByIdentity.set(`${record.table}\u0000${record.sys_id}`, record);
+  }
+  const seenCleanups = new Map();
+  for (const pending of pendingCleanups) {
+    const cleanup = validateCleanup({ ...pending, root, errors, liveByIdentity, seenCleanups, grouping: project.grouping });
+    if (cleanup) project.cleanups.push(cleanup);
   }
 
   // `jsn app convert` keeps the SDK build's whole app row in records/sys_app:
@@ -472,9 +499,63 @@ export function isTombstoneFile(name) {
   return name.endsWith(TOMBSTONE_EXTENSION);
 }
 
+/** True for `records/<table>/<slug>.cleanup.json` — a scoped child cleanup. */
+export { isCleanupFile };
+
 /** One deletion identity as a map key: `<table>\u0000<sys_id>` (neither value holds NUL). */
 export function tombstoneKey(table, sysId) {
   return `${table}\u0000${sysId}`;
+}
+
+/**
+ * The project's committed cleanups, by `<table>\u0000<query>`.
+ *
+ * `jsn app convert` reads this before planning so a cleanup the next build no
+ * longer emits is a local edit like any other file the plan lacks. A malformed
+ * file is skipped here — `readAppProject` is where a project reports its own
+ * errors — exactly as a malformed tombstone is.
+ *
+ * @returns {Map<string, {table: string, query: string, file: string}>}
+ */
+export function readProjectCleanups(dir = '.') {
+  const root = path.resolve(dir);
+  const cleanups = new Map();
+  let tables;
+  try {
+    tables = fs.readdirSync(path.join(root, 'records'), { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => entry.name)
+      .sort();
+  } catch {
+    return cleanups;
+  }
+  for (const table of tables) {
+    const tableDir = path.join(root, 'records', table);
+    let files;
+    try {
+      files = fs.readdirSync(tableDir).filter(isCleanupFile).sort();
+    } catch {
+      continue;
+    }
+    for (const name of files) {
+      let raw;
+      try {
+        raw = JSON.parse(fs.readFileSync(path.join(tableDir, name), 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!isPlainObject(raw) || raw.cleanup !== true) continue;
+      if (raw.table !== table || !TABLE_NAME.test(table)) continue;
+      const parsed = parseCleanupQuery(raw.query);
+      if (!parsed.ok) continue;
+      cleanups.set(cleanupKey(table, raw.query), {
+        table,
+        query: raw.query,
+        file: `records/${table}/${name}`,
+      });
+    }
+  }
+  return cleanups;
 }
 
 /**
@@ -663,6 +744,95 @@ function validateTombstone({ root, table, tableDir, file, errors, seenSysIds, li
     file: display,
     sys_id: typeof sysId === 'string' ? sysId : '',
     ...(typeof raw.name === 'string' && raw.name.trim() ? { name: raw.name } : {}),
+  };
+}
+
+/**
+ * Validate one scoped cleanup: `records/<table>/<slug>.cleanup.json`.
+ *
+ * The file carries an instruction, not a row, so it has no sys_id of its own.
+ * Its identity is the table plus the query; a second file naming the same pair
+ * would ship the same delete twice. `anchor_table`/`anchor_sys_id` name the
+ * project record the instruction belongs to, and the query must be equality-only
+ * and name the field by which the cleared rows reference that anchor (its
+ * identity value). The writer then nests the instruction in that record's
+ * update payload, ahead of the build's inserts, so the platform clears the
+ * child rows before they are written again.
+ */
+function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, seenCleanups, grouping }) {
+  const display = `records/${table}/${file}`;
+  const slug = file.slice(0, -CLEANUP_EXTENSION.length);
+  let raw;
+  try {
+    const text = readProjectFile(root, path.join(tableDir, file));
+    try {
+      raw = JSON.parse(text);
+    } catch (error) {
+      errors.push(`${display}: invalid JSON (${oneLine(error.message)})`);
+      return null;
+    }
+  } catch (error) {
+    errors.push(`${display}: cannot read file (${error.code || oneLine(error.message)})`);
+    return null;
+  }
+  if (!isPlainObject(raw)) {
+    errors.push(`${display}: expected a JSON object`);
+    return null;
+  }
+  for (const key of Object.keys(raw)) {
+    if (!CLEANUP_KEYS.includes(key)) errors.push(`${display}: unknown key "${key}"`);
+  }
+  if (raw.table !== table) {
+    errors.push(`${display}: table "${raw.table ?? ''}" does not match its directory records/${table}`);
+  } else if (!TABLE_NAME.test(table)) {
+    errors.push(`${display}: table "${table}" is not a valid table name`);
+  }
+  if (raw.cleanup !== true) {
+    errors.push(`${display}: cleanup must be the literal JSON true `);
+  }
+  const parsed = parseCleanupQuery(raw.query);
+  if (!parsed.ok) {
+    errors.push(`${display}: query ${typeof raw.query === 'string' ? `"${raw.query}" ` : ''}is unsafe: ${parsed.reason}`);
+  }
+  let anchor = null;
+  const anchorTable = typeof raw.anchor_table === 'string' ? raw.anchor_table.trim() : '';
+  const anchorSysId = typeof raw.anchor_sys_id === 'string' ? raw.anchor_sys_id.trim() : '';
+  if (!anchorTable || !TABLE_NAME.test(anchorTable)) {
+    errors.push(`${display}: anchor_table must be a valid table name`);
+  }
+  if (!SYS_ID.test(anchorSysId)) {
+    errors.push(`${display}: anchor_sys_id must be 32 lowercase hexadecimal characters`);
+  }
+  if (anchorTable && SYS_ID.test(anchorSysId)) {
+    if (anchorTable === table) {
+      errors.push(`${display}: a cleanup must be anchored to a different table than the rows it clears`);
+    } else {
+      anchor = liveByIdentity.get(`${anchorTable}\u0000${anchorSysId}`) ?? null;
+      if (!anchor) {
+        errors.push(`${display}: anchor ${anchorTable}/${anchorSysId} is not a live record in this project; ` +
+          'a cleanup must belong to a record the build ships');
+      }
+    }
+  }
+  if (anchor && parsed.ok) {
+    const problem = cleanupScopeProblem(anchor, table, parsed.terms, grouping);
+    if (problem) errors.push(`${display}: ${problem}`);
+  }
+  if (typeof raw.query === 'string' && raw.query.trim()) {
+    const key = cleanupKey(table, raw.query);
+    if (seenCleanups.has(key)) {
+      errors.push(`${display}: duplicate cleanup for ${table} query "${raw.query}" (already in ${seenCleanups.get(key)})`);
+    } else {
+      seenCleanups.set(key, display);
+    }
+  }
+  return {
+    table,
+    slug,
+    file: display,
+    query: typeof raw.query === 'string' ? raw.query : '',
+    anchor_table: anchorTable,
+    anchor_sys_id: anchorSysId,
   };
 }
 

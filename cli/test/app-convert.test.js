@@ -217,21 +217,122 @@ test('a choice set wrapper that carries an action of its own is structure, not a
   assert.equal(model.records.length, 3);
 });
 
-test('a delete_multiple instruction is reported as skipped, not refused as a record with no sys_id', () => {
+test('a delete_multiple instruction becomes a scoped cleanup, not a skipped loss', (t) => {
   // An ATF step with inputs: the SDK clears the step's variable values, then writes them again.
+  // The instruction must survive as a cleanup file and as a delete_multiple payload element,
+  // ordered before the child inserts it is meant to precede.
   const step = 'c'.repeat(32);
-  const xml = '<record_update>'
+  const childA = 'a'.repeat(32);
+  const childB = 'b'.repeat(32);
+  const root = tempDir(t, 'cleanup');
+  const project = path.join(root, 'fluent-app');
+  fs.mkdirSync(path.join(project, 'dist', 'app', 'update'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'update', 'sys_atf_step_x.xml'),
+    '<record_update>'
     + `<sys_atf_step action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id><order>1</order></sys_atf_step>`
     + `<sys_variable_value action="delete_multiple" query="document_key=${step}"/>`
-    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${'9'.repeat(32)}</sys_id>`
-    + `<document>sys_atf_step</document><document_key>${step}</document_key><value>x</value></sys_variable_value>`
-    + '</record_update>';
-  const model = modelFromBuild(parseRecordXML(xml).records, { scope: 'x_probe', name: 'Probe' });
-  assert.deepEqual(model.records.map(record => record.table).sort(), ['sys_atf_step', 'sys_variable_value']);
-  assert.deepEqual(model.skipped, [{
-    table: 'sys_variable_value', sys_id: '', query: `document_key=${step}`,
-    reason: 'delete_multiple instruction, which this format does not carry',
-  }]);
+    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${childA}</sys_id>`
+    + `<document>sys_atf_step</document><document_key>${step}</document_key><value>one</value></sys_variable_value>`
+    + `<sys_variable_value action="INSERT_OR_UPDATE"><sys_id>${childB}</sys_id>`
+    + `<document>sys_atf_step</document><document_key>${step}</document_key><value>two</value></sys_variable_value>`
+    + '</record_update>');
+  const out = path.join(root, 'jsn-app');
+  const converted = convert(t, [project, '--out', out]);
+  assert.equal(converted.status, 0, converted.stderr || converted.stdout);
+  const payload = JSON.parse(converted.stdout);
+  assert.equal(payload.data.cleanups, 1);
+  assert.deepEqual(payload.data.skipped, []);
+  assert.deepEqual(payload.data.by_table, { sys_atf_step: 1, sys_variable_value: 2 });
+
+  const [cleanupFile] = fs.readdirSync(path.join(out, 'records', 'sys_variable_value'))
+    .filter(name => name.endsWith('.cleanup.json'));
+  assert.ok(cleanupFile, 'the instruction is written as a cleanup file');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'records', 'sys_variable_value', cleanupFile), 'utf8')), {
+    table: 'sys_variable_value',
+    cleanup: true,
+    query: `document_key=${step}`,
+    anchor_table: 'sys_atf_step',
+    anchor_sys_id: step,
+  });
+  const read = readAppProject(out);
+  assert.deepEqual(read.cleanups.map(entry => [entry.table, entry.query, entry.anchor_table, entry.anchor_sys_id]),
+    [['sys_variable_value', `document_key=${step}`, 'sys_atf_step', step]]);
+
+  const built = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', out, '--out', path.join(out, 'build.xml')], {
+    encoding: 'utf8',
+    env: cliEnv(out),
+  });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const xml = fs.readFileSync(path.join(out, 'build.xml'), 'utf8');
+  assert.match(xml, /&lt;sys_variable_value action="delete_multiple" query="document_key=/);
+  // The anchor member precedes every member of the table it clears.
+  assert.ok(xml.indexOf(`<name>sys_atf_step_${step}</name>`) < xml.indexOf(`<name>sys_variable_value_${childA}</name>`));
+  assert.ok(xml.indexOf(`<name>sys_atf_step_${step}</name>`) < xml.indexOf(`<name>sys_variable_value_${childB}</name>`));
+  const inspection = JSON.parse(built.stdout).data;
+  assert.equal(inspection.cleanups, 1);
+});
+
+test('an unsafe or unanchored delete_multiple is refused, and convert writes nothing', (t) => {
+  const step = 'c'.repeat(32);
+  const config = { scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' };
+  const instruction = query => parseRecordXML('<record_update>'
+    + `<sys_atf_step action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id><order>1</order></sys_atf_step>`
+    + `<sys_variable_value action="delete_multiple" query="${query}"/>`
+    + '</record_update>').records;
+  for (const query of ['', 'name=x^ORname=y', 'nameLIKEabc', `document_key=${step}^ORDERBYname`]) {
+    assert.throws(() => modelFromBuild(instruction(query), config), /unsafe or malformed|no record this build converts/,
+      `query ${JSON.stringify(query)} must be refused`);
+  }
+  // A query that names no converted record is refused rather than anchored to nothing.
+  assert.throws(
+    () => modelFromBuild(instruction('document_key=' + 'f'.repeat(32)), config),
+    /names no record this build converts/,
+  );
+
+  const root = tempDir(t, 'unsafe-cleanup');
+  const project = path.join(root, 'fluent-app');
+  fs.mkdirSync(path.join(project, 'dist', 'app'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'bad.xml'),
+    '<record_update><sys_variable_value action="delete_multiple" query="nameLIKEabc"/></record_update>');
+  const out = path.join(root, 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.notEqual(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).code, 'unsupported_cleanup');
+  assert.ok(!fs.existsSync(out), 'a refused conversion writes no project');
+});
+
+test('a cleanup query scoped by a shared value, not a parent reference, is refused', (t) => {
+  // `value=shared` matches every parent's child rows that carry that value, not
+  // one parent's rows. Conversion must not pick whichever record happens to
+  // hold "shared" as an anchor.
+  const step = 'c'.repeat(32);
+  const config = { scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' };
+  const records = parseRecordXML('<record_update>'
+    + `<sys_hub_step_instance action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id>`
+    + '<label>Step</label><value>shared</value></sys_hub_step_instance>'
+    + '<sys_variable_value action="delete_multiple" query="value=shared"/>'
+    + '</record_update>').records;
+  assert.throws(() => modelFromBuild(records, config), /names no record this build converts/);
+
+  const root = tempDir(t, 'shared-value-cleanup');
+  const project = path.join(root, 'fluent-app');
+  fs.mkdirSync(path.join(project, 'dist', 'app'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'now.config.json'),
+    JSON.stringify({ scope: 'x_snc_probe', scopeId: APP_SYS_ID, name: 'Probe App' }));
+  fs.writeFileSync(path.join(project, 'dist', 'app', 'bad.xml'),
+    '<record_update>'
+    + `<sys_hub_step_instance action="INSERT_OR_UPDATE"><sys_id>${step}</sys_id><value>shared</value></sys_hub_step_instance>`
+    + '<sys_variable_value action="delete_multiple" query="value=shared"/>'
+    + '</record_update>');
+  const out = path.join(root, 'jsn-app');
+  const result = convert(t, [project, '--out', out]);
+  assert.notEqual(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).code, 'unsupported_cleanup');
+  assert.ok(!fs.existsSync(out), 'a refused conversion writes no project');
 });
 
 test('unknown dictionary internal types get the fallback length even for object prototype names', () => {
