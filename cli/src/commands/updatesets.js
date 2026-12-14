@@ -1512,6 +1512,9 @@ export function updateSetsCmd(wrap) {
             .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; opens an editor when omitted interactively' }),
           handler: wrap(async (argv, app) => {
             const current = await resolveCompletionTarget(app, argv.name);
+            // The capture-context guard verified a named set by sys_id; complete only that set.
+            const verified = app.mutationContext?.source === 'named_update_set' && app.mutationContext.update_set.sys_id;
+            if (verified && verified !== current.sys_id) throw errUsage(`Update set "${current.name}" is now ${current.sys_id}, not ${verified}, the set the context check verified. Nothing was completed; check the set's name and rerun.`);
             const record = await fetchUpdateSetById(app, current.sys_id);
             if (!record) throw errUsage(`Update set not found or unreadable: ${current.sys_id}`);
             assertNotDefaultSet(record, current.name, 'complete');

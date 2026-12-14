@@ -68,7 +68,7 @@ function instance({ description = '', featureApp = 'global', duplicate = false, 
     await guardMutationContext(app, full);
     await handler(full, app);
   }
-  return { app, calls, complete, output: () => output, writes: () => calls.filter(call => call.method !== 'GET') };
+  return { app, calls, sets, handler, complete, output: () => output, writes: () => calls.filter(call => call.method !== 'GET') };
 }
 
 it('completing a named set that is not current passes when the intent names that set, and writes only that set', async () => {
@@ -106,6 +106,16 @@ it('a named set that is missing, ambiguous, in another application or a Default 
     await assert.rejects(f.complete({ name, expectScope: 'global', expectUpdateSet: name, force: true }), { message });
     assert.deepEqual(f.writes(), [], name);
   }
+});
+
+it('completing refuses with no write when the name points at another set after the check passed', async () => {
+  const f = instance();
+  const argv = { _: ['updatesets', 'complete'], name: 'Feature', notes: 'Adds the form', json: true, expectScope: 'global', expectUpdateSet: 'Feature' };
+  f.app.mutationContext = await guardMutationContext(f.app, argv);
+  // Another session renames the verified set and gives its name to the lane set.
+  f.sets[FEATURE].name = 'Feature (old)'; f.sets[LANE].name = 'Feature';
+  await assert.rejects(f.handler(argv, f.app), { message: `Update set "Feature" is now ${LANE}, not ${FEATURE}, the set the context check verified. Nothing was completed; check the set's name and rerun.` });
+  assert.deepEqual(f.writes(), []);
 });
 
 it('completing the current set without a name is still judged against the current selection', async () => {
