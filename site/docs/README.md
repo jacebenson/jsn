@@ -9,7 +9,7 @@ feature references named by `site/data/showcase-data.json` on their feature page
 - [Install](guides/install.md), [connect an instance](guides/setup.md),
   [safety and mutations](guides/safety.md), [security and IT approval](guides/security.md),
   [output](guides/output.md)
-- [Agent usage](guides/agents.md), [CLI guide](guides/cli-guide.md)
+- [Agent usage](guides/agents.md), [Local MCP server](guides/mcp.md), [CLI guide](guides/cli-guide.md)
 - [SDK and JSN development](guides/sdk-development.md)
 - [Workflow preferences](guides/preferences.md)
 - [Flows](guides/flows.md), [records](guides/records.md),

@@ -8,6 +8,7 @@
   "preferences": "guides/preferences.md",
   "output": "guides/output.md",
   "agents": "guides/agents.md",
+  "mcp": "guides/mcp.md",
   "cli-guide": "guides/cli-guide.md",
   "flows": "guides/flows.md",
   "records": "guides/records.md",

@@ -286,6 +286,8 @@ const CAPABILITY_SCHEMA = {
   executionSubcommands: isStringArray,
   filteredMutationSubcommands: isStringArray,
   localPreviewSubcommands: isStringArray,
+  mcpUnavailable: v => typeof v === 'boolean',
+  mcpUnavailableSubcommands: isStringArray,
   mutationContext: v => v === 'operational' || v === 'table' || v === 'customization',
   mutationContextExemptSubcommands: isStringArray,
   mutationContextReadMethods: isStringArray,
@@ -310,6 +312,8 @@ const SCHEMA_DESCRIPTIONS = {
   executionSubcommands: 'an array of strings',
   filteredMutationSubcommands: 'an array of strings',
   localPreviewSubcommands: 'an array of strings',
+  mcpUnavailable: 'a boolean',
+  mcpUnavailableSubcommands: 'an array of strings',
   mutationContext: '"operational", "table", or "customization"',
   mutationContextExemptSubcommands: 'an array of strings',
   mutationContextReadMethods: 'an array of strings',
@@ -382,7 +386,7 @@ export function validateCapabilities(cli, caps = collectCapabilities()) {
     }
     const rootNode = rootNodes.get(name);
     if (!rootNode) continue;
-    for (const field of ['mutationSubcommands', 'executionSubcommands', 'readOnlyAllowedSubcommands']) {
+    for (const field of ['mutationSubcommands', 'executionSubcommands', 'readOnlyAllowedSubcommands', 'mcpUnavailableSubcommands']) {
       if (!isStringArray(cap[field])) continue;
       for (const sub of cap[field]) {
         if (!hasCommandPath(rootNode, sub)) {

@@ -1,0 +1,90 @@
+---
+title: Local MCP server
+---
+
+Run JSN over local stdio for an MCP client that can launch an executable but
+does not give its model a shell tool.
+
+## Install and configure
+
+JSN must be installed for the same user, and the named profile must already be
+configured with its credentials:
+
+```bash
+npm install -g @jacebenson/jsn
+jsn setup
+jsn mcp --profile work
+```
+
+`jsn mcp` has no HTTP listener, hosted relay, separate login, or separate
+ServiceNow client. It pins the resolved profile, instance, read-only flag and AI
+access at startup. Tool input is resolved through the CLI's own option map, so
+aliases such as `--p`, `--i`, `--o` and `--select` cannot change those pinned
+values or the output envelope. A post-parse check refuses a command if the
+session still differs from the pinned session.
+
+VS Code's `mcp.json` (workspace `.vscode/mcp.json` or user profile) uses:
+
+```json
+{
+  "servers": {
+    "jsn": {
+      "type": "stdio",
+      "command": "jsn",
+      "args": ["mcp", "--profile", "work"]
+    }
+  }
+}
+```
+
+Other clients that accept a command plus arguments use the same command and
+arguments. Keep stdout attached to the MCP transport. Startup failures are
+written to stderr, never as a CLI envelope on the MCP stream.
+
+## Tools
+
+The server exposes three tools:
+
+- `jsn_search` — find commands by task words or table.
+- `jsn_describe` — inspect one command path's parser-declared options,
+  positionals, subcommands and safety metadata.
+- `jsn_execute` — run one command with an argv array, for example
+  `{"args":["incidents","list","--limit","5","--query","active=true"]}`.
+
+`jsn_execute` never takes a shell string and never adds `--yes` or `--force`.
+The command runs through the same profile, read-only, AI-access, operation,
+confirmation, scope/update-set, capture-context and validation guards as the
+CLI. A write that needs approval returns a structured
+`confirmation_required` refusal that asks for operator approval outside the
+tool call; it does not suggest a flag the MCP surface would reject.
+
+Host-file and unbounded operations stay in the CLI and are refused by MCP.
+That includes attachment download/upload, record and update-set import/export,
+flow export, `logs follow`, `records watch`, `elevate enable`/`disable`,
+`document`, and MID Server commands. Configuration, authentication, local-index
+and server commands are also outside the MCP surface. Ordinary bounded reads and
+allowed record edits remain available.
+
+## Privacy and limits
+
+Only MCP protocol messages use stdout; diagnostics use stderr, and credentials
+are not included in results. Records returned by a tool still leave the host
+through the MCP client and can reach that client's model provider. Local MCP
+avoids a Jace-hosted relay; it does not make the client's provider local.
+
+Tool arguments and request lines are bounded, output is capped, and MCP
+serializes requests over the single stdio connection with a bounded queue.
+Commands run in a worker thread with a deadline (default 120 seconds,
+`JSN_MCP_COMMAND_TIMEOUT_MS` to change it); a cancellation or stdin close
+terminates the worker, so a background poller cannot outlive the request. The
+process exits when the client closes stdin.
+
+## Verification scope
+
+The repository tests drive both the in-process MCP boundary and a real spawned
+`jsn mcp` stdio client against a loopback fixture profile. They prove startup,
+discovery, description, an allowed read, an exact intended edit request,
+refusal paths with no record writes or host-file writes, protocol framing,
+oversized requests, a hanging-command deadline, malformed requests and
+credential-free errors. Data is synthetic. A real ServiceNow acceptance run
+needs a separately approved disposable target.

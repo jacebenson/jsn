@@ -803,6 +803,9 @@ export function parseFieldPairs(argv = {}, flag = '-f', label = 'field') {
     if (value.startsWith('@@')) {
       value = value.slice(1);
     } else if (value.startsWith('@')) {
+      if (process.env.JSN_MCP_PIN) {
+        throw new Error(`${flag} ${name}=@file reads a host file, which is outside the MCP surface. Pass the value inline or use ${name}=@@text for a literal leading @.`);
+      }
       value = fs.readFileSync(value.slice(1), 'utf-8');
       if (value.charCodeAt(0) === 0xFEFF) value = value.slice(1);
     }
