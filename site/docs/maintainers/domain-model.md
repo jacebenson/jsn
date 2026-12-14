@@ -1438,6 +1438,10 @@ separate exact-operation approval. `--force` cannot override failed verification
 Machine writes carry `context.mutation`; human writes reuse it for one compact line.
 Ordinary data writes do not require capture context. Capability metadata declares
 operational exemptions; table-backed commands use provider table ancestry.
+`updatesets complete <name>` writes the named set's own record, which no set captures,
+so its intent is judged against that set and its application rather than the current
+selection; the intent rule and the domain refusal still apply, and the command refuses
+Default sets. Without a name it completes the current set, checked as any write.
 `--expect-domain` or configured domain customization refuses because header
 propagation is not proof of effective domain. See the update-set guide for limits.
 Reads never automatically print or probe context. `auth status --context` explicitly

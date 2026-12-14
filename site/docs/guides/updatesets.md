@@ -22,6 +22,8 @@ jsn updatesets set "My Feature"
 jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 ```
 
+`complete` with a name does not need the set to be current. Its `--expect-scope` and `--expect-update-set` name the set being completed and its application, since completing captures nothing into the current set; without a name it completes the current set, and they must match the current selection. When the set already has a Description, `complete` asks before adding the notes below it (`--force` once approved); the existing text is kept.
+
 `create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; their `note` says to run it when the work is done. When the set is already current, `set` changes nothing and reports neither, so keep the ones `create` gave.
 
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
@@ -44,7 +46,7 @@ jsn -p test updatesets preview "My Feature" --yes
 jsn -p test updatesets commit "My Feature" --yes
 ```
 
-`export` adds a `note` when the set is still In progress, since changes captured after the export are not in the file, and when it is still your current update set; on plain stdout the note goes to stderr so the XML stays clean. When `complete` closes the selected set it adds one saying where the selection is now (an instance can move it to the scope's Default, where later changes are captured) and to run the `switch_back` command `create` or `set` gave.
+`export` changes no state. When the set is still In progress it reports `state` and a `complete_command`, and its `note` says the set is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after the export are not in the file. The note also says when the set is still your current update set; on plain stdout it goes to stderr so the XML stays clean. When `complete` closes the selected set it adds one saying where the selection is now (an instance can move it to the scope's Default, where later changes are captured) and to run the `switch_back` command `create` or `set` gave.
 
 You can also retrieve from a configured remote update source (`jsn updatesets retrieve`) or move individual `sys_update_xml` entries between sets (`jsn updatesets move`).
 

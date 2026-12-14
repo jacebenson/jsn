@@ -77,9 +77,14 @@ it('export says when the set is still In progress and still current', async () =
     const f = fixture({ current: SET, state: 'in progress' });
     await f.run('export <name>', { name: 'Feature', out: path.join(dir, 'feature.xml') });
     assert.equal(fs.readFileSync(path.join(dir, 'feature.xml'), 'utf8'), XML);
-    assert.equal(f.output().data.note, '"Feature" is still In progress, so changes captured after this export are not in it. Complete it when the work is done: jsn updatesets complete "Feature" --notes "<what it delivers>". '
+    assert.equal(f.output().data.note, '"Feature" is still In progress, so it is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after this export are not in this file. '
+      + 'If this file is going to another instance, complete the set now: jsn updatesets complete "Feature" --notes "<what it delivers>". '
       + '"Feature" is also still your current update set, so what you change next is captured in it. When the work is done, put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.');
     assert.ok(f.output().summary.endsWith(f.output().data.note));
+    // The data says the set is not complete and names the command that completes it.
+    assert.equal(f.output().data.state, 'in progress');
+    assert.equal(f.output().data.complete_command, 'jsn updatesets complete "Feature" --notes "<what it delivers>"');
+    assert.deepEqual(f.output().breadcrumbs, [{ action: 'complete', cmd: 'jsn updatesets complete "Feature" --notes "<what it delivers>"', description: 'Mark the set Complete before it goes to another instance' }]);
     assert.equal(f.calls.some(call => call.update || call.method === 'PUT'), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -95,6 +100,8 @@ it('export adds no note for a complete set that is not current', async () => {
   await f.run('export <name>', { name: 'Feature', json: true });
   assert.equal(f.output().data.xml, XML);
   assert.equal(Object.hasOwn(f.output().data, 'note'), false);
+  assert.equal(f.output().data.state, 'complete');
+  assert.equal(Object.hasOwn(f.output().data, 'complete_command'), false);
 });
 
 it('export to stdout keeps the XML clean and puts the note on stderr', async () => {
@@ -106,6 +113,6 @@ it('export to stdout keeps the XML clean and puts the note on stderr', async () 
   try { await f.run('export <name>', { name: 'Feature', stdout: true }); }
   finally { process.stdout.write = stdout; process.stderr.write = stderr; }
   assert.equal(out.join(''), `${XML}\n`);
-  assert.match(err.join(''), /^"Feature" is still In progress, so changes captured after this export are not in it\..*\n$/);
+  assert.match(err.join(''), /^"Feature" is still In progress, so it is not ready to transfer: .* complete the set now: jsn updatesets complete "Feature" --notes "<what it delivers>"\.\n$/);
   assert.doesNotMatch(err.join(''), /current update set/);
 });

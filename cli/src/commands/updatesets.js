@@ -417,9 +417,11 @@ async function completionNote(app, set) {
 /** A closed set stops tracking changes but can stay selected. */
 const closedButCurrent = (name, state = 'complete') => `"${name}" is ${state === 'ignore' ? 'ignored' : 'complete'} but still your current update set, and changes made now are not tracked in it. Select the set to work in next, or ${PUT_BACK}`;
 /** Notes for an export that is not final: the set is still In progress, still selected, or both. */
+const completeCommand = name => `jsn updatesets complete "${name}" --notes "<what it delivers>"`;
+// ServiceNow's export procedure starts from a Complete set; Complete is the state that means ready to transfer.
 async function exportNotes(app, record, name) {
   const open = rawState(record) === 'in progress';
-  const notes = open ? [`"${name}" is still In progress, so changes captured after this export are not in it. Complete it when the work is done: jsn updatesets complete "${name}" --notes "<what it delivers>".`] : [];
+  const notes = open ? [`"${name}" is still In progress, so it is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after this export are not in this file. If this file is going to another instance, complete the set now: ${completeCommand(name)}.`] : [];
   if (await stillCurrent(app, getStringField(record, 'sys_id'))) notes.push(open ? `"${name}" is also still your current update set, so what you change next is captured in it. When the work is done, ${PUT_BACK}` : closedButCurrent(name, rawState(record)));
   return notes.join(' ');
 }
@@ -895,7 +897,7 @@ export function updateSetsCmd(wrap) {
         })
         .command({
           command: 'export <name>',
-          describe: 'Export XML without changing state; auto-name a file in a terminal, preserve piped stdout',
+          describe: 'Export XML without changing state (complete the set first when it goes to another instance); auto-name a file in a terminal, preserve piped stdout',
           builder: (y) => y
             .positional('name', { describe: 'Update set name', type: 'string' })
             .option('out', { alias: 'o', type: 'string', describe: 'Write XML to this file instead of stdout' })
@@ -924,6 +926,11 @@ export function updateSetsCmd(wrap) {
             }
 
             const note = await exportNotes(app, record, getStringField(record, 'name'));
+            // Not complete: the data says so and names the command, beside the note.
+            const shipping = rawState(record) === 'in progress'
+              ? { complete_command: completeCommand(getStringField(record, 'name')) } : {};
+            const breadcrumbs = shipping.complete_command
+              ? [{ action: 'complete', cmd: shipping.complete_command, description: 'Mark the set Complete before it goes to another instance' }] : [];
             const bytes = Buffer.byteLength(xml, 'utf-8');
             const out = argv.out || (argv.outDir || (process.stdout.isTTY && !argv.stdout && !argv.json && argv.format !== 'json')
               ? path.join(argv.outDir || '.', updateSetFilename(getStringField(record, 'name'))) : null);
@@ -934,8 +941,10 @@ export function updateSetsCmd(wrap) {
                 sys_id: sysID,
                 out,
                 bytes,
+                state: rawState(record),
+                ...shipping,
                 ...(note ? { note } : {}),
-              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes) to ${out}${note ? `\n${note}` : ''}` });
+              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes) to ${out}${note ? `\n${note}` : ''}`, breadcrumbs });
               return;
             }
 
@@ -949,8 +958,10 @@ export function updateSetsCmd(wrap) {
                 sys_id: sysID,
                 xml,
                 bytes,
+                state: rawState(record),
+                ...shipping,
                 ...(note ? { note } : {}),
-              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes)${note ? `\n${note}` : ''}` });
+              }, { summary: `Exported update set "${getStringField(record, 'name')}" (${bytes} bytes)${note ? `\n${note}` : ''}`, breadcrumbs });
               return;
             }
             process.stdout.write(xml + (xml.endsWith('\n') ? '' : '\n'));
@@ -1525,10 +1536,11 @@ export function updateSetsCmd(wrap) {
               if (!bullets) throw errUsage('Provide nonempty completion notes with --notes');
               description = existing ? `${existing}\n\n${bullets}` : bullets;
               if (existing && !argv.force && getActiveProfile(app.config)?.skip_confirmations !== true) {
-                const question = `Append notes and complete "${current.name}"?\nExisting Description:\n${existing}\n\nNew notes:\n${bullets}`;
+                // Appending keeps the existing text, so the approval is for a state change, not a destructive one.
+                const question = `Append notes and complete "${current.name}"? The existing Description is kept and the notes are added below it.\nExisting Description:\n${existing}\n\nNew notes:\n${bullets}`;
                 if (!interactive) throw errConfirmationRequired(question, buildRerunCommand(argv, {
                   rerun: ['updatesets', 'complete', ...(argv.name !== undefined ? [argv.name] : []), '--notes', String(notes)],
-                }));
+                }), { destructive: false });
                 if (!await confirm({ message: question, default: false })) return;
               }
             } catch (error) {
