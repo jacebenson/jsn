@@ -47,6 +47,7 @@ import {
 import { buildAppUpdateSet, shippedAppVersion } from '../app-build-update-set.js';
 import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
+import { appVersionLine, appVersionWarning, checkInstalledAppVersion } from '../app-version.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
 import { planFluentConversion } from '../app-convert.js';
@@ -449,6 +450,12 @@ function activationVerdict(activation) {
   return `activation verdict: ${activation.status} — ${counts.join(', ')} of ${activation.total}`;
 }
 
+/** The version warning as a list, so a command can add it to its own warnings. */
+function versionWarnings(appVersion) {
+  const warning = appVersionWarning(appVersion);
+  return warning ? [warning] : [];
+}
+
 export function appCmd(wrap) {
   return {
     ...deferredFamilyDefinition('app'),
@@ -804,12 +811,13 @@ export function appCmd(wrap) {
           .option('out', { alias: 'o', type: 'string', describe: 'Write the artifact to this file, or "-" for stdout (update-set only). Default: <app name>.xml, or <scope>-<version>.zip for the package backend' })
           .option('backend', { type: 'string', describe: 'Deployment backend: update-set or package (default: app.js backend)' })
           .option('schema', { type: 'string', describe: 'Validate record fields against a versioned offline table-dictionary cache (JSON); no instance is contacted' })
-          .option('check-schema', { type: 'boolean', describe: 'Read the table dictionary read-only from the selected instance and validate record fields (requires an instance; no writes)' })
+          .option('check-schema', { type: 'boolean', describe: 'Read the table dictionary and the installed app version read-only from the selected instance, validate record fields and say whether the install is an upgrade (requires an instance; no writes)' })
           .epilogue('Local only: reads app.js, records/ and code/, writes one file, and never contacts an instance.\n'
             + 'Without --schema or --check-schema a record\'s fields are not validated against its table.\n'
             + '--schema <file> validates them against an offline cache (write one with jsn app schema) and stays fully offline.\n'
             + '--check-schema performs one read-only sys_dictionary read (via sys_db_object for inheritance);\n'
-            + 'it never writes, and it says which fields it could not check.\n'
+            + 'it never writes, and it says which fields it could not check. It also reads the installed\n'
+            + 'app\'s version (sys_app, else sys_store_app, by scope) and warns when the build\'s is not higher.\n'
             + 'A record is records/<table>/<slug>.json, or one .js file whose script is the code above its default export.\n'
             + 'update-set: promote with jsn updatesets import, then preview and commit. The app\'s version ships\n'
             + 'only in a records/sys_app record (jsn app convert keeps the SDK build\'s); a commit writes that\n'
@@ -879,6 +887,12 @@ export function appCmd(wrap) {
           const jsonMode = argv.json === true || argv.format === 'json';
           const checks = schemaChecks(outcome, schemaSource ?? {});
           const schemaLine = `  ${formatSchemaCheck(checks.schema)}\n`;
+          // --check-schema already reads the instance, so it also says whether
+          // installing the build would be an upgrade. A build without it stays
+          // local, so it never compares.
+          const installedVersionCheck = version => (schemaSource?.source === 'instance'
+            ? checkInstalledAppVersion(app.sdk, project, version)
+            : null);
 
           if (backend === 'package') {
             // A zip is binary: streaming it to stdout would corrupt a pipe.
@@ -889,6 +903,8 @@ export function appCmd(wrap) {
 
             const { built, zip, written, deployHint } = buildPackageArtifact(project,
               { out: argv.out, dir: argv.dir });
+            const appVersion = await installedVersionCheck(project.app.version);
+            const packageWarnings = [...built.warnings, ...versionWarnings(appVersion)];
             const deployCommand = buildRerunCommand(argv,
               { rerun: deployRerun(argv, { deletes: built.deletes.length > 0 }) });
             app.ok({
@@ -907,7 +923,8 @@ export function appCmd(wrap) {
               // A table with no evidenced wrapping decision was wrapped by
               // default. It must be visible in machine output too, not only in
               // the human summary, or CI would ship the default silently.
-              ...(built.warnings.length ? { warnings: built.warnings } : {}),
+              ...(packageWarnings.length ? { warnings: packageWarnings } : {}),
+              ...(appVersion ? { app_version: appVersion } : {}),
               written_to_instance: false,
               out: written,
               deploy_hint: deployHint,
@@ -916,6 +933,7 @@ export function appCmd(wrap) {
                 + `(${projectRecordCount(project)} records, ${built.deletes.length} deletes, `
                 + `${built.entries.length} entries, ${zip.length} bytes)\n`
                 + schemaLine
+                + appVersionLine(appVersion)
                 + `  ${written}\n`
                 + (built.deletes.length
                   ? '  deletes, applied last: '
@@ -925,7 +943,7 @@ export function appCmd(wrap) {
                 + (built.cycles.length
                   ? `  reference cycle(s), kept in source order: ${built.cycles.map(c => c.join(' -> ')).join('; ')}\n`
                   : '')
-                + built.warnings.map(warning => `  warning: ${warning}\n`).join('')
+                + packageWarnings.map(warning => `  warning: ${warning}\n`).join('')
                 + 'Nothing was written to any instance. To deploy it:\n'
                 + `  ${deployCommand}`
                 // deploy installs only the package backend, so a build that
@@ -948,12 +966,17 @@ export function appCmd(wrap) {
           const cleanups = project.cleanups.length;
           const deleteNote = deletes ? `, ${deletes} deletes` : '';
           const cleanupNote = cleanups ? `, ${cleanups} scoped cleanups` : '';
-          const warnings = shipped.reason
-            ? [`no app version ships, because ${shipped.reason}: committing the set leaves the installed app at the version it has`]
-            : [];
-          const versionLine = shipped.version
+          const appVersion = await installedVersionCheck(shipped.version);
+          const warnings = [
+            ...(shipped.reason
+              ? [`no app version ships, because ${shipped.reason}: committing the set leaves the installed app at the version it has`]
+              : []),
+            ...versionWarnings(appVersion),
+          ];
+          const versionLine = (shipped.version
             ? `  app version ${shipped.version} ships in ${shipped.file}; committing the set gives the installed app this version\n`
-            : '';
+            : '')
+            + appVersionLine(appVersion);
           const data = {
             app: project.app.name,
             scope: project.app.scope,
@@ -965,6 +988,7 @@ export function appCmd(wrap) {
             bytes,
             checks,
             ...(warnings.length ? { warnings } : {}),
+            ...(appVersion ? { app_version: appVersion } : {}),
             update_set: {
               name: inspection.name,
               sys_id: inspection.sys_id,
@@ -1248,11 +1272,23 @@ export function appCmd(wrap) {
           // ignored rather than honoured here.
           if (argv.plan === true) {
             const plan = await planAppPackage({ sdk: app.sdk, project, schema });
+            // A version that is not higher is a warning, never a plan problem:
+            // the install still works, it just is not an upgrade.
+            const appVersion = await checkInstalledAppVersion(app.sdk, project, project.app.version);
+            const planWarnings = versionWarnings(appVersion);
+            const planTail = appVersionLine(appVersion)
+              + planWarnings.map(warning => `  warning: ${warning}\n`).join('');
             const rerunCommand = buildRerunCommand(argv, { rerun: deployRerun(argv) });
             // A blocked plan offers no deploy command: the problem is the next step.
             const nextCommands = plan.problems.length ? [] : [rerunCommand];
-            app.ok({ ...plan, next_commands: nextCommands }, {
-              summary: planSummary(plan, app.getEffectiveInstance()),
+            app.ok({
+              ...plan,
+              ...(appVersion ? { app_version: appVersion } : {}),
+              ...(planWarnings.length ? { warnings: planWarnings } : {}),
+              next_commands: nextCommands,
+            }, {
+              summary: planSummary(plan, app.getEffectiveInstance())
+                + (planTail ? `\n${planTail.replace(/\n$/, '')}` : ''),
               breadcrumbs: plan.problems.length ? [] : [
                 { action: 'deploy', cmd: rerunCommand, description: 'Install the package and verify every record' },
               ],
@@ -1276,6 +1312,10 @@ export function appCmd(wrap) {
           const rerunCommand = buildRerunCommand(argv, { rerun: deployRerun(argv) });
           // A declined install must upload nothing at all.
           if (!await confirmDeployInstall(argv, app, project)) return;
+
+          // Read before the upload, because afterwards the row holds the
+          // version just installed. A resumed install has already happened.
+          const appVersion = resumeId ? null : await checkInstalledAppVersion(app.sdk, project, project.app.version);
 
           const deployOpts = {
             rerun: rerunCommand,
@@ -1303,8 +1343,11 @@ export function appCmd(wrap) {
             : unverified.length
               ? 'Readback matched every field the instance exposes; the fields above could not be compared.'
               : 'The instance holds exactly what was uploaded.';
+          const warnings = [...(Array.isArray(report.warnings) ? report.warnings : []), ...versionWarnings(appVersion)];
           app.ok({
             ...report,
+            ...(appVersion ? { app_version: appVersion } : {}),
+            ...(warnings.length ? { warnings } : {}),
             next_commands: [appRecordCommand],
           }, {
             summary: `Installed app "${report.app}" ${report.version} on ${app.getEffectiveInstance()}\n`
@@ -1312,6 +1355,7 @@ export function appCmd(wrap) {
               + `  uploaded ${report.bytes} bytes (${report.entries} entries), `
               + `tracker ${report.tracker.label}${report.tracker.percent_complete ? ` (${report.tracker.percent_complete}%)` : ''}\n`
               + `  records verified ${report.records.verified}/${report.records.total}\n`
+              + appVersionLine(appVersion)
               + (Array.isArray(report.matched_by_key) && report.matched_by_key.length
                 ? `  rows the platform made under its own sys_id (${report.matched_by_key.length}):\n`
                   + report.matched_by_key.map(line => `    ${line}`).join('\n') + '\n'
@@ -1322,9 +1366,7 @@ export function appCmd(wrap) {
                 ? `  fields the instance does not expose (${unverified.length}):\n`
                   + unverified.map(line => `    ${line}`).join('\n') + '\n'
                 : '')
-              + (Array.isArray(report.warnings) && report.warnings.length
-                ? report.warnings.map(warning => `  warning: ${warning}\n`).join('')
-                : '')
+              + warnings.map(warning => `  warning: ${warning}\n`).join('')
               + verdict + '\n'
               + activationLines(activation).join('\n') + '\n'
               // Two verdicts, two lines: the install tracker answered the

@@ -87,8 +87,10 @@ jsn app build --dir ./my-jsn-app --backend update-set --out Probe-App.xml --prof
 
 `jsn app build` reads the project and writes one update-set XML envelope. It is
 local; it contacts no instance unless you add `--check-schema`, which performs a
-read-only table-dictionary read. Without either schema flag, record fields are not
-validated. The build prints the update-set name it will carry.
+read-only table-dictionary read and reads the installed app's version. Without either
+schema flag, record fields are not validated. The build prints the update-set name it
+will carry, and with `--check-schema` it warns when the app version it ships is not
+higher than the installed one, so committing the set would not be an upgrade.
 
 ## 7. Load and preview — JSN, instance writes begin here
 

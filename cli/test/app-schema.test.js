@@ -917,7 +917,9 @@ test('jsn app build --check-schema performs only the declared read', async (t) =
   });
   assert.match(reported.opts.summary, /schema: 2 table\(s\) from instance, 2 records checked, 0 unverified references/);
   const readTables = calls.filter(call => call.kind === 'schema').map(call => call.table);
-  assert.deepEqual([...new Set(readTables)], ['sys_db_object', 'sys_dictionary']);
+  // The dictionary, then the installed app's version: sys_app by scope, and
+  // sys_store_app when the scope has no sys_app row (this fake has neither).
+  assert.deepEqual([...new Set(readTables)], ['sys_db_object', 'sys_dictionary', 'sys_app', 'sys_store_app']);
   assert.equal(calls.some(call => call.kind === 'raw'), false, 'the declared read is the only instance contact');
   assert.ok(fs.existsSync(out), 'the local artifact is still written');
 });

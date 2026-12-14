@@ -1995,3 +1995,63 @@ test('deploy --resume waits on an existing tracker and verifies without re-uploa
   const uploads = transport.calls.filter(c => String(c.path || '').includes('sn_appclient_upload_processor'));
   assert.equal(uploads.length, 0, 'resume must never upload the package again');
 });
+
+// ── the installed app version (snbench, Dec 2026) ───────────────────────
+//
+// An install at the version the instance already has is not an upgrade, and
+// nothing said so. The deploy and its plan read the application row anyway, so
+// they compare versions and warn; neither refuses.
+
+test('a deploy at the installed version warns that it is not an upgrade and still installs', async t => {
+  const project = projectFor(t);
+  // The instance has 1.2.3 before and after: the project's own version.
+  const transport = fakeTransport({ instance: installedInstance(project) });
+  const app = commandApp(transport);
+  app._deployOptions = { tracker: { wait: async () => {} } };
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
+
+  assert.equal(reported.data.uploaded, true, 'a warning does not stop the install');
+  assert.deepEqual(reported.data.app_version, {
+    status: 'not_higher', project: '1.2.3', installed: '1.2.3', installed_table: 'sys_app', set_in: ['app.js'],
+  });
+  assert.ok(reported.data.warnings.some(line => /1\.2\.3 is not higher than the installed 1\.2\.3/.test(line)),
+    JSON.stringify(reported.data.warnings));
+  assert.match(reported.opts.summary, /warning: the project's app version 1\.2\.3 is not higher than the installed 1\.2\.3 \(sys_app\)/);
+  const uploadAt = transport.calls.findIndex(call => call.method === 'POST');
+  const versionReadAt = transport.calls.findIndex(call => call.method === 'READ' && call.table === 'sys_app');
+  assert.ok(versionReadAt >= 0 && versionReadAt < uploadAt, 'the installed version is read before the upload');
+});
+
+test('a deploy that raises the version reports an upgrade and no warning', async t => {
+  const project = projectFor(t);
+  const instance = installedInstance(project, { patchScope: { version: '1.2.0' } });
+  // The install writes the project's version over the old one.
+  const transport = fakeTransport({ instance, afterUpload: held => { held.sys_app.version = '1.2.3'; } });
+  const app = commandApp(transport);
+  app._deployOptions = { tracker: { wait: async () => {} } };
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--yes', '--json'], app);
+
+  assert.equal(reported.data.app_version.status, 'upgrade');
+  assert.equal(reported.data.app_version.installed, '1.2.0');
+  assert.equal((reported.data.warnings ?? []).some(line => /not higher/.test(line)), false);
+  assert.match(reported.opts.summary, /app version 1\.2\.3 is higher than the installed 1\.2\.0 \(sys_app\)/);
+});
+
+test('a plan names an installed version the project does not exceed', async t => {
+  const project = projectFor(t);
+  const transport = fakeTransport({ instance: installedInstance(project, { patchScope: { version: '1.10.0' } }) });
+  const app = commandApp(transport);
+  let reported = null;
+  app.ok = (data, opts) => { reported = { data, opts }; };
+  await runDeploy(['deploy', '--dir', project.root, '--plan', '--json'], app);
+
+  assert.equal(reported.data.app_version.status, 'not_higher');
+  assert.equal(reported.data.app_version.installed, '1.10.0');
+  assert.match(reported.opts.summary, /warning: the project's app version 1\.2\.3 is not higher than the installed 1\.10\.0/);
+  assert.equal(reported.data.problems.length, 0, 'a version warning is not a plan problem');
+  assert.equal(transport.calls.some(call => call.method === 'POST'), false);
+});
