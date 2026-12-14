@@ -113,6 +113,10 @@ After the install, `jsn app deploy` reads every record back by sys_id and fails 
 
 When `backend: update-set`, `jsn app build` writes one retrieved update set for `jsn updatesets import`. The app's version ships only in the app's own row in `records/sys_app/`, which `jsn app convert` keeps from the SDK build (the SDK takes the version from `package.json`). Committing a set writes every field of that row, so it ships whole, must name a version, and must match `app.js` on name, scope and version. Convert leaves out a row with no version. A project without that record ships no version: the installed app keeps the one it has, and the build prints a warning. The package backend writes the app row from `app.js` and refuses a `records/sys_app` record.
 
+### Installing at the same version
+
+An install whose app version is not higher than the installed one is not an upgrade. A plain `jsn app build` stays local and cannot know what the instance holds, so the commands that already read the instance compare the two: `jsn app build --check-schema`, `jsn app deploy` and `jsn app deploy --plan`. Each reads the installed version from `sys_app` by scope, or from `sys_store_app` when the scope has no `sys_app` row, and reports it under `app_version` in the JSON (`status` is `upgrade`, `not_higher`, `not_installed` or `unknown`). When the project's version is not higher it adds a warning that names both versions and where to raise the project's: `app.version` in `app.js`, plus the `records/sys_app/` record for an update-set project, or `version` in the Now SDK project's `package.json` for one made by `jsn app convert`. Versions compare as dotted numbers, so 1.10.0 is higher than 1.9.0. The warning never stops the build or the install.
+
 ## Building and removing records
 
 ```bash
