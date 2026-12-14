@@ -112,7 +112,7 @@ describe('registered mutation commands accept field pairs', () => {
     const rows = [{ sys_id: 'a' }, { sys_id: 'b' }];
     const app = makeApp({ sdk: {
       aggregateCount: async () => 2,
-      list: async (table, params, opts) => queryMetadataFixture(table, params, opts)
+      list: async (table, params, opts) => queryMetadataFixture(table, params, opts, 'incident', ['priority', 'state', 'active'])
         ?? rows.filter(r => !params.get('sysparm_query').startsWith('sys_id=') || params.get('sysparm_query') === `sys_id=${r.sys_id}`),
       update: async (table, id, body) => { updates.push({ table, id, body }); Object.assign(rows.find(r => r.sys_id === id), body); },
     } });

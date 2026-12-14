@@ -28,7 +28,7 @@ function fixture(size = 2) {
         return 0;
       },
       list: async (table, params, opts) => {
-        const metadata = queryMetadataFixture(table, params, opts);
+        const metadata = queryMetadataFixture(table, params, opts, 'incident', ['priority', 'state', 'work_notes']);
         if (metadata) return metadata;
         reads.push(Object.fromEntries(params));
         const query = params.get('sysparm_query');
@@ -97,7 +97,7 @@ test('bulk pages the whole confirmed count in sys_id order, then reads back a sa
 test('bulk refuses a failed or short enumeration page with zero writes', async () => {
   const failing = fixture(3);
   failing.app.sdk.list = async (table, params, opts) => {
-    const metadata = queryMetadataFixture(table, params, opts);
+    const metadata = queryMetadataFixture(table, params, opts, 'incident', ['priority', 'state', 'work_notes']);
     if (metadata) return metadata;
     throw new Error('HTTP 500');
   };
@@ -119,7 +119,7 @@ test('bulk drops a lone trailing caret so the appended order cannot become a lit
   for (const [query, ordered] of [['priority=1^', 'priority=1^ORDERBYsys_id'], ['priority=1^^', 'priority=1^^^ORDERBYsys_id']]) {
     const f = fixture(2);
     f.app.sdk.list = async (table, params, opts) => {
-      const metadata = queryMetadataFixture(table, params, opts);
+      const metadata = queryMetadataFixture(table, params, opts, 'incident', ['priority', 'state', 'work_notes']);
       if (metadata) return metadata;
       const q = params.get('sysparm_query');
       if (q.startsWith('sys_id=')) return f.rows.filter(r => r.sys_id === q.slice(7));

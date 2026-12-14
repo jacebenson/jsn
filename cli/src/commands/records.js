@@ -25,7 +25,7 @@ function specializedCommandBreadcrumbs(table) {
 }
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
-import { writeUnknownFieldWarnings } from '../field-check.js';
+import { checkWriteFields } from '../field-check.js';
 import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
 import { watchRecord } from '../record-watch.js';
@@ -494,7 +494,7 @@ export function recordsCmd(wrap) {
             for (const w of warnings) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
-            await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
+            await checkWriteFields(app, argv.table, recordData, { action: 'create', refresh: argv['refresh-metadata'] });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
               const sysID = newRecordSysId();
@@ -537,7 +537,7 @@ export function recordsCmd(wrap) {
             for (const w of warnings) {
               process.stderr.write(`⚠ ${w.hint}\n`);
             }
-            await writeUnknownFieldWarnings(app, argv.table, recordData, { refresh: argv['refresh-metadata'] });
+            await checkWriteFields(app, argv.table, recordData, { action: 'update', refresh: argv['refresh-metadata'] });
             await inferMatchField(app, argv, lookup);
             const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
@@ -833,6 +833,9 @@ export function recordsCmd(wrap) {
             // Validate the complete original filter before confirmation, count or any write.
             await assertWriteQuery(app, { table: argv.table, query: argv.query, refresh: argv['refresh-metadata'] });
             const set = buildRecordPayload({ ...argv, data: argv.set }, { data: '--set' });
+            // Validate the payload before the count, the preview or any write: an
+            // all-unknown set would otherwise report a count and a verified no-op.
+            await checkWriteFields(app, argv.table, set, { action: 'update', refresh: argv['refresh-metadata'] });
             // No default, so a typed --dry-run wins over --execute and --no-dry-run implies --execute.
             const dryRun = argv['dry-run'] ?? !argv.execute;
             if (!dryRun && (!Number.isSafeInteger(argv.limit) || argv.limit < 1)) throw errUsage('--limit must be a positive safe integer.');

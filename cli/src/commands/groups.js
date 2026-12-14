@@ -4,6 +4,7 @@ import { writeZoneMeta } from '../records-engine.js';
 import { detailCount } from './_detail-count.js';
 import { enrichEssentialRecords } from '../essential-records.js';
 import { deferredFamilyDefinition } from '../command-families.js';
+import { checkWriteFields } from '../field-check.js';
 import { errUsage } from '../errors.js';
 
 const FLAGS = ['name', 'manager', 'description', 'email'];
@@ -117,6 +118,7 @@ export function groupsCmd(wrap) {
             if (!recordData.name) {
               throw new Error('name is required (use --name or --data)');
             }
+            await checkWriteFields(app, 'sys_user_group', recordData, { action: 'create' });
             const record = await app.sdk.create('sys_user_group', recordData);
             const sysId = getStringField(record, 'sys_id');
             reportNotPersisted(await verifyWriteBack(app, 'sys_user_group', sysId, recordData, record), { action: 'create', table: 'sys_user_group', sysId });
@@ -160,6 +162,9 @@ export function groupsCmd(wrap) {
               throw new Error(`Group not found: ${id}`);
             }
             const sysID = getStringField(records[0], 'sys_id');
+            // Validate the arbitrary payload before writing: an all-unknown
+            // update would otherwise be a silently verified no-op.
+            await checkWriteFields(app, 'sys_user_group', recordData, { action: 'update' });
             // The manager reference takes a raw sys_id; a user_name is looked up exactly and two matches are refused.
             if (argv.manager) recordData.manager = await resolveSysId(app.sdk, { table: 'sys_user', identifier: argv.manager, matchField: 'user_name', fieldOption: null, resource: 'User', partial: false });
             const updated = await app.sdk.update('sys_user_group', sysID, recordData);
