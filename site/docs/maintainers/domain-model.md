@@ -1442,6 +1442,9 @@ operational exemptions; table-backed commands use provider table ancestry.
 propagation is not proof of effective domain. See the update-set guide for limits.
 Reads never automatically print or probe context. `auth status --context` explicitly
 reports the selected profile; `--local` makes no requests and verifies nothing live.
+`updatesets current` (and `scopes current`) reads the same selection and the session
+pickers, and lists what the guard would refuse from the guard's own selection checks; it
+names no `--expect-*` values.
 
 
 ## Documentation snapshot

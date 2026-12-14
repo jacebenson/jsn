@@ -13,6 +13,7 @@ import { errAPI, errUsage, errConfirmationRequired } from '../errors.js';
 import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS } from '../update-set-apply.js';
+import { currentSelectionCommand } from '../current-selection.js';
 import { boundedReads, createReadDeduper } from '../bounded-reads.js';
 
 /**
@@ -1328,6 +1329,7 @@ export function updateSetsCmd(wrap) {
             if (!verified) process.exitCode = 1;
           }),
         })
+        .command(currentSelectionCommand(wrap, 'updatesets'))
         .command({
           command: 'set [name]',
           describe: 'Set the current update set by name or sys_id (interactive picker with scope when run bare)',
@@ -1591,6 +1593,7 @@ export function updateSetsCmd(wrap) {
         console.log('  commit --ordered <set> <set>...  Commit several sets in the given order');
         console.log('  reopen <name>  Explicitly return a closed set to in progress');
         console.log('  move           Move customer updates to another set (--from, --to or --to-default)');
+        console.log('  current        Show the current scope and update set (read-only)');
         console.log('  set  [name]    Set the current update set (picker when run bare)');
         console.log('  create         Create a new update set (auto-sets as current)');
         console.log('  complete [name] Complete a named or current set with --notes (editor when omitted)');
