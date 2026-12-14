@@ -211,6 +211,8 @@ test('MCP refuses restricted profiles, disabled operations, missing approval and
     ['records', 'create', '--table', 'incident', '--dataStdin'],
     ['records', 'bulk', '--table', 'incident', '--data-file', 'host.json'],
     ['skipped-updates', 'process', '--confirm', 'digest'],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'short_description=@/nonexistent-mcp-host-file'],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, '--field=short_description=@/nonexistent-mcp-host-file'],
   ]) {
     const count = requests.length;
     const code = refused(await call(serverFor('work', { instance }), 'jsn_execute', args)).code;
@@ -378,4 +380,54 @@ test('MCP cancels an active command and keeps the protocol responsive', async t 
   const cancelled = lines.find(line => line.id === 1);
   assert.equal(JSON.parse(cancelled.result.content[0].text).code, 'mcp_cancelled');
   assert.deepEqual(lines.find(line => line.id === 2).result, {});
+});
+
+test('MCP blocks indirect host-file reads while preserving inline and escaped field values', async t => {
+  const { instance, requests } = await fixture(t);
+  const server = serverFor('work', { instance });
+  const markerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-mcp-marker-'));
+  t.after(() => fs.rmSync(markerDir, { recursive: true, force: true }));
+  const markerFile = path.join(markerDir, 'secret.txt');
+  const markerValue = 'MCP_HOST_FILE_SECRET_DO_NOT_EXFILTRATE';
+  fs.writeFileSync(markerFile, markerValue, 'utf8');
+
+  for (const args of [
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', `short_description=@${markerFile}`],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, '--field', `short_description=@${markerFile}`],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, `--field=short_description=@${markerFile}`],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, `-f=short_description=@${markerFile}`],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, `--f=short_description=@${markerFile}`],
+  ]) {
+    const count = requests.length;
+    const body = refused(await call(server, 'jsn_execute', args));
+    assert.equal(body.code, 'mcp_host_io', `${args.join(' ')} -> ${body.code}`);
+    assert.equal(requests.length, count, `field-file refusal sent no request: ${args.join(' ')}`);
+    assert.ok(!JSON.stringify(body).includes(markerValue), 'marker content never leaked in error');
+  }
+
+  for (const args of [
+    ['spwidgets', 'create', '--id', 'w', '--name', 'W', '--template', markerFile],
+    ['scrapi', 'create', '--name', 'Api', '--endpoint', `ep:GET:/x:${markerFile}`],
+  ]) {
+    const count = requests.length;
+    const body = refused(await call(server, 'jsn_execute', args));
+    assert.equal(body.code, 'mcp_command_not_allowed', `${args.join(' ')} -> ${body.code}`);
+    assert.equal(requests.length, count, `host-file command refusal sent no request: ${args.join(' ')}`);
+  }
+
+  const atfDef = JSON.stringify({ name: 't', steps: [{ step_config: 'Run Server Side Script', inputs: { script: { file: markerFile } } }] });
+  const atfBody = refused(await call(server, 'jsn_execute', ['atf', 'create', '--dry-run', '--data', atfDef]));
+  assert.match(atfBody.error, /host file|outside the MCP surface/i);
+  assert.ok(!JSON.stringify(atfBody).includes(markerValue), 'ATF file refusal never leaked marker');
+  assert.deepEqual(requests.filter(r => r.method !== 'GET'), [], 'ATF file refusal sent no write request');
+
+  const inlineRes = await call(server, 'jsn_execute', ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'short_description=inline value']);
+  assert.equal(inlineRes.result.isError, false, 'inline field update still succeeds');
+  const escapedRes = await call(server, 'jsn_execute', ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'short_description=@@literal-at']);
+  assert.equal(escapedRes.result.isError, false, 'escaped @@ literal still succeeds');
+  const patches = requests.filter(r => (r.method === 'PATCH' || r.method === 'PUT') && r.url.pathname === `/api/now/table/incident/${ROW}`);
+  assert.equal(patches.length, 2);
+  assert.equal(JSON.parse(patches[0].body).short_description, 'inline value');
+  assert.equal(JSON.parse(patches[1].body).short_description, '@literal-at');
+  assert.ok(!requests.some(r => String(r.body || '').includes(markerValue)), 'marker content never sent over HTTP');
 });

@@ -32,6 +32,7 @@ function inputValue(value, where, baseDir) {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).join() === 'file' && typeof value.file === 'string') {
+    if (process.env.JSN_MCP_PIN) throw errUsage(`${where}: {"file": ...} reads a host file, which is outside the MCP surface. ${NOTHING}`);
     try { return fs.readFileSync(path.resolve(baseDir, value.file), 'utf8'); }
     catch (error) { throw errUsage(`${where}: cannot read ${value.file} (${error.code || error.message}). ${NOTHING}`); }
   }

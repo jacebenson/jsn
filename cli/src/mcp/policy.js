@@ -26,6 +26,25 @@ function hostIoOption(name) {
   return HOST_IO_CANONICAL.has(name) || name.endsWith('-file') || name.endsWith('-dir');
 }
 
+function isFieldFileIndirection(rawValue) {
+  const text = String(rawValue);
+  const equals = text.indexOf('=');
+  if (equals < 0) return false;
+  const value = text.slice(equals + 1);
+  return value.startsWith('@') && !value.startsWith('@@');
+}
+
+function inlineOptionValue(token) {
+  if (token.startsWith('--')) {
+    const eq = token.indexOf('=');
+    return eq >= 0 ? token.slice(eq + 1) : undefined;
+  }
+  if (/^-[^-]/.test(token) && token.length > 2) {
+    return token[2] === '=' ? token.slice(3) : token.slice(2);
+  }
+  return undefined;
+}
+
 /**
  * The parser sees `--p` as the `p` alias, `-o` as `o`, and `--no-count` as
  * `count=false`. Resolve the token against the command's own option map so the
@@ -75,11 +94,15 @@ export function assertSafeArgs(value, { optionConfig } = {}) {
   if (value.length === 0) throw mcpError('mcp_invalid_arguments', 'args must contain a command.');
   if (value.length > MAX_ARGS) throw mcpError('mcp_invalid_arguments', `args is limited to ${MAX_ARGS} tokens.`);
   let total = 0;
-  for (const token of value) {
+  let afterDoubleDash = false;
+  for (let i = 0; i < value.length; i++) {
+    const token = value[i];
     if (typeof token !== 'string') throw mcpError('mcp_invalid_arguments', 'Every args entry must be a string.');
     if (token.includes('\0')) throw mcpError('mcp_invalid_arguments', 'args cannot contain a NUL byte.');
     total += token.length;
     if (total > MAX_ARG_CHARS) throw mcpError('mcp_invalid_arguments', `args is limited to ${MAX_ARG_CHARS} characters.`);
+    if (afterDoubleDash) continue;
+    if (token === '--') { afterDoubleDash = true; continue; }
     const option = optionLookup(token, optionConfig);
     if (!option) continue;
     if (option.unknown) {
@@ -93,6 +116,14 @@ export function assertSafeArgs(value, { optionConfig } = {}) {
     if (hostIoOption(option.canonical)) {
       throw mcpError('mcp_host_io', `--${option.canonical} reads or writes a host file, which is outside the MCP surface.`,
         'Use instance data through ordinary commands; host files and downloads stay in the CLI.');
+    }
+    if (option.canonical === 'field') {
+      const inline = inlineOptionValue(token);
+      const fieldValue = inline !== undefined ? inline : value[i + 1];
+      if (fieldValue !== undefined && isFieldFileIndirection(fieldValue)) {
+        throw mcpError('mcp_host_io', '--field name=@file reads a host file, which is outside the MCP surface.',
+          'Pass the field value inline; use name=@@text for a literal leading @.');
+      }
     }
   }
   return value;
