@@ -3,7 +3,8 @@ import { buildDevCmd } from './_generic.js';
 import { getStringField, quoteShellArg } from '../helpers.js';
 import { errUsage } from '../errors.js';
 import { readImportFile, checkStagingTable, loadImportRows, loadRerun, formatLoad, activeTransformMaps, readImportSet, checkTransformable,
-  transformImportSet, transformResult, readImportRuns, formatImportRuns, readImportMaps, formatImportMaps } from '../import-sets.js';
+  transformImportSet, transformResult, readImportRuns, formatImportRuns, readImportMaps, formatImportMaps,
+  resolveImportShowTarget, IMPORT_SHOW_HINT } from '../import-sets.js';
 import { detailCount } from './_detail-count.js';
 import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 
@@ -20,22 +21,36 @@ export const importCmd = (wrap) => withWrites(buildDevCmd('import', 'sys_import_
     // table_name; `name` and `sys_target_table` are not fields on it.
     labelField: 'number',
     identifierField: 'number',
+    showDescribe: 'Show an import set by number or sys_id, the newest one from a data source of that name, or the newest one in the staging table of a transform map of that name',
+    identifierRequired: true,
+    resolveIdentifier: async (argv, app) => {
+      if (argv.identifierField) return argv.identifier;
+      app.requireInstance();
+      const { identifier, from } = await resolveImportShowTarget(app.sdk, argv.identifier);
+      argv.resolvedFrom = from;
+      return identifier;
+    },
+    notFoundHint: () => IMPORT_SHOW_HINT,
     formatLabel: (r) => {
       const number = getStringField(r, 'number') || '';
       const table = getStringField(r, 'table_name') || '';
       return table ? `${number} [${table}]` : number;
     },
-    onShow: async (record, app) => {
+    onShow: async (record, app, argv) => {
       const sysID = getStringField(record, 'sys_id') || '';
       if (!sysID) return;
+      const { data_source: source, transform_map: map } = argv?.resolvedFrom || {};
+      if (source || map) record._resolved_from = argv.resolvedFrom;
+      const origin = source ? [`  Newest import set from data source ${source.name}`]
+        : map ? [`  Newest import set in staging table ${map.source_table} (transform map ${map.name})`] : [];
       try {
         const count = await detailCount(app.sdk, 'sys_import_set_row', `sys_import_set=${sysID}`);
         record._import_rows = { count };
-        return [`  Import rows: ${count}`, `    → jsn records list --table sys_import_set_row --query "sys_import_set=${sysID}" --limit 200`];
+        return [...origin, `  Import rows: ${count}`, `    → jsn records list --table sys_import_set_row --query "sys_import_set=${sysID}" --limit 200`];
       } catch (error) {
         if (error.code === 'invalid_aggregate_count') throw error;
         record._import_rows = { count: null, error: error.message };
-        return ['  Import rows: (unavailable)'];
+        return [...origin, '  Import rows: (unavailable)'];
       }
     },
     showBreadcrumbs: (record) => {

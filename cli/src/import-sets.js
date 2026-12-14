@@ -250,6 +250,35 @@ async function readMatching(sdk, table, field, value, fields, limit = 1, order =
   return rows;
 }
 
+export const IMPORT_SHOW_HINT = 'Import sets have no name: pass an import set number (ISET0010001) or sys_id, a data source name, or a transform map name for the newest set in its staging table. To find one: jsn import runs <data source>, jsn import maps <staging table>, or jsn import list.';
+
+/**
+ * `import show` target. An import set number or sys_id is shown as given. Import sets have no
+ * name, so any other value is read as a data source name (its newest import set) or a transform
+ * map name (the newest import set in its staging table, whoever loaded it). A value that names
+ * neither is left for the show to report as not found, with IMPORT_SHOW_HINT.
+ */
+export async function resolveImportShowTarget(sdk, target) {
+  const id = typeof target === 'string' ? target.trim() : '';
+  if (!id) throw errUsage('Name an import set number or sys_id, or a data source or transform map name.');
+  if (id.includes('^') || /\p{Cc}/u.test(id)) throw errUsage('The import set, data source or transform map name cannot contain ^ or control characters.');
+  if (/^[0-9a-f]{32}$/i.test(id) || (await readMatching(sdk, 'sys_import_set', 'number', id, 'sys_id,number')).length) return { identifier: id };
+  for (const [table, kind, fields, sets] of [['sys_data_source', 'data_source', 'sys_id,name', row => ['data_source', raw(row.sys_id)]],
+    ['sys_transform_map', 'transform_map', 'sys_id,name,source_table', row => ['table_name', raw(row.source_table)]]]) {
+    const owners = await readMatching(sdk, table, 'name', id, fields, 2);
+    const label = kind.replace('_', ' ');
+    if (owners.length > 1) throw errUsage(`${owners.length} ${label}s are named ${id} (${owners.map(o => raw(o.sys_id)).join(', ')}); pass an import set number or sys_id (jsn import runs; jsn import maps).`);
+    if (!owners.length) continue;
+    const [field, value] = sets(owners[0]);
+    if (!value) throw errUsage(`Transform map ${id} names no source table, so it has no import sets to show.`);
+    const [set] = await readMatching(sdk, 'sys_import_set', field, value, `sys_id,number,${field}`, 1, '^ORDERBYDESCsys_created_on^ORDERBYDESCnumber');
+    if (!set || !raw(set.sys_id)) throw errNotFoundHint('Import set', `none yet for ${label} ${id}`, `Load rows first (jsn import load), or see its history with ${kind === 'data_source' ? `jsn import runs ${quoteShellArg(id)}` : `jsn import maps ${quoteShellArg(raw(owners[0].source_table))}`}.`);
+    const owner = { sys_id: raw(owners[0].sys_id), name: raw(owners[0].name), ...(kind === 'transform_map' ? { source_table: value } : {}) };
+    return { identifier: raw(set.sys_id), from: { [kind]: owner } };
+  }
+  return { identifier: id };
+}
+
 /** Runs of one import set, or of every set from one data source, newest first, with the error rows of the newest run's set. */
 export async function readImportRuns(sdk, target, { limit = 10, errors = 20 } = {}) {
   if (typeof target !== 'string' || !target.trim()) throw errUsage('Name an import set number or sys_id, or a data source name or sys_id.');

@@ -981,9 +981,12 @@ show` (`_methods`), `soapmessages show` (`_functions`) and `aliases show`
 (`_connections`). The rows are data in every format, with `has_more` and the
 row ACL caveat, in the form `--display-values` asks for; a row whose parent
 reference is another record is an error. `import show` puts its row count in
-`_import_rows`. These hooks never write to stdout: `buildDevCmd` passes the
-lines an `onShow` hook returns to the styled view. Ticket commands and profiles
-with essential relationships ignore them.
+`_import_rows`. Import sets have no name, so `import show` reads a value that is
+not an import set number or sys_id as a data source name (its newest set) or a
+transform map name (the newest set in its staging table, whoever loaded it), and
+records which in `_resolved_from`. These hooks never write to stdout:
+`buildDevCmd` passes the lines an `onShow` hook returns to the styled view.
+Ticket commands and profiles with essential relationships ignore them.
 
 ## REST message call log
 
