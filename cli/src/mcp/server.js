@@ -2,17 +2,18 @@
 //
 // Tools are a thin protocol surface over the registered CLI: search reuses the
 // ranked discovery index, describe reuses parser/registry declarations, and
-// execute runs the same command through the same guard pipeline in-process.
-// There is no second command catalog and no second ServiceNow client.
+// execute runs the same command through the same guard pipeline in a worker
+// thread. There is no second command catalog and no second ServiceNow client.
 
-import readline from 'node:readline';
+import { once } from 'node:events';
 import { collectCapabilities } from '../capabilities.js';
 import { rankedDiscoveries } from '../commands/find.js';
-import { assertSafeArgs, mcpError } from './policy.js';
-import { runCliInProcess } from './runner.js';
+import { assertSafeArgs, mcpError, MAX_ARGS } from './policy.js';
+import { runCli } from './runner.js';
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_RESULT_CHARS = 1_000_000;
+const MAX_DESCRIBE_ARGS = 8;
 
 const TOOLS = [
   {
@@ -38,7 +39,7 @@ const TOOLS = [
           type: 'array',
           items: { type: 'string' },
           minItems: 1,
-          maxItems: 8,
+          maxItems: MAX_DESCRIBE_ARGS,
           description: 'Command path only, e.g. ["incidents", "list"].',
         },
       },
@@ -56,7 +57,7 @@ const TOOLS = [
           type: 'array',
           items: { type: 'string' },
           minItems: 1,
-          maxItems: 64,
+          maxItems: MAX_ARGS,
           description: 'Full argv after jsn, e.g. ["incidents","list","--limit","5","--query","active=true"].',
         },
       },
@@ -83,26 +84,22 @@ function capsFor(root) {
   return collectCapabilities().get(root) || null;
 }
 
-function runnableRoot(root) {
-  const caps = capsFor(root);
-  return Boolean(caps) && caps.noInstance !== true && root !== 'mcp';
-}
-
 export function createMcpServer({
   profile,
+  instance = '',
   readOnly = false,
   aiAccess = null,
   surface,
-  buildCLI,
-  cancelBackgroundChecks,
   version = '',
+  commandTimeoutMs = Number(process.env.JSN_MCP_COMMAND_TIMEOUT_MS) || 120_000,
+  diagnostics = process.stderr,
 } = {}) {
   if (!profile) throw new Error('MCP requires a pinned profile');
   if (!surface || typeof surface._findPath !== 'function' || typeof surface.commandRegistry !== 'function') {
     throw new Error('MCP requires the built CLI surface');
   }
-  const deps = { buildCLI, cancelBackgroundChecks };
   let details;
+  let active = null;
 
   function registryDetails() {
     if (!details) details = surface.commandRegistry({ details: true });
@@ -118,17 +115,72 @@ export function createMcpServer({
     }
   }
 
-  function executablePath(args) {
-    const nodes = resolvePath(args);
+  /**
+   * Capability-owned MCP eligibility. The command registry says which roots are
+   * instance operations and which subcommands are outside the MCP surface
+   * because they read/write host files, stream indefinitely, or change the
+   * operator's session/configuration.
+   */
+  function eligibilityError(nodes) {
     if (!nodes || nodes.length === 0) {
-      throw mcpError('mcp_unknown_command', `Unknown command: ${String(args[0] ?? '')}.`, 'Use jsn_search to find a registered command.');
+      return mcpError('mcp_unknown_command', 'Unknown command.', 'Use jsn_search to find a registered command.');
     }
     const root = nodes[0].name;
-    if (!runnableRoot(root)) {
-      throw mcpError('mcp_command_not_allowed', `Command "${root}" is outside the MCP profile surface.`,
-        'MCP executes instance commands only. Configuration, authentication and local-index commands stay in the CLI.');
+    const caps = capsFor(root);
+    if (!caps || caps.noInstance === true || root === 'mcp') {
+      return mcpError('mcp_command_not_allowed', `Command "${root}" is outside the MCP profile surface.`,
+        'MCP executes instance commands only. Configuration, authentication, local-index and server commands stay in the CLI.');
     }
+    if (caps.mcpUnavailable === true) {
+      return mcpError('mcp_command_not_allowed', `Command "${root}" is outside the MCP surface.`,
+        'This command reads or writes host files, controls a server/session, or runs outside a bounded read/edit request.');
+    }
+    const sub = nodes.slice(1).map(node => node.name);
+    const blocked = (caps.mcpUnavailableSubcommands || [])
+      .find(pattern => pattern.split(' ').every((token, index) => sub[index] === token));
+    if (blocked) {
+      return mcpError('mcp_command_not_allowed', `Command "${[root, ...sub].join(' ')}" is outside the MCP surface.`,
+        'Streaming, host-file and session/configuration commands stay in the CLI.');
+    }
+    return null;
+  }
+
+  function executablePath(args) {
+    const nodes = resolvePath(args);
+    const error = eligibilityError(nodes);
+    if (error) throw error;
     return nodes;
+  }
+
+  function optionConfig(nodes) {
+    try {
+      return surface._optionConfig(nodes);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeArgs(args, max) {
+    if (max && (!Array.isArray(args) || args.length > max)) {
+      throw mcpError('mcp_invalid_arguments', `args is limited to ${max} tokens.`);
+    }
+    return assertSafeArgs(args);
+  }
+
+  function globalOptionConfig() {
+    try { return surface._optionConfig([]); } catch { return null; }
+  }
+
+  function preflightArgs(args, max) {
+    const safe = safeArgs(args, max);
+    const leading = [];
+    for (const token of safe) {
+      if (token === '--') { leading.push(token); break; }
+      if (!token.startsWith('-')) break;
+      leading.push(token);
+    }
+    if (leading.length) assertSafeArgs(leading, { optionConfig: globalOptionConfig() });
+    return safe;
   }
 
   function findEntry(pathNames) {
@@ -136,20 +188,25 @@ export function createMcpServer({
       && entry.path.every((name, index) => name === pathNames[index]));
   }
 
+  function eligibleDiscovery(result) {
+    if (result.source === 'extension' || !Array.isArray(result.args) || result.args.length === 0) return false;
+    return Boolean(resolvePath(result.args)?.length) && eligibilityError(resolvePath(result.args)) === null;
+  }
+
   async function search(input) {
     const query = typeof input.query === 'string' ? input.query : '';
     const table = typeof input.table === 'string' ? input.table : '';
     const limit = Math.min(20, Math.max(1, Number.isInteger(input.limit) ? input.limit : 5));
     const results = rankedDiscoveries(registryDetails(), { query, table, limit: 20 })
-      .filter(result => result.source !== 'extension')
-      .filter(result => Array.isArray(result.args) && result.args.length && runnableRoot(result.args[0]))
+      .filter(eligibleDiscovery)
       .slice(0, limit);
     return toolResult({ results, count: results.length });
   }
 
   function describe(input) {
-    const args = assertSafeArgs(input.args).slice(0, 8);
+    const args = preflightArgs(input.args, MAX_DESCRIBE_ARGS);
     const nodes = executablePath(args);
+    assertSafeArgs(args, { optionConfig: optionConfig(nodes) });
     const pathNames = nodes.map(node => node.name);
     const entry = findEntry(pathNames);
     if (!entry) throw mcpError('mcp_unknown_command', `No registered command matches ${pathNames.join(' ')}.`);
@@ -157,6 +214,7 @@ export function createMcpServer({
     const prefix = pathNames;
     const subcommands = registryDetails().entries
       .filter(item => item.path.length === prefix.length + 1 && prefix.every((name, index) => item.path[index] === name))
+      .filter(item => eligibilityError(prefix.map(name => ({ name })).concat({ name: item.path.at(-1) })) === null)
       .map(item => ({ path: item.path, description: item.description, help: item.help }));
     return toolResult({
       path: pathNames,
@@ -185,20 +243,35 @@ export function createMcpServer({
     });
   }
 
-  async function execute(input) {
-    const args = assertSafeArgs(input.args);
-    executablePath(args);
+  async function execute(input, requestId) {
+    const args = preflightArgs(input.args, MAX_ARGS);
+    const nodes = executablePath(args);
+    assertSafeArgs(args, { optionConfig: optionConfig(nodes) });
     if (aiAccess === 'AI:0') {
       throw mcpError('ai_access_denied', `Profile "${profile}" is set to AI:0 (human-only). MCP is not a human terminal.`,
         'Use a profile whose AI access allows non-interactive commands.');
     }
-    const result = await runCliInProcess(['--profile', profile, '--json', ...args], deps);
+    const controller = new AbortController();
+    active = { id: requestId, controller };
+    let result;
+    try {
+      result = await runCli(['--profile', profile, '--json', ...args], {
+        pin: { profile, instance, readOnly: readOnly === true, aiAccess },
+        timeoutMs: commandTimeoutMs,
+        signal: controller.signal,
+      });
+    } finally {
+      if (active?.id === requestId) active = null;
+    }
+    if (result.cancelled) throw mcpError('mcp_cancelled', 'The MCP request was cancelled.', 'Retry if the command is still needed.');
+    if (result.timedOut) throw mcpError('mcp_timeout', 'The command exceeded the MCP execution deadline.', 'Narrow the request or raise JSN_MCP_COMMAND_TIMEOUT_MS on the server.');
     if (result.truncated) {
       throw mcpError('output_too_large', 'The command output exceeded the MCP capture limit.',
         'Narrow the query or request fewer columns/records.');
     }
     const text = result.stdout.trim();
     if (!text) {
+      diagnostics.write('jsn mcp: command exited without a JSON envelope\n');
       throw mcpError('mcp_internal_error', 'The command exited without a JSON envelope.',
         'Run the same command directly with jsn to inspect its stderr output.');
     }
@@ -206,10 +279,30 @@ export function createMcpServer({
     try {
       payload = JSON.parse(text);
     } catch {
+      diagnostics.write('jsn mcp: command produced non-envelope output\n');
       throw mcpError('mcp_internal_error', 'The command produced output that was not one JSON envelope.',
         'Run the same command directly with jsn to inspect its output.');
     }
-    return toolResult(payload, payload?.ok === false || result.code !== 0);
+    if (!payload || typeof payload !== 'object' || typeof payload.ok !== 'boolean') {
+      diagnostics.write('jsn mcp: command envelope was unrecognized\n');
+      throw mcpError('mcp_internal_error', 'The command did not return a recognized JSN envelope.',
+        'Run the same command directly with jsn to inspect its output.');
+    }
+    if (payload.code === 'confirmation_required') {
+      return toolResult({
+        ...payload,
+        hint: 'This action needs operator approval outside the MCP tool call. Ask the operator to run the exact jsn command in a terminal, then retry the read-only verification. The MCP server never adds the CLI approval flag.',
+      }, true);
+    }
+    return toolResult(payload, payload.ok === false || result.code !== 0);
+  }
+
+  function cancelRequest(requestId) {
+    if (active && active.id === requestId) active.controller.abort();
+  }
+
+  function shutdown() {
+    if (active) active.controller.abort();
   }
 
   async function handleMessage(message) {
@@ -234,7 +327,11 @@ export function createMcpServer({
         },
       };
     }
-    if (message.method === 'notifications/initialized' || message.method === 'notifications/cancelled') return null;
+    if (message.method === 'notifications/initialized') return null;
+    if (message.method === 'notifications/cancelled') {
+      cancelRequest(params.requestId);
+      return null;
+    }
     if (message.method === 'ping') return hasId ? { jsonrpc: '2.0', id, result: {} } : null;
     if (message.method === 'tools/list') {
       return hasId ? { jsonrpc: '2.0', id, result: { tools: TOOLS } } : null;
@@ -246,7 +343,7 @@ export function createMcpServer({
       try {
         const value = name === 'jsn_search' ? await search(params.arguments || {})
           : name === 'jsn_describe' ? describe(params.arguments || {})
-            : await execute(params.arguments || {});
+            : await execute(params.arguments || {}, id);
         return { jsonrpc: '2.0', id, result: value };
       } catch (error) {
         if (error && error.ok === false && typeof error.code === 'string') return { jsonrpc: '2.0', id, result: toolResult(error, true) };
@@ -258,34 +355,122 @@ export function createMcpServer({
     return rpcError(id, -32601, `Method not found: ${message.method}`);
   }
 
-  return { handleMessage, profile, readOnly, aiAccess };
+  return { handleMessage, cancelRequest, shutdown, profile, instance, readOnly, aiAccess };
 }
 
 /**
- * Newline-delimited JSON-RPC over a stdio pair. Requests are serialized so the
- * CLI's process-global stdout/exit-code swap never overlaps another request.
+ * Newline-delimited JSON-RPC over a stdio pair. Only one command runs at once;
+ * the queue is bounded, oversized lines are refused before JSON.parse, and
+ * output backpressure is honored. Closing stdin cancels the active worker so a
+ * background command cannot outlive the session.
  */
-export async function serveStdio(server, { input = process.stdin, output = process.stdout } = {}) {
-  const rl = readline.createInterface({ input, crlfDelay: Infinity });
-  let chain = Promise.resolve();
-  rl.on('line', line => {
-    chain = chain.then(async () => {
-      let message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        output.write(`${JSON.stringify(rpcError(null, -32700, 'Parse error'))}\n`);
-        return;
+export async function serveStdio(server, {
+  input = process.stdin,
+  output = process.stdout,
+  maxLineBytes = 256 * 1024,
+  maxQueue = 32,
+} = {}) {
+  let buffer = '';
+  let active = false;
+  let closed = false;
+  let resolveDone;
+  const done = new Promise(resolve => { resolveDone = resolve; });
+  const queue = [];
+  const cancelled = new Set();
+
+  const writeLine = async (message) => {
+    try {
+      if (output.write(`${JSON.stringify(message)}\n`) === false) await once(output, 'drain');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const processLine = async (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      await writeLine(rpcError(null, -32700, 'Parse error'));
+      return;
+    }
+    if (message && message.method === 'notifications/cancelled') {
+      const requestId = message.params && message.params.requestId;
+      if (requestId !== undefined) cancelled.add(requestId);
+      server.cancelRequest(requestId);
+      return;
+    }
+    if (message && Object.hasOwn(message, 'id') && cancelled.delete(message.id)) {
+      await writeLine(rpcError(message.id, -32800, 'Request cancelled'));
+      return;
+    }
+    const response = await server.handleMessage(message);
+    if (response) await writeLine(response);
+  };
+
+  const pump = async () => {
+    if (active) return;
+    active = true;
+    try {
+      while (queue.length) await processLine(queue.shift());
+    } finally {
+      active = false;
+      if (closed) resolveDone();
+    }
+  };
+
+  const enqueue = (line) => {
+    let message;
+    try { message = JSON.parse(line); } catch { message = null; }
+    if (message && message.method === 'notifications/cancelled') {
+      const requestId = message.params && message.params.requestId;
+      if (requestId !== undefined) cancelled.add(requestId);
+      server.cancelRequest(requestId);
+      return;
+    }
+    if (queue.length >= maxQueue) {
+      void writeLine(rpcError(null, -32000, 'Server busy: request queue is full.'));
+      return;
+    }
+    queue.push(line);
+    void pump();
+  };
+
+  const onData = (chunk) => {
+    buffer += chunk.toString();
+    let index;
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      let line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      if (line.length > maxLineBytes) {
+        void writeLine(rpcError(null, -32600, 'Request too large.'));
+        continue;
       }
-      const response = await server.handleMessage(message);
-      if (response) output.write(`${JSON.stringify(response)}\n`);
-    }).catch(() => {
-      output.write(`${JSON.stringify(rpcError(null, -32603, 'Internal error'))}\n`);
-    });
+      if (line.trim()) enqueue(line);
+    }
+    if (buffer.length > maxLineBytes) {
+      buffer = '';
+      void writeLine(rpcError(null, -32600, 'Request too large.'));
+    }
+  };
+
+  input.on('data', onData);
+  input.on('end', () => {
+    if (buffer.trim() && buffer.length <= maxLineBytes) enqueue(buffer);
+    buffer = '';
+    closed = true;
+    queue.length = 0;
+    server.shutdown();
+    if (!active) resolveDone();
   });
-  await new Promise((resolve, reject) => {
-    rl.on('close', resolve);
-    if (typeof input.on === 'function') input.on('error', reject);
+  input.on('error', () => {
+    closed = true;
+    queue.length = 0;
+    server.shutdown();
+    if (!active) resolveDone();
   });
-  await chain;
+
+  await done;
 }

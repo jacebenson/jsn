@@ -10,7 +10,7 @@ export const mcpCmdDefinition = {
   summary: 'Expose JSN to a local MCP client over stdio',
 };
 
-export function mcpCmd(wrap, { surface, buildCLI, cancelBackgroundChecks, version = '' } = {}) {
+export function mcpCmd(wrap, { surface, version = '' } = {}) {
   return {
     ...mcpCmdDefinition,
     builder: y => y,
@@ -28,11 +28,10 @@ export function mcpCmd(wrap, { surface, buildCLI, cancelBackgroundChecks, versio
       process.env.JSN_NO_HEADER = '1';
       const server = createMcpServer({
         profile,
+        instance: app.session.instance,
         readOnly: app.session.readOnly === true,
         aiAccess: app.session.aiAccess,
         surface: typeof surface === 'function' ? surface() : surface,
-        buildCLI,
-        cancelBackgroundChecks,
         version,
       });
       await serveStdio(server);

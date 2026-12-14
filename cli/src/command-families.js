@@ -31,7 +31,7 @@ export const flowsCmdDefinition = {
   aliases: ['flow'],
   describe: 'Manage Flow Designer flows',
 };
-declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings', 'triggers create', 'triggers publish', 'subflows create'], executionSubcommands: ['test'] });
+declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings', 'triggers create', 'triggers publish', 'subflows create'], executionSubcommands: ['test'], mcpUnavailableSubcommands: ['export'] });
 export const flowsCmd = wrap => ({ ...flowsCmdDefinition, load: () => require('./commands/flows.js').flowsCmd(wrap) });
 
 export const workflowsCmdDefinition = {
@@ -47,7 +47,7 @@ export const midserversCmdDefinition = {
   aliases: ['midserver', 'mid'],
   describe: 'Manage ServiceNow MID Servers and run commands through them',
 };
-declareCapabilities('midservers', { queryTable: 'ecc_agent', mutationContext: 'operational', mutationSubcommands: ['add', 'remove', 'execute', 'start', 'stop', 'validate'], executionSubcommands: ['execute'] });
+declareCapabilities('midservers', { queryTable: 'ecc_agent', mutationContext: 'operational', mutationSubcommands: ['add', 'remove', 'execute', 'start', 'stop', 'validate'], executionSubcommands: ['execute'], mcpUnavailable: true });
 export const midserversCmd = wrap => ({ ...midserversCmdDefinition, load: () => require('./commands/midservers.js').midserversCmd(wrap) });
 
 export const subscriptionsCmdDefinition = {
@@ -249,6 +249,7 @@ const deferredFamilies = {
       mutationContextExemptSubcommands: ["import", "find"],
       localPreviewSubcommands: ["import"],
       noImpersonateSubcommands: ["watch"],
+      mcpUnavailableSubcommands: ["watch", "export", "import"],
     },
     module: "./commands/records.js", exportName: "recordsCmd",
   },
@@ -261,6 +262,7 @@ const deferredFamilies = {
     capabilities: {
       mutationContext: "operational",
       mutationSubcommands: ["upload", "add"],
+      mcpUnavailableSubcommands: ["download", "upload"],
     },
     module: "./commands/attachments.js", exportName: "attachmentsCmd",
   },
@@ -291,7 +293,7 @@ const deferredFamilies = {
       command: "snippets [subcommand]",
       describe: "Save and re-run named query snippets (stored locally, no instance contact except run)",
     },
-    capabilities: { mutationSubcommands: [] },
+    capabilities: { mutationSubcommands: [], mcpUnavailable: true },
     module: "./commands/snippets.js", exportName: "snippetsCmd",
   },
   "users": {
@@ -434,6 +436,7 @@ const deferredFamilies = {
     capabilities: {
       mutationSubcommands: [],
       skipDailyChecks: true,
+      mcpUnavailable: true,
     },
     module: "./commands/document.js", exportName: "documentCmd",
   },
@@ -496,6 +499,7 @@ const deferredFamilies = {
       mutationContext: "operational",
       queryTable: "sys_import_set",
       mutationSubcommands: ["load", "transform"],
+      mcpUnavailableSubcommands: ["load"],
     },
     module: "./commands/_simple.js", exportName: "importCmd",
   },
@@ -612,6 +616,7 @@ const deferredFamilies = {
       skipContextHeaderSubcommands: ["diff"],
       noImpersonateSubcommands: ["diff"],
       localPreviewSubcommands: ["import"],
+      mcpUnavailableSubcommands: ["import", "export"],
     },
     module: "./commands/updatesets.js", exportName: "updateSetsCmd",
   },
@@ -677,6 +682,7 @@ const deferredFamilies = {
       operations: { enable: "update", disable: "update" },
       // --impersonate runs on a private session that is discarded afterwards.
       noImpersonateSubcommands: [""],
+      mcpUnavailableSubcommands: ["enable", "disable"],
     },
     module: "./commands/elevate.js", exportName: "elevateCmd",
   },
@@ -716,6 +722,7 @@ const deferredFamilies = {
     capabilities: {
       queryTable: "syslog",
       noImpersonateSubcommands: ["follow"],
+      mcpUnavailableSubcommands: ["follow"],
     },
     module: "./commands/logs.js", exportName: "logsCmd",
   },

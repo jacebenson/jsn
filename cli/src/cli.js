@@ -23,6 +23,7 @@ import { writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
 import { resolveHttpTimeout } from './http-timeout.js';
 import { dispatchExtension, listExtensionsOnPath } from './extensions.js';
+import { mcpPinViolation } from './mcp/pin.js';
 
 // Command modules. Families register through command-families.js and load
 // their implementation on path resolution; only the modules cli.js itself uses
@@ -276,6 +277,11 @@ export function buildCLI() {
         // A command with its own --out keeps its meaning.
         if (!cliInstance._findPath(hideBin(process.argv)).path.some(node => node.options.has('out'))) applyOut(app, argv);
       },
+      // MCP startup errors belong on stderr even if a client passed --json;
+      // stdout is the protocol transport once the server starts.
+      (argv) => {
+        if (argv._?.[0] === 'mcp') app.output.setFormat('styled');
+      },
       // --profile / --instance resolve through the SESSION (src/session.js).
       // resolveSession is pure; applySession is the ONLY place cfg.activeProfile
       // / app._overrideInstance change — no more argv._overrideInstance mirror
@@ -297,6 +303,14 @@ export function buildCLI() {
           if (app.sdk) app.sdk.includeReferenceLinks = argv.includeReferenceLinks === true;
         } catch (err) {
           guardExit(argv, { code: err.code || 'usage', message: err.message, hint: err.hint });
+        }
+        const pinViolation = mcpPinViolation(app.session);
+        if (pinViolation) {
+          guardExit(argv, {
+            code: 'mcp_profile_mismatch',
+            message: pinViolation,
+            hint: 'Restart jsn mcp with the intended --profile. MCP tool input cannot change the pinned profile, instance or permissions.',
+          });
         }
       },
       // Guard mutation commands: require an instance, block read-only profiles
@@ -556,7 +570,7 @@ export function buildCLI() {
     .command(deferredFamily('rest', wrap))
     .command(skillCmd(wrap))
     .command(docsCmd(wrap))
-    .command(mcpCmd(wrap, { surface: () => cliInstance, buildCLI, version: getVersion() }))
+    .command(mcpCmd(wrap, { surface: () => cliInstance, version: getVersion() }))
     .command(versionCmd(wrap))
     .command(deferredFamily('upgrade', wrap))
     .command(deferredFamily('document', wrap))
@@ -709,6 +723,15 @@ export function buildCLI() {
   // The capability registry is fully populated now that every command
   // factory has run — generate the mutation guard's path list.
   refreshMutationCommands();
+
+  // A client launches `jsn mcp` with piped stdout, where the ordinary error
+  // renderer chooses JSON. Startup failures must not put a CLI envelope on the
+  // MCP transport before initialize; route them as human diagnostics on stderr.
+  try {
+    if (cliInstance._findPath(process.argv.slice(2)).path[0]?.name === 'mcp') {
+      app.output.setFormat('styled');
+    }
+  } catch { /* path resolution failure keeps the normal renderer */ }
 
   // A config file that will not parse stops every command except the surfaces that
   // never use it: help, version and docs. Normal operations and every config write

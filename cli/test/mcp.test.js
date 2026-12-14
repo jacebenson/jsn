@@ -94,6 +94,7 @@ async function fixture(t, { profiles = {}, preferences, respond } = {}) {
   t.after(async () => {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
+    server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(directory, { recursive: true, force: true });
   });
@@ -103,11 +104,12 @@ async function fixture(t, { profiles = {}, preferences, respond } = {}) {
 function serverFor(profile, extra = {}) {
   return createMcpServer({
     profile,
+    instance: extra.instance || '',
     readOnly: extra.readOnly === true,
     aiAccess: extra.aiAccess || null,
     surface: cliModule.cli,
-    buildCLI: cliModule.buildCLI,
     version: '5.8.10-test',
+    ...(extra.commandTimeoutMs ? { commandTimeoutMs: extra.commandTimeoutMs } : {}),
   });
 }
 
@@ -128,8 +130,8 @@ function refused(response) {
 }
 
 test('MCP discovers three tools, describes a parser command, and completes an allowed read', async t => {
-  const { requests } = await fixture(t);
-  const server = serverFor('work');
+  const { requests, instance } = await fixture(t);
+  const server = serverFor('work', { instance });
   const init = await server.handleMessage({ jsonrpc: '2.0', id: nextId++, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
   assert.equal(init.result.serverInfo.name, 'jsn');
   assert.equal(init.result.protocolVersion, '2025-06-18');
@@ -155,8 +157,8 @@ test('MCP discovers three tools, describes a parser command, and completes an al
 });
 
 test('MCP allowed edit reaches the transport with the exact intended request', async t => {
-  const { requests } = await fixture(t);
-  const server = serverFor('work');
+  const { requests, instance } = await fixture(t);
+  const server = serverFor('work', { instance });
   const response = await call(server, 'jsn_execute',
     ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'short_description=Updated by MCP']);
   const body = envelope(response);
@@ -169,7 +171,7 @@ test('MCP allowed edit reaches the transport with the exact intended request', a
 });
 
 test('MCP refuses restricted profiles, disabled operations, missing approval and boundary overrides with zero writes', async t => {
-  const { requests } = await fixture(t, { profiles: {
+  const { requests, instance } = await fixture(t, { profiles: {
     ro: { read_only: true },
     ai0: { ai_access: 'AI:0' },
     aiw: { ai_access: 'AI:W' },
@@ -179,28 +181,40 @@ test('MCP refuses restricted profiles, disabled operations, missing approval and
   const update = ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'short_description=x'];
 
   const before = requests.length;
-  assert.equal(refused(await call(serverFor('ro', { readOnly: true }), 'jsn_execute', update)).code, 'read_only');
+  assert.equal(refused(await call(serverFor('ro', { readOnly: true, instance }), 'jsn_execute', update)).code, 'read_only');
   assert.equal(requests.length, before, 'read-only refusal sent no request');
-  assert.equal(refused(await call(serverFor('ai0', { aiAccess: 'AI:0' }), 'jsn_execute', read)).code, 'ai_access_denied');
+  assert.equal(refused(await call(serverFor('ai0', { aiAccess: 'AI:0', instance }), 'jsn_execute', read)).code, 'ai_access_denied');
   assert.equal(requests.length, before, 'AI:0 refusal sent no request');
-  assert.equal(refused(await call(serverFor('aiw', { aiAccess: 'AI:W' }), 'jsn_execute', ['flows', 'test'])).code, 'ai_access_denied');
+  assert.equal(refused(await call(serverFor('aiw', { aiAccess: 'AI:W', instance }), 'jsn_execute', ['flows', 'test'])).code, 'ai_access_denied');
   assert.equal(requests.length, before, 'AI:W execution refusal sent no request');
-  assert.equal(refused(await call(serverFor('noupdate'), 'jsn_execute', update)).code, 'operation_denied');
+  assert.equal(refused(await call(serverFor('noupdate', { instance }), 'jsn_execute', update)).code, 'operation_denied');
   assert.equal(requests.length, before, 'disabled-operation refusal sent no request');
-  assert.equal(refused(await call(serverFor('work'), 'jsn_execute',
+  assert.equal(refused(await call(serverFor('work', { instance }), 'jsn_execute',
     ['records', 'delete', '--table', 'incident', '--sys-id', ROW])).code, 'confirmation_required');
 
   for (const args of [
     ['--profile', 'ro', ...read],
     ['--instance', 'http://elsewhere.invalid', ...read],
+    ['--p', 'ro', ...read],
+    ['--i', 'http://elsewhere.invalid', ...read],
     ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'x=y', '--force'],
     ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'x=y', '--yes'],
     ['-p', 'ro', ...read],
     ['records', 'list', '--table', 'incident', '--quiet'],
+    ['records', 'list', '--table', 'incident', '--S'],
+    ['records', 'list', '--table', 'incident', '--select', 'data.records'],
+    ['-o', 'host-path.txt', ...read],
+    ['--o', 'host-path.txt', ...read],
+    ['--overwrite', ...read],
+    ['--help', ...read],
     ['records', 'create', '--table', 'incident', '--data-stdin'],
+    ['records', 'create', '--table', 'incident', '--dataStdin'],
+    ['records', 'bulk', '--table', 'incident', '--data-file', 'host.json'],
+    ['skipped-updates', 'process', '--confirm', 'digest'],
   ]) {
     const count = requests.length;
-    assert.equal(refused(await call(serverFor('work'), 'jsn_execute', args)).code, 'mcp_boundary', args.join(' '));
+    const code = refused(await call(serverFor('work', { instance }), 'jsn_execute', args)).code;
+    assert.ok(['mcp_boundary', 'mcp_host_io', 'mcp_unknown_option'].includes(code), `${args.join(' ')} -> ${code}`);
     assert.equal(requests.length, count, `boundary refusal sent no request: ${args.join(' ')}`);
   }
   assert.deepEqual(requests.filter(request => request.url.pathname.startsWith('/api/now/table/') && request.method !== 'GET'), [],
@@ -208,8 +222,8 @@ test('MCP refuses restricted profiles, disabled operations, missing approval and
 });
 
 test('MCP rejects malformed calls without corrupting the protocol stream', async t => {
-  await fixture(t);
-  const server = serverFor('work');
+  const { instance } = await fixture(t);
+  const server = serverFor('work', { instance });
   for (const [name, args] of [['jsn_execute', 'records list'], ['jsn_execute', []],
     ['jsn_execute', ['not-a-command']], ['jsn_execute', ['auth', 'status']]]) {
     const response = await call(server, name, args);
@@ -234,15 +248,134 @@ test('MCP rejects malformed calls without corrupting the protocol stream', async
 });
 
 test('MCP reports authentication failure actionably without exposing fixture credentials', async t => {
-  await fixture(t, { respond: (_request, res) => {
+  const { instance } = await fixture(t, { respond: (_request, res) => {
     res.statusCode = 401;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ error: { message: 'token fixture-secret rejected' } }));
   } });
-  const server = serverFor('work');
+  const server = serverFor('work', { instance });
   const response = await call(server, 'jsn_execute', ['records', 'list', '--table', 'incident']);
   const body = refused(response);
   assert.equal(body.code, 'auth_error');
   assert.doesNotMatch(response.result.content[0].text, /fixture-secret/);
   assert.ok(body.hint);
+});
+
+test('MCP enforces the startup read-only pin even when the profile is write-enabled', async t => {
+  const { instance, requests } = await fixture(t);
+  const server = serverFor('work', { instance, readOnly: true });
+  const body = refused(await call(server, 'jsn_execute',
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'short_description=x']));
+  assert.equal(body.code, 'mcp_profile_mismatch');
+  assert.deepEqual(requests.filter(request => request.url.pathname.startsWith('/api/now/table/') && request.method !== 'GET'), []);
+});
+
+test('MCP refuses host-file, streaming and session commands before any request or file write', async t => {
+  const { instance, requests, directory } = await fixture(t);
+  const secret = path.join(directory, 'host-secret.txt');
+  const outside = path.join(directory, 'outside.txt');
+  fs.writeFileSync(secret, 'HOST-SECRET-CONTENT');
+  const server = serverFor('work', { instance });
+  for (const args of [
+    ['attachments', 'download', 'attachment-id'],
+    ['attachments', 'download', 'attachment-id', '-o', outside, '--overwrite'],
+    ['attachments', 'upload', secret, '--table', 'incident', '--sys-id', ROW],
+    ['attachments', 'upload', secret, '--table', 'incident', '--sys-id', ROW, '--force'],
+    ['logs', 'follow'],
+    ['records', 'watch', '--table', 'incident', '--sys-id', ROW],
+    ['records', 'export', '--table', 'incident'],
+    ['records', 'import', secret],
+    ['updatesets', 'export', 'some-set'],
+    ['flows', 'export', 'some-flow'],
+    ['elevate', 'enable', 'security_admin'],
+    ['document'],
+    ['midservers', 'list'],
+  ]) {
+    const before = requests.length;
+    const body = refused(await call(server, 'jsn_execute', args));
+    assert.ok(['mcp_command_not_allowed', 'mcp_host_io'].includes(body.code), `${args.join(' ')} -> ${body.code}`);
+    assert.equal(requests.length, before, `${args.join(' ')} sent no request`);
+  }
+  assert.equal(fs.existsSync(outside), false, 'no attachment download wrote a host file');
+});
+
+test('MCP carries the opaque confirmation hint without suggesting --force', async t => {
+  const { instance } = await fixture(t);
+  const body = refused(await call(serverFor('work', { instance }), 'jsn_execute',
+    ['records', 'delete', '--table', 'incident', '--sys-id', ROW]));
+  assert.equal(body.code, 'confirmation_required');
+  assert.doesNotMatch(body.hint, /--force/);
+  assert.match(body.hint, /operator/i);
+});
+
+test('MCP bounds a hanging command with a deadline and remains usable', async t => {
+  const { instance } = await fixture(t, { respond: (entry, res) => {
+    if (entry.url.pathname === '/api/now/table/incident') return; // never answer
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ result: [] }));
+  } });
+  const server = serverFor('work', { instance, commandTimeoutMs: 150 });
+  const body = refused(await call(server, 'jsn_execute', ['records', 'list', '--table', 'incident']));
+  assert.equal(body.code, 'mcp_timeout');
+  assert.deepEqual((await server.handleMessage({ jsonrpc: '2.0', id: nextId++, method: 'ping' })).result, {});
+});
+
+test('MCP refuses an oversized request line before parsing and keeps serving', async t => {
+  const { instance } = await fixture(t);
+  const server = serverFor('work', { instance });
+  const input = new PassThrough();
+  const output = new Capture();
+  const running = serveStdio(server, { input, output });
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'jsn_execute', arguments: { args: ['x'.repeat(300 * 1024)] } } })}\n`);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })}\n`);
+  input.end();
+  await running;
+  const lines = output.buffer.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(lines[0].id, null);
+  assert.equal(lines[0].error.code, -32600);
+  assert.deepEqual(lines[1].result, {});
+});
+
+test('MCP refuses a log follower without stray stdout and exits on stdin close', async t => {
+  const { instance } = await fixture(t);
+  const server = serverFor('work', { instance });
+  const input = new PassThrough();
+  const output = new Capture();
+  const running = serveStdio(server, { input, output });
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'jsn_execute', arguments: { args: ['logs', 'follow'] } } })}\n`);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })}\n`);
+  input.end();
+  await Promise.race([
+    running,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('MCP server did not exit after stdin close')), 2000)),
+  ]);
+  const lines = output.buffer.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(JSON.parse(lines[0].result.content[0].text).code, 'mcp_command_not_allowed');
+  assert.deepEqual(lines[1].result, {});
+  assert.equal(lines.length, 2, 'no raw CLI output after the protocol responses');
+});
+
+test('MCP cancels an active command and keeps the protocol responsive', async t => {
+  const { instance } = await fixture(t, { respond: (entry, res) => {
+    if (entry.url.pathname === '/api/now/table/incident') return; // never answer
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ result: [] }));
+  } });
+  const server = serverFor('work', { instance, commandTimeoutMs: 5000 });
+  const input = new PassThrough();
+  const output = new Capture();
+  const running = serveStdio(server, { input, output });
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'jsn_execute', arguments: { args: ['records', 'list', '--table', 'incident'] } } })}\n`);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } })}\n`);
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })}\n`);
+  input.end();
+  await Promise.race([
+    running,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('MCP server did not exit after cancellation')), 2000)),
+  ]);
+  const lines = output.buffer.trim().split('\n').map(line => JSON.parse(line));
+  const cancelled = lines.find(line => line.id === 1);
+  assert.equal(JSON.parse(cancelled.result.content[0].text).code, 'mcp_cancelled');
+  assert.deepEqual(lines.find(line => line.id === 2).result, {});
 });

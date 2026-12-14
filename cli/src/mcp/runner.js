@@ -1,109 +1,78 @@
-// Execute one CLI command in this process, but with process-global CLI state
-// saved/restored around it and stdout/stderr captured. MCP is the only caller:
-// the CLI remains the parser, guard pipeline and implementation, while a
-// single JSON-RPC request gets an isolated exit code and output envelope.
-//
-// A child process would isolate harder, but the issue asks for shared
-// implementation and in-process execution. Swapping the streams the CLI writes
-// to is enough because MCP serializes requests. The test runner may hold the
-// original process.stdout object, so replace the property rather than its
-// write method.
+// Execute one CLI command in a worker thread. The CLI still parses and guards
+// the command, but the worker owns stdout, stderr, exit codes, timers and
+// signal listeners, so a poller or prompt cannot leak into the MCP transport or
+// keep the server alive after the request. The parent can terminate the worker
+// on a deadline or a client cancellation.
 
-import { Readable } from 'node:stream';
+import { Worker } from 'node:worker_threads';
 
-export const MAX_OUTPUT = 4 * 1024 * 1024;
-
-class ExitSignal extends Error {
-  constructor(code) {
-    super(`exit ${code}`);
-    this.name = 'ExitSignal';
-    this.code = code;
-  }
-}
-
-function captureStream(sink, original) {
-  return {
-    write(chunk) {
-      if (sink.truncated) return true;
-      const text = String(chunk);
-      const room = MAX_OUTPUT - sink.length;
-      if (text.length > room) {
-        sink.text += text.slice(0, Math.max(0, room));
-        sink.length = MAX_OUTPUT;
-        sink.truncated = true;
-      } else {
-        sink.text += text;
-        sink.length += text.length;
-      }
-      return true;
-    },
-    isTTY: original?.isTTY === true,
-    columns: original?.columns,
-    fd: original?.fd,
-    on() { return this; },
-    once() { return this; },
-    emit() { return false; },
-    end() {},
-  };
-}
+const WORKER_URL = new URL('./worker.js', import.meta.url);
+const MAX_OUTPUT = 4 * 1024 * 1024;
+export const DEFAULT_TIMEOUT_MS = 120_000;
 
 /**
  * @param {string[]} args — raw CLI argv after `jsn`
- * @param {{buildCLI: Function}} deps
- * @returns {Promise<{code:number, stdout:string, stderr:string, truncated:boolean}>}
+ * @param {{pin?: object, timeoutMs?: number, signal?: AbortSignal}} opts
+ * @returns {Promise<{code:number, stdout:string, stderr:string, truncated:boolean, timedOut?:boolean, cancelled?:boolean}>}
  */
-export async function runCliInProcess(args, { buildCLI } = {}) {
-  if (typeof buildCLI !== 'function') throw new Error('MCP runner needs buildCLI');
-  const saved = {
-    argv: process.argv,
-    exit: process.exit,
-    exitCode: process.exitCode,
-    stdout: process.stdout,
-    stderr: process.stderr,
-    stdin: process.stdin,
-  };
-  const outSink = { text: '', length: 0, truncated: false };
-  const errSink = { text: '', length: 0, truncated: false };
-  const out = captureStream(outSink, saved.stdout);
-  const err = captureStream(errSink, saved.stderr);
-  const stdin = Readable.from([]);
-  Object.defineProperty(stdin, 'isTTY', { value: false, configurable: true });
-  Object.defineProperty(stdin, 'fd', { value: undefined, configurable: true });
-
-  process.argv = [saved.argv[0] || process.execPath, 'jsn', ...args];
-  process.exitCode = 0;
-  process.exit = code => { throw new ExitSignal(Number.isFinite(Number(code)) ? Number(code) : 0); };
-  Object.defineProperty(process, 'stdout', { value: out, configurable: true, enumerable: true });
-  Object.defineProperty(process, 'stderr', { value: err, configurable: true, enumerable: true });
-  Object.defineProperty(process, 'stdin', { value: stdin, configurable: true, enumerable: true });
-
-  let code;
-  try {
-    // Do not clear the capability registry: lazy families declare once at module
-    // load, so clearing it would leave the nested build without their mutation,
-    // execution and no-instance policy. buildCLI re-registers eager commands
-    // into the same registry, and Map.set is idempotent.
-    const cli = buildCLI();
-    await cli.parse();
-    code = process.exitCode ?? 0;
-  } catch (error) {
-    if (error instanceof ExitSignal) {
-      code = error.code;
-    } else {
-      code = 1;
-      // Do not echo the error: it may carry data from an unplanned failure.
-      // The server turns an unstructured failure into a bounded refusal.
-      err.write('jsn mcp: command failed before producing an envelope\n');
+export function runCli(args, { pin = null, timeoutMs = DEFAULT_TIMEOUT_MS, signal = null } = {}) {
+  if (signal?.aborted) return Promise.resolve(cancelledResult());
+  return new Promise(resolve => {
+    let settled = false;
+    let timer = null;
+    let worker;
+    let message = null;
+    let stdout = '';
+    let stderr = '';
+    let truncated = false;
+    const append = (current, chunk) => {
+      if (current.length >= MAX_OUTPUT) return { text: current, truncated: true };
+      const text = String(chunk);
+      return { text: current + text.slice(0, MAX_OUTPUT - current.length), truncated: current.length + text.length > MAX_OUTPUT };
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      worker?.terminate().catch(() => {});
+      resolve(result);
+    };
+    const onAbort = () => finish(cancelledResult());
+    try {
+      worker = new Worker(WORKER_URL, {
+        workerData: { args, pin },
+        stdout: true,
+        stderr: true,
+        execArgv: [],
+      });
+    } catch {
+      finish({ code: 1, stdout: '', stderr: '', truncated: false });
+      return;
     }
-  } finally {
-    process.argv = saved.argv;
-    process.exit = saved.exit;
-    process.exitCode = saved.exitCode;
-    Object.defineProperty(process, 'stdout', { value: saved.stdout, configurable: true, enumerable: true });
-    Object.defineProperty(process, 'stderr', { value: saved.stderr, configurable: true, enumerable: true });
-    Object.defineProperty(process, 'stdin', { value: saved.stdin, configurable: true, enumerable: true });
-  }
-  const stdout = outSink.truncated ? outSink.text.slice(0, MAX_OUTPUT) : outSink.text;
-  const stderr = errSink.truncated ? errSink.text.slice(0, MAX_OUTPUT) : errSink.text;
-  return { code, stdout, stderr, truncated: outSink.truncated || errSink.truncated };
+    worker.stdout?.on('data', chunk => {
+      const next = append(stdout, chunk);
+      stdout = next.text;
+      truncated = truncated || next.truncated;
+    });
+    worker.stderr?.on('data', chunk => {
+      const next = append(stderr, chunk);
+      stderr = next.text;
+      truncated = truncated || next.truncated;
+    });
+    worker.once('message', value => { message = value; });
+    worker.once('error', () => finish({ code: 1, stdout, stderr, truncated }));
+    worker.once('exit', exitCode => finish({
+      code: message?.code ?? exitCode ?? 1,
+      stdout,
+      stderr,
+      truncated,
+    }));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => finish({ code: 124, stdout, stderr, truncated, timedOut: true }), timeoutMs);
+  });
+}
+
+function cancelledResult() {
+  return { code: 130, stdout: '', stderr: '', truncated: false, cancelled: true };
 }
