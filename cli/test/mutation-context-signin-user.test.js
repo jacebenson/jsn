@@ -63,7 +63,9 @@ test('customization writes check the server user against the user the credential
     try { return { ...await execute(process.execPath, [cli, ...args], { cwd: dir, env: { ...base, ...env }, timeout: 15000 }), code: 0 }; }
     catch (error) { return error; }
   }
-  const run = (env, extra = []) => jsn(['records', 'create', '--table', 'sys_script', '--data', '{}', '--expect-scope', 'x_fixture', '--expect-update-set', 'Feature', '--json', ...extra], env);
+  // A real column keeps the write a mutation the context guard must evaluate;
+  // an empty payload is now refused by the shared write-field check first.
+  const run = (env, extra = []) => jsn(['records', 'create', '--table', 'sys_script', '--data', '{"name":"fixture"}', '--expect-scope', 'x_fixture', '--expect-update-set', 'Feature', '--json', ...extra], env);
   const posts = () => requests.filter(r => !['GET', 'HEAD'].includes(r.method) && r.path !== '/angular.do');
 
   // Environment Basic credentials win over the profile's stored ones, so the
@@ -104,7 +106,7 @@ test('customization writes check the server user against the user the credential
   }
 
   // With no intent, the refusal names the current selection and the flags for it, and writes nothing.
-  const missing = await jsn(['records', 'create', '--table', 'sys_script', '--data', '{}', '--json'], { SN_USERNAME: 'lane-user', SN_PASSWORD: 'lane-password' });
+  const missing = await jsn(['records', 'create', '--table', 'sys_script', '--data', '{"name":"fixture"}', '--json'], { SN_USERNAME: 'lane-user', SN_PASSWORD: 'lane-password' });
   assert.equal(missing.code, 2, missing.stdout + missing.stderr);
   assert.match(JSON.parse(missing.stdout).hint, /^Current selection: scope x_fixture, update set "Feature"\. If the task intends that selection, rerun with --expect-scope x_fixture --expect-update-set Feature\. .*--force never overrides/);
   assert.deepEqual(posts(), []);

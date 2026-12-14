@@ -138,7 +138,7 @@ async function fixture(t) {
   return { state, requests, run, writes };
 }
 
-const WRITE = ['records', 'create', '--table', 'sys_script', '--data', '{}', '--force', '--json'];
+const WRITE = ['records', 'create', '--table', 'sys_script', '--data', '{"name":"fixture"}', '--force', '--json'];
 const INTENT = ['--expect-scope', GLOBAL, '--expect-update-set', 'Global Feature Set'];
 
 test('#561 Global selected through the picker is verified by a later guarded write', async t => {

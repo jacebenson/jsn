@@ -43,6 +43,7 @@ test('real CLI verifies intended customization context and never writes on refus
     }
     if (table === 'sys_dictionary') {
       const rows = [{ name: 'sys_script', element: 'active', internal_type: 'boolean', reference: '' },
+        { name: 'sys_script', element: 'name', internal_type: 'string', reference: '' },
         { name: 'sys_metadata', element: 'sys_id', internal_type: 'string', reference: '' }];
       res.setHeader('X-Total-Count', String(rows.length)); return send(rows);
     }
@@ -72,7 +73,7 @@ test('real CLI verifies intended customization context and never writes on refus
     try { return { ...await execute(process.execPath, [cli, ...args, '--profile', 'fixture'], { cwd: dir, env, timeout: 15000 }), code: 0 }; }
     catch (error) { return error; }
   }
-  const write = ['records', 'create', '--table', 'sys_script', '--data', '{}', '--json'];
+  const write = ['records', 'create', '--table', 'sys_script', '--data', '{"active":"false"}', '--json'];
   const intent = ['--expect-scope', 'x_fixture', '--expect-update-set', 'Feature'];
   function noWrites() { assert.deepEqual(requests.filter(r => !['GET', 'HEAD'].includes(r.method) && r.path !== '/angular.do'), []); }
   for (const [label, args, fixtureMode] of [
@@ -96,7 +97,7 @@ test('real CLI verifies intended customization context and never writes on refus
     ['flows', 'create', '--data', JSON.stringify({ scope: other })],
     ['decisiontables', 'delete', other, '--force'],
     ['decisiontables', 'update', other, '--data', '{}'],
-    ['records', 'update', '--table', 'sys_script', '--sys-id', other, '--data', '{}'],
+    ['records', 'update', '--table', 'sys_script', '--sys-id', other, '--data', '{"active":"false"}'],
     ['records', 'delete', '--table', 'sys_script', '--sys-id', other, '--force'],
     ['records', 'bulk', '--table', 'sys_script', '--query', 'active=true', '-f', 'name=changed', '--execute', '--force'],
     ['records', 'create', '--table', 'sys_script', '--data', JSON.stringify({ sys_scope: other })],
@@ -128,7 +129,7 @@ test('real CLI verifies intended customization context and never writes on refus
   assert.equal(requests.filter(r => r.method === 'POST' && r.path.endsWith('/sys_script')).length, 1);
   result = await run([...write, ...intent, '--get', 'context.mutation.application_id']);
   assert.equal(JSON.parse(result.stdout), scope);
-  result = await run(['records', 'create', '--table', 'incident', '--data', '{}', '--json']);
+  result = await run(['records', 'create', '--table', 'incident', '--data', '{"short_description":"fixture"}', '--json']);
   assert.equal(result.code, 0, result.stdout); assert.equal(JSON.parse(result.stdout).context?.mutation, undefined);
   assert.equal(requests.filter(r => /sys_user|concoursepicker|sys_scope/.test(r.path)).length, 0);
   for (const flags of [['--json'], ['--get', 'data.name'], ['--quiet'], ['--styled']]) {
@@ -154,7 +155,7 @@ test('real CLI verifies intended customization context and never writes on refus
   saved.instance_url = instance; await local();
   await configure({ domain: other }); result = await run([...write, ...intent]); assert.notEqual(result.code, 0);
   assert.match(JSON.parse(result.stdout).error, /Effective domain cannot be proven/); noWrites();
-  result = await run(['records', 'create', '--table', 'incident', '--data', '{}', '--json']);
+  result = await run(['records', 'create', '--table', 'incident', '--data', '{"short_description":"fixture"}', '--json']);
   assert.equal(result.code, 0, result.stdout);
   assert.equal(requests.find(r => r.method === 'POST' && r.path.endsWith('/incident')).domain, other);
   await configure({ read_only: true }); result = await run([...write, ...intent]); assert.equal(JSON.parse(result.stdout).code, 'read_only'); noWrites();

@@ -1,0 +1,1022 @@
+{
+  "schema": "jsn-issue-854-write-validation-v2",
+  "issue": 854,
+  "pull_request": 1103,
+  "generated_at": "2026-12-13T23:45:00Z",
+  "instance": "https://example.service-now.com",
+  "profile": "<redacted per evidence README>",
+  "redaction": "The observed instance hostname and the personal profile label are replaced with example/<profile> placeholders. Fixture table names and generic sys_ids remain, as the evidence README allows.",
+  "candidates": {
+    "original_domain_matrix": {
+      "sha": "d5121199eece9b9e1bbaa07e0aea87f73b004f31",
+      "source": "worker manifest recorded the base as origin/main ec28a9a6a and the PR head at d5121199e when the matrix ran"
+    },
+    "original_followup_probes": {
+      "sha": "2e80b93beaf6094ba3827a9ae60816942eed06d1",
+      "source": "run from the subagent-sa-2-e777bc25 worktree, whose head is this PR revision"
+    },
+    "new_candidate_probes": {
+      "sha": "da6f4effdff14a66e6b2e52216abd830eff2214e",
+      "source": "run from the subagent-sa-2-e5fd0a9b worktree after the bulk/tables and group/user update fixes; group/user create coverage landed later and is unit-verified only"
+    },
+    "final_code_and_ci": {
+      "sha": "d3c5ab54580abfa4dfbf085a00b0461abc910f77",
+      "source": "final commit exercised by the local full suite/lint and by the PR checks; no live probe was re-run on it"
+    }
+  },
+  "local_verification": {
+    "candidate_sha": "d3c5ab54580abfa4dfbf085a00b0461abc910f77",
+    "full_suite": {
+      "command": "npm test",
+      "tests": 3495,
+      "passed": 3494,
+      "failed": 0,
+      "skipped": 1
+    },
+    "lint": {
+      "command": "npm run lint",
+      "result": "clean (exit 0)"
+    },
+    "targeted": {
+      "command": "node --test test/generic-write-validation.test.js",
+      "tests": 26,
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "inventory": {
+    "source": "capability registry, cli/src/capabilities.js, enumerated by inventory.json",
+    "total_mutating_commands": 81,
+    "table_context": {
+      "total": 36,
+      "commands": [
+        "includes",
+        "rules",
+        "clientscripts",
+        "uiactions",
+        "tables",
+        "spwidgets",
+        "uipages",
+        "appmenu",
+        "acls",
+        "roles",
+        "usercriteria",
+        "properties",
+        "relationships",
+        "appmodules",
+        "listcontrols",
+        "views",
+        "privileges",
+        "uxscripts",
+        "catalogscripts",
+        "cataloguipolicies",
+        "uipolicies",
+        "datapolicies",
+        "scriptactions",
+        "scheduledjobs",
+        "schedules",
+        "fixscripts",
+        "asyncrules",
+        "triggers",
+        "email",
+        "uimacros",
+        "records",
+        "columns",
+        "aliases",
+        "restmessage",
+        "soapmessages",
+        "b4rules"
+      ],
+      "full_cycle_driven": 35,
+      "full_cycle_passed": 33,
+      "full_cycle_blocked": 2,
+      "full_cycle_failed": 0,
+      "create_only_excluded": [
+        "spwidgets"
+      ]
+    },
+    "non_table_context": {
+      "total": 45,
+      "breakdown": {
+        "operational": 21,
+        "other": 24
+      },
+      "commands": [
+        "access-analyzer",
+        "midservers",
+        "perf",
+        "incidents",
+        "changes",
+        "requests",
+        "tasks",
+        "events",
+        "attachments",
+        "cmdb",
+        "users",
+        "groups",
+        "groupmembers",
+        "grouproles",
+        "userroles",
+        "tickets",
+        "transactions",
+        "import",
+        "domains",
+        "elevate",
+        "approvals",
+        "flows",
+        "customizations",
+        "skipped-updates",
+        "notifications",
+        "actions",
+        "choices",
+        "reports",
+        "decisiontables",
+        "forms",
+        "lists",
+        "updatesets",
+        "app",
+        "scopes",
+        "eval",
+        "rest",
+        "scrapi",
+        "scan",
+        "store",
+        "plugins",
+        "graphql",
+        "catalogitems",
+        "atf",
+        "dashboards",
+        "playbooks"
+      ],
+      "coverage": "Not driven by the generic table-domain create/show/update/show/delete matrix. Only the targeted checks below were run for specific commands; the rest are unsupported by this evidence, not claimed complete or verified."
+    },
+    "reconciliation": "36 table-context + 21 operational + 24 other = 81"
+  },
+  "domain_matrix": {
+    "method": "create -> show -> update -> show -> delete -> verify absent; every mutation in the task-owned global update set, inactive where the platform runs the job",
+    "generated_at": "2026-12-13T15:57:32.928761",
+    "driven": 35,
+    "passed": 33,
+    "blocked": 2,
+    "failed": 0,
+    "rows_left_behind": 0,
+    "passed_domains": [
+      {
+        "command": "aliases",
+        "table": "sys_alias",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "appmenu",
+        "table": "sys_app_application",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "appmodules",
+        "table": "sys_app_module",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "asyncrules",
+        "table": "sys_script",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "b4rules",
+        "table": "sys_script",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "catalogscripts",
+        "table": "catalog_script_client",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "cataloguipolicies",
+        "table": "catalog_ui_policy",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "clientscripts",
+        "table": "sys_script_client",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "columns",
+        "table": "sys_dictionary",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "datapolicies",
+        "table": "sys_data_policy2",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "email",
+        "table": "sysevent_in_email_action",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "fixscripts",
+        "table": "sys_script_fix",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "includes",
+        "table": "sys_script_include",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "listcontrols",
+        "table": "sys_ui_list_control",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "properties",
+        "table": "sys_properties",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "records",
+        "table": "u_jsn854_audit",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "relationships",
+        "table": "sys_relationship",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "restmessage",
+        "table": "sys_rest_message",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "roles",
+        "table": "sys_user_role",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "rules",
+        "table": "sys_script",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "scheduledjobs",
+        "table": "sysauto_script",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "schedules",
+        "table": "cmn_schedule",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "scriptactions",
+        "table": "sysevent_script_action",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "soapmessages",
+        "table": "sys_soap_message",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "tables",
+        "table": "sys_db_object",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "triggers",
+        "table": "sysevent_register",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "uiactions",
+        "table": "sys_ui_action",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "uimacros",
+        "table": "sys_ui_macro",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "uipages",
+        "table": "sys_ui_page",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "uipolicies",
+        "table": "sys_ui_policy",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "usercriteria",
+        "table": "user_criteria",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "uxscripts",
+        "table": "sys_ux_lib_source_script",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      },
+      {
+        "command": "views",
+        "table": "sys_ui_view",
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "rows_left_after_delete": 0
+      }
+    ],
+    "blocked_domains": [
+      {
+        "command": "acls",
+        "table": "sys_security_acl",
+        "reason": "create refused 403: ACL insert requires security_admin elevation; elevation is a security-state change outside this task, so create->update->delete was not run. The refusal wrote nothing."
+      },
+      {
+        "command": "privileges",
+        "table": "sys_scope_privilege",
+        "reason": "create refused 403 by the platform business rule \"Cross Scope Privilege Business Rule\" on sys_scope_privilege; no row was written. The refusal happened before any write."
+      }
+    ]
+  },
+  "targeted_checks": [
+    {
+      "command": "choices create/update/delete",
+      "table": "sys_choice",
+      "result": "pass",
+      "note": "gamma choice added, relabelled, deleted on the disposable table field; zero rows left"
+    },
+    {
+      "command": "spwidgets create",
+      "table": "sp_widget",
+      "result": "pass",
+      "note": "created from template/client-script/css files; deleted over the Table API (profile is create-only)"
+    },
+    {
+      "command": "incidents create/update/delete",
+      "table": "incident",
+      "result": "pass",
+      "note": "disposable ticket created, updated, deleted; zero rows left"
+    },
+    {
+      "command": "import load",
+      "table": "u_jsn854_imp",
+      "result": "blocked",
+      "note": "import load refused: no active transform map for the disposable staging table, so a load would only stage rows. Creating a transform map is a second fixture domain outside this scope; nothing was sent."
+    },
+    {
+      "command": "read-only profiles (sppages, assignments, uxlists, uxapplicability)",
+      "result": "pass",
+      "note": "help exposes list/show only; no create/update/delete verb"
+    },
+    {
+      "command": "notifications",
+      "table": "sysevent_email_action",
+      "result": "not-mutated",
+      "note": "hand-written family declares create with its own flags (inactive by default); not driven live to keep the blast radius to generic machinery"
+    }
+  ],
+  "field_type_probes": [
+    {
+      "probe": "boolean/integer as -f strings",
+      "result": "pass",
+      "note": "u_flag=false and u_count=42 stored and read back"
+    },
+    {
+      "probe": "choice value",
+      "result": "pass",
+      "note": "u_choice=beta stored"
+    },
+    {
+      "probe": "reference by display name",
+      "result": "pass",
+      "note": "u_ref=admin resolved to the user sys_id and verified as resolved"
+    },
+    {
+      "probe": "value with = and ^",
+      "result": "pass",
+      "note": "u_name=\"jsn854-probe-a=b^c\" stored verbatim"
+    },
+    {
+      "probe": "object value on a string column",
+      "result": "observed",
+      "note": "Table API coerces {\"nested\":1} to \"{nested=1}\"; jsn reports a mismatch but prints sent as \"\" (cosmetic, not changed here)"
+    },
+    {
+      "probe": "invalid integer",
+      "result": "pass",
+      "note": "u_count=abc dropped by platform; write-back warned"
+    },
+    {
+      "probe": "array payload",
+      "result": "pass",
+      "note": "refused before any request: Record payload must be a JSON object"
+    },
+    {
+      "probe": "invalid JSON",
+      "result": "pass",
+      "note": "refused before any request"
+    },
+    {
+      "probe": "empty payload",
+      "result": "pass",
+      "note": "refused before any request"
+    },
+    {
+      "probe": "invalid field name",
+      "result": "pass",
+      "note": "refused before any request"
+    },
+    {
+      "probe": "conditions field given display text",
+      "result": "pass",
+      "note": "refused before any request with the encoded-query hint"
+    },
+    {
+      "probe": "payload with only unknown fields",
+      "result": "defect",
+      "note": "created an empty record (create) / issued a no-op update; fixed in this PR"
+    },
+    {
+      "probe": "tables create with a columns array",
+      "result": "defect",
+      "note": "spurious \"columns is not a column on sys_db_object\" warning; fixed in this PR"
+    }
+  ],
+  "original_followup_probes": {
+    "candidate_sha": "2e80b93beaf6094ba3827a9ae60816942eed06d1",
+    "recorded_steps": {
+      "total": 16,
+      "passed": 16
+    },
+    "checks": {
+      "total": 10,
+      "passed": 10,
+      "entries": [
+        {
+          "name": "tables-create-columns-dry-run",
+          "step": "no-spurious-columns-warning",
+          "code": 0,
+          "ok": true,
+          "stderr": "",
+          "json": {
+            "dry_run": true
+          },
+          "at": "2026-12-13T22:31:05.826Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-create-empty-json",
+          "step": "refused-before-write",
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"The payload has no fields to write on u_jsn854_sa2_5262, so the write would create an empty record. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table u_jsn854_sa2_5262\"}",
+          "at": "2026-12-13T22:31:08.914Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-create-bad-key",
+          "step": "refused-before-write",
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"\\\"bad-field\\\" is not a legal field name on u_jsn854_sa2_5262: a column name starts with a letter and holds only letters, digits and underscores. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table u_jsn854_sa2_5262\"}",
+          "at": "2026-12-13T22:31:09.214Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-create-unknown-only",
+          "step": "refused-before-write",
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"None of the supplied fields (\\\"u_bogus\\\") is a column on u_jsn854_sa2_5262, so the write would create an empty record. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table u_jsn854_sa2_5262\"}",
+          "at": "2026-12-13T22:31:09.633Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-create-bogus-sys",
+          "step": "refused-before-write",
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"None of the supplied fields (\\\"sys_bogus\\\") is a column on u_jsn854_sa2_5262, so the write would create an empty record. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table u_jsn854_sa2_5262\"}",
+          "at": "2026-12-13T22:31:10.092Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-creates",
+          "step": "zero rows written",
+          "code": 0,
+          "ok": true,
+          "before": 0,
+          "after": 0,
+          "stderr": "",
+          "at": "2026-12-13T22:31:10.370Z",
+          "command_recorded": false
+        },
+        {
+          "name": "mixed-sys-class-name-plus-unknown",
+          "step": "writes-with-advisory",
+          "code": 0,
+          "ok": true,
+          "stderr": "\u26a0 field \"u_bogus\" is not a column on incident; the instance drops it without error and the rest of the write still applies\n\u26a0 field \"u_bogus\" was not persisted (sent: \"1\", got: \"\")",
+          "stdout": "{\"ok\":true,\"data\":{\"parent\":\"\",\"made_sla\":\"true\",\"watch_list\":\"\",\"upon_reject\":\"cancel\",\"sys_updated_on\":\"2026-12-13 22:31:10\",\"child_incidents\":\"0\",\"hold_reason\":\"\",\"origin_table\":\"\",\"task_effective_number\":\"INC0010010\",\"approval_history\":\"\",\"number\":\"INC0010010\",\"resolved_by\":\"\",\"sys_updated_by\":\"admin\",\"opened_by\":{\"link\":\"https://example.service-now.com/api/now/table/sys_user/6816f79cc0a8016401c5a33be04be441\",\"value\":\"6816f79cc0a8016401c5a33be04be441\"},\"user_input\":\"\",\"sys_created_on\":\"2026-12-13 22:31:10\",\"sys_domain\":{\"link\":\"https://example.service-now.com/api/now/table/sys_user_group/global\",\"value\":\"global\"},\"state\":\"1\",\"route_reason\":\"\",\"sys_created_by\":\"admin\",\"knowledge\":\"false\",\"order\":\"\",\"calendar_stc\":\"\",\"closed_at\":\"\",\"cmdb_ci\":\"\",\"delivery_plan\":\"\",\"contract\":\"\",\"impact\":\"3\",\"active\":\"true\",\"work_notes_list\":\"\",\"business_service\":\"\",\"business_impact\":\"\",\"priority\":\"4\",\"sys_domain_path\":\"/\",\"time_worked\":\"\",\"expected_start\":\"\",\"opened_at\":\"2026-12-13 22:31:10\",\"business_duration\":\"\",\"group_list\":\"\",\"work_end\":\"\",\"caller_id\":\"\",\"reopened_time\":\"\",\"resolved_at\":\"\",\"approval_set\":\"\",\"subcategory\":\"\",\"work_notes\":\"\",\"universal_request\":\"\",\"short_description\":\"jsn854 sa2 sys probe\",\"close_code\":\"\",\"correlation_display\":\"\",\"delivery_task\":\"\",\"work_start\":\"\",\"assignment_group\":\"\",\"additional_assignee_list\":\"\",\"business_stc\":\"\",\"cause\":\"\",\"description\":\"\",\"origin_id\":\"\",\"calendar_duration\":\"\",\"close_notes\":\"\",\"notify\":\"1\",\"service_offering\":\"\",\"sys_class_name\":\"incident\",\"closed_by\":\"\",\"follow_up\":\"\",\"parent_incident\":\"\",\"sys_id\":\"1a1aaa4f4785d350adfb0b02d16d4365\",\"contact_type\":\"\",\"reopened_by\":\"\",\"incident_state\":\"1\",\"urgency\":\"3\",\"company\":\"\",\"reassignment_count\":\"0\",\"activity_due\":\"\",\"assigned_to\":\"\",\"severity\":\"3\",\"comments\":\"\",\"approval\":\"not requested\",\"sla_due\":\"\",\"comments_and_work_notes\":\"\",\"due_date\":\"\",\"sys_mod_count\":\"0\",\"reopen_count\":\"0\",\"sys_tags\":\"\",\"escalation\":\"0\",\"upon_approval\":\"proceed\",\"correlation_id\":\"\",\"location\":\"\",\"category\":\"",
+          "sys_id": "1a1aaa4f4785d350adfb0b02d16d4365",
+          "sys_class_name": "incident",
+          "at": "2026-12-13T22:31:11.212Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-update-unknown-only",
+          "step": "refused-zero-write",
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"None of the supplied fields (\\\"u_bogus\\\") is a column on u_jsn854_sa2_5262, so the update would change nothing. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table u_jsn854_sa2_5262\"}",
+          "before": {
+            "u_name": "jsn854-sa2-seed",
+            "sys_updated_on": "2026-12-13 22:31:12"
+          },
+          "after": {
+            "u_name": "jsn854-sa2-seed",
+            "sys_updated_on": "2026-12-13 22:31:12"
+          },
+          "at": "2026-12-13T22:31:13.543Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-ticket-update-unknown-only",
+          "step": "refused-zero-write",
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"None of the supplied fields (\\\"u_bogus\\\") is a column on incident, so the update would change nothing. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table incident\"}",
+          "short_description": "jsn854 sa2 ticket probe",
+          "after_code": 0,
+          "after_stdout": "{\"ok\":true,\"data\":{\"sys_id\":\"871aea4f4785d350adfb0b02d16d433b\",\"short_description\":\"jsn854 sa2 ticket probe\",\"sys_updated_on\":\"2026-12-13 22:31:14\",\"_context\":{\"instance_url\":\"https://example.service-now.com\",\"table\":\"incident\"}}}",
+          "at": "2026-12-13T22:31:15.109Z",
+          "command_recorded": false
+        },
+        {
+          "name": "invalid-tickets-command-update-unknown-only",
+          "step": "refused-zero-write",
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"None of the supplied fields (\\\"u_bogus\\\") is a column on task, so the update would change nothing. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table task\"}",
+          "short_description": "jsn854 sa2 generic ticket probe",
+          "after_code": 0,
+          "after_stdout": "{\"ok\":true,\"data\":{\"sys_id\":\"eb1aea4f4785d350adfb0b02d16d437b\",\"short_description\":\"jsn854 sa2 generic ticket probe\",\"sys_updated_on\":\"2026-12-13 22:31:15\",\"_context\":{\"instance_url\":\"https://example.service-now.com\",\"table\":\"task\"}}}",
+          "at": "2026-12-13T22:31:16.200Z",
+          "command_recorded": false
+        }
+      ]
+    },
+    "setup_steps": {
+      "total": 4,
+      "names": [
+        "tables-create",
+        "seed-row",
+        "seed-incident",
+        "seed-tickets-command"
+      ]
+    },
+    "cleanup_steps": {
+      "total": 2,
+      "names": [
+        "cleanup-table: delete disposable table",
+        "cleanup-table: verify absent"
+      ]
+    },
+    "command_recording": "The raw summary did not persist argv for these steps. Commands were built by the recorded probe script; see sources.original_followup_script and its sha256 rather than a reconstructed command list.",
+    "fixture_table": "u_jsn854_sa2_5262"
+  },
+  "new_candidate_probes": {
+    "candidate_sha": "da6f4effdff14a66e6b2e52216abd830eff2214e",
+    "recorded_steps": {
+      "total": 10,
+      "passed": 10
+    },
+    "checks": {
+      "total": 5,
+      "passed": 5,
+      "entries": [
+        {
+          "name": "bulk-empty-set",
+          "step": "refused-before-count-preview-write",
+          "argv": [
+            "--profile",
+            "<profile>",
+            "records",
+            "bulk",
+            "--table",
+            "u_jsn854_sa2b_399223",
+            "--query",
+            "u_name=jsn854-sa2b-seed",
+            "--set",
+            "{}",
+            "--execute",
+            "--force",
+            "--expect-scope",
+            "global",
+            "--expect-update-set",
+            "jsn854-audit-20261213",
+            "--json"
+          ],
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"The payload has no fields to write on u_jsn854_sa2b_399223, so the update would change nothing. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table u_jsn854_sa2b_399223\"}",
+          "before": {
+            "u_name": "jsn854-sa2b-seed"
+          },
+          "after": {
+            "u_name": "jsn854-sa2b-seed"
+          },
+          "at": "2026-12-13T23:43:23.501Z",
+          "command": "node cli/bin/jsn.js --profile '<profile>' records bulk --table u_jsn854_sa2b_399223 --query u_name=jsn854-sa2b-seed --set '{}' --execute --force --expect-scope global --expect-update-set jsn854-audit-20261213 --json"
+        },
+        {
+          "name": "bulk-all-unknown-set",
+          "step": "refused-before-count-preview-write",
+          "argv": [
+            "--profile",
+            "<profile>",
+            "records",
+            "bulk",
+            "--table",
+            "u_jsn854_sa2b_399223",
+            "--query",
+            "u_name=jsn854-sa2b-seed",
+            "--set",
+            "{\"u_bogus\":1}",
+            "--execute",
+            "--force",
+            "--expect-scope",
+            "global",
+            "--expect-update-set",
+            "jsn854-audit-20261213",
+            "--json"
+          ],
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"None of the supplied fields (\\\"u_bogus\\\") is a column on u_jsn854_sa2b_399223, so the update would change nothing. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table u_jsn854_sa2b_399223\"}",
+          "at": "2026-12-13T23:43:24.246Z",
+          "command": "node cli/bin/jsn.js --profile '<profile>' records bulk --table u_jsn854_sa2b_399223 --query u_name=jsn854-sa2b-seed --set '{\"u_bogus\":1}' --execute --force --expect-scope global --expect-update-set jsn854-audit-20261213 --json"
+        },
+        {
+          "name": "bulk-mixed-set",
+          "step": "writes-known-warns-unknown",
+          "argv": [
+            "--profile",
+            "<profile>",
+            "records",
+            "bulk",
+            "--table",
+            "u_jsn854_sa2b_399223",
+            "--query",
+            "u_name=jsn854-sa2b-seed",
+            "--set",
+            "{\"u_name\":\"jsn854-sa2b-renamed\",\"u_bogus\":1}",
+            "--execute",
+            "--force",
+            "--expect-scope",
+            "global",
+            "--expect-update-set",
+            "jsn854-audit-20261213",
+            "--json"
+          ],
+          "code": 1,
+          "ok": true,
+          "stderr": "\u26a0 field \"u_bogus\" is not a column on u_jsn854_sa2b_399223; the instance drops it without error and the rest of the write still applies",
+          "stdout": "{\"ok\":true,\"data\":{\"table\":\"u_jsn854_sa2b_399223\",\"query\":\"u_name=jsn854-sa2b-seed\",\"set\":{\"u_name\":\"jsn854-sa2b-renamed\",\"u_bogus\":1},\"matched\":1,\"updated\":1,\"failed\":[],\"read_back\":{\"sys_ids\":[\"7f9a324f4709d350adfb0b02d16d439e\"],\"mismatches\":[{\"sys_id\":\"7f9a324f4709d350adfb0b02d16d439e\",\"field\":\"u_bogus\",\"sent\":\"1\",\"got\":\"\"}]},\"verified\":false,\"context\":{\"instance_url\":\"https://example.service-now.com\"}}}",
+          "after": {
+            "u_name": "jsn854-sa2b-renamed"
+          },
+          "at": "2026-12-13T23:43:25.287Z",
+          "command": "node cli/bin/jsn.js --profile '<profile>' records bulk --table u_jsn854_sa2b_399223 --query u_name=jsn854-sa2b-seed --set '{\"u_name\":\"jsn854-sa2b-renamed\",\"u_bogus\":1}' --execute --force --expect-scope global --expect-update-set jsn854-audit-20261213 --json"
+        },
+        {
+          "name": "tables-update-columns-only",
+          "step": "refused-before-write",
+          "argv": [
+            "--profile",
+            "<profile>",
+            "tables",
+            "update",
+            "u_jsn854_sa2b_399223",
+            "--data",
+            "{\"columns\":[{\"name\":\"u_extra\",\"type\":\"string\"}]}",
+            "--expect-scope",
+            "global",
+            "--expect-update-set",
+            "jsn854-audit-20261213",
+            "--json"
+          ],
+          "code": 2,
+          "ok": true,
+          "stderr": "",
+          "stdout": "{\"ok\":false,\"error\":\"None of the supplied fields (\\\"columns\\\") is a column on sys_db_object, so the update would change nothing. Nothing was written.\",\"code\":\"usage_error\",\"hint\":\"List the table's columns with: jsn columns list --table sys_db_object\"}",
+          "label_before": "jsn854 sa2b bulk probe",
+          "label_after": "jsn854 sa2b bulk probe",
+          "at": "2026-12-13T23:43:27.220Z",
+          "command": "node cli/bin/jsn.js --profile '<profile>' tables update u_jsn854_sa2b_399223 --data '{\"columns\":[{\"name\":\"u_extra\",\"type\":\"string\"}]}' --expect-scope global --expect-update-set jsn854-audit-20261213 --json"
+        },
+        {
+          "name": "tables-update-mixed",
+          "step": "writes-known-warns-unknown",
+          "argv": [
+            "--profile",
+            "<profile>",
+            "tables",
+            "update",
+            "u_jsn854_sa2b_399223",
+            "--data",
+            "{\"label\":\"jsn854 sa2b renamed table\",\"columns\":[{\"name\":\"u_extra\",\"type\":\"string\"}]}",
+            "--expect-scope",
+            "global",
+            "--expect-update-set",
+            "jsn854-audit-20261213",
+            "--json"
+          ],
+          "code": 0,
+          "ok": true,
+          "stderr": "\u26a0 field \"columns\" is not a column on sys_db_object; the instance drops it without error and the rest of the write still applies",
+          "stdout": "{\"ok\":true,\"data\":{\"filter_extension\":\"\",\"create_access\":\"false\",\"alter_access\":\"false\",\"access\":\"public\",\"live_feed_enabled\":\"false\",\"is_df_table\":\"false\",\"sys_updated_on\":\"2026-12-13 23:43:28\",\"sys_class_name\":\"sys_db_object\",\"is_extendable\":\"false\",\"sys_id\":\"d79a324f4709d350adfb0b02d16d4309\",\"user_role\":\"\",\"create_access_controls\":\"false\",\"delete_access\":\"false\",\"sys_updated_by\":\"admin\",\"sys_class_path\":\"\",\"sys_created_on\":\"2026-12-13 23:43:20\",\"caller_access\":\"\",\"client_scripts_access\":\"false\",\"extension_model\":\"\",\"actions_access\":\"false\",\"sys_name\":\"jsn854 sa2b renamed table\",\"sys_scope\":{\"link\":\"https://example.service-now.com/api/now/table/sys_scope/global\",\"value\":\"global\"},\"is_data_interface\":\"false\",\"sys_created_by\":\"admin\",\"sys_class_code\":\"\",\"read_access\":\"true\",\"super_class\":\"\",\"sys_mod_count\":\"1\",\"ws_access\":\"true\",\"label\":\"jsn854 sa2b renamed table\",\"update_access\":\"false\",\"sys_package\":{\"link\":\"https://example.service-now.com/api/now/table/sys_package/global\",\"value\":\"global\"},\"sys_update_name\":\"sys_db_object_d79a324f4709d350adfb0b02d16d4309\",\"scriptable_table\":\"false\",\"configuration_access\":\"false\",\"name\":\"u_jsn854_sa2b_399223\",\"number_ref\":\"\",\"sys_policy\":\"\"},\"context\":{\"mutation\":{\"user\":{\"sys_id\":\"6816f79cc0a8016401c5a33be04be441\",\"user_name\":\"admin\"},\"scope\":\"global\",\"application_id\":\"global\",\"update_set\":{\"sys_id\":\"226ed60b4705d350adfb0b02d16d43c5\",\"name\":\"jsn854-audit-20261213\",\"state\":\"in progress\",\"application_id\":\"global\"},\"source\":\"fresh_prefere",
+          "label_after": "jsn854 sa2b renamed table",
+          "at": "2026-12-13T23:43:29.272Z",
+          "command": "node cli/bin/jsn.js --profile '<profile>' tables update u_jsn854_sa2b_399223 --data '{\"label\":\"jsn854 sa2b renamed table\",\"columns\":[{\"name\":\"u_extra\",\"type\":\"string\"}]}' --expect-scope global --expect-update-set jsn854-audit-20261213 --json"
+        }
+      ]
+    },
+    "setup_steps": {
+      "total": 2,
+      "names": [
+        "tables-create",
+        "seed-row"
+      ]
+    },
+    "cleanup_steps": {
+      "total": 3,
+      "names": [
+        "cleanup-row: delete fixture row",
+        "cleanup-table: delete disposable table",
+        "cleanup-table: verify absent"
+      ]
+    },
+    "context": {
+      "profile": "<profile>",
+      "flags": [
+        "--expect-scope",
+        "global",
+        "--expect-update-set",
+        "jsn854-audit-20261213"
+      ]
+    },
+    "fixture_table": "u_jsn854_sa2b_399223",
+    "lock": "whole session held /home/jace/.hermes/cache/scratch/jsn-dev5-validation.lock with flock"
+  },
+  "exclusions_and_limits": {
+    "create_only": [
+      {
+        "command": "spwidgets",
+        "table": "sp_widget",
+        "exposed_verbs": [
+          "create"
+        ],
+        "verified": "create from template/client-script/css files, then deleted through the Table API",
+        "not_claimed": [
+          "update",
+          "delete"
+        ]
+      }
+    ],
+    "not_mutated": [
+      {
+        "command": "notifications",
+        "table": "sysevent_email_action",
+        "reason": "hand-written family with its own flags, inactive by default; kept outside the generic machine blast radius"
+      }
+    ],
+    "blocked": [
+      {
+        "command": "acls",
+        "table": "sys_security_acl",
+        "reason": "insert returns 403 until the session elevates security_admin; elevation is a security-state change outside this task, so only the zero-write refusal was verified"
+      },
+      {
+        "command": "privileges",
+        "table": "sys_scope_privilege",
+        "reason": "the platform Cross Scope Privilege Business Rule aborts every insert; no fixture can exist without changing instance governance"
+      },
+      {
+        "command": "import",
+        "table": "disposable staging table",
+        "reason": "import load refuses because the staging table has no active transform map; creating one is a separate fixture domain and nothing was sent"
+      }
+    ],
+    "left_in_progress": "The task-owned update set jsn854-audit-20261213 could not be deleted (403 for this identity). It stays in progress, holds only rows for the deleted disposable fixtures, and was not applied or completed.",
+    "non_table_commands": [
+      "access-analyzer",
+      "midservers",
+      "perf",
+      "incidents",
+      "changes",
+      "requests",
+      "tasks",
+      "events",
+      "attachments",
+      "cmdb",
+      "users",
+      "groups",
+      "groupmembers",
+      "grouproles",
+      "userroles",
+      "tickets",
+      "transactions",
+      "import",
+      "domains",
+      "elevate",
+      "approvals",
+      "flows",
+      "customizations",
+      "skipped-updates",
+      "notifications",
+      "actions",
+      "choices",
+      "reports",
+      "decisiontables",
+      "forms",
+      "lists",
+      "updatesets",
+      "app",
+      "scopes",
+      "eval",
+      "rest",
+      "scrapi",
+      "scan",
+      "store",
+      "plugins",
+      "graphql",
+      "catalogitems",
+      "atf",
+      "dashboards",
+      "playbooks"
+    ]
+  },
+  "invariants": {
+    "unknown_field_policy": "advisory when complete metadata shows at least one supplied field is a column; the unknown key is still sent and the write-back reports it if the instance drops it",
+    "refusal_policy": "refuse before count, preview or mutation when the payload is empty, has an illegal key, or complete metadata shows none of the supplied fields is a column",
+    "columns_key": "a family payload key such as tables create columns is skipped only on create; an update that sends columns is checked like any other key",
+    "metadata_uncertainty": "denied or incomplete dictionary reads produce no opinion: no warning and no refusal. An ACL-filtered dictionary can return a subset that looks complete; that subset cannot be detected, so no refusal is claimed against it.",
+    "least_privilege": "No identity, role, ACL, elevation or security setting was changed to produce this evidence. A legitimate least-privilege write is never failed closed on metadata uncertainty.",
+    "system_fields": "sys_ fields are checked like any other column; sys_class_name on task/incident is real and sys_bogus is not",
+    "warning_on_refusal": "a refused write prints no \"the rest of the write still applies\" advisory"
+  },
+  "sources": {
+    "original_domain_matrix": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 12917,
+      "sha256": "8b41f2c4c57e26c8045c69ace21b9413d7f423218b875cba6a25d9eb860a5124"
+    },
+    "original_command_inventory": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 26537,
+      "sha256": "94e0d5712482fdc3ef7a73c019986324b06a91f1e72e55a669e9a8c51d273bb0"
+    },
+    "original_followup_summary": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 11707,
+      "sha256": "764b703c3d8fe5a9b3805cbedb3efb05fa222710c25ae561e4effef32cd0de0b"
+    },
+    "original_followup_evidence": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 10430,
+      "sha256": "202d074787fd844d2ab311db7246c0c9cb8f4326b264ef48dfdeb5014299a2bb"
+    },
+    "new_candidate_summary": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 11350,
+      "sha256": "fe982795be0b74f69d3d4533e8f834505dcd7372a0321eaa5f96c3317ca7fb60"
+    },
+    "new_candidate_evidence": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 9170,
+      "sha256": "71d503a80d7b13ad875e7b9db13905674e58f7afe483293b98c1fe71edd3b13e"
+    },
+    "original_followup_script": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 11297,
+      "sha256": "a5cac7c240151eae0069a7d55ab82e1149816a9a6a2322dab1d8c129e85f012c"
+    },
+    "new_candidate_script": {
+      "raw_artifact": "not committed; recorded by this audit",
+      "bytes": 8191,
+      "sha256": "57d074d0c6e5495f2f96722e6086cc60426d36fb183c87a498d7e55173573b48"
+    }
+  }
+}
