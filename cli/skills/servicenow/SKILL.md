@@ -37,6 +37,7 @@ Always check `jsn find` before reaching for `records`, `eval`, or `rest`.
 - Reads print date-times in the user's time zone; `--display-values raw` prints the stored UTC value.
 - A write through `-f` or `--data` stores a date-time exactly as typed, as UTC, and converts nothing. Never copy a display value into a write: read the raw value first, or the stored time moves by the user's offset.
 - A write whose payload holds `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field.
+- `jsn flows executions` measures each run's `age_seconds` to the instance's clock and prints that time as `context.as_of`; reading it needs no script.
 
 ## Large fields
 

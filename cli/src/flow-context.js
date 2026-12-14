@@ -72,6 +72,7 @@ export function normalizeFlowContext(record, { now = new Date() } = {}) {
     started: started.value || null,
     ended: ended.value || null,
     duration_seconds: durationSeconds == null ? null : Math.round(durationSeconds * 1000) / 1000,
+    age_seconds: ageSeconds == null ? null : Math.round(ageSeconds),
     waiting_age_seconds: isWaiting(status.value) && ageSeconds != null ? Math.round(ageSeconds) : null,
     execution_age_seconds: isRunning(status.value) && runtimeAgeSeconds != null ? Math.round(runtimeAgeSeconds) : null,
     wait_for: waitFor.value || null,
@@ -92,6 +93,14 @@ export function normalizeFlowContext(record, { now = new Date() } = {}) {
     }),
   };
 }
+
+// The HTTP Date header of a Table API response is the instance's clock at that moment, to the second.
+export function instanceClock(header) {
+  const date = header ? new Date(header) : null;
+  return date && !Number.isNaN(date.getTime()) ? date : null;
+}
+
+export const utcStamp = date => date.toISOString().slice(0, 19).replace('T', ' ');
 
 export function formatFlowContextSummary(summary) {
   const lines = ['', '▶ FLOW EXECUTIONS', '─'.repeat(72), `  Total matching: ${summary.total_count ?? '(unavailable)'}`, `  Sampled: ${summary.sample_count}`, ''];
