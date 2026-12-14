@@ -727,10 +727,10 @@ export function buildCLI() {
   // A client launches `jsn mcp` with piped stdout, where the ordinary error
   // renderer chooses JSON. Startup failures must not put a CLI envelope on the
   // MCP transport before initialize; route them as human diagnostics on stderr.
+  let isMcpInvocation = false;
   try {
-    if (cliInstance._findPath(process.argv.slice(2)).path[0]?.name === 'mcp') {
-      app.output.setFormat('styled');
-    }
+    isMcpInvocation = cliInstance._findPath(process.argv.slice(2)).path[0]?.name === 'mcp';
+    if (isMcpInvocation) app.output.setFormat('styled');
   } catch { /* path resolution failure keeps the normal renderer */ }
 
   // A config file that will not parse stops every command except the surfaces that
@@ -738,7 +738,7 @@ export function buildCLI() {
   // still refuse before dispatch, and the file is never read as "no profiles".
   if (configError && !configIndependentInvocation(process.argv.slice(2), cliInstance)) {
     const requested = resolveRequestedFormat(cliInstance.parseGlobalOptions(process.argv.slice(2)));
-    if (requested) app.output.setFormat(requested);
+    if (requested && !isMcpInvocation) app.output.setFormat(requested);
     exitWithError(configError, { app });
   }
   return cliInstance;
