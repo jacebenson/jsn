@@ -23,6 +23,10 @@
 //     skipContextHeader: true,
 //     // Remediation commands bypass mutation capture-context approval only.
 //     mutationContextExemptSubcommands: ['create', 'set'],
+//     // Subcommands whose `name` argument is the update set they write, a
+//     // write that captures nothing: intended scope and update set are judged
+//     // against that set instead of the current selection.
+//     mutationContextNamedSetSubcommands: ['complete'],
 //     // REST methods that are reads (read-only profile policy is separate).
 //     mutationContextReadMethods: ['GET', 'HEAD', 'OPTIONS'],
 //     // Flags that make an otherwise-mutating invocation write nothing on the
@@ -290,6 +294,7 @@ const CAPABILITY_SCHEMA = {
   mcpUnavailableSubcommands: isStringArray,
   mutationContext: v => v === 'operational' || v === 'table' || v === 'customization',
   mutationContextExemptSubcommands: isStringArray,
+  mutationContextNamedSetSubcommands: isStringArray,
   mutationContextReadMethods: isStringArray,
   mutationContextReadOnlyFlags: isStringArray,
   mutationReadOnlyFlags: isStringArrayRecord,
@@ -316,6 +321,7 @@ const SCHEMA_DESCRIPTIONS = {
   mcpUnavailableSubcommands: 'an array of strings',
   mutationContext: '"operational", "table", or "customization"',
   mutationContextExemptSubcommands: 'an array of strings',
+  mutationContextNamedSetSubcommands: 'an array of strings',
   mutationContextReadMethods: 'an array of strings',
   mutationContextReadOnlyFlags: 'an array of strings',
   mutationReadOnlyFlags: 'a map of subcommand -> string[]',

@@ -2,9 +2,9 @@
 import process from 'node:process';
 import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
-import { canUsePicker, getStringField, quoteShellArg } from './helpers.js';
+import { assertSafeExactMatch, canUsePicker, getStringField, quoteShellArg } from './helpers.js';
 import { confirm } from './prompts.js';
-import { AppError, CodeConfirmationRequired, errUsageHint, unknownTableHint } from './errors.js';
+import { AppError, CodeConfirmationRequired, errUsage, errUsageHint, unknownTableHint } from './errors.js';
 import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 
 export function needsMutationContext(argv) {
@@ -73,16 +73,57 @@ export function selectionProblems(context) {
 }
 export const needsApproval = context => context.scope.toLowerCase() === 'global' && context.update_set.name.toLowerCase() === 'default';
 
+// Header application is not an established effective-domain provider contract.
+function refuseDomain(app, expected) {
+  if (expected.domain !== undefined || app.session?.domain || app.session?.profile?.domain_separation || app.sdk.domain) {
+    throw contextFailure('Effective domain cannot be proven for customization writes. X-Now-Domain propagation does not verify domain selection; domain-scoped writes are not supported by this guard.');
+  }
+}
+
+const NAMED_SET_HINT = 'For this command --expect-scope and --expect-update-set name the update set it acts on and that set\'s application, from the task; the current selection does not need to match. --force never overrides missing or mismatched intent.';
+
+/**
+ * A write to the update set record a command names (completing it) is not
+ * captured in any set, so the current selection is not where it lands. The
+ * task's intent is checked against the named set instead: same intent rule,
+ * same domain refusal, other target. A Default set is refused by the command.
+ */
+async function guardNamedUpdateSet(app, argv, expected, interactive, ask) {
+  const name = String(argv.name);
+  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', NAMED_SET_HINT);
+  refuseDomain(app, expected);
+  if (!name.trim()) throw errUsage('Update set name must not be empty');
+  assertSafeExactMatch(name);
+  const fail = message => contextFailure(message, NAMED_SET_HINT);
+  const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
+  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
+  const rows = await app.sdk.list('sys_update_set', new URLSearchParams({
+    sysparm_query: `name=${name}`, sysparm_limit: '2', sysparm_display_value: 'all', sysparm_fields: 'sys_id,name,state,application',
+  }));
+  if (!rows.length) throw errUsage(`Update set not found: ${name}`);
+  if (rows.length > 1) throw errUsage(`Multiple update sets named "${name}". Select the intended set with "jsn updatesets set", then run "jsn ${argv._.join(' ')}" without a name.`);
+  const raw = (row, key) => row?.[key]?.value ?? row?.[key];
+  const target = { sys_id: raw(rows[0], 'sys_id'), name: getStringField(rows[0], 'name'), state: getStringField(rows[0], 'state'), application_id: raw(rows[0], 'application') };
+  if (!target.sys_id || !target.application_id) throw fail(`Update set "${name}" came back without its sys_id or application, so it is unreadable.`);
+  const scope = sentScope && await sentScope;
+  if (scope && raw(scope, 'sys_id') !== target.application_id) throw fail(`Intended scope does not match the application of "${name}", the update set being completed.`);
+  if (sentSet && raw(await sentSet, 'sys_id') !== target.sys_id) throw fail(`Intended update set does not match "${name}", the update set being completed.`);
+  const context = { scope: scope ? getStringField(scope, 'scope') : undefined, application_id: target.application_id, update_set: target, source: 'named_update_set', verified: true, expected, diagnostics: [], approval_required: false, approved: false };
+  if (interactive && (!expected.scope || !expected.update_set)) {
+    if (!await ask({ message: `Confirm the update set this command acts on: ${target.name} (${target.sys_id})?`, default: false })) throw fail('Update set was not confirmed.');
+    context.approved = true;
+  }
+  return context;
+}
+
 export async function guardMutationContext(app, argv, { ask = confirm, rawArgs = process.argv.slice(2) } = {}) {
   if (!app.sdk || !await writesCustomization(app.sdk, argv)) return null;
   const caps = collectCapabilities().get(argv._?.[0]) || {};
   const expected = intendedContext(app, argv);
   const interactive = canUsePicker(app, argv);
+  if (argv.name !== undefined && caps.mutationContextNamedSetSubcommands?.includes(argv._?.[1])) return guardNamedUpdateSet(app, argv, expected, interactive, ask);
   if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', await missingIntentHint(app.sdk, expected));
-  // Header application is not an established effective-domain provider contract.
-  if (expected.domain !== undefined || app.session?.domain || app.session?.profile?.domain_separation || app.sdk.domain) {
-    throw contextFailure('Effective domain cannot be proven for customization writes. X-Now-Domain propagation does not verify domain selection; domain-scoped writes are not supported by this guard.');
-  }
+  refuseDomain(app, expected);
   const transactionScope = caps.transactionScopeOption ? argv[caps.transactionScopeOption] : undefined;
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
   const sentTransactionScope = transactionScope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', transactionScope));

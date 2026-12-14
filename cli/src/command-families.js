@@ -613,6 +613,8 @@ const deferredFamilies = {
         : argv._?.[1] === "retrieve" ? "sys_remote_update_set" : "sys_update_set",
       mutationSubcommands: ["create", "set", "complete", "ignore", "parent", "import", "reopen", "preview", "commit", "move", "retrieve"],
       mutationContextExemptSubcommands: ["create", "set", "import", "reopen", "preview", "commit", "move", "retrieve"],
+      // Completing a named set captures nothing, so intent names that set, not the current selection.
+      mutationContextNamedSetSubcommands: ["complete"],
       skipContextHeaderSubcommands: ["diff"],
       noImpersonateSubcommands: ["diff"],
       localPreviewSubcommands: ["import"],
