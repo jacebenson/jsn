@@ -18,7 +18,7 @@ const create = ['records', 'create', '--table', 'incident', '-f', 'short_descrip
 async function fixture(t) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-out-file-')));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const requests = [], f = { directory, requests, deny: false, onPost: null };
+  const requests = [], f = { directory, requests, deny: false, onPost: null, rows: 5 };
   const server = http.createServer(async (req, res) => {
     for await (const _ of req);
     requests.push(`${req.method} ${req.url}`);
@@ -27,7 +27,7 @@ async function fixture(t) {
     if (req.method === 'POST' && req.url.includes('/table/incident')) f.onPost?.();
     if (req.url.includes('/table/sys_db_object')) return res.end(JSON.stringify({ result: [{ sys_id: { value: 'd'.repeat(32), display_value: 'd'.repeat(32) }, name: { value: 'incident', display_value: 'incident' }, super_class: { value: '', display_value: '' } }] }));
     if (f.single) return res.end(JSON.stringify({ result: req.url.includes('/table/incident') ? [{ sys_id: '0'.repeat(32), number: 'INC1' }] : [] }));
-    const rows = Array.from({ length: 5 }, (_, i) => ({ sys_id: String(i).repeat(32), number: `INC000000${i}`, short_description: `fixture ${'x'.repeat(400)}`, super_class: '', name: 'incident' }));
+    const rows = Array.from({ length: f.rows }, (_, i) => ({ sys_id: String(i).repeat(32), number: `INC000000${i}`, short_description: `fixture ${'x'.repeat(400)}`, super_class: '', name: 'incident' }));
     res.setHeader('X-Total-Count', '12');
     res.end(JSON.stringify({ result: req.method === 'GET' && !/table\/incident\/\w/.test(req.url) ? rows : rows[0] }));
   });
@@ -277,4 +277,42 @@ test('--out saves what the piped command prints, for a payload that differs in e
   const full = await f.run('--json', '--out', 'full.json');
   assert.equal(full.code, 1);
   assert.match(full.stderr, /not saved to full\.json \(disk full\)/);
+});
+
+// A list piped into an agent's context is read whole; past a size, stderr names --out once.
+test('a large list printed to a pipe names --out on stderr; a small one, --out - and a saved one do not', async t => {
+  const f = await fixture(t);
+  const small = await f.run(...list, '--json');
+  assert.equal(small.code, 0);
+  assert.doesNotMatch(small.stderr, /--out/);
+  f.rows = 60;
+  const large = await f.run(...list, '--json');
+  assert.equal(large.code, 0);
+  assert.equal(JSON.parse(large.stdout).data.records.length, 60);
+  assert.match(large.stderr, /^Hint: this list printed \d+ characters; --out <file> saves it and prints a summary and a sample\.$/m);
+  const all = await f.run(...list, '--json', '--out', '-');
+  assert.equal(all.stdout, large.stdout);
+  assert.doesNotMatch(all.stderr, /--out/);
+  const saved = await f.run(...list, '--json', '--out', 'rows.json');
+  assert.equal(saved.code, 0);
+  assert.doesNotMatch(saved.stderr, /Hint:/);
+});
+
+test('the hint counts what was printed, in any format, and never reaches a terminal', () => {
+  const rows = Array.from({ length: 60 }, (_, i) => ({ sys_id: String(i % 10).repeat(32), number: `INC${i}`, short_description: 'x'.repeat(400) }));
+  const run = (format, isTTY = false, records = rows) => {
+    let out = '', err = '';
+    const w = new OutputWriter({ format, writer: { isTTY, write: c => { out += c; } }, errorWriter: { write: c => { err += c; } } });
+    w.ok({ records });
+    return { out, err };
+  };
+  for (const format of ['json', 'csv', 'tsv', 'quiet']) {
+    const { out, err } = run(format);
+    assert.match(err, new RegExp(`printed ${out.length} characters`), format);
+  }
+  assert.equal(run('json', false, rows.slice(0, 5)).err, '');
+  assert.equal(run('json', true).err, '');
+  let err = '';
+  new OutputWriter({ format: 'json', writer: { write: () => {} }, errorWriter: { write: c => { err += c; } } }).ok({ record: rows[0], text: 'x'.repeat(50000) });
+  assert.equal(err, '', 'a single record is not a list');
 });

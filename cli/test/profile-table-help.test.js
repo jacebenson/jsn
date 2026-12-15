@@ -73,3 +73,12 @@ test('a factory family names its records by label, and its example uses its own 
   // sys_user_role has no active column, so its example does not filter on one.
   assert.ok((await helpOf(['roles', 'list'])).includes('Example: jsn roles list --query "ORDERBYDESCsys_updated_on" --columns name,description --limit 5'));
 });
+
+test('list help names --out for a large list, for records and the table shortcuts', async () => {
+  const execute = promisify(execFile), cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+  const env = { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' };
+  const help = async args => (await execute(process.execPath, [cli, ...args, '--help'], { env, timeout: 15000 })).stdout;
+  for (const args of [['records', 'list'], ['incidents', 'list'], ['roles', 'list']]) {
+    assert.match(await help(args), /For a large list, --out rows\.json saves it and prints a summary and a sample\./, args.join(' '));
+  }
+});

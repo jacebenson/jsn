@@ -48,6 +48,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - A write whose payload holds `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field.
 - `jsn flows executions` measures each run's `age_seconds` to the instance's clock and prints that time as `context.as_of`; reading it needs no script.
 
-## Large fields
+## Large results
 
+- Save a large list with `--out <file>`; jsn prints a summary and a sample.
 - For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `jsn records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.
