@@ -98,6 +98,9 @@ const ansi = (code) => (text) => `\x1b[${code}m${text}\x1b[0m`;
 const colorRed = ansi('31');
 const colorYellow = ansi('33');
 
+// About 5,000 tokens: enough that reading the list whole is worth a second thought.
+export const LARGE_LIST_CHARS = 20000;
+
 export class OutputWriter {
   constructor(opts = {}) {
     this.format = opts.format || FormatAuto;
@@ -108,6 +111,7 @@ export class OutputWriter {
     this.raw = opts.raw === true;
     this.outFile = '';
     this.outSaved = false;
+    this.fullRequested = false;
   }
 
   getFormat() {
@@ -154,12 +158,25 @@ export class OutputWriter {
   }
 
   ok(data, opts = {}) {
-    if (!this.outFile) return this.writeResult(data, opts);
+    if (!this.outFile) return this.writeList(data, opts);
     const { writer } = this;
     let text = '';
     this.writer = { write: chunk => { text += chunk; } };
     try { this.writeResult(data, opts); } finally { this.writer = writer; }
     this.save(text, this.jqFilter ? this.validateExtraction(data, opts) : data, opts);
+  }
+
+  // A list printed into a pipe is usually read whole by whatever ran jsn, often an
+  // agent's context. Past LARGE_LIST_CHARS, stderr names --out, which saves the rows
+  // and prints a summary. Saving without being asked is left to the caller (#821):
+  // a pipe into jq looks the same as an agent's capture.
+  writeList(data, opts) {
+    if (this.fullRequested || isTTY(this.writer) || !Array.isArray(data?.records)) return this.writeResult(data, opts);
+    const { writer } = this;
+    let chars = 0;
+    this.writer = { write: chunk => { chars += chunk.length; return writer.write(chunk); } };
+    try { this.writeResult(data, opts); } finally { this.writer = writer; }
+    if (chars > LARGE_LIST_CHARS) this.errorWriter.write(`Hint: this list printed ${chars} characters; --out <file> saves it and prints a summary and a sample.\n`);
   }
 
   // A command whose result is a document rather than an envelope.

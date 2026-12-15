@@ -8,6 +8,7 @@ import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRel
 import { listDeleted, deletedBreadcrumb, formatDeleted } from '../record-deleted.js';
 import { errAPI, errUsage, errUsageHint, isErrorCode, CodeConfirmationRequired } from '../errors.js';
 import { collectCapabilities, queryTable } from '../capabilities.js';
+import { LARGE_LIST_HELP } from '../profile-command-definitions.js';
 
 function specializedCommandBreadcrumbs(table) {
   const owners = [];
@@ -190,6 +191,7 @@ export function recordsCmd(wrap) {
               'Use arrow keys to browse, type to search sys_id on the server, scroll to load more,',
               'and press Enter to select or Esc to cancel. --sys-id skips the picker.',
               'Use --json for noninteractive structured output; pipes and explicit formats also skip the picker.',
+              LARGE_LIST_HELP,
               'Example: jsn records list --table incident --query "active=true" --limit 5 --json',
               'JSON shape (abbreviated): {"ok":true,"data":{"records":[{"sys_id":"...","number":"INC0010001"}]},...}',
               'Records are at data.records; fields are directly on each record (e.g. record.number).',

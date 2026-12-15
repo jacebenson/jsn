@@ -116,6 +116,7 @@ function wrap(handler) {
 }
 
 function applyOut(app, argv) {
+  if (argv.out === '-') app.output.fullRequested = true;
   if (argv.out === undefined || argv.out === '-') return;
   const refusal = outFileRefusal(argv);
   if (refusal) guardExit(argv, { code: 'usage', message: refusal, hint: 'Nothing was sent. Name a new file in an existing directory, for example: --out rows.json' });

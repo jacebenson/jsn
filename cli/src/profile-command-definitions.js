@@ -19,8 +19,10 @@ export const plural = word => /[^aeiou]y$/i.test(word) ? `${word.slice(0, -1)}ie
  * it runs clean on its table. It belongs in an epilogue: jsn find ranks option
  * help above descriptions, so an example there floods searches for its words.
  */
+export const LARGE_LIST_HELP = 'For a large list, --out rows.json saves it and prints a summary and a sample.';
+
 export const listExample = (name, columns, active = columns.includes('active')) =>
-  `Example: jsn ${name} list --query "${active ? 'active=true^' : ''}ORDERBYDESCsys_updated_on" --columns ${columns.slice(0, 2).join(',')} --limit 5`;
+  `Example: jsn ${name} list --query "${active ? 'active=true^' : ''}ORDERBYDESCsys_updated_on" --columns ${columns.slice(0, 2).join(',')} --limit 5\n${LARGE_LIST_HELP}`;
 
 /**
  * Root identity for a profile-backed command. Tickets keep their priority

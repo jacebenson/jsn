@@ -303,7 +303,7 @@ function renderConciseHelp(config, registry, width, extensions) {
     '',
     'OUTPUT',
     ...[
-      'Bound lists with --columns and --limit.',
+      'Bound lists with --columns and --limit; save big lists with --out <file>.',
       'CSV/TSV save tokens; JSON preserves metadata and nesting.',
       'Use JSON for pagination or reference IDs with display labels.',
     ].flatMap(text => wrapText(text, { width, firstIndent: 2 })),

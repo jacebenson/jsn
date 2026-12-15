@@ -62,12 +62,14 @@ describe('ordinary root help is a concise task directory', () => {
     const page = stdout.replace(stdout.split(/\nALL COMMANDS BY GROUP\n.*\n/)[1].split('\nEXAMPLES\n')[0], '');
     const lines = page.split('\n').filter(Boolean);
     assert.ok(lines.length <= 37, `root help without its group rows is ${lines.length} lines`);
-    assert.ok(Buffer.byteLength(page) <= 1729, `root help without its group rows is ${Buffer.byteLength(page)} bytes`);
+    assert.ok(Buffer.byteLength(page) <= 1763, `root help without its group rows is ${Buffer.byteLength(page)} bytes`);
     assert.match(stdout, /^Usage: jsn <command> \[options\]$/m);
     assert.match(stdout, /^COMMON COMMANDS$/m);
     assert.match(stdout, /^EXAMPLES$/m);
     assert.match(stdout, /^FLAGS$/m);
     assert.match(stdout, /^NEXT$/m);
+    // A large list belongs in a file: the short page names --out beside --columns and --limit.
+    assert.match(stdout.split('\nOUTPUT\n')[1], /^ {2}Bound lists with --columns and --limit; save big lists with --out <file>\.$/m);
 
     for (const name of ['incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'find']) {
       assert.match(stdout, new RegExp(`^  ${name}\\s{2,}\\S`, 'm'), `${name} is missing from common commands`);
