@@ -12,9 +12,18 @@
 import crypto from 'node:crypto';
 import { SaxesParser } from 'saxes';
 import { errUsage } from './errors.js';
+import { getStringField, JOURNAL_ELEMENTS } from './helpers.js';
+import { readTableMetadata } from './query-metadata.js';
 import { importUnloadXML, planUnloadImport, TABLE_NAME } from './record-xml.js';
 
 const FIELD_NAME = /^[a-z][a-z0-9_]*$/i;
+// The platform rewrites these on a save. Sending the old values would make the
+// import look stale and make verifyUnloadImport compare against values the
+// write itself changes.
+const VOLATILE_FIELDS = new Set(['sys_updated_on', 'sys_updated_by', 'sys_mod_count']);
+// Journal fields read back as rendered journal text, not a value that can be
+// written back without creating another journal entry.
+const OMITTED_FIELDS = new Set([...VOLATILE_FIELDS, ...JOURNAL_ELEMENTS]);
 
 /** A fresh 32-hex sys_id, so an imported create keeps a verifiable identity. */
 export function newRecordSysId() {
@@ -61,6 +70,73 @@ export function buildRecordXML({ table, sysId, data }) {
   return ['<?xml version="1.0" encoding="UTF-8"?>', '<unload>',
     `<${table} action="INSERT_OR_UPDATE">`, `<sys_id>${sysId}</sys_id>`, ...entries,
     `</${table}>`, '</unload>', ''].join('\n');
+}
+
+/**
+ * Table metadata must be complete before a record snapshot can be checked
+ * against it. An ACL-limited or partial dictionary read cannot prove the
+ * snapshot holds every field, so refuse before any write.
+ */
+export async function assertCompleteTableMetadata(sdk, table) {
+  if (!TABLE_NAME.test(table || '')) throw errUsage(`Invalid table name: ${table}`);
+  const metadata = await readTableMetadata(sdk, table);
+  if (metadata.state !== 'observed' || metadata.complete !== true) {
+    throw errUsage(`Cannot read the complete column metadata for ${table} (${metadata.reason || metadata.state}); the record snapshot cannot be proved complete, so nothing was written.`);
+  }
+  return metadata;
+}
+
+function rawRecordValue(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'object') {
+    if (!Array.isArray(value) && Object.hasOwn(value, 'value')) return value.value ?? '';
+  }
+  return value;
+}
+
+/**
+ * Read the current record as raw field values and prove the read covers every
+ * column the table declares. The XML import captures the whole record, so a
+ * partial snapshot would replace a complete update-set entry with a broken one.
+ * Volatile update timestamps are omitted so the import sets them itself.
+ */
+export async function readCompleteRecord(sdk, { table, sysId, metadata }) {
+  if (!/^[a-f0-9]{32}$/i.test(sysId || '')) throw errUsage('A 32-character sys_id is required to read the record.');
+  const declaredByTable = metadata || await assertCompleteTableMetadata(sdk, table);
+  let rows;
+  try {
+    rows = await sdk.listStrict(table, new URLSearchParams({
+      sysparm_query: `sys_id=${sysId}`,
+      sysparm_limit: '1',
+      sysparm_display_value: 'false',
+      sysparm_exclude_reference_link: 'true',
+    }));
+  } catch (error) {
+    throw errUsage(`Could not read ${table} ${sysId} to build the complete record; nothing was written (${error.message || error}).`);
+  }
+  if (!Array.isArray(rows) || rows.length !== 1 || getStringField(rows[0], 'sys_id') !== sysId) {
+    throw errUsage(`Could not read one complete ${table} record for ${sysId}; nothing was written.`);
+  }
+  const row = rows[0];
+  const declared = new Set();
+  for (const fields of Object.values(declaredByTable.fields || {})) for (const name of Object.keys(fields)) declared.add(name);
+  const missing = [...declared].filter(name => !OMITTED_FIELDS.has(name) && !Object.hasOwn(row, name));
+  if (missing.length) {
+    const shown = missing.slice(0, 5).join(', ');
+    const more = missing.length > 5 ? `, and ${missing.length - 5} more` : '';
+    throw errUsage(`${table} ${sysId} is missing ${missing.length} field(s) its column metadata declares (${shown}${more}); the read may be ACL-limited, so the snapshot is not complete and nothing was written.`);
+  }
+  const snapshot = {};
+  for (const [field, value] of Object.entries(row)) {
+    if (field === 'sys_id' || OMITTED_FIELDS.has(field)) continue;
+    if (!FIELD_NAME.test(field)) throw errUsage(`The ${table} record has a field name the XML import cannot carry: ${field}; nothing was written.`);
+    const scalar = rawRecordValue(value);
+    if (Array.isArray(scalar) || (scalar !== null && typeof scalar === 'object')) {
+      throw errUsage(`Field "${field}" on ${table} is not a scalar (a reference as its sys_id), so the complete record cannot be sent through the XML import; nothing was written.`);
+    }
+    snapshot[field] = scalar;
+  }
+  return snapshot;
 }
 
 /**
