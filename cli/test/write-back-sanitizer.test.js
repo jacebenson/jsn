@@ -205,4 +205,22 @@ describe('write-back metadata repair advice only prints when it can help', () =>
       assert.doesNotMatch(result.stderr, /write-mode metadata/);
     });
   });
+
+  it('points a dropped catalog_script_client cat_variable at catalogscripts update rather than metadata mode', async () => {
+    await withCli({
+      table: 'catalog_script_client',
+      row: { name: 'Clear tag', cat_variable: '' },
+      dictionary: { catalog_script_client: { name: 'string', cat_variable: 'string' } },
+      store: (field, value) => field === 'cat_variable' ? '' : value,
+    }, async run => {
+      const result = await run([
+        'records', 'update', '--table', 'catalog_script_client', '--sys-id', ID, '-f', 'cat_variable=IO:abc',
+      ]);
+      assert.equal(result.code, 0, result.stderr + result.stdout);
+      assert.match(result.stderr, /field "cat_variable" was not persisted/);
+      assert.match(result.stderr, /jsn catalogscripts update/);
+      assert.match(result.stderr, /--variable/);
+      assert.doesNotMatch(result.stderr, /write-mode metadata/);
+    });
+  });
 });

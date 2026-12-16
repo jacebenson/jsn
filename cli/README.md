@@ -910,11 +910,16 @@ jsn catalogscripts update "Clear asset tag" --variable asset_tag
 (a name, internal name or sys_id; each sets Applies to), `--type`
 (`onLoad`, `onChange`, `onSubmit`), `--variable`, `--ui-type` (`all`, `desktop`,
 `mobile`, stored as 10, 0, 1) and `--script-file`. `--variable` is for onChange
-scripts and names a variable on the item, on a variable set attached to it, or on
-the set; it is stored as `IO:<sys_id>`. The Table API drops that field, so a write
-that sets it runs as a background script, then reads the row back and exits 1 if
-any field did not land. Every name is resolved before the write; nothing is
-written when one fails.
+scripts and takes a variable name or a literal 32-character sys_id on the item,
+on a variable set attached to it, or on the set; it is stored as `IO:<sys_id>`.
+On `create`, `--variable` implies `--type onChange` when `--type` is omitted; an
+explicit incompatible type is refused before writing. On `update`, the current
+type is preserved unless `--type` is supplied, so a script whose current type is
+incompatible needs an explicit `--type onChange`. The variable must belong to the
+selected item or variable set, and an ambiguous name is refused. The Table API
+drops `cat_variable`, so a write that sets it runs as a background script, then
+reads the row back and exits 1 if any field did not land. Every variable and
+target is resolved before the write; nothing is written when one fails.
 
 ## Choose output
 
