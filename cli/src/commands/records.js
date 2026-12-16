@@ -25,8 +25,9 @@ function specializedCommandBreadcrumbs(table) {
   }];
 }
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
-import { newRecordSysId, writeRecordViaImport, readCompleteRecord, assertCompleteTableMetadata } from '../record-xml-write.js';
+import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
 import { checkWriteFields } from '../field-check.js';
+import { prepareRecordCapture, captureRecordUpdate } from '../record-capture.js';
 import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
 import { watchRecord } from '../record-watch.js';
@@ -103,6 +104,30 @@ function getDefaultColumns(table) {
 function confirmMetadataWrite(argv) {
   if (argv.yes) return;
   throw errUsage('--write-mode metadata writes in system context and skips business rules; pass --yes to confirm the write.');
+}
+
+// A tracked table's XML import only captures the supplied fields; after the
+// write commits, the platform recaptures the live record into the verified
+// update set. Preflight before writing so an unavailable capture path refuses
+// with zero writes, and report the record identity if the second stage fails.
+async function prepareMetadataCapture(app, table) {
+  if (!app.mutationContext?.verified) return null;
+  const set = app.mutationContext.update_set;
+  try { await prepareRecordCapture(app.sdk, { table, set }); }
+  catch (error) { throw errUsage(`Cannot capture the update-set entry for ${table}: ${error.message || error}`); }
+  return set;
+}
+
+async function finishMetadataCapture(app, { table, sysId, set, action, expectedFields }) {
+  if (!set) return;
+  try { await captureRecordUpdate(app.sdk, { table, sysId, set, expectedFields }); }
+  catch (error) { throw errUsage(`Record ${table} ${sysId} was ${action}, but its update-set capture could not be completed and may be partial: ${error.message || error}`); }
+}
+
+function persistedSuppliedFields(recordData, mismatches) {
+  const failed = new Set(mismatches.map(mismatch => mismatch.field));
+  return Object.keys(recordData || {}).filter(field => field !== 'sys_id' && !field.startsWith('sys_')
+    && !JOURNAL_ELEMENTS.includes(field) && !failed.has(field));
 }
 
 function recordLookup(argv, { allowPositional = false } = {}) {
@@ -489,7 +514,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land; after the create it reads the record back and re-imports the full record, including instance defaults, so the update-set entry is complete. It refuses before writing when the column metadata or record snapshot cannot be proved complete. It needs the admin role, a UI session, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.')),
+            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so a stale or incomplete entry cannot pass; a capture failure names the created record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const warnings = checkDerivedFields(argv.table, recordData);
@@ -499,21 +524,11 @@ export function recordsCmd(wrap) {
             await checkWriteFields(app, argv.table, recordData, { action: 'create', refresh: argv['refresh-metadata'] });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
-              await app.sdk._warmSession();
-              const metadata = await assertCompleteTableMetadata(app.sdk, argv.table);
+              const captureSet = await prepareMetadataCapture(app, argv.table);
               const sysID = newRecordSysId();
               const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
-              await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
-              // The first import creates the record and its instance defaults.
-              // Re-import the complete record so the update-set entry captures
-              // every default field too, not only what the caller supplied.
-              let snapshot;
-              try {
-                snapshot = await readCompleteRecord(app.sdk, { table: argv.table, sysId: sysID, metadata });
-              } catch (error) {
-                throw errUsage(`The record ${argv.table} ${sysID} was created, but its complete snapshot could not be read for the full re-import, so its update-set capture may be partial: ${error.message}`);
-              }
-              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: { ...snapshot, ...recordData }, verify });
+              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
+              await finishMetadataCapture(app, { table: argv.table, sysId: sysID, set: captureSet, action: 'created', expectedFields: persistedSuppliedFields(recordData, mismatches) });
               invalidateAfterMutation(app, argv.table);
               reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID, app });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
@@ -543,7 +558,7 @@ export function recordsCmd(wrap) {
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
             .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
-            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata reads the complete record as raw values, merges the supplied fields, and sends the whole record through the XML import so the update-set entry keeps every untouched field. It refuses before writing when the column metadata or record snapshot cannot be proved complete. It needs the admin role, a UI session, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\nTo undo a change to a record update sets track, such as a business rule or an SLA definition, revert it to the version before the change instead of writing the old values back: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one. Revert restores that whole version, so it also undoes any later change, and it needs admin and background script access.')),
+            .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the supplied fields through the XML import, which merges them into the existing record, so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live complete record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so it includes untouched fields and concurrent changes instead of only the supplied fields and a stale or incomplete entry cannot pass; a capture failure names the record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\nTo undo a change to a record update sets track, such as a business rule or an SLA definition, revert it to the version before the change instead of writing the old values back: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one. Revert restores that whole version, so it also undoes any later change, and it needs admin and background script access.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
             const lookup = recordLookup(argv, { allowPositional: true });
@@ -556,15 +571,11 @@ export function recordsCmd(wrap) {
             const resolved = await getRecord(app.sdk, { ...lookup, partial: false });
             if (argv['write-mode'] === 'metadata') {
               confirmMetadataWrite(argv);
-              await app.sdk._warmSession();
+              const captureSet = await prepareMetadataCapture(app, argv.table);
               const sysID = unwrapSysId(resolved);
-              // The XML import captures the whole record. Merge the supplied
-              // fields over the complete raw snapshot so the update-set entry
-              // keeps every untouched field instead of replacing it with only
-              // the supplied ones.
-              const snapshot = await readCompleteRecord(app.sdk, { table: argv.table, sysId: sysID });
               const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
-              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: { ...snapshot, ...recordData }, verify });
+              const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
+              await finishMetadataCapture(app, { table: argv.table, sysId: sysID, set: captureSet, action: 'updated', expectedFields: persistedSuppliedFields(recordData, mismatches) });
               invalidateAfterMutation(app, argv.table);
               reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID, app });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
