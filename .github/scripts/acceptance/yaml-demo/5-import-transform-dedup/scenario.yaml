@@ -1,0 +1,224 @@
+run:
+  prefix: jsn-import-dedup
+steps:
+  - name: verify the required transform map and coalesce field
+    argv: [import, maps, "JSN Acceptance Items"]
+    expect:
+      exit: 0
+      json:
+        data.matched_by: name
+        data.maps.0.name: "JSN Acceptance Items"
+        data.maps.0.source_table: u_jsn_acceptance_stage
+        data.maps.0.target_table: u_jsn_acceptance_item
+        data.maps.0.active: true
+        data.maps.0.coalesce.0: u_key
+  - name: verify unique key is absent from the staging table
+    argv: [records, list, --table, u_jsn_acceptance_stage, --query, "u_key=${run.name}", --columns, "sys_id,u_key,u_value", --limit, "5", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify unique key is absent from the target table
+    argv: [records, list, --table, u_jsn_acceptance_item, --query, "u_key=${run.name}", --columns, "sys_id,u_key,u_value", --limit, "5", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: preview loading one staging row (no write)
+    data_file: assets/rows.yaml
+    argv: [import, load, u_jsn_acceptance_stage, --file, "${data_file}", --limit, "10"]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.staging_table: u_jsn_acceptance_stage
+        data.rows: 1
+        data.columns.0: u_key
+        data.columns.1: u_value
+        data.transform_maps.0.name: "JSN Acceptance Items"
+  - name: load and transform the first row
+    data_file: assets/rows.yaml
+    argv: [import, load, u_jsn_acceptance_stage, --file, "${data_file}", --limit, "10", --yes]
+    save:
+      target_id: data.results.0.sys_id
+      import_set_number: data.import_sets.0
+    expect:
+      exit: 0
+      json:
+        data.staging_table: u_jsn_acceptance_stage
+        data.total: 1
+        data.sent: 1
+        data.not_sent: 0
+        data.failed: 0
+        data.counts.inserted: 1
+        data.results.0.status: inserted
+        data.results.0.table: u_jsn_acceptance_item
+  - name: resolve first import set exact sys_id
+    argv: [import, show, "${import_set_number}", --display-values, raw]
+    save:
+      import_set_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.number: "${import_set_number}"
+        data.table_name: u_jsn_acceptance_stage
+  - name: read first import set row exact sys_id
+    argv: [records, list, --table, sys_import_set_row, --query, "sys_import_set=${import_set_id}", --columns, sys_id, --limit, "5", --display-values, raw]
+    save:
+      row_id_1: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+  - name: independently read inserted target by exact id
+    argv: [records, list, --table, u_jsn_acceptance_item, --query, "sys_id=${target_id}", --columns, "sys_id,u_key,u_value", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${target_id}"
+        data.records.0.u_key: "${run.name}"
+        data.records.0.u_value: initial
+  - name: preview reprocessing the same import set (no write)
+    argv: [import, transform, "${import_set_number}", --limit, "10"]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.import_set: "${import_set_number}"
+        data.sys_id: "${import_set_id}"
+        data.rows: 1
+        data.transform_maps.0.name: "JSN Acceptance Items"
+  - name: repeat transform the same set and dedup onto the same target
+    argv: [import, transform, "${import_set_number}", --limit, "10", --yes]
+    expect:
+      exit: 0
+      json:
+        data.import_set: "${import_set_number}"
+        data.sys_id: "${import_set_id}"
+        data.state: processed
+        data.transform_error: false
+        data.total: 1
+        data.failed: 0
+        data.counts.updated: 1
+        data.results.0.status: updated
+        data.results.0.table: u_jsn_acceptance_item
+        data.results.0.sys_id: "${target_id}"
+  - name: load the same unique key again with an updated value
+    data_file: assets/rows-repeat.yaml
+    argv: [import, load, u_jsn_acceptance_stage, --file, "${data_file}", --limit, "10", --yes]
+    save:
+      import_set_number_2: data.import_sets.0
+    expect:
+      exit: 0
+      json:
+        data.total: 1
+        data.sent: 1
+        data.failed: 0
+        data.counts.updated: 1
+        data.results.0.status: updated
+        data.results.0.table: u_jsn_acceptance_item
+        data.results.0.sys_id: "${target_id}"
+  - name: resolve second import set exact sys_id
+    argv: [import, show, "${import_set_number_2}", --display-values, raw]
+    save:
+      import_set_id_2: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.number: "${import_set_number_2}"
+        data.table_name: u_jsn_acceptance_stage
+  - name: read second import set row exact sys_id
+    argv: [records, list, --table, sys_import_set_row, --query, "sys_import_set=${import_set_id_2}", --columns, sys_id, --limit, "5", --display-values, raw]
+    save:
+      row_id_2: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+  - name: prove dedup kept one target with the updated value
+    argv: [records, list, --table, u_jsn_acceptance_item, --query, "u_key=${run.name}", --columns, "sys_id,u_key,u_value", --limit, "5", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${target_id}"
+        data.records.0.u_key: "${run.name}"
+        data.records.0.u_value: repeat
+cleanup:
+  - name: delete exact first owned import row
+    argv: [records, delete, --table, sys_import_set_row, --sys-id, "${row_id_1}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_import_set_row
+        data.sys_id: "${row_id_1}"
+  - name: delete exact second owned import row
+    argv: [records, delete, --table, sys_import_set_row, --sys-id, "${row_id_2}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_import_set_row
+        data.sys_id: "${row_id_2}"
+  - name: delete exact first owned import set
+    argv: [records, delete, --table, sys_import_set, --sys-id, "${import_set_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_import_set
+        data.sys_id: "${import_set_id}"
+  - name: delete exact second owned import set
+    argv: [records, delete, --table, sys_import_set, --sys-id, "${import_set_id_2}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_import_set
+        data.sys_id: "${import_set_id_2}"
+  - name: delete exact owned target record
+    argv: [records, delete, --table, u_jsn_acceptance_item, --sys-id, "${target_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: u_jsn_acceptance_item
+        data.sys_id: "${target_id}"
+  - name: verify exact first import row absent after delete
+    argv: [records, list, --table, sys_import_set_row, --query, "sys_id=${row_id_1}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify exact second import row absent after delete
+    argv: [records, list, --table, sys_import_set_row, --query, "sys_id=${row_id_2}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify exact target id absent after delete
+    argv: [records, list, --table, u_jsn_acceptance_item, --query, "sys_id=${target_id}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify target unique key absent after delete
+    argv: [records, list, --table, u_jsn_acceptance_item, --query, "u_key=${run.name}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify first import set id absent after delete
+    argv: [records, list, --table, sys_import_set, --query, "sys_id=${import_set_id}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify second import set id absent after delete
+    argv: [records, list, --table, sys_import_set, --query, "sys_id=${import_set_id_2}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0

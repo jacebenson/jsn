@@ -1,0 +1,2 @@
+short_description: "Change authorization lifecycle ${run.name}"
+description: "Created by ${run.name} for change authorization lifecycle verification"

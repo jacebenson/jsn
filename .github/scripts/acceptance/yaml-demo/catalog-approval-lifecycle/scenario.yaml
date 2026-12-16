@@ -1,0 +1,402 @@
+# Catalog item -> platform-generated approval -> approve -> flow edit -> cleanup.
+# Run only with an exclusive live writer. No direct sysapproval_approver inserts.
+run:
+  prefix: jsn-yaml-catalog
+steps:
+  - name: capture scopes-current context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_sys_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_session_set_id: data.session.update_set_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: create owned capture update set
+    argv: [updatesets, create, --name, "${run.name} set", --description, "Owned capture set for ${run.name}", --scope, "${context_scope}"]
+    save:
+      owned_set_id: data.sys_id
+      owned_set_name: data.name
+    expect:
+      exit: 0
+      json:
+        data.name: "${run.name} set"
+        data.state: in progress
+  - name: verify owned capture set selected and original scope kept
+    argv: [scopes, current]
+    save:
+      owned_set_id: data.update_set.sys_id
+      owned_set_name: data.update_set.name
+      owned_set_state: data.update_set.state
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+        data.scope: "${context_scope}"
+        data.update_set.name: "${run.name} set"
+        data.update_set.state: in progress
+  - name: create owned requester user (no password; impersonation only)
+    data_file: assets/user-requester.yaml
+    argv: [users, create, --data-file, "${data_file}"]
+    save:
+      requester_id: data.sys_id
+      requester_user: data.user_name
+    expect:
+      exit: 0
+      json:
+        data.name: "Requester ${run.name}"
+        data.active: "true"
+  - name: create owned approver user (no password; impersonation only)
+    data_file: assets/user-approver.yaml
+    argv: [users, create, --data-file, "${data_file}"]
+    save:
+      approver_id: data.sys_id
+      approver_user: data.user_name
+    expect:
+      exit: 0
+      json:
+        data.name: "Approver ${run.name}"
+        data.active: "true"
+  - name: create owned group
+    data_file: assets/group.yaml
+    argv: [groups, create, --data-file, "${data_file}"]
+    save:
+      group_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "group.${run.name}"
+  - name: add approver to owned group
+    argv: [groupmembers, add, --group, "${group_id}", --user, "${approver_id}", --yes]
+    expect:
+      exit: 0
+      json:
+        data.verified: true
+        data.group.sys_id: "${group_id}"
+        data.add.0.sys_id: "${approver_id}"
+  - name: create owned catalog item
+    argv: [catalogitems, create, --name, "${run.name}", --short-description, "Owned by ${run.name}", --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    save:
+      item_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "${run.name}"
+  - name: add owned catalog variable
+    argv: [catalogitems, variables, add, "${item_id}", --name, approval_note, --type, single_line_text, --label, "Approval note", --mandatory, --yes, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    save:
+      variable_id: data.variable.sys_id
+    expect:
+      exit: 0
+      json:
+        data.verified: true
+        data.variable.name: approval_note
+        data.variable.mandatory: true
+  - name: create owned catalog UI policy and action
+    argv: [cataloguipolicies, create, --item, "${item_id}", --name, "${run.name} policy", --action, "approval_note:visible,mandatory", --yes, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    save:
+      policy_id: data.policy.sys_id
+      policy_action_id: data.actions.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.verified: true
+        data.policy.short_description: "${run.name} policy"
+        data.actions.count: 1
+  - name: create owned catalog client script from script file asset
+    file: assets/catalog-script.js
+    argv: [catalogscripts, create, --name, "${run.name} script", --item, "${item_id}", --type, onLoad, --script-file, "${file}", --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    save:
+      script_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "${run.name} script"
+  - name: create service-catalog draft flow with Ask For Approval action
+    data_file: assets/flow.yaml
+    argv: [flows, create, --data-file, "${data_file}", --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    save:
+      flow_id: data.flow.id
+    expect:
+      exit: 0
+      json:
+        data.flow.name: "flow.${run.name}"
+        data.flow.status: draft
+        data.lifecycle.published: false
+  - name: link owned catalog item to owned flow
+    argv: [records, update, --table, sc_cat_item, --sys-id, "${item_id}", -f, "flow_designer_flow=${flow_id}", --strict, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+  - name: read back catalog item flow link
+    argv: [records, get, --table, sc_cat_item, --sys-id, "${item_id}", --display-values, raw, --columns, flow_designer_flow]
+    expect:
+      exit: 0
+      json:
+        data.flow_designer_flow: "${flow_id}"
+  - name: publish owned flow
+    argv: [flows, publish, "${flow_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.flow_id: "${flow_id}"
+        data.active: true
+  - name: verify published flow status
+    argv: [flows, status, "${flow_id}"]
+    expect:
+      exit: 0
+      json:
+        data.ok: true
+        data.flow.sysID: "${flow_id}"
+  - name: verify effective identity while impersonating requester
+    argv: [rest, /api/now/ui/user/current_user, --method, GET, --impersonate, "${requester_user}", --impersonate-writes]
+    expect:
+      exit: 0
+      json:
+        data.result.user_name: "${requester_user}"
+  - name: order owned catalog item as requester
+    argv: [catalogitems, order, "${item_id}", --variables, '{"approval_note":"Requested by ${run.name}"}', --force, --impersonate, "${requester_user}", --impersonate-writes]
+    save:
+      request_id: data.request_id
+      request_number: data.request_number
+      ritm_id: data.requested_items.0.sys_id
+      ritm_number: data.requested_items.0.number
+    expect:
+      exit: 0
+      json:
+        data.submitted: true
+  - name: verify effective identity while impersonating approver
+    argv: [rest, /api/now/ui/user/current_user, --method, GET, --impersonate, "${approver_user}", --impersonate-writes]
+    expect:
+      exit: 0
+      json:
+        data.result.user_name: "${approver_user}"
+  - name: bounded poll for platform-generated approval assigned to approver
+    poll: { attempts: 30, delay_ms: 2000 }
+    argv: [approvals, list, --state, requested, --mine, --impersonate, "${approver_user}"]
+    save:
+      approval_id: data.records.0.sys_id.value
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.approver_sys_id: "${approver_id}"
+        data.records.0.target.sys_id: "${ritm_id}"
+  - name: capture flow execution context created by platform
+    argv: [records, list, --table, sys_flow_context, --query, "flow=${flow_id}", --columns, sys_id, --limit, "10"]
+    save:
+      flow_context_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+  - name: show generated approval while impersonating approver
+    argv: [approvals, show, "${approval_id}", --impersonate, "${approver_user}"]
+    expect:
+      exit: 0
+      json:
+        data.approval.approval_id: "${approval_id}"
+        data.approval.state: requested
+        data.approval.approver_sys_id: "${approver_id}"
+        data.target.sys_id: "${ritm_id}"
+  - name: approve generated approval as approver
+    argv: [approvals, approve, "${approval_id}", --force, --comments, "Approved by ${run.name}", --impersonate, "${approver_user}", --impersonate-writes]
+    expect:
+      exit: 0
+      json:
+        data.state.value: approved
+  - name: verify admin effective identity restored after impersonation
+    argv: [rest, /api/now/ui/user/current_user, --method, GET]
+    expect:
+      exit: 0
+      json:
+        data.result.user_name: "${runtime.user}"
+  - name: independently read approved approval and target as admin
+    argv: [approvals, show, "${approval_id}"]
+    expect:
+      exit: 0
+      json:
+        data.approval.approval_id: "${approval_id}"
+        data.approval.state: approved
+        data.approval.approver_sys_id: "${approver_id}"
+        data.target.sys_id: "${ritm_id}"
+  - name: release published flow edit session before edit
+    argv: [flows, unlock, "${flow_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.released: true
+        data.after.canUserEdit: false
+  - name: edit and save owned published flow action
+    data_file: assets/flow-update.yaml
+    argv: [flows, update, "${flow_id}", --data-file, "${data_file}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.flow.id: "${flow_id}"
+        data.changes.0.input: approval_reason
+        data.changes.0.after: "Updated by ${run.name}"
+  - name: export edited flow manifest and verify saved value
+    argv: [flows, export, "${flow_id}"]
+    expect:
+      exit: 0
+      json:
+        data.flow.id: "${flow_id}"
+        data.manifest.trigger.type: service_catalog
+        data.manifest.actions.0.inputs.approval_reason: "Updated by ${run.name}"
+cleanup:
+  - name: delete owned approval row
+    argv: [records, delete, --table, sysapproval_approver, --sys-id, "${approval_id}", --force]
+    expect:
+      exit: 0
+  - name: verify owned approval row absent
+    argv: [records, list, --table, sysapproval_approver, --query, "sys_id=${approval_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete owned requested item
+    argv: [requests, delete, "${ritm_number}", --force]
+    expect:
+      exit: 0
+  - name: delete owned request header
+    argv: [records, delete, --table, sc_request, --sys-id, "${request_id}", --force]
+    expect:
+      exit: 0
+  - name: verify owned request absent
+    argv: [records, list, --table, sc_request, --query, "sys_id=${request_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete owned flow execution context
+    argv: [records, delete, --table, sys_flow_context, --sys-id, "${flow_context_id}", --force]
+    expect:
+      exit: 0
+  - name: delete owned catalog UI policy action
+    argv: [records, delete, --table, catalog_ui_policy_action, --sys-id, "${policy_action_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+  - name: delete owned catalog UI policy
+    argv: [cataloguipolicies, delete, "${policy_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+  - name: verify owned catalog UI policy absent
+    argv: [cataloguipolicies, list, --query, "sys_id=${policy_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete owned catalog script
+    argv: [catalogscripts, delete, "${script_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+  - name: delete owned catalog variable
+    argv: [records, delete, --table, item_option_new, --sys-id, "${variable_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+  - name: delete owned catalog item
+    argv: [records, delete, --table, sc_cat_item, --sys-id, "${item_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+  - name: verify owned catalog item absent
+    argv: [catalogitems, list, --query, "sys_id=${item_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete owned flow
+    argv: [flows, delete, "${flow_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.flow.id: "${flow_id}"
+  - name: verify owned flow absent
+    argv: [flows, list, --query, "sys_id=${flow_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: capture owned update-set rows after fixture deletion
+    argv: [records, list, --table, sys_update_xml, --query, "update_set=${owned_set_id}", --columns, sys_id, --limit, "200"]
+    save:
+      owned_capture_count: data.count
+    expect:
+      exit: 0
+  - name: restore original capture update set before deleting owned set rows
+    argv: [updatesets, set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_set_id}"
+        data.update_set: "${context_set_name}"
+  - name: verify original context restored before owned set cleanup
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"
+  - name: delete owned capture rows before owned update set
+    argv: [records, delete-many, --table, sys_update_xml, --query, "update_set=${owned_set_id}", --expect-count, "${owned_capture_count}", --yes, --expect-scope, "${context_scope}", --expect-update-set, "${context_set_name}"]
+    expect:
+      exit: 0
+  - name: delete owned capture update set
+    argv: [records, delete, --table, sys_update_set, --sys-id, "${owned_set_id}", --force, --expect-scope, "${context_scope}", --expect-update-set, "${context_set_name}"]
+    expect:
+      exit: 0
+  - name: verify owned capture update set absent
+    argv: [records, list, --table, sys_update_set, --query, "sys_id=${owned_set_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: remove owned group membership
+    argv: [groupmembers, remove, --group, "${group_id}", --user, "${approver_id}", --yes, --expect-count, "1"]
+    expect:
+      exit: 0
+      json:
+        data.verified: true
+  - name: delete owned group
+    argv: [groups, delete, "${group_id}", --force]
+    expect:
+      exit: 0
+  - name: delete owned approver user
+    argv: [users, delete, "${approver_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.identifier: "${approver_id}"
+        data.message: User deleted
+  - name: delete owned requester user
+    argv: [users, delete, "${requester_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.identifier: "${requester_id}"
+        data.message: User deleted
+  - name: verify owned users absent
+    argv: [users, list, --query, "sys_idIN${requester_id},${approver_id}", --limit, "5"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify scopes-current context and admin identity unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"

@@ -1,0 +1,179 @@
+run:
+  prefix: jsn-email
+steps:
+  - name: capture scopes-current context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_sys_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_session_set_id: data.session.update_set_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+        data.writes_ready: true
+  - name: verify unique inbound reply action name is absent
+    argv: [email, list, --query, "name=${run.name} reply", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify unique incident reply notification name is absent
+    argv: [notifications, list, --query, "name=${run.name} notification", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create one uniquely described incident
+    data_file: assets/incident.yaml
+    argv: [incidents, create, --data-file, "${data_file}"]
+    save:
+      incident_id: data.sys_id
+      incident_number: data.number
+    expect:
+      exit: 0
+  - name: independently read created incident by exact number
+    argv: [incidents, show, "${incident_number}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${incident_id}"
+        data.number: "${incident_number}"
+        data.short_description: "Inbound email reply incident ${run.name}"
+  - name: resolve current user exact sys_id for notification recipient
+    argv: [users, list, --query, "user_name=${runtime.user}", --columns, "user_name,sys_id", --limit, "2"]
+    save:
+      user_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.user_name: "${runtime.user}"
+  - name: create inactive incident reply inbound email action with script
+    data_file: assets/inbound-reply.yaml
+    argv: [email, create, --data-file, "${data_file}", --script-file, ".github/scripts/acceptance/yaml-demo/inbound-email-reply-notification/assets/inbound-reply.js", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      action_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "${run.name} reply"
+  - name: independently read inbound action by exact id
+    argv: [email, show, "${action_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${action_id}"
+        data.name: "${run.name} reply"
+        # Raw choice value is lowercase "reply" (display label is "Reply").
+        data.type: reply
+        data.table: incident
+        data.active: "false"
+        data.sys_scope: "${context_scope_sys_id}"
+  - name: create inactive incident update notification for current user
+    data_file: assets/notification.yaml
+    argv: [records, create, --table, sysevent_email_action, --data-file, "${data_file}", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      notification_id: data.sys_id
+    expect:
+      exit: 0
+  - name: independently read notification by exact id
+    argv: [notifications, show, "${notification_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${notification_id}"
+        data.name: "${run.name} notification"
+        data.collection: incident
+        data.active: "false"
+        data.generation_type: engine
+        data.action_insert: "false"
+        data.action_update: "true"
+        data.condition: "number=${incident_number}"
+  - name: list notification by exact unique name
+    argv: [notifications, list, --query, "name=${run.name} notification", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.name: "${run.name} notification"
+        data.records.0.collection: incident
+        data.records.0.active: "false"
+  - name: explain notification evidence for exact incident and user (read-only, no delivery)
+    argv: [notifications, why, incident, "${incident_number}", "${runtime.user}", --include-inactive]
+    expect:
+      exit: 0
+      json:
+        data.record.table: incident
+        data.record.sys_id: "${incident_id}"
+        data.user.user_name: "${runtime.user}"
+        data.coverage.active_only: false
+cleanup:
+  - name: delete exact owned inbound email action
+    argv: [email, delete, "${action_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${action_id}"
+        data.deleted: true
+  - name: verify exact inbound email action absent
+    argv: [email, list, --query, "sys_id=${action_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned notification
+    argv: [records, delete, --table, sysevent_email_action, --sys-id, "${notification_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${notification_id}"
+        data.table: sysevent_email_action
+        data.message: Record deleted
+  - name: verify exact notification absent
+    argv: [records, list, --table, sysevent_email_action, --query, "sys_id=${notification_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned incident
+    argv: [records, delete, --table, incident, --sys-id, "${incident_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${incident_id}"
+        data.table: incident
+        data.message: Record deleted
+  - name: verify exact incident absent
+    argv: [records, list, --table, incident, --query, "sys_id=${incident_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify unique inbound action name absent
+    argv: [email, list, --query, "name=${run.name} reply", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify unique notification name absent
+    argv: [records, list, --table, sysevent_email_action, --query, "name=${run.name} notification", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify scopes-current context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"

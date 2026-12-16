@@ -1,0 +1,166 @@
+# Suite 8 — scoped app package build, install, upgrade.
+#
+# PREREQUISITE (approved mutation): the target instance holds one fresh,
+# empty, disposable scoped application named "jsn Acceptance Fixture" with a
+# version <= 10.0.0. This scenario never creates or deletes the app record.
+#
+# UNINSTALL IS UNSUPPORTED: `jsn app` has no uninstall verb, and deleting the
+# sys_app row does not safely remove a scoped app's records. Retention/reset
+# of the fixture app is an explicitly approved operator prerequisite; this
+# scenario only proves the app is still present in cleanup.
+run:
+  prefix: jsn-suite8
+steps:
+  - name: snapshot current scope and capture context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_set_application: data.update_set.application
+      context_session_set_id: data.session.update_set_sys_id
+      context_session_scope_id: data.session.scope_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: "PREREQUISITE gate: exactly one fresh disposable scoped app fixture exists"
+    argv: [records, list, --table, sys_app, --query, "name=jsn Acceptance Fixture^scopeSTARTSWITHx_", --columns, "sys_id,name,scope,version", --limit, "2", --display-values, raw]
+    save:
+      app_sys_id: data.records.0.sys_id
+      app_name: data.records.0.name
+      app_scope: data.records.0.scope
+      app_version_before: data.records.0.version
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.name: jsn Acceptance Fixture
+  - name: local init install project in package backend
+    argv: [app, init, --dir, "${run.name}-install", --name, "${app_name}", --scope, "${app_scope}", --sys-id, "${app_sys_id}", --version, "10.0.0", --backend, package]
+    save:
+      install_dir: data.dir
+    expect:
+      exit: 0
+      json:
+        data.app: "${app_name}"
+        data.scope: "${app_scope}"
+        data.sys_id: "${app_sys_id}"
+        data.version: "10.0.0"
+        data.backend: package
+        data.written_to_instance: false
+  - name: local build install package zip with no instance contact
+    argv: [app, build, --dir, "${install_dir}", --out, "${run.name}-install.zip"]
+    expect:
+      exit: 0
+      json:
+        data.app: "${app_name}"
+        data.scope: "${app_scope}"
+        data.version: "10.0.0"
+        data.backend: package
+        data.records: 0
+        data.entries: 2
+        data.deletes: 0
+        data.written_to_instance: false
+  - name: read-only deploy plan before install
+    argv: [app, deploy, --dir, "${install_dir}", --plan]
+    expect:
+      exit: 0
+      json:
+        data.app: "${app_name}"
+        data.scope: "${app_scope}"
+        data.version: "10.0.0"
+        data.sys_id: "${app_sys_id}"
+        data.backend: package
+        data.plan: true
+        data.written_to_instance: false
+        data.problems: []
+  - name: approved install of scoped fixture package version 10.0.0
+    argv: [app, deploy, --dir, "${install_dir}", --yes]
+    expect:
+      exit: 0
+      json:
+        data.app: "${app_name}"
+        data.scope: "${app_scope}"
+        data.version: "10.0.0"
+        data.sys_id: "${app_sys_id}"
+        data.backend: package
+        data.uploaded: true
+        data.written_to_instance: true
+        data.records.verified: 0
+        data.records.total: 0
+  - name: local init upgrade project in package backend
+    argv: [app, init, --dir, "${run.name}-upgrade", --name, "${app_name}", --scope, "${app_scope}", --sys-id, "${app_sys_id}", --version, "10.0.1", --backend, package]
+    save:
+      upgrade_dir: data.dir
+    expect:
+      exit: 0
+      json:
+        data.app: "${app_name}"
+        data.scope: "${app_scope}"
+        data.sys_id: "${app_sys_id}"
+        data.version: "10.0.1"
+        data.backend: package
+        data.written_to_instance: false
+  - name: local build upgrade package zip with no instance contact
+    argv: [app, build, --dir, "${upgrade_dir}", --out, "${run.name}-upgrade.zip"]
+    expect:
+      exit: 0
+      json:
+        data.app: "${app_name}"
+        data.scope: "${app_scope}"
+        data.version: "10.0.1"
+        data.backend: package
+        data.records: 0
+        data.entries: 2
+        data.deletes: 0
+        data.written_to_instance: false
+  - name: approved upgrade of scoped fixture package to version 10.0.1
+    argv: [app, deploy, --dir, "${upgrade_dir}", --yes]
+    expect:
+      exit: 0
+      json:
+        data.app: "${app_name}"
+        data.scope: "${app_scope}"
+        data.version: "10.0.1"
+        data.sys_id: "${app_sys_id}"
+        data.backend: package
+        data.uploaded: true
+        data.written_to_instance: true
+        data.records.verified: 0
+        data.records.total: 0
+  - name: independently read installed sys_app row version 10.0.1
+    argv: [records, get, --table, sys_app, --sys-id, "${app_sys_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_sys_id}"
+        data.name: "${app_name}"
+        data.scope: "${app_scope}"
+        data.version: "10.0.1"
+cleanup:
+  - name: "retention prerequisite: uninstall unsupported; verify disposable app still present"
+    argv: [records, get, --table, sys_app, --sys-id, "${app_sys_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${app_sys_id}"
+        data.name: "${app_name}"
+        data.scope: "${app_scope}"
+  - name: verify scopes-current context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.scope_sys_id: "${context_scope_id}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.update_set.application: "${context_set_application}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.session.scope_sys_id: "${context_session_scope_id}"
+        data.user: "${context_user}"

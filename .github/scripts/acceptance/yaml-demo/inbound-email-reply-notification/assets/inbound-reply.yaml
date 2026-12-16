@@ -1,0 +1,6 @@
+name: "${run.name} reply"
+active: false
+type: Reply
+table: incident
+description: "Acceptance fixture ${run.name}; mailbox delivery is not simulated"
+sys_scope: "${context_scope_sys_id}"

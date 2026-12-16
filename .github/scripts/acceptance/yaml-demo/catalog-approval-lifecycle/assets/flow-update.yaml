@@ -1,0 +1,5 @@
+actions:
+  - order: 1
+    type: Ask For Approval
+    inputs:
+      approval_reason: "Updated by ${run.name}"

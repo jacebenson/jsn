@@ -1,0 +1,107 @@
+# Suite 10 — MID / ECC / discovery / IRE.
+#
+# UNAVAILABLE GATE — real Discovery is intentionally NOT executed here.
+# `jsn` has no standalone discovery command; the documented path is an ECC
+# probe (`jsn midservers execute <mid> --topic HorizontalDiscoveryProbe
+# --source <ip> ...`). A real discovery needs a real Up+validated MID Server,
+# the Discovery plugin/pattern, and an owned host to discover. Those cannot be
+# proven from read-only profile data, so this suite does not fake a discovery
+# step. The MID gate below proves only a real Up+validated MID exists before
+# the HeartbeatProbe ECC round-trip; run a discovery probe manually only on an
+# owned host with the plugin installed and approved.
+run:
+  prefix: jsn-suite10
+steps:
+  - name: snapshot current scope and capture context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_set_application: data.update_set.application
+      context_session_set_id: data.session.update_set_sys_id
+      context_session_scope_id: data.session.scope_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: "PREREQUISITE gate: real Up validated MID exists (discovery still unavailable without plugin/owned host)"
+    argv: [midservers, list, --query, "status=Up^validated=true", --columns, "sys_id,name,status,validated", --limit, "1"]
+    save:
+      mid_sys_id: data.records.0.sys_id
+      mid_name: data.records.0.name
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.status: Up
+  - name: read MID Server issues for exact saved MID
+    argv: [midservers, issues, "${mid_name}", --limit, "5"]
+    expect:
+      exit: 0
+      json:
+        data.mid_server: "${mid_name}"
+        data.sys_id: "${mid_sys_id}"
+        data.table: ecc_agent_issue
+  - name: read MID Server lifecycle events for exact saved MID
+    argv: [midservers, events, "${mid_name}", --limit, "5"]
+    expect:
+      exit: 0
+      json:
+        data.mid_server: "${mid_name}"
+        data.sys_id: "${mid_sys_id}"
+        data.table: mid_server_event
+  - name: read ECC output queue snapshot
+    argv: [midservers, queue, --older-than, "15m", --limit, "25"]
+    expect:
+      exit: 0
+      json:
+        data.table: ecc_queue
+        data.older_than: 15m
+  - name: approved HeartbeatProbe through the real saved MID Server
+    argv: [midservers, execute, "${mid_name}", --topic, HeartbeatProbe, --timeout, "30000", --interval, "500"]
+    save:
+      output_sys_id: data.output_sys_id
+    expect:
+      exit: 0
+      json:
+        data.mid_server: "${mid_name}"
+        data.topic: HeartbeatProbe
+        data.source: ""
+  - name: collect HeartbeatProbe ECC output row once
+    argv: [midservers, result, "${output_sys_id}", --wait, "0"]
+    expect:
+      exit: 0
+      json:
+        data.mid_server: "${mid_name}"
+        data.topic: HeartbeatProbe
+        data.output_sys_id: "${output_sys_id}"
+  - name: IRE preview of one synthetic server (dry-run, writes nothing)
+    data_file: assets/reconcile-preview.yaml
+    argv: [cmdb, reconcile, "${data_file}"]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.written: false
+        data.endpoint: /api/now/identifyreconcile/query
+        data.written_sys_ids: []
+        data.items.length: 1
+cleanup:
+  - name: verify scopes-current context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.scope_sys_id: "${context_scope_id}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.update_set.application: "${context_set_application}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.session.scope_sys_id: "${context_session_scope_id}"
+        data.user: "${context_user}"

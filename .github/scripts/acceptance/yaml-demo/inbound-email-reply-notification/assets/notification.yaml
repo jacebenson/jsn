@@ -1,0 +1,11 @@
+name: "${run.name} notification"
+collection: incident
+active: false
+generation_type: engine
+action_insert: false
+action_update: true
+condition: "number=${incident_number}"
+recipient_users: "${user_id}"
+subject: "Reply received for ${run.name}"
+message_html: "<p>Incident reply configuration for ${run.name}</p>"
+sys_scope: "${context_scope_sys_id}"
