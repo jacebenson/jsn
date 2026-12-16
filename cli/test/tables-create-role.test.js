@@ -13,7 +13,7 @@ const OPERATIONS = ['create', 'read', 'write', 'delete'];
 function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }], aclReadError } = {}) {
   const tables = {
     sys_db_object: [{ sys_id: TASK, name: 'task', is_extendable: 'true' }],
-    sys_glide_object: ['string', 'integer'].map(name => ({ name })),
+    sys_glide_object: ['string', 'integer', 'glide_date', 'glide_date_time', 'date', 'datetime'].map(name => ({ name })),
     sys_user_role: [...roles],
     sys_security_acl: [], sys_security_acl_role: [], sys_dictionary: [], sys_choice: [],
   };
@@ -148,6 +148,16 @@ test('an ACL read that fails, or a role row with no sys_id, is never reported as
   const blank = await run(fakeSdk({ roles: [{ sys_id: '', name: 'itil' }] }), { field: ['name=u_demo'], role: 'itil' });
   assert.equal(blank.data.verified, false);
   assert.equal(process.exitCode, 1);
+});
+
+test('date and datetime column types are stored and verified as glide_date and glide_date_time', async () => {
+  const sdk = fakeSdk();
+  const { data } = await run(sdk, { field: ['name=u_event'], column: ['u_day:date:Day', 'u_at:datetime:At'] });
+  const dictionaries = sdk.writes().filter(call => call.table === 'sys_dictionary');
+  assert.deepEqual(dictionaries.map(call => call.data.internal_type), ['glide_date', 'glide_date_time']);
+  assert.deepEqual(data.columns.map(column => column.internal_type), ['glide_date', 'glide_date_time']);
+  assert.equal(data.verified, true);
+  assert.equal(process.exitCode, exitCode);
 });
 
 test('a bad --role is refused before any write', async () => {
