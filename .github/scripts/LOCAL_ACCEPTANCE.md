@@ -147,3 +147,26 @@ options and omit completion. The adapter removes only the retired completion
 static obligation, without crediting it as passed. Published versions through
 5.5.5 retain the original completion scenario and obligation. Historical result
 IDs remain accepted by the site. Discovery help does not claim record success.
+
+## Issue #1126 suite 9 live pilot (only implemented pilot)
+
+`node .github/scripts/run-acceptance.mjs --suite 9 --profile SOURCE_ADMIN \
+  --target-profile TARGET_ADMIN --target pdi-b \
+  --output "$HOME/private-acceptance/pilot-9-$(date +%s)" --confirm-writes`
+
+The readable command array lives in `.github/scripts/acceptance/suite9-scenario.mjs`;
+`.github/scripts/acceptance/pilots.mjs` is only the small executor/journal/cleanup
+wrapper. The suite snapshots both original contexts, creates one run-owned
+`sys_properties` fixture in a run-owned Global capture set, verifies captured
+rows and export with the existing strict `inspectUpdateSetXML`, completes/exports,
+imports/previews/commits on the target with explicit `--yes` and named-set expect
+guards, and verifies the provider name/value on both instances plus target
+name+sys_id uniqueness. Cleanup deletes only exact owned records/rows/sets and
+restores both original contexts before deleting owned sets. On an ambiguous
+import/preview/commit it stops writes, restores contexts, retains known owned
+artifacts and reports cleanup unverified for manual reconciliation.
+
+Suites 1 and 8 are not implemented here; they remain explicitly blocked
+(`--suite 1`/`--suite 8` exit 2 before any provider call or write). No live
+credentials or live writes are required by the offline tests. Reports and
+journals are private local files and must never be published.

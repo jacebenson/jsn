@@ -11,6 +11,7 @@ import { preserveRecovery } from './acceptance/recovery.mjs';
 import { selectExactScenario } from './acceptance/select.mjs';
 import { flowCommandDiagnostic } from './acceptance/flow-diagnostic.mjs';
 import { contextAdapterV1 } from './acceptance/context-v1.mjs';
+import { pilotMain } from './acceptance/pilots.mjs';
 import { executeReadonlyScenarios } from './acceptance/concurrency.mjs';
 import { HARNESS_SHA, FILES } from './acceptance/prepare.mjs';
 import { publishResults, validateProjection } from './acceptance/publish.mjs';
@@ -264,6 +265,7 @@ export async function runLocal(options) {
   }
 }
 export async function main(args = process.argv.slice(2)) {
+  if (args.includes('--suite') || args.some(a => a.startsWith('--suite='))) return pilotMain(args);
   const options = parseOptions(args);
   const result = options.result ? { file: path.resolve(options.result) } : await runLocal(options);
   if (result.planned) console.log(`Plan saved: ${result.file}`);
