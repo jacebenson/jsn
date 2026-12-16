@@ -190,11 +190,14 @@ catalog item + variable + UI policy/action + client script, service-catalog flow
 with native `Ask For Approval` (approval group) followed by native
 `Create Catalog Task` (fulfillment group, `ah_table_name: sc_task`,
 `ah_requested_item`, `ah_short_description`, `ah_fields.assignment_group`,
-`ah_wait: "1"`), item flow link, publish, requester ordering, bounded poll for
-the platform-generated approval, approver show/approve, expected-denial checks
-that requester cannot approve and approver cannot complete the task (with admin
-readback unchanged), fulfiller task completion, persisted approval/task/RITM/
-request reads, flow edit/save readback via export, and exact-ID cleanup in
+`ah_wait: "1"`), then native `Update Record` (record RITM, `table_name:
+sc_req_item`, `values: {state: "3", close_notes: "Completed by ..."}`) so the
+waiting task action only closes the RITM after fulfillment returns; item flow
+link, publish, requester ordering, bounded poll for the platform-generated
+approval, approver show/approve, expected-denial checks that requester cannot
+approve and approver cannot complete the task (with admin readback unchanged),
+fulfiller task completion, bounded-poll persisted approval/task/RITM/request
+terminal reads, flow edit/save readback via export, and exact-ID cleanup in
 dependency order.
 
 - Live-passed on `dev366743` (exclusive writer) on 2026-12-16 with real Basic
@@ -212,14 +215,26 @@ dependency order.
   `tasks update` returned HTTP 403 `forbidden`; admin readbacks confirmed the
   approval stayed `requested` and task stayed `state=1` with empty
   `close_notes` before the approver decision and fulfiller completion.
-- Product gap recorded, not faked: after fulfiller closed the task
-  (`state=3`, `close_notes` persisted, admin readback confirmed), persisted
-  `sc_req_item.state` stayed `"1"` (Open), `sc_req_item.approval` was
-  `approved`, and `sc_request.state` stayed `"1"` (Open). The flow has no
-  terminal request-transition action, so the scenario saves
-  `persisted_ritm_state`, `persisted_ritm_approval` and
-  `persisted_request_state` as exact evidence instead of admin-writing state
-  to closed.
+- Product gap root cause and fix (offline-validated; live run still required):
+  after fulfiller closed the task (`state=3`, `close_notes` persisted, admin
+  readback confirmed), persisted `sc_req_item.state` stayed `"1"` (Open),
+  `sc_req_item.approval` was `approved`, and `sc_request.state` stayed `"1"`
+  (Open). Closing `sc_task` only releases the `Create Catalog Task` wait; the
+  flow had no terminal transition action or stages, so no RITM/request state
+  change followed. The flow now adds a native `Update Record` action after the
+  waiting task action, setting RITM `state=3` (Closed Complete) and
+  `close_notes`; the scenario asserts the admin readback of RITM state/approval/
+  close notes and request state `3` via bounded polls. Provider inputs come from
+  saved live exports of ServiceNow flows (`record`, `table_name`, `values`).
+  Separate stage concern: this custom flow defines no flow stages, so RITM
+  `Stage` is not reported; adding stages needs live confirmation of
+  `componentIndexes` semantics because stock-flow exports contain index `0`
+  while jsn `validateStages` currently requires integers `>= 1`.
+- Flow action limits confirmed without writes: ServiceNow docs state catalog
+  state-closure rollups for execution plans only and show `Update Record` on
+  `sc_req_item` (`State=Closed Complete`, `close_notes`) as the workflow action
+  that closes the request; `Create Catalog Task` with Wait only pauses until the
+  task is no longer active. Closing `sc_task` alone is not an OOB RITM closure.
 - It creates a unique owned capture update set (`${run.name} set`) before any
   customization write, verifies it is current, uses that owned set in every
   `--expect-update-set` guard, restores the original update set before deleting
@@ -267,7 +282,10 @@ live pass or proof their provider assumptions are correct.
   `run-all.mjs` actor provisioning on `dev506821`; no direct
   `sysapproval_approver` insert and no actor impersonation. Persisted RITM and
   request header remain Open state `1` after task completion (recorded gap, not
-  admin-faked closed).
+  admin-faked closed). The added terminal `Update Record` action and terminal
+  state assertions are offline-validated only until an exclusive live run
+  confirms the flow credential/ACL can update the RITM and that the request
+  header rolls up to Closed Complete.
 - `8-scoped-app-lifecycle/`: blocked; no uninstall/reset procedure and no fresh
   disposable scoped app fixture exists. Do not delete `sys_app` to fake cleanup.
 - `9-update-set-promotion/`: live-passed single-instance update-set

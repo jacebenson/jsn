@@ -24,3 +24,15 @@ actions:
       ah_fields:
         assignment_group: "${fulfillment_group_id}"
       ah_wait: "1"
+  # Closing sc_task only releases the wait on Create Catalog Task; it does not
+  # by itself close the RITM/request. Close the requested item only after the
+  # waiting task action returns, so a rejected or still-open task cannot be
+  # closed prematurely.
+  - order: 3
+    type: Update Record
+    inputs:
+      record: "{{Service Catalog_1.request_item}}"
+      table_name: sc_req_item
+      values:
+        state: "3"
+        close_notes: "Completed by ${run.name}"
