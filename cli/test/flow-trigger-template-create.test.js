@@ -18,6 +18,21 @@ const PUBLISHED_TRIGGER_ID = '22222222222222222222222222222222';
 const BASE_DEF_ID = '798916a0c31322002841b63b12d3ae7c';
 const CREATED_FLOW_ID = '33333333333333333333333333333333';
 const CREATED_TRIGGER_ID = '44444444444444444444444444444444';
+const ACTION_TYPE_ID = '77777777777777777777777777777777';
+const ACTION_ID = '88888888888888888888888888888888';
+const ACTION_UI_ID = '99999999-9999-4999-8999-999999999999';
+const ACTION_INPUT_ID = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const ACTION_INPUT_PARAMETER = {
+  id: ACTION_INPUT_ID,
+  name: 'approval_reason',
+  label: 'Approval Reason',
+  type: 'string',
+  type_label: 'String',
+  maxsize: 160,
+  order: 2,
+  mandatory: false,
+  attributes: { uiTypeLabel: 'String', element_mapping_provider: 'com.glide.flow_design.action.data.FlowDesignVariableMapper', uiType: 'string', uiUniqueId: '62b6908d-df0b-4835-ace0-e615e5d6c513' },
+};
 
 const TEMPLATE_TRIGGER_VALUES = [
   {
@@ -36,9 +51,10 @@ const TEMPLATE_TRIGGER_VALUES = [
   },
 ];
 
-function fixtureServer({ published = true } = {}) {
+function fixtureServer({ published = true, withAction = false } = {}) {
   const requests = [];
   let savedTrigger = null;
+  let savedAction = null;
   let savedVariables = [];
   let versionCreated = false;
 
@@ -55,6 +71,10 @@ function fixtureServer({ published = true } = {}) {
       response = {
         result: [{ sys_id: TEMPLATE_ID, name: 'Active Incident Created' }],
       };
+    } else if (url.pathname === '/api/now/table/sys_hub_action_type_definition' && req.method === 'GET') {
+      response = { result: withAction ? [{ sys_id: ACTION_TYPE_ID, name: 'Ask For Approval', f_name: 'Ask For Approval', active: 'true' }] : [] };
+    } else if (url.pathname === `/api/now/processflow/action/action_types/${ACTION_TYPE_ID}` && req.method === 'GET') {
+      response = { result: { id: ACTION_TYPE_ID, name: 'Ask For Approval', inputs: [{ id: ACTION_INPUT_ID, name: 'approval_reason', ...ACTION_INPUT_PARAMETER }] } };
     } else if (url.pathname === `/api/now/hub/trigger/${TEMPLATE_ID}` && req.method === 'GET') {
       response = {
         result: {
@@ -87,6 +107,30 @@ function fixtureServer({ published = true } = {}) {
         },
       };
     } else if (url.pathname === '/api/now/graphql' && req.method === 'POST') {
+      if (withAction) {
+        const actionInsert = JSON.parse(bodyText).query.match(/actions: \{insert: \[\{[^\]]*?uiUniqueIdentifier: "([^"]+)"/s);
+        savedAction = {
+          id: ACTION_ID,
+          sysId: ACTION_ID,
+          uiUniqueIdentifier: actionInsert?.[1] || ACTION_UI_ID,
+          order: '1',
+          actionTypeSysId: ACTION_TYPE_ID,
+          inputs: [{
+            id: ACTION_INPUT_ID,
+            name: 'approval_reason',
+            value: 'Catalog request fixture needs approval',
+            displayValue: 'Catalog request fixture needs approval',
+            children: [],
+            parameter: {
+              ...ACTION_INPUT_PARAMETER,
+              // Provider readback serializes attributes in a different map order.
+              attributes: { uiType: 'string', uiTypeLabel: 'String', element_mapping_provider: 'com.glide.flow_design.action.data.FlowDesignVariableMapper', uiUniqueId: '62b6908d-df0b-4835-ace0-e615e5d6c513' },
+            },
+            displayField: '',
+            scriptActive: false,
+          }],
+        };
+      }
       if (bodyText.includes('flowVariables: {insert:')) {
         savedVariables = [{ name: 'counter', label: 'Counter', type: 'integer', order: 1 }];
       }
@@ -111,7 +155,7 @@ function fixtureServer({ published = true } = {}) {
             snFlowDesigner: {
               flow: {
                 triggerInstances: { inserts: [{ sysId: CREATED_TRIGGER_ID }], updates: [] },
-                actions: { inserts: [] },
+                actions: { inserts: savedAction ? [{ sysId: ACTION_ID, uiUniqueIdentifier: savedAction.uiUniqueIdentifier }] : [] },
               },
             },
           },
@@ -125,7 +169,7 @@ function fixtureServer({ published = true } = {}) {
             id: CREATED_FLOW_ID,
             name: 'Template Triggered Flow',
             triggerInstances: savedTrigger ? [savedTrigger] : [],
-            actionInstances: [],
+            actionInstances: savedAction ? [savedAction] : [],
             flowLogicInstances: [],
             subFlowInstances: [],
             flowVariables: savedVariables,
@@ -165,9 +209,9 @@ function fixtureServer({ published = true } = {}) {
   return { server, requests };
 }
 
-async function runFlowsCreate(manifest, { published = true, readOnly = false } = {}) {
+async function runFlowsCreate(manifest, { published = true, readOnly = false, withAction = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-flow-tpl-'));
-  const { server, requests } = fixtureServer({ published });
+  const { server, requests } = fixtureServer({ published, withAction });
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const configDir = path.join(directory, 'config');
@@ -282,6 +326,20 @@ test('flows create with trigger template is refused on a read-only profile with 
   assert.match(result.stdout + result.stderr, /read-only|read_only/i);
   const writes = requests.filter(r => r.method !== 'GET');
   assert.equal(writes.length, 0, 'expected zero write requests');
+});
+
+test('flows create accepts provider action parameter attributes read back in a different map order', async () => {
+  const { result } = await runFlowsCreate({
+    name: 'Approval Action Flow',
+    scope: 'global',
+    trigger: { template: 'Active Incident Created' },
+    actions: [{ order: 1, type: 'Ask For Approval', inputs: { approval_reason: 'Catalog request fixture needs approval' } }],
+  }, { withAction: true });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const envelope = JSON.parse(result.stdout);
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.data.flow.id, CREATED_FLOW_ID);
+  assert.equal(envelope.data.actions.length, 1);
 });
 
 test('flows create writes flow variables in the creation patch and verifies read-back', async () => {

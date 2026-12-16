@@ -892,14 +892,14 @@ async function resolveActionType(sdk, actionType) {
     sysparm_query: `name=${actionType}^ORf_name=${actionType}^active=true`,
     sysparm_limit: '20',
     sysparm_display_value: 'all',
-    sysparm_fields: 'sys_id,name,f_name,fName,active,published',
+    sysparm_fields: 'sys_id,name,f_name,fName,active,published,latest_snapshot',
   });
   const records = await sdk.list('sys_hub_action_type_definition', params);
   const exact = records.filter(record => exactActionName(record).toLowerCase() === actionType.toLowerCase());
   if (exact.length !== 1) throw new Error(exact.length === 0 ? `Published action type not found: ${actionType}` : `Action type is ambiguous: ${actionType}`);
   const record = exact[0];
   if (record.active === false || record.active === 'false' || record.published === false || record.published === 'false') throw new Error(`Action type is not published: ${actionType}`);
-  return { id: actionTypeId(record), record };
+  return { id: actionTypeId(record), snapshotId: idValue(record.latest_snapshot), record };
 }
 
 export async function readActionDefinition(sdk, instance, actionTypeId, scope, { requireTypes = false } = {}) {
@@ -1418,11 +1418,14 @@ function validateSubflowsManifest(manifest, { update = false } = {}) {
 
 async function resolveExistingAction(sdk, actions, requested, index) {
   const actionType = await resolveActionType(sdk, requested.type);
+  // A published flow binds its action instances to the action type's
+  // latest_snapshot; drafts use the definition row's own sys_id.
+  const actionTypeIds = new Set([actionType.id, actionType.snapshotId].filter(Boolean));
   const requestedOrder = String(requested.order);
   const matches = actions.filter(action => {
     const orderStr = String(action.order ?? '');
     const orderMatches = orderStr === requestedOrder || orderStr.endsWith(`➛${requestedOrder}`);
-    return orderMatches && idValue(action.actionTypeSysId || action.action_type_sys_id || action.actionType?.sys_id || action.actionType?.sysId || action.actionType?.id) === actionType.id;
+    return orderMatches && actionTypeIds.has(idValue(action.actionTypeSysId || action.action_type_sys_id || action.actionType?.sys_id || action.actionType?.sysId || action.actionType?.id));
   });
   if (matches.length !== 1) throw new Error(matches.length === 0
     ? `Update action ${index + 1} did not match an existing Action instance at order ${requested.order} with type ${requested.type}`
@@ -2113,6 +2116,17 @@ function validateFinalStepPlan(before, actionInserts, actionUpdates, actionDelet
   }
 }
 
+function comparableDesignParameter(entry) {
+  const parameter = flowDesignParameter(entry);
+  for (const key of Object.keys(parameter)) if (parameter[key] === null) delete parameter[key];
+  // The provider round-trips attributes as a map and may reorder its keys.
+  // Compare the same key=value members independent of serialization order.
+  if (typeof parameter.attributes === 'string' && parameter.attributes) {
+    parameter.attributes = parameter.attributes.split(',').filter(Boolean).sort().join(',');
+  }
+  return parameter;
+}
+
 function assertStepReadback(definition, expectedSteps, kind, flowId, { changedInputs } = {}) {
   const saved = kind === 'action' ? findExistingActions(definition) : kind === 'subflow' ? findExistingSubflows(definition) : (definition.flowLogicInstances || definition.flowLogics || []);
   for (const expected of expectedSteps) {
@@ -2146,8 +2160,8 @@ function assertStepReadback(definition, expectedSteps, kind, flowId, { changedIn
         const savedInput = { ...found[0] };
         if (metadata.parameter) {
           // Read-side attributes are a map; GraphQL accepts their string form.
-          metadata.parameter = Object.fromEntries(Object.entries(flowDesignParameter(metadata.parameter)).filter(([, v]) => v !== null));
-          savedInput.parameter = flowDesignParameter(savedInput.parameter);
+          metadata.parameter = comparableDesignParameter(metadata.parameter);
+          savedInput.parameter = comparableDesignParameter(savedInput.parameter);
           if (kind === 'subflow') {
             // Subflow instances bind to master_snapshot whose parameter.id differs from the working subflow's flowInputs.id.
             delete metadata.parameter.id;
