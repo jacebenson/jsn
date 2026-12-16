@@ -36,9 +36,11 @@ export async function prepareRecordCapture(sdk, { table, set }) {
 }
 
 // The script refuses unless the session update set is the intended one and the
-// set is in progress, then asks GlideUpdateManager2 to save the live record and
-// reads back the update row already in that set. It never moves a row from
-// another set.
+// set is in progress, then asks GlideUpdateManager2 to save the live record,
+// reads the update row already in that set, and prints the provider-generated
+// GlideRecord.getXML() snapshot of the live record. Node compares that snapshot
+// with the stored payload, so a no-op saveRecord leaving a stale row fails.
+// It never moves a row from another set.
 function captureScript({ table, sysId, set }) {
   return `(function () {
   var SET = ${jsString(set.sys_id)};
@@ -55,39 +57,110 @@ function captureScript({ table, sysId, set }) {
   if (!name) { gs.info('JSN_CAPTURE_ERROR no update name: ' + table + ' ' + sysId); return; }
   var um = new GlideUpdateManager2();
   um.saveRecord(gr);
+  var snapshot = typeof gr.getXML === 'function' ? String(gr.getXML() || '') : '';
+  if (!snapshot) { gs.info('JSN_CAPTURE_ERROR record XML snapshot unavailable: ' + table + ' ' + sysId); return; }
   var row = new GlideRecord('sys_update_xml');
   row.addQuery('name', name);
   row.addQuery('update_set', SET);
   row.query();
   if (!row.next()) { gs.info('JSN_CAPTURE_ERROR no update row named ' + name + ' in ' + SET); return; }
   gs.info('JSN_CAPTURE_ROW ' + name + '|' + table + '|' + sysId + '|' + row.getValue('update_set'));
+  gs.info('JSN_CAPTURE_SNAPSHOT_BEGIN');
+  gs.info(snapshot);
+  gs.info('JSN_CAPTURE_SNAPSHOT_END');
   gs.info('JSN_CAPTURE_OK');
 })();`;
 }
 
-/** True when the update XML contains a record element for this table and sys_id. */
-export function payloadMatchesRecord(xml, { table, sysId }) {
+/**
+ * Parse the captured update XML strictly: one record_update root, one top-level
+ * record matching table/action/sys_id, scalar field elements only, no DOCTYPE.
+ * Also used for the provider-generated GlideRecord.getXML() snapshot.
+ */
+export function parseCapturedRecord(xml, { table, sysId }) {
   const parser = new SaxesParser();
-  const stack = [];
-  const candidates = [];
+  let depth = 0;
+  let rootSeen = false;
+  let record = null;
+  let landed = null;
+  let field = null;
+  const fail = message => { throw new Error(message); };
+  parser.on('doctype', () => fail('DOCTYPE is not allowed in captured record XML'));
   parser.on('opentag', tag => {
-    stack.push(tag.name);
-    if (tag.name === table) candidates.push({ depth: stack.length, sysId: '' });
+    depth++;
+    if (depth === 1) {
+      if (rootSeen) fail('captured record XML has more than one root');
+      rootSeen = true;
+      if (tag.name !== 'record_update') fail(`captured record XML root is <${tag.name}>, not <record_update>`);
+    } else if (depth === 2) {
+      if (record || landed) fail('captured record XML has more than one top-level record');
+      if (tag.name !== table) fail(`captured record XML top-level record is <${tag.name}>, not <${table}>`);
+      if (tag.attributes.action !== 'INSERT_OR_UPDATE') {
+        fail(`captured record XML action is "${tag.attributes.action || '(none)'}", not INSERT_OR_UPDATE`);
+      }
+      record = { fields: {} };
+    } else if (depth === 3) {
+      if (!record) fail('captured record XML has a field outside its record');
+      field = tag.name;
+      if (Object.hasOwn(record.fields, field)) fail(`captured record XML repeats field "${field}"`);
+      record.fields[field] = '';
+    } else {
+      fail('captured record XML nests XML inside a record field');
+    }
   });
   const text = value => {
-    if (stack.at(-1) !== 'sys_id') return;
-    for (const candidate of candidates) if (stack.length === candidate.depth + 1) candidate.sysId += value;
+    if (depth === 2) {
+      if (value.trim()) fail('captured record XML has unexpected text outside its fields');
+    } else if (depth === 3 && field) {
+      record.fields[field] += value;
+    }
   };
   parser.on('text', text);
   parser.on('cdata', text);
-  parser.on('closetag', () => { stack.pop(); });
+  parser.on('closetag', () => {
+    if (depth === 3) field = null;
+    if (depth === 2) { landed = record; record = null; }
+    depth--;
+  });
   try { parser.write(xml).close(); }
-  catch (error) { throw new Error(`could not parse the captured update XML: ${error.message || error}`, { cause: error }); }
-  return candidates.some(candidate => candidate.sysId === sysId);
+  catch (error) { throw new Error(`could not parse captured record XML: ${error.message || error}`, { cause: error }); }
+  if (!rootSeen) fail('captured record XML is empty');
+  if (!landed) fail('captured record XML has no top-level record');
+  if (typeof landed.fields.sys_id !== 'string' || landed.fields.sys_id !== sysId) {
+    fail(`captured record XML sys_id is "${landed.fields.sys_id ?? '(none)'}", not ${sysId}`);
+  }
+  return { table, sysId, fields: landed.fields };
 }
 
-/** Run the recapture script and prove the selected set now holds this record's update row. */
-export async function captureRecordUpdate(sdk, { table, sysId, set }) {
+function compareCapturedFields(captured, snapshot, { table, sysId, expectedFields = [] }) {
+  const differences = [];
+  for (const field of new Set([...Object.keys(captured.fields), ...Object.keys(snapshot.fields)])) {
+    if (!Object.hasOwn(captured.fields, field) || !Object.hasOwn(snapshot.fields, field)
+      || captured.fields[field] !== snapshot.fields[field]) differences.push(field);
+  }
+  if (differences.length) {
+    const shown = differences.slice(0, 5).join(', ');
+    const more = differences.length > 5 ? `, and ${differences.length - 5} more` : '';
+    throw new Error(`capture does not match the live record snapshot for ${table} ${sysId} (field(s): ${shown}${more}); the update-set entry may be stale or incomplete`);
+  }
+  for (const field of expectedFields) {
+    if (!Object.hasOwn(snapshot.fields, field)) {
+      throw new Error(`the live record snapshot for ${table} ${sysId} omits supplied field "${field}", so persisted capture cannot be proved`);
+    }
+    if (!Object.hasOwn(captured.fields, field) || captured.fields[field] !== snapshot.fields[field]) {
+      throw new Error(`capture omits supplied persisted field "${field}" for ${table} ${sysId}`);
+    }
+  }
+}
+
+function snapshotFromOutput(text) {
+  const match = /(?:^|\n)JSN_CAPTURE_SNAPSHOT_BEGIN\r?\n([\s\S]*?)\r?\nJSN_CAPTURE_SNAPSHOT_END(?:\r?\n|$)/.exec(text);
+  if (!match) throw new Error('the capture background script returned no live record XML snapshot');
+  return match[1].trim();
+}
+
+/** Run the recapture script and prove the selected set holds the current complete record. */
+export async function captureRecordUpdate(sdk, { table, sysId, set, expectedFields = [] }) {
   if (!set?.sys_id) throw new Error(`No update set is selected to capture ${table} ${sysId}.`);
   if (typeof sdk.runBackgroundScript !== 'function') throw new Error('the profile cannot run the background script that recaptures the record.');
   const script = captureScript({ table, sysId, set });
@@ -118,6 +191,8 @@ export async function captureRecordUpdate(sdk, { table, sysId, set }) {
   if (raw(stored.update_set) !== set.sys_id) throw new Error(`update set "${set.name || set.sys_id}" has ${reported.name} filed under ${raw(stored.update_set) || '(none)'}, not the selected set`);
   const payload = String(raw(stored.payload) ?? '');
   if (!payload) throw new Error(`update set "${set.name || set.sys_id}" recaptured ${reported.name} with an empty payload`);
-  if (!payloadMatchesRecord(payload, { table, sysId })) throw new Error(`update set "${set.name || set.sys_id}" recaptured ${reported.name}, but its XML is not ${table} ${sysId}`);
+  const captured = parseCapturedRecord(payload, { table, sysId });
+  const snapshot = parseCapturedRecord(snapshotFromOutput(text), { table, sysId });
+  compareCapturedFields(captured, snapshot, { table, sysId, expectedFields });
   return { name: reported.name, update_set: set.name || set.sys_id, sys_id: raw(stored.sys_id) };
 }

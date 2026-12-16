@@ -36,6 +36,9 @@ const decode = text => text
   .replaceAll('&lt;', '<').replaceAll('&gt;', '>')
   .replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&amp;', '&');
 
+const esc = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const recordXml = (row, table) => `<record_update><${table} action="INSERT_OR_UPDATE">${Object.entries(row).map(([field, v]) => `<${field}>${esc(v ?? '')}</${field}>`).join('')}</${table}></record_update>`;
+
 function fixture({
   initial = record(),
   defaults = {},
@@ -45,10 +48,14 @@ function fixture({
   effectiveSet = SET,
   scriptError = null,
   beforeUpload = null,
+  initialUpdates = [],
+  saveRecordNoop = false,
+  capturedPayload = null,
+  partialCaptureOnImport = true,
 } = {}) {
   const store = {
     [TABLE]: initial ? [{ ...initial }] : [],
-    sys_update_xml: [],
+    sys_update_xml: initialUpdates.map(row => ({ ...row })),
     sys_update_set: [{ sys_id: SET, name: 'keys', state: 'in progress', application: 'global' }],
     sys_db_object: [{ sys_id: 'd'.repeat(32), name: TABLE, super_class: '' }],
     sys_dictionary: ['name', 'cat_item', 'type', 'active', 'help_text', 'question_text', 'reference_qual', 'virtual_only', 'custom_journal_note']
@@ -95,7 +102,7 @@ function fixture({
     // A real XML import captures only the supplied fields for this tracked row.
     const saved = store[TABLE].find(row => row.sys_id === sysId);
     const name = value(saved?.sys_update_name);
-    if (tracked && name) {
+    if (tracked && name && partialCaptureOnImport) {
       const partial = `<record_update><${TABLE} action="INSERT_OR_UPDATE"><sys_id>${sysId}</sys_id>${Object.entries(fields).filter(([f]) => f !== 'sys_id').map(([f, v]) => `<${f}>${v}</${f}>`).join('')}</${TABLE}></record_update>`;
       store.sys_update_xml = store.sys_update_xml.filter(row => !(row.name === name && value(row.update_set) === SET));
       store.sys_update_xml.push({ sys_id: 'e'.repeat(32), name, update_set: SET, sys_mod_count: '0', sys_updated_on: '2026-01-01 00:00:00', payload: partial });
@@ -111,18 +118,19 @@ function fixture({
       getUniqueValue() { return value(this._row?.sys_id); }
       getTableName() { return this.table; }
       getValue(field) { return value(this._row?.[field]); }
+      getXML() { return this._row ? recordXml(this._row, this.table) : ''; }
       addQuery(field, expected) { this._q.push([field, expected]); }
       query() { this._rows = (store[this.table] || []).filter(row => this._q.every(([f, v]) => value(row[f]) === v)); this._i = -1; }
       next() { this._i += 1; this._row = this._rows[this._i] || null; return Boolean(this._row); }
     }
-    const esc = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     class GlideUpdateManager2 {
       saveRecord(gr) {
+        if (saveRecordNoop) return { ok: true };
         const table = gr.getTableName();
         const row = (store[table] || []).find(item => value(item.sys_id) === gr.getUniqueValue());
         if (!row) return null;
         const name = value(row.sys_update_name);
-        const payload = `<record_update><${table} action="INSERT_OR_UPDATE">${Object.entries(row).map(([field, v]) => `<${field}>${esc(value(v))}</${field}>`).join('')}</${table}></record_update>`;
+        const payload = capturedPayload ?? recordXml(row, table);
         const old = store.sys_update_xml.find(item => item.name === name && value(item.update_set) === sessionSet);
         if (old) { old.payload = payload; old.sys_mod_count = String(Number(old.sys_mod_count || 0) + 1); }
         else store.sys_update_xml.push({ sys_id: 'f'.repeat(32), name, update_set: sessionSet, sys_mod_count: '1', sys_updated_on: '2026-01-01 00:00:01', payload });
@@ -299,5 +307,49 @@ describe('metadata write recaptures the complete record on the platform', () => 
     assert.equal(fake.uploads.length, 1);
     assert.equal(fake.scripts.length, 0);
     assert.equal(fake.store[TABLE][0].help_text, 'Updated help');
+  });
+
+  it('rejects a stale existing capture when saveRecord is a no-op and the live record changed', async () => {
+    const stale = recordXml(record(), TABLE);
+    const fake = fixture({
+      partialCaptureOnImport: false,
+      saveRecordNoop: true,
+      initialUpdates: [{
+        sys_id: 'c'.repeat(32), name: `${TABLE}_${ITEM}`, update_set: SET,
+        sys_mod_count: '2', sys_updated_on: '2026-01-01 00:00:00', payload: stale,
+      }],
+    });
+    await assert.rejects(run(fake, 'update', {
+      table: TABLE, 'sys-id': ITEM, 'write-mode': 'metadata', yes: true,
+      field: ['help_text=Updated help'],
+    }), /capture.*partial|could not be completed/i);
+    assert.equal(fake.uploads.length, 1);
+    assert.equal(fake.app.outputCalls.length, 0);
+    assert.equal(fake.store.sys_update_xml[0].payload, stale, 'the no-op left the stale row in place');
+  });
+
+  it('rejects malformed or incomplete capture payloads without reporting success', async () => {
+    const good = recordXml(record({ help_text: 'Updated help' }), TABLE);
+    const inner = good.slice(good.indexOf('>') + 1, good.lastIndexOf('</record_update>'));
+    const cases = [
+      ['wrong root', `<wrong>${inner}</wrong>`],
+      ['nested record', `<record_update><wrapper>${inner}</wrapper></record_update>`],
+      ['missing action', good.replace(' action="INSERT_OR_UPDATE"', '')],
+      ['wrong action', good.replace('action="INSERT_OR_UPDATE"', 'action="UPDATE"')],
+      ['doctype', `<!DOCTYPE record_update [<!ENTITY x "y">]>${good}`],
+      ['incomplete fields', `<record_update><${TABLE} action="INSERT_OR_UPDATE"><sys_id>${ITEM}</sys_id><help_text>Updated help</help_text></${TABLE}></record_update>`],
+    ];
+    for (const [label, payload] of cases) {
+      const fake = fixture({ capturedPayload: payload });
+      await assert.rejects(run(fake, 'update', {
+        table: TABLE, 'sys-id': ITEM, 'write-mode': 'metadata', yes: true,
+        field: ['help_text=Updated help'],
+      }), error => {
+        assert.match(error.message, /capture.*partial|could not be completed/i, label);
+        return true;
+      });
+      assert.equal(fake.uploads.length, 1, label);
+      assert.equal(fake.app.outputCalls.length, 0, label);
+    }
   });
 });
