@@ -8,7 +8,9 @@
 // off, and `catalog_variable` is a choice field with an empty choice list, so
 // `records create` produces a half-built row with no error. The import
 // servlet writes the record in system context and skips business rules, so
-// both fields land. Same transport as `jsn records import`, no eval.
+// both fields land. The record write is the same transport as `jsn records
+// import`, no eval; update-tracked records are recaptured separately through
+// the platform's update manager (record-capture.js).
 import crypto from 'node:crypto';
 import { SaxesParser } from 'saxes';
 import { errUsage } from './errors.js';
