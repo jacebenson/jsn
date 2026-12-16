@@ -34,3 +34,50 @@ JSN follows an **outcome-based testing** strategy inspired by Matt Pocock and La
   2. Read-only / dry-run / preview refusal (writes nothing)
   3. Invalid input / missing / ambiguous record refusal
   4. Unverified write / read-back mismatch (exits nonzero)
+
+## Native packed-artifact smoke pilot (#1126)
+
+This is an additive, opt-in experiment; it does not replace or weaken the full
+Ubuntu/macOS/Windows CLI gate in `.github/workflows/cli.yml` or the required
+`Tests` job in `.github/workflows/ci.yml`.
+
+- **Tooling (workflow-only, not distributed):** `.github/scripts/native-smoke.mjs`,
+  `.github/tests/native-smoke.test.js`, and
+  `.github/workflows/native-smoke-experiment.yml`.
+- **How it runs:** label a PR `native-smoke-experiment` or dispatch the workflow
+  against a PR ref. The workflow is read-only (`contents: read`, no secrets) and
+  reuses the current `ubuntu`, `macos` (self-hosted `local-macos`) and `windows`
+  (self-hosted `local-windows`) matrix labels and runner selection.
+- **What it measures:** `npm pack` the current `cli/`, install the tarball into an
+  isolated task directory whose HOME/config/cache/data paths contain spaces and
+  Unicode, invoke the installed `bin/jsn.js`, create/switch/remove two fixture
+  Basic profiles, verify fixture credential files are owned by the current user
+  and private (`0700`/`0600` where applicable), perform a synthetic authenticated
+  loopback REST read preserving spaces/Unicode/CRLF/pipes, pull an application
+  into a directory tree (`jsn app pull`), and generate/parse update-set XML
+  (`jsn app build`) verifying script content, scope and CRLF preservation.
+- **Report and cost:** one bounded `report.json` per OS records artifact identity
+  (name/version/SHA-256/entries), per-step and total wall-clock durations,
+  outcomes, and explicit gaps. `cost` is a runner-wall-clock proxy only unless
+  real billing data is separately verified; baseline timings are collected by
+  the separate issue #1126 inventory, not inferred here.
+- **Blocked/unverified lanes:** native OS keyring secret ownership and browser
+  launch/callback lifecycle are reported separately as `blocked`/`unverified`
+  rather than passed. This revision stores isolated fixture credentials in the
+  private config-file store; the smoke never consults or modifies the host
+  keyring/browser or personal profiles. The synthetic loopback fixture permits
+  only the Basic authentication bootstrap POST `/angular.do` and requires all
+  data API requests to be authenticated `GET`s.
+- **Fault proof:** adversarial tests cover missing/forbidden/traversal tarball
+  entries, tampered package identity/version, missing or CRLF-mutated downloaded
+  files, and malformed/mutated XML payloads/scope so the check fails for the
+  intended reason.
+- **Proposed, not enforced:** when adding or changing a feature, update/extend
+  an existing live workflow acceptance scenario first, and add a new scenario
+  only when none covers the behavior. This is a proposal for review in #1126,
+  not a new repository policy or required check.
+- **Rollback:** remove
+  `.github/workflows/native-smoke-experiment.yml`,
+  `.github/scripts/native-smoke.mjs`,
+  `.github/tests/native-smoke.test.js`, and this section. Existing required CI
+  gates are untouched by the experiment.

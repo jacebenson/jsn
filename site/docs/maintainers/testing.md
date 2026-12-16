@@ -4,6 +4,38 @@ title: Maintainer testing and parity reports
 
 Source-only test audits, CI acceptance and historical parity reports. Evidence, not current public guidance.
 
+## Native packed-artifact smoke experiment (#1126)
+
+An additive, opt-in pilot lives in `.github/workflows/native-smoke-experiment.yml`
+with `.github/scripts/native-smoke.mjs` and `.github/tests/native-smoke.test.js`.
+It does not change the existing required Ubuntu/macOS/Windows CLI matrix or
+required `Tests` gate. Trigger it by adding the `native-smoke-experiment` label
+to a PR or dispatching the workflow on a PR ref.
+
+The pilot packs `cli/`, installs the tarball into an isolated HOME/config/data
+tree (paths include spaces and Unicode), invokes the installed CLI, exercises
+fixture account setup/switch/remove and isolated fixture secret ownership, a
+synthetic authenticated loopback REST read, `jsn app pull` tree contents, and
+`jsn app build` update-set XML content (spaces, Unicode, CRLF and pipes). It
+writes a bounded machine-readable `report.json` with per-step timings and
+artifact identity. Runner cost is reported only as a wall-clock proxy unless
+billing data is separately verified.
+
+Native OS keyring ownership and browser launch/callback lifecycle are reported
+as `blocked`/`unverified`, distinct from synthetic file-store ownership checks;
+the pilot never reads or modifies the host keyring, browser or personal profiles.
+The loopback fixture allows only the Basic auth bootstrap POST `/angular.do` and
+all data API calls are authenticated `GET`s. Fault tests prove the helper fails
+on missing/forbidden tarball entries, tampered package identity, missing or
+CRLF-mutated downloaded files, and malformed/mutated XML.
+
+**Proposed for review, not enforced:** when adding or changing a feature, update
+an existing workflow acceptance scenario first; add a new scenario only when no
+existing workflow covers it. This is not a new gate or policy in this pilot.
+
+**Rollback:** delete the workflow, script, test file and this section. The
+existing required checks remain unchanged.
+
 ## Behavior-first test audit
 
 Issue [#365](https://github.com/jacebenson/jsn/issues/365), reviewed against
