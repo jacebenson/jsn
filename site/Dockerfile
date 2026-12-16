@@ -1,4 +1,5 @@
-FROM node:lts-bookworm-slim AS assets
+# ECR Public mirrors Docker Official Images and avoids anonymous Docker Hub CI failures.
+FROM public.ecr.aws/docker/library/node:lts-bookworm-slim AS assets
 WORKDIR /app
 COPY site/data/ site/data/
 COPY site/static/ site/static/
@@ -6,7 +7,7 @@ COPY site/config/ site/config/
 COPY site/scripts/build-docs-site.mjs site/scripts/
 RUN node site/scripts/build-docs-site.mjs
 
-FROM node:lts-bookworm-slim AS indexer
+FROM public.ecr.aws/docker/library/node:lts-bookworm-slim AS indexer
 WORKDIR /app
 WORKDIR /app/cli
 COPY cli/package.json cli/package-lock.json ./
@@ -14,7 +15,7 @@ RUN npm ci --omit=dev --ignore-scripts
 COPY cli/src/ src/
 RUN node --input-type=module -e "import Database, { requireFts5 } from './src/sqlite.js'; const db = new Database(':memory:'); requireFts5(db); db.close();"
 
-FROM ruby:3.4-slim AS service
+FROM public.ecr.aws/docker/library/ruby:3.4-slim AS service
 WORKDIR /app/site
 RUN apt-get update && apt-get install --no-install-recommends -y build-essential libyaml-dev libsqlite3-dev git curl && rm -rf /var/lib/apt/lists/*
 COPY site/Gemfile site/Gemfile.lock ./
