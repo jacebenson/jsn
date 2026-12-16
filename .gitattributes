@@ -1,3 +1,6 @@
 # The bounded baseline pins this fixture's raw bytes, not parsed/normalized JSON.
 # Keep checkout bytes identical on Windows without weakening the SHA-256 gate.
 /cli/test/fixtures/bounded-baseline/fixture.json text eol=lf
+
+# Keep binary-hashed attachment fixture bytes identical across Windows and Unix.
+/.github/scripts/acceptance/yaml-demo/11-knowledge-attachment-search/assets/attachment.txt text eol=lf
