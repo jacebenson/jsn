@@ -34,6 +34,7 @@ export function scopeMismatchWarning(updateSetApp, currentApp) {
 }
 
 export const DATA_RECORDS_NOTE = 'An update set captures configuration, not data records: changes to incidents, users and other data are not captured as you make them and do not move with it. To repeat a data change on another instance, capture a fix script in an update set (jsn fixscripts create) and run it there once the set is committed (jsn fixscripts run).';
+export const UPDATE_SET_SESSION_NOTE = "Current only in jsn's session and saved as your preference; other open signed-in sessions for the same user (such as a separate browser) keep their own selection until they reselect it or sign in again.";
 
 /** Format a picker label for an update set: "Name [State] (app/scope)". */
 export function formatUpdateSetLabel(r) {
@@ -1344,7 +1345,7 @@ export function updateSetsCmd(wrap) {
         .command({
           command: 'set [name]',
           describe: 'Set the current update set by name or sys_id (interactive picker with scope when run bare)',
-          builder: (y) => y.positional('name', { type: 'string', describe: 'Update set name or sys_id' }),
+          builder: (y) => y.positional('name', { type: 'string', describe: 'Update set name or sys_id' }).epilogue(UPDATE_SET_SESSION_NOTE),
           handler: wrap(async (argv, app) => {
             let name = argv.name;
             let sysID = null;
@@ -1379,7 +1380,7 @@ export function updateSetsCmd(wrap) {
             // previous set: that one is unknown here, and this set would hide the one create named.
             const effective = await readEffectiveUpdateSet(app.sdk);
             if (effective.sys_id === sysID) {
-              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: DATA_RECORDS_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${DATA_RECORDS_NOTE}` });
+              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: `${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, { summary: `Update set "${name}" is already current; nothing changed.\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}` });
               return;
             }
             const previous = await previousUpdateSet(app, effective);
@@ -1396,8 +1397,8 @@ export function updateSetsCmd(wrap) {
             // Selecting a scope can bring back this set, and the picker refuses a PUT naming the current set.
             if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${DATA_RECORDS_NOTE}` }, {
-              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${DATA_RECORDS_NOTE}`,
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
+              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}`,
               breadcrumbs: [switchBack(previous)],
             });
           }),
@@ -1442,7 +1443,8 @@ export function updateSetsCmd(wrap) {
             .option('name', { alias: 'n', type: 'string', describe: 'Update set name (verbatim; by default rendered from preferences.updatesets.nameTemplate)' })
             .option('tracker', { type: 'string', describe: 'Tracker id for the {{tracker}} template token' })
             .option('description', { type: 'string', describe: 'Description' })
-            .option('scope', { type: 'string', describe: 'Switch to this application before creating (scope value, sys_id, or name)' }),
+            .option('scope', { type: 'string', describe: 'Switch to this application before creating (scope value, sys_id, or name)' })
+            .epilogue(UPDATE_SET_SESSION_NOTE),
           handler: wrap(async (argv, app) => {
             // Render the configured name locally, before any SDK call. An
             // explicit --name is always used verbatim and never templated.
@@ -1486,8 +1488,11 @@ export function updateSetsCmd(wrap) {
             }
 
             const back = !selectionNote && previous;
-            app.ok(back ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: switchBackNote(previous) } : record, {
-              summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}`,
+            const selected = !selectionNote;
+            app.ok(back
+              ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE}` }
+              : selected ? { ...record, note: UPDATE_SET_SESSION_NOTE } : record, {
+              summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}${selected ? `\n${UPDATE_SET_SESSION_NOTE}` : ''}`,
               breadcrumbs: [
                 {
                   action: 'set',

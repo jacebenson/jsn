@@ -346,17 +346,19 @@ export function buildCLI() {
             // raw stack trace).
             guardExit(argv, { code: err.code || 'usage', message: err.message, hint: err.hint });
           }
+          const operation = operationOf(argv);
           if (app.session?.readOnly === true && !isReadOnlyAllowedCommand(argv)) {
             guardExit(argv, {
               code: 'read_only',
-              message: `Profile "${app.session.profileName}" is read-only. Mutations are blocked.`,
+              message: cmd === 'rest' && operation === null
+                ? `Profile "${app.session.profileName}" is read-only. Raw REST is blocked on read-only profiles for every method, including GET; use \`jsn records list\` / \`get\` instead.`
+                : `Profile "${app.session.profileName}" is read-only. Mutations are blocked.`,
               hint: 'Switch to a write-enabled profile first:\n  jsn auth switch <name>',
             });
           }
           // Workflow preferences gate known JSN operations after the
           // read-only policy (which keeps precedence). --force/--yes cannot
           // bypass this: it is a preference, not a confirmation.
-          const operation = operationOf(argv);
           if (operation) {
             const { preferences, profile } = resolveRuntimePreferences(argv, app.config);
             if (preferences.operations?.[operation] === false) {

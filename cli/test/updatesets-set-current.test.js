@@ -1,10 +1,12 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { updateSetsCmd } from '../src/commands/updatesets.js';
 import { errAPI } from '../src/errors.js';
 
 const TARGET = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
+const SESSION_NOTE = "Current only in jsn's session and saved as your preference; other open signed-in sessions for the same user (such as a separate browser) keep their own selection until they reselect it or sign in again.";
 
 // The instance's update-set picker answers a PUT naming the set it already
 // has selected with this 400 (dev485581, 6 Dec 2026).
@@ -54,6 +56,14 @@ function fixture({ current = OTHER, picker = null, restores = null } = {}) {
 
 const writes = calls => calls.filter(call => call.create || call.update || call.method === 'PUT');
 
+it('advertises the jsn-session caveat in set help', () => {
+  const result = spawnSync(process.execPath, ['bin/jsn.js', 'updatesets', 'set', '--help'], {
+    encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.replace(/\s+/g, ' ').includes(SESSION_NOTE), result.stdout);
+});
+
 it('returns ok without writing when the named set is already current', async () => {
   const f = fixture({ current: TARGET });
   await f.command.handler({ name: 'Feature' }, f.app);
@@ -61,6 +71,8 @@ it('returns ok without writing when the named set is already current', async () 
   assert.equal(f.output().data.sys_id, TARGET);
   assert.equal(f.output().data.already_current, true);
   assert.match(f.output().summary, /already current/);
+  assert.ok(f.output().data.note.startsWith(SESSION_NOTE));
+  assert.ok(f.output().summary.includes(SESSION_NOTE));
 });
 
 it('names no previous set when the set was already current', async () => {
@@ -102,8 +114,9 @@ it('names the set that was current before and how to switch back to it', async (
   assert.equal(f.output().data.switch_back, `jsn updatesets set ${OTHER}`);
   assert.deepEqual(f.output().breadcrumbs.map(b => b.cmd), [`jsn updatesets set ${OTHER}`]);
   assert.match(f.output().summary, /was "Default"/);
+  assert.ok(f.output().summary.includes(SESSION_NOTE));
   // Agents read the note, not a bare key, so the step back leads it.
-  assert.ok(f.output().data.note.startsWith(`When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. An update set captures configuration`));
+  assert.ok(f.output().data.note.startsWith(`When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. ${SESSION_NOTE} An update set captures configuration`));
 });
 
 it('selects a set named by its sys_id', async () => {
