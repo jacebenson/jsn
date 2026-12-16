@@ -53,12 +53,15 @@ function fixture({ missing = false, denied = false, ineffective = false, selecti
   return { app, calls, command: commands.find(value => value.command === 'create'), output: () => output };
 }
 
-it('advertises --scope through the executable help', () => {
+const SESSION_NOTE = "Current only in jsn's session and saved as your preference; other open signed-in sessions for the same user (such as a separate browser) keep their own selection until they reselect it or sign in again.";
+
+it('advertises --scope and the jsn-session caveat through the executable help', () => {
   const result = spawnSync(process.execPath, ['bin/jsn.js', 'updatesets', 'create', '--help'], {
     encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /--scope/);
+  assert.ok(result.stdout.replace(/\s+/g, ' ').includes(SESSION_NOTE), result.stdout);
 });
 
 it('resolves and verifies scope before creating, then selects the new set', async () => {
@@ -82,7 +85,8 @@ it('resolves and verifies scope before creating, then selects the new set', asyn
   assert.equal(f.output().data.switch_back, 'jsn updatesets set previous-set');
   assert.ok(f.output().breadcrumbs.some(b => b.cmd === 'jsn updatesets set previous-set'));
   assert.match(f.output().summary, /was "Default"/);
-  assert.equal(f.output().data.note, 'When this work is done, put "Default" back as current: jsn updatesets set previous-set.');
+  assert.equal(f.output().data.note, `When this work is done, put "Default" back as current: jsn updatesets set previous-set. ${SESSION_NOTE}`);
+  assert.ok(f.output().summary.includes(SESSION_NOTE));
 });
 
 for (const [options, scope, message] of [
