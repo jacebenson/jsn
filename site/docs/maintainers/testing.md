@@ -63,10 +63,10 @@ covered there no longer carry parallel unit suites.
 
 | Measure | Before | After |
 | --- | ---: | ---: |
-| `cli/test/**/*.test.js` files | 319 | 151 |
-| Registered tests (`npm test`) | 3,674 | 2,108 |
-| `cli/test/**/*.test.js` bytes | 4,204,369 | 2,358,929 |
-| All `cli/test/**` bytes | 4,750,608 | 2,469,325 |
+| `cli/test/**/*.test.js` files | 319 | 152 |
+| Registered tests (`npm test`) | 3,674 | 2,110 |
+| `cli/test/**/*.test.js` bytes | 4,204,369 | 2,360,717 |
+| All `cli/test/**` bytes | 4,750,608 | 2,471,113 |
 | Full `npm test` wall time (local sample) | 62.6s | 42.6s |
 
 **Retained contract categories:** zero-write/read-only/preview/confirmation and
@@ -80,7 +80,7 @@ malformed/untrusted provider responses and no-false-success readbacks
 (`access-*`, `codesearch`, `scan`, `store`, `plugins`, `records-metadata-*`,
 `write-back*`, `html-reply`, `generic-write-validation`, `decision-table-evaluate`);
 XML/update-set/data-loss protections (`app-build-*`, `app-convert`, `app-pull`,
-`app-project`, `app-schema`, `app-deploy`, `app-uninstall`, `tables-create-role`,
+`app-project`, `app-schema`, `app-deploy`, `app-uninstall`, `tables-create-role`, `repository-layout`,
 `records-revert`, `records-undelete*`,
 `records-import`, `update-set-*`, `records-export`, `layouts-set-capture`);
 genuine bug regressions and provider/session concurrency/recovery contracts
@@ -93,7 +93,7 @@ genuine bug regressions and provider/session concurrency/recovery contracts
 because deleting them would drop distinct safety, recovery or provider-response
 coverage; they are candidates only for a later bounded in-file pass.
 
-**Deleted inventory (168 test files + 29 orphaned helpers/fixtures):**
+**Deleted inventory (167 test files + 29 orphaned helpers/fixtures):**
 
 ```text
 agent-docs.test.js
@@ -213,7 +213,6 @@ records-watch.test.js
 reports-create.test.js
 reports.test.js
 reports-update.test.js
-repository-layout.test.js
 roles-flags.test.js
 roles-holders.test.js
 root-help-contract.test.js
