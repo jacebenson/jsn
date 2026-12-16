@@ -249,6 +249,11 @@ export class SDKClient {
     this._recoveryPromise = null;
   }
 
+  /** Resolved credential method used by the latest request, or ''. */
+  resolvedAuthMethod() {
+    return this._authMethod || '';
+  }
+
   async _setAuth(req, { skipOAuthSession = false, basicSession = false, preferOAuthSession = false, oauthHeaderOnly = false } = {}) {
     if (!this.authProvider) {
       throw errAuth('No authentication configured');

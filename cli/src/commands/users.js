@@ -163,7 +163,7 @@ export function usersCmd(wrap) {
             await checkWriteFields(app, 'sys_user', recordData, { action: 'create' });
             const record = await app.sdk.create('sys_user', recordData);
             const sysId = getStringField(record, 'sys_id');
-            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysId, recordData, record), { action: 'create', table: 'sys_user', sysId });
+            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysId, recordData, record), { action: 'create', table: 'sys_user', sysId, app });
             app.ok(record, {
               summary: `Created user ${getStringField(record, 'user_name')}`,
               breadcrumbs: [
@@ -190,7 +190,7 @@ export function usersCmd(wrap) {
             // update would otherwise be a silently verified no-op.
             await checkWriteFields(app, 'sys_user', recordData, { action: 'update' });
             const updated = await app.sdk.update('sys_user', sysID, recordData);
-            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID });
+            reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID, app });
             app.ok(updated, {
               summary: `Updated user ${id}`,
               breadcrumbs: [

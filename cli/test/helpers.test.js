@@ -347,6 +347,23 @@ describe('verifyWriteBack', () => {
   });
 });
 
+describe('reportNotPersisted', () => {
+  it('prints repair advice without crashing when app or config is missing', async () => {
+    const { reportNotPersisted } = await import('../src/helpers.js');
+    const original = process.stderr.write;
+    let output = '';
+    process.stderr.write = chunk => { output += String(chunk); return true; };
+    try {
+      reportNotPersisted([{ field: 'short_description', sent: 'new', got: 'old' }], {
+        action: 'update', writeMode: 'table', table: 'incident', sysId: 'abc',
+      });
+      assert.match(output, /write-mode metadata/);
+    } finally {
+      process.stderr.write = original;
+    }
+  });
+});
+
 describe('buildRerunCommand', () => {
   let buildRerunCommand;
 

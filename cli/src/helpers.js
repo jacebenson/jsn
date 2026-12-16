@@ -6,6 +6,8 @@ import { paginatedSearch } from './paginated-search.js';
 import { isTTY, FormatAuto } from './output.js';
 import { getActiveProfile } from './config.js';
 import { AppError, CodeConfirmationRequired, errConfirmationRequired, isTerminalAuthError } from './errors.js';
+import { readTableMetadata, resolveField } from './query-metadata.js';
+import { HTML_PERSISTED_TYPES, normalizePersistedHtml } from './html-persisted.js';
 
 // Journal fields the platform writes that are useful to read back by name.
 export const JOURNAL_ELEMENTS = ['comments', 'work_notes'];
@@ -348,6 +350,10 @@ async function namesReferenced(app, val, sent) {
  * Given the write's own reply, re-reads only the fields the reply's raw values
  * do not confirm (a choice label or reference name is confirmed by display value, and a reference resolved
  * from another of the target's values by one read of the record it stored).
+ * Fields whose dictionary type is HTML are compared after the sanitizer's
+ * representation changes are normalized; that result is reported separately
+ * as a non-mismatch notice on the returned array's non-enumerable `sanitized`
+ * property.
  *
  * @returns {Promise<Array<{field: string, sent: string, got: string}>>}
  */
@@ -380,17 +386,57 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
     return mismatches;
   }
 
+  const candidates = [];
   for (const field of fields) {
     const sent = normalizeSupplied(sentData[field]);
     const got = getRawValue(persisted[field]);
     if (!matchesPersisted(sent, persisted[field]) && !(await namesReferenced(app, persisted[field], sent))) {
-      // A password mismatch is reported without the value sent or the stored hash.
-      const shown = value => field === 'user_password' && value ? '********' : value;
-      mismatches.push({ field, sent: shown(sent), got: shown(got) });
+      candidates.push({ field, sent, got });
     }
   }
+  if (!candidates.length) return mismatches;
+
+  // Field types are read only after a raw difference: a clean write-back does
+  // no extra metadata traffic, and an unreadable dictionary falls back to the
+  // exact comparison instead of assuming a field is HTML.
+  let metadata = null;
+  try {
+    metadata = await readTableMetadata(app.sdk, table);
+  } catch {
+    // An unreadable dictionary leaves the exact comparison in place.
+  }
+
+  const sanitized = [];
+  for (const { field, sent, got } of candidates) {
+    const type = metadata ? resolveField(metadata, table, field)?.type : '';
+    if (HTML_PERSISTED_TYPES.has(type) && normalizePersistedHtml(sent) === normalizePersistedHtml(got)) {
+      sanitized.push({ field, sent, got });
+      continue;
+    }
+    // A password mismatch is reported without the value sent or the stored hash.
+    const shown = value => field === 'user_password' && value ? '********' : value;
+    mismatches.push({ field, sent: shown(sent), got: shown(got) });
+  }
+  if (sanitized.length) Object.defineProperty(mismatches, 'sanitized', { value: sanitized, enumerable: false });
 
   return mismatches;
+}
+
+const READ_ONLY_TABLE = 'sys_remote_update_set';
+const READ_ONLY_FIELDS = new Set(['sys_id']);
+
+function isKnownReadOnlyField(table, field) {
+  return table === READ_ONLY_TABLE || field.startsWith('sys_') || READ_ONLY_FIELDS.has(field);
+}
+
+// The XML import cannot open a UI session without a password on gck/token
+// profiles, so the refusal message is not a command the caller can run. Check
+// both the saved profile and the credential method the request actually used,
+// since an old profile may omit auth_method.
+function metadataModeRefused(app) {
+  const saved = app?.config ? getActiveProfile(app.config)?.auth_method : '';
+  const resolved = typeof app?.sdk?.resolvedAuthMethod === 'function' ? app.sdk.resolvedAuthMethod() : '';
+  return [saved, resolved].some(method => ['gck', 'token'].includes(String(method || '').toLowerCase()));
 }
 
 // The Table API answers 200 and drops a field it will not write; say so, and
@@ -398,16 +444,24 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
 // A create has already allocated an identity, so the repair is an update of
 // that record — repeating the create would leave two. Only a Table API caller
 // that passes writeMode 'table' offers the XML import, which skips business
-// rules: ticket, user and group writes are operational data.
-export function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId }) {
+// rules: ticket, user and group writes are operational data. Fields that are
+// read-only by design, and profiles that refuse a UI session, get no repair
+// advice because the import cannot land them.
+export function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId, app }) {
+  for (const entry of mismatches?.sanitized || []) {
+    process.stderr.write(`ℹ field "${entry.field}" was stored with sanitizer changes\n`);
+  }
   for (const mismatch of mismatches) {
     process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
   }
-  if (mismatches.length && writeMode === 'table') {
+  const repairable = mismatches.filter(mismatch => !isKnownReadOnlyField(table, mismatch.field));
+  if (repairable.length && writeMode === 'table' && !metadataModeRefused(app)) {
     const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
-    process.stderr.write(`⚠ ${table}: the Table API does not write ${mismatches.length} of these field(s). `
+    const readOnlyNote = repairable.length < mismatches.length
+      ? ' The XML import does not change fields that are read-only by design.' : '';
+    process.stderr.write(`⚠ ${table}: the Table API does not write ${repairable.length} of these field(s). `
       + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
-      + `(the write goes through the instance's XML import; no eval). That import needs a UI session from a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass it.\n`);
+      + `(the write goes through the instance's XML import; no eval). That import needs a UI session from a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass it.${readOnlyNote}\n`);
   }
   if (mismatches.length && strict) {
     throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);

@@ -201,7 +201,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const record = await createRecord(app.sdk, { table, data: recordData });
             invalidateAfterMutation(app, table);
             const sysId = getStringField(record, 'sys_id');
-            reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', table, sysId });
+            reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', table, sysId, app });
             const summary = `Created ${displayName} ${getStringField(record, 'number')}`;
             if (lookup) checkStoredPriority(record, lookup, summary);
             app.ok(record, {
@@ -234,7 +234,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             const updated = await updateRecord(app.sdk, { table, record: current, data: recordData });
             invalidateAfterMutation(app, table);
             const sysId = unwrapSysId(current);
-            reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, updated), { action: 'update', table, sysId });
+            reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, updated), { action: 'update', table, sysId, app });
             const summary = `Updated ${displayName} ${number}`;
             if (lookup) checkStoredPriority(updated, lookup, summary);
             app.ok(updated, {
