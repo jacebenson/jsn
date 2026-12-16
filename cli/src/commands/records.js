@@ -503,7 +503,7 @@ export function recordsCmd(wrap) {
               const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
               const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
               invalidateAfterMutation(app, argv.table);
-              reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID });
+              reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID, app });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
               return app.ok(record, { summary: `Created record in ${argv.table} through the XML import` });
             }
@@ -511,7 +511,7 @@ export function recordsCmd(wrap) {
             invalidateAfterMutation(app, argv.table);
             const sysID = getStringField(record, 'sys_id');
             const mismatches = await verifyWriteBack(app, argv.table, sysID, recordData);
-            reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: sysID });
+            reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: sysID, app });
             app.ok(record, { summary: `Created record in ${argv.table}`, ...writeZoneMeta(recordData) });
           }),
         })
@@ -548,14 +548,14 @@ export function recordsCmd(wrap) {
               const verify = () => verifyWriteBack(app, argv.table, sysID, recordData);
               const { mismatches } = await writeRecordViaImport(app.sdk, { table: argv.table, sysId: sysID, data: recordData, verify });
               invalidateAfterMutation(app, argv.table);
-              reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID });
+              reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'metadata', table: argv.table, sysId: sysID, app });
               const record = await getRecord(app.sdk, { table: argv.table, identifier: sysID });
               return app.ok(record, { summary: `Updated record in ${argv.table} through the XML import` });
             }
             const record = await updateRecord(app.sdk, { table: argv.table, record: resolved, data: recordData });
             invalidateAfterMutation(app, argv.table);
             const mismatches = await verifyWriteBack(app, argv.table, unwrapSysId(resolved), recordData);
-            reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: unwrapSysId(resolved) });
+            reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: unwrapSysId(resolved), app });
             app.ok(record, { summary: `Updated record in ${argv.table}`, ...writeZoneMeta(recordData) });
           }),
         })
