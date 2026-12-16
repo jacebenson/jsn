@@ -1,0 +1,135 @@
+run:
+  prefix: jsn-incident-sla
+steps:
+  - name: verify unique routing group name is absent
+    argv: [groups, list, --query, "name=${run.name}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create one uniquely named routing group
+    data_file: assets/group.yaml
+    argv: [groups, create, --data-file, "${data_file}"]
+    save:
+      group_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "${run.name}"
+        data.description: "Routing acceptance group ${run.name}"
+  - name: verify unique incident short description is absent
+    argv: [incidents, list, --query, "short_description=${run.name}", --limit, "1", --columns, "sys_id,number"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create one incident routed to the owned group with priority 3
+    data_file: assets/incident.yaml
+    argv: [incidents, create, --data-file, "${data_file}", --priority, "3", --field, "assignment_group=${group_id}"]
+    save:
+      incident_id: data.sys_id
+      incident_number: data.number
+    expect:
+      exit: 0
+      json:
+        data.short_description: "${run.name}"
+        data.priority: "3"
+        data.assignment_group.value: "${group_id}"
+  - name: independently read routed incident raw values
+    argv: [incidents, list, --query, "sys_id=${incident_id}", --columns, "sys_id,number,short_description,priority,state,assignment_group", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${incident_id}"
+        data.records.0.number: "${incident_number}"
+        data.records.0.short_description: "${run.name}"
+        data.records.0.priority: "3"
+        data.records.0.state: "1"
+        data.records.0.assignment_group: "${group_id}"
+  - name: read task SLAs on the exact incident
+    argv: [slas, task, "${incident_number}"]
+    save:
+      task_sla_count: data.count
+    expect:
+      exit: 0
+      json:
+        data.task.sys_id: "${incident_id}"
+        data.task.number: "${incident_number}"
+        data.task.table: incident
+  - name: resolve SLA attachment verdicts read-only
+    poll: { attempts: 3, delay_ms: 500 }
+    argv: [slas, why, "${incident_number}"]
+    expect:
+      exit: 0
+      json:
+        data.task.sys_id: "${incident_id}"
+        data.task.number: "${incident_number}"
+        data.task.table: incident
+        data.more: false
+        data.more_task_slas: false
+  - name: update incident to resolved with close notes
+    argv: [incidents, update, "${incident_number}", --field, state=6, --field, "close_notes=Resolved by ${run.name}", --field, "close_code=Resolved – Permanent Fix Applied"]
+    expect:
+      exit: 0
+      json:
+        data.number: "${incident_number}"
+        data.state: "6"
+        data.close_notes: "Resolved by ${run.name}"
+        data.close_code: "Resolved – Permanent Fix Applied"
+        data.assignment_group.value: "${group_id}"
+        data.priority: "3"
+  - name: independently read resolved incident raw values
+    argv: [incidents, list, --query, "sys_id=${incident_id}", --columns, "sys_id,number,state,close_notes,close_code,assignment_group,priority", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${incident_id}"
+        data.records.0.number: "${incident_number}"
+        data.records.0.state: "6"
+        data.records.0.close_notes: "Resolved by ${run.name}"
+        data.records.0.close_code: "Resolved – Permanent Fix Applied"
+        data.records.0.assignment_group: "${group_id}"
+        data.records.0.priority: "3"
+  - name: preview SLA repair guard without writing
+    argv: [slas, repair, "${incident_number}"]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.writes_performed: false
+        data.count: 1
+        data.records.0.task.sys_id: "${incident_id}"
+        data.records.0.task.number: "${incident_number}"
+        data.records.0.task.table: incident
+  - name: verify repair preview changed no task SLA rows
+    argv: [slas, task, "${incident_number}"]
+    expect:
+      exit: 0
+      json:
+        data.task.sys_id: "${incident_id}"
+        data.task.number: "${incident_number}"
+        data.task.table: incident
+        data.count: "${task_sla_count}"
+cleanup:
+  - name: delete exact owned incident
+    argv: [incidents, delete, "${incident_number}", --force]
+    expect:
+      exit: 0
+  - name: verify exact incident id absent after delete
+    argv: [incidents, list, --query, "sys_id=${incident_id}", --limit, "1", --columns, sys_id]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned routing group id
+    argv: [groups, delete, "${group_id}", --force]
+    expect:
+      exit: 0
+  - name: verify exact routing group id absent after delete
+    argv: [groups, list, --query, "sys_id=${group_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0

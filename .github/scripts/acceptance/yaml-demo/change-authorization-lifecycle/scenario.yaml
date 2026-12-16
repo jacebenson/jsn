@@ -1,0 +1,150 @@
+run:
+  prefix: jsn-change-auth
+steps:
+  - name: capture scopes-current context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_sys_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_session_set_id: data.session.update_set_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: verify unique change description is absent
+    argv: [changes, list, --query, "short_description=${run.name}", --limit, "2"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: resolve current user exact sys_id
+    argv: [users, list, --query, "user_name=${runtime.user}", --columns, "user_name,sys_id", --limit, "2"]
+    save:
+      user_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.user_name: "${runtime.user}"
+  - name: create one uniquely described change request
+    data_file: assets/change.yaml
+    argv: [changes, create, --data-file, "${data_file}"]
+    save:
+      change_id: data.sys_id
+      change_number: data.number
+    expect:
+      exit: 0
+  - name: independently read created change by exact sys_id
+    argv: [changes, show, "${change_id}", --identifier-field, sys_id, --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${change_id}"
+        data.number: "${change_number}"
+        data.short_description: "Change authorization lifecycle ${run.name}"
+  - name: submit change request for approval
+    argv: [approvals, submit, change_request, "${change_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${change_id}"
+        data.approval: requested
+  - name: verify change approval field is requested
+    argv: [changes, show, "${change_id}", --identifier-field, sys_id, --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${change_id}"
+        data.approval: requested
+  - name: create exact requested approval row for current user and change
+    data_file: assets/approval.yaml
+    argv: [records, create, --table, sysapproval_approver, --data-file, "${data_file}", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      approval_id: data.sys_id
+    expect:
+      exit: 0
+  - name: verify pending approval row and change target link
+    argv: [approvals, show, "${approval_id}"]
+    expect:
+      exit: 0
+      json:
+        data.approval.sys_id: "${approval_id}"
+        data.approval.state: requested
+        data.approval.pending: true
+        data.approval.approver_sys_id: "${user_id}"
+        data.approval.sysapproval: "${change_id}"
+        data.approval.source_table: change_request
+        data.target.sys_id: "${change_id}"
+        data.target.table: change_request
+  - name: approve the exact requested approval row
+    argv: [approvals, approve, "${approval_id}", --force, --comments, "Approved by ${run.name}"]
+    expect:
+      exit: 0
+      json:
+        data.state.value: approved
+        data.sys_id.value: "${approval_id}"
+  - name: verify approval row persisted as approved with change target
+    argv: [approvals, show, "${approval_id}"]
+    expect:
+      exit: 0
+      json:
+        data.approval.sys_id: "${approval_id}"
+        data.approval.state: approved
+        data.approval.pending: false
+        data.target.sys_id: "${change_id}"
+  - name: list approved row for exact approval id
+    argv: [approvals, list, --state, approved, --query, "sys_id=${approval_id}", --limit, "2"]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.approval_id: "${approval_id}"
+        data.records.0.pending: false
+cleanup:
+  - name: delete exact owned approval row
+    argv: [records, delete, --table, sysapproval_approver, --sys-id, "${approval_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${approval_id}"
+        data.table: sysapproval_approver
+        data.message: Record deleted
+  - name: verify exact approval row absent
+    argv: [records, list, --table, sysapproval_approver, --query, "sys_id=${approval_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned change request
+    argv: [changes, delete, "${change_id}", --identifier-field, sys_id, --force]
+    expect:
+      exit: 0
+      json:
+        data.number: "${change_id}"
+  - name: verify exact change request absent
+    argv: [changes, list, --query, "sys_id=${change_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify unique change description absent
+    argv: [changes, list, --query, "short_description=${run.name}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify scopes-current context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"

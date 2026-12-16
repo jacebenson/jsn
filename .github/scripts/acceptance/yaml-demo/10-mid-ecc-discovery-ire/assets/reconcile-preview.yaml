@@ -1,0 +1,4 @@
+items:
+  - className: cmdb_ci_server
+    values:
+      name: "jsn-ire-preview-${run.name}"

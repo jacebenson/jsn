@@ -1,0 +1,171 @@
+run:
+  prefix: jsn-flow-revision
+steps:
+  - name: capture capture-context and verify writes are ready
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_session_set_id: data.session.update_set_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+        data.writes_ready: true
+  - name: verify unique flow name is absent
+    argv: [flows, list, --query, "name=${run.name}", --limit, "1", --columns, "sys_id,name"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create one draft flow from the real record-trigger manifest
+    data_file: assets/create.yaml
+    argv: [flows, create, --data-file, "${data_file}", --expect-scope, "${context_scope_id}", --expect-update-set, "${context_set_name}", --force]
+    save:
+      flow_id: data.flow.id
+      create_autosave_id: data.version.sys_id.value
+    expect:
+      exit: 0
+      json:
+        data.flow.name: "${run.name}"
+        data.flow.type: flow
+        data.flow.status: draft
+        data.flow.active: false
+        data.trigger_guidance.created_trigger.type: record_create_or_update
+        data.definition_readback.status: read_back
+        data.lifecycle.published: false
+        data.version.type.value: Autosave
+  - name: independently read created flow by exact id
+    argv: [flows, list, --query, "sys_id=${flow_id}", --limit, "1", --columns, "sys_id,name"]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${flow_id}"
+        data.records.0.name: "${run.name}"
+  - name: verify creation produced one update version row
+    argv: [records, list, --table, sys_hub_flow_version, --query, "flow=${flow_id}^type=update", --columns, "sys_id,type,flow", --limit, "10", --display-values, raw]
+    save:
+      create_update_version_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.flow: "${flow_id}"
+        data.records.0.type: update
+  - name: verify creation produced one autosave version row matching the version pointer
+    argv: [records, list, --table, sys_hub_flow_version, --query, "flow=${flow_id}^type=Autosave", --columns, "sys_id,type,flow", --limit, "10", --display-values, raw]
+    save:
+      create_autosave_version_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.flow: "${flow_id}"
+        data.records.0.type: Autosave
+        data.records.0.sys_id: "${create_autosave_id}"
+  - name: release created flow edit session before revision
+    argv: [flows, unlock, "${flow_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.released: true
+        data.after.canUserEdit: false
+  - name: update trigger condition as a second revision
+    data_file: assets/update.yaml
+    argv: [flows, update, "${flow_id}", --data-file, "${data_file}", --expect-scope, "${context_scope_id}", --expect-update-set, "${context_set_name}", --force]
+    save:
+      update_autosave_id: data.version.sys_id.value
+    expect:
+      exit: 0
+      json:
+        data.flow.id: "${flow_id}"
+        data.flow.name: "${run.name}"
+        data.flow.status: draft
+        data.flow.active: false
+        data.changes.0.component: trigger
+        data.changes.0.input: condition
+        data.changes.0.before: active=true
+        data.changes.0.after: priority=1
+        data.definition_readback.status: read_back
+        data.lifecycle.published: false
+        data.version.type.value: Autosave
+  - name: verify the update preserved both creation rows and added one autosave row
+    argv: [records, list, --table, sys_hub_flow_version, --query, "flow=${flow_id}", --columns, "sys_id,type,flow", --limit, "10", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 3
+  - name: verify the creation update version row is preserved by exact id
+    argv: [records, list, --table, sys_hub_flow_version, --query, "sys_id=${create_update_version_id}", --columns, "sys_id,type,flow", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${create_update_version_id}"
+        data.records.0.type: update
+        data.records.0.flow: "${flow_id}"
+  - name: verify the creation autosave version row is preserved by exact id
+    argv: [records, list, --table, sys_hub_flow_version, --query, "sys_id=${create_autosave_version_id}", --columns, "sys_id,type,flow", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${create_autosave_version_id}"
+        data.records.0.type: Autosave
+        data.records.0.flow: "${flow_id}"
+  - name: verify the update autosave version row exists by exact id
+    argv: [records, list, --table, sys_hub_flow_version, --query, "sys_id=${update_autosave_id}", --columns, "sys_id,type,flow", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${update_autosave_id}"
+        data.records.0.type: Autosave
+        data.records.0.flow: "${flow_id}"
+  - name: read flow back by exact id after revision
+    argv: [flows, show, "${flow_id}"]
+    expect:
+      exit: 0
+      json:
+        data.flow.sysID: "${flow_id}"
+        data.flow.name: "${run.name}"
+        data.flow.type: Flow
+        data.flow.active: false
+cleanup:
+  - name: delete exact owned flow id
+    argv: [flows, delete, "${flow_id}", --expect-scope, "${context_scope_id}", --expect-update-set, "${context_set_name}", --force]
+    expect:
+      exit: 0
+      json:
+        data.flow.id: "${flow_id}"
+        data.flow.name: "${run.name}"
+        data.flow.active: false
+  - name: verify exact flow id absent after delete
+    argv: [flows, list, --query, "sys_id=${flow_id}", --limit, "1", --columns, "sys_id,name"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify owned version rows are gone after delete
+    argv: [records, list, --table, sys_hub_flow_version, --query, "flow=${flow_id}", --columns, sys_id, --limit, "10", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify capture-context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.scope_sys_id: "${context_scope_id}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"

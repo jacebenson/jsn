@@ -1,0 +1,2 @@
+name: "approval.group.${run.name}"
+description: "Owned approval group for ${run.name}"

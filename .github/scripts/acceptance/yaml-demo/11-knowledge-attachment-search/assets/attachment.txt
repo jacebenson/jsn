@@ -1,0 +1,2 @@
+JSN acceptance attachment fixture.
+Deterministic bytes for hash verification.

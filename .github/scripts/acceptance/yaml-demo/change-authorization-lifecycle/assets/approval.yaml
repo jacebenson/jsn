@@ -1,0 +1,5 @@
+state: requested
+approver: "${user_id}"
+sysapproval: "${change_id}"
+document_id: "${change_id}"
+source_table: change_request

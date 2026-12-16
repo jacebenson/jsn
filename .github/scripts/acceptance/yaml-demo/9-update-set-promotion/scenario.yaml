@@ -1,0 +1,142 @@
+# Suite 9 — update-set promotion (create -> complete -> export -> product inspect).
+#
+# Single runtime target profile. No origin or profile is written in this file.
+# Export inspection reuses the product's own XML inspector through
+# `jsn updatesets import <file> --dry-run`; no XML parser lives in the scenario.
+# Self-contained: no source profile is required because this suite does not
+# fake cross-profile reads.
+run:
+  prefix: jsn-suite9
+steps:
+  - name: snapshot current scope and capture context before writes
+    argv: [updatesets, current]
+    save:
+      context_scope: data.scope
+      context_scope_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_set_application: data.update_set.application
+      context_session_set_id: data.session.update_set_sys_id
+      context_session_scope_id: data.session.scope_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: verify unique update set name is absent before create
+    argv: [updatesets, list, --query, "name=${run.name}", --columns, "sys_id,name,state", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: read configured remote update-set sources without credentials
+    argv: [updatesets, sources, --query, "active=true", --limit, "5"]
+    expect:
+      exit: 0
+      json:
+        data.table: sys_update_set_source
+  - name: create isolated capture set in global scope
+    argv: [updatesets, create, --name, "${run.name}", --description, "Acceptance promotion fixture ${run.name}", --scope, global]
+    save:
+      set_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "${run.name}"
+        data.state: in progress
+  - name: confirm created set is selected current context
+    argv: [updatesets, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: global
+        data.scope_sys_id: global
+        data.update_set.sys_id: "${set_id}"
+        data.update_set.name: "${run.name}"
+        data.update_set.state: in progress
+        data.session.scope_sys_id: global
+        data.session.update_set_sys_id: "${set_id}"
+  - name: raw readback of created set identity and state
+    argv: [records, get, --table, sys_update_set, --sys-id, "${set_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${set_id}"
+        data.name: "${run.name}"
+        data.state: in progress
+  - name: complete owned capture set with notes (force approved for noninteractive note append)
+    argv: [updatesets, complete, "${run.name}", --notes, "Acceptance fixture ${run.name}", --expect-scope, global, --expect-update-set, "${run.name}", --force]
+    expect:
+      exit: 0
+      json:
+        data.update_set: "${run.name}"
+        data.sys_id: "${set_id}"
+        data.state: complete
+  - name: raw readback of completed set
+    argv: [records, get, --table, sys_update_set, --sys-id, "${set_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${set_id}"
+        data.name: "${run.name}"
+        data.state: complete
+  - name: export completed set to XML without changing state
+    argv: [updatesets, export, "${run.name}", --out, "${run.name}.xml"]
+    expect:
+      exit: 0
+      json:
+        data.update_set: "${run.name}"
+        data.sys_id: "${set_id}"
+        data.out: "${run.name}.xml"
+  - name: inspect exported XML locally through the product dry-run inspector
+    argv: [updatesets, import, "${run.name}.xml", --dry-run]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.name: "${run.name}"
+        data.count: 0
+        data.members: []
+cleanup:
+  - name: restore original application scope by exact sys_id
+    argv: [scopes, set, "${context_scope_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_scope_id}"
+  - name: restore original update set by exact sys_id
+    argv: [updatesets, set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_set_id}"
+        data.update_set: "${context_set_name}"
+  - name: verify scopes-current context restored exactly
+    argv: [updatesets, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.scope_sys_id: "${context_scope_id}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.update_set.application: "${context_set_application}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.session.scope_sys_id: "${context_session_scope_id}"
+        data.user: "${context_user}"
+  - name: delete exact owned completed update set after restoring original context
+    argv: [records, delete, --table, sys_update_set, --sys-id, "${set_id}", --force, --expect-scope, "${context_scope_id}", --expect-update-set, "${context_set_name}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${set_id}"
+        data.table: sys_update_set
+        data.message: Record deleted
+  - name: verify owned completed update set absent
+    argv: [records, list, --table, sys_update_set, --query, "sys_id=${set_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0

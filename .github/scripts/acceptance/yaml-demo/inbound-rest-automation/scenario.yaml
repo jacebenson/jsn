@@ -1,0 +1,184 @@
+run:
+  prefix: jsn-rest
+steps:
+  - name: capture scopes-current context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_sys_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_session_set_id: data.session.update_set_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+        data.writes_ready: true
+  - name: verify unique scripted REST API name is absent
+    # run.prefix keeps "${run.name} inbound REST" within sys_ws_definition.name's 40-char limit.
+    argv: [records, list, --table, sys_ws_definition, --query, "name=${run.name} inbound REST", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify helper service id is absent
+    argv: [records, list, --table, sys_ws_definition, --query, "service_id=jsn_yaml_inbound_rest_automation", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create scripted REST API with POST incident operation
+    argv: [scrapi, create, --name, "${run.name} inbound REST", --service-id, jsn_yaml_inbound_rest_automation, --resource, "receive=POST:/incident:.github/scripts/acceptance/yaml-demo/inbound-rest-automation/assets/receive.js", --description, "Acceptance fixture ${run.name}; inserts an incident through the scripted REST operation", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      api_id: data.api_definition.sys_id
+    expect:
+      exit: 0
+      json:
+        data.api_definition.service_id: jsn_yaml_inbound_rest_automation
+        data.operations.0.name: receive
+        data.operations.0.method: POST
+        data.operations.0.relative_path: /incident
+  - name: read scripted REST definition and save exact base uri
+    argv: [scrapi, show, "${api_id}"]
+    save:
+      api_base_uri: data.definition.base_uri
+    expect:
+      exit: 0
+      json:
+        data.definition.sys_id: "${api_id}"
+        data.definition.name: "${run.name} inbound REST"
+        data.definition.service_id: jsn_yaml_inbound_rest_automation
+        data.resources.0.name: receive
+        data.resources.0.method: POST
+        data.resources.0.relative_path: /incident
+        data.resources.0.active: "true"
+  - name: find scripted REST operation by exact definition id
+    argv: [records, list, --table, sys_ws_operation, --query, "web_service_definition=${api_id}", --columns, "name,http_method,relative_path,active", --limit, "2", --display-values, raw]
+    save:
+      operation_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.name: receive
+        data.records.0.http_method: POST
+        data.records.0.relative_path: /incident
+        data.records.0.active: "true"
+  - name: create scoped before-insert incident business rule
+    data_file: assets/rule.yaml
+    argv: [rules, create, --data-file, "${data_file}", --script-file, ".github/scripts/acceptance/yaml-demo/inbound-rest-automation/assets/rule.js", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      rule_id: data.sys_id
+    expect:
+      exit: 0
+  - name: independently read created business rule by exact id
+    argv: [rules, show, "${rule_id}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${rule_id}"
+        data.name: "Inbound REST ${run.name}"
+        data.collection: incident
+        data.when: before
+        data.active: "true"
+        data.action_insert: "true"
+        data.action_update: "false"
+  - name: invoke inbound scripted REST operation to create incident
+    # jsn rest preserves the scripted REST envelope: data.result.result.*.
+    argv: [rest, "${api_base_uri}/incident", --method, POST, --data, "{\"short_description\":\"${run.name}\",\"description\":\"pending\"}", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      incident_id: data.result.result.sys_id
+    expect:
+      exit: 0
+      json:
+        data.result.result.short_description: "${run.name}"
+  - name: independently read inserted incident and business-rule description
+    argv: [incidents, list, --query, "sys_id=${incident_id}", --columns, "short_description,description", --limit, "2", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${incident_id}"
+        data.records.0.short_description: "${run.name}"
+        data.records.0.description: "Automated by inbound REST integration: ${run.name}"
+cleanup:
+  - name: delete exact owned incident
+    argv: [records, delete, --table, incident, --sys-id, "${incident_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${incident_id}"
+        data.table: incident
+        data.message: Record deleted
+  - name: verify exact incident absent
+    argv: [records, list, --table, incident, --query, "sys_id=${incident_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned business rule
+    argv: [rules, delete, "${rule_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${rule_id}"
+        data.deleted: true
+  - name: verify exact business rule absent
+    argv: [rules, list, --query, "sys_id=${rule_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned scripted REST operation
+    argv: [records, delete, --table, sys_ws_operation, --sys-id, "${operation_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${operation_id}"
+        data.table: sys_ws_operation
+        data.message: Record deleted
+  - name: delete exact owned scripted REST definition
+    argv: [records, delete, --table, sys_ws_definition, --sys-id, "${api_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${api_id}"
+        data.table: sys_ws_definition
+        data.message: Record deleted
+  - name: verify exact scripted REST operation absent
+    argv: [records, list, --table, sys_ws_operation, --query, "sys_id=${operation_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify exact scripted REST definition absent
+    argv: [records, list, --table, sys_ws_definition, --query, "sys_id=${api_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify unique API name absent
+    argv: [records, list, --table, sys_ws_definition, --query, "name=${run.name} inbound REST", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify helper service id absent
+    argv: [records, list, --table, sys_ws_definition, --query, "service_id=jsn_yaml_inbound_rest_automation", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify scopes-current context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"

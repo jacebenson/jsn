@@ -1,0 +1,363 @@
+# Self-provisioning import/transform dedup: owned staging/target tables, columns,
+# transform map and coalesce entry, synchronous loads, repeat dedup, and exact cleanup.
+run:
+  prefix: jsnimp
+steps:
+  - name: capture scopes-current context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_sys_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_session_set_id: data.session.update_set_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+        data.writes_ready: true
+  - name: create owned staging table extending sys_import_set_row with two columns
+    argv: [tables, create, -f, "name=u_jsn_stage_${run.slug}", -f, "label=JSN Import Stage", --extends, sys_import_set_row, --column, "u_key:string:Key", --column, "u_value:string:Value", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      stage_table_id: data.sys_id
+      stage_key_col_id: data.written.1.sys_id
+      stage_value_col_id: data.written.2.sys_id
+    expect:
+      exit: 0
+      json:
+        data.dry_run: false
+        data.verified: true
+        data.table.name: "u_jsn_stage_${run.slug}"
+        data.columns.0.element: u_key
+        data.columns.0.internal_type: string
+        data.columns.1.element: u_value
+        data.columns.1.internal_type: string
+        data.written.0.name: "u_jsn_stage_${run.slug}"
+        data.written.1.element: u_key
+        data.written.2.element: u_value
+  - name: create owned target table with two columns
+    argv: [tables, create, -f, "name=u_jsn_item_${run.slug}", -f, "label=JSN Import Item", --column, "u_key:string:Key", --column, "u_value:string:Value", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      target_table_id: data.sys_id
+      target_key_col_id: data.written.1.sys_id
+      target_value_col_id: data.written.2.sys_id
+    expect:
+      exit: 0
+      json:
+        data.dry_run: false
+        data.verified: true
+        data.table.name: "u_jsn_item_${run.slug}"
+        data.columns.0.element: u_key
+        data.columns.0.internal_type: string
+        data.columns.1.element: u_value
+        data.columns.1.internal_type: string
+        data.written.0.name: "u_jsn_item_${run.slug}"
+        data.written.1.element: u_key
+        data.written.2.element: u_value
+  - name: create owned transform map from staging to target
+    argv: [records, create, --table, sys_transform_map, -f, "name=JSN Import ${run.name}", -f, "source_table=u_jsn_stage_${run.slug}", -f, "target_table=u_jsn_item_${run.slug}", -f, active=true, -f, run_business_rules=false, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      map_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "JSN Import ${run.name}"
+        data.source_table: "u_jsn_stage_${run.slug}"
+        data.target_table: "u_jsn_item_${run.slug}"
+        data.active: "true"
+        data.run_business_rules: "false"
+  - name: create coalescing field map on owned key column
+    argv: [records, create, --table, sys_transform_entry, -f, "map=${map_id}", -f, "source_table=u_jsn_stage_${run.slug}", -f, "target_table=u_jsn_item_${run.slug}", -f, source_field=u_key, -f, target_field=u_key, -f, coalesce=true, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      entry_key_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.source_field: u_key
+        data.target_field: u_key
+        data.coalesce: "true"
+  - name: create field map on owned value column
+    argv: [records, create, --table, sys_transform_entry, -f, "map=${map_id}", -f, "source_table=u_jsn_stage_${run.slug}", -f, "target_table=u_jsn_item_${run.slug}", -f, source_field=u_value, -f, target_field=u_value, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    save:
+      entry_value_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.source_field: u_value
+        data.target_field: u_value
+        data.coalesce: "false"
+  - name: verify owned transform map and coalesce field
+    argv: [import, maps, "u_jsn_stage_${run.slug}"]
+    expect:
+      exit: 0
+      json:
+        data.matched_by: source_table
+        data.maps.0.sys_id: "${map_id}"
+        data.maps.0.name: "JSN Import ${run.name}"
+        data.maps.0.source_table: "u_jsn_stage_${run.slug}"
+        data.maps.0.target_table: "u_jsn_item_${run.slug}"
+        data.maps.0.active: true
+        data.maps.0.coalesce.0: u_key
+  - name: verify unique key is absent from owned staging table
+    argv: [records, list, --table, "u_jsn_stage_${run.slug}", --query, "u_key=${run.name}", --columns, "sys_id,u_key,u_value", --limit, "5", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify unique key is absent from owned target table
+    argv: [records, list, --table, "u_jsn_item_${run.slug}", --query, "u_key=${run.name}", --columns, "sys_id,u_key,u_value", --limit, "5", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: preview loading one staging row (no write)
+    data_file: assets/rows.yaml
+    argv: [import, load, "u_jsn_stage_${run.slug}", --file, "${data_file}", --limit, "10"]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.staging_table: "u_jsn_stage_${run.slug}"
+        data.rows: 1
+        data.columns.0: u_key
+        data.columns.1: u_value
+        data.transform_maps.0.name: "JSN Import ${run.name}"
+        data.transform_maps.0.target_table: "u_jsn_item_${run.slug}"
+  - name: load and transform the first row
+    data_file: assets/rows.yaml
+    argv: [import, load, "u_jsn_stage_${run.slug}", --file, "${data_file}", --limit, "10", --yes]
+    save:
+      target_id: data.results.0.sys_id
+      import_set_number: data.import_sets.0
+    expect:
+      exit: 0
+      json:
+        data.staging_table: "u_jsn_stage_${run.slug}"
+        data.total: 1
+        data.sent: 1
+        data.not_sent: 0
+        data.failed: 0
+        data.counts.inserted: 1
+        data.results.0.status: inserted
+        data.results.0.table: "u_jsn_item_${run.slug}"
+  - name: resolve first import set exact sys_id
+    argv: [import, show, "${import_set_number}", --display-values, raw]
+    save:
+      import_set_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.number: "${import_set_number}"
+        data.table_name: "u_jsn_stage_${run.slug}"
+  - name: read first import set row exact sys_id
+    argv: [records, list, --table, sys_import_set_row, --query, "sys_import_set=${import_set_id}^sys_import_row=1", --columns, sys_id, --limit, "5", --display-values, raw]
+    save:
+      row_id_1: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+  - name: independently read inserted target by exact id
+    argv: [records, list, --table, "u_jsn_item_${run.slug}", --query, "sys_id=${target_id}", --columns, "sys_id,u_key,u_value", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${target_id}"
+        data.records.0.u_key: "${run.name}"
+        data.records.0.u_value: initial
+  - name: load the same unique key again with an updated value
+    data_file: assets/rows-repeat.yaml
+    argv: [import, load, "u_jsn_stage_${run.slug}", --file, "${data_file}", --limit, "10", --yes]
+    expect:
+      exit: 0
+      json:
+        data.staging_table: "u_jsn_stage_${run.slug}"
+        data.import_sets.0: "${import_set_number}"
+        data.total: 1
+        data.sent: 1
+        data.not_sent: 0
+        data.failed: 0
+        data.counts.updated: 1
+        data.results.0.status: updated
+        data.results.0.table: "u_jsn_item_${run.slug}"
+        data.results.0.sys_id: "${target_id}"
+  - name: read second import set row exact sys_id
+    argv: [records, list, --table, sys_import_set_row, --query, "sys_import_set=${import_set_id}^sys_import_row=2", --columns, sys_id, --limit, "5", --display-values, raw]
+    save:
+      row_id_2: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+  - name: prove dedup kept one target with the updated value
+    argv: [records, list, --table, "u_jsn_item_${run.slug}", --query, "u_key=${run.name}", --columns, "sys_id,u_key,u_value", --limit, "5", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${target_id}"
+        data.records.0.u_key: "${run.name}"
+        data.records.0.u_value: repeat
+cleanup:
+  - name: delete exact second owned import row
+    argv: [records, delete, --table, sys_import_set_row, --sys-id, "${row_id_2}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_import_set_row
+        data.sys_id: "${row_id_2}"
+  - name: delete exact first owned import row
+    argv: [records, delete, --table, sys_import_set_row, --sys-id, "${row_id_1}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_import_set_row
+        data.sys_id: "${row_id_1}"
+  - name: delete exact owned import set
+    argv: [records, delete, --table, sys_import_set, --sys-id, "${import_set_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_import_set
+        data.sys_id: "${import_set_id}"
+  - name: delete exact owned target record
+    argv: [records, delete, --table, "u_jsn_item_${run.slug}", --sys-id, "${target_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: "u_jsn_item_${run.slug}"
+        data.sys_id: "${target_id}"
+  - name: delete exact owned key transform entry
+    argv: [records, delete, --table, sys_transform_entry, --sys-id, "${entry_key_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_transform_entry
+        data.sys_id: "${entry_key_id}"
+  - name: delete exact owned value transform entry
+    argv: [records, delete, --table, sys_transform_entry, --sys-id, "${entry_value_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_transform_entry
+        data.sys_id: "${entry_value_id}"
+  - name: delete exact owned transform map
+    argv: [records, delete, --table, sys_transform_map, --sys-id, "${map_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.message: Record deleted
+        data.table: sys_transform_map
+        data.sys_id: "${map_id}"
+  - name: verify exact owned target record absent after delete
+    argv: [records, list, --table, "u_jsn_item_${run.slug}", --query, "sys_id=${target_id}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify owned target unique key absent after delete
+    argv: [records, list, --table, "u_jsn_item_${run.slug}", --query, "u_key=${run.name}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned staging key column
+    argv: [columns, delete, "${stage_key_col_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${stage_key_col_id}"
+        data.deleted: true
+  - name: delete exact owned staging value column
+    argv: [columns, delete, "${stage_value_col_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${stage_value_col_id}"
+        data.deleted: true
+  - name: delete exact owned target key column
+    argv: [columns, delete, "${target_key_col_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${target_key_col_id}"
+        data.deleted: true
+  - name: delete exact owned target value column
+    argv: [columns, delete, "${target_value_col_id}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${target_value_col_id}"
+        data.deleted: true
+  - name: delete exact owned staging table
+    argv: [tables, delete, "u_jsn_stage_${run.slug}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.name: "u_jsn_stage_${run.slug}"
+        data.sys_id: "${stage_table_id}"
+        data.deleted: true
+  - name: delete exact owned target table
+    argv: [tables, delete, "u_jsn_item_${run.slug}", --force, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.name: "u_jsn_item_${run.slug}"
+        data.sys_id: "${target_table_id}"
+        data.deleted: true
+  - name: verify exact owned import rows absent after delete
+    argv: [records, list, --table, sys_import_set_row, --query, "sys_idIN${row_id_1},${row_id_2}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify exact owned import set absent after delete
+    argv: [records, list, --table, sys_import_set, --query, "sys_id=${import_set_id}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify owned transform entries absent after delete
+    argv: [records, list, --table, sys_transform_entry, --query, "map=${map_id}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify exact owned transform map absent after delete
+    argv: [records, list, --table, sys_transform_map, --query, "sys_id=${map_id}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify owned tables absent after delete
+    argv: [records, list, --table, sys_db_object, --query, "nameINu_jsn_stage_${run.slug},u_jsn_item_${run.slug}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify owned dictionary rows absent after delete
+    argv: [records, list, --table, sys_dictionary, --query, "nameINu_jsn_stage_${run.slug},u_jsn_item_${run.slug}", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify scopes-current context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"

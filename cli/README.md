@@ -102,6 +102,8 @@ jsn users access <user> --limit 50 --json
 jsn users access <user> --get data.sign_in
 jsn users unlock <user>          # preview
 jsn users unlock <user> --yes
+jsn users password <user>                      # preview
+jsn users password <user> --password-stdin --yes < password-file
 ```
 
 `users access` reads the user's `active`, `locked_out`, `password_needs_reset`,
@@ -132,6 +134,18 @@ through a group or a containing role stays, and `--yes` needs the
 `locked_out` to false and `failed_attempts` to 0, reads the user back, and exits
 nonzero unless both changed. It leaves `password_needs_reset` alone, since an
 admin may have forced it, and then says what still blocks.
+
+`users password` previews without `--yes`. With `--yes --password-stdin` it reads
+one password line from stdin (never from arguments), PATCHes `sys_user` with
+`sysparm_input_display_value=true` to set `user_password` and
+`password_needs_reset=false`, reads the user back, and makes one Basic Auth
+request as the account. The password is never printed or included in errors; a
+rejected write, an unconfirmed flag, or a rejected Basic Auth request exits
+nonzero. The instance's active password policy applies. If Basic Auth
+restrictions are enforced, a test account also needs an allowed role such as
+`snc_basic_auth_api_access` (`jsn users basic-auth` shows the allowed roles;
+`jsn userroles add --role snc_basic_auth_api_access --user <user> --yes` assigns
+it).
 ## Blocked cross-scope calls
 
 ```sh

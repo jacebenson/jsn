@@ -1,0 +1,10 @@
+name: "Inbound REST ${run.name}"
+collection: incident
+when: before
+active: true
+action_insert: true
+action_update: false
+action_delete: false
+order: 100
+filter_condition: "short_description=${run.name}"
+sys_scope: "${context_scope_sys_id}"

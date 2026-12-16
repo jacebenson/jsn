@@ -1,0 +1,26 @@
+name: "flow.${run.name}"
+description: "Catalog approval and fulfillment flow for ${run.name}"
+scope: "${context_scope_sys_id}"
+type: flow
+trigger:
+  type: service_catalog
+actions:
+  - order: 1
+    type: Ask For Approval
+    inputs:
+      record: "{{Service Catalog_1.request_item}}"
+      table: sc_req_item
+      approval_field: approval
+      journal_field: approval_history
+      approval_reason: "Catalog request ${run.name} needs approval"
+      approval_conditions: "ApprovesRejectsAnyG[${approval_group_id}]"
+      due_date: '{"action":"none","date_type":"actual","date":"{{}}","duration":1,"duration_type":"days","schedule":"","schedule_label":""}'
+  - order: 2
+    type: Create Catalog Task
+    inputs:
+      ah_table_name: sc_task
+      ah_requested_item: "{{Service Catalog_1.request_item}}"
+      ah_short_description: "Fulfill ${run.name}"
+      ah_fields:
+        assignment_group: "${fulfillment_group_id}"
+      ah_wait: "1"

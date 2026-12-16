@@ -748,15 +748,63 @@ export class SDKClient {
     return withoutPasswordHash(result?.result || null);
   }
 
-  async update(table, sysID, data) {
+  async update(table, sysID, data, { method = 'PUT', inputDisplayValue = false } = {}) {
     await this._guardTableMutation(table, sysID, data);
-    const endpoint = `${this.baseURL}/api/now/table/${table}/${sysID}`;
+    const endpoint = `${this.baseURL}/api/now/table/${table}/${sysID}${inputDisplayValue ? '?sysparm_input_display_value=true' : ''}`;
     const result = await this.request(endpoint, {
-      method: 'PUT',
+      method,
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
     return withoutPasswordHash(result?.result || null);
+  }
+
+  // One Basic Auth GET as the supplied account, used to prove a newly written
+  // credential authenticates. A 403 still proves authentication; only a 401
+  // rejects the credentials. The password is never put in an error message.
+  async verifyBasicAuth({ username, password, sysID }) {
+    const endpoint = `${this.baseURL}/api/now/table/sys_user/${encodeURIComponent(sysID)}?sysparm_fields=sys_id&sysparm_limit=1`;
+    assertCredentialDestination(endpoint, this.baseURL);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeout);
+    const scrub = text => String(text || '').split(String(password)).join('[redacted]');
+    let response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'GET',
+        redirect: 'error',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
+        },
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (controller.signal.aborted) throw errTimeout(this.timeout);
+      throw errNetwork(error);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status === 401) {
+      let reason = 'the instance rejected the credentials';
+      try {
+        const text = await response.text();
+        if (text.startsWith('{')) {
+          const parsed = JSON.parse(text);
+          const err = parsed?.error || parsed;
+          const detail = [err?.message, err?.detail].filter(Boolean).join(': ').trim();
+          if (detail) reason = scrub(detail).slice(0, 300);
+        }
+      } catch { /* a body that is not a JSON error leaves the generic reason */ }
+      return { verified: false, status: 401, reason };
+    }
+    if (response.ok || response.status === 403) {
+      await response.body?.cancel?.().catch(() => {});
+      return { verified: true, status: response.status };
+    }
+    let body = '';
+    try { body = await response.text(); } catch { /* status is still the error */ }
+    throw errAPI(response.status, scrub(body));
   }
 
   async delete(table, sysID) {

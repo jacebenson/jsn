@@ -1,0 +1,101 @@
+run:
+  prefix: jsn-yaml-demo
+setup:
+  - name: capture scopes-current context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_session_set_id: data.session.update_set_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: verify unique group name is absent
+    argv: [groups, list, --query, "name=${run.name}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create one uniquely named group
+    data_file: assets/group.yaml
+    argv: [groups, create, --data-file, "${data_file}"]
+    save:
+      group_id: data.sys_id
+    expect:
+      exit: 0
+  - name: independently read created group by exact id
+    argv: [groups, list, --query, "sys_id=${group_id}", --columns, "name,description", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${group_id}"
+        data.records.0.name: "${run.name}"
+        data.records.0.description: "Created by ${run.name}"
+cases:
+  - name: first case updates description and reads it back
+    steps:
+      - name: update description to case one
+        data_file: assets/update-case-1.yaml
+        argv: [groups, update, "${group_id}", --data-file, "${data_file}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${group_id}"
+            data.description: "Case one updated by ${run.name}"
+      - name: independently read case one description
+        argv: [groups, list, --query, "sys_id=${group_id}", --columns, "name,description", --limit, "1"]
+        expect:
+          exit: 0
+          json:
+            data.count: 1
+            data.records.0.sys_id: "${group_id}"
+            data.records.0.name: "${run.name}"
+            data.records.0.description: "Case one updated by ${run.name}"
+  - name: second case updates description again and reads it back
+    steps:
+      - name: update description to case two
+        data_file: assets/update-case-2.yaml
+        argv: [groups, update, "${group_id}", --data-file, "${data_file}"]
+        expect:
+          exit: 0
+          json:
+            data.sys_id: "${group_id}"
+            data.description: "Case two updated by ${run.name}"
+      - name: independently read case two description
+        argv: [groups, list, --query, "sys_id=${group_id}", --columns, "name,description", --limit, "1"]
+        expect:
+          exit: 0
+          json:
+            data.count: 1
+            data.records.0.sys_id: "${group_id}"
+            data.records.0.name: "${run.name}"
+            data.records.0.description: "Case two updated by ${run.name}"
+cleanup:
+  - name: delete exact owned group id
+    argv: [groups, delete, "${group_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.identifier: "${group_id}"
+  - name: verify exact group id absent after delete
+    argv: [groups, list, --query, "sys_id=${group_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify scopes-current context unchanged
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.user: "${context_user}"

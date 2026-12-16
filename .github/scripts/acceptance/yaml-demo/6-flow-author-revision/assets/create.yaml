@@ -1,0 +1,8 @@
+name: "${run.name}"
+description: "Acceptance draft flow ${run.name}"
+scope: "${context_scope_id}"
+trigger:
+  type: record_create_or_update
+  table: incident
+  condition: active=true
+actions: []

@@ -305,7 +305,7 @@ const deferredFamilies = {
     capabilities: {
       queryTable: "sys_user",
       mutationContext: "operational",
-      mutationSubcommands: ["create", "update", "delete", "unlock"],
+      mutationSubcommands: ["create", "update", "delete", "unlock", "password"],
     },
     module: "./commands/users.js", exportName: "usersCmd",
   },

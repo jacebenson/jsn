@@ -19,7 +19,7 @@ const NOT_CHECKED = ['password', 'SSO', 'MFA', 'IP access rules'];
 const HEADS = { blocked: 'cannot sign in', web_services_only: 'can sign in to web services only, not the UI',
   new_password_required: 'must set a new password at the next UI sign-in; API calls are refused until then' };
 
-async function readUser(sdk, identifier, { partial } = {}) {
+export async function readUser(sdk, identifier, { partial } = {}) {
   const record = await resolveRecord(sdk, { table: 'sys_user', identifier, matchField: 'user_name', fieldOption: null, resource: 'User', fields: ['user_name', 'name', ...FLAGS], partial });
   const missing = FLAGS.filter(f => record[f] === undefined);
   // A flag the reply leaves out is unknown, never "not set".
