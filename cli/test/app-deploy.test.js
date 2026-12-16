@@ -1165,7 +1165,7 @@ test('the plan flag is a declared read-only invocation, not a mutation', async t
     }
   }
 
-  assert.deepEqual(collectCapabilities().get('app').mutationReadOnlyFlags, { deploy: ['plan'] });
+  assert.deepEqual(collectCapabilities().get('app').mutationReadOnlyFlags, { deploy: ['plan'], uninstall: ['plan'] });
   assert.equal(isMutationCommand({ _: ['app', 'deploy'], plan: true }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'], plan: false }), true);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);

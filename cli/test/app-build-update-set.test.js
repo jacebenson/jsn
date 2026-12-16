@@ -569,11 +569,11 @@ test('jsn app build is registered local-only and is not a mutation', async () =>
   buildCLI([]);
 
   const app = collectCapabilities().get('app');
-  // Building is local-only; deploying installs a package and is a mutation.
+  // Building is local-only; deploying and uninstalling are mutations.
   assert.equal(app.noInstance, true);
-  assert.deepEqual(app.mutationSubcommands, ['deploy']);
+  assert.deepEqual(app.mutationSubcommands, ['deploy', 'uninstall']);
   assert.ok(noInstanceCommands().has('app'));
-  assert.deepEqual(mutationPaths().filter(pattern => pattern[0] === 'app'), [['app', 'deploy']]);
+  assert.deepEqual(mutationPaths().filter(pattern => pattern[0] === 'app'), [['app', 'deploy'], ['app', 'uninstall']]);
   assert.equal(isMutationCommand({ _: ['app', 'build'] }), false);
   // `remove` writes a local tombstone and deletes a local file; no instance is
   // contacted, so a read-only profile can run it and it is not a mutation path.

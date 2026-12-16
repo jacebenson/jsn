@@ -47,6 +47,9 @@ import {
 import { buildAppUpdateSet, shippedAppVersion } from '../app-build-update-set.js';
 import { buildPackageZip, packagedDeletes, packageFileName } from '../app-build-package.js';
 import { deployAppPackage } from '../app-deploy.js';
+import {
+  parseUninstallTarget, resolveAppTarget, assertUninstallScope, uninstallApplication,
+} from '../app-uninstall.js';
 import { appVersionLine, appVersionWarning, checkInstalledAppVersion } from '../app-version.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
@@ -1193,6 +1196,74 @@ export function appCmd(wrap) {
               + `  tombstone  ${relativeTombstone}\n`
               + 'Nothing was sent to any instance. The next build carries action="DELETE" for this sys_id.',
 
+          });
+        }),
+      })
+      .command({
+        command: 'uninstall <application>',
+        describe: 'Uninstall a scoped application through ServiceNow\'s native Delete action (writes to the instance); --plan previews without writing',
+        builder: b => b
+          .positional('application', { type: 'string', describe: 'Exact application sys_id (32 hex) or exact scope value (x_...); display names and partial identifiers are refused' })
+          .option('plan', { type: 'boolean', describe: 'Read-only preview: resolve one exact application and report it. Writes nothing, so a read-only profile can run it' })
+          .option('yes', { type: 'boolean', describe: 'Confirm uninstalling this application on the selected target' })
+          .option('wait', { type: 'number', describe: 'Seconds to wait for the uninstall tracker before timing out (default 300)' })
+          .epilogue('Writes to the instance through the platform\'s native app Delete path: the same AppsAjaxProcessor\n'
+            + 'deleteApplication request the sys_app Delete action sends, with delete_all and delete_ide_source_files.\n'
+            + 'The application is resolved by exact sys_id or exact scope only — never by display name or a partial match.\n'
+            + 'The session\'s current application scope must be the target application: native deleteApplication refuses any other\n'
+            + 'selection. Select it first with jsn scopes set <scope>; after deletion select another scope again.\n'
+            + 'The worker drops the app\'s tables, removes its metadata and app identity rows, and uses the platform\'s\n'
+            + 'Deleted Application File records for removed app files. The request is sent once and its execution tracker\n'
+            + 'is polled to a terminal state; the command fails if sys_app, sys_scope or sys_package still reads present.\n'
+            + 'Uninstall is captured in the active update set as customer updates (including a sys_app DELETE): use a\n'
+            + 'disposable scratch update set rather than someone\'s in-progress work. --yes confirms the target and never\n'
+            + 'prompts. --plan resolves the exact target and makes no write or processor call.\n'
+            + 'Example: jsn app uninstall x_1234_my_app --plan'),
+        handler: wrap(async (argv, app) => {
+          // Validate the selector before any instance read: a display name or
+          // loose query can never be mistaken for an exact application.
+          const identifier = parseUninstallTarget(argv.application);
+          app.requireInstance();
+          const target = await resolveAppTarget(app.sdk, identifier);
+          if (argv.plan === true) {
+            app.ok({
+              ...target,
+              plan: true,
+              written_to_instance: false,
+              effect: 'Native deleteApplication would remove the application, its files and its tables, and capture the deletion in the active update set.',
+            }, {
+              summary: `Plan: would uninstall application "${target.name}" (scope ${target.scope}, sys_id ${target.sys_id}) on ${app.getEffectiveInstance()}\n`
+                + '  Native deleteApplication would remove the application, its files and its tables.\n'
+                + '  Nothing was written to the instance.',
+            });
+            return;
+          }
+          let waitMs;
+          if (argv.wait !== undefined) {
+            if (!Number.isFinite(argv.wait) || argv.wait <= 0) {
+              throw errUsageHint(`--wait must be a positive number of seconds, got "${argv.wait}".`, 'Example: --wait 600');
+            }
+            waitMs = Math.round(argv.wait * 1000);
+          }
+          const rerun = buildRerunCommand(argv, {
+            rerun: ['app', 'uninstall', identifier, '--yes'],
+          });
+          await assertUninstallScope(app.sdk, target);
+          const confirmed = await confirmWrite(argv, app,
+            `Uninstall application "${target.name}" (scope ${target.scope}, sys_id ${target.sys_id}) on ${app.getEffectiveInstance()}? `
+            + 'This permanently deletes the application, its files and its tables and is captured in the active update set.',
+            { rerun });
+          if (!confirmed) return;
+          const report = await uninstallApplication({
+            sdk: app.sdk,
+            app: target,
+            ...(waitMs !== undefined ? { timeoutMs: waitMs } : {}),
+          });
+          app.ok(report, {
+            summary: `Uninstalled application "${report.app}" (scope ${report.scope}, sys_id ${report.sys_id}) on ${app.getEffectiveInstance()}\n`
+              + `  tracker ${report.progress_id}: ${report.tracker.state}${report.tracker.message ? ` — ${report.tracker.message}` : ''}\n`
+              + `  readback: sys_app ${report.readback.sys_app}, sys_scope ${report.readback.sys_scope}, sys_package ${report.readback.sys_package}\n`
+              + '  The native delete left Deleted Application File records in sys_metadata_delete and captured the deletion in the active update set.',
           });
         }),
       })
