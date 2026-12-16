@@ -42,7 +42,7 @@ const recordXml = (row, table) => `<record_update><${table} action="INSERT_OR_UP
 // Live probe on dev506821: GlideRecord.getXML is undefined; the supported
 // global GlideRecordXMLSerializer.serialize(gr) returns the table element XML
 // without a record_update wrapper or action attribute.
-const serializerXml = (row, table) => `<?xml version="1.0" encoding="UTF-8"?><${table}>${Object.entries(row).map(([field, v]) => `<${field}>${esc(v ?? '')}</${field}>`).join('')}</${table}>`;
+const serializerXml = (row, table, extras = '') => `<?xml version="1.0" encoding="UTF-8"?><${table}>${Object.entries(row).map(([field, v]) => `<${field}>${esc(v ?? '')}</${field}>`).join('')}${extras}</${table}>`;
 
 function fixture({
   initial = record(),
@@ -57,6 +57,7 @@ function fixture({
   saveRecordNoop = false,
   capturedPayload = null,
   partialCaptureOnImport = true,
+  serializerExtras = '',
 } = {}) {
   const store = {
     [TABLE]: initial ? [{ ...initial }] : [],
@@ -129,7 +130,7 @@ function fixture({
     }
     class GlideRecordXMLSerializer {
       serialize(gr) {
-        return gr._row ? serializerXml(gr._row, gr.table) : '';
+        return gr._row ? serializerXml(gr._row, gr.table, serializerExtras) : '';
       }
     }
     class GlideUpdateManager2 {
@@ -393,5 +394,58 @@ describe('metadata write recaptures the complete record on the platform', () => 
       field: ['help_text=Updated help'],
     }), /capture does not match the live record snapshot/i);
     assert.equal(fake.app.outputCalls.length, 0);
+  });
+
+  it('ignores only exact empty serializer delete_multiple directives absent from the stored capture', async () => {
+    const directives = `<sys_translated_text action="delete_multiple" query="documentkey=${ITEM}"/><fx_price action="delete_multiple" query="id=${ITEM}"/>`;
+    const fake = fixture({
+      initial: record({ sys_translated_text: 'real translation text' }),
+      serializerExtras: directives,
+    });
+    await run(fake, 'update', {
+      table: TABLE, 'sys-id': ITEM, 'write-mode': 'metadata', yes: true,
+      field: ['help_text=Updated help'],
+    });
+    const updates = fake.store.sys_update_xml.filter(row => row.update_set === SET && row.name === `${TABLE}_${ITEM}`);
+    assert.equal(updates.length, 1);
+    assert.match(updates[0].payload, /<help_text>Updated help<\/help_text>/);
+    assert.match(updates[0].payload, /<sys_translated_text>real translation text<\/sys_translated_text>/);
+  });
+
+  it('still compares nonempty same-name fields and rejects malformed or nested serializer directives', async () => {
+    const stale = recordXml(record({ help_text: 'Updated help', sys_translated_text: 'old translation text' }), TABLE);
+    const nonempty = fixture({
+      initial: record({ help_text: 'Old help', sys_translated_text: 'live translation text' }),
+      serializerExtras: `<sys_translated_text action="delete_multiple" query="documentkey=${ITEM}"/><fx_price action="delete_multiple" query="id=${ITEM}"/>`,
+      partialCaptureOnImport: false,
+      saveRecordNoop: true,
+      initialUpdates: [{
+        sys_id: 'c'.repeat(32), name: `${TABLE}_${ITEM}`, update_set: SET,
+        sys_mod_count: '2', sys_updated_on: '2026-01-01 00:00:00', payload: stale,
+      }],
+    });
+    await assert.rejects(run(nonempty, 'update', {
+      table: TABLE, 'sys-id': ITEM, 'write-mode': 'metadata', yes: true,
+      field: ['help_text=Updated help'],
+    }), /capture does not match the live record snapshot/i);
+
+    for (const [label, extras] of [
+      ['real same-name value absent from capture', '<fx_price>0</fx_price>'],
+      ['nonempty delete_multiple directive', `<fx_price action="delete_multiple" query="id=${ITEM}">0</fx_price>`],
+      ['missing query', '<fx_price action="delete_multiple"/>'],
+      ['wrong record query', `<fx_price action="delete_multiple" query="id=${'b'.repeat(32)}"/>`],
+      ['extra attribute', `<fx_price action="delete_multiple" query="id=${ITEM}" extra="x"/>`],
+      ['nested directive', `<fx_price action="delete_multiple" query="id=${ITEM}"><amount>0</amount></fx_price>`],
+    ]) {
+      const fake = fixture({ serializerExtras: extras });
+      await assert.rejects(run(fake, 'update', {
+        table: TABLE, 'sys-id': ITEM, 'write-mode': 'metadata', yes: true,
+        field: ['help_text=Updated help'],
+      }), error => {
+        assert.match(error.message, /capture.*partial|could not be completed/i, label);
+        return true;
+      });
+      assert.equal(fake.app.outputCalls.length, 0, label);
+    }
   });
 });

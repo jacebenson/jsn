@@ -83,12 +83,22 @@ function captureScript({ table, sysId, set }) {
 })();`;
 }
 
+// Live GlideRecordXMLSerializer output can carry empty synthetic
+// action="delete_multiple" directives for related rows. Only these exact
+// shapes are structural metadata, not record fields; retain element attributes
+// so a real field or a malformed/nested directive cannot be mistaken for one.
+const SYNTHETIC_DIRECTIVE_QUERIES = new Map([
+  ['fx_price', sysId => `id=${sysId}`],
+  ['sys_translated_text', sysId => `documentkey=${sysId}`],
+]);
+
 /**
  * Parse captured update XML or a serializer snapshot strictly. The update
  * payload needs one record_update root and one top-level table record with
  * action="INSERT_OR_UPDATE"; the GlideRecordXMLSerializer snapshot is the table
- * element itself. Both reject DOCTYPE, nested XML, duplicate fields and a wrong
- * sys_id, and allow only flat scalar fields.
+ * element itself. Both reject DOCTYPE, duplicate fields and a wrong sys_id,
+ * allow only flat scalar fields, and a snapshot excludes only exact empty
+ * delete_multiple directives absent from the stored capture.
  */
 function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   const parser = new SaxesParser();
@@ -97,7 +107,27 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   let record = null;
   let landed = null;
   let field = null;
+  let snapshotField = null;
+  const syntheticSeen = new Set();
   const fail = message => { throw new Error(message); };
+  const closeSnapshotField = () => {
+    const { name, attributes, value } = snapshotField;
+    const expectedQuery = SYNTHETIC_DIRECTIVE_QUERIES.get(name);
+    const attrNames = Object.keys(attributes);
+    const hasDirectiveAttribute = attrNames.includes('action') || attrNames.includes('query');
+    if (expectedQuery && (hasDirectiveAttribute || attributes.action === 'delete_multiple')) {
+      const exact = attrNames.length === 2
+        && attributes.action === 'delete_multiple'
+        && attributes.query === expectedQuery(sysId);
+      if (!exact) fail(`captured serializer synthetic directive "${name}" is malformed`);
+      if (value !== '') fail(`captured serializer synthetic directive "${name}" is not empty`);
+      if (syntheticSeen.has(name)) fail(`captured serializer repeats synthetic directive "${name}"`);
+      syntheticSeen.add(name);
+      return;
+    }
+    if (Object.hasOwn(record.fields, name)) fail(`captured serializer snapshot repeats field "${name}"`);
+    record.fields[name] = value;
+  };
   parser.on('doctype', () => fail('DOCTYPE is not allowed in captured record XML'));
   parser.on('opentag', tag => {
     depth++;
@@ -110,9 +140,7 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
     } else if (snapshot) {
       if (depth === 2) {
         if (!record) fail('captured serializer snapshot has a field outside its record');
-        field = tag.name;
-        if (Object.hasOwn(record.fields, field)) fail(`captured serializer snapshot repeats field "${field}"`);
-        record.fields[field] = '';
+        snapshotField = { name: tag.name, attributes: { ...tag.attributes }, value: '' };
       } else {
         fail('captured serializer snapshot nests XML inside a record field');
       }
@@ -137,8 +165,10 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
       if (value.trim()) fail('captured record XML has text outside its root');
     } else if (!snapshot && depth === 2) {
       if (value.trim()) fail('captured record XML has unexpected text outside its fields');
-    } else if ((!snapshot && depth === 3) || (snapshot && depth === 2)) {
+    } else if (!snapshot && depth === 3) {
       if (field) record.fields[field] += value;
+    } else if (snapshot && depth === 2) {
+      if (snapshotField) snapshotField.value += value;
     } else if (snapshot && depth === 1) {
       if (value.trim()) fail('captured serializer snapshot has unexpected text outside its fields');
     }
@@ -147,7 +177,7 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   parser.on('cdata', text);
   parser.on('closetag', () => {
     if (snapshot) {
-      if (depth === 2) field = null;
+      if (depth === 2) { closeSnapshotField(); snapshotField = null; }
       if (depth === 1) { landed = record; record = null; }
     } else {
       if (depth === 3) field = null;
@@ -162,7 +192,7 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   if (typeof landed.fields.sys_id !== 'string' || landed.fields.sys_id !== sysId) {
     fail(`captured record XML sys_id is "${landed.fields.sys_id ?? '(none)'}", not ${sysId}`);
   }
-  return { table, sysId, fields: landed.fields };
+  return { table, sysId, fields: landed.fields, synthetic: [...syntheticSeen] };
 }
 
 export function parseCapturedRecord(xml, { table, sysId }) {
