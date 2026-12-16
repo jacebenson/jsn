@@ -44,10 +44,14 @@ Ubuntu/macOS/Windows CLI gate in `.github/workflows/cli.yml` or the required
 - **Tooling (workflow-only, not distributed):** `.github/scripts/native-smoke.mjs`,
   `.github/tests/native-smoke.test.js`, and
   `.github/workflows/native-smoke-experiment.yml`.
-- **How it runs:** label a PR `native-smoke-experiment` or dispatch the workflow
-  against a PR ref. The workflow is read-only (`contents: read`, no secrets) and
-  reuses the current `ubuntu`, `macos` (self-hosted `local-macos`) and `windows`
-  (self-hosted `local-windows`) matrix labels and runner selection.
+- **How it runs:** label a same-repository PR `native-smoke-experiment`. The
+  workflow is read-only (`contents: read`, no secrets), runs only for
+  same-repository PR heads (never fork PRs even when labeled), and reuses the
+  current `ubuntu`, `macos` (self-hosted `local-macos`) and `windows`
+  (self-hosted `local-windows`) matrix labels and runner selection. It does not
+  modify shared runner settings such as Windows Defender exclusions. A
+  `workflow_dispatch` cannot exercise this definition before it is merged to
+  main, so label opt-in is the experiment trigger.
 - **What it measures:** `npm pack` the current `cli/`, install the tarball into an
   isolated task directory whose HOME/config/cache/data paths contain spaces and
   Unicode, invoke the installed `bin/jsn.js`, create/switch/remove two fixture
@@ -80,4 +84,7 @@ Ubuntu/macOS/Windows CLI gate in `.github/workflows/cli.yml` or the required
   `.github/workflows/native-smoke-experiment.yml`,
   `.github/scripts/native-smoke.mjs`,
   `.github/tests/native-smoke.test.js`, and this section. Existing required CI
-  gates are untouched by the experiment.
+  gates are untouched by the experiment. Measured baseline timings and the
+  existing live workflow map are recorded in
+  `site/docs/maintainers/testing.md`; they do not complete issue #1126 or
+  approve a live approval workflow.

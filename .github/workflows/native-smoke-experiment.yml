@@ -1,11 +1,14 @@
 name: "Experiment: Native Packed Artifact Smoke (#1126)"
 
 # Additive, opt-in pilot. Existing required CI checks in ci.yml stay unchanged.
-# A maintainer can label a PR `native-smoke-experiment`, or dispatch this
-# workflow against a PR ref, to collect comparable per-OS packed-artifact timings
-# and outcomes without merging or touching a live ServiceNow instance.
+# A maintainer can label a same-repository PR `native-smoke-experiment` to
+# collect comparable per-OS packed-artifact timings and outcomes without
+# merging or touching a live ServiceNow instance.
+#
+# Trust gate: self-hosted macOS/Windows runners only run same-repository PR
+# heads. A label never authorizes fork code on persistent runners. This pilot
+# also does not modify shared runner settings (e.g. Windows Defender).
 on:
-  workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
 
@@ -22,7 +25,7 @@ env:
 jobs:
   native-smoke:
     name: Native packed artifact smoke (${{ matrix.label }})
-    if: github.repository == 'jacebenson/jsn' && (github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'native-smoke-experiment'))
+    if: github.repository == 'jacebenson/jsn' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false && contains(github.event.pull_request.labels.*.name, 'native-smoke-experiment')
     strategy:
       fail-fast: false
       matrix:
@@ -39,15 +42,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Exclude ephemeral workspace and temp from Windows Defender scanning
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
-          } catch {
-            Write-Host "Skipping Defender exclusion: $($_.Exception.Message)"
-          }
       - uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'

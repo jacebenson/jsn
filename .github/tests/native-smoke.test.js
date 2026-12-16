@@ -89,19 +89,29 @@ function validUpdateSetXml({ script = FIXTURE.script, includeScript = true } = {
     + `</unload>\n`;
 }
 
-test('native smoke workflow is additive, opt-in, and reuses the existing OS matrix/runners', () => {
+test('native smoke workflow is additive, label opt-in, same-repo-head only, and reuses the existing OS matrix/runners', () => {
   const smoke = workflow('native-smoke-experiment.yml');
   const cli = workflow('cli.yml');
   const ci = workflow('ci.yml');
   const triggers = document => document.on ?? document[true] ?? {};
 
   assert.equal(smoke.permissions.contents, 'read');
-  assert.ok(Object.hasOwn(triggers(smoke), 'workflow_dispatch'), 'the experiment is manually dispatchable on a PR ref');
-  assert.ok(Object.hasOwn(triggers(smoke), 'pull_request'), 'the experiment can also be opted into on a PR');
+  assert.equal(Object.hasOwn(triggers(smoke), 'pull_request'), true, 'PR label opt-in is the trigger');
+  assert.equal(Object.hasOwn(triggers(smoke), 'workflow_dispatch'), false,
+    'workflow_dispatch cannot run this experiment before the definition is merged to main');
+  assert.equal(Object.hasOwn(triggers(smoke), 'pull_request_target'), false,
+    'pull_request_target must not expose repository secrets/refs to fork heads');
+  assert.ok(triggers(smoke).pull_request.types.includes('labeled'), 'adding the label starts the opt-in run');
   const job = smoke.jobs['native-smoke'];
   assert.ok(job, 'the experiment has its own job');
-  assert.match(String(job.if), /contains\(github\.event\.pull_request\.labels\.\*\.name, 'native-smoke-experiment'\)/);
-  assert.match(String(job.if), /github\.event_name == 'workflow_dispatch'/);
+  const condition = String(job.if);
+  assert.match(condition, /github\.repository == 'jacebenson\/jsn'/);
+  assert.match(condition, /github\.event_name == 'pull_request'/);
+  assert.match(condition, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/,
+    'self-hosted execution only permits PR heads from the same repository');
+  assert.match(condition, /github\.event\.pull_request\.head\.repo\.fork == false/,
+    'fork PR heads must never run even when labeled');
+  assert.match(condition, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'native-smoke-experiment'\)/);
   assert.equal(smoke.jobs.required, undefined);
   assert.equal(job['timeout-minutes'] <= 30, true, 'the pilot is bounded');
 
@@ -114,6 +124,8 @@ test('native smoke workflow is additive, opt-in, and reuses the existing OS matr
   const raw = fs.readFileSync(new URL('../workflows/native-smoke-experiment.yml', import.meta.url), 'utf8');
   assert.doesNotMatch(raw, /secrets:\s*(inherit|\$)/, 'the experiment uses no secrets');
   assert.doesNotMatch(raw, /permissions:\s*write|contents:\s*write/, 'the experiment is read-only');
+  assert.doesNotMatch(raw, /Add-MpPreference|MpPreference|Defender exclusion/i,
+    'the pilot must not modify shared persistent Windows Defender runner settings');
   const runs = job.steps.map(step => step.run || '').join('\n');
   assert.match(runs, /native-smoke\.mjs/);
   assert.match(runs, /npm --prefix cli ci --ignore-scripts/);
@@ -126,11 +138,44 @@ test('native smoke workflow is additive, opt-in, and reuses the existing OS matr
 
   // Existing full OS required gates stay in place and are not replaced by the pilot.
   assert.deepEqual(cli.jobs.cli.strategy.matrix.include.map(({ label }) => label), ['ubuntu', 'macos', 'windows']);
+  assert.match(fs.readFileSync(new URL('../workflows/cli.yml', import.meta.url), 'utf8'), /Add-MpPreference/,
+    'the existing full CLI workflow is unchanged by this experiment');
   assert.ok(ci.jobs.workflows.steps.some(step => step.run === 'npm run test:workflows'));
   assert.ok(ci.jobs.test.needs.includes('cli'));
   assert.ok(ci.jobs.test.needs.includes('workflows'));
   assert.equal(Object.hasOwn(ci.jobs, 'native-smoke'), false, 'the pilot is not wired into required CI gates');
   assert.equal(String(fs.readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8')).includes('native-smoke'), false);
+});
+
+test('maintainer testing docs record the measured baseline, live workflow map and explicit gaps', () => {
+  const doc = fs.readFileSync(new URL('../../site/docs/maintainers/testing.md', import.meta.url), 'utf8');
+  for (const needle of [
+    '1e50125f70248e05ef92047247341b651d038aaa',
+    '49722009743',
+    '49716113205',
+    '49493672048',
+    '49359575120',
+    '49720776394',
+    '49720150447',
+    '49719369338',
+    '65c4f3c8a66ea37b3bd3ecca87957bec30eb3fba',
+    '63 jobs',
+    '55 success',
+    '8 skipped',
+    '210s',
+    '87s',
+    '254s',
+    '82.0 min',
+    'acceptance.yml',
+    'acceptance-target.yml',
+    'requester-catalog',
+    'requester-approvals',
+  ]) {
+    assert.ok(doc.includes(needle), `testing docs missing baseline/map evidence: ${needle}`);
+  }
+  assert.match(doc, /does not complete issue #1126/i);
+  assert.match(doc, /does not (establish|approve|claim).*live approval/i);
+  assert.match(doc, /same-repository PR head|same-repository PR heads/i);
 });
 
 test('packed artifact validation rejects missing entries, tooling leaks and unsafe paths', () => {
