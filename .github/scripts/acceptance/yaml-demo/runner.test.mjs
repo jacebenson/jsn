@@ -308,7 +308,7 @@ test('a profile step refuses without an actors file before any CLI call', t => {
   assert.equal(existsSync(log), false);
 });
 
-test('actors file and config dir must stay private', t => {
+test('actors file and config dir must stay private', { skip: process.platform === 'win32' }, t => {
   const { dir, scenario, log } = fixture(t, [
     'run: { prefix: runner-actor-perms }',
     'steps:',
