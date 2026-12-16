@@ -13,6 +13,9 @@ const ROLE = /^[A-Za-z][A-Za-z0-9_.]{0,99}$/;
 const OPERATIONS = ['create', 'read', 'write', 'delete'];
 const ROLE_HINT = 'jsn tables create --role <name> has the platform make create, read, write and delete ACLs for a role, as the New Table form does.';
 const RESERVED = ['element', 'internal_type', 'column_label'];
+// sys_glide_object lists these aliases, but the platform stores sys_dictionary.internal_type
+// under the canonical name, so sending the alias reads back as a mismatch.
+const TYPE_ALIASES = { date: 'glide_date', datetime: 'glide_date_time' };
 const COLUMNS_HINT = 'Example: --data \'{"name":"u_demo","columns":[{"name":"u_owner","type":"reference","label":"Owner","reference":"sys_user"}]}\'';
 const raw = value => value && typeof value === 'object' ? value.value ?? '' : value ?? '';
 const scalar = value => ['string', 'number', 'boolean'].includes(typeof value);
@@ -62,6 +65,7 @@ export function planTableCreate(payload, { column = [], extends: parent, role } 
   for (const item of planned) {
     checkName(item.name, 'Column name');
     if (!/^[a-z0-9_]+$/.test(item.type)) throw errUsage(`Column ${item.name}: type "${item.type}" is not a type name.`);
+    item.type = TYPE_ALIASES[item.type] || item.type;
     if (typeof item.label !== 'string' || !item.label.trim()) throw errUsage(`Column ${item.name}: label must be text.`);
     if (seen.has(item.name)) throw errUsage(`Column ${item.name} is given twice.`);
     seen.add(item.name);
