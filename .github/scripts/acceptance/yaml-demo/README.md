@@ -52,25 +52,29 @@ node .github/scripts/acceptance/yaml-demo/catalog-actors.mjs \
 ```
 
 The helper exports `withCatalogActors(options, callback)` and
-`runCatalogScenario(options)` for later unattended orchestration. A direct
-`run.mjs` invocation with actor steps needs `--actors-file PRIVATE_JSON`; without
-it the runner refuses before any CLI call. The catalog scenario now requires
-that actors file, so `run-all.mjs` needs the helper wiring follow-up before its
-unattended catalog run can pass.
+`runCatalogScenario(options)`. `run-all.mjs` uses `withCatalogActors` for
+`catalog-approval-lifecycle`, passing the private temporary actors file and
+cleaning the actor users, role links, profiles and temp files afterward. A
+direct `run.mjs` invocation with actor steps needs `--actors-file PRIVATE_JSON`;
+without it the runner refuses before any CLI call.
 
-It verifies runtime preflight, snapshots the original context, creates and
-selects ONE owned in-progress capture update set, runs the independent
+`run-all.mjs` verifies runtime preflight, snapshots the original context, creates
+and selects ONE owned in-progress capture update set, runs the independent
 `5-import-transform-dedup`, `group-lifecycle`, `change-authorization-lifecycle`,
 `inbound-rest-automation`, `inbound-email-reply-notification`,
 `6-flow-author-revision` and `7-incident-routing-sla` scenarios concurrently,
-then serializes `catalog-approval-lifecycle` and `9-update-set-promotion` (suite
-9 last). It restores the original scope/update set before deleting only the
-owned capture rows and owned update set, verifies the original context and
-owned-set absence, and exits nonzero on any scenario failure, read failure or
-cleanup failure. It runs read-only prerequisite checks for suites 8 and 10 and
-reports them `BLOCKED` with exact reasons rather than running or faking passes.
-Each child report, `aggregate.json` and `aggregate.md` are written under `--out`
-(including the suite 9 export XML moved there).
+then serializes `11-knowledge-attachment-search`, `catalog-approval-lifecycle`
+(with actor provisioning) and `9-update-set-promotion` (suite 9 last). It
+serializes ServiceNow session-picker reads and context-guarded steps across the
+concurrent processes with a lock under `--out`, because concurrent picker reads
+for one authenticated profile are not reliable. It restores the original
+scope/update set before deleting only the owned capture rows and owned update
+set, verifies the original context, owned-set absence and actor cleanup, and
+exits nonzero on any scenario failure, read failure or cleanup failure. It runs
+read-only prerequisite checks for suites 8 and 10 and reports them `BLOCKED` with
+exact reasons rather than running or faking passes. Each child report,
+`aggregate.json` and `aggregate.md` are written under `--out` (including the
+suite 9 export XML moved there).
 
 `--validate` is offline: it parses the scenario and assets without a profile,
 credentials, or CLI call. Live runs require `--profile NAME` and
@@ -255,12 +259,12 @@ live pass or proof their provider assumptions are correct.
 
 - `group-lifecycle/`: shared setup creates one owned group, two named cases
   update its description and read back by exact id, and cleanup deletes that id
-  once plus verifies absence and unchanged context. Live-passed on `dev506821`
-  through run-all (14 CLI calls).
+  once plus verifies absence and unchanged context. Live-passed through run-all.
 - `catalog-approval-lifecycle/`: real Basic-auth requester → order →
   platform-generated approval → approver approve → fulfiller task completion →
   flow edit/export, with owned capture context and expected-denial checks.
-  Live-passed directly via `catalog-actors.mjs` on `dev366743`; no direct
+  Live-passed directly via `catalog-actors.mjs` on `dev366743` and through
+  `run-all.mjs` actor provisioning on `dev506821`; no direct
   `sysapproval_approver` insert and no actor impersonation. Persisted RITM and
   request header remain Open state `1` after task completion (recorded gap, not
   admin-faked closed).
@@ -297,15 +301,23 @@ live pass or proof their provider assumptions are correct.
 - `7-incident-routing-sla/`: live-passed on `dev506821`; routing group, incident
   priority/assignment, SLA task reads, SLA `why`, resolve, and read-only
   `slas repair` preview with unchanged task SLA rows.
+- `11-knowledge-attachment-search/`: live-passed owned `kb_knowledge` article
+  create/readback, deterministic 78-byte attachment upload/list/download with
+  sha256 and byte count proof, simple GraphQL `GlideRecord_Query` readback,
+  configured codesearch availability smoke, exact attachment/article/summary
+  cleanup and unchanged context. Knowledge API `search`/`show` are documented as
+  blocked on `dev366743` because `sn_km_api` is absent; no table-read fallback is
+  substituted for that proof.
 - `10-mid-ecc-discovery-ire/`: blocked; read-only MID/ECC gate requires an
   Up+validated MID Server and a controlled host, neither present.
 
-All runnable local paths passed the unattended run-all on `dev506821`; suites 8
-and 10 remain explicitly blocked with their read-only prerequisite checks
-recorded in the aggregate report. The catalog scenario is live-verified
-directly through `catalog-actors.mjs` on `dev366743`; the runner remains
-data-only and `run-all.mjs` is a separate scheduler that only spawns it and
-cleans up the one owned update set.
+All runnable local paths passed the unattended run-all on `dev506821` (10 PASS,
+0 FAIL, suites 8 and 10 explicitly BLOCKED with confirmed prerequisite checks).
+The last full local run recorded 12 paths, 269 scenario CLI calls plus private
+actor provisioning, runner-only aggregate duration 559,280 ms, actor cleanup
+`ok: true`, zero capture rows remaining, owned set absent and original context
+restored. The runner remains data-only and `run-all.mjs` is a separate scheduler
+that only spawns it and cleans up the one owned update set.
 
 ## Coverage map and removal boundary
 

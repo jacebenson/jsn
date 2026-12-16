@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { runPreflight } from './preflight.mjs';
+import { withCatalogActors } from './catalog-actors.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, '../../../..');
 const cli = process.env.JSN_YAML_DEMO_CLI || join(root, 'cli/bin/jsn.js');
@@ -37,10 +38,10 @@ const sameContext = (a, o) => Boolean(a && o) && a.scope === o.scope && a.scope_
   && a.session?.update_set_sys_id === o.session.update_set_sys_id && a.session?.scope_sys_id === o.session.scope_sys_id;
 const parallel = ['5-import-transform-dedup', 'group-lifecycle', 'change-authorization-lifecycle', 'inbound-rest-automation', 'inbound-email-reply-notification', '6-flow-author-revision', '7-incident-routing-sla'];
 const serial = ['11-knowledge-attachment-search', 'catalog-approval-lifecycle', '9-update-set-promotion'];
-function runScenario(test) {
+function runScenario(test, extraArgs = []) {
   return new Promise(done => {
     const started = process.hrtime.bigint();
-    const child = spawn(process.execPath, [join(here, 'run.mjs'), join(here, test, 'scenario.yaml'), '--profile', flags.profile, '--expect-instance', flags['expect-instance'], ...(flags['expect-user'] ? ['--expect-user', flags['expect-user']] : []), ...(flags.requireAdmin ? ['--require-admin'] : [])], { cwd: root, env: { ...env, JSN_YAML_CONTEXT_LOCK: join(outDir, 'context.lock') } });
+    const child = spawn(process.execPath, [join(here, 'run.mjs'), join(here, test, 'scenario.yaml'), '--profile', flags.profile, '--expect-instance', flags['expect-instance'], ...(flags['expect-user'] ? ['--expect-user', flags['expect-user']] : []), ...(flags.requireAdmin ? ['--require-admin'] : []), ...extraArgs], { cwd: root, env: { ...env, JSN_YAML_CONTEXT_LOCK: join(outDir, 'context.lock') } });
     let stdout = '', stderr = ''; child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
     child.on('close', exit => {
       let report = null; try { report = JSON.parse(stdout || ''); } catch { /* failure recorded below */ }
@@ -78,8 +79,26 @@ try {
   aggregate.owned_update_set = owned;
   const selected = need('verify owned update set selected', ['scopes', 'current']).body.data;
   if (selected.scope_sys_id !== original.scope_sys_id || selected.update_set?.sys_id !== owned.sys_id || selected.session?.update_set_sys_id !== owned.sys_id || selected.update_set?.state !== 'in progress') throw new Error(`owned update set is not the selected in-progress context: ${JSON.stringify(selected)}`);
-  aggregate.results.push(...await Promise.all(parallel.map(runScenario)));
-  for (const test of serial) aggregate.results.push(await runScenario(test));
+  aggregate.results.push(...await Promise.all(parallel.map(test => runScenario(test))));
+  for (const test of serial) {
+    if (test === 'catalog-approval-lifecycle') {
+      let actorContext = null, actorResult = null, actorError = null;
+      try {
+        await withCatalogActors({
+          cli, profile: flags.profile, expectInstance: flags['expect-instance'],
+          expectUser: flags['expect-user'], requireAdmin: flags.requireAdmin === true,
+        }, async ctx => {
+          actorContext = ctx;
+          actorResult = await runScenario(test, ['--actors-file', ctx.actorsFile]);
+          return actorResult;
+        });
+      } catch (error) { actorError = error.message; }
+      if (!actorResult) actorResult = { test, status: 'FAIL', exit: null, wall_ms: null, runner_ms: null, cli_calls: null, report_path: null, error: actorError || 'catalog actor setup failed' };
+      else if (actorError && actorResult.status === 'PASS') { actorResult.status = 'FAIL'; actorResult.error = actorError; }
+      aggregate.actor_cleanup = actorContext?.cleanup || null;
+      aggregate.results.push(actorResult);
+    } else aggregate.results.push(await runScenario(test));
+  }
 } catch (error) { failure = error.message; }
 let finalContext = null, contextRestored = false, cleanupError = null, captureRowsRemaining = null, setAbsent = null;
 try {
