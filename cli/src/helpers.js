@@ -454,10 +454,17 @@ export function reportNotPersisted(mismatches, { action, strict, writeMode, tabl
   for (const mismatch of mismatches) {
     process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
   }
-  const repairable = mismatches.filter(mismatch => !isKnownReadOnlyField(table, mismatch.field));
+  const catalogScriptVariable = table === 'catalog_script_client' && mismatches.some(mismatch => mismatch.field === 'cat_variable');
+  const repairable = mismatches.filter(mismatch => !isKnownReadOnlyField(table, mismatch.field)
+    && !(catalogScriptVariable && mismatch.field === 'cat_variable'));
+  if (catalogScriptVariable) {
+    const repair = `jsn catalogscripts update ${quoteShellArg(sysId)} --variable <name|sys_id>`;
+    process.stderr.write(`⚠ ${table}: the Table API does not write cat_variable. ${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`}. `
+      + 'That dedicated command checks the variable belongs to the script\'s item or variable set, writes it through a background script, and exits 1 if the read-back differs.\n');
+  }
   if (repairable.length && writeMode === 'table' && !metadataModeRefused(app)) {
     const repair = `jsn records update --table ${table} --sys-id ${sysId} --write-mode metadata`;
-    const readOnlyNote = repairable.length < mismatches.length
+    const readOnlyNote = mismatches.some(mismatch => isKnownReadOnlyField(table, mismatch.field))
       ? ' The XML import does not change fields that are read-only by design.' : '';
     process.stderr.write(`⚠ ${table}: the Table API does not write ${repairable.length} of these field(s). `
       + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `

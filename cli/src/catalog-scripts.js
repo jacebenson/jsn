@@ -15,6 +15,8 @@ const TABLE = 'catalog_script_client';
 export const RESULT_MARKER = 'JSN_CATALOG_SCRIPT_RESULT:';
 const NOTHING = 'Nothing was written.';
 const UI_TYPES = { all: '10', desktop: '0', mobile: '1' };
+const VARIABLE_NAME = /^[A-Za-z0-9_]+$/;
+const SYS_ID = /^[0-9a-f]{32}$/i;
 const raw = value => value && typeof value === 'object' ? String(value.value ?? '') : String(value ?? '');
 const lines = value => value.replace(/\r\n/g, '\n');
 
@@ -23,29 +25,41 @@ export const catalogScriptFlags = {
   item: { field: 'cat_item', reference: 'sc_cat_item', type: 'string', describe: 'Catalog item (name or sys_id); sets Applies to: A Catalog Item' },
   'variable-set': { field: 'variable_set', reference: 'item_option_new_set', matchField: 'internal_name', type: 'string', describe: 'Variable set (internal name or sys_id); sets Applies to: A Variable Set' },
   type: { field: 'type', type: 'string', choices: ['onLoad', 'onChange', 'onSubmit'], describe: 'When the script runs' },
-  variable: { field: 'cat_variable', type: 'string', describe: 'onChange only: the variable name on the item (or its variable sets) or on the set; stored as IO:<sys_id>, written through a background script and read back' },
+  variable: { field: 'cat_variable', type: 'string', describe: 'onChange only: a variable name or 32-character sys_id on the item (or its attached variable sets) or on the set; stored as IO:<sys_id>. On create it implies --type onChange when --type is omitted; an incompatible type needs --type onChange. Written through a background script and read back' },
   'ui-type': { field: 'ui_type', type: 'string', choices: Object.keys(UI_TYPES), describe: 'UI type: all, desktop or mobile (stored 10, 0, 1)' },
 };
 
-export const catalogScriptHelp = '--variable writes through a background script, since the Table API drops cat_variable, then reads the row back and exits 1 if any field did not land.';
+export const catalogScriptHelp = '--variable takes a variable name or a literal 32-character sys_id and checks that it belongs to the script\'s item (or its attached variable sets) or variable set; ambiguity is refused. On create, --variable implies --type onChange when --type is omitted; an explicit incompatible type is refused. On update, the current type is preserved unless --type is supplied, so an incompatible script needs --type onChange. --variable writes through a background script, since the Table API drops cat_variable, then reads the row back and exits 1 if any field did not land.';
 
-async function resolveVariable(sdk, name, { item, set }, label) {
-  if (!/^[A-Za-z0-9_]+$/.test(name)) throw errUsage(`--variable takes a variable name (letters, digits, _). ${NOTHING}`);
+async function resolveVariable(sdk, reference, { item, set }, label) {
+  const bySysId = SYS_ID.test(reference);
+  if (!bySysId && !VARIABLE_NAME.test(reference)) throw errUsage(`--variable takes a variable name (letters, digits, _) or a 32-character sys_id. ${NOTHING}`);
   let sets = [];
   if (item) {
     const links = await sdk.listStrict('io_set_item', new URLSearchParams({ sysparm_query: `sc_cat_item=${item}`, sysparm_fields: 'variable_set', sysparm_limit: '100', sysparm_display_value: 'false' }));
     sets = links.map(link => raw(link.variable_set)).filter(Boolean);
   }
-  const query = item ? `name=${name}^cat_item=${item}${sets.length ? `^ORvariable_setIN${sets.join(',')}` : ''}` : `name=${name}^variable_set=${set}`;
-  const rows = (await sdk.listStrict('item_option_new', new URLSearchParams({ sysparm_query: query, sysparm_fields: 'sys_id,name,cat_item,variable_set', sysparm_limit: '3', sysparm_display_value: 'false' })))
-    .filter(row => raw(row.name) === name && (item ? raw(row.cat_item) === item || sets.includes(raw(row.variable_set)) : raw(row.variable_set) === set));
-  if (!rows.length) throw errUsage(`No variable named ${name} on ${label}${item ? ' or its variable sets' : ''}. ${NOTHING}`);
-  if (rows.length > 1) throw errUsage(`${rows.length} variables named ${name} on ${label}: ${rows.map(row => raw(row.sys_id)).join(', ')}. ${NOTHING}`);
+  const selector = bySysId ? `sys_id=${reference}` : `name=${reference}`;
+  const read = async query => sdk.listStrict('item_option_new', new URLSearchParams({ sysparm_query: query, sysparm_fields: 'sys_id,name,cat_item,variable_set', sysparm_limit: '3', sysparm_display_value: 'false' }));
+  const found = [];
+  if (item) {
+    found.push(...await read(`${selector}^cat_item=${item}`));
+    if (sets.length) found.push(...await read(`${selector}^variable_setIN${sets.join(',')}`));
+  } else {
+    found.push(...await read(`${selector}^variable_set=${set}`));
+  }
+  const rows = [...new Map(found
+    .filter(row => (bySysId ? raw(row.sys_id).toLowerCase() === reference.toLowerCase() : raw(row.name) === reference)
+      && (item ? raw(row.cat_item) === item || sets.includes(raw(row.variable_set)) : raw(row.variable_set) === set))
+    .map(row => [raw(row.sys_id), row])).values()];
+  const describes = bySysId ? `with sys_id ${reference}` : `named ${reference}`;
+  if (!rows.length) throw errUsage(`No variable ${describes} on ${label}${item ? ' or its variable sets' : ''}. ${NOTHING}`);
+  if (rows.length > 1) throw errUsage(`${rows.length} variables ${describes} on ${label}: ${rows.map(row => raw(row.sys_id)).join(', ')}. ${NOTHING}`);
   return `IO:${raw(rows[0].sys_id)}`;
 }
 
 // Turns the flag values into stored values. Reads only; throws before any write.
-async function prepare(argv, app, data, existing = {}) {
+async function prepare(argv, app, data, existing = {}, { creating = false } = {}) {
   if (argv.item !== undefined && argv['variable-set'] !== undefined) throw errUsage(`Give --item or --variable-set, not both. ${NOTHING}`);
   if (argv.item !== undefined) Object.assign(data, { applies_to: 'item', variable_set: '' });
   if (argv['variable-set'] !== undefined) Object.assign(data, { applies_to: 'set', cat_item: '' });
@@ -55,7 +69,11 @@ async function prepare(argv, app, data, existing = {}) {
   }
   if (argv['ui-type'] !== undefined) data.ui_type = UI_TYPES[argv['ui-type']];
   if (argv.variable !== undefined) {
-    const type = data.type ?? raw(existing.type);
+    let type = data.type ?? raw(existing.type);
+    if (creating && data.type === undefined) {
+      type = 'onChange';
+      data.type = type;
+    }
     if (type !== 'onChange') throw errUsage(`--variable is for onChange scripts; this one is ${type || 'without a type'}. Add --type onChange. ${NOTHING}`);
     const field = key => data[key] ?? raw(existing[key]);
     const target = field('applies_to') === 'set' ? { set: field('variable_set') } : { item: field('cat_item') };
@@ -108,7 +126,7 @@ function finish(app, record, verb, id, extra = {}) {
 }
 
 export async function createCatalogScript(argv, app, data) {
-  await prepare(argv, app, data);
+  await prepare(argv, app, data, {}, { creating: true });
   const record = 'cat_variable' in data ? await serverWrite(app, '', data) : await createRecord(app.sdk, { table: TABLE, data });
   const id = data.name || raw(record.sys_id);
   finish(app, record, 'Created', id, { breadcrumbs: [{ action: 'show', cmd: `jsn catalogscripts show ${quoteShellArg(id)}`, description: 'View the new catalog script' }] });
