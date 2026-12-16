@@ -366,14 +366,16 @@ steps:
         data.close_notes: "Completed by ${run.name}"
   - name: bounded poll for request header closed complete as admin
     poll: { attempts: 30, delay_ms: 2000 }
-    argv: [records, get, --table, sc_request, --sys-id, "${request_id}", --columns, "number,state", --display-values, raw]
+    argv: [records, get, --table, sc_request, --sys-id, "${request_id}", --columns, "number,state,close_notes", --display-values, raw]
     save:
       persisted_request_state: data.state
+      persisted_request_close_notes: data.close_notes
     expect:
       exit: 0
       json:
         data.number: "${request_number}"
         data.state: "3"
+        data.close_notes: "Completed by ${run.name}"
   - name: release published flow edit session before edit
     argv: [flows, unlock, "${flow_id}", --force]
     expect:
@@ -403,6 +405,10 @@ steps:
         data.manifest.actions.2.inputs.record: "{{Service Catalog_1.request_item}}"
         data.manifest.actions.2.inputs.table_name: sc_req_item
         data.manifest.actions.2.inputs.values: "state=3^close_notes=Completed by ${run.name}"
+        data.manifest.actions.3.type: Update Record
+        data.manifest.actions.3.inputs.record: "{{Service Catalog_1.request_item.request}}"
+        data.manifest.actions.3.inputs.table_name: sc_request
+        data.manifest.actions.3.inputs.values: "state=3^close_notes=Completed by ${run.name}"
 cleanup:
   - name: delete owned approval row
     argv: [records, delete, --table, sysapproval_approver, --sys-id, "${approval_id}", --force]

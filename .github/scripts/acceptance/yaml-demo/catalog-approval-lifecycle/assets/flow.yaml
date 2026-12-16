@@ -36,3 +36,14 @@ actions:
       values:
         state: "3"
         close_notes: "Completed by ${run.name}"
+  # Flow-engine RITM closure does not roll up to the request header on this
+  # instance (live observed request state stayed 1 after RITM reached 3), so
+  # close the owned request header explicitly with the same completion notes.
+  - order: 4
+    type: Update Record
+    inputs:
+      record: "{{Service Catalog_1.request_item.request}}"
+      table_name: sc_request
+      values:
+        state: "3"
+        close_notes: "Completed by ${run.name}"
