@@ -535,12 +535,12 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const list = await mock.run(['attachments', 'list', '--sys-id', ARTICLE_ID, '--table', 'kb_knowledge']);
   assert.equal(list.envelope.data.count, 1);
   assert.equal(list.envelope.data.attachments[0].file_name, `jsn-${RUN}.txt`);
-  assert.equal(list.envelope.data.attachments[0].size_bytes, '78');
+  assert.equal(list.envelope.data.attachments[0].size_bytes, String(attachmentBytes.length));
   assert.equal(list.envelope.data.attachments[0].hash, attachmentHash);
   const downloadPath = path.join(mock.directory, 'download.txt');
   const download = await mock.run(['attachments', 'download', ATTACHMENT_ID, '--out', downloadPath, '--overwrite']);
   assert.equal(download.exit, 0, download.stdout + download.stderr);
-  assert.equal(download.envelope.data.bytes, 78);
+  assert.equal(download.envelope.data.bytes, attachmentBytes.length);
   assert.deepEqual(fs.readFileSync(downloadPath), attachmentBytes);
 
   const graphql = await mock.run(['graphql', '--query', `query { GlideRecord_Query { kb_knowledge(queryConditions: "sys_id=${ARTICLE_ID}", pagination: {limit: 1, offset: 0}) { _results { sys_id { value } number { value } short_description { value } workflow_state { value } text { value } kb_knowledge_base { value } } } } }`, '--expect-scope', 'global', '--expect-update-set', 'Fixture Set', '--force']);
