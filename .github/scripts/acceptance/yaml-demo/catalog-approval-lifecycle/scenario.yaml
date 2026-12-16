@@ -346,28 +346,36 @@ steps:
         data.close_notes: "Completed by ${run.name}"
         data.assignment_group: "${fulfillment_group_id}"
         data.request_item: "${ritm_id}"
-  # The flow closes the task but has no terminal request-transition action.
-  # Save the exact persisted RITM/request states as evidence; never admin-write
-  # them to closed to fabricate a terminal transition.
-  - name: independently read persisted requested item state as admin
-    argv: [records, get, --table, sc_req_item, --sys-id, "${ritm_id}", --columns, "number,state,request,approval", --display-values, raw]
+  # Create Catalog Task waits for the task to close, then the flow's Update
+  # Record action closes the RITM (state 3 = Closed Complete). The request
+  # header rolls up from its RITMs; poll both as admin rather than writing them.
+  - name: bounded poll for requested item closed complete as admin
+    poll: { attempts: 30, delay_ms: 2000 }
+    argv: [records, get, --table, sc_req_item, --sys-id, "${ritm_id}", --columns, "number,state,request,approval,close_notes", --display-values, raw]
     save:
       persisted_ritm_state: data.state
       persisted_ritm_approval: data.approval
+      persisted_ritm_close_notes: data.close_notes
     expect:
       exit: 0
       json:
         data.number: "${ritm_number}"
         data.request: "${request_id}"
+        data.state: "3"
         data.approval: approved
-  - name: independently read persisted request header state as admin
-    argv: [records, get, --table, sc_request, --sys-id, "${request_id}", --columns, "number,state", --display-values, raw]
+        data.close_notes: "Completed by ${run.name}"
+  - name: bounded poll for request header closed complete as admin
+    poll: { attempts: 30, delay_ms: 2000 }
+    argv: [records, get, --table, sc_request, --sys-id, "${request_id}", --columns, "number,state,close_notes", --display-values, raw]
     save:
       persisted_request_state: data.state
+      persisted_request_close_notes: data.close_notes
     expect:
       exit: 0
       json:
         data.number: "${request_number}"
+        data.state: "3"
+        data.close_notes: "Completed by ${run.name}"
   - name: release published flow edit session before edit
     argv: [flows, unlock, "${flow_id}", --force]
     expect:
@@ -384,7 +392,7 @@ steps:
         data.flow.id: "${flow_id}"
         data.changes.0.input: approval_reason
         data.changes.0.after: "Updated by ${run.name}"
-  - name: export edited flow manifest and verify saved value plus fulfillment action
+  - name: export edited flow manifest and verify saved value plus fulfillment and close actions
     argv: [flows, export, "${flow_id}"]
     expect:
       exit: 0
@@ -393,6 +401,14 @@ steps:
         data.manifest.trigger.type: service_catalog
         data.manifest.actions.0.inputs.approval_reason: "Updated by ${run.name}"
         data.manifest.actions.1.type: Create Catalog Task
+        data.manifest.actions.2.type: Update Record
+        data.manifest.actions.2.inputs.record: "{{Service Catalog_1.request_item}}"
+        data.manifest.actions.2.inputs.table_name: sc_req_item
+        data.manifest.actions.2.inputs.values: "state=3^close_notes=Completed by ${run.name}"
+        data.manifest.actions.3.type: Update Record
+        data.manifest.actions.3.inputs.record: "{{Service Catalog_1.request_item.request}}"
+        data.manifest.actions.3.inputs.table_name: sc_request
+        data.manifest.actions.3.inputs.values: "state=3^close_notes=Completed by ${run.name}"
 cleanup:
   - name: delete owned approval row
     argv: [records, delete, --table, sysapproval_approver, --sys-id, "${approval_id}", --force]

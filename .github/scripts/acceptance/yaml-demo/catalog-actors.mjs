@@ -148,6 +148,21 @@ async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir })
       }
     }
     try {
+      // Granting a role can create inherited sys_user_has_role rows as well as
+      // the direct row. The platform removes inherited rows asynchronously
+      // after the direct grant is deleted, so cleanup and exact verification
+      // would race unless the owned actor's remaining rows are removed now.
+      const remaining = admin(['records', 'list', '--table', 'sys_user_has_role', '--query',
+        `user=${actor.sys_id}`, '--columns', 'sys_id', '--limit', '200'], `list ${actor.symbol} remaining role rows`);
+      const remainingCount = Number(remaining.count ?? 0);
+      if (remainingCount > 0) {
+        admin(['records', 'delete-many', '--table', 'sys_user_has_role', '--query',
+          `user=${actor.sys_id}`, '--expect-count', String(remainingCount), '--yes'], `delete ${actor.symbol} remaining role links`);
+      }
+    } catch (error) {
+      errors.push(error.message);
+    }
+    try {
       admin(['users', 'delete', actor.sys_id, '--force'], `delete ${actor.symbol} user`);
     } catch (error) {
       if (!/not_found|not found/i.test(error.message)) errors.push(error.message);
@@ -161,7 +176,7 @@ async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir })
     } catch (error) { errors.push(error.message); }
     try {
       const links = admin(['records', 'list', '--table', 'sys_user_has_role', '--query', `userIN${ids.join(',')}`,
-        '--columns', 'sys_id', '--limit', '10'], 'verify actor role links absent');
+        '--columns', 'sys_id', '--limit', '200'], 'verify actor role links absent');
       if (Number(links.count ?? 0) !== 0) errors.push(`actor role links remain: ${links.count}`);
     } catch (error) { errors.push(error.message); }
   }

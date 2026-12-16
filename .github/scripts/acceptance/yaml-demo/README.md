@@ -190,36 +190,60 @@ catalog item + variable + UI policy/action + client script, service-catalog flow
 with native `Ask For Approval` (approval group) followed by native
 `Create Catalog Task` (fulfillment group, `ah_table_name: sc_task`,
 `ah_requested_item`, `ah_short_description`, `ah_fields.assignment_group`,
-`ah_wait: "1"`), item flow link, publish, requester ordering, bounded poll for
-the platform-generated approval, approver show/approve, expected-denial checks
-that requester cannot approve and approver cannot complete the task (with admin
-readback unchanged), fulfiller task completion, persisted approval/task/RITM/
-request reads, flow edit/save readback via export, and exact-ID cleanup in
-dependency order.
+`ah_wait: "1"`), then native `Update Record` on the RITM (`table_name:
+sc_req_item`, `values: {state: "3", close_notes: "Completed by ..."}`) and on
+the request header (`record: {{Service Catalog_1.request_item.request}}`,
+`table_name: sc_request`, same state/close notes) so the waiting task action
+only closes both records after fulfillment returns; item flow link, publish,
+requester ordering, bounded poll for the platform-generated approval, approver
+show/approve, expected-denial checks that requester cannot approve and approver
+cannot complete the task (with admin readback unchanged), fulfiller task
+completion, bounded-poll persisted approval/task/RITM/request terminal reads,
+flow edit/save readback via export, and exact-ID cleanup in dependency order.
 
 - Live-passed on `dev366743` (exclusive writer) on 2026-12-16 with real Basic
-  profiles: 42 steps, 29 cleanup outcomes, 76 CLI calls, 91.4s runner duration
-  (total helper wall ~109s). Requester and approver held only
-  `snc_basic_auth_api_access`; fulfiller held
+  profiles: 42 steps, 29 cleanup outcomes, 77 CLI calls, 94.0s runner duration.
+  Requester and approver held only `snc_basic_auth_api_access`; fulfiller held
   `snc_basic_auth_api_access` + `sn_request_write`. The business role was
   proven necessary: with only the Basic role, fulfiller `records list sc_task`
   returned HTTP 403 "Insufficient rights to query records"; live `sc_task`
   read/write ACLs name `sn_request_write` (and broader itil/catalog roles).
   No actor received admin, requester received no approval role, and approver
   received no task-write role. All actor `--impersonate` usage was removed.
+  Actor cleanup removes the owned actor's remaining inherited
+  `sys_user_has_role` rows before deleting the user, so exact role-link
+  verification does not race ServiceNow's asynchronous inherited-role cleanup.
 - Live evidence: requester `approvals approve` returned HTTP 403 `forbidden`
   ("ACL Exception Update Failed due to security constraints"); approver
   `tasks update` returned HTTP 403 `forbidden`; admin readbacks confirmed the
   approval stayed `requested` and task stayed `state=1` with empty
   `close_notes` before the approver decision and fulfiller completion.
-- Product gap recorded, not faked: after fulfiller closed the task
-  (`state=3`, `close_notes` persisted, admin readback confirmed), persisted
-  `sc_req_item.state` stayed `"1"` (Open), `sc_req_item.approval` was
-  `approved`, and `sc_request.state` stayed `"1"` (Open). The flow has no
-  terminal request-transition action, so the scenario saves
-  `persisted_ritm_state`, `persisted_ritm_approval` and
-  `persisted_request_state` as exact evidence instead of admin-writing state
-  to closed.
+- Product gap root cause, live-verified fix: before the fix, after fulfiller
+  closed the task (`state=3`, `close_notes` persisted, admin readback
+  confirmed), persisted `sc_req_item.state` stayed `"1"` (Open),
+  `sc_req_item.approval` was `approved`, and `sc_request.state` stayed `"1"`
+  (Open). Closing `sc_task` only releases the `Create Catalog Task` wait; the
+  flow had no terminal transition action or stages, so no RITM/request state
+  change followed. The flow now adds native `Update Record` actions after the
+  waiting task action: one sets RITM `state=3` (Closed Complete) and
+  `close_notes`, and a second sets the request header `state=3` and close notes.
+  A first live run proved RITM reached `3` with persisted close notes while
+  `sc_request` stayed `1` (flow-engine RITM closure did not roll up to the
+  request header), so the request-header action is required. The next live run
+  passed with RITM `state=3`/approval `approved`, request `state=3`, both close
+  notes `Completed by <run>`, export assertions for actions 2 and 3, actor
+  cleanup and all 29 exact scenario cleanup steps passing. Provider inputs come
+  from saved live exports of ServiceNow flows (`record`, `table_name`, `values`)
+  and the `request_item.request` dot-walk. Separate stage concern: this custom
+  flow defines no flow stages, so RITM `Stage` is not reported; adding stages
+  needs live confirmation of `componentIndexes` semantics because stock-flow
+  exports contain index `0` while jsn `validateStages` currently requires
+  integers `>= 1`.
+- Flow action limits confirmed without writes: ServiceNow docs state catalog
+  state-closure rollups for execution plans only and show `Update Record` on
+  `sc_req_item` (`State=Closed Complete`, `close_notes`) as the workflow action
+  that closes the request; `Create Catalog Task` with Wait only pauses until the
+  task is no longer active. Closing `sc_task` alone is not an OOB RITM closure.
 - It creates a unique owned capture update set (`${run.name} set`) before any
   customization write, verifies it is current, uses that owned set in every
   `--expect-update-set` guard, restores the original update set before deleting
@@ -265,9 +289,10 @@ live pass or proof their provider assumptions are correct.
   flow edit/export, with owned capture context and expected-denial checks.
   Live-passed directly via `catalog-actors.mjs` on `dev366743` and through
   `run-all.mjs` actor provisioning on `dev506821`; no direct
-  `sysapproval_approver` insert and no actor impersonation. Persisted RITM and
-  request header remain Open state `1` after task completion (recorded gap, not
-  admin-faked closed).
+  `sysapproval_approver` insert and no actor impersonation. The terminal
+  `Update Record` actions close both RITM and request header to state `3` with
+  close notes; live-passed with exact actor and scenario cleanup/context
+  restoration.
 - `8-scoped-app-lifecycle/`: blocked; no uninstall/reset procedure and no fresh
   disposable scoped app fixture exists. Do not delete `sys_app` to fake cleanup.
 - `9-update-set-promotion/`: live-passed single-instance update-set
