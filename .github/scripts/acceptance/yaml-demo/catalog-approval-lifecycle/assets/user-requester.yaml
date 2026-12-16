@@ -1,4 +1,0 @@
-user_name: "requester.${run.name}"
-name: "Requester ${run.name}"
-email: "requester.${run.name}@example.invalid"
-active: true

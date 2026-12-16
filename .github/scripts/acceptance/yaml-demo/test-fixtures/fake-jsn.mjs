@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
-if (process.env.JSN_YAML_DEMO_TEST_LOG) appendFileSync(process.env.JSN_YAML_DEMO_TEST_LOG, JSON.stringify({ args }) + '\n');
+if (process.env.JSN_YAML_DEMO_TEST_LOG) appendFileSync(process.env.JSN_YAML_DEMO_TEST_LOG, JSON.stringify({ args, xdg_config_home: process.env.XDG_CONFIG_HOME || null, xdg_cache_home: process.env.XDG_CACHE_HOME || null }) + '\n');
 const profileAt = args.indexOf('--profile');
 const selectedProfile = profileAt >= 0 ? args[profileAt + 1] : '';
 const liveUser = process.env.JSN_YAML_DEMO_FAKE_USER || 'admin';
@@ -19,8 +19,16 @@ const profileRow = (name, instance) => ({
 });
 const reply = data => { process.stdout.write(JSON.stringify({ ok: true, data }) + '\n'); };
 
-if (isAuthStatus) {
+if (args.includes('deny')) {
+  process.stdout.write(JSON.stringify({ ok: false, error: 'denied by test fixture', code: 'forbidden', hint: '' }) + '\n');
+  process.exitCode = 1;
+} else if (args.includes('not-json')) {
+  process.stdout.write('this is not a JSON envelope\n');
+  process.exitCode = 1;
+} else if (isAuthStatus) {
   reply({ profiles: [profileRow('decoy', 'https://decoy.example.com'), profileRow('selected', 'https://dev.example.com')] });
+} else if (args.includes('actor-probe')) {
+  reply({ profile: selectedProfile, xdg_config_home: process.env.XDG_CONFIG_HOME || null });
 } else if (args.includes('users') && args.includes('roles')) {
   const missing = process.env.JSN_YAML_DEMO_FAKE_NO_ADMIN === '1';
   reply({ user: { user_name: liveUser }, role: { name: 'admin' }, table: 'sys_user_has_role',

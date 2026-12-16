@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const runner = join(here, 'run.mjs');
 const pollCli = join(here, 'test-fixtures', 'poll-jsn.mjs');
+const fakeCli = join(here, 'test-fixtures', 'fake-jsn.mjs');
 
 function fixture(t, scenarioText, assets = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'jsn-yaml-demo-runner-'));
@@ -18,7 +19,7 @@ function fixture(t, scenarioText, assets = {}) {
   for (const [name, body] of Object.entries(assets)) { mkdirSync(join(dir, name, '..'), { recursive: true }); writeFileSync(join(dir, name), body); }
   return { dir, scenario, log: join(dir, 'calls.jsonl'), count: join(dir, 'count') };
 }
-const live = (scenario, cli, extra = []) => [scenario, '--profile', 'selected', '--expect-instance', 'https://dev.example.com', '--expect-user', 'admin'];
+const live = (scenario, cli, extra = []) => [scenario, '--profile', 'selected', '--expect-instance', 'https://dev.example.com', '--expect-user', 'admin', ...extra];
 function run(args, env) {
   return spawnSync(process.execPath, [runner, ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, ...env } });
 }
@@ -98,7 +99,6 @@ test('poll stops at its attempt bound without claiming success', t => {
 });
 
 test('exact saved placeholders keep numeric and boolean types while literal strings stay strict', t => {
-  const fakeCli = join(here, 'test-fixtures', 'fake-jsn.mjs');
   const { scenario, log } = fixture(t, [
     'run: { prefix: runner-types }',
     'steps:',
@@ -146,7 +146,6 @@ test('literal string 2 still does not equal numeric 2', t => {
 });
 
 test('shared setup creates one fixture reused by two cases and cleanup deletes it once with timing and call counts', t => {
-  const fakeCli = join(here, 'test-fixtures', 'fake-jsn.mjs');
   const { dir, scenario, log } = fixture(t, [
     'run: { prefix: shared-case }',
     'setup:',
@@ -208,7 +207,6 @@ test('shared setup creates one fixture reused by two cases and cleanup deletes i
 });
 
 test('a failed case stops later cases while cleanup still removes the shared fixture once', t => {
-  const fakeCli = join(here, 'test-fixtures', 'fake-jsn.mjs');
   const { dir, scenario, log } = fixture(t, [
     'run: { prefix: shared-fail }',
     'setup:',
@@ -250,4 +248,148 @@ test('a failed case stops later cases while cleanup still removes the shared fix
   assert.equal(invoked.filter(args => args.includes('create')).length, 1);
   assert.equal(invoked.filter(args => args.includes('delete')).length, 1);
   assert.equal(report.outcomes.filter(outcome => outcome.kind === 'cleanup' && outcome.status === 'passed').length, 2);
+});
+
+
+test('actor steps use the mapped profile and isolated XDG config while default steps stay on the admin profile', t => {
+  const { dir, scenario, log } = fixture(t, [
+    'run: { prefix: runner-actors }',
+    'steps:',
+    '  - name: default step',
+    '    argv: [actor-probe]',
+    '    expect: { exit: 0, json: { data.profile: selected } }',
+    '  - name: actor step',
+    '    profile: requester',
+    '    argv: [actor-probe]',
+    '    expect: { exit: 0, json: { data.profile: basic-requester } }',
+    'cleanup: []',
+  ].join('\n'));
+  const configDir = join(dir, 'requester-xdg');
+  mkdirSync(configDir, { mode: 0o700 }); chmodSync(configDir, 0o700);
+  const actorsFile = join(dir, 'actors.json');
+  writeFileSync(actorsFile, JSON.stringify({ requester: { profile: 'basic-requester', config_dir: configDir } }), { mode: 0o600 });
+  chmodSync(actorsFile, 0o600);
+  const result = run(live(scenario, fakeCli, ['--actors-file', actorsFile]), {
+    JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: log,
+    JSN_YAML_DEMO_FAKE_USER: 'admin', XDG_CONFIG_HOME: '/tmp/default-xdg', XDG_CACHE_HOME: '/tmp/default-cache',
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.actors, ['requester']);
+  const entries = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const actorCall = entries.find(entry => entry.args.includes('actor-probe') && entry.args[entry.args.indexOf('--profile') + 1] === 'basic-requester');
+  assert.ok(actorCall);
+  assert.equal(actorCall.xdg_config_home, configDir);
+  assert.equal(actorCall.xdg_cache_home, join(configDir, 'cache'));
+  const defaultCall = entries.find(entry => entry.args.includes('actor-probe') && entry.args[entry.args.indexOf('--profile') + 1] === 'selected');
+  assert.ok(defaultCall);
+  assert.equal(defaultCall.xdg_config_home, '/tmp/default-xdg');
+  const step = report.outcomes.find(outcome => outcome.name === 'actor step');
+  assert.equal(step.actor, 'requester');
+  assert.equal(step.argv[1], 'basic-requester');
+});
+
+test('a profile step refuses without an actors file before any CLI call', t => {
+  const { scenario, log } = fixture(t, [
+    'run: { prefix: runner-actor-missing-file }',
+    'steps:',
+    '  - name: actor step',
+    '    profile: requester',
+    '    argv: [actor-probe]',
+    '    expect: { exit: 0 }',
+    'cleanup: []',
+  ].join('\n'));
+  const result = run(live(scenario, fakeCli), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: log });
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  assert.match(report.error, /--actors-file is required/);
+  assert.equal(existsSync(log), false);
+});
+
+test('actors file and config dir must stay private', t => {
+  const { dir, scenario, log } = fixture(t, [
+    'run: { prefix: runner-actor-perms }',
+    'steps:',
+    '  - name: actor step',
+    '    profile: requester',
+    '    argv: [actor-probe]',
+    '    expect: { exit: 0 }',
+    'cleanup: []',
+  ].join('\n'));
+  const configDir = join(dir, 'requester-xdg');
+  mkdirSync(configDir, { mode: 0o700 }); chmodSync(configDir, 0o700);
+  const actorsFile = join(dir, 'actors.json');
+  writeFileSync(actorsFile, JSON.stringify({ requester: { profile: 'basic-requester', config_dir: configDir } }), { mode: 0o644 });
+  chmodSync(actorsFile, 0o644);
+  const result = run(live(scenario, fakeCli, ['--actors-file', actorsFile]), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: log });
+  assert.equal(result.status, 1);
+  const report = JSON.parse(result.stdout);
+  assert.match(report.error, /mode 0600/);
+  assert.equal(existsSync(log), false);
+});
+
+test('expect.ok:false and code accept an expected denial without saving values', t => {
+  const { scenario, log } = fixture(t, [
+    'run: { prefix: runner-expected-denial }',
+    'steps:',
+    '  - name: expected denial',
+    '    argv: [deny]',
+    '    save: { never_saved: data.sys_id }',
+    '    expect: { exit: 1, ok: false, code: forbidden }',
+    'cleanup: []',
+  ].join('\n'));
+  const result = run(live(scenario, fakeCli), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: log });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  const step = report.outcomes.find(outcome => outcome.name === 'expected denial');
+  assert.equal(step.status, 'passed');
+  assert.equal(step.observed.code, 'forbidden');
+  assert.equal(Object.hasOwn(report.variables, 'never_saved'), false);
+});
+
+test('expect.ok:false still requires a JSON envelope and rejects unexpected success or wrong code', t => {
+  const success = fixture(t, [
+    'run: { prefix: runner-unexpected-success }',
+    'steps:',
+    '  - name: unexpected success',
+    '    argv: [actor-probe]',
+    '    expect: { exit: 0, ok: false }',
+    'cleanup: []',
+  ].join('\n'));
+  const successResult = run(live(success.scenario, fakeCli), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: success.log });
+  assert.equal(successResult.status, 1);
+  const successReport = JSON.parse(successResult.stdout);
+  const successStep = successReport.outcomes.find(outcome => outcome.name === 'unexpected success');
+  assert.equal(successStep.status, 'failed');
+  assert.match(successStep.error, /ok true != false/);
+
+  const noJson = fixture(t, [
+    'run: { prefix: runner-no-json }',
+    'steps:',
+    '  - name: missing envelope',
+    '    argv: [not-json]',
+    '    expect: { exit: 1, ok: false }',
+    'cleanup: []',
+  ].join('\n'));
+  const noJsonResult = run(live(noJson.scenario, fakeCli), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: noJson.log });
+  assert.equal(noJsonResult.status, 1);
+  const noJsonReport = JSON.parse(noJsonResult.stdout);
+  assert.match(noJsonReport.outcomes.find(outcome => outcome.name === 'missing envelope').error, /JSON envelope/);
+
+  const wrongCode = fixture(t, [
+    'run: { prefix: runner-wrong-code }',
+    'steps:',
+    '  - name: wrong code',
+    '    argv: [deny]',
+    '    expect: { exit: 1, ok: false, code: not_found }',
+    'cleanup: []',
+  ].join('\n'));
+  const wrongCodeResult = run(live(wrongCode.scenario, fakeCli), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: wrongCode.log });
+  assert.equal(wrongCodeResult.status, 1);
+  const wrongCodeReport = JSON.parse(wrongCodeResult.stdout);
+  assert.deepEqual(wrongCodeReport.outcomes.find(outcome => outcome.name === 'wrong code').mismatch,
+    { path: 'code', expected: 'not_found', actual: 'forbidden' });
 });

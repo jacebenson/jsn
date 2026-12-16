@@ -1,5 +1,7 @@
-# Catalog item -> platform-generated approval -> approve -> flow edit -> cleanup.
-# Run only with an exclusive live writer. No direct sysapproval_approver inserts.
+# Catalog item -> platform-generated approval -> approve -> fulfillment task -> complete -> flow edit -> cleanup.
+# Run only with an exclusive live writer and real private Basic-auth actor profiles
+# supplied through --actors-file. No actor uses admin impersonation, no direct
+# sysapproval_approver inserts, and no passwords appear in this scenario.
 run:
   prefix: jsn-yaml-catalog
 steps:
@@ -40,45 +42,97 @@ steps:
         data.scope: "${context_scope}"
         data.update_set.name: "${run.name} set"
         data.update_set.state: in progress
-  - name: create owned requester user (no password; impersonation only)
-    data_file: assets/user-requester.yaml
-    argv: [users, create, --data-file, "${data_file}"]
+  - name: verify requester real Basic-auth profile identity
+    profile: requester
+    argv: [auth, status, --details]
     save:
-      requester_id: data.sys_id
-      requester_user: data.user_name
+      requester_user: data.profiles.0.verified_as
     expect:
       exit: 0
       json:
-        data.name: "Requester ${run.name}"
-        data.active: "true"
-  - name: create owned approver user (no password; impersonation only)
-    data_file: assets/user-approver.yaml
-    argv: [users, create, --data-file, "${data_file}"]
+        data.profiles.0.verified: true
+        data.profiles.0.diagnostics.auth_method: basic
+  - name: capture requester actor identity
+    profile: requester
+    argv: [rest, /api/now/ui/user/current_user, --method, GET]
     save:
-      approver_id: data.sys_id
-      approver_user: data.user_name
+      requester_id: data.result.user_sys_id
     expect:
       exit: 0
       json:
-        data.name: "Approver ${run.name}"
-        data.active: "true"
-  - name: create owned group
-    data_file: assets/group.yaml
+        data.result.user_name: "${requester_user}"
+  - name: verify approver real Basic-auth profile identity
+    profile: approver
+    argv: [auth, status, --details]
+    save:
+      approver_user: data.profiles.0.verified_as
+    expect:
+      exit: 0
+      json:
+        data.profiles.0.verified: true
+        data.profiles.0.diagnostics.auth_method: basic
+  - name: capture approver actor identity
+    profile: approver
+    argv: [rest, /api/now/ui/user/current_user, --method, GET]
+    save:
+      approver_id: data.result.user_sys_id
+    expect:
+      exit: 0
+      json:
+        data.result.user_name: "${approver_user}"
+  - name: verify fulfiller real Basic-auth profile identity
+    profile: fulfiller
+    argv: [auth, status, --details]
+    save:
+      fulfiller_user: data.profiles.0.verified_as
+    expect:
+      exit: 0
+      json:
+        data.profiles.0.verified: true
+        data.profiles.0.diagnostics.auth_method: basic
+  - name: capture fulfiller actor identity
+    profile: fulfiller
+    argv: [rest, /api/now/ui/user/current_user, --method, GET]
+    save:
+      fulfiller_id: data.result.user_sys_id
+    expect:
+      exit: 0
+      json:
+        data.result.user_name: "${fulfiller_user}"
+  - name: create owned approval group
+    data_file: assets/group-approval.yaml
     argv: [groups, create, --data-file, "${data_file}"]
     save:
-      group_id: data.sys_id
+      approval_group_id: data.sys_id
     expect:
       exit: 0
       json:
-        data.name: "group.${run.name}"
-  - name: add approver to owned group
-    argv: [groupmembers, add, --group, "${group_id}", --user, "${approver_id}", --yes]
+        data.name: "approval.group.${run.name}"
+  - name: create owned fulfillment group
+    data_file: assets/group-fulfillment.yaml
+    argv: [groups, create, --data-file, "${data_file}"]
+    save:
+      fulfillment_group_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.name: "fulfillment.group.${run.name}"
+  - name: add approver to owned approval group
+    argv: [groupmembers, add, --group, "${approval_group_id}", --user, "${approver_id}", --yes]
     expect:
       exit: 0
       json:
         data.verified: true
-        data.group.sys_id: "${group_id}"
+        data.group.sys_id: "${approval_group_id}"
         data.add.0.sys_id: "${approver_id}"
+  - name: add fulfiller to owned fulfillment group
+    argv: [groupmembers, add, --group, "${fulfillment_group_id}", --user, "${fulfiller_id}", --yes]
+    expect:
+      exit: 0
+      json:
+        data.verified: true
+        data.group.sys_id: "${fulfillment_group_id}"
+        data.add.0.sys_id: "${fulfiller_id}"
   - name: create owned catalog item
     argv: [catalogitems, create, --name, "${run.name}", --short-description, "Owned by ${run.name}", --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
     save:
@@ -117,7 +171,7 @@ steps:
       exit: 0
       json:
         data.name: "${run.name} script"
-  - name: create service-catalog draft flow with Ask For Approval action
+  - name: create service-catalog draft flow with approval then fulfillment task
     data_file: assets/flow.yaml
     argv: [flows, create, --data-file, "${data_file}", --expect-scope, "${context_scope}", --expect-update-set, "${owned_set_name}"]
     save:
@@ -152,14 +206,9 @@ steps:
       json:
         data.ok: true
         data.flow.sysID: "${flow_id}"
-  - name: verify effective identity while impersonating requester
-    argv: [rest, /api/now/ui/user/current_user, --method, GET, --impersonate, "${requester_user}", --impersonate-writes]
-    expect:
-      exit: 0
-      json:
-        data.result.user_name: "${requester_user}"
   - name: order owned catalog item as requester
-    argv: [catalogitems, order, "${item_id}", --variables, '{"approval_note":"Requested by ${run.name}"}', --force, --impersonate, "${requester_user}", --impersonate-writes]
+    profile: requester
+    argv: [catalogitems, order, "${item_id}", --variables, '{"approval_note":"Requested by ${run.name}"}', --force]
     save:
       request_id: data.request_id
       request_number: data.request_number
@@ -169,15 +218,10 @@ steps:
       exit: 0
       json:
         data.submitted: true
-  - name: verify effective identity while impersonating approver
-    argv: [rest, /api/now/ui/user/current_user, --method, GET, --impersonate, "${approver_user}", --impersonate-writes]
-    expect:
-      exit: 0
-      json:
-        data.result.user_name: "${approver_user}"
   - name: bounded poll for platform-generated approval assigned to approver
+    profile: approver
     poll: { attempts: 30, delay_ms: 2000 }
-    argv: [approvals, list, --state, requested, --mine, --impersonate, "${approver_user}"]
+    argv: [approvals, list, --state, requested, --mine]
     save:
       approval_id: data.records.0.sys_id.value
     expect:
@@ -194,8 +238,25 @@ steps:
       exit: 0
       json:
         data.count: 1
-  - name: show generated approval while impersonating approver
-    argv: [approvals, show, "${approval_id}", --impersonate, "${approver_user}"]
+  - name: show generated approval as approver
+    profile: approver
+    argv: [approvals, show, "${approval_id}"]
+    expect:
+      exit: 0
+      json:
+        data.approval.approval_id: "${approval_id}"
+        data.approval.state: requested
+        data.approval.approver_sys_id: "${approver_id}"
+        data.target.sys_id: "${ritm_id}"
+  - name: requester cannot approve owned approval (expected denial)
+    profile: requester
+    argv: [approvals, approve, "${approval_id}", --force, --comments, "Denied ${run.name}"]
+    expect:
+      exit: 1
+      ok: false
+      code: forbidden
+  - name: admin confirms requester denial left approval requested
+    argv: [approvals, show, "${approval_id}"]
     expect:
       exit: 0
       json:
@@ -204,12 +265,13 @@ steps:
         data.approval.approver_sys_id: "${approver_id}"
         data.target.sys_id: "${ritm_id}"
   - name: approve generated approval as approver
-    argv: [approvals, approve, "${approval_id}", --force, --comments, "Approved by ${run.name}", --impersonate, "${approver_user}", --impersonate-writes]
+    profile: approver
+    argv: [approvals, approve, "${approval_id}", --force, --comments, "Approved by ${run.name}"]
     expect:
       exit: 0
       json:
         data.state.value: approved
-  - name: verify admin effective identity restored after impersonation
+  - name: verify admin operator identity unchanged without impersonation
     argv: [rest, /api/now/ui/user/current_user, --method, GET]
     expect:
       exit: 0
@@ -224,6 +286,88 @@ steps:
         data.approval.state: approved
         data.approval.approver_sys_id: "${approver_id}"
         data.target.sys_id: "${ritm_id}"
+  - name: bounded poll for fulfillment task as fulfiller
+    profile: fulfiller
+    poll: { attempts: 30, delay_ms: 2000 }
+    argv: [records, list, --table, sc_task, --query, "request_item=${ritm_id}", --columns, "sys_id,number,state,assignment_group,request_item,short_description", --display-values, raw, --limit, "5"]
+    save:
+      task_id: data.records.0.sys_id
+      task_number: data.records.0.number
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.state: "1"
+        data.records.0.assignment_group: "${fulfillment_group_id}"
+        data.records.0.request_item: "${ritm_id}"
+  - name: show created fulfillment task as fulfiller
+    profile: fulfiller
+    argv: [tasks, show, "${task_number}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.number: "${task_number}"
+        data.state: "1"
+        data.close_notes: ""
+        data.assignment_group: "${fulfillment_group_id}"
+        data.request_item: "${ritm_id}"
+  - name: approver cannot complete owned fulfillment task (expected denial)
+    profile: approver
+    argv: [tasks, update, "${task_number}", -f, "state=3", -f, "close_notes=Denied ${run.name}"]
+    expect:
+      exit: 1
+      ok: false
+      code: forbidden
+  - name: admin confirms approver denial left task open
+    argv: [tasks, show, "${task_number}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.number: "${task_number}"
+        data.state: "1"
+        data.close_notes: ""
+        data.assignment_group: "${fulfillment_group_id}"
+        data.request_item: "${ritm_id}"
+  - name: complete fulfillment task as fulfiller
+    profile: fulfiller
+    argv: [tasks, update, "${task_number}", -f, "state=3", -f, "close_notes=Completed by ${run.name}"]
+    expect:
+      exit: 0
+      json:
+        data.state: "3"
+        data.close_notes: "Completed by ${run.name}"
+  - name: independently read completed task as admin
+    argv: [tasks, show, "${task_number}", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.number: "${task_number}"
+        data.state: "3"
+        data.close_notes: "Completed by ${run.name}"
+        data.assignment_group: "${fulfillment_group_id}"
+        data.request_item: "${ritm_id}"
+  # The flow closes the task but has no terminal request-transition action.
+  # Save the exact persisted RITM/request states as evidence; never admin-write
+  # them to closed to fabricate a terminal transition.
+  - name: independently read persisted requested item state as admin
+    argv: [records, get, --table, sc_req_item, --sys-id, "${ritm_id}", --columns, "number,state,request,approval", --display-values, raw]
+    save:
+      persisted_ritm_state: data.state
+      persisted_ritm_approval: data.approval
+    expect:
+      exit: 0
+      json:
+        data.number: "${ritm_number}"
+        data.request: "${request_id}"
+        data.approval: approved
+  - name: independently read persisted request header state as admin
+    argv: [records, get, --table, sc_request, --sys-id, "${request_id}", --columns, "number,state", --display-values, raw]
+    save:
+      persisted_request_state: data.state
+    expect:
+      exit: 0
+      json:
+        data.number: "${request_number}"
   - name: release published flow edit session before edit
     argv: [flows, unlock, "${flow_id}", --force]
     expect:
@@ -240,7 +384,7 @@ steps:
         data.flow.id: "${flow_id}"
         data.changes.0.input: approval_reason
         data.changes.0.after: "Updated by ${run.name}"
-  - name: export edited flow manifest and verify saved value
+  - name: export edited flow manifest and verify saved value plus fulfillment action
     argv: [flows, export, "${flow_id}"]
     expect:
       exit: 0
@@ -248,6 +392,7 @@ steps:
         data.flow.id: "${flow_id}"
         data.manifest.trigger.type: service_catalog
         data.manifest.actions.0.inputs.approval_reason: "Updated by ${run.name}"
+        data.manifest.actions.1.type: Create Catalog Task
 cleanup:
   - name: delete owned approval row
     argv: [records, delete, --table, sysapproval_approver, --sys-id, "${approval_id}", --force]
@@ -255,6 +400,16 @@ cleanup:
       exit: 0
   - name: verify owned approval row absent
     argv: [records, list, --table, sysapproval_approver, --query, "sys_id=${approval_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete owned fulfillment task
+    argv: [records, delete, --table, sc_task, --sys-id, "${task_id}", --force]
+    expect:
+      exit: 0
+  - name: verify owned fulfillment task absent
+    argv: [records, list, --table, sc_task, --query, "sys_id=${task_id}", --limit, "1"]
     expect:
       exit: 0
       json:
@@ -359,32 +514,28 @@ cleanup:
       exit: 0
       json:
         data.count: 0
-  - name: remove owned group membership
-    argv: [groupmembers, remove, --group, "${group_id}", --user, "${approver_id}", --yes, --expect-count, "1"]
+  - name: remove approver from owned approval group
+    argv: [groupmembers, remove, --group, "${approval_group_id}", --user, "${approver_id}", --yes, --expect-count, "1"]
     expect:
       exit: 0
       json:
         data.verified: true
-  - name: delete owned group
-    argv: [groups, delete, "${group_id}", --force]
-    expect:
-      exit: 0
-  - name: delete owned approver user
-    argv: [users, delete, "${approver_id}", --force]
+  - name: remove fulfiller from owned fulfillment group
+    argv: [groupmembers, remove, --group, "${fulfillment_group_id}", --user, "${fulfiller_id}", --yes, --expect-count, "1"]
     expect:
       exit: 0
       json:
-        data.identifier: "${approver_id}"
-        data.message: User deleted
-  - name: delete owned requester user
-    argv: [users, delete, "${requester_id}", --force]
+        data.verified: true
+  - name: delete owned approval group
+    argv: [groups, delete, "${approval_group_id}", --force]
     expect:
       exit: 0
-      json:
-        data.identifier: "${requester_id}"
-        data.message: User deleted
-  - name: verify owned users absent
-    argv: [users, list, --query, "sys_idIN${requester_id},${approver_id}", --limit, "5"]
+  - name: delete owned fulfillment group
+    argv: [groups, delete, "${fulfillment_group_id}", --force]
+    expect:
+      exit: 0
+  - name: verify owned groups absent
+    argv: [groups, list, --query, "sys_idIN${approval_group_id},${fulfillment_group_id}", --limit, "5"]
     expect:
       exit: 0
       json:

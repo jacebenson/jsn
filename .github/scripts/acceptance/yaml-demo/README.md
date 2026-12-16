@@ -34,6 +34,30 @@ node .github/scripts/acceptance/yaml-demo/run-all.mjs \
   --out /path/to/run-dir
 ```
 
+Real non-admin Basic-auth profiles for scenarios that name actors (`profile:
+requester|approver|fulfiller`) come from a private 0600 actors file mapping each
+symbolic name to `{ profile, config_dir }`; `config_dir` is an isolated private
+0700 `XDG_CONFIG_HOME` root. The catalog helper provisions run-owned users,
+grants minimal roles, creates isolated Basic profiles, runs the scenario with
+`--actors-file`, and cleans users, role links, profiles and temp files in
+`finally` without printing passwords:
+
+```sh
+node .github/scripts/acceptance/yaml-demo/catalog-actors.mjs \
+  --profile dev366743 \
+  --expect-instance https://dev366743.service-now.com \
+  --expect-user admin \
+  --require-admin \
+  --report /path/outside/repo/report.json
+```
+
+The helper exports `withCatalogActors(options, callback)` and
+`runCatalogScenario(options)` for later unattended orchestration. A direct
+`run.mjs` invocation with actor steps needs `--actors-file PRIVATE_JSON`; without
+it the runner refuses before any CLI call. The catalog scenario now requires
+that actors file, so `run-all.mjs` needs the helper wiring follow-up before its
+unattended catalog run can pass.
+
 It verifies runtime preflight, snapshots the original context, creates and
 selects ONE owned in-progress capture update set, runs the independent
 `5-import-transform-dedup`, `group-lifecycle`, `change-authorization-lifecycle`,
@@ -89,12 +113,22 @@ Any preflight refusal stops before scenario steps and `cleanup`.
   variables and saved IDs. The first failed case stops later cases, and
   `cleanup` still runs once in `finally`.
 - `argv` is an array of CLI arguments. Steps only interpolate `${...}` strings.
+- `profile: symbolic_name` runs that step under the actors-file profile and
+  isolated `XDG_CONFIG_HOME`/`XDG_CACHE_HOME`; default steps stay on the admin
+  `--profile` and its environment. The actors file must be mode 0600, each
+  `config_dir` mode 0700, and ambient `SN_*`/`SERVICENOW_*` variables are
+  removed for actor spawns so stored profile credentials are used. No actor
+  profile name or secret is written in scenario YAML.
 - `data_file` names a scenario-relative YAML asset. The runner interpolates it,
   parses YAML, and writes a task-local JSON file with mode `0600`; `${data_file}`
   in `argv` is that JSON path passed to the CLI's real `--data-file` option.
 - `save` maps a variable to a dotted JSONPath in the `--json` envelope.
 - `expect.exit` checks the process exit; `expect.json` checks dotted JSONPath
-  equality against strings/booleans/numbers/arrays/objects.
+  equality against strings/booleans/numbers/arrays/objects. `expect.ok` defaults
+  to `true`; `expect.ok: false` with a nonzero `expect.exit` and optional
+  `expect.code` asserts an expected denial. A JSON envelope is still required
+  for expected failures (missing/non-JSON output fails), unexpected success
+  fails, and failed steps never `save`.
 - Every `preflight`, `setup`, `step` and `cleanup` outcome reports its
   `duration_ms` (monotonic `process.hrtime.bigint()`) and actual `calls`; the
   report `summary` aggregates `duration_ms`, `cli_calls`, `setup`, per-case
@@ -137,36 +171,68 @@ The fixture fake CLI returns two profiles with the selected runtime profile
 second, so index-0 selection fails. Tests cover selected-by-name success, wrong
 origin refusal with zero scenario calls, offline `--validate` with no profile or
 CLI call, live user mismatch refusal, missing visible admin role refusal, shared
-setup/cases/cleanup call counts and timings, and cleanup after a failed case.
-`JSN_YAML_DEMO_CLI` is the test-only CLI path seam.
+setup/cases/cleanup call counts and timings, cleanup after a failed case, actor
+profile/env isolation, private actors-file/config-dir permission refusals, and
+expected-denial `expect.ok:false`/`code` behavior including missing-envelope and
+unexpected-success failures. `JSN_YAML_DEMO_CLI` is the test-only CLI path seam.
 
 
 ## Catalog approval lifecycle scenario
 
-`catalog-approval-lifecycle/scenario.yaml` is a larger data-only scenario: owned
-requester/approver users, group + membership, catalog item + variable, catalog UI
-policy + action, catalog client script, service-catalog flow with Ask For
-Approval, item flow link, publish, requester impersonation, catalog order,
-bounded poll for the platform-generated approval, approver impersonation and
-approval, admin identity verification, flow edit/save readback via export, then
-explicit cleanup in dependency order.
-- Live-passed against `dev506821` through run-all. The service-catalog flow uses
-  the real `Ask For Approval` action; the CLI fixes cover provider action
-  parameter attribute ordering and published-flow action snapshot matching, and
-  the scenario releases the CLI's own edit session before editing the published
-  flow. Approval identity verification uses the impersonation session endpoint;
-  `rest` is declared a mutation surface by the CLI, so the read-only GET identity
-  check passes `--impersonate-writes` (it writes nothing).
+`catalog-approval-lifecycle/scenario.yaml` is a larger data-only scenario using
+real non-admin Basic-auth actor profiles from `catalog-actors.mjs`: run-owned
+requester/approver/fulfiller users, separate approval and fulfillment groups,
+catalog item + variable + UI policy/action + client script, service-catalog flow
+with native `Ask For Approval` (approval group) followed by native
+`Create Catalog Task` (fulfillment group, `ah_table_name: sc_task`,
+`ah_requested_item`, `ah_short_description`, `ah_fields.assignment_group`,
+`ah_wait: "1"`), item flow link, publish, requester ordering, bounded poll for
+the platform-generated approval, approver show/approve, expected-denial checks
+that requester cannot approve and approver cannot complete the task (with admin
+readback unchanged), fulfiller task completion, persisted approval/task/RITM/
+request reads, flow edit/save readback via export, and exact-ID cleanup in
+dependency order.
+
+- Live-passed on `dev366743` (exclusive writer) on 2026-12-16 with real Basic
+  profiles: 42 steps, 29 cleanup outcomes, 76 CLI calls, 91.4s runner duration
+  (total helper wall ~109s). Requester and approver held only
+  `snc_basic_auth_api_access`; fulfiller held
+  `snc_basic_auth_api_access` + `sn_request_write`. The business role was
+  proven necessary: with only the Basic role, fulfiller `records list sc_task`
+  returned HTTP 403 "Insufficient rights to query records"; live `sc_task`
+  read/write ACLs name `sn_request_write` (and broader itil/catalog roles).
+  No actor received admin, requester received no approval role, and approver
+  received no task-write role. All actor `--impersonate` usage was removed.
+- Live evidence: requester `approvals approve` returned HTTP 403 `forbidden`
+  ("ACL Exception Update Failed due to security constraints"); approver
+  `tasks update` returned HTTP 403 `forbidden`; admin readbacks confirmed the
+  approval stayed `requested` and task stayed `state=1` with empty
+  `close_notes` before the approver decision and fulfiller completion.
+- Product gap recorded, not faked: after fulfiller closed the task
+  (`state=3`, `close_notes` persisted, admin readback confirmed), persisted
+  `sc_req_item.state` stayed `"1"` (Open), `sc_req_item.approval` was
+  `approved`, and `sc_request.state` stayed `"1"` (Open). The flow has no
+  terminal request-transition action, so the scenario saves
+  `persisted_ritm_state`, `persisted_ritm_approval` and
+  `persisted_request_state` as exact evidence instead of admin-writing state
+  to closed.
 - It creates a unique owned capture update set (`${run.name} set`) before any
   customization write, verifies it is current, uses that owned set in every
-  `--expect-update-set` guard, and restores the original update set before
-  deleting owned capture rows and the owned set. Original IDs and session
-  picker values are captured first and verified unchanged at the end.
-- It authors the `Ask For Approval` action only. **No fulfillment task
-  (`Create Catalog Task`) is included**, so the scenario does not claim task
-  creation or fulfillment. The sibling schema confirms that action exists, but
-  a task fixture and its `sc_task` cleanup are not authored yet.
-- It never inserts `sysapproval_approver` directly and creates no passwords.
+  `--expect-update-set` guard, restores the original update set before deleting
+  owned capture rows and the owned set, and verifies original IDs, session
+  picker values and admin identity unchanged. It never inserts
+  `sysapproval_approver` directly and never creates passwords in scenario YAML
+  or argv.
+- Flow recipe evidence: `flows schemas` (service_catalog trigger), live action
+  definitions `Ask For Approval` (`approval_conditions` rule
+  `ApprovesRejectsAnyG[<group_sys_id>]`) and `Create Catalog Task`, exported
+  instance flows showing `{{Service Catalog_1.request_item}}` and
+  `sc_cat_item.flow_designer_flow`, and the #1132 action-read preservation fix
+  for Flow Designer provider metadata normalization. The `ah_wait` input is a
+  string `"1"` in the manifest because Flow Designer GraphQL rejects a boolean
+  value for that input (observed provider error `BooleanValue ... Expected
+  StringValue`).
+- UI policy/script persistence is not browser runtime validation.
 
 Validate offline:
 
@@ -175,29 +241,12 @@ node .github/scripts/acceptance/yaml-demo/run.mjs \
   .github/scripts/acceptance/yaml-demo/catalog-approval-lifecycle/scenario.yaml --validate
 ```
 
-Live run through run-all passed on `dev506821`. It is still an exclusive-writer
-scenario because it creates and impersonates its own users and selected update
-set; do not run it concurrently with another live writer.
-
-Runner additions are small: a `file` step key writes an interpolated
-scenario-relative file asset to a task-local `0600` file exposed as `${file}`
-(for `catalogscripts --script-file`), and `poll: { attempts, delay_ms }` retries
-a step's exact `expect` up to a fixed bound. No callbacks, loops, registries or
-executable YAML.
-
-All comma-bearing flow-sequence arguments are quoted (for example
-`"approval_note:visible,mandatory"`), so YAML keeps them as one argv element.
-
-Flow recipe evidence read from the instance: `flows schemas` (service_catalog
-trigger), the live action definition route for Ask For Approval
-(`approval_conditions` rule syntax `ApprovesRejectsAnyG[<group_sys_id>]` and
-`due_date` JSON), and exported instance flows showing
-`{{Service Catalog_1.request_item}}` and `sc_cat_item.flow_designer_flow`.
-This scenario passed live through run-all, including platform-generated
-approval, requester/approver impersonation, published-flow edit and export
-readback, and full cleanup. Impersonation scope is the CLI `--impersonate`
-temporary session with effective-user verification, not a separate non-admin
-login. UI policy/script persistence is not browser runtime validation.
+Runner additions are small: `file` writes an interpolated scenario-relative
+asset to a task-local `0600` file exposed as `${file}`; `poll: { attempts,
+delay_ms }` retries a step's exact `expect` up to a fixed bound; `profile`
+selects a private actor mapping from `--actors-file`; and `expect.ok:false` plus
+optional `expect.code` supports expected denials without weakening JSON
+envelope checks. No callbacks, loops, registries or executable YAML.
 
 ## Scenario inventory and actual status
 
@@ -208,10 +257,13 @@ live pass or proof their provider assumptions are correct.
   update its description and read back by exact id, and cleanup deletes that id
   once plus verifies absence and unchanged context. Live-passed on `dev506821`
   through run-all (14 CLI calls).
-- `catalog-approval-lifecycle/`: request → platform-generated approval →
-  approve → flow edit/export, with owned capture context. Live-passed through
-  run-all; no direct `sysapproval_approver` insert and no fulfillment task is
-  authored.
+- `catalog-approval-lifecycle/`: real Basic-auth requester → order →
+  platform-generated approval → approver approve → fulfiller task completion →
+  flow edit/export, with owned capture context and expected-denial checks.
+  Live-passed directly via `catalog-actors.mjs` on `dev366743`; no direct
+  `sysapproval_approver` insert and no actor impersonation. Persisted RITM and
+  request header remain Open state `1` after task completion (recorded gap, not
+  admin-faked closed).
 - `8-scoped-app-lifecycle/`: blocked; no uninstall/reset procedure and no fresh
   disposable scoped app fixture exists. Do not delete `sys_app` to fake cleanup.
 - `9-update-set-promotion/`: live-passed single-instance update-set
@@ -250,8 +302,9 @@ live pass or proof their provider assumptions are correct.
 
 All runnable local paths passed the unattended run-all on `dev506821`; suites 8
 and 10 remain explicitly blocked with their read-only prerequisite checks
-recorded in the aggregate report. The runner remains data-only (`run.mjs`, 204
-lines); `run-all.mjs` is a separate 118-line scheduler that only spawns it and
+recorded in the aggregate report. The catalog scenario is live-verified
+directly through `catalog-actors.mjs` on `dev366743`; the runner remains
+data-only and `run-all.mjs` is a separate scheduler that only spawns it and
 cleans up the one owned update set.
 
 ## Coverage map and removal boundary

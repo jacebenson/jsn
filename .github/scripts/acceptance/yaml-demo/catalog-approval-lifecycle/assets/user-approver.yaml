@@ -1,4 +1,0 @@
-user_name: "approver.${run.name}"
-name: "Approver ${run.name}"
-email: "approver.${run.name}@example.invalid"
-active: true

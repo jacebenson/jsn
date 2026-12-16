@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, chmodSync, mkdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -10,13 +10,13 @@ import { runPreflight } from './preflight.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const yaml = createRequire(join(root, 'cli/package.json'))('js-yaml');
 const [scenarioArg, ...rest] = process.argv.slice(2);
-if (!scenarioArg) throw new Error('Usage: run.mjs <scenario.yaml> [--validate | --profile NAME --expect-instance URL [--expect-user NAME] [--require-admin]]');
+if (!scenarioArg) throw new Error('Usage: run.mjs <scenario.yaml> [--validate | --profile NAME --expect-instance URL [--expect-user NAME] [--require-admin] [--actors-file PRIVATE_JSON]]');
 const scenarioFile = resolve(scenarioArg), scenarioDir = dirname(scenarioFile);
 const scenario = yaml.load(readFileSync(scenarioFile, 'utf8'));
 const isObj = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const fail = message => { throw new Error(message); };
 function parseArgs(argv) {
-  const flags = {}, valued = ['profile', 'expect-instance', 'expect-user'];
+  const flags = {}, valued = ['profile', 'expect-instance', 'expect-user', 'actors-file'];
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i], name = flag.slice(2);
     if (flag === '--validate') flags.validate = true;
@@ -27,8 +27,46 @@ function parseArgs(argv) {
   }
   return flags;
 }
+function loadActors(file) {
+  if (!file) fail('--actors-file is required when a step names a profile');
+  const actorFile = resolve(file);
+  let stat;
+  try { stat = statSync(actorFile); } catch (error) { fail(`Cannot read actors file ${actorFile}: ${error.message}`); }
+  if (!stat.isFile()) fail(`Actors file must be a regular file: ${actorFile}`);
+  if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) fail('Actors file must be private (mode 0600)');
+  let parsed;
+  try { parsed = JSON.parse(readFileSync(actorFile, 'utf8')); } catch (error) { fail(`Actors file is not valid JSON: ${error.message}`); }
+  if (!isObj(parsed)) fail('Actors file must map actor names to { profile, config_dir }');
+  const actors = {};
+  for (const [name, entry] of Object.entries(parsed)) {
+    if (!/^[a-z][a-z0-9_-]*$/i.test(name)) fail(`Bad actor name: ${name}`);
+    if (!isObj(entry) || Object.keys(entry).some(key => !['profile', 'config_dir'].includes(key))) fail(`Actor ${name} must contain only profile and config_dir`);
+    if (typeof entry.profile !== 'string' || !entry.profile.trim() || entry.profile.startsWith('-') || /\s/.test(entry.profile)) fail(`Actor ${name}: profile must be a non-empty profile name`);
+    if (typeof entry.config_dir !== 'string' || !isAbsolute(entry.config_dir)) fail(`Actor ${name}: config_dir must be an absolute path`);
+    const configDir = resolve(entry.config_dir);
+    let configStat;
+    try { configStat = statSync(configDir); } catch (error) { fail(`Actor ${name}: cannot read config_dir ${configDir}: ${error.message}`); }
+    if (!configStat.isDirectory()) fail(`Actor ${name}: config_dir must be a directory`);
+    if (process.platform !== 'win32' && (configStat.mode & 0o077) !== 0) fail(`Actor ${name}: config_dir must be private (mode 0700)`);
+    actors[name] = { profile: entry.profile, config_dir: configDir };
+  }
+  return actors;
+}
+function stepsForScenario() {
+  if (scenario.cases) return [...(scenario.setup || []), ...scenario.cases.flatMap(item => item.steps), ...scenario.cleanup];
+  return [...scenario.steps, ...scenario.cleanup];
+}
+function actorEnv(actor) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (/^(SN_|SERVICENOW_)/.test(key)) delete env[key];
+  env.XDG_CONFIG_HOME = actor.config_dir;
+  env.XDG_CACHE_HOME = join(actor.config_dir, 'cache');
+  env.JSN_NO_VERSION_CHECK = env.JSN_NO_VERSION_CHECK ?? '1';
+  env.JSN_NO_SKILL_CHECK = env.JSN_NO_SKILL_CHECK ?? '1';
+  return env;
+}
 function validate() {
-  const top = new Set(['run', 'steps', 'setup', 'cases', 'cleanup']), stepKeys = new Set(['name', 'argv', 'data_file', 'file', 'poll', 'save', 'expect']);
+  const top = new Set(['run', 'steps', 'setup', 'cases', 'cleanup']), stepKeys = new Set(['name', 'argv', 'data_file', 'file', 'poll', 'save', 'expect', 'profile']);
   if (!isObj(scenario) || Object.keys(scenario).some(key => !top.has(key))) fail('scenario must be an object with run, steps (or setup/cases), cleanup');
   const hasSteps = Array.isArray(scenario.steps) && scenario.steps.length > 0;
   const hasCases = Array.isArray(scenario.cases) && scenario.cases.length > 0;
@@ -40,7 +78,10 @@ function validate() {
     if (!isObj(step)) fail('step must be an object');
     for (const key of Object.keys(step)) if (!stepKeys.has(key)) fail(`unknown step key: ${key}`);
     if (!step.name || !Array.isArray(step.argv) || !step.argv.length || !step.argv.every(value => typeof value === 'string')) fail(`${step.name || 'step'}: name and non-empty string argv[] required`);
-    if (!isObj(step.expect) || !Number.isInteger(step.expect.exit) || !isObj(step.expect.json || {}) || Object.keys(step.expect).some(key => !['exit', 'json'].includes(key))) fail(`${step.name}: expect wants exit and optional json`);
+    if (!isObj(step.expect) || !Number.isInteger(step.expect.exit) || !isObj(step.expect.json || {}) || Object.keys(step.expect).some(key => !['exit', 'json', 'ok', 'code'].includes(key))) fail(`${step.name}: expect wants exit and optional ok, code, json`);
+    if (step.expect.ok !== undefined && typeof step.expect.ok !== 'boolean') fail(`${step.name}: expect.ok must be a boolean`);
+    if (step.expect.code !== undefined && (typeof step.expect.code !== 'string' || !step.expect.code.trim())) fail(`${step.name}: expect.code must be a non-empty string`);
+    if (step.profile !== undefined && (typeof step.profile !== 'string' || !/^[a-z][a-z0-9_-]*$/i.test(step.profile))) fail(`${step.name}: profile must be a symbolic actor name`);
     const texts = [...step.argv, ...Object.values(step.expect.json || {}).filter(value => typeof value === 'string')];
     if (step.data_file && step.file) fail(`${step.name}: use data_file or file, not both`);
     if (step.data_file) {
@@ -84,7 +125,7 @@ const runName = `${scenario.run.prefix}-${Date.now().toString(36)}-${randomBytes
 const vars = { 'run.name': runName, 'run.slug': runName.replaceAll('-', '_') };
 const cli = process.env.JSN_YAML_DEMO_CLI || join(root, 'cli/bin/jsn.js');
 const outcomes = [];
-let failed = false, started = false, errorMessage = null, flags = {}, temp = null;
+let failed = false, started = false, errorMessage = null, flags = {}, temp = null, actors = {};
 const reportStarted = process.hrtime.bigint();
 const elapsedMs = start => Math.round(Number(process.hrtime.bigint() - start) / 1e3) / 1000;
 const CONTEXT_LOCK = process.env.JSN_YAML_CONTEXT_LOCK || join(tmpdir(), 'jsn-yaml-context.lock');
@@ -149,22 +190,40 @@ function runStep(step, kind, caseName) {
     }
     for (let attempt = 1; attempt <= attempts; attempt++) {
       delete out.error; delete out.mismatch; out.observed = {}; out.status = undefined;
+      const actor = step.profile ? actors[step.profile] : null;
+      if (step.profile && !actor) throw new Error(`Unknown actor profile: ${step.profile}`);
+      if (actor) out.actor = step.profile;
       const stepArgs = step.argv.map(value => interpolate(value, scope));
-      out.argv = ['--profile', vars.profile, ...stepArgs, '--json'];
+      out.argv = ['--profile', actor ? actor.profile : vars.profile, ...stepArgs, '--json'];
       attemptsRun = attempt;
       const lock = contextLockNeeded(stepArgs) ? acquireContextLock() : null;
       let result;
       try {
-        result = spawnSync(process.execPath, [cli, ...out.argv], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+        result = spawnSync(process.execPath, [cli, ...out.argv], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024, env: actor ? actorEnv(actor) : process.env });
       } finally {
         if (lock) lock.release();
       }
       out.exit = result.status; out.timed_out = Boolean(result.error); if (result.error) out.error = result.error.message;
       let body = null; try { body = JSON.parse(result.stdout || ''); } catch { /* reported below */ }
       if (!body && result.stdout) out.stdout = result.stdout.trim().slice(0, 1000); if (!body && result.stderr) out.stderr = result.stderr.trim().slice(0, 1000);
-      let ok = result.status === step.expect.exit && body?.ok === true;
+      const expectedOk = step.expect.ok ?? true;
+      let ok = result.status === step.expect.exit && body !== null && body.ok === expectedOk;
       if (result.status !== step.expect.exit) out.error = out.error || `exit ${result.status} != ${step.expect.exit}`;
       if (!body && !out.error) out.error = 'CLI did not print a JSON envelope';
+      if (body && body.ok !== expectedOk && !out.error) out.error = `ok ${body.ok} != ${expectedOk}`;
+      if (expectedOk === false && body) {
+        out.observed.ok = body.ok;
+        if (body.code !== undefined) out.observed.code = body.code;
+        if (body.error !== undefined) out.observed.error = String(body.error).slice(0, 300);
+      }
+      if (step.expect.code !== undefined) {
+        const actualCode = body?.code;
+        out.observed.code = actualCode;
+        if (actualCode !== step.expect.code) { ok = false; out.mismatch = { path: 'code', expected: step.expect.code, actual: actualCode }; }
+      }
+      if (!ok && body && body.ok === false && body.error) {
+        out.error = `${out.error ? `${out.error}; ` : ''}${body.code || 'error'}: ${String(body.error).slice(0, 300)}`;
+      }
       if (out.exit === 0 && body?.ok === true && step.save) for (const [key, path] of Object.entries(step.save)) {
         const value = getPath(body, path);
         if (value === undefined || value === null || value === '') { ok = false; out.error = out.error || `Unresolved save ${key}: ${path}`; }
@@ -192,6 +251,10 @@ try {
   if (!flags.validate) {
     if (!flags.profile || !flags['expect-instance']) fail('--profile and --expect-instance are required');
     vars.profile = flags.profile;
+    if (flags['actors-file']) actors = loadActors(flags['actors-file']);
+    const actorSteps = stepsForScenario().filter(step => step.profile);
+    if (actorSteps.length && !flags['actors-file']) fail('--actors-file is required when a step names a profile');
+    for (const step of actorSteps) if (!actors[step.profile]) fail(`${step.name}: actor profile "${step.profile}" is not in the actors file`);
     const preflight = runPreflight({ cli, profile: flags.profile, expectInstance: flags['expect-instance'], expectUser: flags['expect-user'], requireAdmin: flags.requireAdmin === true });
     outcomes.push(...preflight.outcomes); if (!preflight.ok) fail(`preflight refused: ${preflight.error}`);
     Object.assign(vars, preflight.vars); started = true;
@@ -230,6 +293,6 @@ if (flags.validate) {
     cases: caseReports,
     cleanup: { steps: scenario.cleanup.length, outcomes: outcomes.filter(outcome => outcome.kind === 'cleanup').length },
   };
-  console.log(JSON.stringify({ ok: !failed, error: errorMessage || undefined, scenario: scenarioFile, profile: flags.profile || null, run_name: vars['run.name'], group_id: vars.group_id || null, variables: Object.fromEntries(Object.entries(vars).filter(([key]) => key !== 'profile')), summary, outcomes }, null, 2));
+  console.log(JSON.stringify({ ok: !failed, error: errorMessage || undefined, scenario: scenarioFile, profile: flags.profile || null, actors: Object.keys(actors), run_name: vars['run.name'], group_id: vars.group_id || null, variables: Object.fromEntries(Object.entries(vars).filter(([key]) => key !== 'profile')), summary, outcomes }, null, 2));
 }
 process.exitCode = failed ? 1 : 0;
