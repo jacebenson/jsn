@@ -38,8 +38,8 @@ steps:
       change_number: data.number
     expect:
       exit: 0
-  - name: independently read created change by exact number
-    argv: [changes, show, "${change_number}", --display-values, raw]
+  - name: independently read created change by exact sys_id
+    argv: [changes, show, "${change_id}", --identifier-field, sys_id, --display-values, raw]
     expect:
       exit: 0
       json:
@@ -54,7 +54,7 @@ steps:
         data.sys_id: "${change_id}"
         data.approval: requested
   - name: verify change approval field is requested
-    argv: [changes, show, "${change_number}", --display-values, raw]
+    argv: [changes, show, "${change_id}", --identifier-field, sys_id, --display-values, raw]
     expect:
       exit: 0
       json:
@@ -120,11 +120,11 @@ cleanup:
       json:
         data.count: 0
   - name: delete exact owned change request
-    argv: [changes, delete, "${change_number}", --force]
+    argv: [changes, delete, "${change_id}", --identifier-field, sys_id, --force]
     expect:
       exit: 0
       json:
-        data.number: "${change_number}"
+        data.number: "${change_id}"
   - name: verify exact change request absent
     argv: [changes, list, --query, "sys_id=${change_id}", --limit, "1"]
     expect:

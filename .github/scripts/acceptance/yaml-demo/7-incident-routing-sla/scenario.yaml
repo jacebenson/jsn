@@ -58,6 +58,7 @@ steps:
         data.task.number: "${incident_number}"
         data.task.table: incident
   - name: resolve SLA attachment verdicts read-only
+    poll: { attempts: 3, delay_ms: 500 }
     argv: [slas, why, "${incident_number}"]
     expect:
       exit: 0

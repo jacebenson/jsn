@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, chmodSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, chmodSync, mkdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +87,30 @@ const outcomes = [];
 let failed = false, started = false, errorMessage = null, flags = {}, temp = null;
 const reportStarted = process.hrtime.bigint();
 const elapsedMs = start => Math.round(Number(process.hrtime.bigint() - start) / 1e3) / 1000;
+const CONTEXT_LOCK = process.env.JSN_YAML_CONTEXT_LOCK || join(tmpdir(), 'jsn-yaml-context.lock');
+const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function acquireContextLock() {
+  const deadline = Date.now() + 120000;
+  for (;;) {
+    try {
+      mkdirSync(CONTEXT_LOCK, { mode: 0o700 });
+      return { release() { try { rmSync(CONTEXT_LOCK, { recursive: true, force: true }); } catch { /* best effort */ } } };
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      try { if (Date.now() - statSync(CONTEXT_LOCK).mtimeMs > 120000) rmSync(CONTEXT_LOCK, { recursive: true, force: true }); } catch { /* stale lock cleanup is best effort */ }
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for shared context lock: ${CONTEXT_LOCK}`);
+      sleepSync(50);
+    }
+  }
+}
+// ServiceNow's session picker endpoint is not safe for concurrent reads from
+// the same authenticated profile. Serialize steps that read or assert capture
+// context across parallel scenario processes.
+function contextLockNeeded(args) {
+  const [first, second] = args;
+  if ((first === 'scopes' || first === 'updatesets') && ['current', 'set', 'ignore', 'complete'].includes(second)) return true;
+  return args.includes('--expect-scope') || args.includes('--expect-update-set') || args.includes('--impersonate') || args.includes('--write-mode');
+}
 function interpolate(value, scope = vars) {
   return String(value).replace(/\$\{([^}]+)\}/g, (_, key) => {
     if (!(key in scope)) throw new Error(`Unresolved variable \${${key}}`);
@@ -125,9 +149,16 @@ function runStep(step, kind, caseName) {
     }
     for (let attempt = 1; attempt <= attempts; attempt++) {
       delete out.error; delete out.mismatch; out.observed = {}; out.status = undefined;
-      out.argv = ['--profile', vars.profile, ...step.argv.map(value => interpolate(value, scope)), '--json'];
+      const stepArgs = step.argv.map(value => interpolate(value, scope));
+      out.argv = ['--profile', vars.profile, ...stepArgs, '--json'];
       attemptsRun = attempt;
-      const result = spawnSync(process.execPath, [cli, ...out.argv], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+      const lock = contextLockNeeded(stepArgs) ? acquireContextLock() : null;
+      let result;
+      try {
+        result = spawnSync(process.execPath, [cli, ...out.argv], { encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+      } finally {
+        if (lock) lock.release();
+      }
       out.exit = result.status; out.timed_out = Boolean(result.error); if (result.error) out.error = result.error.message;
       let body = null; try { body = JSON.parse(result.stdout || ''); } catch { /* reported below */ }
       if (!body && result.stdout) out.stdout = result.stdout.trim().slice(0, 1000); if (!body && result.stderr) out.stderr = result.stderr.trim().slice(0, 1000);

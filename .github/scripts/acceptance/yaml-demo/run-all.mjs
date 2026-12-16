@@ -36,11 +36,11 @@ const sameContext = (a, o) => Boolean(a && o) && a.scope === o.scope && a.scope_
   && a.update_set?.sys_id === o.update_set.sys_id && a.update_set?.name === o.update_set.name
   && a.session?.update_set_sys_id === o.session.update_set_sys_id && a.session?.scope_sys_id === o.session.scope_sys_id;
 const parallel = ['5-import-transform-dedup', 'group-lifecycle', 'change-authorization-lifecycle', 'inbound-rest-automation', 'inbound-email-reply-notification', '6-flow-author-revision', '7-incident-routing-sla'];
-const serial = ['catalog-approval-lifecycle', '9-update-set-promotion'];
+const serial = ['11-knowledge-attachment-search', 'catalog-approval-lifecycle', '9-update-set-promotion'];
 function runScenario(test) {
   return new Promise(done => {
     const started = process.hrtime.bigint();
-    const child = spawn(process.execPath, [join(here, 'run.mjs'), join(here, test, 'scenario.yaml'), '--profile', flags.profile, '--expect-instance', flags['expect-instance'], ...(flags['expect-user'] ? ['--expect-user', flags['expect-user']] : []), ...(flags.requireAdmin ? ['--require-admin'] : [])], { cwd: root, env });
+    const child = spawn(process.execPath, [join(here, 'run.mjs'), join(here, test, 'scenario.yaml'), '--profile', flags.profile, '--expect-instance', flags['expect-instance'], ...(flags['expect-user'] ? ['--expect-user', flags['expect-user']] : []), ...(flags.requireAdmin ? ['--require-admin'] : [])], { cwd: root, env: { ...env, JSN_YAML_CONTEXT_LOCK: join(outDir, 'context.lock') } });
     let stdout = '', stderr = ''; child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
     child.on('close', exit => {
       let report = null; try { report = JSON.parse(stdout || ''); } catch { /* failure recorded below */ }
@@ -107,7 +107,7 @@ const blockedOk = aggregate.blocked.every(item => item.confirmed === true);
 const cleanupOk = contextRestored && !cleanupError && (!owned || (captureRowsRemaining === 0 && setAbsent === 0));
 aggregate.final_context = finalContext;
 aggregate.cleanup = { ok: cleanupOk, context_restored: contextRestored, capture_rows_remaining: captureRowsRemaining, owned_set_absent: setAbsent === 0, error: cleanupError };
-aggregate.aggregate = { paths_total: 11, pass: passed, fail: failed, blocked: aggregate.blocked.length, blocked_confirmed: blockedOk, cli_calls: aggregate.results.reduce((sum, r) => sum + (r.cli_calls || 0), 0), runner_ms: aggregate.results.reduce((sum, r) => sum + (r.runner_ms || 0), 0), wall_ms: aggregate.results.reduce((sum, r) => sum + (r.wall_ms || 0), 0) };
+aggregate.aggregate = { paths_total: passed + failed + aggregate.blocked.length, pass: passed, fail: failed, blocked: aggregate.blocked.length, blocked_confirmed: blockedOk, cli_calls: aggregate.results.reduce((sum, r) => sum + (r.cli_calls || 0), 0), runner_ms: aggregate.results.reduce((sum, r) => sum + (r.runner_ms || 0), 0), wall_ms: aggregate.results.reduce((sum, r) => sum + (r.wall_ms || 0), 0) };
 aggregate.ok = !failure && failed === 0 && passed === aggregate.results.length && blockedOk && cleanupOk && aggregate.blocked.length === 2;
 aggregate.status = aggregate.ok ? 'PASS' : 'FAIL';
 if (failure) aggregate.error = failure;
