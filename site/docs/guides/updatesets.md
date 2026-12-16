@@ -30,6 +30,17 @@ Before writing developer artifacts, `jsn` checks your active scope and update se
 
 `current` reads the saved selection and the session pickers and changes neither. `writes_ready` says whether a customization write would pass the context check, and `problems` lists what it would refuse: a set that is not in progress or belongs to another application, a session that differs from the saved selection, Global + Default (which needs approval for each write), or a read-only profile. It names no `--expect-*` values: those still come from the task. With no update set selected it fails and names `jsn updatesets set`; an unreadable session picker exits 1.
 
+## Delete an update set
+
+The platform's `sys_update_set` delete ACL only allows deleting a set that is not your current update set, is not a Default set, and has no customer updates (`sys_update_xml` rows). This is not a role or `security_admin` elevation problem, and the set's state (including Ignore) does not change it. `jsn records delete` explains which condition blocked the delete; when the set still holds customer updates it prints the member-deletion command to run first:
+
+```bash
+jsn records delete-many --table sys_update_xml --query "update_set=<sys_id>" --expect-count <n> --yes
+jsn records delete <sys_id> --table sys_update_set
+```
+
+Deleting a set's customer updates discards those captured changes permanently; leave the set ignored instead when you may still need them.
+
 ## Transfer an update set
 
 Export, upload, preview, and commit an update set between instances:

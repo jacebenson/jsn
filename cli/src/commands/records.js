@@ -36,6 +36,7 @@ import { auditHint } from '../table-audit.js';
 import { validateReadQuery, assertWriteQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { previewCascade } from '../delete-cascade.js';
 import { recordPipeline, formatRecordPipeline } from '../record-pipeline.js';
+import { readEffectiveUpdateSet } from '../context.js';
 import { FormatAuto, FormatStyled } from '../output.js';
 import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 
@@ -191,6 +192,41 @@ async function removeRowHint(app, argv, lookup) {
   if (!values.every(isSysId) || only.some(([field, value]) => getStringField(row, field) !== value)) return '';
   const cmd = buildRerunCommand(argv, { rerun: [name, removeRow.subcommand, ...removeRow.flags.flatMap((flag, i) => [`--${flag}`, values[i]])] });
   return `${argv.table} rows have their own command, which previews before it writes:\n  ${cmd}\nShow your user its preview, then run the --yes command it prints once they approve.\n`;
+}
+
+// The platform's delete ACL for sys_update_set runs a script and refuses any set
+// that is current, Default, or still holds customer updates. State, role and
+// security_admin elevation do not enter into it, so name the actual blocker and
+// the only path that removes it instead of sending the operator to elevate.
+const UPDATE_SET_DELETE_ACL = 'The platform update set delete ACL allows deleting a set only when it is not the current update set, is not a Default set, and has no customer updates (sys_update_xml rows). This is not a role or security_admin elevation problem, and the state (including Ignore) does not change it.';
+
+async function explainUpdateSetDelete(app, argv, lookup, error) {
+  if (argv.table !== 'sys_update_set' || error?.status !== 403
+    || !/ACL Exception Delete Failed due to security constraints/.test(String(error.message || ''))) return error;
+  let record = null;
+  try {
+    record = await getRecord(app.sdk, { ...lookup, partial: false, displayValues: 'raw', fields: ['sys_id', 'name', 'state', 'is_default'] });
+  } catch { /* the delete error still stands */ }
+  const id = unwrapSysId(record) || (isSysId(lookup.identifier) ? lookup.identifier : '');
+  const isDefault = getStringField(record, 'is_default') === 'true';
+  let members = null;
+  if (id) {
+    try { members = await app.sdk.aggregateCount('sys_update_xml', `update_set=${id}`); } catch { /* leave unknown */ }
+  }
+  const notes = [];
+  if (isDefault) {
+    notes.push('This set is a Default update set; the platform never allows deleting one.');
+  } else if (members > 0) {
+    notes.push(`This set still holds ${members} customer update(s) (sys_update_xml rows), which is what the ACL refuses on. Delete those updates first, then retry this delete:\n  jsn records delete-many --table sys_update_xml --query ${quoteShellArg(`update_set=${id}`)} --expect-count ${members} --yes`);
+  } else if (members === 0 && id) {
+    let current = '';
+    try { current = (await readEffectiveUpdateSet(app.sdk)).sys_id; } catch { /* leave unknown */ }
+    notes.push(current === id
+      ? 'This set is your current update set; select another with jsn updatesets set, then retry.'
+      : `This set has no customer updates and is not Default or the current update set, so the ACL script is not what refused; inspect the ACLs with: jsn access-analyzer check --table sys_update_set --record ${id} --operations delete`);
+  }
+  error.hint = [notes.join(' '), UPDATE_SET_DELETE_ACL].filter(Boolean).join(' ');
+  return error;
 }
 
 export function recordsCmd(wrap) {
@@ -604,7 +640,12 @@ export function recordsCmd(wrap) {
               if (isErrorCode(error, CodeConfirmationRequired)) error.hint = await removeRowHint(app, argv, lookup) + error.hint;
               throw error;
             });
-            const sysID = await deleteRecord(app.sdk, { ...lookup, partial: false });
+            let sysID;
+            try {
+              sysID = await deleteRecord(app.sdk, { ...lookup, partial: false });
+            } catch (error) {
+              throw await explainUpdateSetDelete(app, argv, lookup, error);
+            }
             invalidateAfterMutation(app, argv.table);
             app.ok({ message: 'Record deleted', table: argv.table, sys_id: sysID }, { summary: `Deleted record from ${argv.table}` });
           }),
