@@ -4,6 +4,139 @@ title: Maintainer testing and parity reports
 
 Source-only test audits, CI acceptance and historical parity reports. Evidence, not current public guidance.
 
+## Native packed-artifact smoke experiment (#1126)
+
+An additive, opt-in pilot lives in `.github/workflows/native-smoke-experiment.yml`
+with `.github/scripts/native-smoke.mjs` and `.github/tests/native-smoke.test.js`.
+It does not change the existing required Ubuntu/macOS/Windows CLI matrix or
+required `Tests` gate. Trigger it by adding the `native-smoke-experiment` label
+to a **same-repository PR head**; fork PR heads are rejected by the job trust
+gate even if labeled. `workflow_dispatch` is intentionally absent because this
+definition cannot be dispatched before it is merged to main, and this pilot
+does not modify shared runner settings such as Windows Defender exclusions.
+
+The pilot packs `cli/`, installs the tarball into an isolated HOME/config/data
+tree (paths include spaces and Unicode), invokes the installed CLI, exercises
+fixture account setup/switch/remove and isolated fixture secret ownership, a
+synthetic authenticated loopback REST read, `jsn app pull` tree contents, and
+`jsn app build` update-set XML content (spaces, Unicode, CRLF and pipes). It
+writes a bounded machine-readable `report.json` with per-step timings and
+artifact identity. Runner cost is reported only as a wall-clock proxy unless
+billing data is separately verified.
+
+`npm run test:workflows` stays hermetic: the default lane runs the pure
+workflow, parser and fault tests and skips the real `npm pack`/`npm install`
+tests. Opt in to the real executable smoke locally with
+`JSN_NATIVE_SMOKE_E2E=1 node --test .github/tests/native-smoke.test.js` (or run
+`node .github/scripts/native-smoke.mjs --report-dir <dir>`). npm is always
+invoked as `node npm-cli.js` (no `shell: true` fallback) so spaces in Node/npm
+paths are preserved. The smoke verifies and invokes the actual installed
+`.bin/jsn` platform shim from an unrelated spaces/Unicode cwd, clears host
+proxy/TLS environment variables for the loopback CLI (with
+`NO_PROXY=127.0.0.1,localhost`) while keeping an isolated npm network
+environment for install, and places `JSN_HERMES_BASE_DIR` inside the run's task
+root. Downloaded record text is compared exactly and XML verification rejects
+extra records/members and duplicate envelope or payload fields.
+
+Native OS keyring ownership and browser launch/callback lifecycle are reported
+as `blocked`/`unverified`, distinct from synthetic file-store ownership checks;
+the pilot never reads or modifies the host keyring, browser or personal profiles.
+The loopback fixture allows only the Basic auth bootstrap POST `/angular.do` and
+all data API calls are authenticated `GET`s. Fault tests prove the helper fails
+on missing/forbidden tarball entries, tampered package identity, missing or
+CRLF-mutated/downloaded files, appended record corruption, extra XML
+records/members, duplicate XML fields and malformed XML.
+
+**Proposed for review, not enforced:** when adding or changing a feature, update
+an existing workflow acceptance scenario first; add a new scenario only when no
+existing workflow covers it. This is not a new gate or policy in this pilot.
+
+**Rollback:** delete the workflow, script, test file and this section. The
+existing required checks remain unchanged.
+
+## #1126 measured baseline and existing live workflow map (evidence only)
+
+Read-only baseline evidence was collected from seven successful
+`CI: Pull Requests & Main` runs against source SHA
+`1e50125f70248e05ef92047247341b651d038aaa` (target run `49722009743`) and six
+nearby runs: `49716113205` (push/main, `3b8d8c8db6`), `49493672048`
+(push/main, `5c4ee00a2b`), `49359575120` (push/main, `5a03812169`),
+`49720776394` (pull_request, `50fe5a8f5f`), `49720150447` (pull_request,
+`2355ca533d`), and `49719369338` (pull_request, `e70f581962`). Run wall means
+`updated_at - created_at`; runner minutes are **wall-clock proxies only**, not
+billed cost. Totals: **63 jobs = 55 success + 8 skipped** (7 `Merge target` PR
+skips and 1 skipped Website job), **488 steps = 425 success + 63 skipped**, zero
+failed/cancelled; all 21 CLI matrix jobs succeeded. The seven-run runner-minute
+proxy was **82.0 min total** (Ubuntu `ubuntu-latest` 42.3, self-hosted
+`local-windows` 29.4, self-hosted `local-macos` 9.9). Run wall ranged from 266s
+to 516s; PR run wall includes self-hosted queue variance.
+
+Measured medians (min–max where shown):
+
+| Lane | Wall median | Queue median | Key phases |
+| --- | ---: | ---: | --- |
+| CLI Ubuntu (`ubuntu-latest`, GitHub-hosted) | 210s (146–239) | 2s | npm ci 2s, test 190s (mean 186.1; 134–217), lint 7s, pack ~1s |
+| CLI macOS (self-hosted `local-macos`) | 87s (86–90) | 1s (mean 12.3; max 78s) | npm ci ~0s, test 76s (mean 76.3), lint/pack skipped |
+| CLI Windows (self-hosted `local-windows`) | 254s (249–255) | 2s (mean 72.9; max 242s) | defender exclusion 3s, npm ci 3s, Windows test 226s (mean 225.6), post 4s |
+| GitHub tooling tests | 50s (37–58) | 2s | npm ci ~1s, `test:workflows` 40s (mean 37.9; 29–47) |
+| Website tests (`docs-site`) | 105.5s (86–111, n=6) | 2s | build/verify 101s (mean 96.7; 82–106) |
+| changes / docs / Tests gate | 10s / 10s / 4s | 2s each | builtins only, no npm ci |
+
+Notable baseline observations: Windows test time is the dominant single CLI
+phase (224–226s every run, stable rather than queue noise); self-hosted queue
+contention is the largest PR wall-clock variance (Windows queued up to 242s and
+macOS up to 78s on PR runs versus 1–2s on main pushes); runner-minute proxy stays
+near 10.9–12.8 per run despite that queue variance. No speedup is claimed.
+
+Existing live workflows and gaps mapped from the same evidence:
+
+- `.github/workflows/ci.yml`: PR/push full OS required gates via `cli.yml`,
+  `changed-components.mjs` selection, `.github` tooling tests, docs checks and
+  website tests; final `Tests` gate requires affected jobs success/skipped and
+  does not rerun tests. `cli.yml` keeps Ubuntu hosted, macOS `local-macos` and
+  Windows `local-windows` self-hosted routing, with lint/pack only on Ubuntu and
+  the Windows suite around 226s.
+- `.github/workflows/acceptance.yml` and `acceptance-target.yml`: automatic
+  readonly `vendor-1`/`vendor-2` runs on main push, release published, and
+  guarded manual dispatch; `selection` requires the candidate SHA to be an
+  ancestor of the default branch. Manual `pdi` mode requires the single `pdi`
+  target, explicit approval input, default-branch dispatch and a protected
+  environment with required reviewers. The separate `delivery` gate only
+  verifies at least one delivered target and unique run keys; it is not a
+  scenario-pass gate and target jobs are `continue-on-error: true`. It is not a
+  release pass gate.
+- `.github/scripts/acceptance/prepare.mjs` pins producer commit
+  `65c4f3c8a66ea37b3bd3ecca87957bec30eb3fba` and stages immutable scenario
+  files plus coverage data (the pinned producer files are not in the current
+  tree). Its catalog is 92 scenarios: 71 readonly-capable plus 21 pdi-only
+  mutating (5 workflows, 8 resources, 8 auth). `bindings.mjs` explicitly does
+  not credit flow/catalog/interactive lifecycle bindings, and coverage marks
+  approval/group/catalog mutation entries unbound/not-run.
+- Standalone opt-in scripts `requester-catalog.mjs` and
+  `requester-approvals.mjs` are **not** wired into the acceptance workflow or
+  catalog. `requester-catalog` can inspect/preview/submit/verify persisted
+  request/RITM answers but retains request/RITM records and defaults some
+  journal paths to cwd. `requester-approvals` acts on operator-seeded approval
+  IDs, verifies actor/verifier role evidence, and retains rows without cleanup
+  or request/RITM advancement verification. Offline tests for both are contract
+  tests in `npm run test:workflows`, not live acceptance.
+- Gaps for the desired end-to-end admin-setup → requester-order →
+  approver-decision → advancement → verified-cleanup flow: catalog-item
+  fulfillment is blocked by full-safety/recipe constraints; approval
+  configuration has no supported CLI/provider recipe; requester/approver group
+  creation and membership fixtures are absent; advancement verification after a
+  decision is missing; and exact-ID cleanup/absence proof for flow/catalog/
+  group/request/approval artifacts is missing. Separate non-admin requester/
+  approver profiles prove distinct identities, while coordinator
+  `--impersonate` is diagnostic only and does not prove a real non-admin
+  session.
+
+This baseline measurement and existing workflow map are evidence only. The
+additive packed-artifact smoke pilot does not complete issue #1126 and does not establish or approve a live approval request workflow.
+The user approved only this first experimental PR; reducing required checks,
+changing acceptance workflows or authorizing live writes remains a separate
+reviewed decision.
+
 ## Behavior-first test audit
 
 Issue [#365](https://github.com/jacebenson/jsn/issues/365), reviewed against

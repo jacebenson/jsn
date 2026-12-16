@@ -1,0 +1,63 @@
+name: "Experiment: Native Packed Artifact Smoke (#1126)"
+
+# Additive, opt-in pilot. Existing required CI checks in ci.yml stay unchanged.
+# A maintainer can label a same-repository PR `native-smoke-experiment` to
+# collect comparable per-OS packed-artifact timings and outcomes without
+# merging or touching a live ServiceNow instance.
+#
+# Trust gate: self-hosted macOS/Windows runners only run same-repository PR
+# heads. A label never authorizes fork code on persistent runners. This pilot
+# also does not modify shared runner settings (e.g. Windows Defender).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  native-smoke:
+    name: Native packed artifact smoke (${{ matrix.label }})
+    if: github.repository == 'jacebenson/jsn' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false && contains(github.event.pull_request.labels.*.name, 'native-smoke-experiment')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: ubuntu
+          - os: macos-latest
+            label: macos
+          - os: windows-2022
+            label: windows
+    runs-on: ${{ matrix.os == 'windows-2022' && fromJSON('["self-hosted", "local-windows"]') || matrix.os == 'macos-latest' && fromJSON('["self-hosted", "local-macos"]') || matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - name: Install CLI dependencies for packing and local XML inspection
+        run: npm --prefix cli ci --ignore-scripts
+      - name: Run packed-artifact native smoke
+        env:
+          JSN_NATIVE_SMOKE_REPORT_DIR: ${{ runner.temp }}/jsn-native-smoke-report
+        run: node .github/scripts/native-smoke.mjs
+      - name: Upload smoke timing report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-smoke-${{ matrix.label }}
+          path: ${{ runner.temp }}/jsn-native-smoke-report/report.json
+          if-no-files-found: error
+          retention-days: 14
