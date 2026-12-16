@@ -17,7 +17,7 @@ const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 // A loopback Table API fixture with dictionary types. `store` receives each
 // PUT field and returns what the instance persists, so sanitizer rewrites and
 // drops can be simulated without changing the CLI payload.
-async function withCli({ table, row, dictionary, store = (_field, value) => value, profile = 'basic' }, test) {
+async function withCli({ table, row, dictionary, store = (_field, value) => value, profile = 'basic', savedAuthMethod = profile }, test) {
   const tableRow = { sys_id: ID, ...row };
   const requests = [];
   const server = createServer((req, res) => {
@@ -65,7 +65,7 @@ async function withCli({ table, row, dictionary, store = (_field, value) => valu
   fs.mkdirSync(path.join(dir, 'servicenow', 'credentials'), { recursive: true, mode: 0o700 });
   const savedProfile = profile === 'basic'
     ? { instance_url: instance, auth_method: 'basic' }
-    : { instance_url: instance, username: 'fixture-user', auth_method: profile };
+    : { instance_url: instance, username: 'fixture-user', ...(savedAuthMethod ? { auth_method: savedAuthMethod } : {}) };
   fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({
     default_profile: profile, profiles: { [profile]: savedProfile },
   }));
@@ -97,22 +97,24 @@ async function withCli({ table, row, dictionary, store = (_field, value) => valu
 
 describe('write-back comparison uses dictionary field types and HTML sanitizer normalization', () => {
   it('reports sanitizer changes on html fields as information and lets --strict pass', async () => {
-    const storedRichText = '<a href="/sp?id&#61;kb_article_view&sys_kb_id=abc" rel="noopener noreferrer nofollow">Article</a>';
+    const storedRichText = '<a href="/sp?id&#61;kb_article_view&sys_kb_id=abc" rel="external noopener noreferrer nofollow">Article</a>';
     await withCli({
       table: 'item_option_new',
-      row: { rich_text: '<p>old</p>', acceptance_criteria: 'old' },
-      dictionary: { item_option_new: { rich_text: 'html', acceptance_criteria: 'html' } },
+      row: { rich_text: '<p>old</p>', acceptance_criteria: 'old', help_text: '<p>old</p>' },
+      dictionary: { item_option_new: { rich_text: 'html', acceptance_criteria: 'html', help_text: 'translated_html' } },
       store: (field, value) => field === 'rich_text' ? storedRichText
-        : field === 'acceptance_criteria' ? String(value).replaceAll("'", '&#39;') : value,
+        : field === 'acceptance_criteria' ? String(value).replaceAll("'", '&#39;')
+          : field === 'help_text' ? '<a href="/x">l</a>' : value,
     }, async run => {
       const result = await run([
         'records', 'update', '--table', 'item_option_new', '--sys-id', ID,
-        '-f', 'rich_text=<a href="/sp?id=kb_article_view&sys_kb_id=abc">Article</a>',
-        '-f', "acceptance_criteria=but can't change", '--strict',
+        '-f', 'rich_text=<a href="/sp?id=kb_article_view&sys_kb_id=abc" rel="external">Article</a>',
+        '-f', "acceptance_criteria=but can't change", '-f', 'help_text=<a href=/x>l</a>', '--strict',
       ]);
       assert.equal(result.code, 0, result.stderr + result.stdout);
       assert.match(result.stderr, /ℹ field "rich_text" was stored with sanitizer changes/);
       assert.match(result.stderr, /ℹ field "acceptance_criteria" was stored with sanitizer changes/);
+      assert.match(result.stderr, /ℹ field "help_text" was stored with sanitizer changes/);
       assert.doesNotMatch(result.stderr, /was not persisted/);
       assert.doesNotMatch(result.stderr, /write-mode metadata/);
     });
@@ -121,21 +123,30 @@ describe('write-back comparison uses dictionary field types and HTML sanitizer n
   it('keeps exact mismatches for non-html fields and meaningful html changes', async () => {
     await withCli({
       table: 'item_option_new',
-      row: { label: 'old', rich_text: '<p>old</p>', help_text: '<p>old</p>' },
-      dictionary: { item_option_new: { label: 'string', rich_text: 'html', help_text: 'translated_html' } },
+      row: { label: 'old', rich_text: '<p>old</p>', help_text: '<p>old</p>', description: '<p>old</p>', tooltip: '<p>old</p>' },
+      dictionary: {
+        item_option_new: {
+          label: 'string', rich_text: 'html', help_text: 'translated_html', description: 'html', tooltip: 'html',
+        },
+      },
       store: (field, value) => field === 'label' ? String(value).replaceAll("'", '&#39;')
         : field === 'help_text' ? '<a href="/evil" rel="noopener noreferrer nofollow">x</a>'
-          : '<script>alert(1)</script>',
+          : field === 'description' ? '<a href="/x" />l</a>'
+            : field === 'tooltip' ? '<a href="/a" rel="external sponsored">x</a>'
+              : '<script>alert(1)</script>',
     }, async run => {
       const result = await run([
         'records', 'update', '--table', 'item_option_new', '--sys-id', ID,
         '-f', "label=can't", '-f', 'rich_text=&lt;script&gt;alert(1)&lt;/script&gt;',
-        '-f', 'help_text=<a href="/safe">x</a>', '--strict',
+        '-f', 'help_text=<a href="/safe">x</a>', '-f', 'description=<a href=/x/>l</a>',
+        '-f', 'tooltip=<a href="/a" rel="external">x</a>', '--strict',
       ]);
       assert.equal(result.code, 1);
       assert.match(result.stderr, /field "label" was not persisted/);
       assert.match(result.stderr, /field "rich_text" was not persisted/);
       assert.match(result.stderr, /field "help_text" was not persisted/);
+      assert.match(result.stderr, /field "description" was not persisted/);
+      assert.match(result.stderr, /field "tooltip" was not persisted/);
       assert.match(result.stderr, /write-mode metadata/);
     });
   });
@@ -167,6 +178,24 @@ describe('write-back metadata repair advice only prints when it can help', () =>
       dictionary: { incident: { short_description: 'string' } },
       store: () => 'Old',
       profile: 'gck',
+    }, async run => {
+      const result = await run([
+        'records', 'update', '--table', 'incident', '--sys-id', ID, '-f', 'short_description=New',
+      ]);
+      assert.equal(result.code, 0, result.stderr + result.stdout);
+      assert.match(result.stderr, /field "short_description" was not persisted/);
+      assert.doesNotMatch(result.stderr, /write-mode metadata/);
+    });
+  });
+
+  it('uses the resolved credential method when the saved profile has no auth_method', async () => {
+    await withCli({
+      table: 'incident',
+      row: { short_description: 'Old' },
+      dictionary: { incident: { short_description: 'string' } },
+      store: () => 'Old',
+      profile: 'gck',
+      savedAuthMethod: null,
     }, async run => {
       const result = await run([
         'records', 'update', '--table', 'incident', '--sys-id', ID, '-f', 'short_description=New',

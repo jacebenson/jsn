@@ -65,24 +65,56 @@ function tokenize(value) {
 }
 
 function canonicalTag(raw) {
-  const match = /^<\s*(\/?)\s*([a-zA-Z][\w:.-]*)([\s\S]*?)\s*(\/?)>$/.exec(raw);
-  if (!match) return raw;
-  const [, closing, rawName, rawAttributes, selfClosing] = match;
-  const name = rawName.toLowerCase();
+  const match = /^<\s*(\/?)\s*([a-zA-Z][\w:.-]*)/.exec(raw);
+  if (!match || !raw.endsWith('>')) return raw;
+  const closing = Boolean(match[1]);
+  const name = match[2].toLowerCase();
+  const end = raw.length - 1;
+  let index = match[0].length;
+  if (closing) return raw.slice(index, end).trim() ? raw : `</${name}>`;
+
   const attributes = [];
-  const attributePattern = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  let attribute;
-  while ((attribute = attributePattern.exec(rawAttributes))) {
-    const attrName = attribute[1].toLowerCase();
-    const rawValue = attribute[2] ?? attribute[3] ?? attribute[4];
+  let selfClosing = false;
+  while (index < end) {
+    while (index < end && /\s/.test(raw[index])) index++;
+    if (index >= end) break;
+    if (raw[index] === '/') {
+      if (!raw.slice(index + 1, end).trim()) { selfClosing = true; break; }
+      // Keep malformed slash placement conservative rather than guessing.
+      return raw;
+    }
+    const nameStart = index;
+    while (index < end && !/[\s=/>]/.test(raw[index])) index++;
+    if (index === nameStart) return raw;
+    const attrName = raw.slice(nameStart, index).toLowerCase();
+    while (index < end && /\s/.test(raw[index])) index++;
+    let rawValue = null;
+    if (raw[index] === '=') {
+      index++;
+      while (index < end && /\s/.test(raw[index])) index++;
+      if (raw[index] === '"' || raw[index] === "'") {
+        const quote = raw[index++];
+        const valueStart = index;
+        while (index < end && raw[index] !== quote) index++;
+        if (raw[index] !== quote) return raw;
+        rawValue = raw.slice(valueStart, index++);
+      } else {
+        const valueStart = index;
+        while (index < end && !/\s/.test(raw[index])) index++;
+        rawValue = raw.slice(valueStart, index);
+      }
+    }
     const value = rawValue == null ? null : decodeEntities(rawValue);
     if (name === 'a' && attrName === 'rel' && value != null) {
-      const tokens = value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      if (tokens.length && tokens.every(token => SANITIZER_REL_TOKENS.has(token))) continue;
+      const tokens = value.trim().split(/\s+/).filter(Boolean)
+        .filter(token => !SANITIZER_REL_TOKENS.has(token.toLowerCase()));
+      if (!tokens.length) continue;
+      attributes.push(`rel=${JSON.stringify(tokens.join(' '))}`);
+      continue;
     }
     attributes.push(value == null ? attrName : `${attrName}=${JSON.stringify(value)}`);
   }
-  return `<${closing ? '/' : ''}${name}${attributes.length ? ` ${attributes.join(' ')}` : ''}${selfClosing ? '/' : ''}>`;
+  return `<${name}${attributes.length ? ` ${attributes.join(' ')}` : ''}${selfClosing ? '/' : ''}>`;
 }
 
 export function normalizePersistedHtml(value) {

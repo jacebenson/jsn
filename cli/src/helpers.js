@@ -430,10 +430,13 @@ function isKnownReadOnlyField(table, field) {
 }
 
 // The XML import cannot open a UI session without a password on gck/token
-// profiles, so the refusal message is not a command the caller can run.
+// profiles, so the refusal message is not a command the caller can run. Check
+// both the saved profile and the credential method the request actually used,
+// since an old profile may omit auth_method.
 function metadataModeRefused(app) {
-  const method = String(getActiveProfile(app?.config)?.auth_method || '').toLowerCase();
-  return method === 'gck' || method === 'token';
+  const saved = app?.config ? getActiveProfile(app.config)?.auth_method : '';
+  const resolved = typeof app?.sdk?.resolvedAuthMethod === 'function' ? app.sdk.resolvedAuthMethod() : '';
+  return [saved, resolved].some(method => ['gck', 'token'].includes(String(method || '').toLowerCase()));
 }
 
 // The Table API answers 200 and drops a field it will not write; say so, and
