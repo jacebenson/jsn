@@ -5,6 +5,13 @@ generic XML generator, or registry layer: YAML lists `argv` arrays and plain
 expectations. Scenarios are business-only; host and profile come from runtime
 flags, never scenario constants.
 
+For normal PR feedback, `cli/test/yaml-workflow-mocks.test.js` maps one offline
+`npm test` case to each runnable scenario here (including expected-`BLOCKED`
+prerequisite gates). The mock replaces only the HTTP transport and runs the real
+CLI in-process; see the scenario-to-test coverage map in
+`site/docs/maintainers/testing.md`. Live YAML remains the proof for platform
+engine and provider behaviour.
+
 ## Run
 
 From the repository root, with dev dependencies available (`cli/node_modules`

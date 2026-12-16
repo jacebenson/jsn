@@ -4,6 +4,55 @@ title: Maintainer testing and parity reports
 
 Source-only test audits, CI acceptance and historical parity reports. Evidence, not current public guidance.
 
+## Offline mocked YAML workflow coverage (#1144 slice 2)
+
+`cli/test/yaml-workflow-mocks.test.js` maps one normal `npm test` case to every
+runnable directory under `.github/scripts/acceptance/yaml-demo/`, including the
+two scenarios whose live prerequisites are expected to report `BLOCKED`.
+`cli/test/helpers/yaml-workflow-mock.js` runs the real CLI parser, guards,
+handlers and JSON envelopes in-process against a scripted HTTP transport. The
+transport provides generic in-memory Table API CRUD plus per-scenario routes for
+provider-specific responses (attachments, GraphQL, SLA/IRE scripts, XML export,
+import, safe-edit/delete counts). It is intentionally not a ServiceNow engine:
+it executes no scripts, flows, business rules, transforms or ACLs, and it never
+uses an instance, credentials or network. Tests stay fast (`~0.55s` for the
+whole file locally) and use no real-time polling sleeps.
+
+Coverage rule for this layer: new coverage is **not** automatic for every
+behaviour. Add coverage only when it protects a costly failure, a real user
+workflow, a safety/guard contract, or a provider interaction worth proving.
+When coverage is warranted, add both an offline mock and a matching live YAML
+scenario by default; when one leg is impractical, document why. Each mocked
+case proves the command sequence, saved-ID/branch and expected-denial
+zero-write contracts, request payload shapes, bounded polling/assertions and
+cleanup calls that can be proved without live platform behaviour. It does not
+copy the live YAML assertions line-for-line; live platform semantics stay in
+the YAML acceptance suite.
+
+Run it directly or as part of the ordinary CLI suite:
+
+```sh
+node --test cli/test/yaml-workflow-mocks.test.js
+npm --prefix cli test
+```
+
+### Scenario-to-test coverage map
+
+| YAML scenario directory | Mocked `npm test` case (in `yaml-workflow-mocks.test.js`) | Deliberately live-only behaviour |
+| --- | --- | --- |
+| `group-lifecycle` | `group-lifecycle scenario: setup, two update cases, exact delete and context readback` — context capture, absent read, shared setup create, two case updates with readback, exact ID delete, context unchanged. | Real admin ACL/update-set capture of the writes and live session-picker stability. |
+| `change-authorization-lifecycle` | `change-authorization-lifecycle scenario: change create, approval submit/approve, and exact cleanup` — change create payload/readback, approval submit/approve state transitions, approval list/show, exact cleanup and context readback. | Actual provider approval records/ACL transitions and update-set capture. |
+| `inbound-email-reply-notification` | `inbound-email-reply-notification scenario: config persistence, why evidence, and exact cleanup` — action/notification config writes, script file payload, persisted list, notification `why` evidence, exact cleanup. | Inbound email/notification engine delivery, script execution, platform recipient/condition evaluation. |
+| `inbound-rest-automation` | `inbound-rest-automation scenario: scripted REST API, business rule, inbound incident, and exact cleanup` — API/resource/rule create payloads and readback, scripted REST endpoint call, incident readback, exact cleanup. | Real scripted REST operation execution, business rule execution, provider table insert/ACL. |
+| `5-import-transform-dedup` | `5-import-transform-dedup scenario: transform map, preview, sync load, repeat dedup and exact cleanup` — transform metadata/map readback, dry-run preview zero import write, sync load payload/results, repeat updated dedup, target readback and row cleanup. | Provider transform/coalesce execution, actual import set processing; DDL `columns delete`/`tables delete` cleanup remains live-only. |
+| `6-flow-author-revision` | `6-flow-author-revision scenario: write-guard refusal, authored flow/version readback, unlock no-op, exact delete and cleanup` — missing-context create refusal zero-write, seeded flow/version-row readback preservation, unlock no-op, stats/delete flow+version cleanup. | Full Flow Designer GraphQL create/update patch and exact ProcessFlow read-back verification, safe-edit lease ownership, real Autosave/version capture polling. |
+| `7-incident-routing-sla` | `7-incident-routing-sla scenario: group/incident routing, SLA polling and repair preview, and cleanup` — group/incident create/update, seeded task SLA readback, bounded transient SLA-probe retry, repair dry-run count and zero-write, exact cleanup. | Live SLA engine/background script execution, priority lookup via ACL, actual repair plan computation. |
+| `8-scoped-app-lifecycle` | `8-scoped-app-lifecycle scenario: BLOCKED prerequisite gate plus local init/build with zero instance writes` — proves missing fresh `sys_app` fixture is the expected `BLOCKED` gate read with zero writes; runs local `app init`/`app build` ZIP with zero instance writes. | Live install/upgrade writes, provider app build/deploy job execution; fixture provisioning stays live-only. |
+| `9-update-set-promotion` | `9-update-set-promotion scenario: create, complete, export XML, offline inspect, restore context and delete set` — owned set create/select, raw readback, complete payload/readback, export route/file, offline XML dry-run inspect, context restore and exact delete. | Live update-set ACL/complete semantics, server-side export XML generation, provider import validation. |
+| `10-mid-ecc-discovery-ire` | `10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-only IRE preview payload` — proves missing Up+validated MID is the expected `BLOCKED` gate read; IRE preview sends exact payload and performs no write. | Actual MID discovery/queue/events and live IRE insert execution; no MID execution is simulated. |
+| `11-knowledge-attachment-search` | `11-knowledge-attachment-search scenario: article, attachment bytes, GraphQL readback, codesearch and cleanup` — article create/readback, upload metadata/list/hash/bytes and download equality against real asset bytes, stubbed GraphQL article query and codesearch complete-empty, exact cleanup. | Real attachment binary transport by provider, live GraphQL KB query engine and ServiceNow code search index. |
+| `catalog-approval-lifecycle` | `catalog-approval-lifecycle scenario: order, bounded approval poll, denial zero-write, task denial, close polls and cleanup` — order payload shape, bounded approval list poll, requester approval denial zero-write, approver success, task denial zero-write, task completion, simulated terminal RITM/request reads and cleanup. | Real non-admin actor profiles/ACL denials, catalog item/flow provisioning, platform flow execution (Ask For Approval/Create Task/Update Record), provider-generated records and advancement. |
+
 ## Native packed-artifact smoke experiment (#1126)
 
 An additive, opt-in pilot lives in `.github/workflows/native-smoke-experiment.yml`
