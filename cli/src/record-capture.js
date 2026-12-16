@@ -108,21 +108,28 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   let landed = null;
   let field = null;
   let snapshotField = null;
+  let updateSibling = null;
   const syntheticSeen = new Set();
   const fail = message => { throw new Error(message); };
+  const validateSyntheticDirective = entry => {
+    const { name, attributes, value } = entry;
+    const expectedQuery = SYNTHETIC_DIRECTIVE_QUERIES.get(name);
+    const attrNames = Object.keys(attributes);
+    const exact = expectedQuery && attrNames.length === 2
+      && attributes.action === 'delete_multiple'
+      && attributes.query === expectedQuery(sysId);
+    if (!exact) fail(`captured record XML synthetic directive "${name}" is malformed`);
+    if (value !== '') fail(`captured record XML synthetic directive "${name}" is not empty`);
+    if (syntheticSeen.has(name)) fail(`captured record XML repeats synthetic directive "${name}"`);
+    syntheticSeen.add(name);
+  };
   const closeSnapshotField = () => {
     const { name, attributes, value } = snapshotField;
     const expectedQuery = SYNTHETIC_DIRECTIVE_QUERIES.get(name);
     const attrNames = Object.keys(attributes);
     const hasDirectiveAttribute = attrNames.includes('action') || attrNames.includes('query');
     if (expectedQuery && (hasDirectiveAttribute || attributes.action === 'delete_multiple')) {
-      const exact = attrNames.length === 2
-        && attributes.action === 'delete_multiple'
-        && attributes.query === expectedQuery(sysId);
-      if (!exact) fail(`captured serializer synthetic directive "${name}" is malformed`);
-      if (value !== '') fail(`captured serializer synthetic directive "${name}" is not empty`);
-      if (syntheticSeen.has(name)) fail(`captured serializer repeats synthetic directive "${name}"`);
-      syntheticSeen.add(name);
+      validateSyntheticDirective(snapshotField);
       return;
     }
     if (Object.hasOwn(record.fields, name)) fail(`captured serializer snapshot repeats field "${name}"`);
@@ -145,13 +152,19 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
         fail('captured serializer snapshot nests XML inside a record field');
       }
     } else if (depth === 2) {
-      if (record || landed) fail('captured record XML has more than one top-level record');
-      if (tag.name !== table) fail(`captured record XML top-level record is <${tag.name}>, not <${table}>`);
-      if (tag.attributes.action !== 'INSERT_OR_UPDATE') {
-        fail(`captured record XML action is "${tag.attributes.action || '(none)'}", not INSERT_OR_UPDATE`);
+      if (tag.name === table) {
+        if (record || landed) fail('captured record XML has more than one top-level record');
+        if (tag.attributes.action !== 'INSERT_OR_UPDATE') {
+          fail(`captured record XML action is "${tag.attributes.action || '(none)'}", not INSERT_OR_UPDATE`);
+        }
+        record = { fields: {} };
+      } else if (SYNTHETIC_DIRECTIVE_QUERIES.has(tag.name)) {
+        updateSibling = { name: tag.name, attributes: { ...tag.attributes }, value: '' };
+      } else {
+        fail(`captured record XML top-level record is <${tag.name}>, not <${table}>`);
       }
-      record = { fields: {} };
     } else if (depth === 3) {
+      if (updateSibling) fail('captured record XML nests XML inside a synthetic directive');
       if (!record) fail('captured record XML has a field outside its record');
       field = tag.name;
       if (Object.hasOwn(record.fields, field)) fail(`captured record XML repeats field "${field}"`);
@@ -163,8 +176,11 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
   const text = value => {
     if (depth === 0) {
       if (value.trim()) fail('captured record XML has text outside its root');
-    } else if (!snapshot && depth === 2) {
+    } else if (!snapshot && depth === 1) {
       if (value.trim()) fail('captured record XML has unexpected text outside its fields');
+    } else if (!snapshot && depth === 2) {
+      if (updateSibling) updateSibling.value += value;
+      else if (value.trim()) fail('captured record XML has unexpected text outside its fields');
     } else if (!snapshot && depth === 3) {
       if (field) record.fields[field] += value;
     } else if (snapshot && depth === 2) {
@@ -181,7 +197,10 @@ function parseStrictRecordXml(xml, { table, sysId, snapshot = false }) {
       if (depth === 1) { landed = record; record = null; }
     } else {
       if (depth === 3) field = null;
-      if (depth === 2) { landed = record; record = null; }
+      if (depth === 2) {
+        if (updateSibling) { validateSyntheticDirective(updateSibling); updateSibling = null; }
+        else { landed = record; record = null; }
+      }
     }
     depth--;
   });

@@ -412,6 +412,50 @@ describe('metadata write recaptures the complete record on the platform', () => 
     assert.match(updates[0].payload, /<sys_translated_text>real translation text<\/sys_translated_text>/);
   });
 
+  it('accepts exact empty synthetic directives as record_update siblings alongside the table record', async () => {
+    const siblings = `<sys_translated_text action="delete_multiple" query="documentkey=${ITEM}"/><fx_price action="delete_multiple" query="id=${ITEM}"/>`;
+    const base = recordXml(record({ help_text: 'Updated help' }), TABLE);
+    const payload = base
+      .replace('<record_update>', `<record_update sys_domain="global" table="${TABLE}">`)
+      .replace('</record_update>', `${siblings}</record_update>`);
+    const fake = fixture({ capturedPayload: payload, serializerExtras: siblings });
+    await run(fake, 'update', {
+      table: TABLE, 'sys-id': ITEM, 'write-mode': 'metadata', yes: true,
+      field: ['help_text=Updated help'],
+    });
+    const updates = fake.store.sys_update_xml.filter(row => row.update_set === SET && row.name === `${TABLE}_${ITEM}`);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].payload, payload);
+    assert.ok(fake.app.outputCalls.length > 0);
+  });
+
+  it('rejects extra, malformed, nested, duplicate, or text-bearing record_update siblings', async () => {
+    const sibling = `<sys_translated_text action="delete_multiple" query="documentkey=${ITEM}"/>`;
+    const cases = [
+      ['other record node', `<other action="INSERT_OR_UPDATE"><sys_id>${ITEM}</sys_id></other>`],
+      ['second table record', `<${TABLE} action="INSERT_OR_UPDATE"><sys_id>${ITEM}</sys_id></${TABLE}>`],
+      ['missing query', '<sys_translated_text action="delete_multiple"/>'],
+      ['wrong query record', `<sys_translated_text action="delete_multiple" query="documentkey=${'b'.repeat(32)}"/>`],
+      ['nonempty directive', `<sys_translated_text action="delete_multiple" query="documentkey=${ITEM}">text</sys_translated_text>`],
+      ['nested directive', `<sys_translated_text action="delete_multiple" query="documentkey=${ITEM}"><x/></sys_translated_text>`],
+      ['duplicate directive', `${sibling}${sibling}`],
+      ['unexpected text', `unexpected${sibling}`],
+    ];
+    for (const [label, suffix] of cases) {
+      const payload = recordXml(record({ help_text: 'Updated help' }), TABLE)
+        .replace('</record_update>', `${suffix}</record_update>`);
+      const fake = fixture({ capturedPayload: payload });
+      await assert.rejects(run(fake, 'update', {
+        table: TABLE, 'sys-id': ITEM, 'write-mode': 'metadata', yes: true,
+        field: ['help_text=Updated help'],
+      }), error => {
+        assert.match(error.message, /capture.*partial|could not be completed/i, label);
+        return true;
+      });
+      assert.equal(fake.app.outputCalls.length, 0, label);
+    }
+  });
+
   it('still compares nonempty same-name fields and rejects malformed or nested serializer directives', async () => {
     const stale = recordXml(record({ help_text: 'Updated help', sys_translated_text: 'old translation text' }), TABLE);
     const nonempty = fixture({
