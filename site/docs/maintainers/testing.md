@@ -24,13 +24,28 @@ writes a bounded machine-readable `report.json` with per-step timings and
 artifact identity. Runner cost is reported only as a wall-clock proxy unless
 billing data is separately verified.
 
+`npm run test:workflows` stays hermetic: the default lane runs the pure
+workflow, parser and fault tests and skips the real `npm pack`/`npm install`
+tests. Opt in to the real executable smoke locally with
+`JSN_NATIVE_SMOKE_E2E=1 node --test .github/tests/native-smoke.test.js` (or run
+`node .github/scripts/native-smoke.mjs --report-dir <dir>`). npm is always
+invoked as `node npm-cli.js` (no `shell: true` fallback) so spaces in Node/npm
+paths are preserved. The smoke verifies and invokes the actual installed
+`.bin/jsn` platform shim from an unrelated spaces/Unicode cwd, clears host
+proxy/TLS environment variables for the loopback CLI (with
+`NO_PROXY=127.0.0.1,localhost`) while keeping an isolated npm network
+environment for install, and places `JSN_HERMES_BASE_DIR` inside the run's task
+root. Downloaded record text is compared exactly and XML verification rejects
+extra records/members and duplicate envelope or payload fields.
+
 Native OS keyring ownership and browser launch/callback lifecycle are reported
 as `blocked`/`unverified`, distinct from synthetic file-store ownership checks;
 the pilot never reads or modifies the host keyring, browser or personal profiles.
 The loopback fixture allows only the Basic auth bootstrap POST `/angular.do` and
 all data API calls are authenticated `GET`s. Fault tests prove the helper fails
 on missing/forbidden tarball entries, tampered package identity, missing or
-CRLF-mutated downloaded files, and malformed/mutated XML.
+CRLF-mutated/downloaded files, appended record corruption, extra XML
+records/members, duplicate XML fields and malformed XML.
 
 **Proposed for review, not enforced:** when adding or changing a feature, update
 an existing workflow acceptance scenario first; add a new scenario only when no

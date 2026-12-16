@@ -14,7 +14,12 @@ const { load } = createRequire(new URL('../../cli/package.json', import.meta.url
 import {
   FIXTURE,
   SMOKE_SCHEMA_VERSION,
+  installEnvironment,
+  installedShimPath,
+  isolatedEnvironment,
   parseSmokeArgs,
+  resolveNpm,
+  shimInvocation,
   validateTarballEntries,
   verifyDownloadedTree,
   verifyXmlOutput,
@@ -22,6 +27,8 @@ import {
 
 const ROOT = new URL('../../', import.meta.url);
 const SCRIPT = fileURLToPath(new URL('../scripts/native-smoke.mjs', import.meta.url));
+const E2E = process.env.JSN_NATIVE_SMOKE_E2E === '1';
+const E2E_SKIP = E2E ? false : 'set JSN_NATIVE_SMOKE_E2E=1 to run real npm pack/install smoke';
 
 function tempDir(t, label) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jsn-native-smoke-${label}-`));
@@ -54,29 +61,24 @@ function escapedAttr(value) {
   return escapedXml(value).replaceAll('"', '&quot;');
 }
 
-function validUpdateSetXml({ script = FIXTURE.script, includeScript = true } = {}) {
-  const setSysId = 'e'.repeat(32);
-  const memberSysId = 'd'.repeat(32);
-  const payload = `<record_update table="sys_script_include">`
+function validPayloadXml({ script = FIXTURE.script, includeScript = true, extraRecord = '', duplicateScript = false } = {}) {
+  return `<record_update table="sys_script_include">`
     + `<sys_script_include action="INSERT_OR_UPDATE">`
     + `<sys_id>${FIXTURE.includeId}</sys_id>`
     + `<name>SmokeHelper</name>`
     + `<description>${escapedXml(FIXTURE.description)}</description>`
     + (includeScript ? `<script>${escapedXml(script)}</script>` : '')
-    + `</sys_script_include></record_update>`;
-  return `<?xml version="1.0" encoding="UTF-8"?>\n`
-    + `<unload unload_date="2026-01-01 00:00:00">\n`
-    + `  <sys_remote_update_set action="INSERT_OR_UPDATE">\n`
-    + `    <name>${escapedXml(FIXTURE.appName)}</name>\n`
-    + `    <application>${FIXTURE.appId}</application>\n`
-    + `    <application_name>${escapedXml(FIXTURE.appName)}</application_name>\n`
-    + `    <application_scope>${FIXTURE.scope}</application_scope>\n`
-    + `    <state>loaded</state>\n`
-    + `    <remote_sys_id>${'f'.repeat(32)}</remote_sys_id>\n`
-    + `    <release_date>2026-01-01 00:00:00</release_date>\n`
-    + `    <sys_id>${setSysId}</sys_id>\n`
-    + `  </sys_remote_update_set>\n`
-    + `  <sys_update_xml action="INSERT_OR_UPDATE">\n`
+    + (duplicateScript ? `<script>${escapedXml(script)}</script>` : '')
+    + `</sys_script_include>`
+    + extraRecord
+    + `</record_update>`;
+}
+
+function validUpdateSetXml({ script = FIXTURE.script, includeScript = true, extraRecord = '', duplicateScript = false, extraUpdate = false, duplicateEnvelopeField = false } = {}) {
+  const setSysId = 'e'.repeat(32);
+  const memberSysId = 'd'.repeat(32);
+  const payload = validPayloadXml({ script, includeScript, extraRecord, duplicateScript });
+  const updateMember = `  <sys_update_xml action="INSERT_OR_UPDATE">\n`
     + `    <sys_id>${memberSysId}</sys_id>\n`
     + `    <name>sys_script_include_${FIXTURE.includeId}</name>\n`
     + `    <category>customer</category>\n`
@@ -85,7 +87,22 @@ function validUpdateSetXml({ script = FIXTURE.script, includeScript = true } = {
     + `    <remote_update_set>${setSysId}</remote_update_set>\n`
     + `    <target_name>sys_script_include_${FIXTURE.includeId}</target_name>\n`
     + `    <payload>${escapedXml(payload)}</payload>\n`
-    + `  </sys_update_xml>\n`
+    + `  </sys_update_xml>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n`
+    + `<unload unload_date="2026-01-01 00:00:00">\n`
+    + `  <sys_remote_update_set action="INSERT_OR_UPDATE">\n`
+    + `    <name>${escapedXml(FIXTURE.appName)}</name>\n`
+    + `    <application>${FIXTURE.appId}</application>\n`
+    + `    <application_name>${escapedXml(FIXTURE.appName)}</application_name>\n`
+    + `    <application_scope>${FIXTURE.scope}</application_scope>\n`
+    + `    <state>loaded</state>\n`
+    + (duplicateEnvelopeField ? `    <state>loaded</state>\n` : '')
+    + `    <remote_sys_id>${'f'.repeat(32)}</remote_sys_id>\n`
+    + `    <release_date>2026-01-01 00:00:00</release_date>\n`
+    + `    <sys_id>${setSysId}</sys_id>\n`
+    + `  </sys_remote_update_set>\n`
+    + updateMember
+    + (extraUpdate ? updateMember.replace(memberSysId, '9'.repeat(32)) : '')
     + `</unload>\n`;
 }
 
@@ -178,6 +195,78 @@ test('maintainer testing docs record the measured baseline, live workflow map an
   assert.match(doc, /same-repository PR head|same-repository PR heads/i);
 });
 
+test('npm resolution uses Node with npm-cli.js and never a shell fallback', (t) => {
+  const root = tempDir(t, 'npm resolve');
+  const nodeDir = path.join(root, 'node dir 测试');
+  const npmCli = path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  fs.mkdirSync(path.dirname(npmCli), { recursive: true });
+  fs.writeFileSync(npmCli, '');
+  const execPath = path.join(nodeDir, 'node.exe');
+  const resolved = resolveNpm({ execPath, env: { PATH: '' } });
+  assert.deepEqual(resolved, { command: execPath, prefixArgs: [npmCli] });
+  assert.equal(Object.hasOwn(resolved, 'shell'), false);
+
+  const emptyNodeDir = path.join(root, 'empty node 测试');
+  fs.mkdirSync(emptyNodeDir, { recursive: true });
+  assert.throws(() => resolveNpm({ execPath: path.join(emptyNodeDir, 'node.exe'), env: { PATH: '' } }),
+    error => error.code === 'npm_cli_unavailable' && /npm-cli\.js/.test(error.message));
+});
+
+test('installed shim invocation and loopback environment isolate proxy/TLS and host dirs', (t) => {
+  const root = tempDir(t, 'shim env');
+  const installDir = path.join(root, 'install dir 测试');
+  const posixShim = installedShimPath(installDir, 'linux');
+  assert.equal(posixShim, path.join(installDir, 'node_modules', '.bin', 'jsn'));
+  assert.deepEqual(shimInvocation(posixShim, ['version', '--json'], { platform: 'linux' }), {
+    command: posixShim,
+    args: ['version', '--json'],
+    windowsVerbatimArguments: false,
+  });
+
+  const windowsShim = installedShimPath(installDir, 'win32');
+  assert.equal(windowsShim, path.join(installDir, 'node_modules', '.bin', 'jsn.cmd'));
+  const comSpec = 'C:\\Windows\\System32\\cmd.exe';
+  const win = shimInvocation(windowsShim, ['version', '--json'], { platform: 'win32', comSpec });
+  assert.equal(win.command, comSpec);
+  assert.deepEqual(win.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.equal(win.windowsVerbatimArguments, true);
+  assert.equal(win.args[3], `""${windowsShim}" version --json"`);
+
+  const taskRoot = path.join(root, 'task with spaces 测试');
+  const baseEnv = {
+    PATH: '/usr/bin',
+    HTTP_PROXY: 'http://proxy.invalid',
+    HTTPS_PROXY: 'https://proxy.invalid',
+    ALL_PROXY: 'socks://proxy.invalid',
+    NO_PROXY: 'host.invalid',
+    NODE_EXTRA_CA_CERTS: '/host/ca.pem',
+    NODE_TLS_REJECT_UNAUTHORIZED: '0',
+    SSL_CERT_FILE: '/host/ssl.pem',
+    SN_PASSWORD: 'secret',
+    JSN_HERMES_BASE_DIR: '/home/other/.hermes',
+    npm_config_registry: 'https://registry.invalid',
+    npm_config_cache: '/home/other/.npm',
+  };
+  const cli = isolatedEnvironment(taskRoot, baseEnv);
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NODE_EXTRA_CA_CERTS',
+    'NODE_TLS_REJECT_UNAUTHORIZED', 'SSL_CERT_FILE', 'SN_PASSWORD']) {
+    assert.equal(cli[key], undefined, `${key} must be cleared for the loopback CLI`);
+  }
+  assert.equal(cli.NO_PROXY, '127.0.0.1,localhost');
+  assert.equal(cli.no_proxy, '127.0.0.1,localhost');
+  assert.equal(cli.JSN_HERMES_BASE_DIR, path.join(taskRoot, 'hermes-base'));
+  assert.equal(cli.JSN_HERMES_BASE_DIR.startsWith(taskRoot), true);
+  assert.equal(cli.npm_config_cache, path.join(taskRoot, 'home', '.npm'));
+
+  const npm = installEnvironment(cli, baseEnv);
+  assert.equal(npm.HTTP_PROXY, 'http://proxy.invalid');
+  assert.equal(npm.HTTPS_PROXY, 'https://proxy.invalid');
+  assert.equal(npm.NODE_EXTRA_CA_CERTS, '/host/ca.pem');
+  assert.equal(npm.NO_PROXY, 'host.invalid');
+  assert.equal(npm.npm_config_registry, 'https://registry.invalid');
+  assert.equal(npm.npm_config_cache, path.join(taskRoot, 'home', '.npm'));
+});
+
 test('packed artifact validation rejects missing entries, tooling leaks and unsafe paths', () => {
   const valid = [
     'package/package.json',
@@ -210,7 +299,7 @@ test('downloaded tree and XML verification detect path, payload and CRLF regress
     backend: 'update-set',
   }, null, 2)};\n`);
   const recordFile = path.join(project, 'records/sys_script_include/SmokeHelper.js');
-  const recordText = `${FIXTURE.script}\n\nexport default {\n  "sys_id": ${JSON.stringify(FIXTURE.includeId)},\n  "table": "sys_script_include",\n  "fields": {\n    description: ${JSON.stringify(FIXTURE.description)},\n    name: "SmokeHelper"\n  },\n  "script": SmokeHelper,\n};\n`;
+  const recordText = `${FIXTURE.script}\r\nexport default {\n  \"sys_id\": ${JSON.stringify(FIXTURE.includeId)},\n  \"table\": \"sys_script_include\",\n  \"fields\": {\n    access: \"package_private\",\n    active: \"true\",\n    description: ${JSON.stringify(FIXTURE.description)},\n    name: \"SmokeHelper\",\n  },\n  \"script\": SmokeHelper,\n};\n`;
   fs.writeFileSync(recordFile, recordText);
 
   assert.deepEqual(verifyDownloadedTree(project), []);
@@ -219,6 +308,9 @@ test('downloaded tree and XML verification detect path, payload and CRLF regress
   fs.writeFileSync(recordFile, originalRecord.replaceAll('\r\n', '\n'));
   let errors = verifyDownloadedTree(project);
   assert.ok(errors.some(error => /script|records\/sys_script_include\/SmokeHelper\.js/.test(error) && /content|mismatch/.test(error)), errors.join('; '));
+  fs.writeFileSync(recordFile, `${originalRecord}\n// appended corruption\n`);
+  errors = verifyDownloadedTree(project);
+  assert.ok(errors.some(error => /content|mismatch/.test(error)), errors.join('; '));
   fs.writeFileSync(recordFile, originalRecord);
 
   fs.rmSync(recordFile);
@@ -239,6 +331,12 @@ test('downloaded tree and XML verification detect path, payload and CRLF regress
     ['wrong scope', validXml.replace(FIXTURE.scope, 'x_1_other'), /scope/],
     ['wrong app id', validXml.replaceAll(FIXTURE.appId, 'f'.repeat(32)), /application|app/],
     ['missing update', validXml.replace(/  <sys_update_xml[\s\S]*?<\/sys_update_xml>\n/, ''), /update/],
+    ['extra update member', validUpdateSetXml({ extraUpdate: true }), /one sys_update_xml|update member/],
+    ['extra payload record', validUpdateSetXml({
+      extraRecord: `<sys_script_include action="INSERT_OR_UPDATE"><sys_id>${'9'.repeat(32)}</sys_id><name>Extra</name></sys_script_include>`,
+    }), /extra record/],
+    ['duplicate payload field', validUpdateSetXml({ duplicateScript: true }), /duplicate/],
+    ['duplicate envelope field', validUpdateSetXml({ duplicateEnvelopeField: true }), /duplicate/],
     ['malformed xml', validXml.slice(0, validXml.length - 20), /invalid|parse|xml/i],
   ]) {
     const xmlErrors = verifyXmlOutput(xml);
@@ -247,7 +345,7 @@ test('downloaded tree and XML verification detect path, payload and CRLF regress
   }
 });
 
-test('the smoke executable fails nonzero on a tampered packed artifact path or version', (t) => {
+test('the smoke executable fails nonzero on a tampered packed artifact path or version', { skip: E2E_SKIP, timeout: 120000 }, (t) => {
   const makePackage = (t, { versionOutput, includeBin = true }) => {
     const root = tempDir(t, 'tampered-cli');
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
@@ -284,7 +382,7 @@ test('the smoke executable fails nonzero on a tampered packed artifact path or v
   }
 });
 
-test('the packed artifact smoke passes end to end with isolated fixture ownership and explicit blocked gaps', { timeout: 240000 }, (t) => {
+test('the packed artifact smoke passes end to end with isolated fixture ownership and explicit blocked gaps', { skip: E2E_SKIP, timeout: 240000 }, (t) => {
   const reportDir = path.join(tempDir(t, 'e2e-report'), 'report');
   const result = runSmoke(['--report-dir', reportDir], { timeout: 220000 });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
@@ -315,6 +413,8 @@ test('the packed artifact smoke passes end to end with isolated fixture ownershi
   assert.equal(report.outcomes.fixture_accounts.login_profiles, 2);
   assert.equal(report.outcomes.fixture_accounts.switch_verified, true);
   assert.equal(report.outcomes.fixture_accounts.remove_verified, true);
+  assert.equal(report.outcomes.invoke_installed_cli.shim_invoked, true);
+  assert.equal(report.outcomes.invoke_installed_cli.cwd_with_spaces_and_unicode, true);
   assert.equal(report.outcomes.fixture_secret_ownership.isolated, true);
   assert.equal(report.outcomes.fixture_secret_ownership.removed, true);
   assert.equal(report.outcomes.loopback_rest_read.authenticated_as, 'smoke-two');

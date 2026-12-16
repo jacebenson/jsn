@@ -80,6 +80,13 @@ Ubuntu/macOS/Windows CLI gate in `.github/workflows/cli.yml` or the required
   an existing live workflow acceptance scenario first, and add a new scenario
   only when none covers the behavior. This is a proposal for review in #1126,
   not a new repository policy or required check.
+- **No network in `test:workflows` by default:** pure workflow, parser and
+  fault tests run hermetically; the real `npm pack`/`npm install` executable
+  smoke tests are skipped unless `JSN_NATIVE_SMOKE_E2E=1` is set. Run the
+  opt-in lane with `JSN_NATIVE_SMOKE_E2E=1 node --test .github/tests/native-smoke.test.js`.
+  npm always runs as `node npm-cli.js` (never a shell fallback), the actual
+  installed `.bin/jsn` platform shim is verified and invoked, and the loopback
+  CLI environment clears host proxy/TLS variables with `NO_PROXY=127.0.0.1,localhost`.
 - **Rollback:** remove
   `.github/workflows/native-smoke-experiment.yml`,
   `.github/scripts/native-smoke.mjs`,

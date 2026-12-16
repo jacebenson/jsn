@@ -187,23 +187,20 @@ export function verifyDownloadedTree(root, expected = {}) {
   const recordPath = path.join(root, 'records', 'sys_script_include', 'SmokeHelper.js');
   if (fs.existsSync(recordPath)) {
     const recordText = fs.readFileSync(recordPath, 'utf8');
-    if (!recordText.startsWith(script)) {
-      errors.push('script content mismatch in records/sys_script_include/SmokeHelper.js');
-    }
-    if (!recordText.includes('export default {')) {
-      errors.push('record file in records/sys_script_include/SmokeHelper.js has no record metadata export');
-    }
-    const expectedMetadata = [
-      [`"sys_id": ${JSON.stringify(FIXTURE.includeId)}`, 'sys_id'],
-      ['"table": "sys_script_include"', 'table'],
-      ['name: "SmokeHelper"', 'name'],
-      [`description: ${JSON.stringify(description)}`, 'description'],
-      ['"script": SmokeHelper', 'script declaration'],
-    ];
-    for (const [needle, label] of expectedMetadata) {
-      if (!recordText.includes(needle)) {
-        errors.push(`record file in records/sys_script_include/SmokeHelper.js has the wrong ${label}`);
-      }
+    const separator = script.endsWith('\r\n') ? '\r\n' : '\n';
+    const expectedRecordText = `${script ? `${script}${separator}` : ''}export default {\n`
+      + `  "sys_id": ${JSON.stringify(FIXTURE.includeId)},\n`
+      + `  "table": "sys_script_include",\n`
+      + `  "fields": {\n`
+      + `    access: "package_private",\n`
+      + `    active: "true",\n`
+      + `    description: ${JSON.stringify(description)},\n`
+      + `    name: "SmokeHelper",\n`
+      + `  },\n`
+      + `  "script": SmokeHelper,\n`
+      + `};\n`;
+    if (recordText !== expectedRecordText) {
+      errors.push('downloaded record content mismatch in records/sys_script_include/SmokeHelper.js');
     }
   }
 
@@ -231,11 +228,17 @@ function parseRecordUpdatePayload(payload) {
       if (tag.name !== 'record_update') throw new Error('expected record_update payload');
       table = tag.attributes.table || '';
     } else if (stack.length === 2) {
+      if (records.length > 0) throw new Error('unexpected extra record in update payload');
       currentRecord = { name: tag.name, action: tag.attributes.action || 'platform_default', fields: {} };
       records.push(currentRecord);
     } else if (stack.length === 3) {
       fieldName = tag.name;
-      if (currentRecord) currentRecord.fields[fieldName] = '';
+      if (currentRecord) {
+        if (Object.hasOwn(currentRecord.fields, fieldName)) {
+          throw new Error(`duplicate XML field ${fieldName}`);
+        }
+        currentRecord.fields[fieldName] = '';
+      }
     } else {
       throw new Error('nested payload elements are not expected in the smoke fixture');
     }
@@ -273,6 +276,7 @@ export function parseUpdateSetXml(xml) {
       current = { kind: tag.name, fields: {} };
     } else if (stack.length === 3) {
       if (!current) throw new Error('unexpected envelope field');
+      if (Object.hasOwn(current.fields, tag.name)) throw new Error(`duplicate envelope field ${tag.name}`);
       current.fields[tag.name] = '';
     } else {
       throw new Error('unexpected nested envelope element');
@@ -322,6 +326,8 @@ export function verifyXmlOutput(xml, expected = {}) {
   }
   if (!parsed.updates.length) {
     errors.push('missing sys_update_xml update member');
+  } else if (parsed.updates.length !== 1) {
+    errors.push(`expected one sys_update_xml update member, found ${parsed.updates.length}`);
   }
   let matched = false;
   for (const update of parsed.updates) {
@@ -337,6 +343,10 @@ export function verifyXmlOutput(xml, expected = {}) {
       continue;
     }
     if (payload.table !== expectedTable) continue;
+    if (payload.records.length !== 1) {
+      errors.push(`expected one payload record, found ${payload.records.length}`);
+      continue;
+    }
     const record = payload.records.find(entry => entry.name === expectedTable && entry.fields.sys_id === expectedSysId);
     if (!record) continue;
     matched = true;
@@ -351,34 +361,81 @@ export function verifyXmlOutput(xml, expected = {}) {
   return errors;
 }
 
-function resolveNpm() {
-  const candidates = [
-    process.env.npm_execpath,
-    path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  ];
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return { command: process.execPath, prefixArgs: [candidate] };
-    }
+export function resolveNpm({ execPath = process.execPath, env = process.env, platform = process.platform } = {}) {
+  const candidates = [];
+  const add = candidate => {
+    if (candidate && !candidates.includes(candidate)) candidates.push(candidate);
+  };
+  if (env.npm_execpath) add(env.npm_execpath);
+  const execDir = path.dirname(execPath);
+  add(path.join(execDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  add(path.join(execDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  add(path.join(execDir, '..', 'libexec', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  const pathValue = env.PATH || env.Path || env.path || '';
+  for (const dir of pathValue.split(path.delimiter).filter(Boolean)) {
+    add(path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+    add(path.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+    add(path.join(dir, '..', 'libexec', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+    try {
+      const npmExecutable = path.join(dir, platform === 'win32' ? 'npm.cmd' : 'npm');
+      if (fs.existsSync(npmExecutable)) {
+        const real = fs.realpathSync(npmExecutable);
+        if (/npm-cli\.js$/i.test(real)) add(real);
+      }
+    } catch { /* directory or symlink unreadable; keep probing */ }
   }
+  for (const candidate of candidates) {
+    if (!/npm-cli\.js$/i.test(candidate)) continue;
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        return { command: execPath, prefixArgs: [candidate] };
+      }
+    } catch { /* not this candidate */ }
+  }
+  throw new SmokeFailure('npm_cli_unavailable',
+    `Could not locate npm-cli.js near ${execPath} or on PATH; install npm or run the smoke from an environment exposing npm's npm-cli.js. No shell fallback is used.`);
+}
+
+export function installedShimPath(installDir, platform = process.platform) {
+  return path.join(installDir, 'node_modules', '.bin', platform === 'win32' ? 'jsn.cmd' : 'jsn');
+}
+
+export function shimInvocation(shimPath, args = [], options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return { command: shimPath, args: [...args], windowsVerbatimArguments: false };
+  }
+  const comSpec = options.comSpec || process.env.ComSpec || 'cmd.exe';
+  const quote = token => {
+    const text = String(token);
+    return /[\s"&|<>^()%!]/.test(text) ? `"${text.replaceAll('"', '\\"')}"` : text;
+  };
+  const commandLine = [shimPath, ...args].map(quote).join(' ');
   return {
-    command: process.platform === 'win32' ? 'npm.cmd' : 'npm',
-    prefixArgs: [],
-    shell: process.platform === 'win32',
+    command: comSpec,
+    args: ['/d', '/s', '/c', `"${commandLine}"`],
+    windowsVerbatimArguments: true,
   };
 }
 
-function isolatedEnvironment(taskRoot) {
+const HOST_NETWORK_KEY = /^(?:HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|NODE_USE_ENV_PROXY)$/i;
+const NPM_NETWORK_KEY = /^npm_config_(?:registry|proxy|https_proxy|http_proxy|noproxy|no_proxy|cafile|strict_ssl|offline|prefer_offline|fetch_retries|fetch_timeout|maxsockets)$/i;
+
+export function isolatedEnvironment(taskRoot, baseEnv = process.env) {
   const home = path.join(taskRoot, 'home');
   const temp = path.join(taskRoot, 'tmp');
   const env = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(baseEnv)) {
     if (/^(SN_|SERVICENOW_|JSN_|npm_)/i.test(key)) continue;
-    if (['NODE_OPTIONS', 'BW_SESSION', 'JSN_BW_BIN', 'INIT_CWD'].includes(key)) continue;
-    if (/^npm_(config_(userconfig|globalconfig|prefix)|execpath|node_execpath)$/i.test(key)) continue;
+    if (['NODE_OPTIONS', 'BW_SESSION', 'INIT_CWD'].includes(key)) continue;
+    if (HOST_NETWORK_KEY.test(key)) continue;
     env[key] = value;
   }
+  const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') || 'PATH';
+  const currentPath = env[pathKey] || '';
+  env[pathKey] = currentPath
+    ? `${path.dirname(process.execPath)}${path.delimiter}${currentPath}`
+    : path.dirname(process.execPath);
   return {
     ...env,
     HOME: home,
@@ -386,6 +443,7 @@ function isolatedEnvironment(taskRoot) {
     XDG_CONFIG_HOME: path.join(home, '.config'),
     XDG_CACHE_HOME: path.join(home, '.cache'),
     JSN_DATA_HOME: path.join(home, '.jsn'),
+    JSN_HERMES_BASE_DIR: path.join(taskRoot, 'hermes-base'),
     APPDATA: path.join(home, 'AppData', 'Roaming'),
     LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     TMP: temp,
@@ -399,11 +457,21 @@ function isolatedEnvironment(taskRoot) {
     JSN_NO_SESSION_CACHE: '1',
     JSN_ALWAYS_WARM_SESSION: '0',
     NO_COLOR: '1',
+    NO_PROXY: '127.0.0.1,localhost',
+    no_proxy: '127.0.0.1,localhost',
     npm_config_cache: path.join(home, '.npm'),
     npm_config_update_notifier: 'false',
     npm_config_fund: 'false',
     npm_config_audit: 'false',
   };
+}
+
+export function installEnvironment(cliEnv, baseEnv = process.env) {
+  const env = { ...cliEnv };
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (HOST_NETWORK_KEY.test(key) || NPM_NETWORK_KEY.test(key)) env[key] = value;
+  }
+  return env;
 }
 
 function redactText(value, secrets) {
@@ -424,7 +492,7 @@ function runProcess(command, args, options = {}) {
     timeout: options.timeoutMs ?? 30000,
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true,
-    shell: options.shell === true,
+    windowsVerbatimArguments: options.windowsVerbatimArguments === true,
   });
   const durationMs = Date.now() - started;
   if (result.error) {
@@ -445,7 +513,6 @@ function runProcessAsync(command, args, options = {}) {
       cwd: options.cwd,
       env: options.env,
       windowsHide: true,
-      shell: options.shell === true,
     });
     let stdout = '';
     let stderr = '';
@@ -727,7 +794,8 @@ export async function runSmoke(options = {}) {
   let secrets = [];
   let credentialBaseline = null;
   let npm = null;
-  let env = null;
+  let cliEnv = null;
+  let npmEnv = null;
   let installed = null;
   const record = (outcome, status, details = {}) => {
     report.outcomes[outcome] = { status, ...details };
@@ -758,6 +826,7 @@ export async function runSmoke(options = {}) {
     const home = path.join(taskRoot, 'home');
     const temp = path.join(taskRoot, 'tmp');
     const workCwd = path.join(taskRoot, 'cwd with spaces 测试');
+    const shimCwd = path.join(taskRoot, 'unrelated shim cwd 测试');
     for (const directory of [
       home,
       path.join(home, '.config'),
@@ -767,6 +836,8 @@ export async function runSmoke(options = {}) {
       path.join(home, 'AppData', 'Local'),
       temp,
       workCwd,
+      shimCwd,
+      path.join(taskRoot, 'hermes-base'),
     ]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
 
     secrets = [
@@ -774,7 +845,8 @@ export async function runSmoke(options = {}) {
       [FIXTURE.passwordTwo, '[redacted]'],
       [taskRoot, '<run>'],
     ];
-    env = isolatedEnvironment(taskRoot);
+    cliEnv = isolatedEnvironment(taskRoot);
+    npmEnv = installEnvironment(cliEnv);
     npm = resolveNpm();
     const globalConfigDir = path.join(home, '.config', 'servicenow');
     const configFile = path.join(globalConfigDir, 'config.json');
@@ -795,7 +867,7 @@ export async function runSmoke(options = {}) {
         '--json',
         '--ignore-scripts',
         '--pack-destination', artifactsDir,
-      ], { cwd: cliDir, env, timeoutMs: 60000, shell: npm.shell === true });
+      ], { cwd: cliDir, env: npmEnv, timeoutMs: 60000 });
       if (result.status !== 0) {
         throw new SmokeFailure('pack_failed', `npm pack failed with exit ${result.status}.`);
       }
@@ -851,7 +923,7 @@ export async function runSmoke(options = {}) {
         '--no-fund',
         '--package-lock=false',
         tarballPath,
-      ], { cwd: workCwd, env, timeoutMs: 180000, shell: npm.shell === true });
+      ], { cwd: workCwd, env: npmEnv, timeoutMs: 180000 });
       if (result.status !== 0) {
         throw new SmokeFailure('install_failed', `isolated npm install failed with exit ${result.status}.`);
       }
@@ -882,28 +954,71 @@ export async function runSmoke(options = {}) {
         throw new SmokeFailure('install_bin_missing', 'installed jsn bin file is missing.');
       }
       if (!stat.isFile()) throw new SmokeFailure('install_bin_type', 'installed jsn bin is not a regular file.');
+      const shimPath = installedShimPath(installDir, process.platform);
+      let shimStat;
+      try {
+        shimStat = fs.lstatSync(shimPath);
+      } catch {
+        throw new SmokeFailure('install_shim_missing', 'installed .bin/jsn shim is missing.');
+      }
+      if (process.platform === 'win32') {
+        if (!shimStat.isFile()) {
+          throw new SmokeFailure('install_shim_type', 'installed Windows .bin/jsn.cmd shim is not a regular file.');
+        }
+        const shimText = fs.readFileSync(shimPath, 'utf8');
+        if (!shimText.includes('jsn.js')) {
+          throw new SmokeFailure('install_shim_target', 'installed Windows .bin/jsn.cmd shim does not target the package bin.');
+        }
+      } else {
+        if (!shimStat.isSymbolicLink() && !shimStat.isFile()) {
+          throw new SmokeFailure('install_shim_type', 'installed .bin/jsn shim is not a symlink or file.');
+        }
+        let resolvedShim;
+        let resolvedBin;
+        try {
+          resolvedShim = fs.realpathSync(shimPath);
+          resolvedBin = fs.realpathSync(binPath);
+        } catch {
+          throw new SmokeFailure('install_shim_target', 'installed .bin/jsn shim cannot be resolved.');
+        }
+        if (resolvedShim !== resolvedBin) {
+          throw new SmokeFailure('install_shim_target', 'installed .bin/jsn shim does not resolve to the package bin.');
+        }
+      }
       record('packed_install', 'passed', {
         artifact_entries: packed.artifact.entries,
         isolated: true,
+        bin_shim_verified: true,
       });
-      return { root: packageRoot, binPath, version: installedPackage.version };
+      return { root: packageRoot, binPath, shimPath, version: installedPackage.version };
     });
 
     await step('invoke_installed_cli', async () => {
-      const result = runProcess(process.execPath, [installed.binPath, 'version', '--json'], {
-        cwd: workCwd,
-        env,
+      const invocation = shimInvocation(installed.shimPath, ['version', '--json'], {
+        platform: process.platform,
+        comSpec: process.platform === 'win32' ? (cliEnv.ComSpec || cliEnv.COMSPEC || 'cmd.exe') : undefined,
+      });
+      const result = runProcess(invocation.command, invocation.args, {
+        cwd: shimCwd,
+        env: cliEnv,
         timeoutMs: 30000,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       });
       if (result.status !== 0) {
-        throw new SmokeFailure('invoke_failed', `installed CLI exited ${result.status} for version --json.`);
+        throw new SmokeFailure('invoke_failed', `installed .bin/jsn shim exited ${result.status} for version --json.`);
       }
       const payload = parseJsonOutput(result, 'installed CLI version --json');
       if (payload?.ok !== true || payload?.data?.version !== installed.version) {
         throw new SmokeFailure('invoke_version',
           `installed CLI reported version ${JSON.stringify(payload?.data?.version)} instead of ${installed.version}.`);
       }
-      record('invoke_installed_cli', 'passed', { version: payload.data.version, invoked_from: 'packed_npm_install' });
+      record('invoke_installed_cli', 'passed', {
+        version: payload.data.version,
+        invoked_from: 'installed_bin_shim',
+        shim_invoked: true,
+        shim: process.platform === 'win32' ? 'node_modules/.bin/jsn.cmd' : 'node_modules/.bin/jsn',
+        cwd_with_spaces_and_unicode: true,
+      });
     });
 
     server = await startFixtureServer(() => activeStep);
@@ -911,7 +1026,7 @@ export async function runSmoke(options = {}) {
     const runCliJson = async (args, { timeoutMs = 30000, extraEnv = {} } = {}) => {
       const result = await runProcessAsync(process.execPath, [installed.binPath, ...args], {
         cwd: workCwd,
-        env: { ...env, ...extraEnv },
+        env: { ...cliEnv, ...extraEnv },
         timeoutMs,
       });
       if (result.status !== 0) {
