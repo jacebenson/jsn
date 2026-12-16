@@ -63,12 +63,59 @@ export async function getCurrentUpdateSet(sdk, userSysID) {
   return { name: val, sys_id: val };
 }
 
+export const PICKER_READ_ATTEMPTS = 3;
+export const PICKER_READ_DELAY_MS = 100;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const readablePickerCurrent = picker => response => (picker === 'application'
+  ? typeof response?.result?.current === 'string' && response.result.current
+  : Boolean(response?.result?.current) && typeof response.result.current === 'object');
+
+/**
+ * Abandon a cache-restored UI session before re-reading context evidence.
+ * Optional on fixtures and providers that do not have a cross-process session.
+ */
+export async function refreshSharedSession(sdk) {
+  if (typeof sdk?.dropCachedSession !== 'function') return false;
+  return sdk.dropCachedSession();
+}
+
+/**
+ * Read a session picker response, re-reading a bounded number of times when the
+ * envelope has no readable `result.current`.
+ *
+ * The picker reports state held by the shared UI session, so concurrent
+ * commands on the same profile can briefly read it while another request is
+ * initializing or rotating that session. An unreadable envelope proves no
+ * selection at all; it is not a settled answer until the bound is exhausted.
+ * The last response is returned unchanged, so callers still enforce their
+ * exact match/refusal checks and never accept a weaker proof.
+ */
+export async function requestSessionPicker(sdk, picker, {
+  attempts = PICKER_READ_ATTEMPTS, delayMs = PICKER_READ_DELAY_MS, sleep = wait,
+} = {}) {
+  const endpoint = `${sdk.baseURL}/api/now/ui/concoursepicker/${picker}`;
+  const readable = readablePickerCurrent(picker);
+  let response, refreshed = false;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    response = await sdk.request(endpoint, { method: 'GET', readOnly: true });
+    if (readable(response)) return response;
+    if (attempt < attempts) {
+      // Re-reading the same shared session can race again; open this process's
+      // own session once before the bounded re-read.
+      if (!refreshed) refreshed = await refreshSharedSession(sdk);
+      await sleep(delayMs);
+    }
+  }
+  return response;
+}
+
 // Use the same selection contract as the platform picker. Table API writes to
 // sys_user_preference do not update an already-warmed session's capture context.
 async function selectContext(sdk, picker, data, expected) {
   const endpoint = `${sdk.baseURL}/api/now/ui/concoursepicker/${picker}`;
   await sdk.request(endpoint, { method: 'PUT', body: JSON.stringify(data) });
-  const response = await sdk.request(endpoint, { method: 'GET' });
+  const response = await requestSessionPicker(sdk, picker);
   const current = response?.result?.current;
   const actual = picker === 'application' ? current : current?.sysId;
   if (actual !== expected) {
@@ -154,8 +201,7 @@ export async function setCurrentUpdateSet(sdk, _userSysID, updateSetSysID) {
  * preference alone must not be treated as the provider's capture context.
  */
 export async function readEffectiveUpdateSet(sdk) {
-  const endpoint = `${sdk.baseURL}/api/now/ui/concoursepicker/updateset`;
-  const response = await sdk.request(endpoint, { method: 'GET', readOnly: true });
+  const response = await requestSessionPicker(sdk, 'updateset');
   const current = response?.result?.current;
   if (!current || typeof current !== 'object') {
     throw new Error('Invalid update-set picker response: expected result.current.');
@@ -178,8 +224,7 @@ export async function readEffectiveUpdateSet(sdk) {
  * be interpreted as Global.
  */
 export async function readEffectiveApplication(sdk) {
-  const endpoint = `${sdk.baseURL}/api/now/ui/concoursepicker/application`;
-  const response = await sdk.request(endpoint, { method: 'GET', readOnly: true });
+  const response = await requestSessionPicker(sdk, 'application');
   const current = response?.result?.current;
   if (typeof current !== 'string' || !current) {
     throw new Error('Invalid application picker response: expected result.current.');

@@ -2,10 +2,13 @@
 import { assertSafeExactMatch, getStringField } from './helpers.js';
 import { errUsageHint } from './errors.js';
 import { levenshtein } from './query-parse.js';
-import { readEffectiveApplication, readEffectiveUpdateSet } from './context.js';
+import { readEffectiveApplication, readEffectiveUpdateSet, refreshSharedSession } from './context.js';
 
 export const CONTEXT_HINT = 'Supply --expect-scope and --expect-update-set from the task. Select context explicitly with scopes set / updatesets set, then retry. --force never overrides missing or mismatched intent.';
 const GLOBAL_APPLICATION = 'global';
+const CONTEXT_READ_ATTEMPTS = 3;
+const CONTEXT_READ_DELAY_MS = 100;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export function contextFailure(message, hint = CONTEXT_HINT) {
   return errUsageHint(message, hint);
@@ -59,10 +62,23 @@ export async function exactContextRecord(sdk, table, field, identifier, onMissin
   // a custom application that also reports scope=global, so any casing of Global is read by sys_id.
   const isGlobal = table === 'sys_scope' ? identifier.toLowerCase() === 'global' : identifier === 'global';
   const byId = /^[a-f0-9]{32}$/i.test(identifier) || isGlobal;
-  const records = await sdk.list(table, new URLSearchParams({
+  const params = new URLSearchParams({
     sysparm_query: `${byId ? 'sys_id' : field}=${isGlobal ? 'global' : identifier}${!byId && table === 'sys_scope' ? `^ORname=${identifier}` : ''}`,
     sysparm_limit: '2', sysparm_display_value: 'all',
-  }));
+  });
+  let records, refreshed = false;
+  for (let attempt = 1; attempt <= CONTEXT_READ_ATTEMPTS; attempt++) {
+    records = await sdk.list(table, params);
+    const unreadable = !records.length || (records.length === 1 && !raw(records[0], 'sys_id'));
+    if (!unreadable || attempt === CONTEXT_READ_ATTEMPTS) break;
+    if (!refreshed) {
+      refreshed = await refreshSharedSession(sdk);
+      // Without a cache-restored session to abandon, an empty exact read is
+      // settled and must stay a single read (unknown-table errors).
+      if (!refreshed) break;
+    } else break;
+    await wait(CONTEXT_READ_DELAY_MS);
+  }
   if (!records.length && onMissing) throw onMissing();
   if (!records.length && table === 'sys_scope') {
     const near = await nearestScope(sdk, identifier);
@@ -75,16 +91,32 @@ export async function exactContextRecord(sdk, table, field, identifier, onMissin
 }
 
 export async function readWriteContext(sdk) {
-  const sentUsers = sendRead(() => sdk.list('sys_user', new URLSearchParams({
-    sysparm_query: 'user_name=javascript:gs.getUserName()', sysparm_limit: '2',
-    sysparm_fields: 'sys_id,user_name,name', sysparm_display_value: 'all',
-  })));
+  // Concurrent commands reuse one cached UI session; a transiently unreadable
+  // read abandons that session once for this process. Both preference readers
+  // share the same refresh so they never open two sessions at once.
+  let refreshPromise = null;
+  const refreshSession = () => {
+    if (!refreshPromise) refreshPromise = refreshSharedSession(sdk);
+    return refreshPromise;
+  };
   // Sent before the user's sys_id is known, so each row is matched to it below.
-  const [sentScope, sentSet] = ['apps.current_app', 'sys_update_set'].map(key => sendRead(() => sdk.list('sys_user_preference', new URLSearchParams({
+  const preferenceRead = key => () => sdk.list('sys_user_preference', new URLSearchParams({
     sysparm_query: `user=javascript:gs.getUserID()^name=${key}`, sysparm_limit: '2', sysparm_fields: 'value,user',
-  }))));
-  const users = await sentUsers;
-  if (users.length !== 1 || !raw(users[0], 'sys_id') || !getStringField(users[0], 'user_name')) throw contextFailure('Current user is unknown.');
+  }));
+  let users, sentScope, sentSet;
+  for (let attempt = 1; attempt <= CONTEXT_READ_ATTEMPTS; attempt++) {
+    const sentUsers = sendRead(() => sdk.list('sys_user', new URLSearchParams({
+      sysparm_query: 'user_name=javascript:gs.getUserName()', sysparm_limit: '2',
+      sysparm_fields: 'sys_id,user_name,name', sysparm_display_value: 'all',
+    })));
+    sentScope = sendRead(preferenceRead('apps.current_app'));
+    sentSet = sendRead(preferenceRead('sys_update_set'));
+    users = await sentUsers;
+    if (users.length === 1 && raw(users[0], 'sys_id') && getStringField(users[0], 'user_name')) break;
+    if (attempt === CONTEXT_READ_ATTEMPTS) throw contextFailure('Current user is unknown.');
+    await refreshSession();
+    await wait(CONTEXT_READ_DELAY_MS);
+  }
   const user = { sys_id: raw(users[0], 'sys_id'), user_name: getStringField(users[0], 'user_name') };
   /**
    * Read one persisted capture-context preference.
@@ -98,7 +130,7 @@ export async function readWriteContext(sdk) {
    * branch below says what is actually wrong and names the command that fixes
    * it.
    */
-  async function preference({ sent, label, remediation, sessionTruth, sessionFallback }) {
+  async function preference({ sent, label, remediation, sessionTruth, sessionFallback, rereadEmpty }) {
     let rows;
     try {
       rows = await sent;
@@ -108,15 +140,38 @@ export async function readWriteContext(sdk) {
         `Confirm the instance is reachable and retry. Do not retry the write until the selection can be read.`,
       );
     }
+    // An empty answer is the normal "no row" state, but concurrent commands on
+    // the shared session can momentarily hide an existing row. Only the
+    // documented Global fallback is accepted before re-reading; otherwise
+    // abandon the shared session and re-read a bounded number of times before
+    // treating absence as settled. A genuinely absent row still refuses with
+    // the same message.
     if (rows.length === 0) {
       // Only the documented Global representation (absent row + session picker
       // reporting Global) may recover here; an unproven scope still fails.
       const fallback = sessionFallback ? await sessionFallback() : null;
       if (fallback?.value) return fallback.value;
-      throw contextFailure(
-        `No ${label} is selected for ${user.user_name}, so there is no capture context to verify this write against.${fallback?.note || ''}${await sessionNote(sessionTruth)}`,
-        `Select one first, then rerun the same command: ${remediation}. --expect-scope and --expect-update-set assert an existing selection; they cannot create one.`,
-      );
+      if (rereadEmpty) {
+        for (let attempt = 2; attempt <= CONTEXT_READ_ATTEMPTS; attempt++) {
+          await refreshSession();
+          await wait(CONTEXT_READ_DELAY_MS);
+          try {
+            rows = await rereadEmpty();
+          } catch (error) {
+            throw contextFailure(
+              `Could not read the persisted ${label} for ${user.user_name}: ${error.message}`,
+              `Confirm the instance is reachable and retry. Do not retry the write until the selection can be read.`,
+            );
+          }
+          if (rows.length) break;
+        }
+      }
+      if (rows.length === 0) {
+        throw contextFailure(
+          `No ${label} is selected for ${user.user_name}, so there is no capture context to verify this write against.${fallback?.note || ''}${await sessionNote(sessionTruth)}`,
+          `Select one first, then rerun the same command: ${remediation}. --expect-scope and --expect-update-set assert an existing selection; they cannot create one.`,
+        );
+      }
     }
     if (rows.length > 1) {
       throw contextFailure(
@@ -153,19 +208,25 @@ export async function readWriteContext(sdk) {
   }
   const [scopeId, setId] = await Promise.all([
     preference({
-      sent: sentScope, label: 'application scope',
+      sent: sentScope, label: 'application scope', rereadEmpty: preferenceRead('apps.current_app'),
       remediation: 'jsn scopes set "<scope value or name>"',
       sessionFallback: () => globalFromSession(sdk),
     }),
     preference({
-      sent: sentSet, label: 'update set',
+      sent: sentSet, label: 'update set', rereadEmpty: preferenceRead('sys_update_set'),
       remediation: 'jsn updatesets set "<update set name>"',
       sessionTruth: () => readEffectiveUpdateSet(sdk),
     }),
   ]);
-  const [scope, set] = await Promise.all([sdk.get('sys_scope', scopeId), sdk.get('sys_update_set', setId)]);
-  const applicationId = raw(set, 'application');
-  if (!getStringField(scope || {}, 'scope') || !getStringField(set || {}, 'name') || !applicationId || !getStringField(set || {}, 'state')) throw contextFailure('Capture context is incomplete or unreadable.');
+  let scope, set, applicationId;
+  for (let attempt = 1; attempt <= CONTEXT_READ_ATTEMPTS; attempt++) {
+    [scope, set] = await Promise.all([sdk.get('sys_scope', scopeId), sdk.get('sys_update_set', setId)]);
+    applicationId = raw(set, 'application');
+    if (getStringField(scope || {}, 'scope') && getStringField(set || {}, 'name') && applicationId && getStringField(set || {}, 'state')) break;
+    if (attempt === CONTEXT_READ_ATTEMPTS) throw contextFailure('Capture context is incomplete or unreadable.');
+    await refreshSession();
+    await wait(CONTEXT_READ_DELAY_MS);
+  }
   return {
     user, scope: getStringField(scope, 'scope'), application_id: scopeId,
     update_set: { sys_id: setId, name: getStringField(set, 'name'), state: getStringField(set, 'state'), application_id: applicationId },

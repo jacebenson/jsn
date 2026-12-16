@@ -6,6 +6,7 @@ import { assertSafeExactMatch, canUsePicker, getStringField, quoteShellArg } fro
 import { confirm } from './prompts.js';
 import { AppError, CodeConfirmationRequired, errUsage, errUsageHint, unknownTableHint } from './errors.js';
 import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
+import { requestSessionPicker, refreshSharedSession } from './context.js';
 
 export function needsMutationContext(argv) {
   if (!isMutationCommand(argv)) return false;
@@ -21,8 +22,11 @@ export function needsMutationContext(argv) {
 }
 
 // Table ancestry, not a command-name heuristic, decides generic record writes.
-async function isCustomizationTable(sdk, table) {
-  if (!table) throw contextFailure('Cannot classify a write without its table.');
+const TABLE_CLASSIFY_ATTEMPTS = 3;
+const TABLE_CLASSIFY_DELAY_MS = 100;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function classifyTable(sdk, table) {
   const seen = new Set();
   let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table, () => errUsageHint(`No table named ${table} is readable on this instance.`, unknownTableHint(table)));
   for (let depth = 0; depth < 32; depth++) {
@@ -37,6 +41,23 @@ async function isCustomizationTable(sdk, table) {
     if (!row) throw contextFailure('Table ancestry is unreadable.');
   }
   throw contextFailure('Table ancestry exceeds the verification bound.');
+}
+
+async function isCustomizationTable(sdk, table) {
+  if (!table) throw contextFailure('Cannot classify a write without its table.');
+  let refreshed = false;
+  for (let attempt = 1; attempt <= TABLE_CLASSIFY_ATTEMPTS; attempt++) {
+    try {
+      return await classifyTable(sdk, table);
+    } catch (error) {
+      if (attempt === TABLE_CLASSIFY_ATTEMPTS || refreshed) throw error;
+      // An unreadable ancestry on a shared cached session can be a transient
+      // race; without a cached session to abandon the classification is final.
+      refreshed = await refreshSharedSession(sdk);
+      if (!refreshed) throw error;
+      await wait(TABLE_CLASSIFY_DELAY_MS);
+    }
+  }
 }
 
 export async function writesCustomization(sdk, argv) {
@@ -128,7 +149,7 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
   const sentTransactionScope = transactionScope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', transactionScope));
   const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
-  const sentPickers = ['application', 'updateset'].map(picker => sendRead(() => app.sdk.request(`${app.sdk.baseURL}/api/now/ui/concoursepicker/${picker}`, { method: 'GET', readOnly: true })));
+  const sentPickers = ['application', 'updateset'].map(picker => sendRead(() => requestSessionPicker(app.sdk, picker)));
   let context;
   try { context = await readWriteContext(app.sdk); }
   catch (error) {
