@@ -245,6 +245,10 @@ export class SDKClient {
     // cache. Such a session is recoverable by a fresh sign-in with the same
     // stored credentials when the server has since ended it.
     this._sessionFromCache = false;
+    // True once this process abandoned its cache-restored session. Later
+    // context reads treat the session as process-owned and may re-read once,
+    // even though `_sessionFromCache` is already false.
+    this._cachedSessionAbandoned = false;
     this._sessionGeneration = 0;
     this._recoveryPromise = null;
   }
@@ -1756,6 +1760,28 @@ export class SDKClient {
     }
     throw errAuthHint(`Authentication method "${creds.auth_method}" cannot open an AMB session.`,
       'Use a browser-session (gck) profile: jsn auth login --browser');
+  }
+
+  /**
+   * Abandon a UI session restored from the cross-process cache and open this
+   * process's own session instead.
+   *
+   * Every concurrent command for the same profile restores the same cached
+   * session, and parallel requests on one ServiceNow UI session can temporarily
+   * lose session-held state (the current user, preferences, capture picker).
+   * Read-only context readers call this only after an unreadable or empty
+   * answer, then re-read and keep every exact verification check. Never called
+   * for a write. Returns false when the current session was not cache-restored.
+   */
+  async dropCachedSession() {
+    if (!this._sessionFromCache) return this._cachedSessionAbandoned;
+    this._cachedSessionAbandoned = true;
+    this.oauthCookies = null;
+    this.sessionUserToken = '';
+    this._sessionAuthenticated = false;
+    this._sessionFromCache = false;
+    await this._warmSession({ fresh: true });
+    return true;
   }
 
   async _warmSession({ fresh = false, allowBrowserSession = false } = {}) {
