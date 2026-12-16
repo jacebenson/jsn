@@ -730,7 +730,7 @@ test('the package backend is registered local-only, and only deploy is a mutatio
   // `build` reads a project and writes a local file; `deploy` installs it.
   assert.equal(isMutationCommand({ _: ['app', 'build'], backend: 'package' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
-  assert.deepEqual(mutationPaths().filter(pattern => pattern[0] === 'app'), [['app', 'deploy']]);
+  assert.deepEqual(mutationPaths().filter(pattern => pattern[0] === 'app').map(pattern => pattern[1]).sort(), ['deploy', 'uninstall']);
 });
 
 test('refuses the identity fields the package writer generates', () => {
