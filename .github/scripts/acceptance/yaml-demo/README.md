@@ -36,16 +36,16 @@ node .github/scripts/acceptance/yaml-demo/run-all.mjs \
 
 It verifies runtime preflight, snapshots the original context, creates and
 selects ONE owned in-progress capture update set, runs the independent
-`group-lifecycle`, `change-authorization-lifecycle`, `inbound-rest-automation`,
-`inbound-email-reply-notification`, `6-flow-author-revision` and
-`7-incident-routing-sla` scenarios concurrently, then serializes
-`catalog-approval-lifecycle` and `9-update-set-promotion` (suite 9 last). It
-restores the original scope/update set before deleting only the owned capture
-rows and owned update set, verifies the original context and owned-set absence,
-and exits nonzero on any scenario failure, read failure or cleanup failure.
-It runs read-only prerequisite checks for suites 5, 8 and 10 and reports them
-`BLOCKED` with exact reasons rather than running or faking passes. Each child
-report, `aggregate.json` and `aggregate.md` are written under `--out`
+`5-import-transform-dedup`, `group-lifecycle`, `change-authorization-lifecycle`,
+`inbound-rest-automation`, `inbound-email-reply-notification`,
+`6-flow-author-revision` and `7-incident-routing-sla` scenarios concurrently,
+then serializes `catalog-approval-lifecycle` and `9-update-set-promotion` (suite
+9 last). It restores the original scope/update set before deleting only the
+owned capture rows and owned update set, verifies the original context and
+owned-set absence, and exits nonzero on any scenario failure, read failure or
+cleanup failure. It runs read-only prerequisite checks for suites 8 and 10 and
+reports them `BLOCKED` with exact reasons rather than running or faking passes.
+Each child report, `aggregate.json` and `aggregate.md` are written under `--out`
 (including the suite 9 export XML moved there).
 
 `--validate` is offline: it parses the scenario and assets without a profile,
@@ -80,7 +80,8 @@ Any preflight refusal stops before scenario steps and `cleanup`.
 ## Scenario contract
 
 - `${run.name}` is generated once per run from `run.prefix` (timestamp + random
-  hex); `${runtime.user}` comes from live preflight; saved variables such as
+  hex); `${run.slug}` is the same value with underscores for table/identifier
+  names; `${runtime.user}` comes from live preflight; saved variables such as
   `${group_id}` come from a step's `save` JSONPath.
 - A scenario uses either the legacy flat `steps:` list or grouped
   `setup:` + `cases:` sections (not both). `setup` runs once before any case;
@@ -227,9 +228,16 @@ live pass or proof their provider assumptions are correct.
 - `inbound-email-reply-notification/`: live-passed configuration persistence
   only; it does not send or receive mail and does not prove nested reply
   navigation or outbound delivery.
-- `5-import-transform-dedup/`: blocked; requires existing staging/target tables
-  and transform map `JSN Acceptance Items`. Those prerequisites are not created
-  by the scenario.
+- `5-import-transform-dedup/`: live-passed self-provisioning fixture: creates
+  uniquely run-owned staging (extending `sys_import_set_row`) and target tables,
+  columns, transform map and coalesce field map, loads a row, reloads the same
+  unique key with an updated value onto the same target, proves one persisted
+  target with the updated value, and deletes exact owned rows, import set,
+  target, map entries, map, columns and tables before verifying absence and
+  unchanged context. It no longer requires pre-existing provider objects. The
+  synchronous Import Set API keeps its set in `loading`, so repeat dedup uses a
+  second load rather than the CLI's `import transform` (which refuses loading
+  sets by design).
 - `6-flow-author-revision/`: live-passed draft flow create, actual two version
   rows (provider `update` row plus `Autosave` row matching the version pointer),
   explicit release of the CLI's edit session, trigger revision adding one more
@@ -240,10 +248,10 @@ live pass or proof their provider assumptions are correct.
 - `10-mid-ecc-discovery-ire/`: blocked; read-only MID/ECC gate requires an
   Up+validated MID Server and a controlled host, neither present.
 
-All runnable local paths passed the unattended run-all on `dev506821`; suites 5,
-8 and 10 remain explicitly blocked with their read-only prerequisite checks
-recorded in the aggregate report. The runner remains data-only (`run.mjs`, 203
-lines); `run-all.mjs` is a separate 119-line scheduler that only spawns it and
+All runnable local paths passed the unattended run-all on `dev506821`; suites 8
+and 10 remain explicitly blocked with their read-only prerequisite checks
+recorded in the aggregate report. The runner remains data-only (`run.mjs`, 204
+lines); `run-all.mjs` is a separate 118-line scheduler that only spawns it and
 cleans up the one owned update set.
 
 ## Coverage map and removal boundary

@@ -24,6 +24,24 @@ function run(args, env) {
 }
 const calls = log => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line).args);
 
+test('run.slug is the run name with underscores for identifiers', t => {
+  const fakeCli = join(here, 'test-fixtures', 'fake-jsn.mjs');
+  const { scenario, log } = fixture(t, [
+    'run: { prefix: runner-slug }',
+    'steps:',
+    '  - name: use identifier-safe run slug',
+    '    argv: [records, list, --table, "u_${run.slug}"]',
+    '    expect: { exit: 0, json: { data.count: 1 } }',
+    'cleanup: []',
+  ].join('\n'));
+  const result = run(live(scenario, fakeCli), { JSN_YAML_DEMO_CLI: fakeCli, JSN_YAML_DEMO_TEST_LOG: log });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.variables['run.slug'], report.run_name.replaceAll('-', '_'));
+  assert.match(report.variables['run.slug'], /^[a-z0-9_]+$/);
+  assert.ok(calls(log).some(args => args.includes(`u_${report.variables['run.slug']}`)));
+});
+
 test('file asset is interpolated and passed as a task-local file', t => {
   const { scenario, log } = fixture(t, [
     'run: { prefix: runner-test }',

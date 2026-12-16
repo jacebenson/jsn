@@ -35,7 +35,7 @@ function need(label, args) {
 const sameContext = (a, o) => Boolean(a && o) && a.scope === o.scope && a.scope_sys_id === o.scope_sys_id && a.user === o.user
   && a.update_set?.sys_id === o.update_set.sys_id && a.update_set?.name === o.update_set.name
   && a.session?.update_set_sys_id === o.session.update_set_sys_id && a.session?.scope_sys_id === o.session.scope_sys_id;
-const parallel = ['group-lifecycle', 'change-authorization-lifecycle', 'inbound-rest-automation', 'inbound-email-reply-notification', '6-flow-author-revision', '7-incident-routing-sla'];
+const parallel = ['5-import-transform-dedup', 'group-lifecycle', 'change-authorization-lifecycle', 'inbound-rest-automation', 'inbound-email-reply-notification', '6-flow-author-revision', '7-incident-routing-sla'];
 const serial = ['catalog-approval-lifecycle', '9-update-set-promotion'];
 function runScenario(test) {
   return new Promise(done => {
@@ -64,7 +64,6 @@ try {
   aggregate.original_context = original;
   if (original.user !== aggregate.runtime_user) throw new Error(`original context user ${original.user} != runtime user ${aggregate.runtime_user}`);
   const check = {
-    '5-import-transform-dedup': { args: ['import', 'maps', 'JSN Acceptance Items'], confirmed: r => r.exit !== 0 && r.body?.code === 'not_found', reason: 'Transform map prerequisite absent: JSN Acceptance Items' },
     '8-scoped-app-lifecycle': { args: ['records', 'list', '--table', 'sys_app', '--query', 'name=jsn Acceptance Fixture^scopeSTARTSWITHx_', '--limit', '1'], confirmed: r => r.exit === 0 && r.body?.data?.count === 0, reason: 'Fresh disposable scoped app fixture absent; uninstall/reset unsupported' },
     '10-mid-ecc-discovery-ire': { args: ['midservers', 'list', '--query', 'status=Up^validated=true', '--limit', '1'], confirmed: r => r.exit === 0 && r.body?.data?.count === 0, reason: 'No Up+validated MID Server' },
   };
@@ -109,7 +108,7 @@ const cleanupOk = contextRestored && !cleanupError && (!owned || (captureRowsRem
 aggregate.final_context = finalContext;
 aggregate.cleanup = { ok: cleanupOk, context_restored: contextRestored, capture_rows_remaining: captureRowsRemaining, owned_set_absent: setAbsent === 0, error: cleanupError };
 aggregate.aggregate = { paths_total: 11, pass: passed, fail: failed, blocked: aggregate.blocked.length, blocked_confirmed: blockedOk, cli_calls: aggregate.results.reduce((sum, r) => sum + (r.cli_calls || 0), 0), runner_ms: aggregate.results.reduce((sum, r) => sum + (r.runner_ms || 0), 0), wall_ms: aggregate.results.reduce((sum, r) => sum + (r.wall_ms || 0), 0) };
-aggregate.ok = !failure && failed === 0 && passed === aggregate.results.length && blockedOk && cleanupOk && aggregate.blocked.length === 3;
+aggregate.ok = !failure && failed === 0 && passed === aggregate.results.length && blockedOk && cleanupOk && aggregate.blocked.length === 2;
 aggregate.status = aggregate.ok ? 'PASS' : 'FAIL';
 if (failure) aggregate.error = failure;
 writeFileSync(join(outDir, 'aggregate.json'), JSON.stringify(aggregate, null, 2));

@@ -35,7 +35,7 @@ function validate() {
   if (!scenario.run?.prefix || (!hasSteps && !hasCases) || !Array.isArray(scenario.cleanup)) fail('scenario needs run.prefix, steps[] or cases[], and cleanup[]');
   if (hasSteps && hasCases) fail('scenario must use steps[] or setup/cases, not both');
   if (scenario.setup !== undefined && !hasCases) fail('setup requires cases');
-  const known = new Set(['profile', 'run.name', 'runtime.user']);
+  const known = new Set(['profile', 'run.name', 'run.slug', 'runtime.user']);
   const check = step => {
     if (!isObj(step)) fail('step must be an object');
     for (const key of Object.keys(step)) if (!stepKeys.has(key)) fail(`unknown step key: ${key}`);
@@ -80,7 +80,8 @@ function validate() {
   } else scenario.steps.forEach(step => check(step));
   scenario.cleanup.forEach(step => check(step));
 }
-const vars = { 'run.name': `${scenario.run.prefix}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}` };
+const runName = `${scenario.run.prefix}-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+const vars = { 'run.name': runName, 'run.slug': runName.replaceAll('-', '_') };
 const cli = process.env.JSN_YAML_DEMO_CLI || join(root, 'cli/bin/jsn.js');
 const outcomes = [];
 let failed = false, started = false, errorMessage = null, flags = {}, temp = null;
