@@ -44,9 +44,11 @@ checkout's package version to match the channel's current npm tag.
 
 Package commands run in `cli/`; the repository root is private and must not be published.
 Production releases use the `Release: Cut Production Release (manual)` (`release-prod.yml`) GitHub Actions workflow with
-`patch`, `minor`, or `major`. The workflow tests and lints, bumps the version,
-pushes the commit and tag, dispatches npm publishing, and creates the GitHub release.
-Do not push release tags or publish locally as a substitute.
+`patch`, `minor`, or `major`. The workflow runs the protected `pdi` live YAML acceptance gate for the exact candidate
+`github.sha` and requires that job before testing, linting, bumping the version, pushing the commit and tag, dispatching
+npm publishing, and creating the GitHub release; a missing, skipped or failing gate (or unapproved protected environment)
+blocks the release. It then tests and lints, bumps the version, pushes the commit and tag, dispatches npm publishing, and
+creates the GitHub release. Do not push release tags or publish locally as a substitute.
 
 Pushes to `main` are validated once by CI, then promoted to `dev` and published
 as a prerelease under npm's `dev` tag. Promotion triggers on that commit's

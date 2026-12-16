@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { runPreflight } from './preflight.mjs';
 import { withCatalogActors } from './catalog-actors.mjs';
+import { captureSourceState, evaluateSourceIdentity, parseExpectedSHA } from '../source-identity.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, '../../../..');
 const cli = process.env.JSN_YAML_DEMO_CLI || join(root, 'cli/bin/jsn.js');
@@ -14,10 +15,12 @@ const flags = {}, argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   const name = argv[i].startsWith('--') ? argv[i].slice(2) : '';
   if (name === 'require-admin') flags.requireAdmin = true;
-  else if (['profile', 'expect-instance', 'expect-user', 'out'].includes(name) && argv[i + 1] && !argv[i + 1].startsWith('--')) flags[name] = argv[++i];
+  else if (['profile', 'expect-instance', 'expect-user', 'out', 'expect-sha'].includes(name) && argv[i + 1] && !argv[i + 1].startsWith('--')) flags[name] = argv[++i];
   else throw new Error(`Unknown or incomplete option: ${argv[i]}`);
 }
-if (!flags.profile || !flags['expect-instance']) throw new Error('Usage: run-all.mjs --profile NAME --expect-instance URL [--expect-user NAME] [--require-admin] [--out DIR]');
+if (!flags.profile || !flags['expect-instance']) throw new Error('Usage: run-all.mjs --profile NAME --expect-instance URL [--expect-user NAME] [--require-admin] [--out DIR] [--expect-sha FULL_SHA]');
+const expectedSHA = parseExpectedSHA(flags['expect-sha']);
+const sourceStart = captureSourceState(root);
 const env = { ...process.env, JSN_NO_VERSION_CHECK: process.env.JSN_NO_VERSION_CHECK ?? '1', JSN_NO_SKILL_CHECK: process.env.JSN_NO_SKILL_CHECK ?? '1' };
 const outDir = flags.out ? resolve(flags.out) : mkdtempSync(join(tmpdir(), 'jsn-yaml-run-all-'));
 mkdirSync(outDir, { recursive: true });
@@ -121,17 +124,23 @@ try {
     }
   }
 } catch (error) { cleanupError = error.message; }
+const sourceEnd = captureSourceState(root);
+const source = evaluateSourceIdentity({ start: sourceStart, end: sourceEnd, expectedSHA });
+aggregate.source = source;
 const passed = aggregate.results.filter(r => r.status === 'PASS').length, failed = aggregate.results.filter(r => r.status === 'FAIL').length;
 const blockedOk = aggregate.blocked.every(item => item.confirmed === true);
 const cleanupOk = contextRestored && !cleanupError && (!owned || (captureRowsRemaining === 0 && setAbsent === 0));
 aggregate.final_context = finalContext;
 aggregate.cleanup = { ok: cleanupOk, context_restored: contextRestored, capture_rows_remaining: captureRowsRemaining, owned_set_absent: setAbsent === 0, error: cleanupError };
 aggregate.aggregate = { paths_total: passed + failed + aggregate.blocked.length, pass: passed, fail: failed, blocked: aggregate.blocked.length, blocked_confirmed: blockedOk, cli_calls: aggregate.results.reduce((sum, r) => sum + (r.cli_calls || 0), 0), runner_ms: aggregate.results.reduce((sum, r) => sum + (r.runner_ms || 0), 0), wall_ms: aggregate.results.reduce((sum, r) => sum + (r.wall_ms || 0), 0) };
-aggregate.ok = !failure && failed === 0 && passed === aggregate.results.length && blockedOk && cleanupOk && aggregate.blocked.length === 2;
+aggregate.ok = !failure && failed === 0 && passed === aggregate.results.length && blockedOk && cleanupOk && aggregate.blocked.length === 2 && source.evidence_valid;
 aggregate.status = aggregate.ok ? 'PASS' : 'FAIL';
 if (failure) aggregate.error = failure;
 writeFileSync(join(outDir, 'aggregate.json'), JSON.stringify(aggregate, null, 2));
 const table = [...aggregate.results.map(r => `| ${r.test} | ${r.status} | ${r.cli_calls ?? '-'} | ${r.runner_ms ?? '-'} | ${r.wall_ms} | ${r.error || 'actual assertions exit 0'} |`), ...aggregate.blocked.map(r => `| ${r.test} | BLOCKED | - | - | - | ${r.reason} |`)].join('\n');
-writeFileSync(join(outDir, 'aggregate.md'), `# jsn YAML run-all\n\nCommand: \`${aggregate.command.join(' ')}\`\n\nStatus: **${aggregate.status}**\n\n| Test | Outcome | CLI calls | Runner ms | Wall ms | Error / reason |\n|---|---:|---:|---:|---:|---|\n${table}\n\nAggregate: ${aggregate.aggregate.paths_total} paths = ${passed} PASS, ${failed} FAIL, ${aggregate.blocked.length} BLOCKED; cleanup ok=${cleanupOk}; context restored=${contextRestored}.\n\nOriginal context: \`${original?.update_set?.name}\` / \`${original?.update_set?.sys_id}\`; owned set \`${owned?.name || '-'}\` / \`${owned?.sys_id || '-'}\`.\n`);
+const sourceLine = source.evidence_valid
+  ? `Source: tested commit \`${source.git_head_sha}\`; clean worktree: true; evidence: **VALID**${source.expected_sha ? ` (matches expected ${source.expected_sha})` : ''}.`
+  : `Source: tested commit \`${source.git_head_sha || 'unknown'}\`; clean worktree: ${source.clean_worktree}; evidence: **INVALID** — ${source.invalid_reasons.join('; ')}.`;
+writeFileSync(join(outDir, 'aggregate.md'), `# jsn YAML run-all\n\nCommand: \`${aggregate.command.join(' ')}\`\n\nStatus: **${aggregate.status}**${source.evidence_valid ? '' : ' — STALE OR DIRTY EVIDENCE (INVALID)'}\n\n${sourceLine}\n\n| Test | Outcome | CLI calls | Runner ms | Wall ms | Error / reason |\n|---|---:|---:|---:|---:|---|\n${table}\n\nAggregate: ${aggregate.aggregate.paths_total} paths = ${passed} PASS, ${failed} FAIL, ${aggregate.blocked.length} BLOCKED; cleanup ok=${cleanupOk}; context restored=${contextRestored}.\n\nOriginal context: \`${original?.update_set?.name}\` / \`${original?.update_set?.sys_id}\`; owned set \`${owned?.name || '-'}\` / \`${owned?.sys_id || '-'}\`.\n`);
 console.log(JSON.stringify(aggregate, null, 2));
 process.exitCode = aggregate.ok ? 0 : 1;

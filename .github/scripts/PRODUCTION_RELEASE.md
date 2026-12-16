@@ -21,6 +21,14 @@ bump, creates its tag, pushes both `HEAD:main` and the tag, then dispatches
 `publish-prod.yml --ref main` with that tag. Manual retries use the same main
 workflow ref and existing version tag. Development publishing is unchanged.
 
+`release-prod.yml` first runs the protected `pdi` YAML live-acceptance gate
+(`yaml-live-acceptance.yml`) for its exact candidate `github.sha`; the release
+job declares `needs: live-acceptance`, with no `continue-on-error`, so a failed,
+missing, skipped or unapproved gate blocks version bump, tag push, npm publish
+and GitHub release. See `.github/scripts/acceptance/yaml-demo/README.md` for the
+workflow inputs, secrets, BLOCKED allowlist, fork limitation and evidence
+requirements.
+
 ## Trust boundary
 
 This is repository workflow hardening, not an independent authorization rule

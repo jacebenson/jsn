@@ -1,0 +1,94 @@
+// Pinned BLOCKED allowlist for the unattended YAML live suite. Only these
+// exact scenario/prerequisite pairs may report BLOCKED. A new, renamed,
+// unconfirmed, or unexpected BLOCKED path fails the gate.
+export const PINNED_BLOCKED = Object.freeze({
+  '8-scoped-app-lifecycle': Object.freeze({
+    prerequisite: 'fresh_scoped_app_fixture_absent',
+    reason: 'Fresh disposable scoped app fixture absent; uninstall/reset unsupported',
+  }),
+  '10-mid-ecc-discovery-ire': Object.freeze({
+    prerequisite: 'no_up_validated_mid_server',
+    reason: 'No Up+validated MID Server',
+  }),
+});
+
+export function evaluateYamlGate(aggregate, { expectedSHA = null } = {}) {
+  const errors = [];
+  if (!aggregate || typeof aggregate !== 'object' || Array.isArray(aggregate)) {
+    return { ok: false, errors: ['aggregate is missing or malformed'], counts: null, blocked: [], source: null };
+  }
+  const summary = aggregate.aggregate || {};
+  const results = Array.isArray(aggregate.results) ? aggregate.results : [];
+  const blocked = Array.isArray(aggregate.blocked) ? aggregate.blocked : [];
+  const source = aggregate.source || {};
+  const cleanup = aggregate.cleanup || {};
+
+  if (aggregate.status !== 'PASS' || aggregate.ok !== true) errors.push('aggregate status is not PASS');
+  if (Number(summary.fail) !== 0) errors.push(`FAIL count must be 0, got ${summary.fail}`);
+  const failedResults = results.filter(result => result?.status !== 'PASS');
+  if (failedResults.length) errors.push(`non-PASS results present: ${failedResults.map(result => result?.test || 'unknown').join(', ')}`);
+  if (Number(summary.blocked) !== blocked.length) errors.push(`blocked count ${summary.blocked} does not match ${blocked.length} blocked entries`);
+  const total = Number(summary.pass) + Number(summary.fail) + Number(summary.blocked);
+  if (!Number.isFinite(total) || total !== results.length + blocked.length) errors.push('aggregate paths total does not reconcile with results and blocked entries');
+
+  if (source.evidence_valid !== true) {
+    const reasons = Array.isArray(source.invalid_reasons) && source.invalid_reasons.length
+      ? source.invalid_reasons.join('; ') : 'unknown';
+    errors.push(`source evidence invalid: ${reasons}`);
+  }
+  if (source.clean_worktree !== true) errors.push('clean-worktree boolean is not true');
+  if (typeof source.git_head_sha !== 'string' || !/^[a-f0-9]{40}$/.test(source.git_head_sha)) {
+    errors.push('tested full git head SHA is missing or invalid');
+  }
+  if (expectedSHA !== null && expectedSHA !== undefined) {
+    if (typeof expectedSHA !== 'string' || !/^[a-f0-9]{40}$/.test(expectedSHA)) {
+      errors.push('expected SHA must be a full 40-character lowercase hex commit SHA');
+    } else if (source.git_head_sha !== expectedSHA || source.sha_matches_expected !== true) {
+      errors.push(`tested SHA ${source.git_head_sha || 'unknown'} does not match expected ${expectedSHA}`);
+    }
+  }
+  if (cleanup.ok !== true || cleanup.context_restored !== true) {
+    errors.push('cleanup and original context restore are not both confirmed');
+  }
+
+  const seen = new Set();
+  for (const item of blocked) {
+    const test = item?.test;
+    if (typeof test !== 'string' || !test) {
+      errors.push('BLOCKED entry is missing its scenario name');
+      continue;
+    }
+    if (seen.has(test)) errors.push(`duplicate BLOCKED scenario: ${test}`);
+    seen.add(test);
+    const pinned = PINNED_BLOCKED[test];
+    if (!pinned) {
+      errors.push(`unexpected BLOCKED scenario not in pinned allowlist: ${test}`);
+      continue;
+    }
+    if (item.reason !== pinned.reason) {
+      errors.push(`BLOCKED scenario ${test} reason does not match pinned prerequisite ${pinned.prerequisite}`);
+    }
+    if (item.confirmed !== true) errors.push(`BLOCKED scenario ${test} prerequisite is not confirmed: ${pinned.prerequisite}`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    counts: {
+      pass: Number(summary.pass) || 0,
+      fail: Number(summary.fail) || 0,
+      blocked: blocked.length,
+    },
+    blocked: blocked.map(item => ({
+      test: item?.test ?? null,
+      prerequisite: item?.test && PINNED_BLOCKED[item.test]?.prerequisite || null,
+      confirmed: item?.confirmed === true,
+    })),
+    source: {
+      git_head_sha: source.git_head_sha ?? null,
+      clean_worktree: source.clean_worktree === true,
+      evidence_valid: source.evidence_valid === true,
+      expected_sha: source.expected_sha ?? null,
+    },
+  };
+}

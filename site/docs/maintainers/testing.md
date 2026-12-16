@@ -951,6 +951,40 @@ integration explicitly skips in shallow clones without the pin; local full-histo
 verification must run it. Ruby-available tests compare the Rails canonical digest.
 Live runs and publication remain explicit post-merge operator verification.
 
+### YAML live acceptance gate (#1144 Slice 1)
+
+`.github/workflows/yaml-live-acceptance.yml` is the reusable protected-PDI YAML
+gate (`workflow_call` plus `workflow_dispatch`, exact full `sha` input, canonical
+`jacebenson/jsn` `refs/heads/main` guard, protected `pdi` environment with
+required reviewers). It has no automatic PR or main-push trigger: same-repository
+PRs are dispatched manually from `main` with the PR head SHA, and fork PR heads
+are refused by the canonical-branch reachability guard and cannot access the
+environment secrets. It reuses the existing environment configuration names
+(`JSN_VERIFY_ENABLED`, `JSN_INSTANCE_URL`, optional `JSN_OAUTH_CLIENT_ID`,
+`JSN_OAUTH_TOKEN`, `JSN_OAUTH_REFRESH_TOKEN`) with in-memory OAuth refresh and an
+isolated non-secret admin profile; no new secret is required and raw credentials
+or instance host/origin are never logged or uploaded.
+
+The workflow checks out the exact candidate SHA, verifies a clean worktree, runs
+the full `run-all.mjs` suite with `--expect-sha`, evaluates the pinned gate, and
+uploads only scrubbed `aggregate.md`, `aggregate.json`, `gate.json` and
+`report-*.json` artifacts. `run-all.mjs` now records the full tested Git head SHA,
+`clean_worktree`, start/end cleanliness and HEAD stability; dirty or stale
+evidence is marked `INVALID` and exits nonzero. The gate requires zero `FAIL`;
+only the pinned allowlist in `.github/scripts/acceptance/gate.mjs`
+(`8-scoped-app-lifecycle` with fresh scoped-app prerequisite absent and
+`10-mid-ecc-discovery-ire` with no Up+validated MID Server) may be `BLOCKED`,
+and any new, renamed or unconfirmed `BLOCKED` path fails. `release-prod.yml`
+calls this workflow as a required job before version bump/tag/publish with the
+exact candidate `github.sha`; the job's pending/failed/skipped state is visible
+in the release workflow graph and blocks the release. Keep the existing required
+`Tests` check in branch protection; the live YAML gate is a protected manual
+evidence lane and internal release dependency, not an automatic PR status check.
+See `.github/scripts/acceptance/yaml-demo/README.md` for the operator detail and
+the #1144 new-coverage rule (add both an offline mocked workflow test under
+`cli/test/` and a matching live YAML scenario when coverage is warranted, or
+record why one leg is impractical and update the scenario-to-mock coverage map).
+
 ## Setup / explicit-command parity
 
 Tracking #323 / #328. Setup's help and noninteractive error now derive their
