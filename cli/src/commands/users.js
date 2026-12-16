@@ -4,6 +4,7 @@ import { writeZoneMeta } from '../records-engine.js';
 import { resolveRecord, resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
+import { setUserPassword, formatUserPassword, userPasswordSummary } from '../user-password.js';
 import { basicAuthReport, formatBasicAuthReport } from '../basic-auth-report.js';
 import { checkWriteFields } from '../field-check.js';
 import { errUsage } from '../errors.js';
@@ -118,6 +119,26 @@ export function usersCmd(wrap) {
           }),
         })
         .command({
+          command: 'password <identifier>',
+          describe: 'Set a temporary user\'s password through the display-value write path, clear password_needs_reset, and verify Basic Auth; previews without --yes',
+          builder: (y) => y.strict()
+            .option('password-stdin', { type: 'boolean', default: false, describe: 'Read the new password from one stdin line; never pass a password in arguments' })
+            .option('yes', { type: 'boolean', default: false, describe: 'Write the password; without it, show what would change' })
+            .epilogue('The password is read from stdin, written with sysparm_input_display_value=true (PATCH), and never printed. '
+              + 'The instance\'s active password policy applies to the write. After writing, jsn reads the user back, requires password_needs_reset=false, '
+              + 'and makes one Basic Auth request as the user; a rejected credential exits nonzero. '
+              + 'When Basic Auth restrictions are enforced, a test account also needs an allowed role such as snc_basic_auth_api_access '
+              + '(jsn users basic-auth lists allowed roles; jsn userroles add --role <role> --user <user> --yes assigns it).'),
+          handler: wrap(async (argv, app) => {
+            app.requireInstance();
+            if (argv.yes && !argv.passwordStdin) throw errUsage('--yes requires --password-stdin; pipe the password on standard input.');
+            const data = await setUserPassword(app.sdk, argv.identifier, { yes: argv.yes, passwordStdin: argv.passwordStdin });
+            if (data.rerun) data.rerun = buildRerunCommand(argv, { rerun: data.rerun });
+            Object.defineProperty(data, '_formatted', { value: formatUserPassword(data), enumerable: false });
+            app.ok(data, { summary: userPasswordSummary(data) });
+          }),
+        })
+        .command({
           command: 'basic-auth',
           describe: 'List accounts the platform recorded using Basic Auth and whether enforcement will block them (read-only)',
           builder: (y) => y
@@ -224,6 +245,7 @@ export function usersCmd(wrap) {
       console.log('  roles <identifier>    List a user\'s roles; --why shows how each is granted');
       console.log('  access <identifier>   Explain why a user cannot sign in');
       console.log('  unlock <identifier>   Unlock a locked-out user (preview by default)');
+      console.log('  password <identifier> Set a password via --password-stdin and verify Basic Auth');
       console.log('  basic-auth            Accounts recorded using Basic Auth and their enforcement verdict');
       console.log('  create                Create a new user');
       console.log('  update <identifier>   Update a user');
