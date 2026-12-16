@@ -85,11 +85,12 @@ function parseResourceArg(raw) {
   const method = rest.slice(0, colonIdx).trim().toUpperCase();
   const pathFile = rest.slice(colonIdx + 1).trim();
 
-  // Split pathAndFile on last ':' to separate relative_path from script file
-  const lastColon = pathFile.lastIndexOf(':');
-  if (lastColon === -1) return null;
-  const relativePath = pathFile.slice(0, lastColon).trim();
-  const scriptFile = pathFile.slice(lastColon + 1).trim();
+  // The delimiter is the first colon after the endpoint path. Script paths can
+  // themselves contain a colon on Windows (for example, C:\\work\\script.js).
+  const fileColon = pathFile.indexOf(':');
+  if (fileColon === -1) return null;
+  const relativePath = pathFile.slice(0, fileColon).trim();
+  const scriptFile = pathFile.slice(fileColon + 1).trim();
 
   if (!relativePath.startsWith('/')) {
     return null; // relative_path must start with /
