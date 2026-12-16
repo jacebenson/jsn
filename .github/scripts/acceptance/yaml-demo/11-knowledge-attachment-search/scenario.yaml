@@ -1,0 +1,212 @@
+# Suite 11 — knowledge article + attachment + GraphQL readback.
+# Run only with an exclusive live writer.
+#
+# The article is created through `records create` on kb_knowledge (not a
+# customization/update-set table). The Knowledge API commands
+# (`jsn knowledge search|show`) require sn_km_api and are documented as an
+# explicit blocked prerequisite in this directory's README; no direct table
+# read is substituted for that Knowledge API proof.
+run:
+  prefix: jsn-suite11
+steps:
+  - name: snapshot current scope and capture context before writes
+    argv: [scopes, current]
+    save:
+      context_scope: data.scope
+      context_scope_id: data.scope_sys_id
+      context_set_id: data.update_set.sys_id
+      context_set_name: data.update_set.name
+      context_set_state: data.update_set.state
+      context_set_application: data.update_set.application
+      context_session_set_id: data.session.update_set_sys_id
+      context_session_scope_id: data.session.scope_sys_id
+      context_user: data.user
+    expect:
+      exit: 0
+      json:
+        data.user: "${runtime.user}"
+  - name: look up the verified user sys_id for the article author reference
+    argv: [records, list, --table, sys_user, --query, "user_name=${runtime.user}", --columns, "sys_id,user_name", --limit, "2", --display-values, raw]
+    save:
+      author_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.user_name: "${runtime.user}"
+  - name: look up an active knowledge base for the article
+    argv: [records, list, --table, kb_knowledge_base, --query, "title=IT^active=true", --columns, "sys_id,title,active", --limit, "2", --display-values, raw]
+    save:
+      base_id: data.records.0.sys_id
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.title: IT
+        data.records.0.active: "true"
+  - name: verify unique article short description is absent before create
+    argv: [records, list, --table, kb_knowledge, --query, "short_description=${run.name}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: create one owned kb_knowledge draft article
+    data_file: assets/article.yaml
+    argv: [records, create, --table, kb_knowledge, --data-file, "${data_file}"]
+    save:
+      article_id: data.sys_id
+      article_number: data.number
+      summary_id: data.summary.value
+    expect:
+      exit: 0
+      json:
+        data.short_description: "${run.name}"
+        data.text: "<p>JSN knowledge fixture ${run.name}</p>"
+        data.workflow_state: draft
+        data.kb_knowledge_base.value: "${base_id}"
+        data.author.value: "${author_id}"
+  - name: read persisted article raw values by exact sys_id
+    argv: [records, list, --table, kb_knowledge, --query, "sys_id=${article_id}", --columns, "sys_id,number,short_description,workflow_state,kb_knowledge_base,author,text", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.sys_id: "${article_id}"
+        data.records.0.number: "${article_number}"
+        data.records.0.short_description: "${run.name}"
+        data.records.0.workflow_state: draft
+        data.records.0.text: "<p>JSN knowledge fixture ${run.name}</p>"
+  - name: upload the deterministic attachment asset to the article
+    file: assets/attachment.txt
+    argv: [attachments, upload, "${file}", --table, kb_knowledge, --sys-id, "${article_id}", --name, "jsn-${run.name}.txt", --force]
+    save:
+      attachment_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.file_name: "jsn-${run.name}.txt"
+        data.table: kb_knowledge
+        data.recordsys_id: "${article_id}"
+  - name: list attachment metadata and verify byte count and platform-reported sha256
+    argv: [attachments, list, --sys-id, "${article_id}", --table, kb_knowledge]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${article_id}"
+        data.table: kb_knowledge
+        data.count: 1
+        data.attachments.0.sys_id: "${attachment_id}"
+        data.attachments.0.table_name: kb_knowledge
+        data.attachments.0.table_sys_id: "${article_id}"
+        data.attachments.0.file_name: "jsn-${run.name}.txt"
+        data.attachments.0.content_type: text/plain
+        data.attachments.0.size_bytes: "78"
+        data.attachments.0.hash: "57d90936e0f2d88f6a0aab3e526072ef4ad668e20e05d8c0c4b641fa585c6295"
+  - name: download attachment to a task-local temp path and verify returned bytes
+    file: assets/download-target.txt
+    argv: [attachments, download, "${attachment_id}", --out, "${file}", --overwrite]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${attachment_id}"
+        data.out: "${file}"
+        data.bytes: 78
+  - name: run read-only GraphQL GlideRecord query over persisted article and content
+    argv:
+      - graphql
+      - --query
+      - 'query { GlideRecord_Query { kb_knowledge(queryConditions: "sys_id=${article_id}", pagination: {limit: 1, offset: 0}) { _results { sys_id { value } number { value } short_description { value } workflow_state { value } text { value } kb_knowledge_base { value } } } } }'
+      - --expect-scope
+      - "${context_scope_id}"
+      - --expect-update-set
+      - "${context_set_name}"
+      - --force
+    expect:
+      exit: 0
+      json:
+        data.data.GlideRecord_Query.kb_knowledge._results.0.sys_id.value: "${article_id}"
+        data.data.GlideRecord_Query.kb_knowledge._results.0.number.value: "${article_number}"
+        data.data.GlideRecord_Query.kb_knowledge._results.0.short_description.value: "${run.name}"
+        data.data.GlideRecord_Query.kb_knowledge._results.0.workflow_state.value: draft
+        data.data.GlideRecord_Query.kb_knowledge._results.0.text.value: "<p>JSN knowledge fixture ${run.name}</p>"
+        data.data.GlideRecord_Query.kb_knowledge._results.0.kb_knowledge_base.value: "${base_id}"
+  - name: verify read-only code search executes with configured search sources and no owned-name match
+    argv: [codesearch, search, "${run.name}", --limit, "5"]
+    expect:
+      exit: 0
+      json:
+        data.status: complete
+        data.configuration.status: complete
+        data.count: 0
+cleanup:
+  - name: restore original application scope by exact sys_id
+    argv: [scopes, set, "${context_scope_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_scope_id}"
+  - name: restore original update set by exact sys_id
+    argv: [updatesets, set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${context_set_id}"
+        data.update_set: "${context_set_name}"
+  - name: delete owned sys_attachment row
+    argv: [records, delete, --table, sys_attachment, --sys-id, "${attachment_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${attachment_id}"
+        data.table: sys_attachment
+        data.message: Record deleted
+  - name: verify attachment list removal for article
+    argv: [attachments, list, --sys-id, "${article_id}", --table, kb_knowledge]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${article_id}"
+        data.count: 0
+        data.attachments: []
+  - name: delete owned kb_knowledge article
+    argv: [records, delete, --table, kb_knowledge, --sys-id, "${article_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${article_id}"
+        data.table: kb_knowledge
+        data.message: Record deleted
+  - name: delete platform-created kb_knowledge_summary row for owned article
+    argv: [records, delete, --table, kb_knowledge_summary, --sys-id, "${summary_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${summary_id}"
+        data.table: kb_knowledge_summary
+        data.message: Record deleted
+  - name: verify owned article absent
+    argv: [records, list, --table, kb_knowledge, --query, "sys_id=${article_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify owned summary absent
+    argv: [records, list, --table, kb_knowledge_summary, --query, "sys_id=${summary_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: verify scopes-current context restored exactly
+    argv: [scopes, current]
+    expect:
+      exit: 0
+      json:
+        data.scope: "${context_scope}"
+        data.scope_sys_id: "${context_scope_id}"
+        data.update_set.sys_id: "${context_set_id}"
+        data.update_set.name: "${context_set_name}"
+        data.update_set.state: "${context_set_state}"
+        data.update_set.application: "${context_set_application}"
+        data.session.update_set_sys_id: "${context_session_set_id}"
+        data.session.scope_sys_id: "${context_session_scope_id}"
+        data.user: "${context_user}"

@@ -1,0 +1,5 @@
+short_description: "${run.name}"
+text: "<p>JSN knowledge fixture ${run.name}</p>"
+kb_knowledge_base: "${base_id}"
+author: "${author_id}"
+workflow_state: draft
