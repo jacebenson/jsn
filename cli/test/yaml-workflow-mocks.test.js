@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 
+const yaml = createRequire(new URL('../package.json', import.meta.url))('js-yaml');
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const RUN = 'jsn-yaml-demo-mock';
 const RUN_SLUG = RUN.replaceAll('-', '_');
@@ -1306,6 +1308,42 @@ test('synthetic acceptance runner: validates scenario and refuses unauthorized w
   const commands = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line).args);
   assert.equal(commands.filter(args => args.includes('deny')).length, 1);
   assert.ok(commands.every(args => (args.includes('auth') && args.includes('status')) || args.includes('deny')), 'only preflight reads and the refused mutation were invoked');
+});
+
+test('synthetic acceptance preflight: provider ATF step configs and inputs validate read-only before any write', async t => {
+  const configs = [
+    ['c-imp', 'Impersonate', [['user', 'true']]],
+    ['c-open', 'Open an Existing Record', [['table', 'true'], ['record_id', 'true'], ['form_ui', 'false']]],
+    ['c-set', 'Set Field Values', [['table', 'true'], ['field_values', 'true']]],
+    ['c-val', 'Field Values Validation', [['table', 'true'], ['conditions', 'true']]],
+  ];
+  const tables = {
+    sys_atf_step_config: configs.map(([sys_id, name]) => ({ sys_id, name, active: 'true' })),
+    atf_input_variable: configs.flatMap(([model_id, , inputs]) => inputs.map(([element, mandatory]) => ({
+      sys_id: `${model_id}-${element}`.slice(0, 32).padEnd(32, '0'), model_id, element, mandatory, default_value: '', active: 'true',
+    }))),
+  };
+  const mock = await createYamlWorkflowMock(t, { tables });
+  const asset = path.join(REPO, '.github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/assets/atf-form-test.yaml');
+  const definition = yaml.load(fs.readFileSync(asset, 'utf8')
+    .replaceAll('${run.name}', RUN)
+    .replaceAll('${atf_user_name}', 'fixture.user')
+    .replaceAll('${table_name}', 'u_fixture')
+    .replaceAll('${record_id}', 'a'.repeat(32)));
+  const ok = await mock.run(['atf', 'create', '--data', JSON.stringify(definition), '--dry-run', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.equal(ok.exit, 0, ok.stdout + ok.stderr);
+  assert.equal(ok.envelope.data.dry_run, true);
+  assert.equal(ok.envelope.data.steps[1].inputs.record_id, 'a'.repeat(32));
+  assert.equal(mock.writes().length, 0);
+
+  const unknown = structuredClone(definition);
+  unknown.name = `${RUN} unknown`;
+  unknown.steps[0].step_config = 'Impersonate User';
+  const refused = await mock.run(['atf', 'create', '--data', JSON.stringify(unknown), '--dry-run', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.notEqual(refused.exit, 0, refused.stdout);
+  assert.equal(refused.envelope.ok, false);
+  assert.match(refused.envelope.error, /No ATF step config/);
+  assert.equal(mock.writes().length, 0);
 });
 
 test('offline mock helper fails explicitly on unsupported encoded-query predicates', async t => {

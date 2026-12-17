@@ -44,6 +44,26 @@ setup:
         data.count: 1
         data.records.0.name: sn_atf.runner.enabled
         data.records.0.value: "true"
+  - name: preflight ATF step configs and inputs read-only before any write
+    data_file: assets/atf-preflight.yaml
+    argv: [atf, create, --data-file, "${data_file}", --dry-run, --expect-scope, "${context_scope_id}", --expect-update-set, "${context_set_id}"]
+    expect:
+      exit: 0
+      json:
+        data.dry_run: true
+        data.writes_performed: false
+        data.steps.0.step_config.name: Impersonate
+        data.steps.0.inputs.user: admin
+        data.steps.1.step_config.name: Open an Existing Record
+        data.steps.1.inputs.table: sys_user
+        data.steps.1.inputs.record_id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        data.steps.1.inputs.form_ui: standard_ui
+        data.steps.2.step_config.name: Set Field Values
+        data.steps.2.inputs.table: sys_user
+        data.steps.2.inputs.field_values: active=true
+        data.steps.3.step_config.name: Field Values Validation
+        data.steps.3.inputs.table: sys_user
+        data.steps.3.inputs.conditions: active=true
   - name: verify unique fixture scope is absent (setup never duplicates it)
     argv: [scopes, list, --query, "scope=x_${run.slug}", --columns, "sys_id,scope,name", --limit, "2"]
     expect:
@@ -171,17 +191,18 @@ cases:
           json:
             data.dry_run: true
             data.writes_performed: false
-            data.steps.0.step_config.name: Impersonate User
+            data.steps.0.step_config.name: Impersonate
             data.steps.0.inputs.user: "${atf_user_name}"
-            data.steps.1.step_config.name: Open a Form
+            data.steps.1.step_config.name: Open an Existing Record
             data.steps.1.inputs.table: "${table_name}"
-            data.steps.1.inputs.record: "${record_id}"
-            data.steps.2.step_config.name: Set Field Value
-            data.steps.2.inputs.field: state
-            data.steps.2.inputs.value: approved
-            data.steps.3.step_config.name: Assert field value
-            data.steps.3.inputs.field: state
-            data.steps.3.inputs.value: approved
+            data.steps.1.inputs.record_id: "${record_id}"
+            data.steps.1.inputs.form_ui: standard_ui
+            data.steps.2.step_config.name: Set Field Values
+            data.steps.2.inputs.table: "${table_name}"
+            data.steps.2.inputs.field_values: state=approved^status=set-by-atf
+            data.steps.3.step_config.name: Field Values Validation
+            data.steps.3.inputs.table: "${table_name}"
+            data.steps.3.inputs.conditions: state=approved^status=set-by-atf
       - name: create ATF test definition with impersonation and form steps
         data_file: assets/atf-form-test.yaml
         argv: [atf, create, --data-file, "${data_file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
@@ -193,10 +214,10 @@ cases:
             data.verified: true
             data.test.name: "JSN 1157 ATF ${run.name}"
             data.steps.count: 4
-            data.steps.records.0.step_config_name: Impersonate User
-            data.steps.records.1.step_config_name: Open a Form
-            data.steps.records.2.step_config_name: Set Field Value
-            data.steps.records.3.step_config_name: Assert field value
+            data.steps.records.0.step_config_name: Impersonate
+            data.steps.records.1.step_config_name: Open an Existing Record
+            data.steps.records.2.step_config_name: Set Field Values
+            data.steps.records.3.step_config_name: Field Values Validation
       - name: read ATF test steps and verify each input value
         argv: [atf, steps, "${atf_test_id}", --full]
         expect:
@@ -208,16 +229,18 @@ cases:
             data.steps.records.0.inputs.0.value: "${atf_user_name}"
             data.steps.records.1.inputs.0.name: table
             data.steps.records.1.inputs.0.value: "${table_name}"
-            data.steps.records.1.inputs.1.name: record
+            data.steps.records.1.inputs.1.name: record_id
             data.steps.records.1.inputs.1.value: "${record_id}"
-            data.steps.records.2.inputs.0.name: field
-            data.steps.records.2.inputs.0.value: state
-            data.steps.records.2.inputs.1.name: value
-            data.steps.records.2.inputs.1.value: approved
-            data.steps.records.3.inputs.0.name: field
-            data.steps.records.3.inputs.0.value: state
-            data.steps.records.3.inputs.1.name: value
-            data.steps.records.3.inputs.1.value: approved
+            data.steps.records.1.inputs.2.name: form_ui
+            data.steps.records.1.inputs.2.value: standard_ui
+            data.steps.records.2.inputs.0.name: table
+            data.steps.records.2.inputs.0.value: "${table_name}"
+            data.steps.records.2.inputs.1.name: field_values
+            data.steps.records.2.inputs.1.value: state=approved^status=set-by-atf
+            data.steps.records.3.inputs.0.name: table
+            data.steps.records.3.inputs.0.value: "${table_name}"
+            data.steps.records.3.inputs.1.name: conditions
+            data.steps.records.3.inputs.1.value: state=approved^status=set-by-atf
       - name: run ATF test and require passed status
         argv: [atf, run, "${atf_test_id}", --force, --timeout, "120"]
         save:
@@ -246,6 +269,7 @@ cases:
           exit: 0
           json:
             data.state: approved
+            data.status: set-by-atf
       - name: verify ATF companion step records link the test in order
         argv: [records, list, --table, sys_atf_step, --query, "test=${atf_test_id}^ORDERBYorder", --columns, "sys_id,test,order,step_config", --limit, "10", --display-values, raw]
         expect:
