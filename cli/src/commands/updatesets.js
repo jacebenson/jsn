@@ -1518,11 +1518,18 @@ export function updateSetsCmd(wrap) {
           command: 'complete [name]',
           describe: 'Complete a named or current update set with completion notes',
           builder: (y) => y
-            .usage('Usage: jsn updatesets complete [name] --notes <text> [--force] [options]')
+            .usage('Usage: jsn updatesets complete [name] (--notes <text> | --notes-file <path>) [--force] [options]')
             .positional('name', { type: 'string', describe: 'Unique update set name, defaults to the current set' })
-            .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; required in a noninteractive run (a terminal opens an editor without it)' })
+            .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; a noninteractive run needs this or --notes-file (a terminal opens an editor without either)' })
+            .option('notes-file', { type: 'string', describe: 'Read the notes from a file, or - for stdin; for several lines, write them there instead of quoting newlines' })
             .epilogue('When the set already has a Description (updatesets create always gives it one), the notes go below it, and a noninteractive run confirms that with --force once your user approves. For a named set, --expect-scope and --expect-update-set name that set and its application; it need not be current.\nExample: jsn updatesets complete "My set" --notes "Added the rate check" --expect-scope global --expect-update-set "My set" --force'),
           handler: wrap(async (argv, app) => {
+            if (argv.notes !== undefined && argv.notesFile !== undefined) throw errUsage('Give --notes or --notes-file, not both. Nothing was completed.');
+            let notes = argv.notes;
+            if (argv.notesFile !== undefined) {
+              try { notes = fs.readFileSync(argv.notesFile === '-' ? 0 : argv.notesFile, 'utf8'); }
+              catch (error) { throw errUsage(`--notes-file: cannot read ${argv.notesFile} (${error.code || error.message}). Nothing was completed.`); }
+            }
             const current = await resolveCompletionTarget(app, argv.name);
             // The capture-context guard verified a named set by sys_id; complete only that set.
             const verified = app.mutationContext?.source === 'named_update_set' && app.mutationContext.update_set.sys_id;
@@ -1538,23 +1545,22 @@ export function updateSetsCmd(wrap) {
               ? record.description.value ?? '' : record.description ?? '');
             const interactive = !argv.json && !argv.get && (!argv.format || argv.format === FormatAuto)
               && app.output?.getFormat() === FormatAuto && canPrompt();
-            let notes = argv.notes;
             let description;
             try {
               if (notes === undefined) {
-                if (!interactive) throw errUsage('Provide nonempty completion notes with --notes in noninteractive mode');
+                if (!interactive) throw errUsage('Provide nonempty completion notes with --notes or --notes-file in noninteractive mode');
                 notes = await editor({ message: `Completion notes for "${current.name}". Write concise bullets, one per line` });
               }
               const bullets = String(notes).split(/\r?\n/)
                 .map(line => line.trim().replace(/^[-*•]\s*/, '').trim()).filter(Boolean)
                 .map(line => `- ${line}`).join('\n');
-              if (!bullets) throw errUsage('Provide nonempty completion notes with --notes');
+              if (!bullets) throw errUsage('Provide nonempty completion notes with --notes or --notes-file');
               description = existing ? `${existing}\n\n${bullets}` : bullets;
               if (existing && !argv.force && getActiveProfile(app.config)?.skip_confirmations !== true) {
                 // Appending keeps the existing text, so the approval is for a state change, not a destructive one.
                 const question = `Append notes and complete "${current.name}"? The existing Description is kept and the notes are added below it.\nExisting Description:\n${existing}\n\nNew notes:\n${bullets}`;
                 if (!interactive) throw errConfirmationRequired(question, buildRerunCommand(argv, {
-                  rerun: ['updatesets', 'complete', ...(argv.name !== undefined ? [argv.name] : []), '--notes', String(notes)],
+                  rerun: ['updatesets', 'complete', ...(argv.name !== undefined ? [argv.name] : []), ...(argv.notesFile !== undefined ? ['--notes-file', argv.notesFile] : ['--notes', String(notes)])],
                 }), { destructive: false });
                 if (!await confirm({ message: question, default: false })) return;
               }
@@ -1623,7 +1629,7 @@ export function updateSetsCmd(wrap) {
         console.log('  current        Show the current scope and update set (read-only)');
         console.log('  set  [name]    Set the current update set (picker when run bare)');
         console.log('  create         Create a new update set (auto-sets as current)');
-        console.log('  complete [name] Complete a named or current set (--notes; --force when it has a Description)');
+        console.log('  complete [name] Complete a named or current set (--notes or --notes-file; --force when it has a Description)');
         console.log('  ignore         Ignore the current update set');
         console.log('  parent <name>  Set the parent of an update set');
         console.log('\nRun "jsn updatesets <command> --help" for details.');

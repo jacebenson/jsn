@@ -22,7 +22,7 @@ jsn updatesets set "My Feature"
 jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 ```
 
-`complete` with a name does not need the set to be current. Its `--expect-scope` and `--expect-update-set` name the set being completed and its application, since completing captures nothing into the current set; without a name it completes the current set, and they must match the current selection. When the set already has a Description, `complete` asks before adding the notes below it (`--force` once approved); the existing text is kept.
+`complete` with a name does not need the set to be current. Its `--expect-scope` and `--expect-update-set` name the set being completed and its application, since completing captures nothing into the current set; without a name it completes the current set, and they must match the current selection. When the set already has a Description, `complete` asks before adding the notes below it (`--force` once approved); the existing text is kept. Notes of several lines can come from a file instead, one bullet per line: `--notes-file notes.txt`, or `--notes-file -` to read stdin.
 
 `create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; their `note` says to run it when the work is done. The selection is current for jsn's session and saved as the user preference; other open signed-in sessions for the same user (such as a separate browser) keep their own selection until they reselect it or sign in again. When the set is already current, `set` changes nothing and reports neither, so keep the ones `create` gave.
 

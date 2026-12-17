@@ -705,7 +705,8 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
     }
     return undefined;
   };
-  mock = await createYamlWorkflowMock(t, { route });
+  const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: false };
+  mock = await createYamlWorkflowMock(t, { route, profiles: { fixture: { ...profile, skip_confirmations: true }, confirming: { ...profile, skip_confirmations: false } } });
   // YAML: .github/scripts/acceptance/yaml-demo/9-update-set-promotion/scenario.yaml
   const initial = await mock.run(['updatesets', 'current']);
   assert.equal(initial.exit, 0, initial.stdout + initial.stderr);
@@ -731,14 +732,31 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   assert.equal(rawRead.envelope.data.name, RUN);
   assert.equal(rawRead.envelope.data.state, 'in progress');
 
-  const completed = await mock.run(['updatesets', 'complete', RUN, '--notes', `Acceptance fixture ${RUN}`, '--expect-scope', 'global', '--expect-update-set', RUN, '--force']);
+  // The YAML step passes --notes; here the same note comes from --notes-file, with a second line, after both refusals write nothing.
+  const notesFile = path.join(mock.directory, 'notes.txt');
+  fs.writeFileSync(notesFile, `Acceptance fixture ${RUN}\nSecond line from a file\n`);
+  const completeWith = (notes, options) => mock.run(['updatesets', 'complete', RUN, ...notes, '--expect-scope', 'global', '--expect-update-set', RUN, ...(options ? [] : ['--force'])], options);
+  const writesBefore = mock.writes().length;
+  const both = await completeWith(['--notes', 'inline', '--notes-file', notesFile]);
+  assert.notEqual(both.exit, 0);
+  assert.match(both.stdout + both.stderr, /Give --notes or --notes-file, not both\. Nothing was completed\./);
+  const unreadable = await completeWith(['--notes-file', path.join(mock.directory, 'missing.txt')]);
+  assert.notEqual(unreadable.exit, 0);
+  assert.match(unreadable.stdout + unreadable.stderr, /--notes-file: cannot read .*missing\.txt \(ENOENT\)\. Nothing was completed\./);
+  // The set has a Description, so a profile that confirms refuses without --force, and the rerun names the file rather than inlining its lines.
+  const unconfirmed = await completeWith(['--notes-file', notesFile], { profile: 'confirming' });
+  assert.notEqual(unconfirmed.exit, 0);
+  assert.ok(unconfirmed.envelope.hint.includes(`--notes-file ${notesFile}`), unconfirmed.stdout);
+  assert.doesNotMatch(unconfirmed.envelope.hint, /Second line/);
+  assert.equal(mock.writes().length, writesBefore, 'a refused complete writes nothing');
+  const completed = await completeWith(['--notes-file', notesFile]);
   assert.equal(completed.exit, 0, completed.stdout + completed.stderr);
   assert.equal(completed.envelope.data.update_set, RUN);
   assert.equal(completed.envelope.data.sys_id, setId);
   assert.equal(completed.envelope.data.state, 'complete');
   const completeCall = mock.requests.find(req => req.method === 'PUT' && req.pathname === `/api/now/table/sys_update_set/${setId}`);
   assert.equal(completeCall.json().state, 'complete');
-  assert.match(completeCall.json().description, new RegExp(`- Acceptance fixture ${RUN}`));
+  assert.match(completeCall.json().description, new RegExp(`- Acceptance fixture ${RUN}\n- Second line from a file$`));
   assert.equal((await mock.run(['records', 'get', '--table', 'sys_update_set', '--sys-id', setId, '--display-values', 'raw'])).envelope.data.state, 'complete');
 
   const outFile = path.join(mock.directory, `${RUN}.xml`);

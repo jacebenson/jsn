@@ -61,11 +61,12 @@ test('usage lines name the confirmation each write takes, and complete says when
   };
   assert.match(await help(), /noninteractive import, retrieve, preview or commit needs --yes/);
   for (const [command, usage] of [['import', 'import <file> --yes'], ['preview', 'preview <name> --yes'], ['retrieve', 'retrieve <set> --source <source> --yes'],
-    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] --notes <text> [--force]']]) {
+    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] (--notes <text> | --notes-file <path>) [--force]']]) {
     assert.equal((await help(command)).split('\n')[0], `Usage: jsn updatesets ${usage} [options]`);
   }
   const complete = await help('complete');
-  assert.match(complete, /--notes .*required in a noninteractive run/);
+  assert.match(complete, /a noninteractive run needs this or\s+--notes-file/);
+  assert.match(complete, /--notes-file +Read the notes from a file, or - for stdin/);
   assert.match(complete, /updatesets create always gives it one\).*--force/);
 });
 
