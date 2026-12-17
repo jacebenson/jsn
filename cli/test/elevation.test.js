@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import http from 'node:http';
 import { once } from 'node:events';
@@ -279,6 +279,7 @@ const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 const credentialStore = new URL('../src/auth/credential-store.js', import.meta.url).href;
 const portableKeyring = ['--import', new URL('./helpers/portable-keyring.js', import.meta.url).href];
+const ipcSignal = ['--import', new URL('./helpers/ipc-signal.js', import.meta.url).href];
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_|JSN_)/.test(key)));
 
 async function instance() {
@@ -328,11 +329,11 @@ async function withCLI(run, { profile = {} } = {}) {
     execFileSync(process.execPath, [...portableKeyring, '--input-type=module', '-e',
       `import { saveCredentials } from ${JSON.stringify(credentialStore)}; saveCredentials(${JSON.stringify(fake.url)}, ${JSON.stringify(CREDS)}, 'admin');`],
     { cwd: root, env: { ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, ...keyring }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 });
-    const jsn = async (args, env = {}, started = () => {}) => {
+    const env = overrides => ({ ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: path.join(root, 'cache'),
+      JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', ...keyring, ...overrides });
+    const jsn = async (args, overrides = {}, started = () => {}) => {
       const run = execute(process.execPath, [...portableKeyring, cli, ...args], {
-        cwd: root, encoding: 'utf8', timeout: 30000,
-        env: { ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: path.join(root, 'cache'),
-          JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', ...keyring, ...env },
+        cwd: root, encoding: 'utf8', timeout: 30000, env: env(overrides),
       });
       started(run.child);
       try {
@@ -340,7 +341,23 @@ async function withCLI(run, { profile = {} } = {}) {
         return { code: 0, stdout, stderr };
       } catch (error) { return { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
     };
-    await run({ ...fake, jsn });
+    // Windows cannot deliver SIGINT to a child with child.kill(); it force-terminates
+    // it. This variant carries the signal over IPC into the child's own Node signal event.
+    const jsnWithSignal = (args, overrides = {}, started = () => {}) => {
+      const child = spawn(process.execPath, [...ipcSignal, ...portableKeyring, cli, ...args], {
+        cwd: root, env: env(overrides), stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+      let stdout = '', stderr = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+      const done = new Promise(resolve => {
+        child.once('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+      });
+      started(child);
+      return done;
+    };
+    await run({ ...fake, jsn, jsnWithSignal });
   } finally {
     fake.server.close();
     fs.rmSync(root, { recursive: true, force: true });
@@ -514,7 +531,7 @@ test('--elevate reports a role it could not turn off, and needs approval before 
 });
 
 test('spawned CLI: --elevate holds the role for its command only, and Ctrl-C or a closed pipe still turns it off', async () => {
-  await withCLI(async ({ jsn, posts, requests, sessions }) => {
+  await withCLI(async ({ jsn, jsnWithSignal, posts, requests, sessions }) => {
     const elevated = [...readArgs(), '--elevate', 'security_admin', '--elevate-yes'];
     const run = await jsn(elevated);
     assert.equal(run.code, 0, run.stdout + run.stderr);
@@ -523,9 +540,13 @@ test('spawned CLI: --elevate holds the role for its command only, and Ctrl-C or 
     assert.equal(posts(), 2);
 
     let child;
-    const interrupted = jsn(['records', 'list', '--table', 'incident', '--json', '--elevate', 'security_admin', '--elevate-yes'], {}, started => { child = started; });
+    const interruptArgs = ['records', 'list', '--table', 'incident', '--json', '--elevate', 'security_admin', '--elevate-yes'];
+    // POSIX delivers a real SIGINT; Windows forces termination on child.kill('SIGINT'),
+    // so the child receives the signal through its IPC preload instead.
+    const interrupted = (process.platform === 'win32' ? jsnWithSignal : jsn)(interruptArgs, {}, started => { child = started; });
     while (!requests.some(r => r.path === '/api/now/table/incident')) await new Promise(resolve => setTimeout(resolve, 20));
-    child.kill('SIGINT');
+    if (process.platform === 'win32') child.send({ signal: 'SIGINT' });
+    else child.kill('SIGINT');
     const { code, stderr } = await interrupted;
     assert.equal(code, 130);
     assert.match(stderr, /off again/);
