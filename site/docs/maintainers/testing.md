@@ -62,6 +62,228 @@ npm --prefix cli test
 | `11-knowledge-attachment-search` | `11-knowledge-attachment-search scenario: article, attachment bytes, GraphQL readback, codesearch and cleanup` — article create/readback, upload metadata/list/hash/bytes and download equality against real asset bytes, stubbed GraphQL article query and codesearch complete-empty, exact cleanup. | Real attachment binary transport by provider, live GraphQL KB query engine and ServiceNow code search index. |
 | `catalog-approval-lifecycle` | `catalog-approval-lifecycle scenario: order, bounded approval poll, denial zero-write, task denial, close polls and cleanup` — order payload shape, bounded approval list poll, requester approval denial zero-write, approver success, task denial zero-write, task completion, simulated terminal RITM/request reads and cleanup. | Real non-admin actor profiles/ACL denials, catalog item/flow provisioning, platform flow execution (Ask For Approval/Create Task/Update Record), provider-generated records and advancement. |
 
+## Unit-suite pruning (#1144 slice 3)
+
+Slice 3 removed duplicate command-wiring, help/formatting, helper/unit-internal,
+reporting and duplicated CRUD tests after the offline mocked workflow layer
+landed. No production code or assertions were changed. The offline coverage map
+above remains the owner for the twelve flipped YAML scenarios; command paths
+covered there no longer carry parallel unit suites.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| `cli/test/**/*.test.js` files | 319 | 153 |
+| Registered tests (`npm test`) | 3,674 | 2,119 |
+| `cli/test/**/*.test.js` bytes | 4,204,369 | 2,381,377 |
+| All `cli/test/**` bytes | 4,750,608 | 2,492,079 |
+| Full `npm test` wall time (local sample) | 62.6s | 43.0s |
+
+**Retained contract categories:** zero-write/read-only/preview/confirmation and
+scope/update-set guards (`mutations`, `mutation-context*`, `choices`,
+`current-selection`, `global-scope-context`, `intended-*`, `updatesets-*`
+guards, `mutation-context-cli`, `records-*delete*`, `table-audit-switches`);
+auth, credentials, redaction and transport/security boundaries (`auth-*`,
+`credential-*`, `basic-*`, `abort-not-acl`, `restmessage-logs`, `connections`,
+`errors`, `mcp`, `extensions`, `impersonation`, `elevation`, `browser-launch`);
+malformed/untrusted provider responses and no-false-success readbacks
+(`access-*`, `codesearch`, `scan`, `store`, `plugins`, `instance-inventory`, `records-metadata-*`,
+`write-back*`, `html-reply`, `generic-write-validation`, `decision-table-evaluate`);
+XML/update-set/data-loss protections (`app-build-*`, `app-convert`, `app-pull`,
+`app-project`, `app-schema`, `app-deploy`, `app-uninstall`, `tables-create-role`, `repository-layout`,
+`records-revert`, `records-undelete*`,
+`records-import`, `update-set-*`, `records-export`, `layouts-set-capture`);
+genuine bug regressions and provider/session concurrency/recovery contracts
+(`auth-recovery`, `auth-credential-coalescing`, `context-picker-retry`,
+`session-cache-*`, `signin-retry`, `flow-capture-cross-invocation`,
+`flow-clone-cli`, `flow-trigger-template-create`, `records-update-set-delete`,
+`docs-snapshot-recovery`). Borderline kept files (`auth-status`,
+`auth-credentials`, `app-deploy`, `store`, `scan`, `transactions`,
+`cli-diagnostics-ergonomics`, `codesearch`, `plugins`, `midserver-*`) were kept
+because deleting them would drop distinct safety, recovery or provider-response
+coverage; they are candidates only for a later bounded in-file pass.
+
+**Deleted inventory (166 test files + 29 orphaned helpers/fixtures):**
+
+```text
+agent-docs.test.js
+app-deploy-publish.test.js
+app-init.test.js
+app-version-check.test.js
+atf-results.test.js
+atf-steps.test.js
+auth-command.test.js
+auth-manager-basics.test.js
+auth-output.test.js
+auth-root-help.test.js
+background-script-timeout.test.js
+cases.test.js
+catalogitems-list-columns.test.js
+catalogscripts-flags.test.js
+cataloguipolicies-actions.test.js
+cataloguipolicies-create.test.js
+cataloguipolicies-list-item.test.js
+cataloguipolicies.test.js
+catalog-variables-add.test.js
+catalog-variables.test.js
+changed-components.test.js
+columns-show.test.js
+combined-performance.test.js
+command-discovery.test.js
+command-retirement.test.js
+csv-notices.test.js
+csv-pagination.test.js
+dashboards-create.test.js
+dashboards.test.js
+datapolicies.test.js
+datetime-zone-warning.test.js
+default-format.test.js
+delimited-header.test.js
+discover-compat.test.js
+docs-check.test.js
+docs-command.test.js
+docs-help.test.js
+docs-release.test.js
+docs-service.test.js
+docs-snapshot.test.js
+docs-targeted-cli.test.js
+docs-ui-retirement.test.js
+email-analysis.test.js
+error-exit.test.js
+eslint-maintainer-guards.test.js
+essential-records.test.js
+eval-modes.test.js
+eval-repl.test.js
+events-email-since-zone.test.js
+events.test.js
+extra-arguments.test.js
+field-pairs.test.js
+first-run-welcome-matrix.test.js
+first-run-welcome.test.js
+fixscripts.test.js
+flow-delete-cli.test.js
+flow-designer-pty.test.js
+flow-execution-show.test.js
+flow-executions-list.test.js
+flow-export-cli.test.js
+flow-search-cli.test.js
+flow-search.test.js
+flows-show-subflow-reads.test.js
+flows-subflows-command.test.js
+flow-subflow-authoring.test.js
+flow-subflow-instances.test.js
+flow-subflow-publish-test-cli.test.js
+flow-test-cli.test.js
+flow-unlock-cli.test.js
+flow-variables-trigger-insertion.test.js
+forms-metadata-cli.test.js
+guard-errors.test.js
+helpers.test.js
+help-render.test.js
+http-timeout.test.js
+import-load.test.js
+import-maps.test.js
+import-runs.test.js
+import-show-by-name.test.js
+incident-priority.test.js
+includes-create-guidance.test.js
+intent-flags-help.test.js
+knowledge.test.js
+lazy-families.test.js
+legacy-workflow-inspection.test.js
+logs-snippets.test.js
+manifest-help.test.js
+mcp-stdio.test.js
+midserver-remote-cli.test.js
+midservers-execute-cli.test.js
+midservers-queue.test.js
+mutation-history-retirement.test.js
+not-found-json.test.js
+notifications-create.test.js
+notifications-groups.test.js
+out-file.test.js
+picker-perf.test.js
+playbooks-update-executions.test.js
+portable-esm-paths.test.js
+preferences.test.js
+privilege-requests.test.js
+profile-table-help.test.js
+proxy-env.test.js
+query-parity.test.js
+ranked-discovery-corpus.test.js
+ranked-discovery.test.js
+records-deleted.test.js
+records-find.test.js
+records-history.test.js
+records-positional-identifier.test.js
+records-references.test.js
+records-rest-help.test.js
+records-watch.test.js
+reports-create.test.js
+reports.test.js
+reports-update.test.js
+roles-flags.test.js
+roles-holders.test.js
+root-help-contract.test.js
+scan-run-help.test.js
+schedule-cache.test.js
+scheduled-job-health.test.js
+schedules.test.js
+scopes.test.js
+scrapi-create.test.js
+scrapi-discovery.test.js
+script-file.test.js
+session.test.js
+setup-terminal.test.js
+show-details.test.js
+show-field.test.js
+skill-budget.test.js
+skill.test.js
+slas.test.js
+slow-pattern-plans.test.js
+slow-patterns.test.js
+specialized-related.test.js
+spwidgets-create.test.js
+sqlite.test.js
+subscription-catalog.test.js
+subscription-evidence.test.js
+subscription-normalization.test.js
+subscriptions.test.js
+suite-isolation.test.js
+table-audit-switches.test.js
+table-audit.test.js
+table-behavior.test.js
+table-columns.test.js
+table-hierarchy.test.js
+tower.test.js
+tsv-output.test.js
+unknown-options.test.js
+unknown-table-error.test.js
+updatesets-show.test.js
+updatesets-show-totals.test.js
+updatesets-still-current.test.js
+upgrade.test.js
+usability-output-contract.test.js
+usercriteria-check.test.js
+usercriteria.test.js
+userroles.test.js
+users.test.js
+uxapplicability.test.js
+version-help.test.js
+workspaces.test.js
+write-date-zone.test.js
+```
+
+Removed as orphaned test support after those suites were deleted:
+`fixtures/customizations-provider.json`, `fixtures/flow-clone-native-capture.json`,
+`fixtures/flow-search-encoded.json`, `fixtures/interactive-action-script.js`,
+`fixtures/processflow-create.json`, `fixtures/table-columns.json`,
+`fixtures/trace-modules.mjs`, `fixtures/first-run/*`,
+`helpers/flow-patch-fixture.js`, `helpers/mid-zip-fixture.js`,
+`helpers/mock-transport.js`, `helpers/subscription-evidence-fixture.js`,
+`support/bw-shim.mjs`, `support/cmdb-*`, `support/docs-release-fetch.js`,
+`support/document-*`, `support/flow-designer-pty*`, `support/setup-browser-fixture.js`,
+`support/upgrade-prep-*`, and `support/welcome-*`.
+
 ## Native packed-artifact smoke experiment (#1126)
 
 An additive, opt-in pilot lives in `.github/workflows/native-smoke-experiment.yml`
