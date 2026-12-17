@@ -23,7 +23,7 @@ jsn records bulk --table incident --query "active=true^priority=5" -f priority=4
 ```
 
 - `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--force`. On a profile with confirmations turned off (`jsn auth modify <profile> --no-confirm-deletes`), none of them, nor `records bulk --execute`, needs `--force`. `store install` and `store update` preview with `--dry-run`.
-- `updatesets import`, `preview` and `commit` take `--yes`.
+- `updatesets import`, `retrieve`, `preview` and `commit` take `--yes`. `updatesets move` previews until you pass `--expect-count` and `--yes`.
 - `skipped-updates process` and `customizations revert` take the `--confirm <token>` their preview prints.
 
 ## Update-set and scope capture checks

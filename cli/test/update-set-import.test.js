@@ -9,6 +9,8 @@ import { SDKClient } from '../src/sdk.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { needsMutationContext } from '../src/mutation-context.js';
 import '../src/cli.js';
+import { yargs } from '../src/cli-adapter.js';
+import { updateSetsCmd } from '../src/commands/updatesets.js';
 const id = 'a'.repeat(32), source = 'b'.repeat(32), memberID = 'c'.repeat(32);
 const xml = `<unload><sys_remote_update_set action="INSERT_OR_UPDATE"><name>Example &amp; test</name><sys_id>${id}</sys_id><remote_sys_id>${source}</remote_sys_id><state>loaded</state></sys_remote_update_set><sys_update_xml action="INSERT_OR_UPDATE"><sys_id>${memberID}</sys_id><name>sys_properties_example</name><remote_update_set>${id}</remote_update_set><action>DELETE</action><target_name>Example</target_name><payload><![CDATA[<record_update><sys_properties action="DELETE"><name>example</name></sys_properties></record_update>]]></payload></sys_update_xml></unload>`;
 
@@ -48,6 +50,24 @@ test('only the declared import preview bypasses mutations; real imports and reop
   assert.equal(isMutationCommand({ _: ['updatesets', 'reopen'] }), true);
   assert.equal(isMutationCommand({ _: ['records', 'delete'], dryRun: true }), true);
   assert.equal(needsMutationContext({ _: ['updatesets', 'import'] }), false);
+});
+
+test('usage lines name the confirmation each write takes, and complete says when --notes and --force are needed', async t => {
+  const help = async (...words) => {
+    let out = '';
+    const write = t.mock.method(process.stdout, 'write', text => { out += text; return true; });
+    try { await yargs(['updatesets', ...words, '--help']).command(updateSetsCmd(fn => fn)).parse(); } finally { write.mock.restore(); }
+    return out;
+  };
+  assert.match(await help(), /noninteractive import, retrieve, preview or commit needs --yes/);
+  for (const [command, usage] of [['import', 'import <file> --yes'], ['preview', 'preview <name> --yes'], ['retrieve', 'retrieve <set> --source <source> --yes'],
+    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] (--notes <text> | --notes-file <path>) [--force]']]) {
+    assert.equal((await help(command)).split('\n')[0], `Usage: jsn updatesets ${usage} [options]`);
+  }
+  const complete = await help('complete');
+  assert.match(complete, /a noninteractive run needs this or\s+--notes-file/);
+  assert.match(complete, /--notes-file +Read the notes from a file, or - for stdin/);
+  assert.match(complete, /updatesets create always gives it one\).*--force/);
 });
 
 test('dry-run works with no configured profile and does not contact an invalid instance', t => {
