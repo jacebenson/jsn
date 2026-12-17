@@ -49,10 +49,15 @@ jobs:
       - run: npm ci
       - name: Run CLI test suite
         if: runner.os != 'Windows'
+        env:
+          JSN_TEST_COUNT_FILE: ${{ runner.temp }}/jsn-test-count.json
         run: npm test -- --test-shard=${{ matrix.shard }}
       - name: Run CLI test suite (Windows)
         if: runner.os == 'Windows'
         run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=5
+      - name: Check offline test count budget
+        if: matrix.lint
+        run: node ../.github/scripts/check-test-budget.mjs "${{ runner.temp }}/jsn-test-count.json" 1000
       - name: Verify YAML acceptance runner
         run: node --test ../.github/scripts/acceptance/yaml-demo/preflight.test.mjs ../.github/scripts/acceptance/yaml-demo/runner.test.mjs
       - if: matrix.lint

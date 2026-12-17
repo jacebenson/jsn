@@ -23,6 +23,20 @@ JSN follows an **outcome-based testing** strategy inspired by Matt Pocock and La
    - **Live / Acceptance (on `main`)**: Real end-to-end checks against a live ServiceNow instance.
 
 ## Target Budget
+
+**Ceiling: at most 1,000 registered offline tests.** The current suite is 86
+files / 964 registered tests (#1150). `npm test` prints
+`Offline registered tests: N / 1000` from the actual Node test-runner summary
+and fails above the ceiling or if the summary cannot be read; CI also checks
+the saved summary with `node .github/scripts/check-test-budget.mjs <summary.json> 1000`.
+
+- **New tests are not automatic.** Prefer extending an existing offline mocked
+  workflow scenario (`test/yaml-workflow-mocks.test.js`) or an existing
+  focused contract file. Add a new unit/contract test only for a costly
+  failure not already covered — destructive/zero-write safeguards,
+  auth/redaction, malformed/inaccessible provider behavior, or cross-platform
+  paths/line endings. Do not replace deleted tests with equivalent bulk
+  parameterized assertions just to approach the ceiling.
 - Aim for **5–10 high-signal outcome tests per command family** rather than 30–75 internal unit tests.
 - **Speed & non-repetition rules:**
   - **Cap real-binary spawns (1–2 per feature):** Use at most 1–2 `bin/jsn.js` subprocess spawns to prove CLI wiring/exit codes; run multi-case matrices and rejection tables in-process (against `buildCLI()` or the command module), never in a sequential `spawnSync` loop.

@@ -4,6 +4,166 @@ title: Maintainer testing and parity reports
 
 Source-only test audits, CI acceptance and historical parity reports. Evidence, not current public guidance.
 
+## Lean offline test budget (#1150)
+
+Issue #1150 sets a hard ceiling of **1,000 registered offline CLI tests** and
+prefers substantially fewer when existing coverage is sufficient. Before
+pruning, the suite had **153 test files / 2,120 registered tests** (2,119
+passed, one existing integration skip) and took **43.4s** wall time locally.
+After pruning, it has **86 test files / 964 registered tests** (963 passed,
+the same skip) and took **13.8s** wall time locally. Local reference: Linux
+`7.2.15-4-omarchy` x86_64, 16 CPUs, Node `v26.15.0`, `npm test` from the
+repository root; these are local samples, not a CI speedup claim. Windows and
+macOS were not run locally; the required OS matrix verifies them in CI.
+
+`cli/scripts/test.mjs` now always reads Node's final test-runner summary
+through `cli/scripts/test-count-reporter.mjs`, prints
+`Offline registered tests: N / 1000`, and exits nonzero if the count exceeds
+1,000 or the summary is missing/malformed. `.github/workflows/cli.yml` saves
+that summary on the Ubuntu lane and runs
+`.github/scripts/check-test-budget.mjs` as an explicit CI step; the check also
+fails on a missing/malformed/zero count, a non-clean run, or an over-budget
+suite. It does not replace the live YAML acceptance gate or the YAML scenario
+mock coverage.
+
+### Deleted files (67 test files)
+
+```text
+access-analyzer-run.test.js
+actions.test.js
+ai-access-onboarding.test.js
+app-build-package.test.js
+app-convert.test.js
+app-deploy.test.js
+app-metadata-link.test.js
+app-project.test.js
+app-pull.test.js
+approvals-workflow.test.js
+app-schema.test.js
+attachments.test.js
+auth-direct-command.test.js
+auth-login-options.test.js
+auth-login.test.js
+auth-oauth-refresh-lifecycle.test.js
+auth-print-url-transport.test.js
+auth-status-view.test.js
+auth-status.test.js
+auth-workflow-e2e.test.js
+capabilities.test.js
+catalog-order.test.js
+catalog-requester.test.js
+cli-diagnostics-ergonomics.test.js
+cmdb-reconcile.test.js
+command-audience.test.js
+config-parse-error.test.js
+connections.test.js
+customizations-command.test.js
+customizations-revert.test.js
+domains.test.js
+eval-cancel.test.js
+flow-clone-cli.test.js
+gck-background-script-session.test.js
+groupmembers.test.js
+grouproles.test.js
+instance-flag-profile.test.js
+midserver-remote.test.js
+midservers-execute.test.js
+notifications-why.test.js
+notifications.test.js
+preferences-operations.test.js
+preferences-policy-regression.test.js
+pty/prompts-pty.test.js
+records-engine.test.js
+records-metadata-capture.test.js
+records-metadata-session.test.js
+records-versions.test.js
+scan.test.js
+sdk-rest-quota.test.js
+session-bootstrap-savings.test.js
+session-domain-default.test.js
+setup-parity.test.js
+slas-repair.test.js
+slas-why.test.js
+smoke.test.js
+store.test.js
+transactions.test.js
+update-set-diff.test.js
+update-set-retrieve-commit.test.js
+updatesets-hierarchy-concurrency.test.js
+updatesets-move.test.js
+updatesets-ship-complete.test.js
+users-access.test.js
+users-password.test.js
+users-unlock.test.js
+why-trio.test.js
+```
+
+### Deliberate coverage tradeoffs
+
+- Removed exhaustive per-command CRUD, wiring, help/formatting, handler-unit
+  and large matrix suites (`app-project`/`app-deploy`/`app-pull`/`app-schema`/
+  `app-convert`/`app-build-package`, `actions`, `scan`, `store`, `slas-*`,
+  `users-*`, `groupmembers`/`grouproles`, `preferences-*`, `transactions`,
+  `domains`, `notifications*`, `records-engine`/`records-versions`,
+  `auth-status`/`auth-login*`/`auth-print-url-transport`,
+  `updatesets-move`/`ship-complete`/`retrieve-commit`/`diff`, etc.) and the
+  slow interactive PTY suite. Their platform behavior is owned by the live
+  YAML acceptance workflow and the offline mocked workflow scenarios, or by
+  the focused contracts retained below. This intentionally drops breadth of
+  low-value permutations rather than weakening assertions or guards.
+- Removed some malformed/recovery matrices (`scan`, `store`,
+  `records-metadata-*`, `midserver-remote`/`midservers-execute`,
+  `config-parse-error`) while retaining representative malformed/inaccessible
+  provider contracts.
+- Kept the XML/update-set/data-loss representative `app-build-update-set`
+  (byte-exact serialization, CRLF/BOM and Windows-path handling) and the
+  records import/export/undelete/revert safeguards; dropped the overlapping
+  package/archive, pull, deploy, convert and project-parser suites.
+
+### Retained critical contracts
+
+- **Workflows and recent fixes:** `yaml-workflow-mocks` (all twelve YAML demo
+  scenarios, helper fault proof and scenario inventory), `flow-trigger-template-create`
+  (#1152 runAs/system and vendor-2 portability), `flow-capture-cross-invocation`,
+  `cli-e2e`, `repository-layout` (repository ownership and CI evidence policy).
+- **Destructive/zero-write and selection guards:** `mutations`,
+  `mutation-context*`, `choices`, `current-selection`, `global-scope-context`,
+  `intended-context-loopback`, `intended-scope-lookup`,
+  `flow-authoring-write-guards`, `usability-safety-group-mutations`,
+  `privileges-allow`, `query-truncated`, `query-public-cli`, `app-uninstall`,
+  `records-delete-many`, `records-delete-refusal`,
+  `records-update-set-delete`, `records-bulk`, `records-undelete*`,
+  `records-revert`, `rest-readonly-guidance`, `write-back*`,
+  `generic-write-validation`, `condition-display-text`,
+  `field-troubleshooting`, `update-set-import`, `updatesets-create-scope`,
+  `updatesets-set-current`.
+- **Authentication, redaction and session safety:** `auth-recovery`,
+  `auth-credentials`, `auth-creds`, `auth-mfa-v2`, `auth-mfa-v3`,
+  `auth-oauth`, `auth-profile`, `auth-escape`, `auth-logout`,
+  `auth-status-protections-cli`, `auth-shared-workflow`, `basic-auth-users`,
+  `basic-session-token`, `credential-storage-platform`,
+  `credential-storage-relative-path`, `credential-store`,
+  `credential-transport-security`, `auth-credential-coalescing`,
+  `config-trust-persistence`, `context-picker-retry`, `signin-retry`,
+  `session-cache-cli`, `session-cache-e2e`, `impersonation`, `elevation`,
+  `browser-launch`.
+- **Malformed/inaccessible provider behavior:** `errors`, `access-check`,
+  `access-analyzer`, `abort-not-acl`, `codesearch`, `decision-table-evaluate`,
+  `empty-reply`, `extensions`, `html-reply`, `instance-inventory`, `mcp`,
+  `plugins`, `restmessage-logs`.
+- **XML/data-loss and cross-platform:** `app-build-update-set`,
+  `records-export`, `records-import`, `tables-create-role`,
+  `layouts-set-capture`, `docs-root-containment`,
+  `docs-snapshot-recovery`, `midserver-direct-lifecycle`,
+  `midserver-linux-remote`, `midserver-preflight`, `time-window`.
+  Cross-platform path/line-ending coverage remains in
+  `credential-storage-platform`, `credential-storage-relative-path`,
+  `extensions`, `app-build-update-set`, `midserver-direct-lifecycle` and
+  `midserver-linux-remote`.
+
+The existing offline mocked YAML workflow coverage map and the live YAML
+acceptance gate below remain unchanged and active.
+
 ## Offline mocked YAML workflow coverage (#1144 slice 2)
 
 `cli/test/yaml-workflow-mocks.test.js` maps one normal `npm test` case to every
