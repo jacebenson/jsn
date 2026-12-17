@@ -1,6 +1,6 @@
 import { formatRecordForDisplay, getStringField, interactiveList, assertSafeExactMatch, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { requireCurrentUserSysId, setCurrentApplication } from '../context.js';
+import { readEffectiveUpdateSet, requireCurrentUserSysId, setCurrentApplication } from '../context.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { currentSelectionCommand } from '../current-selection.js';
 
@@ -42,6 +42,14 @@ export async function resolveScope(sdk, identifier) {
     throw new Error(`Ambiguous scope '${identifier}' matches ${records.length} records: ${candidates}. Re-run with an explicit sys_id.`);
   }
   throw new Error(`Scope not found: ${identifier}`);
+}
+
+// Reported only: an unreadable picker leaves the set out rather than failing a selection that was made.
+async function currentSet(app) {
+  const effective = await readEffectiveUpdateSet(app.sdk).catch(() => null);
+  if (!effective?.sys_id) return null;
+  const record = await app.sdk.get('sys_update_set', effective.sys_id).catch(() => null);
+  return { name: getStringField(record, 'name') || effective.name, sys_id: effective.sys_id };
 }
 
 /** Format a picker label for a scope: "Name [scope]". */
@@ -181,8 +189,14 @@ export function scopesCmd(wrap) {
             const record = await resolveScope(app.sdk, scopeArg);
             const scopeSysID = unwrapSysId(record);
             const userSysID = await requireCurrentUserSysId(app.sdk);
+            // The platform can move the capture set with the scope (to the app's Default); the result names the set now selected.
+            const before = await currentSet(app);
             await setCurrentApplication(app.sdk, userSysID, scopeSysID);
-            app.ok({ scope: scopeArg, sys_id: scopeSysID }, { summary: `Current scope: ${scopeArg}` });
+            const after = await currentSet(app);
+            const moved = before && after && before.sys_id !== after.sys_id;
+            app.ok({ scope: scopeArg, sys_id: scopeSysID, ...(after ? { update_set: after } : {}), ...(moved ? { previous_update_set: before } : {}) }, {
+              summary: `Current scope: ${scopeArg}${moved ? `; the update set moved with it to "${after.name}" (was "${before.name}")` : after ? `; update set "${after.name}"` : ''}`,
+            });
           }),
         })
         .command({

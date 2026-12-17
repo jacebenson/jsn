@@ -1388,16 +1388,17 @@ export function updateSetsCmd(wrap) {
             // Scope selection can reset the session's capture set. Select the
             // scope first, then the requested set, and verify both picker writes.
             const scopeSysId = updateSetApp?.value || (typeof updateSetApp === 'string' ? updateSetApp : '');
-            let scopeNote = '';
+            let scopeNote = '', scope;
             if (scopeSysId) {
               await setCurrentApplication(app.sdk, userSysID, scopeSysId);
               const scopeName = updateSetApp?.display_value || updateSetApp;
               scopeNote = ` — scope switched to ${scopeName}`;
+              scope = { name: scopeName, sys_id: scopeSysId };
             }
             // Selecting a scope can bring back this set, and the picker refuses a PUT naming the current set.
             if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
               summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}`,
               breadcrumbs: [switchBack(previous)],
             });

@@ -228,7 +228,7 @@ async function verifySelection(app, { sentScope, sentTransactionScope, sentSet }
 async function selectNamedPair(app, current, { sentScope, sentTransactionScope, sentSet }) {
   const [scope, set] = await Promise.all([sentScope, sentSet]);
   const pair = { scope: raw(scope, 'scope'), scopeId: raw(scope, 'sys_id'), name: raw(set, 'name'), setId: raw(set, 'sys_id'), state: raw(set, 'state') };
-  if (raw(set, 'application') !== pair.scopeId) throw contextFailure(`Intended scope ${pair.scope} and update set "${pair.name}" belong to different applications, so neither was selected.`);
+  if (raw(set, 'application') !== pair.scopeId) throw await differentApplications(app.sdk, pair, getStringField(set, 'application'));
   if (!['in progress', 'in_progress'].includes(String(pair.state).toLowerCase())) throw contextFailure(`Intended update set "${pair.name}" is ${pair.state || 'in an unknown state'}, not in progress, so it cannot capture this write and was not selected.`);
   if (needsApproval({ scope: pair.scope, update_set: { name: pair.name } })) throw contextFailure('Intended Global + Default needs approval for each write, so it is never selected for one. Select it with jsn updatesets set, then rerun with --force once the write is approved.');
   if (sentTransactionScope && raw(await sentTransactionScope, 'sys_id') !== pair.scopeId) throw contextFailure('Command transaction scope differs from verified intended scope.');
@@ -242,4 +242,16 @@ async function selectNamedPair(app, current, { sentScope, sentTransactionScope, 
   const message = `Selected scope ${pair.scope} and update set "${pair.name}" for this write, as --expect-scope and --expect-update-set name them. They stay selected; "${current.update_set.name}" was selected before (${switchBack} selects it again).`;
   (app.output?.errorWriter ?? process.stderr).write(`${message}\n`);
   return { code: 'selection_switched', severity: 'info', message, previous_update_set: { name: current.update_set.name, sys_id: current.update_set.sys_id }, switch_back: switchBack };
+}
+
+// Failure path only: one bounded read names the scope's own in-progress sets, the sets a write in it is captured in.
+async function differentApplications(sdk, pair, owner) {
+  const rows = await sdk.list('sys_update_set', new URLSearchParams({
+    sysparm_query: `application=${pair.scopeId}^state=in progress^ORDERBYname`, sysparm_limit: '4', sysparm_fields: 'sys_id,name', sysparm_display_value: 'false',
+  })).catch(() => null);
+  const named = rows?.slice(0, 3).map(row => `"${getStringField(row, 'name')}" (${raw(row, 'sys_id')})`).join(', ');
+  const own = named ? `A write in ${pair.scope} is captured in an update set of that application, such as ${named}.`
+    : rows ? `${pair.scope} has no in-progress update set; make one with jsn updatesets create --scope ${pair.scope} --name "<name>".` : '';
+  return contextFailure(`Intended scope ${pair.scope} and update set "${pair.name}" belong to different applications: "${pair.name}" belongs to ${owner || 'another application'}. ${own}`.trim(),
+    `Rerun with --expect-update-set naming an in-progress update set of ${pair.scope}; nothing was selected or written. --force never overrides missing or mismatched intent.`);
 }
