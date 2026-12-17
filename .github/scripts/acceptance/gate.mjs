@@ -13,6 +13,7 @@ export const EXPECTED_PASS_SCENARIOS = Object.freeze([
   'group-lifecycle',
   'inbound-email-reply-notification',
   'inbound-rest-automation',
+  'synthetic-app-acceptance',
 ]);
 
 // Pinned BLOCKED allowlist for the unattended YAML live suite. Only these

@@ -1,0 +1,17 @@
+name: x_${run.slug}_record
+label: JSN Synthetic Record
+columns:
+  - name: state
+    type: choice
+    label: State
+    choices:
+      - value: new
+        label: New
+      - value: blocked
+        label: Blocked
+      - value: approved
+        label: Approved
+  - name: status
+    type: string
+    label: Status
+    max_length: 100

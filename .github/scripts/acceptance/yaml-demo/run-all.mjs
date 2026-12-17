@@ -40,7 +40,7 @@ const sameContext = (a, o) => Boolean(a && o) && a.scope === o.scope && a.scope_
   && a.update_set?.sys_id === o.update_set.sys_id && a.update_set?.name === o.update_set.name
   && a.session?.update_set_sys_id === o.session.update_set_sys_id && a.session?.scope_sys_id === o.session.scope_sys_id;
 const parallel = ['5-import-transform-dedup', 'group-lifecycle', 'change-authorization-lifecycle', 'inbound-rest-automation', 'inbound-email-reply-notification', '6-flow-author-revision', '7-incident-routing-sla'];
-const serial = ['11-knowledge-attachment-search', 'catalog-approval-lifecycle', '9-update-set-promotion'];
+const serial = ['11-knowledge-attachment-search', 'catalog-approval-lifecycle', 'synthetic-app-acceptance', '9-update-set-promotion'];
 function runScenario(test, extraArgs = []) {
   return new Promise(done => {
     const started = process.hrtime.bigint();

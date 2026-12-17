@@ -1,0 +1,10 @@
+name: "JSN Guard Rule ${run.name}"
+collection: "${table_name}"
+when: before
+active: true
+action_insert: false
+action_update: true
+action_delete: false
+order: 100
+filter_condition: "state=blocked"
+sys_scope: "${app_id}"

@@ -1,0 +1,27 @@
+name: "JSN 1157 ATF ${run.name}"
+description: "Disposable user impersonation and fixture form field assertion for ${run.name}"
+active: true
+steps:
+  - step_config: Impersonate User
+    description: "Impersonate disposable fixture user ${atf_user_name}"
+    active: true
+    inputs:
+      user: "${atf_user_name}"
+  - step_config: Open a Form
+    description: "Open the disposable fixture table form for the fixture record"
+    active: true
+    inputs:
+      table: "${table_name}"
+      record: "${record_id}"
+  - step_config: Set Field Value
+    description: "Set the fixture form state field"
+    active: true
+    inputs:
+      field: state
+      value: approved
+  - step_config: Assert field value
+    description: "Assert the fixture form state field after setting it"
+    active: true
+    inputs:
+      field: state
+      value: approved

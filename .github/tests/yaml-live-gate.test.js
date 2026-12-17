@@ -121,7 +121,7 @@ test('gate rejects empty, incomplete, duplicate, missing, and stray scenario rep
   const emptyResult = evaluateYamlGate(empty, { expectedSHA: SHA });
   assert.equal(emptyResult.ok, false);
   assert.match(emptyResult.errors.join('; '), /missing expected PASS scenario: 5-import-transform-dedup/);
-  assert.match(emptyResult.errors.join('; '), /result count 0 does not match expected 10 runnable scenarios/);
+  assert.match(emptyResult.errors.join('; '), new RegExp(`result count 0 does not match expected ${EXPECTED_PASS_SCENARIOS.length} runnable scenarios`));
 
   const incomplete = validAggregate();
   const dropped = incomplete.results.pop();
@@ -130,7 +130,7 @@ test('gate rejects empty, incomplete, duplicate, missing, and stray scenario rep
   const incompleteResult = evaluateYamlGate(incomplete, { expectedSHA: SHA });
   assert.equal(incompleteResult.ok, false);
   assert.match(incompleteResult.errors.join('; '), new RegExp(`missing expected PASS scenario: ${dropped.test}`));
-  assert.match(incompleteResult.errors.join('; '), /result count 9 does not match expected 10 runnable scenarios/);
+  assert.match(incompleteResult.errors.join('; '), new RegExp(`result count ${EXPECTED_PASS_SCENARIOS.length - 1} does not match expected ${EXPECTED_PASS_SCENARIOS.length} runnable scenarios`));
 
   const duplicatePass = validAggregate();
   duplicatePass.results.push({ test: EXPECTED_PASS_SCENARIOS[0], status: 'PASS' });

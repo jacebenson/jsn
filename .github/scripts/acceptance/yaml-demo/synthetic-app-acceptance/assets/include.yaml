@@ -1,0 +1,5 @@
+name: "JSN Guard ${run.name}"
+description: "Synthetic diagnostic fixture ${run.name}"
+active: true
+client_callable: false
+sys_scope: "${app_id}"
