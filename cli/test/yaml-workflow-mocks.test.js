@@ -317,6 +317,7 @@ test('7-incident-routing-sla scenario: group/incident routing, SLA polling and r
       contract_sla: [{ sys_id: SLA_ID, name: 'Priority response', collection: 'incident', active: 'true', type: 'response', duration_type: '', duration: '4 hours', schedule_source: 'no_schedule' }],
       dl_u_priority: [{ sys_id: '8'.repeat(32), active: 'true', impact: '2', urgency: '2', priority: '3', order: '100' }],
       sys_properties: [{ sys_id: '5'.repeat(32), name: 'com.snc.sla.repair.enabled', value: 'true' }],
+      sys_choice: [{ sys_id: '9'.repeat(32), name: 'incident', element: 'close_code', value: 'Resolved by caller', label: 'Resolved by caller', inactive: 'false', sequence: '1' }],
     },
   });
   // YAML: .github/scripts/acceptance/yaml-demo/7-incident-routing-sla/scenario.yaml
@@ -352,7 +353,10 @@ test('7-incident-routing-sla scenario: group/incident routing, SLA polling and r
   assert.equal(why.envelope.data.more, false);
   assert.equal(why.envelope.data.more_task_slas, false);
 
-  const resolved = await mock.run(['incidents', 'update', incidentNumber, '--field', 'state=6', '--field', `close_notes=Resolved by ${RUN}`, '--field', 'close_code=Resolved – Permanent Fix Applied']);
+  const code = await mock.run(['records', 'list', '--table', 'sys_choice', '--query', 'name=incident^element=close_code^inactive=false^ORDERBYsequence', '--columns', 'value', '--limit', '1', '--display-values', 'raw']);
+  assert.equal(code.exit, 0, code.stdout + code.stderr);
+  assert.equal(code.envelope.data.records[0].value, 'Resolved by caller');
+  const resolved = await mock.run(['incidents', 'update', incidentNumber, '--field', 'state=6', '--field', `close_notes=Resolved by ${RUN}`, '--field', 'close_code=Resolved by caller']);
   assert.equal(resolved.exit, 0, resolved.stdout + resolved.stderr);
   assert.equal(resolved.envelope.data.state, '6');
   assert.equal(resolved.envelope.data.close_notes, `Resolved by ${RUN}`);

@@ -275,6 +275,7 @@ export function validateFlowManifest(manifest) {
   if (!String(manifest.scope || '').trim()) throw new Error('Flow manifest requires scope');
   const flowType = manifest.type === undefined ? 'flow' : String(manifest.type).toLowerCase().trim();
   if (!['flow', 'subflow'].includes(flowType)) throw new Error(`Unsupported flow type "${manifest.type}"; expected "flow" or "subflow"`);
+  if (manifest.runAs !== undefined && !['user', 'system'].includes(String(manifest.runAs))) throw new Error(`Unsupported flow runAs "${manifest.runAs}"; expected "user" or "system"`);
   const isSubflow = flowType === 'subflow';
   validateLogicManifest(manifest);
   validateSubflowsManifest(manifest, { update: false });
@@ -331,7 +332,7 @@ export function buildFlowProperties(manifest) {
     status: 'draft',
     active: false,
     scope: manifest.scope,
-    runAs: 'user',
+    runAs: manifest.runAs || 'user',
     flowPriority: 'MEDIUM',
     access: 'public',
     protection: '',

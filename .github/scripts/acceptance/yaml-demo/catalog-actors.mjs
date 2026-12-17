@@ -156,8 +156,17 @@ async function cleanupActors({ cli, adminProfile, actors, actorsFile, rootDir })
         `user=${actor.sys_id}`, '--columns', 'sys_id', '--limit', '200'], `list ${actor.symbol} remaining role rows`);
       const remainingCount = Number(remaining.count ?? 0);
       if (remainingCount > 0) {
-        admin(['records', 'delete-many', '--table', 'sys_user_has_role', '--query',
-          `user=${actor.sys_id}`, '--expect-count', String(remainingCount), '--yes'], `delete ${actor.symbol} remaining role links`);
+        try {
+          admin(['records', 'delete-many', '--table', 'sys_user_has_role', '--query',
+            `user=${actor.sys_id}`, '--expect-count', String(remainingCount), '--yes'], `delete ${actor.symbol} remaining role links`);
+        } catch (error) {
+          // Some instances return 404/403 for inherited role-link rows that
+          // disappear when the user is deleted. Verify the owned query is
+          // empty before reporting cleanup failure.
+          const after = admin(['records', 'list', '--table', 'sys_user_has_role', '--query',
+            `user=${actor.sys_id}`, '--columns', 'sys_id', '--limit', '200'], `list ${actor.symbol} remaining role rows after delete`);
+          if (Number(after.count ?? 0) > 0) errors.push(error.message);
+        }
       }
     } catch (error) {
       errors.push(error.message);
