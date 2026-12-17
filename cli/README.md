@@ -109,6 +109,31 @@ previews how many users hold the first role and so gain or lose the second. Both
 refuse a role containing itself, a link that is already there or not there, and
 exit nonzero unless the read-back agrees.
 
+```sh
+jsn acls create -f name=x_acme_case.cost -f operation=write --role x_acme.manager --role x_acme.finance
+jsn acls add-role x_acme_case x_acme.reader --operation read          # preview
+jsn acls add-role x_acme_case x_acme.reader --operation read --yes
+jsn acls remove-role <acl sys_id> x_acme.writer --yes
+```
+
+`acls create --role` makes the ACL with its Requires role list in one call; a
+user needs any one listed role. Every role is found before the first write. The
+ACL is inserted inactive, given its roles, cleared of any role the platform adds
+by itself (with Explicit Roles on, a new ACL without roles gets `snc_internal`),
+and made active only when its roles read back as exactly the ones given, so a
+failure part way leaves it inactive.
+
+`add-role` writes the `sys_security_acl_role` row that puts a role on an ACL's
+Requires role list, and `remove-role` deletes it; `jsn acls show` lists the
+roles. ACL names repeat across operations, so a name needs `--operation` when it
+matches more than one ACL, and a wildcard name (`incident.*`) needs the sys_id.
+The preview shows the ACL's roles now. Removing the last role is refused unless
+`--allow-no-roles`, since an ACL with no role listed passes its role check for
+every user.
+
+All three exit nonzero unless the read-back agrees and the selected update set
+holds each row's capture (`INSERT_OR_UPDATE`, or `DELETE` for a removed row).
+
 ## Why a user cannot sign in
 
 ```sh

@@ -128,7 +128,6 @@ export const uiPagesCmd = (wrap) => buildProfileCommand('uipages', wrap);
 export const appMenuCmd = (wrap) => buildProfileCommand('appmenu', wrap);
 
 // Commands with full CRUD
-export const aclsCmd = (wrap) => buildProfileCommand('acls', wrap);
 export const rolesCmd = (wrap) => buildProfileCommand('roles', wrap);
 export const usercriteriaCmd = (wrap) => withUserCriteriaCheck(buildProfileCommand('usercriteria', wrap, {
   extraSubcommands: [{ name: 'check', description: 'Whether a user can see a catalog item, and which criteria matched' }],
