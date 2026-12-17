@@ -164,35 +164,19 @@ test('native smoke workflow is additive, label opt-in, same-repo-head only, and 
   assert.equal(String(fs.readFileSync(new URL('../workflows/ci.yml', import.meta.url), 'utf8')).includes('native-smoke'), false);
 });
 
-test('maintainer testing docs record the measured baseline, live workflow map and explicit gaps', () => {
+test('maintainer testing docs describe the current checks and protected live gate', () => {
   const doc = fs.readFileSync(new URL('../../site/docs/maintainers/testing.md', import.meta.url), 'utf8');
   for (const needle of [
-    '1e50125f70248e05ef92047247341b651d038aaa',
-    '49722009743',
-    '49716113205',
-    '49493672048',
-    '49359575120',
-    '49720776394',
-    '49720150447',
-    '49719369338',
-    '65c4f3c8a66ea37b3bd3ecca87957bec30eb3fba',
-    '63 jobs',
-    '55 success',
-    '8 skipped',
-    '210s',
-    '87s',
-    '254s',
-    '82.0 min',
-    'acceptance.yml',
-    'acceptance-target.yml',
-    'requester-catalog',
-    'requester-approvals',
+    '1,000 registered tests',
+    'yaml-live-acceptance.yml',
+    '8-scoped-app-lifecycle',
+    '10-mid-ecc-discovery-ire',
+    'native-smoke-experiment',
+    'Scenario-to-test coverage map',
   ]) {
-    assert.ok(doc.includes(needle), `testing docs missing baseline/map evidence: ${needle}`);
+    assert.ok(doc.includes(needle), `testing docs missing current guidance: ${needle}`);
   }
-  assert.match(doc, /does not complete issue #1126/i);
-  assert.match(doc, /does not (establish|approve|claim).*live approval/i);
-  assert.match(doc, /same-repository PR head|same-repository PR heads/i);
+  assert.match(doc, /Same-repository PRs/i);
 });
 
 test('npm resolution uses Node with npm-cli.js and never a shell fallback', (t) => {

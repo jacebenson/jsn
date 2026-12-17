@@ -51,6 +51,46 @@ function collect(directory) {
   });
 }
 
+/**
+ * Resolve the suite's test files. Normal runs use every offline test. PR CI
+ * passes JSN_SELECTED_TESTS_FILE from the affected-test selector; that list
+ * must be non-empty and stay inside cli/test. JSN_FULL_SUITE=1 explicitly
+ * overrides a selection and runs the complete suite.
+ */
+function resolveTestFiles(root, allTests) {
+  if (/^(1|true)$/i.test(process.env.JSN_FULL_SUITE || '')) {
+    console.log('Full CLI test suite requested by JSN_FULL_SUITE override.');
+    return allTests;
+  }
+  const selectionFile = process.env.JSN_SELECTED_TESTS_FILE;
+  if (!selectionFile) return allTests;
+  let selection;
+  try {
+    selection = JSON.parse(fs.readFileSync(selectionFile, 'utf8'));
+  } catch (error) {
+    throw new Error(`could not read selected-test file ${selectionFile}: ${error.message}`);
+  }
+  const files = selection?.selected;
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error(`selected-test file ${selectionFile} contains no tests`);
+  }
+  const repoRoot = path.resolve(root, '..');
+  const testRoot = path.join(root, 'test');
+  const resolved = files.map((file) => {
+    if (typeof file !== 'string' || !file) throw new Error(`invalid selected test entry: ${JSON.stringify(file)}`);
+    const absolute = path.resolve(repoRoot, file);
+    const relative = path.relative(testRoot, absolute);
+    if (relative.startsWith('..') || path.isAbsolute(relative) || !absolute.endsWith('.test.js')) {
+      throw new Error(`selected test escapes cli/test: ${file}`);
+    }
+    if (!fs.existsSync(absolute) || !fs.statSync(absolute).isFile()) {
+      throw new Error(`selected test does not exist: ${file}`);
+    }
+    return absolute;
+  });
+  return [...new Set(resolved)].sort();
+}
+
 function main() {
   // macOS puts os.tmpdir() under the /var symlink, which the path guards refuse, so tests get its
   // real path. Node ignores TMPDIR on Windows.
@@ -66,12 +106,21 @@ function main() {
   // step; otherwise the summary is private to this task directory.
   const countPath = process.env.JSN_TEST_COUNT_FILE || path.join(taskRoot, 'test-count.json');
   try {
+    const allTests = collect(path.join(root, 'test')).sort();
+    let testFiles;
+    try {
+      testFiles = resolveTestFiles(root, allTests);
+    } catch (error) {
+      console.error(`Test selection failed: ${error.message}`);
+      process.exitCode = 1;
+      return;
+    }
     const result = spawnSync(process.execPath, [
       '--experimental-test-module-mocks', '--test', `--test-concurrency=${Math.max(4, os.availableParallelism())}`,
       '--test-reporter=spec', '--test-reporter-destination=stdout',
       `--test-reporter=${pathToFileURL(fileURLToPath(new URL('./test-count-reporter.mjs', import.meta.url))).href}`,
       `--test-reporter-destination=${countPath}`,
-      ...process.argv.slice(2), ...collect(path.join(root, 'test')).sort(),
+      ...process.argv.slice(2), ...testFiles,
       // Login now preflights credential storage. The suite runs on machines with
       // no unlocked keyring and in CI with none at all, so it declares the
       // documented plaintext opt-in once here; storage-specific suites override
