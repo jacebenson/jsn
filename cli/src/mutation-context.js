@@ -143,7 +143,8 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const expected = intendedContext(app, argv);
   const interactive = canUsePicker(app, argv);
   if (argv.name !== undefined && caps.mutationContextNamedSetSubcommands?.includes(argv._?.[1])) return guardNamedUpdateSet(app, argv, expected, interactive, ask);
-  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', await missingIntentHint(app.sdk, expected));
+  // A command often run only to read (a script) says where the reads are before the hint says how to go ahead as a write.
+  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', [caps.mutationContextReadsHint, await missingIntentHint(app.sdk, expected)].filter(Boolean).join(' '));
   refuseDomain(app, expected);
   const transactionScope = caps.transactionScopeOption ? argv[caps.transactionScopeOption] : undefined;
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));

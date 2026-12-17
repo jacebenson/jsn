@@ -31,7 +31,7 @@ export function evalCmd(wrap) {
         .option('scope', { alias: null, type: 'string', describe: 'Scope name or sys_id to run the script under (default: verified intended scope)' })
         // Script-mode flags (issue #177) — map to the Script Background form checkboxes
         .option('rollback', { type: 'boolean', default: true, describe: 'Record rollback context (--no-rollback to skip)' })
-        .option('sandbox', { type: 'boolean', default: false, describe: 'Sandbox mode (KittyScript: one expression, no DB writes; a rejected expression is an error, the value is not returned)' })
+        .option('sandbox', { type: 'boolean', default: false, describe: 'Sandbox mode (KittyScript: one expression, no DB writes). It prints nothing and refuses gs.print, so it shows only whether the expression runs; a rejected one is an error' })
         .option('scriptlet', { type: 'boolean', default: false, describe: 'Run as scriptlet with global server-side objects' })
         .option('quota-managed-transaction', { type: 'boolean', default: true, describe: 'Managed transaction limits (--no-quota-managed-transaction to skip)' })
         .option('timeout', { type: 'number', default: 30, describe: 'Seconds to wait for the script before jsn cancels it on the instance (outside --repl, Ctrl-C cancels it too)' })
@@ -100,7 +100,7 @@ export function evalCmd(wrap) {
           instance: app.getEffectiveInstance(),
           scope: scope || 'global',
           runScript: (text) => {
-            const withScope = scopeSysId ? `var $scopeSysId = '${scopeSysId}';\n${text}` : text;
+            const withScope = scopeSysId && !argv.sandbox ? `var $scopeSysId = '${scopeSysId}';\n${text}` : text;
             return app.sdk.executeScript(withScope, scopeSysId || '', {
               rollback: argv.rollback,
               quotaManagedTransaction: argv.quotaManagedTransaction,
@@ -142,11 +142,13 @@ export function evalCmd(wrap) {
         }
       }
 
-      if (scopeSysId) {
+      // $scopeSysId is for records a script inserts; a sandbox run inserts none, and KittyScript refuses a statement before its expression.
+      const prefixed = Boolean(scopeSysId) && !argv.sandbox;
+      if (prefixed) {
         script = `var $scopeSysId = '${scopeSysId}';\n${script}`;
       }
 
-      const warning = scopeSysId
+      const warning = prefixed
         ? ` ⚠️ Records without explicit sys_scope will land in global. Use $scopeSysId variable.`
         : '';
       // Pass the resolved sys_id (not the name) — sys.scripts.do only
@@ -181,6 +183,8 @@ export function evalCmd(wrap) {
         scope: scope || 'global',
         instance: app.getEffectiveInstance(),
         execution,
+        // The platform evaluates a sandbox expression and discards the value; gs.print is refused there and gs.info prints nothing.
+        ...(argv.sandbox && !output && { warnings: ['The sandbox returned nothing: the platform discards an expression\'s value there and refuses gs.print. For the instance\'s time, run jsn platform time.'] }),
       }, {
         summary: 'Script executed' + warning,
         breadcrumbs: [{

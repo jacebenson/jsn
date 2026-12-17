@@ -51,6 +51,21 @@ jsn --help
 
 Instance reads use your selected profile; add `--profile <name>` to choose another. Documentation search uses the hosted service by default and needs no ServiceNow connection; with a profile selected and no release named, it reads the instance's release to choose the documentation family. Use `jsn <command> --help` for options or `jsn --all-commands --help` for the full reference.
 
+## The instance's clock
+
+```sh
+jsn platform time
+jsn platform time --get data.utc
+```
+
+Reads the instance's current time from the Date header of a Table API response
+and prints it in UTC, as raw date-times are stored, and in your time zone, as
+reads print them. Your zone is your user record's, else `glide.sys.default.tz`,
+else the platform default America/Los_Angeles, and the output says which. No
+script runs, so a read-only profile can use it. `jsn eval --sandbox` cannot
+read it: the platform prints nothing from a sandbox run and refuses `gs.print`
+there.
+
 ## Why a user holds a role
 
 ```sh
