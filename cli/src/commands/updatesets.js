@@ -301,7 +301,7 @@ async function commitOrderedUpdateSets(argv, app, identifiers) {
     const name = getStringField(target, 'name');
     const state = remoteState(target);
     if (state === 'loaded') {
-      throw errUsage(`Retrieved update set "${name}" has not been previewed yet; refusing the ordered commit before any request.\nRun: jsn updatesets preview ${quoteShellArg(sysID)}`);
+      throw errUsage(`Retrieved update set "${name}" has not been previewed yet; refusing the ordered commit before any request.\nRun: jsn updatesets preview ${quoteShellArg(sysID)} --yes`);
     }
     if (state !== 'previewed') {
       throw errUsage(`Cannot commit a retrieved update set in state "${state}"; expected previewed. Refusing the ordered commit before any request.`);
@@ -795,7 +795,7 @@ export async function formatUpdateSetDetail(app, record) {
   if (!isClosed) {
     hints.push({
       action: 'complete',
-      cmd: 'jsn updatesets complete',
+      cmd: 'jsn updatesets complete --notes "<what changed>"',
       description: 'Mark the current update set as complete (set it first with jsn updatesets set)',
     });
     hints.push({
@@ -1199,7 +1199,7 @@ export function updateSetsCmd(wrap) {
             const name = getStringField(target, 'name');
             const state = remoteState(target);
             if (state === 'loaded') {
-              throw errUsage(`Retrieved update set "${name}" has not been previewed yet.\nRun: jsn updatesets preview ${quoteShellArg(sysID)}`);
+              throw errUsage(`Retrieved update set "${name}" has not been previewed yet.\nRun: jsn updatesets preview ${quoteShellArg(sysID)} --yes`);
             }
             if (state !== 'previewed') {
               throw errUsage(`Cannot commit a retrieved update set in state "${state}"; expected previewed.`);
@@ -1527,6 +1527,7 @@ export function updateSetsCmd(wrap) {
             if (argv.notes !== undefined && argv.notesFile !== undefined) throw errUsage('Give --notes or --notes-file, not both. Nothing was completed.');
             let notes = argv.notes;
             if (argv.notesFile !== undefined) {
+              if (argv.notesFile === '-' && process.stdin.isTTY) throw errUsage('--notes-file - reads piped or redirected input; pass a file path instead. Nothing was completed.');
               try { notes = fs.readFileSync(argv.notesFile === '-' ? 0 : argv.notesFile, 'utf8'); }
               catch (error) { throw errUsage(`--notes-file: cannot read ${argv.notesFile} (${error.code || error.message}). Nothing was completed.`); }
             }
@@ -1559,9 +1560,8 @@ export function updateSetsCmd(wrap) {
               if (existing && !argv.force && getActiveProfile(app.config)?.skip_confirmations !== true) {
                 // Appending keeps the existing text, so the approval is for a state change, not a destructive one.
                 const question = `Append notes and complete "${current.name}"? The existing Description is kept and the notes are added below it.\nExisting Description:\n${existing}\n\nNew notes:\n${bullets}`;
-                if (!interactive) throw errConfirmationRequired(question, buildRerunCommand(argv, {
-                  rerun: ['updatesets', 'complete', ...(argv.name !== undefined ? [argv.name] : []), ...(argv.notesFile !== undefined ? ['--notes-file', argv.notesFile] : ['--notes', String(notes)])],
-                }), { destructive: false });
+                // The rerun repeats the invocation as given: the notes source and the --expect-* flags the context check needs.
+                if (!interactive) throw errConfirmationRequired(question, buildRerunCommand(argv), { destructive: false });
                 if (!await confirm({ message: question, default: false })) return;
               }
             } catch (error) {
