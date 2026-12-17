@@ -31,6 +31,7 @@ node .github/scripts/acceptance/yaml-demo/run-all.mjs \
   --expect-instance https://dev506821.service-now.com \
   --expect-user admin \
   --require-admin \
+  --expect-sha "$(git rev-parse HEAD)" \
   --out /path/to/run-dir
 ```
 
@@ -75,6 +76,99 @@ read-only prerequisite checks for suites 8 and 10 and reports them `BLOCKED` wit
 exact reasons rather than running or faking passes. Each child report,
 `aggregate.json` and `aggregate.md` are written under `--out` (including the
 suite 9 export XML moved there).
+
+Every aggregate records the tested source identity: full 40-character
+`git head SHA`, `clean_worktree` boolean, worktree cleanliness at start and end,
+and whether HEAD stayed unchanged. Pass `--expect-sha FULL_SHA` to require the
+tested checkout to match one exact candidate commit. A dirty start/end worktree,
+a failed Git read, a HEAD change during the run, or a SHA mismatch makes
+`aggregate.source.evidence_valid` false, marks `aggregate.ok` false/status
+`FAIL`, labels `aggregate.md` as **STALE OR DIRTY EVIDENCE (INVALID)**, and
+exits nonzero. Evidence from a dirty or stale checkout is never usable PR or
+release evidence.
+
+### Protected live workflow and release gate
+
+`.github/workflows/yaml-live-acceptance.yml` is the reusable live YAML gate. It
+has only `workflow_call` and `workflow_dispatch`, with one required exact input:
+`sha`, a full 40-character lowercase commit SHA.
+
+- **When it runs:** there is no automatic PR or main-push trigger, because
+  ordinary PR CI receives no PDI secrets. A same-repository PR author/operator
+  manually dispatches the workflow from canonical `main` with the PR head SHA as
+  `sha` after the PR exists. Maintainers may also dispatch it manually for a
+  main SHA. The production release workflow calls it via `workflow_call` for its
+  exact candidate `github.sha` before version bump, tag, GitHub release or npm
+  publish. No automatic lane runs writes on the older acceptance workflow.
+- **Fork limitation:** the workflow is only loadable from canonical
+  `jacebenson/jsn` on `refs/heads/main`, and the guard accepts only a commit
+  reachable from canonical origin branches (`main` or a same-repository branch).
+  Fork PR heads are not present in canonical branch refs and are refused; fork
+  PRs cannot access the protected environment or its secrets automatically.
+  Fork contributors need a maintainer to mirror the commit on a same-repository
+  branch/PR before live evidence can be produced.
+- **Protected environment:** the execution job uses the `pdi` environment with
+  required reviewers. Before any credentials are injected the workflow rechecks
+  through the GitHub API that `pdi` still has `required_reviewers` with at least
+  one reviewer. The reviewer confirms the target is the disposable PDI. Secrets
+  are never available to PRs from forks or to the unprivileged validation job.
+- **Configuration:** no new secrets are introduced. The `pdi` environment uses
+  `JSN_VERIFY_ENABLED=true`, `JSN_INSTANCE_URL`, optional
+  `JSN_OAUTH_CLIENT_ID` as variables, and `JSN_OAUTH_TOKEN` (legacy fallback)
+  plus `JSN_OAUTH_REFRESH_TOKEN` as secrets — the same names and protected OAuth
+  pattern as `.github/workflows/acceptance-target.yml`. The runner refreshes in
+  memory with `oauth-environment.mjs`, seeds only a non-secret isolated
+  `acceptance-ci` OAuth admin profile (`read_only: false`) in a private temporary
+  home, passes the refreshed access token only by child environment, and removes
+  the private directory on exit. Raw tokens, refresh tokens, instance origin and
+  host are scrubbed from logs and uploaded artifacts.
+- **Runner SHA cleanliness:** the workflow validates the candidate SHA from
+  canonical `main` using a trusted guard script, checks out only that exact SHA,
+  verifies `HEAD` equals the input SHA and the worktree is clean before
+  installing dependencies or running the suite, and writes outputs under the
+  runner temp directory (outside the checkout). `run-all.mjs` independently
+  captures the start/end full SHA and clean-worktree boolean with
+  `--expect-sha`; any mismatch or dirty state fails the run and is visibly marked
+  invalid in `aggregate.json`/`aggregate.md`.
+- **Artifacts and gate:** the script runs the full unattended `run-all.mjs`
+  against the canonical PDI with `--require-admin`, evaluates the aggregate with
+  `gate.mjs`, writes sanitized `aggregate.md`, `aggregate.json`, `gate.json` and
+  scrubbed per-scenario `report-*.json` files, appends the sanitized summary to
+  the workflow step summary, and exits nonzero on any refusal, failure, invalid
+  source identity or gate violation. The sanitized artifact is uploaded with the
+  exact SHA and run/attempt in its name.
+- **BLOCKED policy:** the gate requires zero `FAIL`, all results `PASS`, and the
+  exact pinned runnable scenario inventory in `EXPECTED_PASS_SCENARIOS` (verified
+  against the `yaml-demo/*/scenario.yaml` directories) appearing once each. The
+  inventory covers all ten runnable scenarios; missing, incomplete, duplicate or
+  unexpected result entries fail the gate. Only the pinned explicit
+  allowlist (`PINNED_BLOCKED`) in `.github/scripts/acceptance/gate.mjs` may
+  report `BLOCKED`: `8-scoped-app-lifecycle` (confirmed prerequisite: fresh
+  disposable scoped app fixture absent, uninstall/reset unsupported) and
+  `10-mid-ecc-discovery-ire` (confirmed prerequisite: no Up+validated MID
+  Server). A new scenario name, a changed reason, duplicate or unconfirmed
+  blocked entry, missing pinned `BLOCKED` entry, or any unexpected `BLOCKED`
+  path fails the gate, and reported counts/path totals must reconcile with the
+  exact expected inventory.
+- **Gate visibility:** in `release-prod.yml`, the reusable workflow is the
+  `Live YAML acceptance gate` job and the `release` job declares
+  `needs: live-acceptance` with no `continue-on-error`, so its pending/approved,
+  failed, cancelled or skipped state is visible in the release workflow graph
+  and blocks version bump, tag push, npm publish and GitHub release. Keep the
+  existing required `Tests` check in branch protection/rulesets for PR merges;
+  the live gate is intentionally a protected manual/dispatch evidence workflow
+  plus an internal release dependency, not an automatic PR status check.
+
+### New coverage rule
+
+Most behavior changes do not automatically need a new test. Add coverage only
+when it protects a costly failure, a real user workflow, a safety/guard
+contract, or a provider interaction worth proving. When new coverage is
+warranted, the default is **both** an offline mocked workflow test under
+`cli/test/` and a matching live YAML E2E scenario under
+`.github/scripts/acceptance/yaml-demo/`. If one leg is impractical, record the
+explicit live-only or mock-only reason and update the scenario-to-mock coverage
+map in the same change.
 
 `--validate` is offline: it parses the scenario and assets without a profile,
 credentials, or CLI call. Live runs require `--profile NAME` and

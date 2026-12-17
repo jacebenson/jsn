@@ -1,0 +1,122 @@
+name: "Live YAML Acceptance: Protected PDI"
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: Exact full 40-character candidate commit SHA
+        required: true
+        type: string
+    secrets:
+      JSN_OAUTH_TOKEN:
+        required: false
+      JSN_OAUTH_REFRESH_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Exact full 40-character candidate commit SHA to test on the protected PDI
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yaml-live-acceptance-pdi
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate canonical dispatch and candidate SHA
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.guard.outputs.sha }}
+    steps:
+      # Load the guard from canonical main, never from candidate code.
+      - name: Check out canonical guard policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: jacebenson/jsn
+          ref: main
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch canonical branch refs for reachability check
+        run: git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+      - id: guard
+        name: Refuse non-canonical repo/ref, fork heads or unknown commits
+        env:
+          CANDIDATE_SHA: ${{ inputs.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: node .github/scripts/acceptance/yaml-live-guard.mjs "$CANDIDATE_SHA"
+
+  live-yaml:
+    name: Run full YAML suite on protected PDI
+    needs: validate
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: pdi
+    outputs:
+      artifact_dir: ${{ steps.live.outputs.artifact_dir }}
+    steps:
+      - name: Check out exact candidate SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: jacebenson/jsn
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify exact clean candidate checkout
+        env:
+          CANDIDATE_SHA: ${{ needs.validate.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+            echo '::error::Candidate checkout is not a clean worktree'
+            exit 1
+          fi
+
+      - name: Reverify protected PDI environment reviewers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          protected=$(gh api repos/jacebenson/jsn/environments/pdi --jq 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)')
+          if [ "$protected" != true ]; then
+            echo '::error::YAML live acceptance requires a protected pdi environment with required reviewers'
+            exit 1
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 'lts/*'
+
+      - name: Install CLI dependencies
+        run: npm --prefix cli ci --ignore-scripts
+
+      - id: live
+        name: Run full YAML suite with sanitized artifacts and pinned gate
+        env:
+          CANDIDATE_SHA: ${{ needs.validate.outputs.sha }}
+          JSN_VERIFY_ENABLED: ${{ vars.JSN_VERIFY_ENABLED }}
+          SERVICENOW_INSTANCE_URL: ${{ vars.JSN_INSTANCE_URL }}
+          SERVICENOW_OAUTH_TOKEN: ${{ secrets.JSN_OAUTH_TOKEN }}
+          SERVICENOW_OAUTH_REFRESH_TOKEN: ${{ secrets.JSN_OAUTH_REFRESH_TOKEN }}
+          SERVICENOW_OAUTH_CLIENT_ID: ${{ vars.JSN_OAUTH_CLIENT_ID }}
+          YAML_LIVE_OUT: ${{ runner.temp }}/jsn-yaml-live-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node .github/scripts/acceptance/yaml-live-acceptance.mjs
+
+      - name: Upload sanitized live evidence
+        if: always() && steps.live.outputs.artifact_dir != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: yaml-live-acceptance-${{ needs.validate.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.live.outputs.artifact_dir }}
+          if-no-files-found: warn
+          retention-days: 14

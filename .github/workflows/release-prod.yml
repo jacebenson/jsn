@@ -21,18 +21,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  live-acceptance:
+    name: Live YAML acceptance gate
+    uses: ./.github/workflows/yaml-live-acceptance.yml
+    with:
+      sha: ${{ github.sha }}
+    secrets: inherit
+
   release:
     name: Bump, tag, and release production package
+    needs: live-acceptance
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: cli
     steps:
-      - name: Check out main
+      - name: Check out the gated candidate commit
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: main
+          ref: ${{ github.sha }}
 
       - name: Set up Node
         uses: actions/setup-node@v7
