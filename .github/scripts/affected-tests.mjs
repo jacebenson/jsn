@@ -214,7 +214,7 @@ export const COMMAND_FAMILIES = {
       'cli/src/field-check.js',
       'cli/src/field-behavior.js',
     ],
-    tests: tests('field-troubleshooting'),
+    tests: tests('field-troubleshooting', 'records-update-many'),
   },
   mcp: {
     sources: ['cli/src/commands/mcp.js', 'cli/src/mcp/'],

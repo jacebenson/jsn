@@ -49,25 +49,39 @@ const DISPLAY_CONDITION = /^\s*[A-Z][a-z][\w.]*\s|\s\.(?:and|or)\.\s/;
  * and sys_bogus is not, and the payload decides whether a write happens.
  */
 export async function checkFields(sdk, table, data, { refresh = false, cache, identity = {} } = {}) {
-  const none = { unknown: [], displayConditions: [] };
-  const fields = Object.keys(data || {}).filter(name => name !== 'sys_id' && FIELD_NAME.test(name));
-  if (!fields.length || !table || typeof sdk?.list !== 'function') return none;
+  if (!fieldNames(data).length || !table || typeof sdk?.list !== 'function') return { unknown: [], displayConditions: [] };
+  return judgeFields(table, data, await readFieldMetadata(sdk, table, { refresh, cache, identity }));
+}
+
+const fieldNames = data => Object.keys(data || {}).filter(name => name !== 'sys_id' && FIELD_NAME.test(name));
+
+// The advisory check never blocks or reports on a write it could not evaluate: an unreadable dictionary is null.
+async function readFieldMetadata(sdk, table, { refresh = false, cache, identity = {} }) {
   const metaCache = cache || createQueryMetadataCache({ identity });
   try {
     if (refresh) metaCache.refresh(table);
     const cached = refresh ? null : metaCache.get(table)?.payload;
     const metadata = cached || await readTableMetadata(sdk, table);
-    if (!metadata?.fields) return none;
+    if (!metadata?.fields) return null;
+    if (!cached && metadata.state === 'observed' && metadata.complete !== false) metaCache.set(table, metadata);
+    return metadata;
+  } catch {
+    return null;
+  }
+}
+
+function judgeFields(table, data, metadata) {
+  const fields = fieldNames(data);
+  try {
+    if (!metadata) return { unknown: [], displayConditions: [] };
     const complete = metadata.state === 'observed' && metadata.complete !== false;
-    if (!cached && complete) metaCache.set(table, metadata);
     return {
       unknown: complete ? fields.filter(field => !resolveField(metadata, table, field)).map(field => ({ field, suggestions: fieldSuggestions(table, metadata, field) })) : [],
       displayConditions: fields.filter(field => resolveField(metadata, table, field)?.type === 'conditions'
         && typeof data[field] === 'string' && DISPLAY_CONDITION.test(data[field])),
     };
   } catch {
-    // The advisory check never blocks or reports on a write it could not evaluate.
-    return none;
+    return { unknown: [], displayConditions: [] };
   }
 }
 
@@ -143,18 +157,24 @@ function refuseNoColumn(table, data, unknown, action) {
   }
 }
 
-/** checkWriteFields for a batch of writes to one table: each payload is refused as its own write would be, the dictionary is read once and each unknown field is warned once. */
+/**
+ * checkWriteFields for a batch of writes to one table: each payload is refused as its own write
+ * would be, naming its 1-based entry. The dictionary is read once, even when it is unreadable, and
+ * each unknown field is warned once, after every payload has passed.
+ */
 export async function checkBatchWriteFields(app, table, payloads, { action = 'write', refresh = false } = {}) {
-  for (const data of payloads) checkPayloadShape(table, data, action);
-  const identity = metadataIdentity(app);
-  const cache = createQueryMetadataCache({ identity });
+  const entry = (index, check) => {
+    try { check(); } catch (error) { error.message = `Entry ${index + 1}: ${error.message}`; throw error; }
+  };
+  payloads.forEach((data, index) => entry(index, () => checkPayloadShape(table, data, action)));
+  const metadata = table && typeof app?.sdk?.list === 'function' ? await readFieldMetadata(app.sdk, table, { refresh, identity: metadataIdentity(app) }) : null;
   const unknown = new Map();
-  for (const [index, data] of payloads.entries()) {
-    const found = await checkFields(app?.sdk, table, data, { refresh: refresh && index === 0, cache, identity });
+  payloads.forEach((data, index) => entry(index, () => {
+    const found = judgeFields(table, data, metadata);
     if (found.displayConditions.length) raiseDisplayConditions(table, found.displayConditions);
     refuseNoColumn(table, data, found.unknown, action);
-    for (const entry of found.unknown) unknown.set(entry.field, entry);
-  }
-  for (const entry of unknown.values()) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
+    for (const field of found.unknown) unknown.set(field.field, field);
+  }));
+  for (const field of unknown.values()) process.stderr.write(`⚠ ${unknownFieldWarning(table, field)}\n`);
   return [...unknown.values()];
 }

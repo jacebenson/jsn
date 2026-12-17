@@ -70,6 +70,13 @@ test('update-many previews each record\'s current and new values from one file a
   assert.match(f.ok.data.rerun, / --expect-scope global --expect-update-set 'Lane 5' --yes$/);
   // A date-time in any entry, not only the first value of its field, gets the zone warning.
   assert.match(f.ok.opts.meta.warnings[0], /^Date-times \(title\) are written exactly as given/);
+  // A dictionary the caller cannot read is asked for once for the whole batch, not once per entry.
+  const denied = fixture(150);
+  const list = denied.app.sdk.list;
+  let dictionary = 0;
+  denied.app.sdk.list = async (table, ...rest) => table === 'sys_dictionary' ? Promise.reject(Object.assign(new Error('denied'), { status: 403, dictionary: ++dictionary })) : list(table, ...rest);
+  assert.deepEqual((await denied.run('--data', JSON.stringify(denied.batch()))).failures, []);
+  assert.deepEqual([dictionary, denied.ok.data.count], [1, 150]);
   assert.equal(isMutationCommand({ _: ['records', 'update-many'] }), true);
   assert.equal(operationOf({ _: ['records', 'update-many'] }), 'update');
 });
@@ -87,8 +94,8 @@ test('update-many refuses a bad batch, a bad entry, a missing record or a batch 
     [['--data', JSON.stringify([{ sys_id: id(0) }])], /Entry 1 \(0+\) has no fields to set/],
     [['--data', JSON.stringify([a, b]), '--limit', '1'], /holds 2 records, more than --limit 1/],
     // Each entry is checked as its own update would be, not only the first value of each field.
-    [['--data', JSON.stringify([a, { sys_id: id(1), departmnt: 'x' }])], /None of the supplied fields \("departmnt"\) is a column on sys_user/],
-    [['--data', JSON.stringify([{ ...a, condition: 'active=true' }, { ...b, condition: 'Active is true' }])], /"condition" is a conditions field and the value is its display text/],
+    [['--data', JSON.stringify([a, { sys_id: id(1), departmnt: 'x' }])], /^Entry 2: None of the supplied fields \("departmnt"\) is a column on sys_user/],
+    [['--data', JSON.stringify([{ ...a, condition: 'active=true' }, { ...b, condition: 'Active is true' }])], /^Entry 2: sys_user "condition" is a conditions field and the value is its display text/],
   ]) {
     const { failures } = await f.run(...args, '--yes');
     assert.equal(failures.length, 1, args.join(' '));
