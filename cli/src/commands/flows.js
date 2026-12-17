@@ -243,12 +243,17 @@ export function flowsCmd(wrap) {
         .command({
           command: 'executions',
           aliases: ['runs', 'contexts'],
-          describe: 'Show Flow Designer executions from sys_flow_context',
+          describe: 'Show Flow Designer executions from sys_flow_context, each with its age on the instance clock',
           builder: (y) => y
             .usage('Usage: jsn flows executions [show <context>] [options]')
+            .epilogue("Every run carries age_seconds since it started, waiting_age_seconds while it is queued, waiting\n"
+              + "or paused, and execution_age_seconds while it runs. Each is measured to the instance's clock, read\n"
+              + 'from the same response and given as context.as_of (UTC) with context.clock instance, so no script\n'
+              + "is needed to read the time. executions show <context> gives one run's age the same way, and\n"
+              + 'jsn platform time prints the clock itself.')
             .command({
               command: 'show <context>',
-              describe: 'Show one execution: its version, reporting level and the failed step from sys_flow_log',
+              describe: 'Show one execution: its age on the instance clock, its version, reporting level and the failed step from sys_flow_log',
               builder: sub => sub.strict().positional('context', { type: 'string', describe: 'Execution sys_id (sys_flow_context)' }),
               handler: wrap(async (argv, app) => {
                 app.requireInstance();

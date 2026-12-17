@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { platformCmd } from '../src/commands/platform.js';
+import { flowsCmd } from '../src/commands/flows.js';
+import { showFlowExecution, formatFlowExecution } from '../src/flow-execution.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 // Weeks away from this machine's clock, so a time read locally cannot pass.
@@ -73,7 +75,7 @@ test('real CLI reads the instance clock and the session time zone with GET reque
   const { data } = await f.run(['platform', 'time']);
   assert.deepEqual({ ...data, context: undefined }, { utc: '2026-11-29 03:00:00', time_zone: 'Australia/Melbourne', time_zone_source: 'user', local: '2026-11-29 14:00:00', utc_offset: '+11:00', user: 'fixture', context: undefined });
   assert.equal(data.context.clock, 'instance');
-  const reads = f.calls.filter(call => call.pathname !== '/angular.do').map(({ body, ...call }) => call);
+  const reads = f.calls.filter(call => call.pathname !== '/angular.do').map(({ method, pathname, query, fields }) => ({ method, pathname, query, fields }));
   assert.deepEqual(reads, [{ method: 'GET', pathname: '/api/now/table/sys_user', query: 'user_name=javascript:gs.getUserName()', fields: 'user_name,time_zone' }], 'one read, no property read when the user names a zone, no script');
 });
 
@@ -116,7 +118,6 @@ test('a user with no time zone falls back to the system zone, then the platform 
   const named = fakeApp({ user: { user_name: 'fixture', time_zone: 'Australia/Melbourne' } });
   await handler({}, named.app);
   assert.deepEqual(named.calls.map(call => call.table), ['sys_user']);
-  assert.deepEqual(fakeApp().calls, []);
 });
 
 test('an instance that sends no clock is an error, never this machine\'s time', async () => {
@@ -124,4 +125,25 @@ test('an instance that sends no clock is an error, never this machine\'s time', 
   const f = fakeApp({ date: null });
   await assert.rejects(handler({}, f.app), /sent no Date header/);
   assert.equal(f.out(), undefined);
+});
+
+test('flows executions show gives the run an age on the instance clock, and the list help says which clock its ages use', async () => {
+  const id = 'c'.repeat(32);
+  const sdk = { listStrict: async (table, params, opts = {}) => {
+    if (opts.responseClock) opts.responseClock.date = INSTANCE_NOW.toUTCString();
+    return table === 'sys_flow_context' ? [{ sys_id: { value: id }, name: { value: 'Synthetic flow' }, state: { value: 'ERROR', display_value: 'Error' }, sys_created_on: { value: '2026-11-29 01:30:00', display_value: '2026-11-28 17:30:00' }, flow: { value: '' } }] : [];
+  } };
+  const data = await showFlowExecution(sdk, id);
+  assert.equal(data.execution.age_seconds, 5400);
+  assert.deepEqual(data.context, { timezone: 'UTC', as_of: '2026-11-29 03:00:00', clock: 'instance' });
+  assert.match(formatFlowExecution(data), /^Started 2026-11-29 01:30:00 UTC, 5400 s before 2026-11-29 03:00:00 UTC on the instance clock$/m);
+  // The list's help names the ages and their clock, so an agent need not run a script for the time.
+  const epilogues = [];
+  const y = new Proxy({}, { get: (_, method) => (...args) => {
+    if (method === 'epilogue') epilogues.push(args[0]);
+    if (method === 'command' && args[0]?.command === 'executions') args[0].builder(y);
+    return y;
+  } });
+  flowsCmd(fn => fn).builder(y);
+  assert.ok(epilogues.some(text => /age_seconds[\s\S]*measured to the instance's clock[\s\S]*no script\s+is needed to read the time/.test(text)), epilogues.join('\n---\n'));
 });

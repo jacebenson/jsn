@@ -175,7 +175,7 @@ const CONFIG_COMMANDS = [
   { name: 'scopes', desc: 'Application scopes' },
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
-  { name: 'platform', desc: 'Platform health and node statistics (read-only)' },
+  { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
 ];
 
 const DEVELOPER_COMMANDS = [
