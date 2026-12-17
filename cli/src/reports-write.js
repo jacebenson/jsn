@@ -43,7 +43,8 @@ export function checkSpec(spec, stored = {}) {
   const groups = csv(spec.groups), users = csv(spec.users), roles = csv(spec.roles);
   const visibleTo = groups.length || users.length ? 'groups_and_users' : spec.visibleTo ?? 'me';
   if (spec.visibleTo !== undefined && !['me', 'everyone'].includes(spec.visibleTo)) throw errUsage('--visible-to takes me or everyone; --groups and --users share it with groups and users.');
-  if (spec.visibleTo !== undefined && visibleTo === 'groups_and_users') throw errUsage('Give --visible-to, or --groups and --users, not both.');
+  // drop tells the command which flag to leave out of the corrected command it puts in the hint; with --roles, which needs --visible-to everyone, there is none.
+  if (spec.visibleTo !== undefined && visibleTo === 'groups_and_users') throw Object.assign(errUsage(`--visible-to ${spec.visibleTo} would show the report to ${spec.visibleTo === 'me' ? 'you only' : 'every user'}, but --groups and --users share it with only the groups and users they name. Give one or the other.`), roles.length ? {} : { drop: 'visible-to' });
   if (roles.length && visibleTo !== 'everyone') throw errUsage('--roles narrows a report visible to everyone; give --visible-to everyone with it.');
   return { title, table: spec.table, type: spec.type, aggregate, groupBy: spec.groupBy, field: spec.field, filter: spec.filter, visibleTo, groups, users, roles };
 }

@@ -1,6 +1,6 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
-import { quoteShellArg } from '../helpers.js';
+import { buildRerunCommand, quoteShellArg } from '../helpers.js';
 import { listReports, showReport, formatReports } from '../reports.js';
 import { AGGREGATES, TYPES, planReport, planUpdate, writeReport } from '../reports-write.js';
 
@@ -12,6 +12,18 @@ const describeChanges = plan => [...Object.entries(plan.changes).map(([name, c])
 const describeWrite = (plan) => {
   const w = plan.write, shared = [...plan.shares.groups, ...plan.shares.users].map(who => who.name);
   return `${w.type} report "${w.title}" on ${w.table}, ${w.aggregate === 'COUNT' ? 'count' : `${w.aggregate.toLowerCase()} of ${w.sumfield}`}${w.field ? ` by ${w.field}` : ''}; visible to ${VISIBLE[plan.visible_to]}${w.roles ? ` with a role in ${w.roles}` : ''}${shared.length ? ` (${shared.join(', ')})` : ''}`;
+};
+// --visible-to beside --groups or --users is refused; the hint is the caller's own command without --visible-to.
+const shareHint = argv => error => {
+  if (error?.drop === 'visible-to' && argv._rawArgs) {
+    const tokens = [], raw = argv._rawArgs.map(String);
+    for (let i = 0; i < raw.length; i++) {
+      if (!/^-+visible-to(=|$)/.test(raw[i])) tokens.push(raw[i]);
+      else if (!raw[i].includes('=')) i++;
+    }
+    error.hint = `To share it with only them, run: ${buildRerunCommand(argv, { rerun: tokens })}`;
+  }
+  throw error;
 };
 
 export function reportsCmd(wrap) {
@@ -43,7 +55,7 @@ export function reportsCmd(wrap) {
         .option('group-by', { type: 'string', describe: 'Field whose values become the bars or slices; required for charts' })
         .option('aggregate', { type: 'string', choices: Object.keys(AGGREGATES), describe: 'What each group shows (default count)' })
         .option('field', { type: 'string', describe: 'Field to aggregate, with --aggregate other than count' })
-        .option('visible-to', { type: 'string', choices: ['me', 'everyone'], describe: 'Who can see it (default me)' })
+        .option('visible-to', { type: 'string', choices: ['me', 'everyone'], describe: 'Who can see it (default me); leave it out with --groups or --users' })
         .option('roles', { type: 'string', describe: 'With --visible-to everyone: comma-separated roles, one of which a user needs' })
         .option('groups', { type: 'string', describe: 'Share with these comma-separated group names or sys_ids' })
         .option('users', { type: 'string', describe: 'Share with these comma-separated user names or sys_ids' })
@@ -52,11 +64,13 @@ export function reportsCmd(wrap) {
           'Writes sys_report, and one sys_report_users_groups row per group or user. Needs a write-enabled profile and a capture context (scope and update set); a read-only profile refuses it, preview included.',
           'The title, table, fields, filter, roles, groups and users are all checked before the first write; any failure writes nothing. The preview and the result say how many rows the filter matches now.',
           'Every row is read back; an unverified write exits 1.',
-          'Example: jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group --yes',
+          'Examples, a report only you can see, then one only the Service Desk group can see (--groups and --users take no --visible-to):',
+          '  jsn reports create --title "Open P1 by group" --table incident --type bar --filter "active=true^priority=1" --group-by assignment_group --yes',
+          '  jsn reports create --title "Open P1 for the desk" --table incident --type list --filter "active=true^priority=1" --groups "Service Desk" --yes',
         ].join('\n')),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
-        const plan = await planReport(app, Object.fromEntries(FLAGS.map(([flag, key]) => [key, argv[flag]])));
+        const plan = await planReport(app, Object.fromEntries(FLAGS.map(([flag, key]) => [key, argv[flag]]))).catch(shareHint(argv));
         const update_set = app.mutationContext?.update_set ? { name: app.mutationContext.update_set.name, sys_id: app.mutationContext.update_set.sys_id } : null;
         const rows = `its filter matches ${plan.matches} ${plan.write.table} row(s) now`;
         if (!argv.yes) {
@@ -80,7 +94,7 @@ export function reportsCmd(wrap) {
         .option('group-by', { type: 'string', describe: 'New group-by field' })
         .option('aggregate', { type: 'string', choices: Object.keys(AGGREGATES), describe: 'New aggregate' })
         .option('field', { type: 'string', describe: 'New field to aggregate' })
-        .option('visible-to', { type: 'string', choices: ['me', 'everyone'], describe: 'Make it visible to you only, or to everyone' })
+        .option('visible-to', { type: 'string', choices: ['me', 'everyone'], describe: 'Make it visible to you only, or to everyone; leave it out with --groups or --users' })
         .option('roles', { type: 'string', describe: 'With --visible-to everyone: comma-separated roles, one of which a user needs' })
         .option('groups', { type: 'string', describe: 'Share with exactly these comma-separated groups (replaces its share rows)' })
         .option('users', { type: 'string', describe: 'Share with exactly these comma-separated users (replaces its share rows)' })
@@ -93,7 +107,7 @@ export function reportsCmd(wrap) {
         ].join('\n')),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
-        const plan = await planUpdate(app, argv.report, Object.fromEntries(UPDATE_FLAGS.map(([flag, key]) => [key, argv[flag]])));
+        const plan = await planUpdate(app, argv.report, Object.fromEntries(UPDATE_FLAGS.map(([flag, key]) => [key, argv[flag]]))).catch(shareHint(argv));
         const update_set = app.mutationContext?.update_set ? { name: app.mutationContext.update_set.name, sys_id: app.mutationContext.update_set.sys_id } : null;
         const what = `"${plan.title}" [${plan.sys_id}]: ${describeChanges(plan)}; its filter matches ${plan.matches} row(s) now`;
         if (!argv.yes) {
