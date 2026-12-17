@@ -181,7 +181,7 @@ export async function runElevated(app, argv, command, { exit = code => process.e
     confirm: names => confirmElevation(app, argv, `Elevate this profile's session on ${app.getEffectiveInstance()} to ${names.join(', ')} while "${words}" runs, then turn it off?`),
   });
   if (!changed.length) {
-    note(`${elevateRoles(argv).join(', ')} is already elevated in this session and stays on after this command; jsn elevate disable turns it off.`);
+    note(`${elevateRoles(argv).join(', ')} was already on when this command started, so it is left as it is; jsn elevate disable turns it off.`);
     return command();
   }
   const names = changed.join(', ');

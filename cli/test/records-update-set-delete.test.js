@@ -57,7 +57,7 @@ test('records delete on an ignored update set with customer updates explains the
     assert.match(error.hint, new RegExp(`jsn records delete-many --table sys_update_xml --query update_set=${SET} --expect-count 24 --yes`));
     assert.match(error.hint, /not a role or security_admin elevation problem/i);
     assert.match(error.hint, /Ignore/);
-    assert.doesNotMatch(error.hint, /jsn elevate enable/);
+    assert.doesNotMatch(error.hint, /--elevate|jsn elevate enable/);
     return true;
   });
   assert.deepEqual(f.calls.filter(call => call[0] === 'delete'), [['delete', 'sys_update_set', SET]]);

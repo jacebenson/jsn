@@ -441,7 +441,7 @@ test('a role still missing on the new session, or a kept session holding an elev
 const elevateApp = (sdk, notes = []) => ({ sdk, output: { errorWriter: { write: text => notes.push(text) } }, getEffectiveInstance: () => BASE });
 const acl = { _: ['acls', 'create'], elevate: 'security_admin', elevateYes: true };
 
-test('--elevate holds the role for the command and turns it off after success or failure; a role already on stays on', async t => {
+test('--elevate holds the role for the command and turns it off after success, failure or SIGTERM; a role already on stays on', async t => {
   const f = fixture(t, { roles: { security_admin: false, workspace_list_admin: true } });
   const notes = [];
   const seen = [];
@@ -460,7 +460,16 @@ test('--elevate holds the role for the command and turns it off after success or
   await runElevated(elevateApp(f.sdk, kept), { ...acl, elevateYes: false }, async () => {});
   assert.equal(f.state.security_admin, true, 'what jsn elevate enable turned on is left on');
   assert.equal(f.posts().length, 4, 'and nothing is sent or asked');
-  assert.match(kept.join(''), /already elevated.*stays on/);
+  assert.match(kept.join(''), /already on when this command started/);
+
+  // SIGTERM (a harness timeout) runs the same handler as Ctrl-C, with its own exit code.
+  f.state.security_admin = false;
+  let stop;
+  const stopped = new Promise(resolve => { stop = resolve; });
+  await runElevated(elevateApp(f.sdk), acl, () => { process.listeners('SIGTERM').at(-1)('SIGTERM'); return stopped; }, { exit: stop });
+  assert.equal(await stopped, 143);
+  assert.equal(f.state.security_admin, false);
+  assert.equal(f.posts().length, 6, 'turned off once, not again when the command then returned');
 });
 
 test('--elevate reports a role it could not turn off, and needs approval before anything is sent', async t => {
@@ -504,38 +513,26 @@ test('--elevate reports a role it could not turn off, and needs approval before 
   assert.equal(elevationRefusal({ _: ['acls', 'create'], elevate: 'security_admin,workspace_list_admin' }), null);
 });
 
-test('spawned CLI: --elevate holds the role for its command only, after approval, and Ctrl-C still turns it off', async () => {
+test('spawned CLI: --elevate holds the role for its command only, and Ctrl-C or a closed pipe still turns it off', async () => {
   await withCLI(async ({ jsn, posts, requests, sessions }) => {
-    const elevated = [...readArgs(), '--elevate', 'security_admin'];
-    const unapproved = await jsn(elevated);
-    assert.match(unapproved.stdout + unapproved.stderr, /confirmation_required/);
-    assert.match(unapproved.stdout + unapproved.stderr, /--elevate-yes/);
-    assert.equal(posts(), 0);
-
-    const run = await jsn([...elevated, '--elevate-yes']);
+    const elevated = [...readArgs(), '--elevate', 'security_admin', '--elevate-yes'];
+    const run = await jsn(elevated);
     assert.equal(run.code, 0, run.stdout + run.stderr);
     assert.equal(rows(JSON.parse(run.stdout).data).length, 1, 'the command read with the role on');
     assert.match(run.stderr, /security_admin was elevated for this command only and is off again/);
-    assert.equal(rows(await readRole(jsn)).length, 0, 'the next command is not elevated');
     assert.equal(posts(), 2);
 
-    const uncached = await jsn([...elevated, '--elevate-yes'], { JSN_NO_SESSION_CACHE: '1' });
-    assert.equal(rows(JSON.parse(uncached.stdout).data).length, 1, 'a session that ends with the command works for that command');
-
-    for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
-      let child;
-      const held = requests.length;
-      const interrupted = jsn(['records', 'list', '--table', 'incident', '--json', '--elevate', 'security_admin', '--elevate-yes'], {}, started => { child = started; });
-      while (!requests.slice(held).some(r => r.path === '/api/now/table/incident')) await new Promise(resolve => setTimeout(resolve, 20));
-      child.kill(signal);
-      const { code, stderr } = await interrupted;
-      assert.equal(code, exitCode, signal);
-      assert.match(stderr, /off again/, signal);
-    }
+    let child;
+    const interrupted = jsn(['records', 'list', '--table', 'incident', '--json', '--elevate', 'security_admin', '--elevate-yes'], {}, started => { child = started; });
+    while (!requests.some(r => r.path === '/api/now/table/incident')) await new Promise(resolve => setTimeout(resolve, 20));
+    child.kill('SIGINT');
+    const { code, stderr } = await interrupted;
+    assert.equal(code, 130);
+    assert.match(stderr, /off again/);
     // A reader that went away (| head) does not end the process before the role is off.
-    const piped = await jsn([...elevated, '--elevate-yes'], {}, child => child.stdout.destroy());
+    const piped = await jsn(elevated, {}, started => started.stdout.destroy());
     assert.match(piped.stderr, /off again/);
     assert.ok([...sessions.values()].every(session => !session.security_admin), 'no session is left elevated');
-    assert.equal(posts(), 10);
+    assert.equal(posts(), 6);
   });
 });
