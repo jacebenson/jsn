@@ -15,6 +15,7 @@ const INSTANCE = 'https://fixture.invalid';
 const FLOW = 'a'.repeat(32);
 const RECORD = 'b'.repeat(32);
 const CONTEXT = 'c'.repeat(32);
+const OTHER_CONTEXT = 'f'.repeat(32);
 const SCOPE = 'd'.repeat(32);
 const OTHER_SCOPE = 'e'.repeat(32);
 
@@ -36,7 +37,11 @@ async function readBody(req) {
   return chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
 }
 
-async function fixture({ definitionScope = SCOPE, savedFlow = {} } = {}) {
+async function fixture({
+  definitionScope = SCOPE,
+  savedFlow = {},
+  contextRecord = { sys_id: CONTEXT, state: 'Complete', error_message: '', run_time: '1,000', outputs: '{}' },
+} = {}) {
   const requests = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
@@ -59,9 +64,7 @@ async function fixture({ definitionScope = SCOPE, savedFlow = {} } = {}) {
         return { result: [row] };
       }
       if (url.pathname === '/api/now/table/incident') return { result: [{ sys_id: RECORD }] };
-      if (url.pathname === `/api/now/table/sys_flow_context/${CONTEXT}`) {
-        return { result: { sys_id: CONTEXT, state: 'Complete', error_message: '', run_time: '1,000', outputs: '{}' } };
-      }
+      if (url.pathname === `/api/now/table/sys_flow_context/${CONTEXT}`) return { result: contextRecord };
       if (url.pathname === `/api/now/processflow/flow/${FLOW}`) {
         return { result: { data: { ...definition, scope: definitionScope } } };
       }
@@ -132,14 +135,36 @@ test('flows test reads the saved sys_scope and dispatches the flow definition wi
   } finally { await close(); }
 });
 
-test('flows test refuses a definition whose scope contradicts the saved sys_scope before dispatch', async () => {
-  const { requests, run, close } = await fixture({ definitionScope: OTHER_SCOPE });
+test('flows test reports a persisted context error_message as a nonzero failed test', async () => {
+  const { run, close } = await fixture({
+    contextRecord: { sys_id: CONTEXT, state: 'Complete', error_message: 'Action failed during test', run_time: '82', outputs: '{}' },
+  });
   try {
     const result = await run(['flows', 'test', FLOW, '--record', RECORD, '--force']);
     assert.equal(result.code, 1, result.stdout + result.stderr);
-    assert.match(`${result.stdout}${result.stderr}`, /definition scope did not match the saved record; flow was not dispatched/);
-    assert.equal(posts(requests).length, 0);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.ok, true);
+    assert.equal(output.data.status, 'completed');
+    assert.equal(output.data.success, false);
+    assert.equal(output.data.context_id, CONTEXT);
+    assert.equal(output.data.execution.error_message, 'Action failed during test');
   } finally { await close(); }
+});
+
+test('flows test refuses a definition whose scope contradicts the saved sys_scope before dispatch', async () => {
+  let posts = 0;
+  const sdk = {
+    async list(table) {
+      if (table === 'sys_hub_flow') return [{ sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', sys_scope: { value: SCOPE } }];
+      return [{ sys_id: RECORD }];
+    },
+    async request(_url, options = {}) {
+      if (options.method === 'POST') posts += 1;
+      return { result: { data: { ...definition, scope: OTHER_SCOPE } } };
+    },
+  };
+  await assert.rejects(testFlow(sdk, INSTANCE, FLOW, RECORD), /definition scope did not match the saved record; flow was not dispatched/);
+  assert.equal(posts, 0);
 });
 
 test('flows test refuses a missing or unreadable saved scope with zero provider requests', async () => {
@@ -154,6 +179,33 @@ test('flows test refuses a missing or unreadable saved scope with zero provider 
     };
     await assert.rejects(testFlow(sdk, INSTANCE, FLOW, RECORD), /has no transaction scope; flow was not dispatched/);
     assert.equal(requests, 0);
+  }
+});
+
+test('flows test omits execution evidence for malformed, empty or mismatched context reads', async () => {
+  const cases = [
+    { label: 'array', getValue: [] },
+    { label: 'empty object', getValue: {} },
+    { label: 'mismatched sys_id', getValue: { sys_id: OTHER_CONTEXT, state: 'Complete', error_message: '' } },
+    { label: 'missing state', getValue: { sys_id: CONTEXT, error_message: '' } },
+    { label: 'list row missing sys_id', listRows: [{}] },
+  ];
+  for (const testCase of cases) {
+    const sdk = {
+      async list(table) {
+        if (table === 'sys_hub_flow') return [{ sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', sys_scope: { value: SCOPE } }];
+        if (table === 'incident') return [{ sys_id: RECORD }];
+        if (table === 'sys_flow_context') return testCase.listRows ?? [];
+        return [];
+      },
+      ...(testCase.listRows ? {} : { async get() { return testCase.getValue; } }),
+      async request(_url, options = {}) {
+        if (options.method === 'GET') return { result: { data: definition } };
+        return { result: { context_id: CONTEXT, state: 'complete' } };
+      },
+    };
+    const result = await testFlow(sdk, INSTANCE, FLOW, RECORD);
+    assert.equal(Object.hasOwn(result, 'execution'), false, testCase.label);
   }
 });
 
@@ -180,6 +232,33 @@ test('subflow test keeps inputs and output contract while wrapping the saved def
   const dispatch = sent.find(entry => entry.options.method === 'POST');
   assert.deepEqual(dispatch.options.body && JSON.parse(dispatch.options.body).flow, { ...definition, type: 'subflow', scope: SCOPE });
   assert.deepEqual(JSON.parse(dispatch.options.body).outputMap, { question: 'kept' });
+});
+
+test('subflow test reports persisted context error_message and provider refusal as failures', async () => {
+  const sdkFor = (dispatchResponse, contextRecord) => ({
+    async list(table) {
+      if (table === 'sys_hub_flow') return [{ sys_id: FLOW, name: 'Scoped subflow', type: 'subflow', sys_scope: { value: SCOPE } }];
+      return [];
+    },
+    async get() { return contextRecord; },
+    async request(_url, options = {}) {
+      if (options.method === 'GET') return { result: { data: { ...definition, type: 'subflow', scope: SCOPE } } };
+      return dispatchResponse;
+    },
+  });
+  const failedContext = await testFlow(
+    sdkFor({ result: { context_id: CONTEXT, state: 'success', outputs: '{}' } }, { sys_id: CONTEXT, state: 'Complete', error_message: 'Subflow step failed', run_time: '5', outputs: '{}' }),
+    INSTANCE, FLOW, { inputs: {} },
+  );
+  assert.equal(failedContext.status, 'completed');
+  assert.equal(failedContext.success, false);
+  assert.equal(failedContext.execution.error_message, 'Subflow step failed');
+
+  await assert.rejects(
+    testFlow(sdkFor({ result: { errorMessage: 'Flow cannot be null', errorCode: '1', context_id: CONTEXT } }, null), INSTANCE, FLOW, { inputs: {} }),
+    error => error.code === 'api_error' && /Subflow test dispatch failed/.test(error.message)
+      && /Flow cannot be null/.test(error.message) && error.message.includes(CONTEXT),
+  );
 });
 
 test('a provider refusal stays a nonzero actionable flow test failure', async () => {

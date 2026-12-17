@@ -131,13 +131,19 @@ async function readExecutionContext(sdk, contextId) {
         sysparm_limit: '1',
         sysparm_display_value: 'all',
       }));
-      record = rows?.[0] || null;
+      record = Array.isArray(rows) ? rows[0] : null;
     }
   } catch {
     return null;
   }
-  if (!record || typeof record !== 'object') return null;
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return null;
+  // Only a persisted record whose own sys_id matches the requested context is
+  // evidence. Never synthesize an identity from the request or accept a
+  // placeholder/empty object as an execution record.
+  const recordId = rawScope(record.sys_id);
+  if (!/^[0-9a-f]{32}$/i.test(recordId) || recordId.toLowerCase() !== contextId.toLowerCase()) return null;
   const state = valueOf(record.state);
+  if (!state.trim()) return null;
   const errorMessage = valueOf(record.error_message) || null;
   const runTime = valueOf(record.run_time) || null;
   const attributes = parseJsonObject(valueOf(record.attributes));
@@ -148,13 +154,15 @@ async function readExecutionContext(sdk, contextId) {
     || null;
   return {
     record: {
-      sys_id: valueOf(record.sys_id) || contextId,
-      state: state || null,
+      sys_id: recordId,
+      state,
       error_message: errorMessage,
       run_time: runTime,
     },
     outputs,
-    classified: state ? classifyState(state, undefined, undefined) : null,
+    // A non-empty provider error_message is a failure even when the state says
+    // Complete; preserve the message and make the CLI exit nonzero.
+    classified: classifyState(state, errorMessage ? false : undefined, errorMessage ? true : undefined),
   };
 }
 
@@ -213,6 +221,13 @@ export async function testFlow(sdk, instance, identifier, recordOrOptions) {
       throw new Error(`Subflow test dispatch failed for ${flowId}: ${error.message}`, { cause: error });
     }
     const classified = classifyResponse(dispatch);
+    const refusal = dispatchRefusal(dispatch);
+    if (refusal) {
+      const data = flowData(dispatch);
+      const contextId = classified.context_id || (typeof data === 'string' && /^[0-9a-f]{32}$/i.test(data) ? data : '');
+      throw new AppError(CodeAPI, `Subflow test dispatch failed for ${flowId}: ${refusal}${contextId ? ` (flow context ${contextId})` : ''}`,
+        `jsn did not retry. Check the flow with jsn flows status ${flowId}.`);
+    }
     const context = await readExecutionContext(sdk, classified.context_id);
     const dispatchData = flowData(dispatch);
     const outputs = context?.outputs
