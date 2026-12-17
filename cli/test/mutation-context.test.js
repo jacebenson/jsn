@@ -109,6 +109,16 @@ it('the selection is named without flags when it cannot capture, needs approval,
     await assert.rejects(guardMutationContext(app, { ...missingIntent, ...args }), { code: 'usage_error', hint: `Current selection: ${named} ${GENERIC_HINT}` });
   }
 });
+it('a script run with no intent points at the reads first, then says how to go ahead as a write, and writes nothing', async () => {
+  await import('../src/command-families.js');
+  const { app, calls } = selectionFixture(() => [{ name: 'snbench lane 1', state: 'in progress', 'application.scope': 'global' }]);
+  await assert.rejects(guardMutationContext(app, { _: ['eval'], script: 'gs.nowNoTZ()' }), error => {
+    assert.equal(error.message, 'Noninteractive customization writes require intended scope and update set.');
+    assert.equal(error.hint, `Only reading? jsn records list and jsn records references read records, jsn flows executions gives each run's age on the instance's clock, and jsn platform time prints that clock; none runs a script. Current selection: scope global, update set "snbench lane 1". If the task intends that selection, rerun with --expect-scope global --expect-update-set 'snbench lane 1'. ${GENERIC_HINT}`);
+    return true;
+  });
+  assert.deepEqual(calls.map(call => call.method), ['listStrict']);
+});
 it('when the selection cannot be read the refusal stays as before', async () => {
   for (const reply of [() => { throw new Error('HTTP 500'); }, () => [], () => [{ name: 'A', state: 'in progress', 'application.scope': 'global' }, { name: 'B', state: 'in progress', 'application.scope': 'global' }], () => [{ name: 'A', state: 'in progress' }], () => [{ state: 'in progress', 'application.scope': 'global' }]]) {
     const { app, calls } = selectionFixture(reply);
