@@ -73,10 +73,10 @@ covered there no longer carry parallel unit suites.
 | Measure | Before | After |
 | --- | ---: | ---: |
 | `cli/test/**/*.test.js` files | 319 | 153 |
-| Registered tests (`npm test`) | 3,674 | 2,117 |
-| `cli/test/**/*.test.js` bytes | 4,204,369 | 2,377,996 |
-| All `cli/test/**` bytes | 4,750,608 | 2,488,392 |
-| Full `npm test` wall time (local sample) | 62.6s | 42.6s |
+| Registered tests (`npm test`) | 3,674 | 2,119 |
+| `cli/test/**/*.test.js` bytes | 4,204,369 | 2,381,331 |
+| All `cli/test/**` bytes | 4,750,608 | 2,492,033 |
+| Full `npm test` wall time (local sample) | 62.6s | 43.0s |
 
 **Retained contract categories:** zero-write/read-only/preview/confirmation and
 scope/update-set guards (`mutations`, `mutation-context*`, `choices`,
