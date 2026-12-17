@@ -126,7 +126,7 @@ test('records delete given several sys_ids names the delete-many preview, and it
     const calls = [];
     const errors = [];
     const app = { sdk: { list: async () => { calls.push('list'); return []; }, delete: async () => calls.push('delete') }, ok() {} };
-    await yargs(['records', 'delete', ...args, '--table', 'cmn_department', '--force']).strictOptions()
+    await yargs(['records', 'delete', ...args, '--table', 'cmn_department', '--force']).strictCommands().strictOptions()
       .command(recordsCmd(handler => argv => handler(argv, app))).fail(message => errors.push({ message })).parse().catch(error => errors.push(error));
     assert.equal(errors.length, 1, args.join(' '));
     assert.match(errors[0].message, failure);

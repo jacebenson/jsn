@@ -107,16 +107,16 @@ test('update-many --yes writes each record its own fields and reads every one ba
 });
 
 test('update-many reports a failed write or a field that did not persist, and exits nonzero', async () => {
-  const f = fixture(3);
-  const update = f.app.sdk.update;
-  f.app.sdk.update = async (table, sysId, body) => {
-    if (sysId === id(1)) throw new Error('ACL denied');
-    return update(table, sysId, sysId === id(2) ? {} : body);
-  };
-  const { failures, exitCode } = await f.run('--data', JSON.stringify(f.batch()), '--yes');
-  assert.deepEqual([failures, exitCode], [[], 1]);
-  assert.deepEqual(f.ok.data.failed, [{ sys_id: id(1), error: 'ACL denied' }]);
-  assert.deepEqual(f.ok.data.read_back.mismatches.map(m => [m.sys_id, m.field, m.sent, m.got]), [[id(2), 'department', 'dept2', 'old']]);
-  assert.equal(f.ok.data.verified, false);
-  assert.match(f.ok.opts.summary, /incomplete or unverified: 2 updated, 1 failed of 3 .* 1 field\(s\) not persisted/);
+  const failing = fixture(3);
+  const update = failing.app.sdk.update;
+  failing.app.sdk.update = async (table, sysId, body) => { if (sysId === id(1)) throw new Error('ACL denied'); return update(table, sysId, body); };
+  assert.deepEqual(await failing.run('--data', JSON.stringify(failing.batch()), '--yes'), { failures: [], exitCode: 1 });
+  assert.deepEqual([failing.ok.data.failed, failing.ok.data.read_back.mismatches, failing.ok.data.verified], [[{ sys_id: id(1), error: 'ACL denied' }], [], false]);
+  assert.match(failing.ok.opts.summary, /incomplete or unverified: 2 updated, 1 failed of 3 in sys_user; read-back found 0 field/);
+
+  const dropped = fixture(3);
+  dropped.app.sdk.update = async (table, sysId) => { dropped.writes.push(sysId); return { sys_id: sysId }; };
+  assert.deepEqual(await dropped.run('--data', JSON.stringify(dropped.batch()), '--yes'), { failures: [], exitCode: 1 });
+  assert.deepEqual(dropped.ok.data.read_back.mismatches.map(m => [m.sys_id, m.field, m.sent, m.got]), [0, 1, 2].map(i => [id(i), 'department', `dept${i}`, 'old']));
+  assert.deepEqual([dropped.ok.data.failed, dropped.ok.data.verified], [[], false]);
 });
