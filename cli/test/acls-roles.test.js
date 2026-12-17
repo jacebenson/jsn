@@ -9,6 +9,9 @@ import { captureCommands, findHandler, wrapHandler } from './support/command-tes
 const handler = name => findHandler(captureCommands(aclsCmd(wrapHandler)), name);
 const ACL = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1';
 const ACL_WRITE = 'a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2';
+const ACL_GLOBAL = 'a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3';
+const APP = 'f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1';
+const OPERATION_ID = 'f6861c32c0a8016400647951e901525d';
 const READER = 'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1';
 const WRITER = 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2';
 const INTERNAL = 'b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3';
@@ -18,21 +21,24 @@ const roles = [{ sys_id: READER, name: 'x_app.reader' }, { sys_id: WRITER, name:
 // A Table API stand-in that captures like the platform: each ACL or role row written or deleted gets a
 // sys_update_xml row named <table>_<sys_id> in the session's set. explicitRoles adds snc_internal to a new ACL,
 // capture: false captures nothing, seed holds update rows already there, dropWrites leaves role rows unchanged,
-// failRole refuses that role's insert, noUpdate ignores an ACL update, and noAclId answers an ACL insert without its sys_id.
-function fakeApp({ links = [[ACL, WRITER, 'l1']], dropWrites = false, explicitRoles = false, capture = true, seed = [], failRole, noUpdate = false, noAclId = false } = {}) {
+// failRole refuses that role's insert, noUpdate ignores an ACL update, noAclId answers an ACL insert without its sys_id,
+// and lostAcl hides a new ACL from reads.
+function fakeApp({ links = [[ACL, WRITER, 'l1']], dropWrites = false, explicitRoles = false, capture = true, seed = [], failRole, noUpdate = false, noAclId = false, lostAcl = false } = {}) {
   const calls = [];
   const writes = [];
   let next = 0;
   const newId = () => `e${String(++next).padStart(31, '0')}`;
+  const scope = { value: APP, display_value: 'x_app' };
   const acls = [
-    { sys_id: ACL, name: 'x_app_case', operation: { value: 'o1', display_value: 'read' }, type: { value: 'record', display_value: 'record' }, active: 'true' },
-    { sys_id: ACL_WRITE, name: 'x_app_case', operation: { value: 'o2', display_value: 'write' }, type: { value: 'record', display_value: 'record' }, active: 'true' },
+    { sys_id: ACL, name: 'x_app_case', operation: { value: 'o1', display_value: 'read' }, type: { value: 'record', display_value: 'record' }, active: 'true', sys_scope: scope },
+    { sys_id: ACL_WRITE, name: 'x_app_case', operation: { value: 'o2', display_value: 'write' }, type: { value: 'record', display_value: 'record' }, active: 'true', sys_scope: scope },
+    { sys_id: ACL_GLOBAL, name: 'incident', operation: { value: 'write', display_value: 'write' }, type: { value: 'record', display_value: 'record' }, active: 'true', sys_scope: { value: 'global', display_value: 'Global' } },
   ];
   let rows = links.map(([acl, role, id]) => ({ sys_id: id, sys_security_acl: acl, sys_user_role: role }));
   const updates = [...seed];
   const captured = (table, id, action) => { if (capture) updates.push({ name: `${table}_${id}`, action, update_set: SET.sys_id }); };
   const addLink = data => { const row = { sys_id: newId(), ...data }; rows.push(row); captured('sys_security_acl_role', row.sys_id, 'INSERT_OR_UPDATE'); return row; };
-  const app = makeApp({ mutationContext: { verified: true, scope: 'x_app', update_set: SET }, sdk: {
+  const app = makeApp({ mutationContext: { verified: true, scope: 'x_app', application_id: APP, update_set: SET }, sdk: {
     list: async (table, params) => {
       const query = params.get('sysparm_query');
       calls.push(['list', table, query]);
@@ -45,6 +51,7 @@ function fakeApp({ links = [[ACL, WRITER, 'l1']], dropWrites = false, explicitRo
       calls.push(['listStrict', table, query]);
       if (table === 'sys_security_acl') {
         const [, name, op] = query.match(/^(?:sys_id|name)=([^^]+)(?:\^operation\.name=(.+))?$/) || [];
+        if (lostAcl && !name.startsWith('a')) return [];
         return acls.filter(a => (a.sys_id === name || a.name === name) && (!op || a.operation.display_value === op)).slice(0, Number(params.get('sysparm_limit')));
       }
       if (table === 'sys_update_xml') {
@@ -60,11 +67,12 @@ function fakeApp({ links = [[ACL, WRITER, 'l1']], dropWrites = false, explicitRo
     create: async (table, data) => {
       writes.push(['create', table, data]);
       if (table === 'sys_security_acl') {
-        const acl = { ...data, sys_id: newId() };
+        // An operation's sys_id is not always its name, and the insert reply holds only the sys_id.
+        const acl = { ...data, sys_id: newId(), operation: { value: OPERATION_ID, display_value: data.operation }, sys_scope: scope };
         acls.push(acl);
         captured(table, acl.sys_id, 'INSERT_OR_UPDATE');
         if (explicitRoles) addLink({ sys_security_acl: acl.sys_id, sys_user_role: INTERNAL });
-        return noAclId ? {} : acl;
+        return noAclId ? {} : { ...acl, operation: { link: 'https://x/api/now/table/sys_security_operation', value: OPERATION_ID } };
       }
       if (data.sys_user_role === failRole) throw new Error('Access forbidden (HTTP 403)');
       return dropWrites ? { sys_id: newId() } : addLink(data);
@@ -134,6 +142,7 @@ describe('acls roles', () => {
     await assert.rejects(handler('add-role')({ app, acl: 'x_app_case', role: 'x_app.reader', yes: true }), /More than one ACL.*--operation/s);
     await assert.rejects(handler('add-role')({ app, acl: ACL_WRITE, role: 'x_app.reader', operation: 'read', yes: true }), /write ACL x_app_case, not read/);
     await assert.rejects(handler('add-role')({ app, acl: 'incident.*', role: 'x_app.reader', yes: true }), /Wildcard ACL names/);
+    await assert.rejects(handler('add-role')({ app, acl: ACL_GLOBAL, role: 'x_app.reader' }), /ACL scope .*differs from verified intended scope/);
     const create = role => handler('create')({ app, _: ['acls', 'create'], field: ['name=x_app_case', 'operation=write'], role });
     await assert.rejects(create(['x_app.reader', 'x_app.nobody']), /x_app\.nobody/);
     await assert.rejects(create(['x_app.reader', READER]), /given more than once/);
@@ -165,7 +174,14 @@ describe('acls roles', () => {
     assert.equal(data.capture.status, 'captured');
     assert.deepEqual(data.capture.captured.map(c => c.action), ['INSERT_OR_UPDATE', 'DELETE', 'INSERT_OR_UPDATE', 'INSERT_OR_UPDATE']);
     assert.match(data._formatted, /Removed snc_internal, which the platform added/);
+    assert.match(app.lastOk.opts.summary, /^Created the write ACL x_app_case\.cost requiring/);
     assert.notEqual(process.exitCode, 1);
+
+    const asked = fakeApp({ explicitRoles: true });
+    await handler('create')({ app: asked.app, _: ['acls', 'create'], field: ['name=x_app_case.cost', 'operation=write'], role: ['snc_internal'] });
+    assert.deepEqual(asked.writes.map(w => w.slice(0, 2).join(' ')), ['create sys_security_acl', 'update sys_security_acl']);
+    assert.equal(asked.app.lastOk.data.verified, true);
+    assert.deepEqual(asked.app.lastOk.data.roles_after.map(r => r.name), ['snc_internal']);
 
     const kept = fakeApp();
     await handler('create')({ app: kept.app, _: ['acls', 'create'], field: ['name=x_app_case.cost', 'operation=write', 'active=false'], role: ['x_app.reader'] });
@@ -205,7 +221,7 @@ describe('acls roles', () => {
     process.exitCode = undefined;
 
     const create = options => fakeApp(options);
-    for (const [options, message] of [[{ dropWrites: true }, /read back as no role, not x_app\.reader/], [{ noUpdate: true }, /reads back inactive/]]) {
+    for (const [options, message] of [[{ dropWrites: true }, /read back as no role, not x_app\.reader/], [{ noUpdate: true }, /reads back inactive/], [{ lostAcl: true }, /^the ACL could not be read back$/]]) {
       const run = create(options);
       await handler('create')({ app: run.app, _: ['acls', 'create'], field: ['name=x_app_case.cost', 'operation=write'], role: ['x_app.reader'] });
       assert.equal(run.app.lastOk.data.verified, false);

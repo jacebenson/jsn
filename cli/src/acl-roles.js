@@ -1,6 +1,7 @@
 import { errNotFound, errUsage, errUsageHint } from './errors.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { isSysId, resolveRecord, unwrapSysId } from './resolve-record.js';
+import { assertMutationScope } from './intended-context.js';
 
 // An ACL's Requires role list is its sys_security_acl_role rows. A user passes the role check holding any one
 // listed role, and passes it with none listed. add-role writes one row, remove-role deletes one, and
@@ -19,13 +20,13 @@ const roleList = list => list.map(({ sys_id, name }) => ({ sys_id, name }));
 async function resolveAcl(sdk, identifier, operation) {
   const query = isSysId(identifier) ? `sys_id=${identifier}` : `name=${identifier}${operation ? `^operation.name=${operation}` : ''}`;
   const rows = await sdk.listStrict(ACL_TABLE, new URLSearchParams({ sysparm_query: query,
-    sysparm_fields: 'sys_id,name,operation,type', sysparm_limit: '2', sysparm_display_value: 'all' }));
+    sysparm_fields: 'sys_id,name,operation,type,sys_scope', sysparm_limit: '2', sysparm_display_value: 'all' }));
   for (const row of rows) if (!row || typeof row !== 'object' || !unwrapSysId(row)) throw malformed(ACL_TABLE, 'a row has no sys_id');
   if (!rows.length) throw errNotFound('ACL', operation ? `${identifier} (${operation})` : identifier);
   if (rows.length > 1) throw errUsageHint(`More than one ACL matches ${identifier}${operation ? ` for ${operation}` : ''}. Nothing was written.`,
     operation ? 'Give the ACL sys_id instead.' : 'Give --operation (read, write, create, delete ...) or the ACL sys_id.');
   const [row] = rows;
-  const found = { sys_id: unwrapSysId(row), name: shown(row.name), operation: shown(row.operation), type: shown(row.type) };
+  const found = { sys_id: unwrapSysId(row), name: shown(row.name), operation: shown(row.operation), type: shown(row.type), scope: raw(row.sys_scope) };
   if (isSysId(identifier) ? found.sys_id !== identifier : raw(row.name) !== identifier) throw malformed(ACL_TABLE, 'the reply is a different ACL');
   if (operation && found.operation !== operation) throw errUsage(`ACL ${identifier} is the ${found.operation} ACL ${found.name}, not ${operation}. Nothing was written.`);
   return found;
@@ -65,7 +66,8 @@ async function readCapture(sdk, set, entries) {
 }
 const captureEntry = (table, sysId, action) => ({ name: `${table}_${sysId}`, action });
 
-export async function changeAclRole(sdk, { action, acl, role, operation, allowNoRoles = false, yes = false, set }) {
+export async function changeAclRole(sdk, { action, acl, role, operation, allowNoRoles = false, yes = false, context }) {
+  const set = context?.update_set;
   // Every identifier is checked before the first request.
   for (const value of [acl, role]) {
     if (typeof value !== 'string' || !value.trim()) throw errUsage(`acls ${action} needs the ACL (name or sys_id) and the role (name or sys_id). Nothing was written.`);
@@ -75,6 +77,8 @@ export async function changeAclRole(sdk, { action, acl, role, operation, allowNo
   if (operation !== undefined) assertSafeExactMatch(operation);
   const adding = action === ADD;
   const target = await resolveAcl(sdk, acl, operation);
+  // The role row lands in the session's scope, so it must be the ACL's own, as for acls update.
+  assertMutationScope(context, target.scope, 'ACL');
   const wanted = await resolveRole(sdk, role);
   const before = await readLinks(sdk, target);
   const matching = before.filter(r => r.sys_id === wanted.sys_id);
@@ -125,9 +129,11 @@ export async function finishAclCreate(sdk, { record, wanted, activate, set }) {
   const acl = { sys_id: unwrapSysId(record), name: raw(record.name), operation: raw(record.operation) };
   const entries = [captureEntry(ACL_TABLE, acl.sys_id, WRITE)];
   const out = { roles: roleList(wanted), roles_after: null, removed_automatic_roles: [], active: false };
+  let activated = false;
   try {
-    // The read-back below decides whether each row landed.
-    for (const role of wanted) await sdk.create(TABLE, { sys_security_acl: acl.sys_id, sys_user_role: role.sys_id });
+    // A role the platform already gave the new ACL is kept when it was asked for; the read-back decides whether each row landed.
+    const given = await readLinks(sdk, acl);
+    for (const role of wanted) if (!given.some(link => link.sys_id === role.sys_id)) await sdk.create(TABLE, { sys_security_acl: acl.sys_id, sys_user_role: role.sys_id });
     let after = await readLinks(sdk, acl);
     const automatic = after.filter(link => !wanted.some(role => role.sys_id === link.sys_id));
     for (const link of automatic) {
@@ -141,14 +147,22 @@ export async function finishAclCreate(sdk, { record, wanted, activate, set }) {
     const exact = after.length === wanted.length && wanted.every(role => after.some(link => link.sys_id === role.sys_id));
     if (!exact) throw new Error(`its roles read back as ${names(after)}, not ${names(wanted)}`);
     if (activate) {
+      activated = true;
       await sdk.update(ACL_TABLE, acl.sys_id, { active: 'true' });
-      out.active = null;
     }
-    const stored = await sdk.get(ACL_TABLE, acl.sys_id);
-    if (!stored) throw new Error('the ACL could not be read back');
-    out.active = raw(stored.active) === 'true';
-    if (out.active !== activate) throw new Error(`it reads back ${out.active ? 'active' : 'inactive'}`);
   } catch (error) { out.error = error.message || String(error); }
+  // One read of the ACL, after any failure too: its state, and the operation's name (the insert reply holds only its sys_id).
+  try {
+    const [stored] = await sdk.listStrict(ACL_TABLE, new URLSearchParams({ sysparm_query: `sys_id=${acl.sys_id}`,
+      sysparm_fields: 'sys_id,operation,active', sysparm_limit: '1', sysparm_display_value: 'all' }));
+    if (!stored || unwrapSysId(stored) !== acl.sys_id) throw new Error('the ACL could not be read back');
+    acl.operation = shown(stored.operation);
+    out.active = raw(stored.active) === 'true';
+    if (!out.error && out.active !== activate) out.error = `it reads back ${out.active ? 'active' : 'inactive'}`;
+  } catch (error) {
+    out.active = activated ? null : false;
+    out.error ??= error.message || String(error);
+  }
   out.verified = !out.error;
   out.capture = await readCapture(sdk, set, entries);
   return { acl, ...out };

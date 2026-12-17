@@ -23,7 +23,7 @@ const roleCommand = (wrap, action) => ({
   },
   handler: wrap(async (argv, app) => {
     app.requireInstance();
-    const data = await changeAclRole(app.sdk, { action, acl: argv.acl, role: argv.role, operation: argv.operation, allowNoRoles: argv['allow-no-roles'], yes: argv.yes, set: app.mutationContext?.update_set });
+    const data = await changeAclRole(app.sdk, { action, acl: argv.acl, role: argv.role, operation: argv.operation, allowNoRoles: argv['allow-no-roles'], yes: argv.yes, context: app.mutationContext });
     // The preview already needed the capture context, so the rerun carries it.
     const context = [['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet]].filter(([, value]) => value).flat();
     if (data.rerun) data.rerun = buildRerunCommand(argv, { rerun: [...data.rerun, ...context] });
