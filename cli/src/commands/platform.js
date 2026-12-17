@@ -1,6 +1,8 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCommandList } from '../helpers.js';
 import { boundedReads } from '../bounded-reads.js';
+import { AppError, CodeAPI } from '../errors.js';
+import { instanceClock, utcStamp } from '../flow-context.js';
 
 function numberOrString(value) {
   const n = Number(value);
@@ -255,6 +257,58 @@ export function selectClusterRows(rows, nodeId, allNodes) {
   return rows.filter(row => valueOf(row.sys_id) === nodeId);
 }
 
+// The platform's zone when neither the user nor glide.sys.default.tz names one.
+const PLATFORM_DEFAULT_ZONE = 'America/Los_Angeles';
+const ZONE_SOURCES = {
+  user: 'your time zone',
+  system: 'the system time zone, which your user record does not override',
+  platform_default: 'the platform default: neither your user record nor glide.sys.default.tz names a zone',
+};
+
+// A date's wall clock in a zone, stamped as the Table API stamps a date-time, and that zone's UTC offset then.
+export function zonedClock(date, timeZone) {
+  let parts;
+  try {
+    parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      .formatToParts(date).map(part => [part.type, part.value]));
+  } catch {
+    return null;
+  }
+  const minutes = Math.round((Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) - date.getTime()) / 60000);
+  const hhmm = `${String(Math.floor(Math.abs(minutes) / 60)).padStart(2, '0')}:${String(Math.abs(minutes) % 60).padStart(2, '0')}`;
+  return { local: `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`, offset: `${minutes < 0 ? '-' : '+'}${hhmm}` };
+}
+
+// The instance's clock is the Date header of a Table API response; the zone is the session user's, as the platform picks it.
+export async function readInstanceTime(sdk) {
+  const receipt = {};
+  const [user] = await sdk.listStrict('sys_user', { sysparm_query: 'user_name=javascript:gs.getUserName()', sysparm_fields: 'user_name,time_zone', sysparm_limit: '1' }, { responseClock: receipt });
+  const now = instanceClock(receipt.date);
+  if (!now) throw new AppError(CodeAPI, 'The instance sent no Date header, so its clock could not be read.', 'Read a date-time the instance stamped instead, such as a record\'s sys_updated_on with --display-values raw.');
+  const warnings = [];
+  let zone = null;
+  let source = null;
+  if (!user) warnings.push('Your user record could not be read, so your time zone is unknown.');
+  else if (user.time_zone) [zone, source] = [user.time_zone, 'user'];
+  else {
+    const property = await sdk.listStrict('sys_properties', { sysparm_query: 'name=glide.sys.default.tz', sysparm_fields: 'value', sysparm_limit: '1' })
+      .then(([row]) => row, error => { if (error?.status === 403) return undefined; throw error; });
+    if (!property) warnings.push('Your user record names no time zone and the system time zone (glide.sys.default.tz) could not be read, so your time zone is unknown.');
+    else [zone, source] = property.value ? [property.value, 'system'] : [PLATFORM_DEFAULT_ZONE, 'platform_default'];
+  }
+  const clock = zone && zonedClock(now, zone);
+  if (zone && !clock) warnings.push(`This machine cannot convert the time zone ${zone}.`);
+  return {
+    utc: utcStamp(now),
+    time_zone: zone,
+    time_zone_source: source,
+    local: clock?.local ?? null,
+    utc_offset: clock?.offset ?? null,
+    user: user?.user_name ?? null,
+    ...(warnings.length && { warnings }),
+  };
+}
+
 function formatHealth(nodes) {
   const lines = ['NODE STATUS  TYPE             QUEUE  AGE  SESSIONS  DEFAULT SEM  DB'];
   lines.push('-----------  ---------------  -----  ---  --------  -----------  --');
@@ -281,7 +335,7 @@ export function platformCmd(wrap) {
     // Children come from the registry, not a second hand-written list.
     handler: wrap(async (argv, app) => {
       const subcommands = argv.subcommands || [];
-      const summary = 'Inspect read-only platform health and node statistics.';
+      const summary = "Inspect read-only platform health, node statistics and the instance's current time.";
       app.ok({
         command: 'platform',
         subcommands,
@@ -362,6 +416,16 @@ export function platformCmd(wrap) {
         const result = await collectPlatformStats(app.sdk, app.getEffectiveInstance());
         result._formatted = formatPlatformStats(result);
         app.ok(result, { summary: `Platform stats: ${result.status}` });
+      }),
+    }).command({
+      command: 'time',
+      describe: "Show the instance's current time in UTC and in your time zone, read from its clock without a script",
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const time = await readInstanceTime(app.sdk);
+        app.ok({ ...time, context: { instance_url: app.getEffectiveInstance(), clock: 'instance' } }, {
+          summary: `Instance time ${time.utc} UTC${time.local ? `; ${time.local} in ${time.time_zone} (UTC${time.utc_offset}), ${ZONE_SOURCES[time.time_zone_source]}` : ''}`,
+        });
       }),
     }),
   };

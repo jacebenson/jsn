@@ -401,7 +401,7 @@ const deferredFamilies = {
   "platform": {
     definition: {
       command: "platform",
-      describe: "Inspect read-only platform health and node statistics",
+      describe: "Inspect read-only platform health, node statistics and the instance's current time",
     },
     capabilities: {
       mutationSubcommands: [],
