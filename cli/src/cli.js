@@ -14,6 +14,7 @@ import { resolveSession, applySession } from './session.js';
 import { renderHelp, renderTips } from './help.js';
 import { isMutationCommand, refreshMutationCommands } from './mutations.js';
 import { impersonationRefusal, confirmImpersonatedWrite, runImpersonated } from './impersonation.js';
+import { elevationRefusal, runElevated } from './elevation.js';
 import { maybeShowHome } from './welcome.js';
 import { isLocalPreview, isExecutionCommand, isReadOnlyAllowedCommand, noInstanceCommands, dailyCheckSkipCommands, collectCapabilities, operationOf, queryTable } from './capabilities.js';
 import { resolveRuntimePreferences } from './preferences.js';
@@ -94,7 +95,8 @@ function wrap(handler) {
       }
       if (argv.impersonate === undefined) {
         await app.guardMutationContext(argv);
-        await handler(argv, app);
+        if (argv.elevate === undefined) await handler(argv, app);
+        else await runElevated(app, argv, () => handler(argv, app));
       } else {
         // A record write to a sys_metadata table is customization; ancestry is read as the real user, since the target may not read sys_db_object.
         if (await writesCustomization(app.sdk, argv)) throw errUsageHint(`"jsn ${argv._.join(' ')}" cannot run with --impersonate: it writes customization, which would be captured in that user's update set.`, 'Make customization changes as yourself; --impersonate writes ordinary records.');
@@ -243,6 +245,8 @@ export function buildCLI() {
       'include-reference-links': { type: 'boolean', description: 'Include Table API reference links on reads' },
       impersonate: { type: 'string', description: 'Run this command as another user (user_name or sys_id) on a private session' },
       'impersonate-writes': { type: 'boolean', description: 'Allow a write under --impersonate once your user has approved it' },
+      elevate: { type: 'string', description: 'Hold an elevated role, such as security_admin, for this command only; it is turned off afterwards' },
+      'elevate-yes': { type: 'boolean', description: 'Allow --elevate without asking, once your user has approved it' },
       timeout: {
         type: 'string',
         description: 'HTTP request budget in seconds for REST and auth requests (default 60; env JSN_HTTP_TIMEOUT); commands with their own --timeout keep that meaning',
@@ -315,7 +319,7 @@ export function buildCLI() {
         }
       },
       // Guard mutation commands: require an instance, block read-only profiles
-      (argv) => {
+      function guardCommand(argv) {
         const cmd = (argv._[0] || '').toString();
         // Skip-list is derived from command capability declarations
         // (noInstance: true), not a hand-maintained name list. A no-instance
@@ -370,10 +374,14 @@ export function buildCLI() {
             }
           }
         }
+        // --elevate changes the session the way jsn elevate enable does, so that command's guards apply as well.
+        if (argv.elevate !== undefined) guardCommand({ ...argv, _: ['elevate', 'enable'], elevate: undefined });
       },
       (argv) => {
         const refusal = argv.impersonate === undefined ? null : impersonationRefusal(argv);
         if (refusal) guardExit(argv, { code: 'usage', message: `"jsn ${argv._.join(' ')}" cannot run with --impersonate: ${refusal}.`, hint: 'Impersonation runs one instance command as another user, for example: jsn records list --table incident --impersonate abel.tuter' });
+        const elevation = argv.elevate === undefined ? null : elevationRefusal(argv);
+        if (elevation) guardExit(argv, { code: 'usage', message: `"jsn ${argv._.join(' ')}" cannot run with --elevate: ${elevation}.`, hint: '--elevate holds a role for one instance command, for example: jsn acls create --data <json> --elevate security_admin' });
       },
     ])
     .middleware(async (argv) => {
@@ -752,3 +760,4 @@ export const cli = buildCLI();
 
 export { cancelBackgroundChecks } from './commands/version.js';
 export { impersonating } from './impersonation.js';
+export { elevating } from './elevation.js';

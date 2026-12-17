@@ -60,7 +60,7 @@ test('real CLI names a business rule abort or a data policy refusal, and keeps t
     assert.ok(quoted.hint.includes(` --query 'name=Don'\\''t close "open" $tasks \`x\` \\ yet'. `), quoted.hint);
     const acl = await create('incident');
     assert.equal(acl.error, 'Access forbidden (HTTP 403): Operation Failed: ACL Exception Insert Failed due to security constraints');
-    assert.match(acl.hint, /^An ACL\/role, a cross-scope access policy and a field-level restriction can all refuse this way;.*jsn elevate enable <role>/);
+    assert.match(acl.hint, /^An ACL\/role, a cross-scope access policy and a field-level restriction can all refuse this way;.*rerun it with --elevate <role>/);
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

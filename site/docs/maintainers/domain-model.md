@@ -309,6 +309,18 @@ for a role already on renews nothing, since that skips the prompt. `enable` and
 `--impersonate`, whose session is discarded. Elevation grants no exemption from
 any JSN guard.
 
+`--elevate <roles>` holds roles for one command on the same session. It passes
+the guards `elevate enable` does, and after the command's own guards it turns
+on only the roles that are off, with the same prompt (`--elevate-yes` when no
+one can be asked), runs the command, and turns those roles off again on
+success, failure, SIGINT, SIGTERM and a closed stdout. A session that ends with
+the process is accepted, since the role need not outlive it; a supplied token
+and header-only OAuth are refused, because their Table calls skip the session.
+A role that cannot be turned off is reported with `jsn elevate disable`, as an
+error when the command itself succeeded. The commands `--impersonate` refuses
+for reading through another profile, outliving the command or changing the
+session are refused too.
+
 ## Authentication status
 
 A status report separates saved credential availability from live connection
