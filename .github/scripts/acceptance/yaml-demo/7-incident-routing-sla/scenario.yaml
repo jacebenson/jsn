@@ -68,15 +68,23 @@ steps:
         data.task.table: incident
         data.more: false
         data.more_task_slas: false
+  - name: read an active incident resolution code choice
+    argv: [records, list, --table, sys_choice, --query, "name=incident^element=close_code^inactive=false^ORDERBYsequence", --columns, value, --limit, "1", --display-values, raw]
+    save:
+      close_code: data.records.0.value
+    expect:
+      exit: 0
+      json:
+        data.count: 1
   - name: update incident to resolved with close notes
-    argv: [incidents, update, "${incident_number}", --field, state=6, --field, "close_notes=Resolved by ${run.name}", --field, "close_code=Resolved – Permanent Fix Applied"]
+    argv: [incidents, update, "${incident_number}", --field, state=6, --field, "close_notes=Resolved by ${run.name}", --field, "close_code=${close_code}"]
     expect:
       exit: 0
       json:
         data.number: "${incident_number}"
         data.state: "6"
         data.close_notes: "Resolved by ${run.name}"
-        data.close_code: "Resolved – Permanent Fix Applied"
+        data.close_code: "${close_code}"
         data.assignment_group.value: "${group_id}"
         data.priority: "3"
   - name: independently read resolved incident raw values
@@ -89,7 +97,7 @@ steps:
         data.records.0.number: "${incident_number}"
         data.records.0.state: "6"
         data.records.0.close_notes: "Resolved by ${run.name}"
-        data.records.0.close_code: "Resolved – Permanent Fix Applied"
+        data.records.0.close_code: "${close_code}"
         data.records.0.assignment_group: "${group_id}"
         data.records.0.priority: "3"
   - name: preview SLA repair guard without writing

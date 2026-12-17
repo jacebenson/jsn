@@ -2,6 +2,7 @@ name: "flow.${run.name}"
 description: "Catalog approval and fulfillment flow for ${run.name}"
 scope: "${context_scope_sys_id}"
 type: flow
+runAs: system
 trigger:
   type: service_catalog
 actions:
@@ -28,8 +29,10 @@ actions:
   # by itself close the RITM/request. Close the requested item only after the
   # waiting task action returns, so a rejected or still-open task cannot be
   # closed prematurely.
+  # Use the global core Update Record action type; some instances also expose a
+  # scoped app action with the same display name (for example Infoblox).
   - order: 3
-    type: Update Record
+    type: baf174c8c3c232002841b63b12d3aee4
     inputs:
       record: "{{Service Catalog_1.request_item}}"
       table_name: sc_req_item
@@ -40,7 +43,7 @@ actions:
   # instance (live observed request state stayed 1 after RITM reached 3), so
   # close the owned request header explicitly with the same completion notes.
   - order: 4
-    type: Update Record
+    type: baf174c8c3c232002841b63b12d3aee4
     inputs:
       record: "{{Service Catalog_1.request_item.request}}"
       table_name: sc_request

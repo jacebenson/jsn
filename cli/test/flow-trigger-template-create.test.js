@@ -260,6 +260,32 @@ async function runFlowsCreate(manifest, { published = true, readOnly = false, wi
   }
 }
 
+test('flows create accepts runAs system and rejects an unsupported runAs', async () => {
+  const ok = await runFlowsCreate({
+    name: 'System Context Flow',
+    scope: 'global',
+    runAs: 'system',
+    trigger: { template: 'Active Incident Created' },
+    actions: [],
+  });
+  assert.equal(ok.result.code, 0, ok.result.stdout + ok.result.stderr);
+  const createCall = ok.requests.find(r => r.pathname === '/api/now/processflow/flow' && r.method === 'POST');
+  assert.ok(createCall, 'expected flow create request');
+  assert.equal(JSON.parse(createCall.body).runAs, 'system');
+
+  const bad = await runFlowsCreate({
+    name: 'Bad Context Flow',
+    scope: 'global',
+    runAs: 'someone',
+    trigger: { template: 'Active Incident Created' },
+    actions: [],
+  });
+  assert.notEqual(bad.result.code, 0);
+  assert.match(bad.result.stdout + bad.result.stderr, /Unsupported flow runAs/);
+  const writes = bad.requests.filter(r => r.method !== 'GET' && r.pathname !== '/angular.do');
+  assert.equal(writes.length, 0, 'expected zero write requests');
+});
+
 test('flows create resolves a published reusable trigger template and attaches publishedVersion', async () => {
   const { result, requests } = await runFlowsCreate({
     name: 'Template Triggered Flow',
