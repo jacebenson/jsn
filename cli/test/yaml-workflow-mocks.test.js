@@ -1030,3 +1030,68 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
   assert.equal(final.envelope.data.update_set.sys_id, context.envelope.data.update_set.sys_id);
   assert.equal(final.envelope.data.user, 'fixture');
 });
+
+test('offline mock helper fails explicitly on unsupported encoded-query predicates', async t => {
+  const mock = await createYamlWorkflowMock(t, {
+    tables: { sys_user_group: [{ sys_id: '1'.repeat(32), name: 'Seeded' }] },
+  });
+  for (const query of ['nameLIKEfoo', 'nameCONTAINSfoo']) {
+    const url = `https://fixture.invalid/api/now/table/sys_user_group?${new URLSearchParams({ sysparm_query: query })}`;
+    await assert.rejects(() => fetch(url), error => {
+      assert.match(error.message, /Unsupported encoded-query predicate in offline YAML mock/);
+      assert.ok(error.message.includes(`"${query}"`));
+      assert.match(error.message, /explicit scenario route/);
+      return true;
+    });
+  }
+  assert.equal(mock.table('sys_user_group').length, 1, 'fixture rows are untouched');
+});
+
+// Scenarios intentionally covered by live YAML only, mapped to the reason they
+// have no offline mock case. Keep in sync with the coverage map in
+// site/docs/maintainers/testing.md.
+const LIVE_ONLY_SCENARIOS = new Map();
+
+test('coverage inventory: live YAML scenarios match the testing coverage map and mock cases', () => {
+  const yamlRoot = path.join(REPO, '.github/scripts/acceptance/yaml-demo');
+  const liveScenarios = fs.readdirSync(yamlRoot, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && fs.existsSync(path.join(yamlRoot, entry.name, 'scenario.yaml')))
+    .map(entry => entry.name)
+    .sort();
+  const liveSet = new Set(liveScenarios);
+
+  const testingDoc = fs.readFileSync(path.join(REPO, 'site/docs/maintainers/testing.md'), 'utf8');
+  const section = testingDoc.split('### Scenario-to-test coverage map\n')[1]?.split('\n## ')[0] ?? '';
+  const rows = [...section.matchAll(/^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`/gm)]
+    .map(([, scenario, testTitle]) => ({ scenario, testTitle }));
+  const mapped = new Map(rows.map(row => [row.scenario, row.testTitle]));
+
+  const testSource = fs.readFileSync(path.join(REPO, 'cli/test/yaml-workflow-mocks.test.js'), 'utf8');
+  const mockCases = [...testSource.matchAll(/^test\('([^']+)', async t =>/gm)]
+    .map(match => match[1])
+    .filter(title => title.includes(' scenario: '));
+  const mockCaseSet = new Set(mockCases);
+  const mapTitles = new Set(rows.map(row => row.testTitle));
+
+  assert.equal(mapped.size, rows.length, 'coverage map has duplicate scenario rows');
+  assert.deepEqual(
+    liveScenarios.filter(id => !mapped.has(id) && !LIVE_ONLY_SCENARIOS.has(id)), [],
+    'live scenarios missing from coverage map (add a mock case or documented live-only exception)'
+  );
+  assert.deepEqual(
+    [...mapped.keys()].filter(id => !liveSet.has(id)), [],
+    'coverage map has stale scenario directories that do not exist'
+  );
+  assert.deepEqual(
+    rows.filter(row => !mockCaseSet.has(row.testTitle)).map(row => `${row.scenario} -> ${row.testTitle}`), [],
+    'coverage map names a mock case that is not declared in yaml-workflow-mocks.test.js'
+  );
+  assert.deepEqual(
+    [...mockCaseSet].filter(title => !mapTitles.has(title)), [],
+    'mock cases are missing from the testing coverage map'
+  );
+  assert.deepEqual(
+    [...LIVE_ONLY_SCENARIOS].filter(([id, reason]) => !liveSet.has(id) || mapped.has(id) || !String(reason).trim()).map(([id]) => id), [],
+    'live-only exceptions must name an existing unmapped scenario and include a reason'
+  );
+});
