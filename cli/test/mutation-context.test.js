@@ -141,13 +141,15 @@ it('a write naming another in-progress scope and update set selects them, writes
     assert.notEqual(refused.exit, 0, refused.stdout); assert.match(refused.envelope.error, error);
     assert.deepEqual(mock.writes(), [], refused.stdout);
   }
+  // The saved preference already names the lane's set (another session of this user saved it); the session still captures into Fixture Set.
+  mock.table('sys_user_preference').find(row => row.name === 'sys_update_set').value = laneId;
   const created = await write(lane);
   assert.equal(created.exit, 0, created.stdout + created.stderr);
   assert.deepEqual(mock.writes().map(req => `${req.method} ${req.pathname}`), ['PUT /api/now/ui/concoursepicker/application', 'PUT /api/now/ui/concoursepicker/updateset', 'POST /api/now/table/sys_script']);
   const { mutation } = created.envelope.context;
   assert.deepEqual([mutation.application_id, mutation.update_set.sys_id], [appId, laneId]);
   assert.deepEqual(mutation.diagnostics.map(item => [item.code, item.switch_back]), [['selection_switched', `jsn updatesets set ${IDS.updateSet}`]]);
-  assert.match(created.stderr, /Selected scope x_snb_app and update set "snbench lane 2" for this write/);
+  assert.match(created.stderr, /^Selected scope x_snb_app and update set "snbench lane 2" for this write, the pair its intent names\. They stay selected; "Fixture Set" was selected before/);
   const again = await write(lane);
   assert.equal(again.exit, 0, again.stdout + again.stderr);
   assert.deepEqual(mock.writes().slice(3).map(req => `${req.method} ${req.pathname}`), ['POST /api/now/table/sys_script']);

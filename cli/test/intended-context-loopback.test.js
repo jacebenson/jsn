@@ -80,6 +80,7 @@ test('real CLI verifies intended customization context and never writes on refus
     ['missing', ['--force'], 'valid'], ['scope mismatch', ['--expect-scope', 'wrong', '--expect-update-set', 'Feature', '--force'], 'valid'],
     ['set mismatch', ['--expect-scope', 'x_fixture', '--expect-update-set', 'wrong'], 'valid'],
     ...['unknown', 'complete', 'incomplete', 'scope-mismatch', 'session', 'unreadable-picker', 'ambiguous'].map(m => [m, intent, m]),
+    ['set mismatch, unreadable picker', ['--expect-scope', 'x_fixture', '--expect-update-set', 'wrong'], 'unreadable-picker'],
     ['domain refusal', [...intent, '--expect-domain', 'Customer'], 'valid'],
     ['quiet refusal', [...intent, '--expect-domain', 'Customer', '--quiet'], 'valid'],
   ]) {

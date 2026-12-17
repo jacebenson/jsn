@@ -156,8 +156,10 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   catch (error) {
     // Only a readable selection that is not the named pair is replaced; an unreadable one refuses as before.
     if (!error.selectionDiffers || !expected.scope || !expected.update_set) throw error;
-    selected = await selectNamedPair(app, error.context, sent);
-    context = await verifySelection(app, sent);
+    selected = await selectNamedPair(app, error, sent);
+    try { context = await verifySelection(app, sent, true); }
+    catch (failure) { failure.message = `${failure.message} Scope ${selected.scope} and update set "${selected.update_set.name}" were selected first and stay selected; nothing was written.`; throw failure; }
+    (app.output?.errorWriter ?? process.stderr).write(`${selected.message}\n`);
   }
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
   context.verified = true;
@@ -186,11 +188,13 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
 
 /**
  * Fresh preferences and both session pickers must agree with each other and
- * with the intent. A readable selection that differs is marked selectionDiffers,
- * the one failure selecting the named pair can fix.
+ * with the intent. A selection that differs while both pickers are readable is
+ * marked selectionDiffers, the one failure selecting the named pair can fix,
+ * and carries the set the session captures into now.
  */
-async function verifySelection(app, { sentScope, sentTransactionScope, sentSet }) {
+async function verifySelection(app, { sentScope, sentTransactionScope, sentSet }, switched = false) {
   const sentPickers = ['application', 'updateset'].map(picker => sendRead(() => requestSessionPicker(app.sdk, picker)));
+  const effective = Promise.allSettled(sentPickers).then(results => results.map(result => result.value?.result?.current));
   let context;
   try { context = await readWriteContext(app.sdk); }
   catch (error) {
@@ -204,16 +208,21 @@ async function verifySelection(app, { sentScope, sentTransactionScope, sentSet }
   // SN_USERNAME/SN_PASSWORD sign in as their own user even when the profile names another.
   const signedIn = app.session?.username && app.auth.signInUsername();
   if (signedIn && context.user.user_name !== signedIn) throw contextFailure('Current user differs from the user the selected credentials sign in as.');
-  const fail = (message, selectionDiffers = false) => { const error = contextFailure(message); error.context = context; if (selectionDiffers) error.selectionDiffers = true; throw error; };
+  const fail = async (message, differs = false) => {
+    const error = contextFailure(message); error.context = context;
+    const [application, set] = differs ? await effective : [];
+    if (application && set?.sysId) Object.assign(error, { selectionDiffers: true, effectiveSet: set });
+    throw error;
+  };
   const [problem] = selectionProblems(context);
-  if (problem) fail(problem, true);
-  if (sentScope && raw(await sentScope, 'sys_id') !== context.application_id) fail('Intended scope does not match fresh selected scope.', true);
-  if (sentTransactionScope && raw(await sentTransactionScope, 'sys_id') !== context.application_id) fail('Command transaction scope differs from verified intended scope.');
-  if (sentSet && raw(await sentSet, 'sys_id') !== context.update_set.sys_id) fail('Intended update set does not match fresh selected update set.', true);
+  if (problem) await fail(problem, true);
+  if (sentScope && raw(await sentScope, 'sys_id') !== context.application_id) await fail('Intended scope does not match fresh selected scope.', true);
+  if (sentTransactionScope && raw(await sentTransactionScope, 'sys_id') !== context.application_id) await fail('Command transaction scope differs from verified intended scope.');
+  if (sentSet && raw(await sentSet, 'sys_id') !== context.update_set.sys_id) await fail('Intended update set does not match fresh selected update set.', true);
   // Persisted and effective selections are independent evidence; both must agree before customization can proceed.
   const [application, set] = (await Promise.all(sentPickers)).map(response => response?.result?.current);
   if (application !== context.application_id || set?.sysId !== context.update_set.sys_id) {
-    fail('Effective session context is unknown or differs from the selected preferences. No context was switched.', Boolean(application && set?.sysId));
+    await fail(`Effective session context is unknown or differs from the selected preferences.${switched ? '' : ' No context was switched.'}`, true);
   }
   return context;
 }
@@ -224,24 +233,25 @@ async function verifySelection(app, { sentScope, sentTransactionScope, sentSet }
  * set, then the set unless the scope brought it back. Whatever would refuse
  * the write once the pair is selected refuses it here, before anything is
  * switched. The pair stays selected: the next write naming it needs no switch.
+ * The set selected before is the one the session captured into, from its picker.
  */
-async function selectNamedPair(app, current, { sentScope, sentTransactionScope, sentSet }) {
+async function selectNamedPair(app, { context: current, effectiveSet }, { sentScope, sentTransactionScope, sentSet }) {
   const [scope, set] = await Promise.all([sentScope, sentSet]);
   const pair = { scope: raw(scope, 'scope'), scopeId: raw(scope, 'sys_id'), name: raw(set, 'name'), setId: raw(set, 'sys_id'), state: raw(set, 'state') };
   if (raw(set, 'application') !== pair.scopeId) throw await differentApplications(app.sdk, pair, getStringField(set, 'application'));
   if (!['in progress', 'in_progress'].includes(String(pair.state).toLowerCase())) throw contextFailure(`Intended update set "${pair.name}" is ${pair.state || 'in an unknown state'}, not in progress, so it cannot capture this write and was not selected.`);
   if (needsApproval({ scope: pair.scope, update_set: { name: pair.name } })) throw contextFailure('Intended Global + Default needs approval for each write, so it is never selected for one. Select it with jsn updatesets set, then rerun with --force once the write is approved.');
   if (sentTransactionScope && raw(await sentTransactionScope, 'sys_id') !== pair.scopeId) throw contextFailure('Command transaction scope differs from verified intended scope.');
+  const previous = { name: getStringField(await app.sdk.get('sys_update_set', effectiveSet.sysId).catch(() => null), 'name') || effectiveSet.name || effectiveSet.sysId, sys_id: effectiveSet.sysId };
   try {
     await setCurrentApplication(app.sdk, current.user.sys_id, pair.scopeId);
     if ((await readEffectiveUpdateSet(app.sdk)).sys_id !== pair.setId) await setCurrentUpdateSet(app.sdk, current.user.sys_id, pair.setId);
   } catch (error) {
-    throw contextFailure(`Could not select scope ${pair.scope} and update set "${pair.name}" for this write: ${error.message}`, 'Nothing was written. Check the selection with jsn updatesets current, select the pair with jsn updatesets set, then retry.');
+    throw contextFailure(`Could not select scope ${pair.scope} and update set "${pair.name}" for this write: ${error.message}`, 'Nothing was written, but the selection may have changed: check it with jsn updatesets current, then select the pair with jsn updatesets set and retry.');
   }
-  const switchBack = `jsn updatesets set ${current.update_set.sys_id}`;
-  const message = `Selected scope ${pair.scope} and update set "${pair.name}" for this write, as --expect-scope and --expect-update-set name them. They stay selected; "${current.update_set.name}" was selected before (${switchBack} selects it again).`;
-  (app.output?.errorWriter ?? process.stderr).write(`${message}\n`);
-  return { code: 'selection_switched', severity: 'info', message, previous_update_set: { name: current.update_set.name, sys_id: current.update_set.sys_id }, switch_back: switchBack };
+  const switchBack = `jsn updatesets set ${previous.sys_id}`;
+  const message = `Selected scope ${pair.scope} and update set "${pair.name}" for this write, the pair its intent names. They stay selected; "${previous.name}" was selected before (${switchBack} selects it again).`;
+  return { code: 'selection_switched', severity: 'info', message, scope: pair.scope, update_set: { name: pair.name, sys_id: pair.setId }, previous_update_set: previous, switch_back: switchBack };
 }
 
 // Failure path only: one bounded read names the scope's own in-progress sets, the sets a write in it is captured in.
