@@ -137,13 +137,19 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   the workflow step summary, and exits nonzero on any refusal, failure, invalid
   source identity or gate violation. The sanitized artifact is uploaded with the
   exact SHA and run/attempt in its name.
-- **BLOCKED policy:** the gate requires zero `FAIL` and all results `PASS`. Only
-  the pinned explicit allowlist in `.github/scripts/acceptance/gate.mjs` may
+- **BLOCKED policy:** the gate requires zero `FAIL`, all results `PASS`, and the
+  exact pinned runnable scenario inventory in `EXPECTED_PASS_SCENARIOS` (verified
+  against the `yaml-demo/*/scenario.yaml` directories) appearing once each. The
+  inventory covers all ten runnable scenarios; missing, incomplete, duplicate or
+  unexpected result entries fail the gate. Only the pinned explicit
+  allowlist (`PINNED_BLOCKED`) in `.github/scripts/acceptance/gate.mjs` may
   report `BLOCKED`: `8-scoped-app-lifecycle` (confirmed prerequisite: fresh
   disposable scoped app fixture absent, uninstall/reset unsupported) and
   `10-mid-ecc-discovery-ire` (confirmed prerequisite: no Up+validated MID
   Server). A new scenario name, a changed reason, duplicate or unconfirmed
-  blocked entry, or any unexpected `BLOCKED` path fails the gate.
+  blocked entry, missing pinned `BLOCKED` entry, or any unexpected `BLOCKED`
+  path fails the gate, and reported counts/path totals must reconcile with the
+  exact expected inventory.
 - **Gate visibility:** in `release-prod.yml`, the reusable workflow is the
   `Live YAML acceptance gate` job and the `release` job declares
   `needs: live-acceptance` with no `continue-on-error`, so its pending/approved,

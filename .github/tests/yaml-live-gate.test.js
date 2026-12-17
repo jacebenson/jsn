@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { captureSourceState, evaluateSourceIdentity, parseExpectedSHA } from '../scripts/acceptance/source-identity.mjs';
-import { PINNED_BLOCKED, evaluateYamlGate } from '../scripts/acceptance/gate.mjs';
+import { EXPECTED_PASS_SCENARIOS, PINNED_BLOCKED, evaluateYamlGate } from '../scripts/acceptance/gate.mjs';
 import { scrubText, scrubValue, writeSanitizedArtifacts } from '../scripts/acceptance/sanitize.mjs';
 import { validateCandidate } from '../scripts/acceptance/yaml-live-guard.mjs';
 import { liveConfiguration } from '../scripts/acceptance/yaml-live-acceptance.mjs';
@@ -83,15 +83,16 @@ test('run-all rejects a short or malformed --expect-sha before any CLI preflight
 });
 
 function validAggregate() {
-  const pass = 10;
+  const pass = EXPECTED_PASS_SCENARIOS.length;
+  const blockedCount = Object.keys(PINNED_BLOCKED).length;
   return {
     ok: true,
     status: 'PASS',
-    results: Array.from({ length: pass }, (_, i) => ({ test: `pass-${i}`, status: 'PASS' })),
+    results: EXPECTED_PASS_SCENARIOS.map(test => ({ test, status: 'PASS' })),
     blocked: Object.entries(PINNED_BLOCKED).map(([test, pinned]) => ({
       test, status: 'BLOCKED', reason: pinned.reason, confirmed: true,
     })),
-    aggregate: { paths_total: pass + 2, pass, fail: 0, blocked: 2 },
+    aggregate: { paths_total: pass + blockedCount, pass, fail: 0, blocked: blockedCount },
     cleanup: { ok: true, context_restored: true },
     source: {
       git_head_sha: SHA, clean_worktree: true, evidence_valid: true,
@@ -100,17 +101,105 @@ function validAggregate() {
   };
 }
 
+test('gate expected scenario inventory matches yaml-demo scenario directories', () => {
+  const demoDir = path.join(root, '.github/scripts/acceptance/yaml-demo');
+  const discovered = fs.readdirSync(demoDir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .filter(name => fs.existsSync(path.join(demoDir, name, 'scenario.yaml')))
+    .sort();
+  const expected = [...EXPECTED_PASS_SCENARIOS, ...Object.keys(PINNED_BLOCKED)];
+  assert.equal(new Set(expected).size, expected.length, 'expected scenario inventory contains duplicates');
+  assert.equal(EXPECTED_PASS_SCENARIOS.filter(test => Object.hasOwn(PINNED_BLOCKED, test)).length, 0, 'pinned BLOCKED scenarios must not also be expected PASS scenarios');
+  assert.deepEqual([...expected].sort(), discovered);
+});
+
+test('gate rejects empty, incomplete, duplicate, missing, and stray scenario reports', () => {
+  const empty = validAggregate();
+  empty.results = [];
+  empty.aggregate = { paths_total: 2, pass: 0, fail: 0, blocked: 2 };
+  const emptyResult = evaluateYamlGate(empty, { expectedSHA: SHA });
+  assert.equal(emptyResult.ok, false);
+  assert.match(emptyResult.errors.join('; '), /missing expected PASS scenario: 5-import-transform-dedup/);
+  assert.match(emptyResult.errors.join('; '), /result count 0 does not match expected 10 runnable scenarios/);
+
+  const incomplete = validAggregate();
+  const dropped = incomplete.results.pop();
+  incomplete.aggregate.paths_total -= 1;
+  incomplete.aggregate.pass -= 1;
+  const incompleteResult = evaluateYamlGate(incomplete, { expectedSHA: SHA });
+  assert.equal(incompleteResult.ok, false);
+  assert.match(incompleteResult.errors.join('; '), new RegExp(`missing expected PASS scenario: ${dropped.test}`));
+  assert.match(incompleteResult.errors.join('; '), /result count 9 does not match expected 10 runnable scenarios/);
+
+  const duplicatePass = validAggregate();
+  duplicatePass.results.push({ test: EXPECTED_PASS_SCENARIOS[0], status: 'PASS' });
+  duplicatePass.aggregate.paths_total += 1;
+  duplicatePass.aggregate.pass += 1;
+  const duplicatePassResult = evaluateYamlGate(duplicatePass, { expectedSHA: SHA });
+  assert.equal(duplicatePassResult.ok, false);
+  assert.match(duplicatePassResult.errors.join('; '), new RegExp(`duplicate PASS scenario: ${EXPECTED_PASS_SCENARIOS[0]}`));
+
+  const duplicateBlocked = validAggregate();
+  duplicateBlocked.blocked.push({ ...duplicateBlocked.blocked[0] });
+  duplicateBlocked.aggregate.paths_total += 1;
+  duplicateBlocked.aggregate.blocked += 1;
+  const duplicateBlockedResult = evaluateYamlGate(duplicateBlocked, { expectedSHA: SHA });
+  assert.equal(duplicateBlockedResult.ok, false);
+  assert.match(duplicateBlockedResult.errors.join('; '), new RegExp(`duplicate BLOCKED scenario: ${Object.keys(PINNED_BLOCKED)[0]}`));
+
+  const missingBlocked = validAggregate();
+  missingBlocked.blocked.pop();
+  missingBlocked.aggregate.paths_total -= 1;
+  missingBlocked.aggregate.blocked -= 1;
+  const missingBlockedResult = evaluateYamlGate(missingBlocked, { expectedSHA: SHA });
+  assert.equal(missingBlockedResult.ok, false);
+  assert.match(missingBlockedResult.errors.join('; '), new RegExp(`missing expected BLOCKED scenario: ${Object.keys(PINNED_BLOCKED).at(-1)}`));
+
+  const strayPass = validAggregate();
+  strayPass.results.push({ test: Object.keys(PINNED_BLOCKED)[0], status: 'PASS' });
+  strayPass.aggregate.paths_total += 1;
+  strayPass.aggregate.pass += 1;
+  const strayPassResult = evaluateYamlGate(strayPass, { expectedSHA: SHA });
+  assert.equal(strayPassResult.ok, false);
+  assert.match(strayPassResult.errors.join('; '), new RegExp(`unexpected PASS result for pinned BLOCKED scenario: ${Object.keys(PINNED_BLOCKED)[0]}`));
+
+  const unexpectedPass = validAggregate();
+  unexpectedPass.results.push({ test: '12-new-scenario', status: 'PASS' });
+  unexpectedPass.aggregate.paths_total += 1;
+  unexpectedPass.aggregate.pass += 1;
+  const unexpectedPassResult = evaluateYamlGate(unexpectedPass, { expectedSHA: SHA });
+  assert.equal(unexpectedPassResult.ok, false);
+  assert.match(unexpectedPassResult.errors.join('; '), /unexpected PASS scenario not in expected inventory: 12-new-scenario/);
+
+  const unexpectedBlocked = validAggregate();
+  unexpectedBlocked.blocked.push({ test: '12-new-scenario', status: 'BLOCKED', reason: 'new prerequisite', confirmed: true });
+  unexpectedBlocked.aggregate.paths_total += 1;
+  unexpectedBlocked.aggregate.blocked += 1;
+  const unexpectedBlockedResult = evaluateYamlGate(unexpectedBlocked, { expectedSHA: SHA });
+  assert.equal(unexpectedBlockedResult.ok, false);
+  assert.match(unexpectedBlockedResult.errors.join('; '), /unexpected BLOCKED scenario not in pinned allowlist: 12-new-scenario/);
+
+  const missingResultWithIntactCounts = validAggregate();
+  missingResultWithIntactCounts.results = missingResultWithIntactCounts.results.slice(0, -1);
+  missingResultWithIntactCounts.results.push({ test: '12-new-scenario', status: 'PASS' });
+  const missingResultResult = evaluateYamlGate(missingResultWithIntactCounts, { expectedSHA: SHA });
+  assert.equal(missingResultResult.ok, false);
+  assert.match(missingResultResult.errors.join('; '), new RegExp(`missing expected PASS scenario: ${EXPECTED_PASS_SCENARIOS.at(-1)}`));
+  assert.match(missingResultResult.errors.join('; '), /unexpected PASS scenario not in expected inventory: 12-new-scenario/);
+});
+
 test('gate accepts only zero FAIL with the pinned confirmed BLOCKED allowlist and valid clean source', () => {
   const aggregate = validAggregate();
   const ok = evaluateYamlGate(aggregate, { expectedSHA: SHA });
   assert.equal(ok.ok, true, ok.errors.join('; '));
-  assert.deepEqual(ok.counts, { pass: 10, fail: 0, blocked: 2 });
+  assert.deepEqual(ok.counts, { pass: EXPECTED_PASS_SCENARIOS.length, fail: 0, blocked: Object.keys(PINNED_BLOCKED).length });
   assert.deepEqual(ok.blocked.map(item => item.test).sort(), Object.keys(PINNED_BLOCKED).sort());
 
   const failed = validAggregate();
   failed.aggregate.fail = 1;
-  failed.aggregate.pass = 9;
-  failed.results[0] = { test: 'pass-0', status: 'FAIL' };
+  failed.aggregate.pass -= 1;
+  failed.results[0] = { ...failed.results[0], status: 'FAIL' };
   assert.equal(evaluateYamlGate(failed, { expectedSHA: SHA }).ok, false);
 
   const unexpected = validAggregate();

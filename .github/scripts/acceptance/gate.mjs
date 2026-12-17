@@ -1,3 +1,20 @@
+// Expected runnable YAML live scenarios. Every one must appear exactly once as
+// PASS in the aggregate; missing, duplicated, or unexpected scenarios fail the
+// gate. This inventory is pinned and verified against the yaml-demo scenario
+// directories by the gate tests so adding a scenario cannot silently drift.
+export const EXPECTED_PASS_SCENARIOS = Object.freeze([
+  '5-import-transform-dedup',
+  '6-flow-author-revision',
+  '7-incident-routing-sla',
+  '9-update-set-promotion',
+  '11-knowledge-attachment-search',
+  'catalog-approval-lifecycle',
+  'change-authorization-lifecycle',
+  'group-lifecycle',
+  'inbound-email-reply-notification',
+  'inbound-rest-automation',
+]);
+
 // Pinned BLOCKED allowlist for the unattended YAML live suite. Only these
 // exact scenario/prerequisite pairs may report BLOCKED. A new, renamed,
 // unconfirmed, or unexpected BLOCKED path fails the gate.
@@ -11,6 +28,10 @@ export const PINNED_BLOCKED = Object.freeze({
     reason: 'No Up+validated MID Server',
   }),
 });
+
+const EXPECTED_PASS_COUNT = EXPECTED_PASS_SCENARIOS.length;
+const EXPECTED_BLOCKED_COUNT = Object.keys(PINNED_BLOCKED).length;
+const EXPECTED_TOTAL = EXPECTED_PASS_COUNT + EXPECTED_BLOCKED_COUNT;
 
 export function evaluateYamlGate(aggregate, { expectedSHA = null } = {}) {
   const errors = [];
@@ -30,6 +51,72 @@ export function evaluateYamlGate(aggregate, { expectedSHA = null } = {}) {
   if (Number(summary.blocked) !== blocked.length) errors.push(`blocked count ${summary.blocked} does not match ${blocked.length} blocked entries`);
   const total = Number(summary.pass) + Number(summary.fail) + Number(summary.blocked);
   if (!Number.isFinite(total) || total !== results.length + blocked.length) errors.push('aggregate paths total does not reconcile with results and blocked entries');
+  if (summary.paths_total !== undefined && Number(summary.paths_total) !== total) errors.push(`aggregate paths_total ${summary.paths_total} does not reconcile with ${total} counted paths`);
+
+  const expectedPass = new Set(EXPECTED_PASS_SCENARIOS);
+  const pinnedBlocked = new Set(Object.keys(PINNED_BLOCKED));
+
+  // Every expected runnable scenario must appear exactly once as a PASS result,
+  // and no blocked or unknown scenario may appear in results.
+  const seenResults = new Set();
+  let resultCount = 0;
+  for (const result of results) {
+    resultCount += 1;
+    const test = result?.test;
+    if (typeof test !== 'string' || !test) {
+      errors.push('result entry is missing its scenario name');
+      continue;
+    }
+    if (seenResults.has(test)) errors.push(`duplicate PASS scenario: ${test}`);
+    seenResults.add(test);
+    if (pinnedBlocked.has(test)) {
+      errors.push(`unexpected PASS result for pinned BLOCKED scenario: ${test}`);
+      continue;
+    }
+    if (!expectedPass.has(test)) {
+      errors.push(`unexpected PASS scenario not in expected inventory: ${test}`);
+      continue;
+    }
+    if (result.status !== 'PASS') errors.push(`expected PASS scenario ${test} reported status ${result.status ?? 'unknown'}`);
+  }
+  for (const test of EXPECTED_PASS_SCENARIOS) {
+    if (!seenResults.has(test)) errors.push(`missing expected PASS scenario: ${test}`);
+  }
+  if (resultCount !== EXPECTED_PASS_COUNT) errors.push(`result count ${resultCount} does not match expected ${EXPECTED_PASS_COUNT} runnable scenarios`);
+  if (Number(summary.pass) !== EXPECTED_PASS_COUNT) errors.push(`PASS count ${summary.pass} does not match expected ${EXPECTED_PASS_COUNT} runnable scenarios`);
+
+  // Every pinned BLOCKED scenario must appear exactly once with its exact
+  // confirmed prerequisite reason, and no runnable or unknown scenario may be
+  // reported BLOCKED.
+  const seenBlocked = new Set();
+  for (const item of blocked) {
+    const test = item?.test;
+    if (typeof test !== 'string' || !test) {
+      errors.push('BLOCKED entry is missing its scenario name');
+      continue;
+    }
+    if (seenBlocked.has(test)) errors.push(`duplicate BLOCKED scenario: ${test}`);
+    seenBlocked.add(test);
+    if (expectedPass.has(test)) {
+      errors.push(`unexpected BLOCKED scenario for expected runnable scenario: ${test}`);
+      continue;
+    }
+    const pinned = PINNED_BLOCKED[test];
+    if (!pinned) {
+      errors.push(`unexpected BLOCKED scenario not in pinned allowlist: ${test}`);
+      continue;
+    }
+    if (item.reason !== pinned.reason) {
+      errors.push(`BLOCKED scenario ${test} reason does not match pinned prerequisite ${pinned.prerequisite}`);
+    }
+    if (item.confirmed !== true) errors.push(`BLOCKED scenario ${test} prerequisite is not confirmed: ${pinned.prerequisite}`);
+  }
+  for (const test of pinnedBlocked) {
+    if (!seenBlocked.has(test)) errors.push(`missing expected BLOCKED scenario: ${test}`);
+  }
+  if (blocked.length !== EXPECTED_BLOCKED_COUNT) errors.push(`BLOCKED count ${blocked.length} does not match expected ${EXPECTED_BLOCKED_COUNT} pinned scenarios`);
+  if (Number(summary.blocked) !== EXPECTED_BLOCKED_COUNT) errors.push(`BLOCKED summary count ${summary.blocked} does not match expected ${EXPECTED_BLOCKED_COUNT} pinned scenarios`);
+  if (total !== EXPECTED_TOTAL) errors.push(`aggregate paths total ${total} does not match expected ${EXPECTED_TOTAL} scenario inventory`);
 
   if (source.evidence_valid !== true) {
     const reasons = Array.isArray(source.invalid_reasons) && source.invalid_reasons.length
@@ -49,26 +136,6 @@ export function evaluateYamlGate(aggregate, { expectedSHA = null } = {}) {
   }
   if (cleanup.ok !== true || cleanup.context_restored !== true) {
     errors.push('cleanup and original context restore are not both confirmed');
-  }
-
-  const seen = new Set();
-  for (const item of blocked) {
-    const test = item?.test;
-    if (typeof test !== 'string' || !test) {
-      errors.push('BLOCKED entry is missing its scenario name');
-      continue;
-    }
-    if (seen.has(test)) errors.push(`duplicate BLOCKED scenario: ${test}`);
-    seen.add(test);
-    const pinned = PINNED_BLOCKED[test];
-    if (!pinned) {
-      errors.push(`unexpected BLOCKED scenario not in pinned allowlist: ${test}`);
-      continue;
-    }
-    if (item.reason !== pinned.reason) {
-      errors.push(`BLOCKED scenario ${test} reason does not match pinned prerequisite ${pinned.prerequisite}`);
-    }
-    if (item.confirmed !== true) errors.push(`BLOCKED scenario ${test} prerequisite is not confirmed: ${pinned.prerequisite}`);
   }
 
   return {
