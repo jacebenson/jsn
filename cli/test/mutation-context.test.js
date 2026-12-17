@@ -130,15 +130,17 @@ it('a write naming another in-progress scope and update set selects them, writes
   } });
   const lane = ['--expect-scope', appId, '--expect-update-set', 'snbench lane 2'];
   const write = (intent, command = ['records', 'create', '--table', 'sys_script', '--data', '{"name":"fixture"}']) => mock.run([...command, ...intent]);
-  for (const [intent, error, command] of [
+  for (const [intent, error, command, hint = /./] of [
     // An app scope with a Global set: the refusal says where the set belongs and names the scope's own in-progress sets.
-    [['--expect-scope', appId, '--expect-update-set', 'Fixture Set'], /^Intended scope x_snb_app and update set "Fixture Set" belong to different applications: "Fixture Set" belongs to global\. A write in x_snb_app is captured in an update set of that application, such as "snbench lane 2" \(c{32}\)\.$/],
+    [['--expect-scope', appId, '--expect-update-set', 'Fixture Set'], /^Intended scope x_snb_app and update set "Fixture Set" belong to different applications: "Fixture Set" belongs to Global\. A write in x_snb_app is captured in an update set of that application, such as "snbench lane 2" \(c{32}\)\.$/, undefined, /^Rerun with --expect-scope global to keep "Fixture Set", or with --expect-update-set/],
+    // Global with the app's set: the hint offers the set's own scope first and lists no Global set.
+    [['--expect-scope', 'global', '--expect-update-set', 'snbench lane 2'], /^Intended scope global and update set "snbench lane 2" belong to different applications: "snbench lane 2" belongs to Snb App\.$/, undefined, /^Rerun with --expect-scope x_snb_app to keep "snbench lane 2", or with --expect-update-set naming an in-progress update set of global/],
     [['--expect-scope', appId, '--expect-update-set', 'Old lane'], /not in progress/],
     [['--expect-scope', 'global', '--expect-update-set', 'Default', '--force'], /Global \+ Default/],
     [lane, /transaction scope differs/, ['flows', 'create', '--data', '{}', '--scope', 'global']],
   ]) {
     const refused = await write(intent, command);
-    assert.notEqual(refused.exit, 0, refused.stdout); assert.match(refused.envelope.error, error);
+    assert.notEqual(refused.exit, 0, refused.stdout); assert.match(refused.envelope.error, error); assert.match(refused.envelope.hint, hint);
     assert.deepEqual(mock.writes(), [], refused.stdout);
   }
   // The saved preference already names the lane's set (another session of this user saved it); the session still captures into Fixture Set.
