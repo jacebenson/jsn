@@ -90,9 +90,9 @@ jsn records delete-many --table cmn_department --query "sys_idIN<sys_id>,<sys_id
 
 Without `--execute`, `bulk` previews the matching count and changes without writing. `--execute` asks first; with no terminal, add `--force` once the write is approved.
 
-`update-many` reads a JSON array with one object per record: its `sys_id` and the fields to set on it, such as `[{"sys_id":"<sys_id>","department":"<sys_id>"}]`. Without `--yes` it shows each record's current and new values and writes nothing. Before the first write it refuses the whole batch if any record is not on the table, and checks field names and customization scope as `records update` does. It then updates each record through the Table API and reads every one back; a failed write or a field that did not persist exits nonzero. `--limit` (default 200) caps the batch.
+`update-many` reads a JSON array with one object per record: its `sys_id` and the fields to set on it, such as `[{"sys_id":"<sys_id>","department":"<sys_id>"}]`. Without `--yes` it shows each record's current and new values and writes nothing. Before the first write it refuses the whole batch if any record is not on the table, or if any record's fields or customization scope would be refused by `records update`. It then updates each record through the Table API and reads every one back; a failed write, an empty reply or a field that did not persist exits nonzero. `--limit` (default 200) caps the batch.
 
-`delete-many` previews the count and a sample; `--yes` with `--expect-count` deletes, then checks that nothing matching is left. `records delete` removes one record, and refuses several sys_ids with the `delete-many` preview for them.
+`delete-many` previews the count and a sample; `--yes` with `--expect-count` deletes, then checks that nothing matching is left. `records delete` removes one record, and refuses a comma list of sys_ids with the `delete-many` preview for them.
 
 ## Watching a ServiceNow record
 

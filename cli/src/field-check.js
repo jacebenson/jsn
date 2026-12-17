@@ -128,13 +128,33 @@ export async function checkWriteFields(app, table, data, { action = 'write', ref
   const checked = owned.size ? Object.fromEntries(Object.entries(data || {}).filter(([field]) => !owned.has(field))) : data;
   const { unknown, displayConditions } = await checkFields(app?.sdk, table, checked, { refresh, identity: metadataIdentity(app) });
   if (displayConditions.length) raiseDisplayConditions(table, displayConditions);
-  const supplied = Object.keys(checked || {}).filter(field => field !== 'sys_id');
+  refuseNoColumn(table, checked, unknown, action);
+  for (const entry of unknown) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
+  return unknown;
+}
+
+function refuseNoColumn(table, data, unknown, action) {
+  const supplied = Object.keys(data || {}).filter(field => field !== 'sys_id');
   if (unknown.length && supplied.length && supplied.every(field => unknown.some(entry => entry.field === field))) {
     const names = supplied.map(field => `"${field}"`).join(', ');
     const effect = action === 'create' ? 'the write would create an empty record' : 'the update would change nothing';
     throw errUsageHint(`None of the supplied fields (${names}) is a column on ${table}, so ${effect}. Nothing was written.`,
       `List the table's columns with: jsn columns list --table ${table}`);
   }
-  for (const entry of unknown) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
-  return unknown;
+}
+
+/** checkWriteFields for a batch of writes to one table: each payload is refused as its own write would be, the dictionary is read once and each unknown field is warned once. */
+export async function checkBatchWriteFields(app, table, payloads, { action = 'write', refresh = false } = {}) {
+  for (const data of payloads) checkPayloadShape(table, data, action);
+  const identity = metadataIdentity(app);
+  const cache = createQueryMetadataCache({ identity });
+  const unknown = new Map();
+  for (const [index, data] of payloads.entries()) {
+    const found = await checkFields(app?.sdk, table, data, { refresh: refresh && index === 0, cache, identity });
+    if (found.displayConditions.length) raiseDisplayConditions(table, found.displayConditions);
+    refuseNoColumn(table, data, found.unknown, action);
+    for (const entry of found.unknown) unknown.set(entry.field, entry);
+  }
+  for (const entry of unknown.values()) process.stderr.write(`⚠ ${unknownFieldWarning(table, entry)}\n`);
+  return [...unknown.values()];
 }

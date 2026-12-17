@@ -72,7 +72,7 @@ export const COMMAND_FAMILIES = {
       'query-truncated', 'records-bulk', 'records-delete-many',
       'records-delete-refusal', 'records-export', 'records-import',
       'records-revert', 'records-undelete', 'records-undelete-related',
-      'records-update-set-delete', 'update-set-import', 'write-back',
+      'records-update-many', 'records-update-set-delete', 'update-set-import', 'write-back',
       'write-back-sanitizer',
     ),
   },

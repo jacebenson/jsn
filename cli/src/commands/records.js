@@ -1,7 +1,7 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
 import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, parseDataArg, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch, withDateTimeWriteHelp } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings, writeZoneMeta } from '../records-engine.js';
+import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings, writeZoneMeta, writeZoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { inferPositionalMatchField } from '../identifier-field.js';
 import { findDeletedRecord, restoreDeletedRecord, previewRelatedUndelete, runRelatedUndelete } from '../record-undelete.js';
@@ -26,7 +26,7 @@ function specializedCommandBreadcrumbs(table) {
 }
 import { exportRecordsXML, xmlExportCap, TABLE_NAME, UPDATE_SET_TABLES, MAX_UNLOAD_BYTES, planUnloadImport, importUnloadXML, countByTable } from '../record-xml.js';
 import { newRecordSysId, writeRecordViaImport } from '../record-xml-write.js';
-import { checkWriteFields } from '../field-check.js';
+import { checkWriteFields, checkBatchWriteFields } from '../field-check.js';
 import { prepareRecordCapture, captureRecordUpdate } from '../record-capture.js';
 import fs from 'node:fs';
 import { AmbClient } from '../amb.js';
@@ -194,16 +194,16 @@ async function removeRowHint(app, argv, lookup) {
   return `${argv.table} rows have their own command, which previews before it writes:\n  ${cmd}\nShow your user its preview, then run the --yes command it prints once they approve.\n`;
 }
 
-// records delete takes one record. Several sys_ids, as extra words or a comma list, are refused
-// with the delete-many command that previews them, so a caller deleting a set need not loop.
+// A preview's rerun carries the intent flags the preview itself needed.
+const intentFlags = argv => [['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet], ['--expect-domain', argv.expectDomain]].filter(([, value]) => value).flat();
+
+// records delete takes one record. A comma list of sys_ids is refused with the
+// delete-many command that previews them, so a caller deleting a set need not loop.
 function refuseSeveralDeletes(argv) {
-  const extra = argv._extraPositionals || [];
-  const ids = [argv.record, argv['sys-id'], ...extra].filter(value => value !== undefined).flatMap(value => String(value).split(',')).map(value => value.trim());
-  if (ids.length > 1 && ids.every(isSysId)) {
-    const preview = ['jsn', 'records', 'delete-many', '--table', argv.table, '--query', `sys_idIN${ids.join(',')}`].map(quoteShellArg).join(' ');
-    throw errUsageHint(`records delete removes one record, and ${ids.length} sys_ids were given. Nothing was deleted.`, `Delete them in one call, which previews them first: ${preview}`);
-  }
-  if (extra.length) throw errUsage(`Unexpected argument${extra.length > 1 ? 's' : ''}: ${extra.join(' ')}. This command takes [record], --table, --sys-id, --identifier, --identifier-field, --force. Quote a value that has spaces: "${[argv.record, ...extra].join(' ')}".`);
+  const ids = [argv.record, argv['sys-id']].filter(value => value !== undefined).flatMap(value => String(value).split(',')).map(value => value.trim());
+  if (ids.length < 2 || !ids.every(isSysId)) return;
+  const preview = buildRerunCommand(argv, { rerun: ['records', 'delete-many', '--table', argv.table, '--query', `sys_idIN${ids.join(',')}`, ...intentFlags(argv)] });
+  throw errUsageHint(`records delete removes one record, and ${ids.length} sys_ids were given. Nothing was deleted.`, `Delete them in one call, which previews them first: ${preview}`);
 }
 
 // A batch file is a JSON array of objects, each one record's sys_id and the fields to set on it.
@@ -680,28 +680,29 @@ export function recordsCmd(wrap) {
             .option('yes', { type: 'boolean', default: false, describe: 'Write the updates; without it, preview only' })
             .option('dry-run', { type: 'boolean', default: false, describe: 'Preview only, even with --yes' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: refuse a batch of more records than this' })
-            .epilogue(withDateTimeWriteHelp('Each object names one record by sys_id and holds the fields to set on it. records update changes one record; records bulk sets the same fields on every record a query matches.\nWithout --yes, reads each record and shows its current and new values, without writes. Every record must exist on --table, and the field names and customization scope are checked as records update checks them, before the first write. With --yes, updates each record through the Table API, then reads every one back; any failed write, or any field that did not persist, exits nonzero. Journal fields such as work_notes are not compared.')),
+            .epilogue(withDateTimeWriteHelp('Each object names one record by sys_id and holds the fields to set on it. records update changes one record; records bulk sets the same fields on every record a query matches.\nWithout --yes, reads each record and shows its current and new values, without writes. Before the first write, every record must exist on --table, and the fields and customization scope of each are checked as records update checks them. With --yes, updates each record through the Table API, then reads every one back; any failed write, or any field that did not persist, exits nonzero. Journal fields such as work_notes are not compared.')),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             if (!Number.isSafeInteger(argv.limit) || argv.limit < 1) throw errUsage('--limit must be a positive safe integer. Nothing was updated.');
             const entries = batchEntries(argv);
             if (entries.length > argv.limit) throw errUsage(`The batch holds ${entries.length} records, more than --limit ${argv.limit}. Raise --limit explicitly to proceed. Nothing was updated.`);
             const fields = [...new Set(entries.flatMap(entry => Object.keys(entry.fields)))];
-            // The field names across the batch, checked once, as records update checks its payload.
             const names = Object.assign({}, ...entries.map(entry => entry.fields).reverse());
             for (const w of checkDerivedFields(argv.table, names)) process.stderr.write(`⚠ ${w.hint}\n`);
-            await checkWriteFields(app, argv.table, names, { action: 'update', refresh: argv['refresh-metadata'] });
+            // Each entry is checked as records update checks its payload.
+            await checkBatchWriteFields(app, argv.table, entries.map(entry => entry.fields), { action: 'update', refresh: argv['refresh-metadata'] });
+            const zone = writeZoneMeta(Object.fromEntries(entries.flatMap(entry => Object.entries(entry.fields)).filter(([, value]) => writeZoneWarnings({ value }).length)));
             const ids = entries.map(entry => entry.id);
             const current = await readBySysId(app, argv.table, ids, fields, 'false');
             const missing = ids.filter(id => !current.has(id));
             if (missing.length) throw errUsageHint(`${missing.length} of the ${ids.length} records are not in ${argv.table}, or cannot be read: ${missing.join(', ')}. Nothing was updated.`, `Find a sys_id's table with: jsn records find ${missing[0]}`);
             if (!argv.yes || argv['dry-run']) {
               const source = argv['data-file'] !== undefined ? ['--data-file', argv['data-file']] : argv.data !== undefined ? ['--data', argv.data] : ['--data-stdin'];
-              const rerun = buildRerunCommand(argv, { rerun: ['records', 'update-many', '--table', argv.table, ...source, ...(argv.limit !== 200 ? ['--limit', String(argv.limit)] : []), '--yes'] });
+              const rerun = buildRerunCommand(argv, { rerun: ['records', 'update-many', '--table', argv.table, ...source, ...(argv.limit !== 200 ? ['--limit', String(argv.limit)] : []), ...intentFlags(argv), '--yes'] });
               const records = entries.map(({ id, fields: set }) => ({ sys_id: id, current: Object.fromEntries(Object.keys(set).map(field => [field, getStringField(current.get(id), field)])), set }));
               return app.ok({ table: argv.table, count: entries.length, dry_run: true, records, rerun }, {
                 summary: `Dry run: ${entries.length} record(s) in ${argv.table} would be updated; nothing was written`,
-                breadcrumbs: [{ action: 'update', cmd: rerun, description: 'Write these updates after your user approves them' }], ...writeZoneMeta(names) });
+                breadcrumbs: [{ action: 'update', cmd: rerun, description: 'Write these updates after your user approves them' }], ...zone });
             }
             if (app.mutationContext?.verified) {
               for (const entry of entries) if (Object.hasOwn(entry.fields, 'sys_scope')) assertMutationScope(app.mutationContext, entry.fields.sys_scope, 'Batch payload');
@@ -710,7 +711,7 @@ export function recordsCmd(wrap) {
             const updated = [];
             const failed = [];
             for (const { id, fields: set } of entries) {
-              try { await app.sdk.update(argv.table, id, set); updated.push(id); }
+              try { await updateRecord(app.sdk, { table: argv.table, record: current.get(id), data: set }); updated.push(id); }
               catch (error) { failed.push({ sys_id: id, error: error.message || String(error) }); }
             }
             if (updated.length) invalidateAfterMutation(app, argv.table);
@@ -726,14 +727,13 @@ export function recordsCmd(wrap) {
             app.ok({ table: argv.table, matched: entries.length, updated: updated.length, failed, read_back: { sys_ids: updated, mismatches }, verified }, {
               summary: verified ? `Updated ${updated.length} record(s) in ${argv.table}; read every one back with each field persisted`
                 : `Batch update incomplete or unverified: ${updated.length} updated, ${failed.length} failed of ${entries.length} in ${argv.table}; read-back found ${mismatches.length} field(s) not persisted or unreadable`,
-              ...writeZoneMeta(names) });
+              ...zone });
             if (!verified) process.exitCode = 1;
           }),
         })
         .command({
           command: 'delete [record]',
           describe: 'Delete a record',
-          extraPositionals: true, // several sys_ids as words: name delete-many instead of the generic refusal
           builder: (y) => y
             .positional('record', { type: 'string', describe: 'Record sys_id, number, or identifier value' })
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
@@ -741,7 +741,7 @@ export function recordsCmd(wrap) {
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
             .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
-            .epilogue('Deletes one record. To delete several, run jsn records delete-many --table <table> --query "sys_idIN<sys_id>,<sys_id>": it previews them, then deletes them in one call with --yes and --expect-count.'),
+            .epilogue('Deletes one record. To delete several, run jsn records delete-many --table <table> --query "sys_idIN<sys_id>,<sys_id>": it previews them, then deletes them in one call with --yes and --expect-count. A comma list of sys_ids here is refused with that preview command.'),
           handler: wrap(async (argv, app) => {
             refuseSeveralDeletes(argv);
             const lookup = await inferMatchField(app, argv, recordLookup(argv, { allowPositional: true }));

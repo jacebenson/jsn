@@ -20,8 +20,8 @@ function fixture(size = 2) {
   const app = makeApp({
     sdk: {
       list: async (table, params, opts) => {
-        const metadata = queryMetadataFixture(table, params, opts, 'sys_user', ['department', 'title', 'work_notes']);
-        if (metadata) return metadata;
+        const metadata = queryMetadataFixture(table, params, opts, 'sys_user', ['department', 'title', 'work_notes', 'condition']);
+        if (metadata) return metadata.map(row => row.element === 'condition' ? { ...row, internal_type: 'conditions' } : row);
         const query = params.get('sysparm_query');
         reads.push(query);
         const wanted = query.startsWith('sys_idIN') ? query.slice(8).split(',') : [query.slice(7)];
@@ -61,11 +61,20 @@ test('update-many previews each record\'s current and new values from one file a
     assert.equal(f.ok.data.rerun, `jsn records update-many --table sys_user --data-file ${file} --yes`);
     assert.match(f.ok.opts.summary, /^Dry run: 3 record\(s\) in sys_user would be updated; nothing was written/);
   }
+  // The preview needed the intent flags on a customization table, so its rerun carries them.
+  const f = fixture(2);
+  const commands = [];
+  recordsCmd(fn => fn).builder({ command(c) { commands.push(c); return this; } });
+  const data = JSON.stringify([{ sys_id: id(0), title: 'Clerk' }, { sys_id: id(1), title: '2026-12-17 10:00:00' }]);
+  await commands.find(c => c.command === 'update-many').handler({ table: 'sys_user', data, limit: 200, expectScope: 'global', expectUpdateSet: 'Lane 5' }, f.app);
+  assert.match(f.ok.data.rerun, / --expect-scope global --expect-update-set 'Lane 5' --yes$/);
+  // A date-time in any entry, not only the first value of its field, gets the zone warning.
+  assert.match(f.ok.opts.meta.warnings[0], /^Date-times \(title\) are written exactly as given/);
   assert.equal(isMutationCommand({ _: ['records', 'update-many'] }), true);
   assert.equal(operationOf({ _: ['records', 'update-many'] }), 'update');
 });
 
-test('update-many refuses a bad batch, a missing record or a batch over --limit before any write', async () => {
+test('update-many refuses a bad batch, a bad entry, a missing record or a batch over --limit before any write', async () => {
   const f = fixture(3);
   const [a, b] = f.batch();
   for (const [args, failure] of [
@@ -77,7 +86,9 @@ test('update-many refuses a bad batch, a missing record or a batch over --limit 
     [['--data', JSON.stringify([a, a])], /Entry 2 repeats sys_id/],
     [['--data', JSON.stringify([{ sys_id: id(0) }])], /Entry 1 \(0+\) has no fields to set/],
     [['--data', JSON.stringify([a, b]), '--limit', '1'], /holds 2 records, more than --limit 1/],
-    [['--data', JSON.stringify([{ sys_id: id(0), departmnt: 'x' }])], /None of the supplied fields \("departmnt"\) is a column on sys_user/],
+    // Each entry is checked as its own update would be, not only the first value of each field.
+    [['--data', JSON.stringify([a, { sys_id: id(1), departmnt: 'x' }])], /None of the supplied fields \("departmnt"\) is a column on sys_user/],
+    [['--data', JSON.stringify([{ ...a, condition: 'active=true' }, { ...b, condition: 'Active is true' }])], /"condition" is a conditions field and the value is its display text/],
   ]) {
     const { failures } = await f.run(...args, '--yes');
     assert.equal(failures.length, 1, args.join(' '));
@@ -94,25 +105,26 @@ test('update-many refuses a bad batch, a missing record or a batch over --limit 
   assert.deepEqual(f.writes, []);
 });
 
-test('update-many --yes writes each record its own fields and reads every one back', async () => {
+test('update-many --yes writes each record its own fields, reads every one back, and exits nonzero on a failed or dropped write', async () => {
   const f = fixture(150);
-  const { failures, exitCode } = await f.run('--data', JSON.stringify(f.batch()), '--yes');
-  assert.deepEqual([failures, exitCode], [[], undefined]);
+  assert.deepEqual(await f.run('--data', JSON.stringify(f.batch()), '--yes'), { failures: [], exitCode: undefined });
   assert.deepEqual(f.writes.slice(0, 2), [[id(0), { department: 'dept0' }], [id(1), { department: 'dept1' }]]);
   assert.equal(f.writes.length, 150);
   // Two 100-record reads before the writes, two after: no per-record GET when every field persisted.
   assert.deepEqual(f.reads.map(query => query.split(',').length), [100, 50, 100, 50]);
   assert.deepEqual([f.ok.data.updated, f.ok.data.failed, f.ok.data.read_back.sys_ids.length, f.ok.data.read_back.mismatches, f.ok.data.verified], [150, [], 150, [], true]);
   assert.match(f.ok.opts.summary, /^Updated 150 record\(s\) in sys_user; read every one back/);
-});
 
-test('update-many reports a failed write or a field that did not persist, and exits nonzero', async () => {
+  // A refused write and an empty reply each count as failed, even for a journal field the read-back cannot compare.
   const failing = fixture(3);
   const update = failing.app.sdk.update;
-  failing.app.sdk.update = async (table, sysId, body) => { if (sysId === id(1)) throw new Error('ACL denied'); return update(table, sysId, body); };
-  assert.deepEqual(await failing.run('--data', JSON.stringify(failing.batch()), '--yes'), { failures: [], exitCode: 1 });
-  assert.deepEqual([failing.ok.data.failed, failing.ok.data.read_back.mismatches, failing.ok.data.verified], [[{ sys_id: id(1), error: 'ACL denied' }], [], false]);
-  assert.match(failing.ok.opts.summary, /incomplete or unverified: 2 updated, 1 failed of 3 in sys_user; read-back found 0 field/);
+  failing.app.sdk.update = async (table, sysId, body) => sysId === id(1) ? Promise.reject(new Error('ACL denied')) : sysId === id(2) ? null : update(table, sysId, body);
+  const notes = failing.batch().map(({ sys_id }) => ({ sys_id, work_notes: 'merged' }));
+  assert.deepEqual(await failing.run('--data', JSON.stringify(notes), '--yes'), { failures: [], exitCode: 1 });
+  assert.deepEqual(failing.ok.data.failed.map(f => [f.sys_id, f.error]), [[id(1), 'ACL denied'], [id(2), failing.ok.data.failed[1].error]]);
+  assert.match(failing.ok.data.failed[1].error, /update of sys_user/);
+  assert.deepEqual([failing.ok.data.updated, failing.ok.data.verified], [1, false]);
+  assert.match(failing.ok.opts.summary, /incomplete or unverified: 1 updated, 2 failed of 3 in sys_user/);
 
   const dropped = fixture(3);
   dropped.app.sdk.update = async (table, sysId) => { dropped.writes.push(sysId); return { sys_id: sysId }; };
