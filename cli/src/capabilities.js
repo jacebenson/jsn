@@ -33,6 +33,9 @@
 //     // instance (e.g. `eval --sandbox` evaluates one expression). When one is
 //     // true the capture-context guard does not apply.
 //     mutationContextReadOnlyFlags: ['sandbox'],
+//     // A command often run only to read: a missing-intent refusal names
+//     // these read commands before saying how to go ahead as a write.
+//     mutationContextReadsHint: 'Only reading? jsn records list ...',
 //     // Subcommand → flags that make that declared mutation read-only, so the
 //     // read-only-profile guard, the preference guard and the mutation guard
 //     // treat the invocation as a read (e.g. `app deploy --plan`).

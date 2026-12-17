@@ -10,7 +10,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { platformCmd } from '../src/commands/platform.js';
 import { flowsCmd } from '../src/commands/flows.js';
-import { showFlowExecution, formatFlowExecution } from '../src/flow-execution.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 // Weeks away from this machine's clock, so a time read locally cannot pass.
@@ -129,21 +128,26 @@ test('an instance that sends no clock is an error, never this machine\'s time', 
 
 test('flows executions show gives the run an age on the instance clock, and the list help says which clock its ages use', async () => {
   const id = 'c'.repeat(32);
+  const clocked = [];
   const sdk = { listStrict: async (table, params, opts = {}) => {
-    if (opts.responseClock) opts.responseClock.date = INSTANCE_NOW.toUTCString();
+    if (opts.responseClock) { clocked.push(table); opts.responseClock.date = INSTANCE_NOW.toUTCString(); }
     return table === 'sys_flow_context' ? [{ sys_id: { value: id }, name: { value: 'Synthetic flow' }, state: { value: 'ERROR', display_value: 'Error' }, sys_created_on: { value: '2026-11-29 01:30:00', display_value: '2026-11-28 17:30:00' }, flow: { value: '' } }] : [];
   } };
-  const data = await showFlowExecution(sdk, id);
-  assert.equal(data.execution.age_seconds, 5400);
-  assert.deepEqual(data.context, { timezone: 'UTC', as_of: '2026-11-29 03:00:00', clock: 'instance' });
-  assert.match(formatFlowExecution(data), /^Started 2026-11-29 01:30:00 UTC, 5400 s before 2026-11-29 03:00:00 UTC on the instance clock$/m);
-  // The list's help names the ages and their clock, so an agent need not run a script for the time.
   const epilogues = [];
+  let show;
   const y = new Proxy({}, { get: (_, method) => (...args) => {
     if (method === 'epilogue') epilogues.push(args[0]);
     if (method === 'command' && args[0]?.command === 'executions') args[0].builder(y);
+    if (method === 'command' && args[0]?.command === 'show <context>') show = args[0].handler;
     return y;
   } });
   flowsCmd(fn => fn).builder(y);
+  let out;
+  await show({ context: id }, { sdk, requireInstance() {}, ok: data => { out = data; } });
+  assert.equal(out.execution.age_seconds, 5400);
+  assert.deepEqual(out.context, { timezone: 'UTC', as_of: '2026-11-29 03:00:00', clock: 'instance' });
+  assert.deepEqual(clocked, ['sys_flow_context'], 'the age is measured to the clock of the read that returned the run');
+  assert.match(out._formatted, /^Started 2026-11-29 01:30:00 UTC, 5400 s before 2026-11-29 03:00:00 UTC on the instance clock$/m);
+  // The list's help names the ages and their clock, so an agent need not run a script for the time.
   assert.ok(epilogues.some(text => /age_seconds[\s\S]*measured to the instance's clock[\s\S]*no script\s+is needed to read the time/.test(text)), epilogues.join('\n---\n'));
 });
