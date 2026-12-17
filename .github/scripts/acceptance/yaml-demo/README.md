@@ -72,9 +72,7 @@ and selects ONE owned in-progress capture update set, runs the independent
 `inbound-rest-automation`, `inbound-email-reply-notification`,
 `6-flow-author-revision` and `7-incident-routing-sla` scenarios concurrently,
 then serializes `11-knowledge-attachment-search`, `catalog-approval-lifecycle`
-(with actor provisioning), `synthetic-app-acceptance` (creates/selects and
-restores its own scoped app/update-set context and uninstalls the owned app) and
-`9-update-set-promotion` (suite 9 last). It
+(with actor provisioning) and `9-update-set-promotion` (suite 9 last). It
 serializes ServiceNow session-picker reads and context-guarded steps across the
 concurrent processes with a lock under `--out`, because concurrent picker reads
 for one authenticated profile are not reliable. It restores the original
@@ -149,7 +147,8 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
 - **BLOCKED policy:** the gate requires zero `FAIL`, all results `PASS`, and the
   exact pinned runnable scenario inventory in `EXPECTED_PASS_SCENARIOS` (verified
   against the `yaml-demo/*/scenario.yaml` directories) appearing once each. The
-  inventory covers all eleven runnable scenarios; missing, incomplete, duplicate or
+  inventory covers ten runnable scenarios (all in the required PASS gate/run-all
+  inventory); missing, incomplete, duplicate or
   unexpected result entries fail the gate. Only the pinned explicit
   allowlist (`PINNED_BLOCKED`) in `.github/scripts/acceptance/gate.mjs` may
   report `BLOCKED`: `8-scoped-app-lifecycle` (confirmed prerequisite: fresh
@@ -444,8 +443,9 @@ live pass or proof their provider assumptions are correct.
   diagnostics rejection -> JSN inspect/search/log evidence -> known Script
   Include fix -> same change succeeds. Explicit setup/cleanup, exact-ID cleanup,
   native app uninstall and context restoration. Offline-validated and
-  mock-tested; live acceptance is pending the approved target/prerequisites
-  recorded in its README.
+  mock-tested only; live acceptance is pending the approved target/prerequisites
+  recorded in its README. It is listed in `PENDING_LIVE_SCENARIOS` and excluded from the required
+  PASS gate inventory and the default `run-all.mjs` suite until live-proven.
 
 All runnable local paths passed the unattended run-all on `dev506821` (10 PASS,
 0 FAIL, suites 8 and 10 explicitly BLOCKED with confirmed prerequisite checks).

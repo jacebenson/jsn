@@ -1,5 +1,21 @@
-name: "JSN Guard ${run.name}"
+name: "JSNGuard_${run.slug}"
+api_name: "x_${run.slug}.JSNGuard_${run.slug}"
 description: "Synthetic diagnostic fixture ${run.name}"
 active: true
 client_callable: false
 sys_scope: "${app_id}"
+script: |
+  var JSNGuard_${run.slug} = Class.create();
+  JSNGuard_${run.slug}.prototype = {
+    initialize: function() {},
+
+    // Deliberately rejects the blocked change so the diagnostic scenario has a
+    // deterministic failure to inspect and fix.
+    validate: function(current) {
+      if (String(current.state) === 'blocked') {
+        throw new Error('JSN synthetic guard rejected state=blocked');
+      }
+    },
+
+    type: 'JSNGuard_${run.slug}'
+  };

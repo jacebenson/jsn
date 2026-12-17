@@ -30,6 +30,20 @@ setup:
       exit: 0
       json:
         data.user: "${runtime.user}"
+  - name: verify ATF plugin table exists before any write
+    argv: [records, list, --table, sys_atf_test, --columns, "sys_id", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.table: sys_atf_test
+  - name: verify ATF browser runner prerequisite before any write
+    argv: [records, list, --table, sys_properties, --query, "name=sn_atf.runner.enabled", --columns, "name,value", --limit, "1", --display-values, raw]
+    expect:
+      exit: 0
+      json:
+        data.count: 1
+        data.records.0.name: sn_atf.runner.enabled
+        data.records.0.value: "true"
   - name: verify unique fixture scope is absent (setup never duplicates it)
     argv: [scopes, list, --query, "scope=x_${run.slug}", --columns, "sys_id,scope,name", --limit, "2"]
     expect:
@@ -116,14 +130,6 @@ setup:
 cases:
   - name: "ATF: disposable user, impersonation, fixture form field assertion"
     steps:
-      - name: verify ATF browser runner prerequisite before writing test definition
-        argv: [records, list, --table, sys_properties, --query, "name=sn_atf.runner.enabled", --columns, "name,value", --limit, "1", --display-values, raw]
-        expect:
-          exit: 0
-          json:
-            data.count: 1
-            data.records.0.name: sn_atf.runner.enabled
-            data.records.0.value: "true"
       - name: verify fixture ATF test name is absent
         argv: [records, list, --table, sys_atf_test, --query, "name=JSN 1157 ATF ${run.name}", --limit, "1"]
         expect:
@@ -216,13 +222,15 @@ cases:
         argv: [atf, run, "${atf_test_id}", --force, --timeout, "120"]
         save:
           atf_execution_id: data.execution_id
-          atf_result_id: data.result_id
         expect:
           exit: 0
           json:
             data.status: passed
       - name: read ATF result steps and require every step passed
-        argv: [atf, results, "${atf_result_id}", --logs]
+        argv: [atf, results, "${atf_execution_id}", --logs]
+        save:
+          atf_result_sys_id: data.result_record.sys_id
+          atf_result_step_count: data.steps.count
         expect:
           exit: 0
           json:
@@ -251,7 +259,7 @@ cases:
   - name: "Diagnostics: rejection, JSN evidence, known fix, same change succeeds"
     steps:
       - name: verify fixture script include name is absent
-        argv: [includes, list, --query, "name=JSN Guard ${run.name}", --limit, "1"]
+        argv: [includes, list, --query, "name=JSNGuard_${run.slug}", --limit, "1"]
         expect:
           exit: 0
           json:
@@ -264,18 +272,19 @@ cases:
             data.count: 0
       - name: create rejecting fixture Script Include
         data_file: assets/include.yaml
-        argv: [includes, create, --data-file, "${data_file}", --script-file, ".github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/assets/guard-reject.js", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        argv: [includes, create, --data-file, "${data_file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
         save:
           include_id: data.sys_id
           include_name: data.name
         expect:
           exit: 0
           json:
-            data.name: "JSN Guard ${run.name}"
-            data.active: true
+            data.name: "JSNGuard_${run.slug}"
+            data.api_name: "x_${run.slug}.JSNGuard_${run.slug}"
+            data.active: "true"
       - name: create rejecting before-update business rule
         data_file: assets/rule.yaml
-        argv: [rules, create, --data-file, "${data_file}", --script-file, ".github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/assets/rule.js", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        argv: [rules, create, --data-file, "${data_file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
         save:
           rule_id: data.sys_id
           rule_name: data.name
@@ -285,8 +294,8 @@ cases:
             data.name: "JSN Guard Rule ${run.name}"
             data.collection: "${table_name}"
             data.when: before
-            data.active: true
-            data.action_update: true
+            data.active: "true"
+            data.action_update: "true"
       - name: create fixture record to change
         argv: [records, create, --table, "${table_name}", --data, "{\"state\":\"new\",\"status\":\"pending\"}"]
         save:
@@ -301,6 +310,7 @@ cases:
         expect:
           exit: 1
           ok: false
+          code: api_error
       - name: read record back to prove rejection wrote nothing
         argv: [records, get, --table, "${table_name}", --sys-id, "${diag_record_id}", --display-values, raw]
         expect:
@@ -326,12 +336,16 @@ cases:
             data.records.0.sys_id: "${rule_id}"
             data.records.0.name: "${rule_name}"
             data.records.0.collection: "${table_name}"
-      - name: read log evidence surface for errors
-        argv: [logs, list, --since, "30m", --query, "level=2", --columns, "sys_created_on,level,source,message", --limit, "5"]
+      - name: read log evidence for the specific deliberate rejection
+        argv: [logs, list, --since, "30m", --query, "messageSTARTSWITHJSN synthetic guard rejected state=blocked", --columns, "sys_created_on,level,source,message", --limit, "1"]
+        poll:
+          attempts: 5
+          delay_ms: 500
         expect:
           exit: 0
           json:
             data.table: syslog
+            data.count: 1
       - name: show Script Include source identifies rejecting artifact
         argv: [includes, show, "${include_id}", --display-values, raw]
         expect:
@@ -340,7 +354,8 @@ cases:
             data.sys_id: "${include_id}"
             data.name: "${include_name}"
       - name: apply known fix to Script Include
-        argv: [includes, update, "${include_id}", --script-file, ".github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/assets/guard-allow.js", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
+        file: assets/guard-allow.js.template
+        argv: [includes, update, "${include_id}", --script-file, "${file}", --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
         expect:
           exit: 0
           json:
@@ -361,6 +376,29 @@ cases:
             data.state: blocked
             data.status: fixed
 cleanup:
+  - name: delete exact owned ATF result step rows
+    argv: [records, delete-many, --table, sys_atf_test_result_step, --query, "test_result=${atf_result_sys_id}", --expect-count, "${atf_result_step_count}", --yes]
+    expect:
+      exit: 0
+  - name: verify owned ATF result step rows absent
+    argv: [records, list, --table, sys_atf_test_result_step, --query, "test_result=${atf_result_sys_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
+  - name: delete exact owned ATF result record
+    argv: [records, delete, --table, sys_atf_test_result, --sys-id, "${atf_result_sys_id}", --force]
+    expect:
+      exit: 0
+      json:
+        data.sys_id: "${atf_result_sys_id}"
+        data.message: Record deleted
+  - name: verify owned ATF result absent
+    argv: [records, list, --table, sys_atf_test_result, --query, "sys_id=${atf_result_sys_id}", --limit, "1"]
+    expect:
+      exit: 0
+      json:
+        data.count: 0
   - name: delete exact owned ATF test definition
     argv: [records, delete, --table, sys_atf_test, --sys-id, "${atf_test_id}", --force, --expect-scope, "${app_id}", --expect-update-set, "${app_set_name}"]
     expect:
@@ -432,7 +470,8 @@ cleanup:
     expect:
       exit: 0
       json:
-        data.sys_id: "${atf_user_id}"
+        data.identifier: "${atf_user_id}"
+        data.message: User deleted
   - name: verify owned disposable user absent
     argv: [records, list, --table, sys_user, --query, "sys_id=${atf_user_id}", --limit, "1"]
     expect:

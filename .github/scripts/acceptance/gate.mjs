@@ -13,6 +13,12 @@ export const EXPECTED_PASS_SCENARIOS = Object.freeze([
   'group-lifecycle',
   'inbound-email-reply-notification',
   'inbound-rest-automation',
+]);
+
+// Scenarios that are offline-validated/mock-tested but have not been proven on
+// a live instance. They are not part of the required PASS inventory or the
+// default run-all live suite until live evidence exists.
+export const PENDING_LIVE_SCENARIOS = Object.freeze([
   'synthetic-app-acceptance',
 ]);
 

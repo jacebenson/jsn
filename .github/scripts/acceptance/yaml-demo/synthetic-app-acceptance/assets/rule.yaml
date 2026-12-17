@@ -8,3 +8,7 @@ action_delete: false
 order: 100
 filter_condition: "state=blocked"
 sys_scope: "${app_id}"
+script: |
+  (function executeRule(current, previous) {
+    new JSNGuard_${run.slug}().validate(current, previous);
+  })(current, previous);

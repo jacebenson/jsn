@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { captureSourceState, evaluateSourceIdentity, parseExpectedSHA } from '../scripts/acceptance/source-identity.mjs';
-import { EXPECTED_PASS_SCENARIOS, PINNED_BLOCKED, evaluateYamlGate } from '../scripts/acceptance/gate.mjs';
+import { EXPECTED_PASS_SCENARIOS, PINNED_BLOCKED, PENDING_LIVE_SCENARIOS, evaluateYamlGate } from '../scripts/acceptance/gate.mjs';
 import { scrubText, scrubValue, writeSanitizedArtifacts } from '../scripts/acceptance/sanitize.mjs';
 import { validateCandidate } from '../scripts/acceptance/yaml-live-guard.mjs';
 import { liveConfiguration } from '../scripts/acceptance/yaml-live-acceptance.mjs';
@@ -106,12 +106,16 @@ test('gate expected scenario inventory matches yaml-demo scenario directories', 
   const discovered = fs.readdirSync(demoDir, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
     .map(entry => entry.name)
-    .filter(name => fs.existsSync(path.join(demoDir, name, 'scenario.yaml')))
+    .filter(name => fs.existsSync(path.join(demoDir, name, 'scenario.yaml')) && !PENDING_LIVE_SCENARIOS.includes(name))
     .sort();
   const expected = [...EXPECTED_PASS_SCENARIOS, ...Object.keys(PINNED_BLOCKED)];
   assert.equal(new Set(expected).size, expected.length, 'expected scenario inventory contains duplicates');
   assert.equal(EXPECTED_PASS_SCENARIOS.filter(test => Object.hasOwn(PINNED_BLOCKED, test)).length, 0, 'pinned BLOCKED scenarios must not also be expected PASS scenarios');
   assert.deepEqual([...expected].sort(), discovered);
+  for (const pending of PENDING_LIVE_SCENARIOS) {
+    assert.ok(fs.existsSync(path.join(demoDir, pending, 'scenario.yaml')), `pending-live scenario ${pending} must exist`);
+    assert.ok(!expected.includes(pending), `pending-live scenario ${pending} must not be in the required gate inventory`);
+  }
 });
 
 test('gate rejects empty, incomplete, duplicate, missing, and stray scenario reports', () => {

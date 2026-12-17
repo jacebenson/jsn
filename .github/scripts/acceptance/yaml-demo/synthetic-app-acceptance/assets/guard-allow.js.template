@@ -1,5 +1,5 @@
-var JSNGuard = Class.create();
-JSNGuard.prototype = {
+var JSNGuard_${run.slug} = Class.create();
+JSNGuard_${run.slug}.prototype = {
   initialize: function() {},
 
   // Known fix: allow the blocked change after the diagnostic evidence is read.
@@ -7,5 +7,5 @@ JSNGuard.prototype = {
     return true;
   },
 
-  type: 'JSNGuard'
+  type: 'JSNGuard_${run.slug}'
 };
