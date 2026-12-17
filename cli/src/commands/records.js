@@ -209,7 +209,7 @@ function refuseSeveralDeletes(argv) {
 // A batch file is a JSON array of objects, each one record's sys_id and the fields to set on it.
 const BATCH_EXAMPLE = 'Example: [{"sys_id":"0123456789abcdef0123456789abcdef","department":"fedcba9876543210fedcba9876543210"}]';
 function batchEntries(argv) {
-  if (['data', 'data-file', 'data-stdin'].filter(name => argv[name]).length !== 1) throw errUsageHint('Supply exactly one of --data-file, --data or --data-stdin. Nothing was updated.', BATCH_EXAMPLE);
+  if (['data', 'data-file', 'data-stdin'].filter(name => argv[name]).length !== 1) throw errUsageHint('Supply exactly one of --data, --data-file or --data-stdin. Nothing was updated.', BATCH_EXAMPLE);
   const parsed = parseDataArg(argv);
   if (!Array.isArray(parsed) || !parsed.length) throw errUsageHint('The batch must be a nonempty JSON array of objects, each one record\'s sys_id and the fields to set on it. Nothing was updated.', BATCH_EXAMPLE);
   const seen = new Set();
@@ -670,11 +670,11 @@ export function recordsCmd(wrap) {
         })
         .command({
           command: 'update-many',
-          describe: 'Update several records in one table, each with its own fields, from one JSON file; preview by default, read every record back after',
+          describe: 'Update several records in one table, each with its own fields, from one JSON array given inline or in a file; preview by default, read every record back after',
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: 'Table name' })
-            .option('data-file', { type: 'string', describe: 'JSON array file, one object per record: [{"sys_id":"...","<field>":"<value>"}]' })
-            .option('data', { type: 'string', describe: 'The same JSON array inline' })
+            .option('data', { type: 'string', describe: 'JSON array inline, one object per record: \'[{"sys_id":"...","<field>":"<value>"}]\'' })
+            .option('data-file', { type: 'string', describe: 'The same JSON array from a file' })
             .option('data-stdin', { type: 'boolean', describe: 'Read the same JSON array from stdin' })
             .option('refresh-metadata', { type: 'boolean', default: false, describe: 'Refresh table metadata before checking field names (five-minute cache)' })
             .option('yes', { type: 'boolean', default: false, describe: 'Write the updates; without it, preview only' })

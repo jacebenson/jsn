@@ -85,7 +85,7 @@ test('update-many refuses a bad batch, a bad entry, a missing record or a batch 
   const f = fixture(3);
   const [a, b] = f.batch();
   for (const [args, failure] of [
-    [[], /Supply exactly one of --data-file, --data or --data-stdin/],
+    [[], /Supply exactly one of --data, --data-file or --data-stdin/],
     [['--data', '{"sys_id":"x"}'], /nonempty JSON array/],
     [['--data', '[]'], /nonempty JSON array/],
     [['--data', '[1]'], /Entry 1 is not a JSON object/],

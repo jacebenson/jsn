@@ -79,8 +79,9 @@ Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloa
 # The same fields on every record a query matches
 jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --execute
 
-# Each record its own fields, from one JSON file: preview, then write
-jsn records update-many --table sys_user --data-file moves.json
+# Each record its own fields, from one JSON array: preview, then write
+jsn records update-many --table incident --data '[{"sys_id":"<sys_id>","impact":"3"},{"sys_id":"<sys_id>","impact":"2"}]'
+jsn records update-many --table incident --data '[{"sys_id":"<sys_id>","impact":"3"},{"sys_id":"<sys_id>","impact":"2"}]' --yes
 jsn records update-many --table sys_user --data-file moves.json --yes
 
 # Every record a query matches, such as a list of sys_ids: preview, then delete
@@ -90,7 +91,7 @@ jsn records delete-many --table cmn_department --query "sys_idIN<sys_id>,<sys_id
 
 Without `--execute`, `bulk` previews the matching count and changes without writing. `--execute` asks first; with no terminal, add `--force` once the write is approved.
 
-`update-many` reads a JSON array with one object per record: its `sys_id` and the fields to set on it, such as `[{"sys_id":"<sys_id>","department":"<sys_id>"}]`. Without `--yes` it shows each record's current and new values and writes nothing. Before the first write it refuses the whole batch if any record is not on the table, or if any record's fields or customization scope would be refused by `records update`. It then updates each record through the Table API and reads every one back; a failed write, an empty reply or a field that did not persist exits nonzero. `--limit` (default 200) caps the batch.
+`update-many` takes a JSON array with one object per record, its `sys_id` and the fields to set on it, inline with `--data` or from a file with `--data-file`. Without `--yes` it shows each record's current and new values and writes nothing. Before the first write it refuses the whole batch if any record is not on the table, or if any record's fields or customization scope would be refused by `records update`. It then updates each record through the Table API and reads every one back; a failed write, an empty reply or a field that did not persist exits nonzero. `--limit` (default 200) caps the batch.
 
 `delete-many` previews the count and a sample; `--yes` with `--expect-count` deletes, then checks that nothing matching is left. `records delete` removes one record, and refuses a comma list of sys_ids with the `delete-many` preview for them.
 
