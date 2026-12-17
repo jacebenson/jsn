@@ -750,8 +750,11 @@ single_score report. Without `--yes` it previews the record and how many rows
 the filter matches now, and writes nothing. It checks the title is unused, and
 the table, `--group-by` and `--field` columns, filter, roles, groups and users,
 before the first write. A new report is visible to you only; `--visible-to
-everyone` (with optional `--roles`) or `--groups` and `--users` share it. Every
-row is read back, and a write that does not read back exits 1.
+everyone` (with optional `--roles`) or `--groups` and `--users` share it.
+`--groups` and `--users` share it with only those groups and users, so they take
+no `--visible-to`; given both, the command is refused and the refusal prints the
+same command without `--visible-to`. Every row is read back, and a write that
+does not read back exits 1.
 
 `update <report>` changes a report in place with the same flags, except
 `--table`, and writes only the fields that change; the preview lists each
