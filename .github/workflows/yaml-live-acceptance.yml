@@ -1,4 +1,4 @@
-name: "Live YAML Acceptance: Protected PDI"
+name: "Live YAML Acceptance: Protected vendor-2"
 
 on:
   workflow_call:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Exact full 40-character candidate commit SHA to test on the protected PDI
+        description: Exact full 40-character candidate commit SHA to test on the protected vendor-2
         required: true
         type: string
 
@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: yaml-live-acceptance-pdi
+  group: yaml-live-acceptance-vendor-2
   cancel-in-progress: false
 
 jobs:
@@ -52,12 +52,12 @@ jobs:
         run: node .github/scripts/acceptance/yaml-live-guard.mjs "$CANDIDATE_SHA"
 
   live-yaml:
-    name: Run full YAML suite on protected PDI
+    name: Run full YAML suite on protected vendor-2
     needs: validate
     if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    environment: pdi
+    environment: vendor-2
     outputs:
       artifact_dir: ${{ steps.live.outputs.artifact_dir }}
     steps:
@@ -81,14 +81,14 @@ jobs:
             exit 1
           fi
 
-      - name: Reverify protected PDI environment reviewers
+      - name: Reverify protected vendor-2 environment reviewers
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          protected=$(gh api repos/jacebenson/jsn/environments/pdi --jq 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)')
+          protected=$(gh api repos/jacebenson/jsn/environments/vendor-2 --jq 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)')
           if [ "$protected" != true ]; then
-            echo '::error::YAML live acceptance requires a protected pdi environment with required reviewers'
+            echo '::error::YAML live acceptance requires a protected vendor-2 environment with required reviewers'
             exit 1
           fi
 

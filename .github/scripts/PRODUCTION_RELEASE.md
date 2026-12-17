@@ -21,7 +21,7 @@ bump, creates its tag, pushes both `HEAD:main` and the tag, then dispatches
 `publish-prod.yml --ref main` with that tag. Manual retries use the same main
 workflow ref and existing version tag. Development publishing is unchanged.
 
-`release-prod.yml` first runs the protected `pdi` YAML live-acceptance gate
+`release-prod.yml` first runs the protected `vendor-2` YAML live-acceptance gate
 (`yaml-live-acceptance.yml`) for its exact candidate `github.sha`; the release
 job declares `needs: live-acceptance`, with no `continue-on-error`, so a failed,
 missing, skipped or unapproved gate blocks version bump, tag push, npm publish
