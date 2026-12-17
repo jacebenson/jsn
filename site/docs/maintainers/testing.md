@@ -63,10 +63,10 @@ covered there no longer carry parallel unit suites.
 
 | Measure | Before | After |
 | --- | ---: | ---: |
-| `cli/test/**/*.test.js` files | 319 | 152 |
-| Registered tests (`npm test`) | 3,674 | 2,110 |
-| `cli/test/**/*.test.js` bytes | 4,204,369 | 2,360,717 |
-| All `cli/test/**` bytes | 4,750,608 | 2,471,113 |
+| `cli/test/**/*.test.js` files | 319 | 153 |
+| Registered tests (`npm test`) | 3,674 | 2,117 |
+| `cli/test/**/*.test.js` bytes | 4,204,369 | 2,377,996 |
+| All `cli/test/**` bytes | 4,750,608 | 2,488,392 |
 | Full `npm test` wall time (local sample) | 62.6s | 42.6s |
 
 **Retained contract categories:** zero-write/read-only/preview/confirmation and
@@ -77,7 +77,7 @@ auth, credentials, redaction and transport/security boundaries (`auth-*`,
 `credential-*`, `basic-*`, `abort-not-acl`, `restmessage-logs`, `connections`,
 `errors`, `mcp`, `extensions`, `impersonation`, `elevation`, `browser-launch`);
 malformed/untrusted provider responses and no-false-success readbacks
-(`access-*`, `codesearch`, `scan`, `store`, `plugins`, `records-metadata-*`,
+(`access-*`, `codesearch`, `scan`, `store`, `plugins`, `instance-inventory`, `records-metadata-*`,
 `write-back*`, `html-reply`, `generic-write-validation`, `decision-table-evaluate`);
 XML/update-set/data-loss protections (`app-build-*`, `app-convert`, `app-pull`,
 `app-project`, `app-schema`, `app-deploy`, `app-uninstall`, `tables-create-role`, `repository-layout`,
@@ -93,7 +93,7 @@ genuine bug regressions and provider/session concurrency/recovery contracts
 because deleting them would drop distinct safety, recovery or provider-response
 coverage; they are candidates only for a later bounded in-file pass.
 
-**Deleted inventory (167 test files + 29 orphaned helpers/fixtures):**
+**Deleted inventory (166 test files + 29 orphaned helpers/fixtures):**
 
 ```text
 agent-docs.test.js
@@ -177,7 +177,6 @@ import-runs.test.js
 import-show-by-name.test.js
 incident-priority.test.js
 includes-create-guidance.test.js
-instance-inventory.test.js
 intent-flags-help.test.js
 knowledge.test.js
 lazy-families.test.js
