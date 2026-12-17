@@ -47,7 +47,7 @@ function fixture(size = 2) {
     } };
 }
 
-test('update-many previews each record\'s current and new values from one file and writes nothing', async t => {
+test('update-many previews from one file and refuses bad input before any write', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-update-many-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'batch file.json');
@@ -63,14 +63,14 @@ test('update-many previews each record\'s current and new values from one file a
     assert.match(f.ok.opts.summary, /^Dry run: 3 record\(s\) in sys_user would be updated; nothing was written/);
   }
   // The preview needed the intent flags on a customization table, so its rerun carries them.
-  const f = fixture(2);
+  const preview = fixture(2);
   const commands = [];
   recordsCmd(fn => fn).builder({ command(c) { commands.push(c); return this; } });
   const data = JSON.stringify([{ sys_id: id(0), title: 'Clerk' }, { sys_id: id(1), title: '2026-12-17 10:00:00' }]);
-  await commands.find(c => c.command === 'update-many').handler({ table: 'sys_user', data, limit: 200, expectScope: 'global', expectUpdateSet: 'Lane 5' }, f.app);
-  assert.match(f.ok.data.rerun, / --expect-scope global --expect-update-set 'Lane 5' --yes$/);
+  await commands.find(c => c.command === 'update-many').handler({ table: 'sys_user', data, limit: 200, expectScope: 'global', expectUpdateSet: 'Lane 5' }, preview.app);
+  assert.match(preview.ok.data.rerun, / --expect-scope global --expect-update-set 'Lane 5' --yes$/);
   // A date-time in any entry, not only the first value of its field, gets the zone warning.
-  assert.match(f.ok.opts.meta.warnings[0], /^Date-times \(title\) are written exactly as given/);
+  assert.match(preview.ok.opts.meta.warnings[0], /^Date-times \(title\) are written exactly as given/);
   // A dictionary the caller cannot read is asked for once for the whole batch, not once per entry.
   const denied = fixture(150);
   const list = denied.app.sdk.list;
@@ -80,9 +80,6 @@ test('update-many previews each record\'s current and new values from one file a
   assert.deepEqual([dictionary, denied.ok.data.count], [1, 150]);
   assert.equal(isMutationCommand({ _: ['records', 'update-many'] }), true);
   assert.equal(operationOf({ _: ['records', 'update-many'] }), 'update');
-});
-
-test('update-many refuses a bad batch, a bad entry, a missing record or a batch over --limit before any write', async () => {
   const f = fixture(3);
   const [a, b] = f.batch();
   for (const [args, failure] of [
@@ -107,8 +104,8 @@ test('update-many refuses a bad batch, a bad entry, a missing record or a batch 
   const { failures } = await f.run('--data', JSON.stringify([a, { sys_id: id(9), department: 'x' }]), '--yes');
   assert.match(failures[0], /1 of the 2 records are not in sys_user, or cannot be read: 0+9\. Nothing was updated/);
   // An instance that drops the sys_idIN filter returns other records: refused, never matched up.
-  const list = f.app.sdk.list;
-  f.app.sdk.list = async (table, params, opts) => table === 'sys_user' ? f.rows : list(table, params, opts);
+  const baseList = f.app.sdk.list;
+  f.app.sdk.list = async (table, params, opts) => table === 'sys_user' ? f.rows : baseList(table, params, opts);
   assert.match((await f.run('--data', JSON.stringify([b]), '--yes')).failures[0], /returned a record that was not asked for \(0{32}\)/);
   assert.deepEqual(f.writes, []);
 });
