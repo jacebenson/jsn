@@ -37,38 +37,61 @@ function fakeApp({ user = { user_name: 'fixture', time_zone: '' }, property, dat
   return { calls, out: () => out, app: { sdk, requireInstance() {}, getEffectiveInstance: () => 'https://fixture.service-now.com', ok: (data, meta) => { out = { data, meta }; } } };
 }
 
-test('real CLI reads the instance clock and the session time zone with GET requests and no script', async () => {
+// A loopback instance on INSTANCE_NOW's clock; `route` answers the data requests, and the real CLI runs against it.
+async function cliFixture(t, route, { readOnly = true } = {}) {
   const calls = [];
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
-    calls.push({ method: req.method, pathname: url.pathname, query: url.searchParams.get('sysparm_query'), fields: url.searchParams.get('sysparm_fields') });
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push({ method: req.method, pathname: url.pathname, query: url.searchParams.get('sysparm_query'), fields: url.searchParams.get('sysparm_fields'), body });
     res.sendDate = false;
     res.setHeader('Date', INSTANCE_NOW.toUTCString());
-    res.setHeader('Content-Type', 'application/json');
     if (url.pathname === '/angular.do') return res.end('{}');
-    if (url.pathname === '/api/now/table/sys_user') return res.end(JSON.stringify({ result: [{ user_name: 'fixture', time_zone: 'Australia/Melbourne' }] }));
-    res.statusCode = 404;
-    res.end(JSON.stringify({ error: { message: 'not found' } }));
+    const [status = 404, type = 'application/json', reply = '{"error":{"message":"not found"}}'] = route(url, req.method, body) || [];
+    res.writeHead(status, { 'Content-Type': type });
+    res.end(reply);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-platform-time-'));
-  try {
-    fs.mkdirSync(path.join(dir, 'servicenow'));
-    fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', read_only: true } } }));
-    const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
-    const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
-    const { stdout } = await promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, 'platform', 'time', '--json'], { env, cwd: dir, timeout: 20000 });
-    const { data } = JSON.parse(stdout);
-    assert.deepEqual({ ...data, context: undefined }, { utc: '2026-11-29 03:00:00', time_zone: 'Australia/Melbourne', time_zone_source: 'user', local: '2026-11-29 14:00:00', utc_offset: '+11:00', user: 'fixture', context: undefined });
-    assert.equal(data.context.clock, 'instance');
-    const reads = calls.filter(call => call.pathname.startsWith('/api/'));
-    assert.deepEqual(reads, [{ method: 'GET', pathname: '/api/now/table/sys_user', query: 'user_name=javascript:gs.getUserName()', fields: 'user_name,time_zone' }], 'one read, no property read when the user names a zone, no script');
-  } finally {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-instance-time-'));
+  t.after(async () => {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
-  }
+  });
+  fs.mkdirSync(path.join(dir, 'servicenow'));
+  fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({ default_profile: 'fixture', profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic', read_only: readOnly } } }));
+  const env = loopbackFixtureEnv({ HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'), SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1' });
+  const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+  const run = async args => JSON.parse((await promisify(execFile)(process.execPath, [...loopbackCredentialArgs, cli, ...args, '--json'], { env, cwd: dir, timeout: 20000 })).stdout);
+  return { calls, run };
+}
+
+test('real CLI reads the instance clock and the session time zone with GET requests and no script', async t => {
+  const f = await cliFixture(t, url => url.pathname === '/api/now/table/sys_user' && [200, 'application/json', JSON.stringify({ result: [{ user_name: 'fixture', time_zone: 'Australia/Melbourne' }] })]);
+  const { data } = await f.run(['platform', 'time']);
+  assert.deepEqual({ ...data, context: undefined }, { utc: '2026-11-29 03:00:00', time_zone: 'Australia/Melbourne', time_zone_source: 'user', local: '2026-11-29 14:00:00', utc_offset: '+11:00', user: 'fixture', context: undefined });
+  assert.equal(data.context.clock, 'instance');
+  const reads = f.calls.filter(call => call.pathname !== '/angular.do').map(({ body, ...call }) => call);
+  assert.deepEqual(reads, [{ method: 'GET', pathname: '/api/now/table/sys_user', query: 'user_name=javascript:gs.getUserName()', fields: 'user_name,time_zone' }], 'one read, no property read when the user names a zone, no script');
+});
+
+test('real CLI sends a sandbox expression bare under a scope, and says the platform returns no value from it', async t => {
+  const SCOPE = 'a'.repeat(32);
+  // As the platform answers: KittyScript takes one expression, so a statement before it is a syntax error; a sandbox run prints nothing.
+  const f = await cliFixture(t, (url, method, body) => {
+    if (url.pathname !== '/sys.scripts.do') return null;
+    if (method === 'GET') return [200, 'text/html', '<input name="sysparm_ck" type="hidden" value="ck">'];
+    const script = new URLSearchParams(body).get('script');
+    const printed = /;/.test(script) ? `KittyScript validation failed for null.null.script with error: Syntax error: Expected end of expression but found '$scopeSysId' at position 4` : '';
+    return [200, 'text/html', `<a href="sys_script_execution_history.do?sys_id=${'b'.repeat(32)}">history</a><PRE>${printed}<BR></PRE>`];
+  }, { readOnly: false });
+  const { data } = await f.run(['eval', '--sandbox', '--scope', SCOPE, '--script', 'gs.nowNoTZ()']);
+  const [posted] = f.calls.filter(call => call.method === 'POST' && call.pathname === '/sys.scripts.do').map(call => new URLSearchParams(call.body));
+  assert.deepEqual([posted.get('script'), posted.get('sandbox'), posted.get('sys_scope')], ['gs.nowNoTZ()', 'on', SCOPE]);
+  assert.equal(data.output, '');
+  assert.deepEqual(data.warnings, ['The sandbox returned nothing: the platform discards an expression\'s value there and refuses gs.print. For the instance\'s time, run jsn platform time.']);
 });
 
 test('a user with no time zone falls back to the system zone, then the platform default, and says which', async () => {

@@ -62,7 +62,9 @@ Reads the instance's current time from the Date header of a Table API response
 and prints it in UTC, as raw date-times are stored, and in your time zone, as
 reads print them. Your zone is your user record's, else `glide.sys.default.tz`,
 else the platform default America/Los_Angeles, and the output says which. No
-script runs, so a read-only profile can use it.
+script runs, so a read-only profile can use it. `jsn eval --sandbox` cannot
+read it: the platform prints nothing from a sandbox run and refuses `gs.print`
+there.
 
 ## Why a user holds a role
 
