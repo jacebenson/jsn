@@ -6,7 +6,9 @@ import { assertSafeExactMatch, canUsePicker, getStringField, quoteShellArg } fro
 import { confirm } from './prompts.js';
 import { AppError, CodeConfirmationRequired, errUsage, errUsageHint, unknownTableHint } from './errors.js';
 import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
-import { requestSessionPicker, refreshSharedSession } from './context.js';
+import { readEffectiveUpdateSet, requestSessionPicker, refreshSharedSession, setCurrentApplication, setCurrentUpdateSet } from './context.js';
+
+const raw = (row, key) => row?.[key]?.value ?? row?.[key];
 
 export function needsMutationContext(argv) {
   if (!isMutationCommand(argv)) return false;
@@ -123,7 +125,6 @@ async function guardNamedUpdateSet(app, argv, expected, interactive, ask) {
   }));
   if (!rows.length) throw errUsage(`Update set not found: ${name}`);
   if (rows.length > 1) throw errUsage(`Multiple update sets named "${name}". Select the intended set with "jsn updatesets set", then run "jsn ${argv._.join(' ')}" without a name.`);
-  const raw = (row, key) => row?.[key]?.value ?? row?.[key];
   const target = { sys_id: raw(rows[0], 'sys_id'), name: getStringField(rows[0], 'name'), state: getStringField(rows[0], 'state'), application_id: raw(rows[0], 'application') };
   if (!target.sys_id || !target.application_id) throw fail(`Update set "${name}" came back without its sys_id or application, so it is unreadable.`);
   const scope = sentScope && await sentScope;
@@ -149,44 +150,21 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
   const sentTransactionScope = transactionScope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', transactionScope));
   const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
-  const sentPickers = ['application', 'updateset'].map(picker => sendRead(() => requestSessionPicker(app.sdk, picker)));
-  let context;
-  try { context = await readWriteContext(app.sdk); }
+  const sent = { sentScope, sentTransactionScope, sentSet };
+  let context, selected;
+  try { context = await verifySelection(app, sent); }
   catch (error) {
-    // A structured failure already explains which selection is missing and
-    // which command fixes it. Prefixing it with "Cannot verify capture
-    // context" buried that remediation and replaced it with the generic
-    // --expect-* hint, which cannot create a selection.
-    if (error?.hint) throw error;
-    throw contextFailure(`Cannot verify capture context: ${error.message}`);
+    // Only a readable selection that is not the named pair is replaced; an unreadable one refuses as before.
+    if (!error.selectionDiffers || !expected.scope || !expected.update_set) throw error;
+    selected = await selectNamedPair(app, error.context, sent);
+    context = await verifySelection(app, sent);
   }
-  // SN_USERNAME/SN_PASSWORD sign in as their own user even when the profile names another.
-  const signedIn = app.session?.username && app.auth.signInUsername();
-  if (signedIn && context.user.user_name !== signedIn) throw contextFailure('Current user differs from the user the selected credentials sign in as.');
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
-  const [problem] = selectionProblems(context);
-  if (problem) fail(problem);
-  if (sentScope) {
-    const scope = await sentScope;
-    if ((scope.sys_id?.value ?? scope.sys_id) !== context.application_id) fail('Intended scope does not match fresh selected scope.');
-  }
-  if (sentTransactionScope) {
-    const scope = await sentTransactionScope;
-    if ((scope.sys_id?.value ?? scope.sys_id) !== context.application_id) fail('Command transaction scope differs from verified intended scope.');
-  }
-  if (sentSet) {
-    const set = await sentSet;
-    if ((set.sys_id?.value ?? set.sys_id) !== context.update_set.sys_id) fail('Intended update set does not match fresh selected update set.');
-  }
-  // Never align/switch a session implicitly. Persisted and effective selections
-  // are independent evidence; both must agree before customization can proceed.
-  const [scopeResponse, setResponse] = await Promise.all(sentPickers);
-  if (scopeResponse?.result?.current !== context.application_id || setResponse?.result?.current?.sysId !== context.update_set.sys_id) fail('Effective session context is unknown or differs from the selected preferences. No context was switched.');
   context.verified = true;
   if (caps.mutationContext === 'table') context.table = caps.table || argv.table;
   context.source = 'fresh_preferences_and_session';
   context.expected = expected;
-  context.diagnostics = [];
+  context.diagnostics = selected ? [selected] : [];
   context.approval_required = needsApproval(context);
   context.approved = false;
   if (interactive && (!expected.scope || !expected.update_set) && !context.approval_required) {
@@ -204,4 +182,64 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   }
   if (interactive) process.stderr.write(`Mutation context: scope ${context.scope}; update set ${context.update_set.name} (${context.update_set.sys_id}); user ${context.user.user_name}.\n`);
   return context;
+}
+
+/**
+ * Fresh preferences and both session pickers must agree with each other and
+ * with the intent. A readable selection that differs is marked selectionDiffers,
+ * the one failure selecting the named pair can fix.
+ */
+async function verifySelection(app, { sentScope, sentTransactionScope, sentSet }) {
+  const sentPickers = ['application', 'updateset'].map(picker => sendRead(() => requestSessionPicker(app.sdk, picker)));
+  let context;
+  try { context = await readWriteContext(app.sdk); }
+  catch (error) {
+    // A structured failure already explains which selection is missing and
+    // which command fixes it. Prefixing it with "Cannot verify capture
+    // context" buried that remediation and replaced it with the generic
+    // --expect-* hint, which cannot create a selection.
+    if (error?.hint) throw error;
+    throw contextFailure(`Cannot verify capture context: ${error.message}`);
+  }
+  // SN_USERNAME/SN_PASSWORD sign in as their own user even when the profile names another.
+  const signedIn = app.session?.username && app.auth.signInUsername();
+  if (signedIn && context.user.user_name !== signedIn) throw contextFailure('Current user differs from the user the selected credentials sign in as.');
+  const fail = (message, selectionDiffers = false) => { const error = contextFailure(message); error.context = context; if (selectionDiffers) error.selectionDiffers = true; throw error; };
+  const [problem] = selectionProblems(context);
+  if (problem) fail(problem, true);
+  if (sentScope && raw(await sentScope, 'sys_id') !== context.application_id) fail('Intended scope does not match fresh selected scope.', true);
+  if (sentTransactionScope && raw(await sentTransactionScope, 'sys_id') !== context.application_id) fail('Command transaction scope differs from verified intended scope.');
+  if (sentSet && raw(await sentSet, 'sys_id') !== context.update_set.sys_id) fail('Intended update set does not match fresh selected update set.', true);
+  // Persisted and effective selections are independent evidence; both must agree before customization can proceed.
+  const [application, set] = (await Promise.all(sentPickers)).map(response => response?.result?.current);
+  if (application !== context.application_id || set?.sysId !== context.update_set.sys_id) {
+    fail('Effective session context is unknown or differs from the selected preferences. No context was switched.', Boolean(application && set?.sysId));
+  }
+  return context;
+}
+
+/**
+ * Select the pair --expect-scope and --expect-update-set name, the way
+ * updatesets set does: scope first, since selecting it can reset the capture
+ * set, then the set unless the scope brought it back. Whatever would refuse
+ * the write once the pair is selected refuses it here, before anything is
+ * switched. The pair stays selected: the next write naming it needs no switch.
+ */
+async function selectNamedPair(app, current, { sentScope, sentTransactionScope, sentSet }) {
+  const [scope, set] = await Promise.all([sentScope, sentSet]);
+  const pair = { scope: raw(scope, 'scope'), scopeId: raw(scope, 'sys_id'), name: raw(set, 'name'), setId: raw(set, 'sys_id'), state: raw(set, 'state') };
+  if (raw(set, 'application') !== pair.scopeId) throw contextFailure(`Intended scope ${pair.scope} and update set "${pair.name}" belong to different applications, so neither was selected.`);
+  if (!['in progress', 'in_progress'].includes(String(pair.state).toLowerCase())) throw contextFailure(`Intended update set "${pair.name}" is ${pair.state || 'in an unknown state'}, not in progress, so it cannot capture this write and was not selected.`);
+  if (needsApproval({ scope: pair.scope, update_set: { name: pair.name } })) throw contextFailure('Intended Global + Default needs approval for each write, so it is never selected for one. Select it with jsn updatesets set, then rerun with --force once the write is approved.');
+  if (sentTransactionScope && raw(await sentTransactionScope, 'sys_id') !== pair.scopeId) throw contextFailure('Command transaction scope differs from verified intended scope.');
+  try {
+    await setCurrentApplication(app.sdk, current.user.sys_id, pair.scopeId);
+    if ((await readEffectiveUpdateSet(app.sdk)).sys_id !== pair.setId) await setCurrentUpdateSet(app.sdk, current.user.sys_id, pair.setId);
+  } catch (error) {
+    throw contextFailure(`Could not select scope ${pair.scope} and update set "${pair.name}" for this write: ${error.message}`, 'Nothing was written. Check the selection with jsn updatesets current, select the pair with jsn updatesets set, then retry.');
+  }
+  const switchBack = `jsn updatesets set ${current.update_set.sys_id}`;
+  const message = `Selected scope ${pair.scope} and update set "${pair.name}" for this write, as --expect-scope and --expect-update-set name them. They stay selected; "${current.update_set.name}" was selected before (${switchBack} selects it again).`;
+  (app.output?.errorWriter ?? process.stderr).write(`${message}\n`);
+  return { code: 'selection_switched', severity: 'info', message, previous_update_set: { name: current.update_set.name, sys_id: current.update_set.sys_id }, switch_back: switchBack };
 }

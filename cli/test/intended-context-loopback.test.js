@@ -26,7 +26,7 @@ test('real CLI verifies intended customization context and never writes on refus
     if (url.pathname === '/angular.do') return send({});
     if (url.pathname.startsWith('/api/now/stats/')) return send({ stats: { count: '1' } });
     if (url.pathname.endsWith('/concoursepicker/application')) return send({ current: mode === 'session' ? other : scope });
-    if (url.pathname.endsWith('/concoursepicker/updateset')) return send({ current: { sysId: set } });
+    if (url.pathname.endsWith('/concoursepicker/updateset')) return send(mode === 'unreadable-picker' ? {} : { current: { sysId: set } });
     const [table, id] = url.pathname.split('/').slice(4);
     const query = url.searchParams.get('sysparm_query') || '';
     if (table === 'sys_user') return send([{ sys_id: other, user_name: 'fixture-user', name: 'Fixture' }]);
@@ -75,11 +75,11 @@ test('real CLI verifies intended customization context and never writes on refus
   }
   const write = ['records', 'create', '--table', 'sys_script', '--data', '{"active":"false"}', '--json'];
   const intent = ['--expect-scope', 'x_fixture', '--expect-update-set', 'Feature'];
-  function noWrites() { assert.deepEqual(requests.filter(r => !['GET', 'HEAD'].includes(r.method) && r.path !== '/angular.do'), []); }
+  function noWrites(pickers = false) { assert.deepEqual(requests.filter(r => !['GET', 'HEAD'].includes(r.method) && r.path !== '/angular.do' && !(pickers && r.path.includes('/concoursepicker/'))), []); }
   for (const [label, args, fixtureMode] of [
     ['missing', ['--force'], 'valid'], ['scope mismatch', ['--expect-scope', 'wrong', '--expect-update-set', 'Feature', '--force'], 'valid'],
     ['set mismatch', ['--expect-scope', 'x_fixture', '--expect-update-set', 'wrong'], 'valid'],
-    ...['unknown', 'complete', 'incomplete', 'scope-mismatch', 'session', 'ambiguous'].map(m => [m, intent, m]),
+    ...['unknown', 'complete', 'incomplete', 'scope-mismatch', 'session', 'unreadable-picker', 'ambiguous'].map(m => [m, intent, m]),
     ['domain refusal', [...intent, '--expect-domain', 'Customer'], 'valid'],
     ['quiet refusal', [...intent, '--expect-domain', 'Customer', '--quiet'], 'valid'],
   ]) {
@@ -87,7 +87,11 @@ test('real CLI verifies intended customization context and never writes on refus
     const result = await run([...write, ...args]);
     assert.notEqual(result.code, 0, `${label}: ${result.stdout} ${result.stderr}`);
     assert.ok(result.stdout, `${label}: ${result.stderr}`);
-    assert.equal(JSON.parse(result.stdout).ok, false, label); noWrites();
+    assert.equal(JSON.parse(result.stdout).ok, false, label);
+    // A readable selection other than the named pair is switched to the pair first; these pickers never take it, so nothing is written.
+    const switched = ['set mismatch', 'session'].includes(label);
+    if (switched) assert.match(JSON.parse(result.stdout).error, /^Could not select scope x_fixture and update set "Feature" for this write/, label);
+    noWrites(switched);
   }
   mode = 'foreign';
   for (const args of [

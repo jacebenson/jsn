@@ -12,8 +12,8 @@
  */
 export const MUTATION_CONTEXT_HELP = [
   'Customization writes require an intended scope and update set.',
-  'In a non-interactive run, pass --expect-scope and --expect-update-set naming that selection;',
-  'select them first with jsn scopes set and jsn updatesets set.',
+  'In a non-interactive run, pass --expect-scope and --expect-update-set naming them;',
+  'when another scope or update set is selected, the write selects them first and leaves them selected.',
   '--force never overrides missing or mismatched intent.',
 ].join('\n');
 

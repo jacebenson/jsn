@@ -2,6 +2,7 @@ import { it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import * as helpers from '../src/helpers.js';
 import { declareCapabilities } from '../src/capabilities.js';
+import { createYamlWorkflowMock, IDS } from './helpers/yaml-workflow-mock.js';
 mock.module('../src/helpers.js', { namedExports: { ...helpers, canUsePicker: app => !!app.interactive } });
 const { guardMutationContext, needsMutationContext } = await import('../src/mutation-context.js');
 declareCapabilities('fixture', { mutationSubcommands: ['create', 'delete'] });
@@ -73,7 +74,7 @@ it('a declared read-only flag exempts the invocation from capture context', () =
 });
 // The missing-intent refusal names the selection a retry would have to match, from one bounded read, and never adopts it.
 const SELECTION_QUERY = "sys_id=javascript:gs.getPreference('sys_update_set')";
-const GENERIC_HINT = 'Supply --expect-scope and --expect-update-set from the task. Select context explicitly with scopes set / updatesets set, then retry. --force never overrides missing or mismatched intent.';
+const GENERIC_HINT = 'Supply --expect-scope and --expect-update-set from the task; when another scope or update set is selected, the write selects the named pair first and leaves it selected. --force never overrides missing or mismatched intent.';
 function selectionFixture(reply) {
   const calls = [];
   const record = (method, args) => { calls.push({ method, args }); };
@@ -115,4 +116,39 @@ it('when the selection cannot be read the refusal stays as before', async () => 
     await assert.rejects(guardMutationContext(app, missingIntent), { code: 'usage_error', message: 'Noninteractive customization writes require intended scope and update set.', hint: GENERIC_HINT });
     assert.deepEqual(calls.map(call => call.method), ['listStrict']);
   }
+});
+// A write that names a readable in-progress pair other than the current selection selects it first, says so and leaves it selected;
+// a pair that would be refused once selected is refused before anything is switched.
+it('a write naming another in-progress scope and update set selects them, writes once and keeps them selected; an unfit pair switches nothing', async t => {
+  const appId = 'd'.repeat(32), laneId = 'c'.repeat(32), meta = '7'.repeat(32);
+  const mock = await createYamlWorkflowMock(t, { tables: {
+    sys_db_object: [{ sys_id: '6'.repeat(32), name: 'sys_script', super_class: meta }, { sys_id: meta, name: 'sys_metadata', super_class: '' }],
+    sys_scope: [{ sys_id: appId, scope: 'x_snb_app', name: 'Snb App' }],
+    sys_update_set: [{ sys_id: laneId, name: 'snbench lane 2', state: 'in progress', application: appId },
+      { sys_id: '9'.repeat(32), name: 'Old lane', state: 'complete', application: appId },
+      { sys_id: '8'.repeat(32), name: 'Default', state: 'in progress', application: 'global' }],
+  } });
+  const lane = ['--expect-scope', appId, '--expect-update-set', 'snbench lane 2'];
+  const write = (intent, command = ['records', 'create', '--table', 'sys_script', '--data', '{"name":"fixture"}']) => mock.run([...command, ...intent]);
+  for (const [intent, error, command] of [
+    [['--expect-scope', 'global', '--expect-update-set', 'snbench lane 2'], /belong to different applications/],
+    [['--expect-scope', appId, '--expect-update-set', 'Old lane'], /not in progress/],
+    [['--expect-scope', 'global', '--expect-update-set', 'Default', '--force'], /Global \+ Default/],
+    [lane, /transaction scope differs/, ['flows', 'create', '--data', '{}', '--scope', 'global']],
+  ]) {
+    const refused = await write(intent, command);
+    assert.notEqual(refused.exit, 0, refused.stdout); assert.match(refused.envelope.error, error);
+    assert.deepEqual(mock.writes(), [], refused.stdout);
+  }
+  const created = await write(lane);
+  assert.equal(created.exit, 0, created.stdout + created.stderr);
+  assert.deepEqual(mock.writes().map(req => `${req.method} ${req.pathname}`), ['PUT /api/now/ui/concoursepicker/application', 'PUT /api/now/ui/concoursepicker/updateset', 'POST /api/now/table/sys_script']);
+  const { mutation } = created.envelope.context;
+  assert.deepEqual([mutation.application_id, mutation.update_set.sys_id], [appId, laneId]);
+  assert.deepEqual(mutation.diagnostics.map(item => [item.code, item.switch_back]), [['selection_switched', `jsn updatesets set ${IDS.updateSet}`]]);
+  assert.match(created.stderr, /Selected scope x_snb_app and update set "snbench lane 2" for this write/);
+  const again = await write(lane);
+  assert.equal(again.exit, 0, again.stdout + again.stderr);
+  assert.deepEqual(mock.writes().slice(3).map(req => `${req.method} ${req.pathname}`), ['POST /api/now/table/sys_script']);
+  assert.deepEqual(again.envelope.context.mutation.diagnostics, []);
 });
