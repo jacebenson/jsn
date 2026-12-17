@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { yargs } from '../src/cli-adapter.js';
 import { recordsCmd } from '../src/commands/records.js';
+import { quoteShellArg } from '../src/helpers.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { operationOf } from '../src/capabilities.js';
 import { queryMetadataFixture } from './support/query-metadata-fixture.js';
@@ -49,7 +50,7 @@ function fixture(size = 2) {
 test('update-many previews each record\'s current and new values from one file and writes nothing', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-update-many-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = path.join(dir, 'batch.json');
+  const file = path.join(dir, 'batch file.json');
   for (const args of [[], ['--yes', '--dry-run']]) {
     const f = fixture(3);
     fs.writeFileSync(file, JSON.stringify(f.batch()));
@@ -58,7 +59,7 @@ test('update-many previews each record\'s current and new values from one file a
     assert.deepEqual(f.writes, []);
     assert.equal(f.ok.data.dry_run, true);
     assert.deepEqual(f.ok.data.records[1], { sys_id: id(1), current: { department: 'old' }, set: { department: 'dept1' } });
-    assert.equal(f.ok.data.rerun, `jsn records update-many --table sys_user --data-file ${file} --yes`);
+    assert.equal(f.ok.data.rerun, `jsn records update-many --table sys_user --data-file ${quoteShellArg(file)} --yes`);
     assert.match(f.ok.opts.summary, /^Dry run: 3 record\(s\) in sys_user would be updated; nothing was written/);
   }
   // The preview needed the intent flags on a customization table, so its rerun carries them.
