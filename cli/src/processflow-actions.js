@@ -135,6 +135,17 @@ function variableIntent(variable) {
 function equalIntent(expected, actual) {
   return JSON.stringify(semantic(expected)) === JSON.stringify(semantic(actual));
 }
+// Process Flow may read a persisted reference back as {"display": "...", "value": "<sys_id>"}.
+// Accept only that exact two-key wrapper and only when it names the authored sys_id.
+function wrappedReferenceValue(intent, persisted) {
+  if (intent.type !== 'reference' || typeof intent.value !== 'string' || typeof persisted.value !== 'string') return false;
+  if (!persisted.value.startsWith('{')) return false;
+  let wrapper;
+  try { wrapper = JSON.parse(persisted.value); } catch { return false; }
+  if (!object(wrapper) || Object.keys(wrapper).length !== 2) return false;
+  if (!Object.hasOwn(wrapper, 'display') || !Object.hasOwn(wrapper, 'value')) return false;
+  return typeof wrapper.display === 'string' && wrapper.value === intent.value;
+}
 function lifecycleDefault(variable, found) {
   const normalized = { ...variable };
   if (!variable.scriptActive && variable.script === null && equalIntent(found.script, {})) normalized.script = {};
@@ -162,7 +173,9 @@ function lifecycleDefault(variable, found) {
     children: (variable.children || []).map(child => ({ name: child.name, value: null, scriptActive: false, script: null, scriptAsJsonString: null, children: null, parameter: child })) };
   const statusIntent = node => {
     if (!object(node)) return node;
-    return Object.fromEntries(Object.entries(node).filter(([key]) => !['id', 'displayValue', 'displayField'].includes(key)).map(([key, value]) => [key,
+    // Readback populates `complexObjectAsJson: null` alongside the status object;
+    // a non-null value is still meaningful and must remain a mismatch.
+    return Object.fromEntries(Object.entries(node).filter(([key, value]) => !['id', 'displayValue', 'displayField'].includes(key) && !(key === 'complexObjectAsJson' && value === null)).map(([key, value]) => [key,
       key === 'parameter' && value ? variableIntent(value) : key === 'children' && Array.isArray(value) ? value.map(statusIntent) : value]));
   };
   if (equalIntent(statusIntent(emptyObject), statusIntent(found.complexObjectValue))) normalized.complexObjectValue = found.complexObjectValue;
@@ -176,6 +189,7 @@ function variables(expected, actual, path, mismatches, inherited = new Set()) {
     const intent = variableIntent(inherited.has(variable.name) ? lifecycleDefault(variable, found) : variable);
     const persisted = variableIntent(found);
     for (const field of [...VARIABLE_FIELDS, 'attributes']) {
+      if (field === 'value' && wrappedReferenceValue(intent, persisted)) continue;
       if (!equalIntent(intent[field], persisted[field])) mismatches.push(`${path}.${variable.name}.${field}`);
     }
   }
