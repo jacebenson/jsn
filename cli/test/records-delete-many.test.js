@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { yargs } from '../src/cli-adapter.js';
 import { recordsCmd } from '../src/commands/records.js';
 import { isMutationCommand } from '../src/mutations.js';
 
@@ -112,6 +113,32 @@ test('delete-many is registered as a mutation and CLI help exposes noninteractiv
   });
   assert.equal(result.status, 0, result.stderr);
   for (const flag of ['--query', '--expect-count', '--yes', '--dry-run', '--limit', '--preview-cascade', '--keep-job']) assert.ok(result.stdout.includes(flag));
+});
+
+test('records delete given several sys_ids names the delete-many preview, and its help names delete-many', async () => {
+  const [a, b] = ['a'.repeat(32), 'b'.repeat(32)];
+  const preview = `Delete them in one call, which previews them first: jsn records delete-many --table cmn_department --query sys_idIN${a},${b}`;
+  for (const [args, failure, hint] of [
+    [[a, b], /2 sys_ids were given\. Nothing was deleted/, preview],
+    [['--sys-id', `${a},${b}`], /2 sys_ids were given/, preview],
+    [['Finance', 'Team'], /^Unexpected argument: Team\. .*Quote a value that has spaces: "Finance Team"/, ''],
+  ]) {
+    const calls = [];
+    const errors = [];
+    const app = { sdk: { list: async () => { calls.push('list'); return []; }, delete: async () => calls.push('delete') }, ok() {} };
+    await yargs(['records', 'delete', ...args, '--table', 'cmn_department', '--force']).strictOptions()
+      .command(recordsCmd(handler => argv => handler(argv, app))).fail(message => errors.push({ message })).parse().catch(error => errors.push(error));
+    assert.equal(errors.length, 1, args.join(' '));
+    assert.match(errors[0].message, failure);
+    assert.equal(errors[0].hint, hint);
+    assert.deepEqual(calls, []);
+  }
+  const commands = [];
+  recordsCmd(fn => fn).builder({ command(c) { commands.push(c); return this; } });
+  let epilogue = '';
+  const y = new Proxy({}, { get: (_, name) => name === 'epilogue' ? (text => { epilogue = text; return y; }) : () => y });
+  commands.find(c => c.command === 'delete [record]').builder(y);
+  assert.match(epilogue, /To delete several, run jsn records delete-many --table <table> --query "sys_idIN<sys_id>,<sys_id>"/);
 });
 
 function cascade(size = 2, { broker = true, counts = [['incident', size], ['task_sla', 3], ['task_time_worked', 5]], messages = ['lag'], output, jobDelete } = {}) {

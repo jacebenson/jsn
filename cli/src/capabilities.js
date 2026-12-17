@@ -185,7 +185,7 @@ export function _resetCapabilities() {
 const OPERATION_VERBS = new Map([
   ['create', 'create'], ['add', 'create'], ['upload', 'create'], ['clone', 'create'],
   ['copy', 'create'], ['install', 'create'], ['import', 'create'], ['order', 'create'],
-  ['update', 'update'], ['edit', 'update'], ['set', 'update'], ['publish', 'update'],
+  ['update', 'update'], ['update-many', 'update'], ['edit', 'update'], ['set', 'update'], ['publish', 'update'],
   ['complete', 'update'], ['commit', 'update'], ['preview', 'update'],
   ['parent', 'update'], ['ignore', 'update'], ['reopen', 'update'], ['process', 'update'],
   ['approve', 'update'], ['reject', 'update'], ['submit', 'update'], ['start', 'update'],
