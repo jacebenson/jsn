@@ -360,6 +360,18 @@ function rawReferenceId(value) {
   return String(value);
 }
 
+/**
+ * Raw application identity for comparing membership, never the display name.
+ * Global's id is the literal string `global`; every other scope is a sys_id.
+ * A display-only object has no readable identity and returns ''.
+ */
+function rawApplicationId(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'object') return String(value.value ?? value.sys_id ?? '').trim();
+  return '';
+}
+
 function referenceName(value) {
   if (!value) return '';
   if (typeof value === 'object') return String(value.display_value || value.name || value.value || value.sys_id || '');
@@ -693,7 +705,8 @@ export async function formatUpdateSetDetail(app, record) {
   const memberQuery = `update_set=${sysID}^ORDERBYDESCsys_updated_on^ORDERBYsys_id`;
   params.set('sysparm_query', memberQuery);
   params.set('sysparm_limit', String(MEMBER_LIMIT));
-  params.set('sysparm_fields', 'name,type');
+  params.set('sysparm_fields', 'sys_id,name,type,application');
+  params.set('sysparm_display_value', 'false');
   // Either member read failing leaves the counts unknown, never zero.
   const memberRead = async read => { try { return await read(); } catch (error) { memberError ??= error; return null; } };
 
@@ -722,13 +735,54 @@ export async function formatUpdateSetDetail(app, record) {
     else {
       byType = Object.fromEntries(counts.map(([type, count]) => [type, Number(count)]));
       riskyCount = counts.reduce((sum, [type, count]) => sum + (RISKY_TYPES.has(type) ? Number(count) : 0), 0);
-      if (total > children.length) warnings.push(`Listed the newest ${children.length} of ${total} updates; the counts cover all ${total}. List the next ${MEMBER_LIMIT}: jsn records list --table sys_update_xml --query "${memberQuery}" --fields name,type --offset ${children.length} --limit ${MEMBER_LIMIT}`);
+      if (total > children.length) warnings.push(`Listed the newest ${children.length} of ${total} updates; the counts cover all ${total}. List the next ${MEMBER_LIMIT}: jsn records list --table sys_update_xml --query "${memberQuery}" --fields sys_id,name,type,application --offset ${children.length} --limit ${MEMBER_LIMIT}`);
     }
   }
   if (memberError) {
     children = []; byType = {}; risky = []; total = null; riskyCount = null;
     warnings.push(`Update set members were not read: ${memberError.message}`);
   }
+
+  // Compare raw application identities: the set's own application vs every
+  // member we could read. Display names are never used, so same-named scopes
+  // with different sys_ids stay distinct and Global stays the literal `global`.
+  const expectedApplicationId = rawApplicationId(full.application);
+  const mismatchedMembers = [];
+  let checkedMembers = 0;
+  let unknownMembers = 0;
+  let applicationStatus;
+  let applicationComplete = false;
+  let applicationReason = '';
+  const pageIncomplete = total !== null && total > updates.length;
+  if (memberError) {
+    applicationStatus = 'unknown';
+    applicationReason = 'update set members were not read';
+  } else if (!expectedApplicationId) {
+    applicationStatus = 'unknown';
+    applicationReason = "the update set's application ID was not readable";
+  } else {
+    for (const u of updates) {
+      const applicationId = rawApplicationId(u.application);
+      if (!applicationId) { unknownMembers += 1; continue; }
+      checkedMembers += 1;
+      if (applicationId !== expectedApplicationId) {
+        mismatchedMembers.push({ sys_id: rawReferenceId(u.sys_id), name: getStringField(u, 'name'), application_id: applicationId });
+      }
+    }
+    applicationComplete = !pageIncomplete && unknownMembers === 0;
+    applicationStatus = mismatchedMembers.length > 0 ? 'mismatch' : (applicationComplete ? 'clean' : 'partial');
+    if (pageIncomplete) warnings.push(`Application check was partial: ${total} members exist but only the newest ${updates.length} were checked; members beyond the listed page were not checked.`);
+    if (unknownMembers > 0) warnings.push(`Application check was partial: ${unknownMembers} member(s) have an unknown application (the application field was not readable).`);
+  }
+  const applicationCheck = {
+    status: applicationStatus,
+    expected_application_id: expectedApplicationId || null,
+    complete: applicationComplete,
+    checked_members: checkedMembers,
+    unknown_members: unknownMembers,
+    mismatched: mismatchedMembers,
+    ...(applicationReason ? { reason: applicationReason } : {}),
+  };
 
   const lines = [];
   lines.push(`Update set: ${name}`);
@@ -757,6 +811,24 @@ export async function formatUpdateSetDetail(app, record) {
   }
   for (const c of children) {
     lines.push(`    ${c.name}`);
+  }
+  const applicationIdLabel = value => (value === 'global' ? 'global (Global)' : value);
+  if (applicationCheck.status === 'clean') {
+    lines.push(`  Application check: ${checkedMembers === 0 ? 'no members to check' : `all ${checkedMembers} members in application ${applicationIdLabel(expectedApplicationId)}`}`);
+  } else if (applicationCheck.status === 'mismatch') {
+    lines.push(`  ⚠️ Application check: ${mismatchedMembers.length} of ${updates.length} members are in another application (set is ${applicationIdLabel(expectedApplicationId)})`);
+    for (const m of mismatchedMembers.slice(0, 10)) {
+      lines.push(`    ⚠️ ${m.sys_id || '?'} ${m.name || '(name not read)'} application ${applicationIdLabel(m.application_id)}`);
+    }
+    if (mismatchedMembers.length > 10) lines.push(`    … and ${mismatchedMembers.length - 10} more`);
+    if (!applicationCheck.complete) lines.push('    Incomplete: not every member had a readable application or was checked.');
+  } else if (applicationCheck.status === 'partial') {
+    const parts = [];
+    if (unknownMembers > 0) parts.push(`${unknownMembers} member(s) have an unknown application (application field was not readable)`);
+    if (total !== null && total > updates.length) parts.push(`checked ${updates.length} of ${total} members; members beyond the listed page were not checked`);
+    lines.push(`  ⚠️ Application check: incomplete — ${parts.join('; ')}`);
+  } else {
+    lines.push(`  Application check: unknown — ${applicationReason}`);
   }
   lines.push(`  Link:      ${link}`);
 
@@ -825,6 +897,7 @@ export async function formatUpdateSetDetail(app, record) {
     by_type: byType,
     risky_count: riskyCount,
     risky,
+    application_check: applicationCheck,
     ...(warnings.length ? { warnings } : {}),
     link,
     _formatted: lines.join('\n'),
@@ -889,7 +962,7 @@ export function updateSetsCmd(wrap) {
         .command({
           command: 'show <name>',
           aliases: ['get', 'review'],
-          describe: 'Show an update set (members, type counts, risky items)',
+          describe: 'Show an update set (members, type counts, risky items, application mismatch check)',
           handler: wrap(async (argv, app) => {
             const record = await resolveUpdateSetByName(app, argv.name, DETAIL_FIELDS);
             const detail = await formatUpdateSetDetail(app, record);
