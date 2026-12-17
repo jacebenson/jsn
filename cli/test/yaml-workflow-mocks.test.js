@@ -1060,13 +1060,13 @@ test('coverage inventory: live YAML scenarios match the testing coverage map and
     .sort();
   const liveSet = new Set(liveScenarios);
 
-  const testingDoc = fs.readFileSync(path.join(REPO, 'site/docs/maintainers/testing.md'), 'utf8');
+  const testingDoc = fs.readFileSync(path.join(REPO, 'site/docs/maintainers/testing.md'), 'utf8').replace(/\r\n/g, '\n');
   const section = testingDoc.split('### Scenario-to-test coverage map\n')[1]?.split('\n## ')[0] ?? '';
   const rows = [...section.matchAll(/^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`/gm)]
     .map(([, scenario, testTitle]) => ({ scenario, testTitle }));
   const mapped = new Map(rows.map(row => [row.scenario, row.testTitle]));
 
-  const testSource = fs.readFileSync(path.join(REPO, 'cli/test/yaml-workflow-mocks.test.js'), 'utf8');
+  const testSource = fs.readFileSync(path.join(REPO, 'cli/test/yaml-workflow-mocks.test.js'), 'utf8').replace(/\r\n/g, '\n');
   const mockCases = [...testSource.matchAll(/^test\('([^']+)', async t =>/gm)]
     .map(match => match[1])
     .filter(title => title.includes(' scenario: '));
