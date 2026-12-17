@@ -101,7 +101,7 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
 `sha`, a full 40-character lowercase commit SHA.
 
 - **When it runs:** there is no automatic PR or main-push trigger, because
-  ordinary PR CI receives no PDI secrets. A same-repository PR author/operator
+  ordinary PR CI receives no protected instance secrets. A same-repository PR author/operator
   manually dispatches the workflow from canonical `main` with the PR head SHA as
   `sha` after the PR exists. Maintainers may also dispatch it manually for a
   main SHA. The production release workflow calls it via `workflow_call` for its
@@ -114,12 +114,12 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   PRs cannot access the protected environment or its secrets automatically.
   Fork contributors need a maintainer to mirror the commit on a same-repository
   branch/PR before live evidence can be produced.
-- **Protected environment:** the execution job uses the `pdi` environment with
+- **Protected environment:** the execution job uses the `vendor-2` environment with
   required reviewers. Before any credentials are injected the workflow rechecks
-  through the GitHub API that `pdi` still has `required_reviewers` with at least
-  one reviewer. The reviewer confirms the target is the disposable PDI. Secrets
+  through the GitHub API that `vendor-2` still has `required_reviewers` with at least
+  one reviewer. The reviewer confirms the target is the disposable vendor-2 target. Secrets
   are never available to PRs from forks or to the unprivileged validation job.
-- **Configuration:** no new secrets are introduced. The `pdi` environment uses
+- **Configuration:** no new secrets are introduced. The `vendor-2` environment uses
   `JSN_VERIFY_ENABLED=true`, `JSN_INSTANCE_URL`, optional
   `JSN_OAUTH_CLIENT_ID` as variables, and `JSN_OAUTH_TOKEN` (legacy fallback)
   plus `JSN_OAUTH_REFRESH_TOKEN` as secrets — the same names and protected OAuth
@@ -138,7 +138,7 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   `--expect-sha`; any mismatch or dirty state fails the run and is visibly marked
   invalid in `aggregate.json`/`aggregate.md`.
 - **Artifacts and gate:** the script runs the full unattended `run-all.mjs`
-  against the canonical PDI with `--require-admin`, evaluates the aggregate with
+  against the canonical vendor-2 target with `--require-admin`, evaluates the aggregate with
   `gate.mjs`, writes sanitized `aggregate.md`, `aggregate.json`, `gate.json` and
   scrubbed per-scenario `report-*.json` files, appends the sanitized summary to
   the workflow step summary, and exits nonzero on any refusal, failure, invalid

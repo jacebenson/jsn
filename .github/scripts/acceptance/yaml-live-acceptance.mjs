@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the complete unattended YAML suite against the canonical protected PDI
+// Runs the complete unattended YAML suite against the canonical protected vendor-2
 // using the same in-memory OAuth refresh and isolated profile seeding patterns
 // as the existing acceptance lane. Secrets and instance origin are never logged
 // or uploaded; only scrubbed aggregate/report artifacts leave the runner.

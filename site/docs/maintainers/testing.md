@@ -1011,9 +1011,9 @@ Live runs and publication remain explicit post-merge operator verification.
 
 ### YAML live acceptance gate (#1144 Slice 1)
 
-`.github/workflows/yaml-live-acceptance.yml` is the reusable protected-PDI YAML
+`.github/workflows/yaml-live-acceptance.yml` is the reusable protected-vendor-2 YAML
 gate (`workflow_call` plus `workflow_dispatch`, exact full `sha` input, canonical
-`jacebenson/jsn` `refs/heads/main` guard, protected `pdi` environment with
+`jacebenson/jsn` `refs/heads/main` guard, protected `vendor-2` environment with
 required reviewers). It has no automatic PR or main-push trigger: same-repository
 PRs are dispatched manually from `main` with the PR head SHA, and fork PR heads
 are refused by the canonical-branch reachability guard and cannot access the

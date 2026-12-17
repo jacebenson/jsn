@@ -311,7 +311,7 @@ test('reusable live workflow, release gate and PR template encode the required c
   assert.equal(workflow.on.workflow_dispatch.inputs.sha.type, 'string');
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(workflow.jobs.validate.if, "github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'");
-  assert.equal(workflow.jobs['live-yaml'].environment, 'pdi');
+  assert.equal(workflow.jobs['live-yaml'].environment, 'vendor-2');
   assert.equal(workflow.jobs['live-yaml']['continue-on-error'], undefined);
   assert.equal(workflow.jobs['live-yaml'].needs, 'validate');
   assert.match(workflow.jobs['live-yaml'].steps.find(step => step.name === 'Verify exact clean candidate checkout').run, /git status --porcelain/);
