@@ -837,7 +837,7 @@ export function updateSetsCmd(wrap) {
     ...deferredFamilyDefinition('updatesets'),
     builder: (yargs) => {
       return yargs
-        .epilogue(DATA_RECORDS_NOTE)
+        .epilogue(`${DATA_RECORDS_NOTE}\n\nA noninteractive import, retrieve, preview or commit needs --yes once your user approves the target; a terminal asks instead. Without --expect-count and --yes, move only previews.`)
         .command({
           command: 'diff',
           describe: 'Read-only captured-set comparison: jsn updatesets diff --source dev --target test [--from 2w|2026-10-01]. Not deployment readiness; bounded count-verified reads (20 x 200 rows/query).',
@@ -973,6 +973,7 @@ export function updateSetsCmd(wrap) {
           command: 'import <file>',
           describe: 'Load XML as a retrieved update set; never preview, commit, or select it automatically',
           builder: y => y
+            .usage('Usage: jsn updatesets import <file> --yes [options]')
             .positional('file', { type: 'string', describe: 'Update set XML export' })
             .option('dry-run', { type: 'boolean', describe: 'Inspect locally without any instance requests' })
             .option('yes', { type: 'boolean', describe: 'Confirm loading the displayed XML into the selected target' })
@@ -1020,6 +1021,7 @@ export function updateSetsCmd(wrap) {
           command: 'preview <name>',
           describe: 'Run the platform preview for a loaded retrieved update set and report its problems',
           builder: y => y
+            .usage('Usage: jsn updatesets preview <name> --yes [options]')
             .positional('name', { type: 'string', describe: 'Retrieved update set name or sys_id' })
             .option('yes', { type: 'boolean', describe: 'Confirm starting the preview on the selected target' })
             .option('timeout', { type: 'number', describe: 'Seconds to wait for the preview tracker (default 600)' }),
@@ -1111,6 +1113,7 @@ export function updateSetsCmd(wrap) {
           command: 'retrieve <set>',
           describe: 'Retrieve a completed update set from a configured remote instance (loads it; does not preview or commit)',
           builder: y => y
+            .usage('Usage: jsn updatesets retrieve <set> --source <source> --yes [options]')
             .positional('set', { type: 'string', describe: 'Source instance sys_update_set sys_id (32 hex characters)' })
             .option('source', { type: 'string', demandOption: true, describe: 'Configured source name or sys_update_set_source sys_id (see: jsn updatesets sources)' })
             .option('yes', { type: 'boolean', describe: 'Confirm loading the retrieved set onto the selected target' })
@@ -1172,6 +1175,7 @@ export function updateSetsCmd(wrap) {
           command: 'commit <name..>',
           describe: 'Commit a previewed retrieved update set once its preview problems are resolved; --ordered commits several in the given order through commitMultiple',
           builder: y => y
+            .usage('Usage: jsn updatesets commit <name..> --yes [options]')
             .positional('name', { type: 'string', array: true, describe: 'Retrieved update set name or sys_id; several with --ordered' })
             .option('ordered', { type: 'boolean', describe: 'Commit every set in the given order with one CICD commitMultiple request' })
             .option('yes', { type: 'boolean', describe: 'Confirm applying the update set(s) to the selected target' })
@@ -1240,6 +1244,7 @@ export function updateSetsCmd(wrap) {
           command: 'move',
           describe: 'Move customer updates to another in-progress update set in the same application; preview by default',
           builder: y => y
+            .usage('Usage: jsn updatesets move --from <set> --to <set> [--expect-count <n> --yes] [options]')
             .option('from', { type: 'string', demandOption: true, describe: 'Source update set name or sys_id' })
             .option('to', { type: 'string', describe: 'Target update set name or sys_id (in progress, same application)' })
             .option('to-default', { type: 'boolean', default: false, describe: "Target the Default update set of the source set's application (instead of --to)" })
@@ -1513,8 +1518,10 @@ export function updateSetsCmd(wrap) {
           command: 'complete [name]',
           describe: 'Complete a named or current update set with completion notes',
           builder: (y) => y
+            .usage('Usage: jsn updatesets complete [name] --notes <text> [--force] [options]')
             .positional('name', { type: 'string', describe: 'Unique update set name, defaults to the current set' })
-            .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; opens an editor when omitted interactively' }),
+            .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; required in a noninteractive run (a terminal opens an editor without it)' })
+            .epilogue('When the set already has a Description (updatesets create always gives it one), the notes go below it, and a noninteractive run confirms that with --force once your user approves.\nExample: jsn updatesets complete "My set" --notes "Added the rate check" --expect-scope global --expect-update-set "My set" --force'),
           handler: wrap(async (argv, app) => {
             const current = await resolveCompletionTarget(app, argv.name);
             // The capture-context guard verified a named set by sys_id; complete only that set.
