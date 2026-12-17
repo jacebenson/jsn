@@ -209,7 +209,7 @@ test('#561 wrong --expect-scope and --expect-update-set refuse verified Global w
   f.state.pickerApplication = GLOBAL;
   const wrongScope = await f.run([...WRITE, '--expect-scope', 'x_fixture', '--expect-update-set', 'Global Feature Set']);
   assert.notEqual(wrongScope.code, 0, wrongScope.stdout + wrongScope.stderr);
-  assert.match(JSON.parse(wrongScope.stdout).error, /Intended scope does not match fresh selected scope/);
+  assert.match(JSON.parse(wrongScope.stdout).error, /Intended scope x_fixture and update set "Global Feature Set" belong to different applications/);
   assert.deepEqual(f.writes(), []);
   const wrongSet = await f.run([...WRITE, '--expect-scope', GLOBAL, '--expect-update-set', 'Missing Set']);
   assert.notEqual(wrongSet.code, 0, wrongSet.stdout + wrongSet.stderr);

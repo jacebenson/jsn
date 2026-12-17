@@ -94,7 +94,7 @@ export function customizationsCmd(wrap, ui = {}) {
         handler: wrap(async (argv, app) => {
           app.requireInstance();
           // Each revert is a global background script; the platform captured those in the selected Global update set, and no other selection was proven.
-          if (app.mutationContext?.verified && app.mutationContext.application_id !== 'global') throw contextFailure('customizations revert runs each revert as a global background script, captured in the selected update set, so it needs Global selected; nothing was read or reverted.', 'Select Global and the update set to hold the reverts (jsn scopes set global, jsn updatesets set "<set>"), then rerun with --expect-scope global --expect-update-set "<set>".');
+          if (app.mutationContext?.verified && app.mutationContext.application_id !== 'global') throw contextFailure('customizations revert runs each revert as a global background script, captured in the selected update set, so it needs Global selected; nothing was read or reverted.', 'Rerun with --expect-scope global --expect-update-set "<set>", naming the update set to hold the reverts; the write selects them.');
           const { previewAppRevert, applyAppRevert, formatAppRevertPreview, formatAppRevert } = await import('../customizations-revert.js');
           const preview = await previewAppRevert(app.sdk, { scope: argv.scope, after: argv.after, instance: app.getEffectiveInstance() });
           const shown = { ...preview, _formatted: formatAppRevertPreview(preview) };

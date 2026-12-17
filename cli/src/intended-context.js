@@ -4,7 +4,7 @@ import { errUsageHint } from './errors.js';
 import { levenshtein } from './query-parse.js';
 import { readEffectiveApplication, readEffectiveUpdateSet, refreshSharedSession } from './context.js';
 
-export const CONTEXT_HINT = 'Supply --expect-scope and --expect-update-set from the task. Select context explicitly with scopes set / updatesets set, then retry. --force never overrides missing or mismatched intent.';
+export const CONTEXT_HINT = 'Supply --expect-scope and --expect-update-set from the task; when another scope or update set is selected, the write selects the named pair first and leaves it selected. --force never overrides missing or mismatched intent.';
 const GLOBAL_APPLICATION = 'global';
 const CONTEXT_READ_ATTEMPTS = 3;
 const CONTEXT_READ_DELAY_MS = 100;
