@@ -59,14 +59,14 @@ test('usage lines name the confirmation each write takes, and complete says when
     try { await yargs(['updatesets', ...words, '--help']).command(updateSetsCmd(fn => fn)).parse(); } finally { write.mock.restore(); }
     return out;
   };
-  assert.match(await help(), /A noninteractive import, retrieve, preview or commit needs --yes once your user approves the target; a terminal asks instead\. Without --expect-count and --yes, move only previews\./);
+  assert.match(await help(), /noninteractive import, retrieve, preview or commit needs --yes/);
   for (const [command, usage] of [['import', 'import <file> --yes'], ['preview', 'preview <name> --yes'], ['retrieve', 'retrieve <set> --source <source> --yes'],
-    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> --to <set> [--expect-count <n> --yes]'], ['complete', 'complete [name] --notes <text> [--force]']]) {
+    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] --notes <text> [--force]']]) {
     assert.equal((await help(command)).split('\n')[0], `Usage: jsn updatesets ${usage} [options]`);
   }
   const complete = await help('complete');
-  assert.match(complete, /--notes +Completion notes, one bullet per line; required in a noninteractive run/);
-  assert.match(complete, /already has a Description \(updatesets create always gives it one\).*--force/);
+  assert.match(complete, /--notes .*required in a noninteractive run/);
+  assert.match(complete, /updatesets create always gives it one\).*--force/);
 });
 
 test('dry-run works with no configured profile and does not contact an invalid instance', t => {

@@ -1011,7 +1011,7 @@ export function updateSetsCmd(wrap) {
             app.ok({ ...summary, ...result, committed: false }, {
               summary: summaryText,
               breadcrumbs: [
-                { action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(result.sys_id)}`, description: 'Preview against this instance before committing' },
+                { action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(result.sys_id)} --yes`, description: 'Preview against this instance before committing' },
                 { action: 'problems', cmd: `jsn updatesets problems ${quoteShellArg(result.sys_id)}`, description: 'Review preview problems' },
               ],
             });
@@ -1167,7 +1167,7 @@ export function updateSetsCmd(wrap) {
               cleanup_retrieved: false,
             }, {
               summary: `Retrieved "${name}" from source "${source.name}" (state: ${state}); ${state === 'previewed' ? 'already previewed, not committed' : 'not previewed or committed'}`,
-              breadcrumbs: [{ action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(sysID)}`, description: 'Preview against this instance before committing' }],
+              breadcrumbs: [{ action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(sysID)} --yes`, description: 'Preview against this instance before committing' }],
             });
           }),
         })
@@ -1244,7 +1244,7 @@ export function updateSetsCmd(wrap) {
           command: 'move',
           describe: 'Move customer updates to another in-progress update set in the same application; preview by default',
           builder: y => y
-            .usage('Usage: jsn updatesets move --from <set> --to <set> [--expect-count <n> --yes] [options]')
+            .usage('Usage: jsn updatesets move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes] [options]')
             .option('from', { type: 'string', demandOption: true, describe: 'Source update set name or sys_id' })
             .option('to', { type: 'string', describe: 'Target update set name or sys_id (in progress, same application)' })
             .option('to-default', { type: 'boolean', default: false, describe: "Target the Default update set of the source set's application (instead of --to)" })
@@ -1506,7 +1506,7 @@ export function updateSetsCmd(wrap) {
                 },
                 {
                   action: 'complete',
-                  cmd: `jsn updatesets complete "${name}"`,
+                  cmd: `jsn updatesets complete "${name}" --notes "<what changed>"`,
                   description: 'Mark as complete when done',
                 },
                 ...(back ? [switchBack(previous)] : []),
@@ -1521,7 +1521,7 @@ export function updateSetsCmd(wrap) {
             .usage('Usage: jsn updatesets complete [name] --notes <text> [--force] [options]')
             .positional('name', { type: 'string', describe: 'Unique update set name, defaults to the current set' })
             .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; required in a noninteractive run (a terminal opens an editor without it)' })
-            .epilogue('When the set already has a Description (updatesets create always gives it one), the notes go below it, and a noninteractive run confirms that with --force once your user approves.\nExample: jsn updatesets complete "My set" --notes "Added the rate check" --expect-scope global --expect-update-set "My set" --force'),
+            .epilogue('When the set already has a Description (updatesets create always gives it one), the notes go below it, and a noninteractive run confirms that with --force once your user approves. For a named set, --expect-scope and --expect-update-set name that set and its application; it need not be current.\nExample: jsn updatesets complete "My set" --notes "Added the rate check" --expect-scope global --expect-update-set "My set" --force'),
           handler: wrap(async (argv, app) => {
             const current = await resolveCompletionTarget(app, argv.name);
             // The capture-context guard verified a named set by sys_id; complete only that set.
@@ -1613,17 +1613,17 @@ export function updateSetsCmd(wrap) {
         console.log('  export <name>  Export an update set to XML (stdout or --out)');
         console.log('  import <file>  Load retrieved XML (--dry-run inspects locally; --yes confirms)');
         console.log('  sources        List configured remote instances (no credentials shown)');
-        console.log('  retrieve <set> Load a completed set from a configured remote instance (--source)');
-        console.log('  preview <set>  Platform preview of a loaded retrieved set; reports problems');
+        console.log('  retrieve <set> Load a completed set from a configured remote instance (--source; --yes confirms)');
+        console.log('  preview <set>  Platform preview of a loaded retrieved set; reports problems (--yes confirms)');
         console.log('  problems <set> List preview problems (read-only; never resolves them)');
-        console.log('  commit <set>   Commit a previewed retrieved set after problems are resolved');
+        console.log('  commit <set>   Commit a previewed retrieved set after problems are resolved (--yes confirms)');
         console.log('  commit --ordered <set> <set>...  Commit several sets in the given order');
         console.log('  reopen <name>  Explicitly return a closed set to in progress');
         console.log('  move           Move customer updates to another set (--from, --to or --to-default)');
         console.log('  current        Show the current scope and update set (read-only)');
         console.log('  set  [name]    Set the current update set (picker when run bare)');
         console.log('  create         Create a new update set (auto-sets as current)');
-        console.log('  complete [name] Complete a named or current set with --notes (editor when omitted)');
+        console.log('  complete [name] Complete a named or current set (--notes; --force when it has a Description)');
         console.log('  ignore         Ignore the current update set');
         console.log('  parent <name>  Set the parent of an update set');
         console.log('\nRun "jsn updatesets <command> --help" for details.');
