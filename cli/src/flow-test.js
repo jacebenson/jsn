@@ -9,6 +9,17 @@ function valueOf(value) {
   return value == null ? '' : String(value);
 }
 
+// The transaction scope must be a raw scope identifier. A reference's display
+// value is only a label and is never accepted as the scope to dispatch.
+function rawScope(value) {
+  if (value && typeof value === 'object') return String(value.value ?? value.sys_id ?? '');
+  return value == null ? '' : String(value);
+}
+
+function savedFlowScope(flow) {
+  return rawScope(flow.sys_scope) || rawScope(flow.scope);
+}
+
 function findArray(value, key) {
   if (!value || typeof value !== 'object') return [];
   if (Array.isArray(value[key])) return value[key];
@@ -166,17 +177,17 @@ export async function testFlow(sdk, instance, identifier, recordOrOptions) {
     sysparm_query: `${isId ? 'sys_id' : 'name'}=${flowIdentifier}`,
     sysparm_limit: '2',
     sysparm_display_value: 'all',
-    sysparm_fields: 'sys_id,name,scope,type',
+    sysparm_fields: 'sys_id,name,sys_scope,scope,type',
   }));
   if (!flowRows.length) throw new Error(`Flow not found: ${identifier}`);
   if (flowRows.length > 1) throw new Error(`Flow identifier is ambiguous: ${identifier}`);
   const flow = flowRows[0];
   const flowId = valueOf(flow.sys_id);
-  const scope = valueOf(flow.scope);
+  const scope = savedFlowScope(flow);
   if (!scope) throw new Error(`Flow ${flowId} has no transaction scope; flow was not dispatched`);
   const response = await sdk.request(`${instance}${FLOW_ENDPOINT}/${encodeURIComponent(flowId)}?sysparm_transaction_scope=${encodeURIComponent(scope)}`, { method: 'GET' });
   const definition = flowData(response);
-  const definitionScope = valueOf(definition.scope);
+  const definitionScope = rawScope(definition.scope);
   if (definitionScope && definitionScope !== scope) throw new Error(`Flow ${flowId} definition scope did not match the saved record; flow was not dispatched`);
 
   const flowType = (valueOf(definition?.type) || valueOf(flow.type)).toLowerCase();
@@ -187,6 +198,7 @@ export async function testFlow(sdk, instance, identifier, recordOrOptions) {
     const subflowInputs = inputs ?? {};
     const body = {
       ...definition,
+      flow: definition,
       outputMap: subflowInputs,
       runOnThread: true,
       tracingEnabled: false,
@@ -232,6 +244,7 @@ export async function testFlow(sdk, instance, identifier, recordOrOptions) {
   if (!records.length) throw new Error(`Record ${recordId} was not found in trigger table ${trigger.table}; flow was not dispatched`);
   const body = {
     ...definition,
+    flow: definition,
     outputMap: { current: recordId, table_name: trigger.table },
     runOnThread: true,
     tracingEnabled: false,
@@ -254,5 +267,16 @@ export async function testFlow(sdk, instance, identifier, recordOrOptions) {
     throw new AppError(CodeAPI, `Flow test dispatch failed for ${flowId}: ${refusal}${contextId ? ` (flow context ${contextId})` : ''}`,
       `jsn did not retry. Check the flow with jsn flows status ${flowId} and its runs with jsn flows executions --record ${recordId}.`);
   }
-  return { flow: { id: flowId, name: valueOf(flow.name) }, trigger: { type: trigger.type, table: trigger.table }, record: recordId, ...outcome };
+  const context = await readExecutionContext(sdk, outcome.context_id);
+  const mergedStatus = context?.classified?.status ?? outcome.status;
+  const mergedSuccess = context?.classified?.success !== undefined ? context.classified.success : outcome.success;
+  return {
+    flow: { id: flowId, name: valueOf(flow.name) },
+    trigger: { type: trigger.type, table: trigger.table },
+    record: recordId,
+    ...(context?.record ? { execution: context.record } : {}),
+    ...outcome,
+    status: mergedStatus,
+    success: mergedSuccess,
+  };
 }

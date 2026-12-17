@@ -1,0 +1,199 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { testFlow } from '../src/flow-test.js';
+import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
+
+const INSTANCE = 'https://fixture.invalid';
+const FLOW = 'a'.repeat(32);
+const RECORD = 'b'.repeat(32);
+const CONTEXT = 'c'.repeat(32);
+const SCOPE = 'd'.repeat(32);
+const OTHER_SCOPE = 'e'.repeat(32);
+
+const definition = {
+  flowId: FLOW,
+  scope: SCOPE,
+  type: 'flow',
+  triggerInstances: [{
+    type: 'record_create_or_update',
+    triggerType: 'Record',
+    inputs: [{ name: 'table', value: { value: 'incident' } }],
+  }],
+  actionInstances: [{ id: 'action-1', type: 'Log' }],
+};
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
+}
+
+async function fixture({ definitionScope = SCOPE, savedFlow = {} } = {}) {
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://fixture.invalid');
+    const rawBody = await readBody(req);
+    let body;
+    try { body = rawBody ? JSON.parse(rawBody) : null; } catch { body = rawBody; }
+    requests.push({ method: req.method, path: url.pathname, query: url.search, body });
+    res.setHeader('Content-Type', 'application/json');
+    const payload = (() => {
+      if (url.pathname === '/angular.do') return { result: {} };
+      if (url.pathname === '/api/now/table/sys_hub_flow') {
+        const fields = (url.searchParams.get('sysparm_fields') || '').split(',').filter(Boolean);
+        const row = { sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', ...savedFlow };
+        // The Table API only returns columns asked for; sys_hub_flow has sys_scope,
+        // not a populated scope column.
+        if (!fields.length || fields.includes('sys_scope')) {
+          row.sys_scope = savedFlow.sys_scope ?? { value: SCOPE, display_value: 'x_fixture_app' };
+        }
+        if (fields.includes('scope')) row.scope = savedFlow.scope ?? '';
+        return { result: [row] };
+      }
+      if (url.pathname === '/api/now/table/incident') return { result: [{ sys_id: RECORD }] };
+      if (url.pathname === `/api/now/table/sys_flow_context/${CONTEXT}`) {
+        return { result: { sys_id: CONTEXT, state: 'Complete', error_message: '', run_time: '1,000', outputs: '{}' } };
+      }
+      if (url.pathname === `/api/now/processflow/flow/${FLOW}`) {
+        return { result: { data: { ...definition, scope: definitionScope } } };
+      }
+      if (url.pathname === `/api/now/processflow/flow/${FLOW}/test`) {
+        return { result: { context_id: CONTEXT, state: 'complete' } };
+      }
+      return undefined;
+    })();
+    if (payload === undefined) {
+      res.statusCode = 404;
+      return res.end(JSON.stringify({ error: { message: `No fixture for ${req.method} ${url.pathname}` } }));
+    }
+    res.end(JSON.stringify(payload));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-flow-test-'));
+  fs.mkdirSync(path.join(dir, 'servicenow'));
+  fs.writeFileSync(path.join(dir, 'servicenow/config.json'), JSON.stringify({
+    default_profile: 'fixture',
+    profiles: { fixture: { instance_url: `http://127.0.0.1:${server.address().port}`, auth_method: 'basic' } },
+  }));
+  const env = loopbackFixtureEnv({
+    HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: path.join(dir, 'data'),
+    SN_USERNAME: 'fixture', SN_PASSWORD: 'fixture-secret', JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1',
+    JSN_NO_HEADER: '1', JSN_NO_PROMPTS: '1',
+  });
+  const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
+  const execute = promisify(execFile);
+  const run = args => execute(process.execPath, [...loopbackCredentialArgs, cli, ...args, '--json'], { env, cwd: dir, timeout: 20000 })
+    .then(result => ({ code: 0, ...result }), error => error);
+  const close = async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  return { requests, run, close };
+}
+
+const posts = requests => requests.filter(request => request.method === 'POST' && request.path !== '/angular.do');
+
+test('flows test reads the saved sys_scope and dispatches the flow definition with the raw scope', async () => {
+  const { requests, run, close } = await fixture();
+  try {
+    const result = await run(['flows', 'test', FLOW, '--record', RECORD, '--force']);
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.ok, true);
+    assert.deepEqual(output.data.flow, { id: FLOW, name: 'Scoped fixture flow' });
+    assert.equal(output.data.status, 'completed');
+    assert.equal(output.data.success, true, JSON.stringify(output));
+    assert.equal(output.data.context_id, CONTEXT);
+    assert.deepEqual(output.data.execution, { sys_id: CONTEXT, state: 'Complete', error_message: null, run_time: '1,000' });
+
+    const flowRead = requests.find(request => request.path === '/api/now/table/sys_hub_flow');
+    assert.ok(flowRead.query.includes('sys_scope'), 'the saved read must request sys_scope');
+    const definitionRead = requests.find(request => request.path === `/api/now/processflow/flow/${FLOW}`);
+    assert.match(definitionRead.query, new RegExp(`sysparm_transaction_scope=${SCOPE}`));
+    const dispatch = posts(requests);
+    assert.equal(dispatch.length, 1);
+    assert.equal(dispatch[0].path, `/api/now/processflow/flow/${FLOW}/test`);
+    assert.match(dispatch[0].query, new RegExp(`sysparm_transaction_scope=${SCOPE}`));
+    assert.deepEqual(dispatch[0].body.flow, definition);
+    assert.deepEqual(dispatch[0].body.outputMap, { current: RECORD, table_name: 'incident' });
+    assert.equal(dispatch[0].body.runOnThread, true);
+    assert.equal(dispatch[0].body.tracingEnabled, false);
+    assert.ok(!JSON.stringify(dispatch[0].body).includes('x_fixture_app'), 'the display label must not be dispatched as the scope');
+  } finally { await close(); }
+});
+
+test('flows test refuses a definition whose scope contradicts the saved sys_scope before dispatch', async () => {
+  const { requests, run, close } = await fixture({ definitionScope: OTHER_SCOPE });
+  try {
+    const result = await run(['flows', 'test', FLOW, '--record', RECORD, '--force']);
+    assert.equal(result.code, 1, result.stdout + result.stderr);
+    assert.match(`${result.stdout}${result.stderr}`, /definition scope did not match the saved record; flow was not dispatched/);
+    assert.equal(posts(requests).length, 0);
+  } finally { await close(); }
+});
+
+test('flows test refuses a missing or unreadable saved scope with zero provider requests', async () => {
+  for (const sys_scope of [{ value: '', display_value: '' }, { display_value: 'Only a label' }, null]) {
+    let requests = 0;
+    const sdk = {
+      async list(table) {
+        if (table === 'sys_hub_flow') return [{ sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', sys_scope }];
+        return [{ sys_id: RECORD }];
+      },
+      async request() { requests += 1; return {}; },
+    };
+    await assert.rejects(testFlow(sdk, INSTANCE, FLOW, RECORD), /has no transaction scope; flow was not dispatched/);
+    assert.equal(requests, 0);
+  }
+});
+
+test('subflow test keeps inputs and output contract while wrapping the saved definition as flow', async () => {
+  const sent = [];
+  const sdk = {
+    async list(table) {
+      if (table === 'sys_hub_flow') return [{ sys_id: FLOW, name: 'Scoped subflow', type: 'subflow', sys_scope: { value: SCOPE, display_value: 'x_fixture_app' } }];
+      if (table === 'sys_flow_context') return [];
+      return [];
+    },
+    async get() { return null; },
+    async request(url, options = {}) {
+      sent.push({ url, options });
+      if (options.method === 'GET') return { result: { data: { ...definition, type: 'subflow', scope: SCOPE } } };
+      return { result: { context_id: CONTEXT, state: 'success', outputs: '{"answer":"kept"}' } };
+    },
+  };
+  const result = await testFlow(sdk, INSTANCE, FLOW, { inputs: { question: 'kept' } });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.success, true);
+  assert.deepEqual(result.inputs, { question: 'kept' });
+  assert.deepEqual(result.outputs, { answer: 'kept' });
+  const dispatch = sent.find(entry => entry.options.method === 'POST');
+  assert.deepEqual(dispatch.options.body && JSON.parse(dispatch.options.body).flow, { ...definition, type: 'subflow', scope: SCOPE });
+  assert.deepEqual(JSON.parse(dispatch.options.body).outputMap, { question: 'kept' });
+});
+
+test('a provider refusal stays a nonzero actionable flow test failure', async () => {
+  const sdk = {
+    async list(table) {
+      if (table === 'sys_hub_flow') return [{ sys_id: FLOW, name: 'Scoped fixture flow', type: 'flow', sys_scope: { value: SCOPE } }];
+      return [{ sys_id: RECORD }];
+    },
+    async request(_url, options = {}) {
+      if (options.method === 'GET') return { result: { data: definition } };
+      return { result: { errorMessage: 'Flow cannot be null', errorCode: '1', context_id: CONTEXT } };
+    },
+  };
+  await assert.rejects(testFlow(sdk, INSTANCE, FLOW, RECORD), error =>
+    error.code === 'api_error' && /Flow test dispatch failed/.test(error.message)
+    && /Flow cannot be null/.test(error.message) && error.message.includes(CONTEXT));
+});
