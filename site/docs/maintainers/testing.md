@@ -15,8 +15,17 @@ transport provides generic in-memory Table API CRUD plus per-scenario routes for
 provider-specific responses (attachments, GraphQL, SLA/IRE scripts, XML export,
 import, safe-edit/delete counts). It is intentionally not a ServiceNow engine:
 it executes no scripts, flows, business rules, transforms or ACLs, and it never
-uses an instance, credentials or network. Tests stay fast (`~0.55s` for the
+uses an instance, credentials or network. Generic table queries only evaluate
+`=`, `!=`, `IN`, `STARTSWITH`, `ISNOTEMPTY` and `ORDERBY`; any other encoded-query
+token fails explicitly instead of matching every row, so unsupported syntax needs
+an explicit scenario route. Tests stay fast (`~0.55s` for the
 whole file locally) and use no real-time polling sleeps.
+
+A lightweight inventory test in the same file compares scenario directories
+containing `scenario.yaml`, this coverage map and the declared mock cases. It
+fails on missing, stale or unmatched mappings; a scenario intentionally covered
+only by live YAML must be added as a live-only exception with a reason in the
+test and documented in the coverage map.
 
 Coverage rule for this layer: new coverage is **not** automatic for every
 behaviour. Add coverage only when it protects a costly failure, a real user

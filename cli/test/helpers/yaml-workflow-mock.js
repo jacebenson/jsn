@@ -54,18 +54,6 @@ function queryMatches(row, query, context) {
   if (!normalized) return true;
   return normalized.split('^NQ').some(leg => leg.split('^').filter(Boolean).every(token => {
     if (/^ORDERBY/i.test(token) || token === 'EQ' || token === 'NQ') return true;
-    const nonEmpty = token.match(/^([A-Za-z0-9_.]+)ISNOTEMPTY$/);
-    if (nonEmpty) {
-      const value = raw(row[nonEmpty[1]]);
-      return value !== undefined && value !== null && String(value) !== '';
-    }
-    const inMatch = token.match(/^([A-Za-z0-9_.]+)IN(.*)$/);
-    if (inMatch) {
-      const value = raw(row[inMatch[1]]);
-      return inMatch[2].split(',').some(item => String(value ?? '') === item || String(row[inMatch[1]] ?? '') === item);
-    }
-    const starts = token.match(/^([A-Za-z0-9_.]+)STARTSWITH(.*)$/);
-    if (starts) return String(raw(row[starts[1]]) ?? '').startsWith(starts[2]);
     const compare = token.match(/^([A-Za-z0-9_.]+)(!=|=)(.*)$/);
     if (compare) {
       const actual = row[compare[1]];
@@ -74,9 +62,25 @@ function queryMatches(row, query, context) {
         .map(value => String(value));
       return compare[2] === '=' ? values.includes(compare[3]) : !values.includes(compare[3]);
     }
-    // Unknown query tokens (for example JavaScript predicates) do not filter
-    // fixture rows; a test that needs that behavior supplies an explicit route.
-    return true;
+    // Word operators are uppercase suffixes after a lowercase field path. Split
+    // there so an unsupported name like fieldCONTAINSx cannot masquerade as IN.
+    const operatorAt = token.search(/[A-Z]/);
+    if (operatorAt > 0) {
+      const field = token.slice(0, operatorAt);
+      const predicate = token.slice(operatorAt);
+      if (predicate === 'ISNOTEMPTY') {
+        const value = raw(row[field]);
+        return value !== undefined && value !== null && String(value) !== '';
+      }
+      const inMatch = predicate.match(/^IN(.*)$/);
+      if (inMatch) {
+        const value = raw(row[field]);
+        return inMatch[1].split(',').some(item => String(value ?? '') === item || String(row[field] ?? '') === item);
+      }
+      const starts = predicate.match(/^STARTSWITH(.*)$/);
+      if (starts) return String(raw(row[field]) ?? '').startsWith(starts[1]);
+    }
+    throw new Error(`Unsupported encoded-query predicate in offline YAML mock: "${token}". Supported predicates are =, !=, IN, STARTSWITH and ISNOTEMPTY; add support or supply an explicit scenario route instead.`);
   }));
 }
 
