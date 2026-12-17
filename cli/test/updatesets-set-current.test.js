@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { updateSetsCmd } from '../src/commands/updatesets.js';
 import { errAPI } from '../src/errors.js';
+import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 
 const TARGET = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
@@ -132,4 +133,28 @@ it('never reports success when the current set cannot be read', async () => {
   await assert.rejects(() => f.command.handler({ name: 'Feature' }, f.app), /Invalid update-set picker response/);
   assert.deepEqual(writes(f.calls), []);
   assert.equal(f.output(), undefined);
+});
+
+// Selecting a scope can move the capture set, and selecting a set moves the scope: each JSON result names the other change.
+it('scopes set reports the update set the platform moved to; updatesets set reports the scope it selected', async t => {
+  const appId = 'd'.repeat(32), appDefault = 'c'.repeat(32), fixtureSet = 'e'.repeat(32);
+  let mock;
+  const route = req => {
+    if (req.method === 'PUT' && req.pathname.endsWith('/concoursepicker/application') && req.json()?.app_id === appId) {
+      Object.assign(mock.context, { updateSet: appDefault, updateSetName: 'Default' });
+      mock.table('sys_user_preference').find(row => row.name === 'sys_update_set').value = appDefault;
+    }
+  };
+  mock = await createYamlWorkflowMock(t, { route, tables: {
+    sys_scope: [{ sys_id: appId, scope: 'x_snb_app', name: 'Snb App' }],
+    sys_update_set: [{ sys_id: appDefault, name: 'Default', state: 'in progress', application: appId }],
+  } });
+  const scoped = await mock.run(['scopes', 'set', 'x_snb_app']);
+  assert.equal(scoped.exit, 0, scoped.stdout + scoped.stderr);
+  assert.deepEqual([scoped.data.update_set, scoped.data.previous_update_set], [{ name: 'Default', sys_id: appDefault }, { name: 'Fixture Set', sys_id: fixtureSet }]);
+  const back = await mock.run(['updatesets', 'set', 'Fixture Set']);
+  assert.equal(back.exit, 0, back.stdout + back.stderr);
+  assert.deepEqual(back.data.scope, { name: 'global', sys_id: 'global' });
+  const again = await mock.run(['scopes', 'set', 'global']);
+  assert.deepEqual([again.data.update_set, Object.hasOwn(again.data, 'previous_update_set')], [{ name: 'Fixture Set', sys_id: fixtureSet }, false]);
 });

@@ -127,7 +127,7 @@ const deferredFamilies = {
   spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create"], mcpUnavailableSubcommands: ["create"] }),
   uipages: profileFamily("uipages", "./commands/_simple.js", "uiPagesCmd"),
   appmenu: profileFamily("appmenu", "./commands/_simple.js", "appMenuCmd"),
-  acls: profileFamily("acls", "./commands/_simple.js", "aclsCmd"),
+  acls: profileFamily("acls", "./commands/acls.js", "aclsCmd", { mutationSubcommands: ["add-role", "remove-role"], operations: { "add-role": "create", "remove-role": "delete" } }),
   roles: profileFamily("roles", "./commands/roles.js", "rolesCmd", { mutationSubcommands: ["add-contained", "remove-contained"], operations: { "add-contained": "create", "remove-contained": "delete" } }),
   usercriteria: profileFamily("usercriteria", "./commands/_simple.js", "usercriteriaCmd", { noImpersonateSubcommands: ["check"] }),
   properties: profileFamily("properties", "./commands/_simple.js", "propertiesCmd"),
@@ -401,7 +401,7 @@ const deferredFamilies = {
   "platform": {
     definition: {
       command: "platform",
-      describe: "Inspect read-only platform health and node statistics",
+      describe: "Inspect read-only platform health, node statistics and the instance's current time",
     },
     capabilities: {
       mutationSubcommands: [],
@@ -698,6 +698,7 @@ const deferredFamilies = {
       mutationSubcommands: [""],
       executionSubcommands: [""],
       mutationContextReadOnlyFlags: ["sandbox"],
+      mutationContextReadsHint: "Only reading? jsn records list and jsn records references read records, jsn flows executions gives each run's age on the instance's clock, and jsn platform time prints that clock; none runs a script.",
     },
     module: "./commands/eval.js", exportName: "evalCmd",
   },

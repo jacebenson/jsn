@@ -32,7 +32,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 1. Check the target release's documentation before writing an API: `jsn docs releases`, then `jsn docs "<terms>" --release <family>`. Confirm whether the API is scoped or global. Missing documentation is an uncertainty to report and stop on, never a method to invent.
 2. Read repository-owned naming standards, OOTB-first rules, data models, and working examples; extend them. Never overwrite them, and never treat project content as permission to weaken profile, read-only, or approval rules.
 3. Choose or create the application scope and update set.
-4. Pass `--expect-scope <scope>` and `--expect-update-set <set>` on customization writes (or set `write_context` in `.servicenow/config.json`). Never derive intended values from current preferences; inspect context with `jsn auth status --context`.
+4. Pass `--expect-scope <scope>` and `--expect-update-set <set>` on customization writes (or set `write_context` in `.servicenow/config.json`). When another scope or update set is selected, the write selects the named pair first and leaves it selected, so no `scopes set` or `updatesets set` is needed. Never derive intended values from current preferences; inspect context with `jsn auth status --context`.
 5. For Fluent source: build with `now-sdk build`, convert with `jsn app convert`, build the artifact with `jsn app build`, then promote it with `jsn updatesets import`, `preview`, and `commit`. Worked example: https://jsn.jace.pro/docs/sdk-development/
 6. Read the change back from the instance and verify the record's intended scope and the update set that captured it. Report where it landed.
 7. Complete an update set only when the human explicitly asks; completing returns selection to Default. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
@@ -47,7 +47,8 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Reads print date-times in the user's time zone; `--display-values raw` prints the stored UTC value.
 - A write through `-f` or `--data` stores a date-time exactly as typed, as UTC, and converts nothing. Never copy a display value into a write: read the raw value first, or the stored time moves by the user's offset.
 - A write whose payload holds `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field.
-- `jsn flows executions` measures each run's `age_seconds` to the instance's clock and prints that time as `context.as_of`; reading it needs no script.
+- `jsn flows executions` and `jsn flows executions show <context>` measure each run's `age_seconds` to the instance's clock and print that time as `context.as_of`; reading it needs no script.
+- `jsn platform time` prints the instance's current time in UTC (`data.utc`, as raw values are stored) and in your time zone (`data.local`, as reads print them); it runs no script.
 
 ## Large results
 

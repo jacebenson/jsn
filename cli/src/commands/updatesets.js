@@ -301,7 +301,7 @@ async function commitOrderedUpdateSets(argv, app, identifiers) {
     const name = getStringField(target, 'name');
     const state = remoteState(target);
     if (state === 'loaded') {
-      throw errUsage(`Retrieved update set "${name}" has not been previewed yet; refusing the ordered commit before any request.\nRun: jsn updatesets preview ${quoteShellArg(sysID)}`);
+      throw errUsage(`Retrieved update set "${name}" has not been previewed yet; refusing the ordered commit before any request.\nRun: jsn updatesets preview ${quoteShellArg(sysID)} --yes`);
     }
     if (state !== 'previewed') {
       throw errUsage(`Cannot commit a retrieved update set in state "${state}"; expected previewed. Refusing the ordered commit before any request.`);
@@ -358,6 +358,18 @@ function rawReferenceId(value) {
   if (!value) return '';
   if (typeof value === 'object') return String(value.value || value.sys_id || '');
   return String(value);
+}
+
+/**
+ * Raw application identity for comparing membership, never the display name.
+ * Global's id is the literal string `global`; every other scope is a sys_id.
+ * A display-only object has no readable identity and returns ''.
+ */
+function rawApplicationId(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'object') return String(value.value ?? value.sys_id ?? '').trim();
+  return '';
 }
 
 function referenceName(value) {
@@ -693,7 +705,8 @@ export async function formatUpdateSetDetail(app, record) {
   const memberQuery = `update_set=${sysID}^ORDERBYDESCsys_updated_on^ORDERBYsys_id`;
   params.set('sysparm_query', memberQuery);
   params.set('sysparm_limit', String(MEMBER_LIMIT));
-  params.set('sysparm_fields', 'name,type');
+  params.set('sysparm_fields', 'sys_id,name,type,application');
+  params.set('sysparm_display_value', 'false');
   // Either member read failing leaves the counts unknown, never zero.
   const memberRead = async read => { try { return await read(); } catch (error) { memberError ??= error; return null; } };
 
@@ -722,13 +735,54 @@ export async function formatUpdateSetDetail(app, record) {
     else {
       byType = Object.fromEntries(counts.map(([type, count]) => [type, Number(count)]));
       riskyCount = counts.reduce((sum, [type, count]) => sum + (RISKY_TYPES.has(type) ? Number(count) : 0), 0);
-      if (total > children.length) warnings.push(`Listed the newest ${children.length} of ${total} updates; the counts cover all ${total}. List the next ${MEMBER_LIMIT}: jsn records list --table sys_update_xml --query "${memberQuery}" --fields name,type --offset ${children.length} --limit ${MEMBER_LIMIT}`);
+      if (total > children.length) warnings.push(`Listed the newest ${children.length} of ${total} updates; the counts cover all ${total}. List the next ${MEMBER_LIMIT}: jsn records list --table sys_update_xml --query "${memberQuery}" --fields sys_id,name,type,application --offset ${children.length} --limit ${MEMBER_LIMIT}`);
     }
   }
   if (memberError) {
     children = []; byType = {}; risky = []; total = null; riskyCount = null;
     warnings.push(`Update set members were not read: ${memberError.message}`);
   }
+
+  // Compare raw application identities: the set's own application vs every
+  // member we could read. Display names are never used, so same-named scopes
+  // with different sys_ids stay distinct and Global stays the literal `global`.
+  const expectedApplicationId = rawApplicationId(full.application);
+  const mismatchedMembers = [];
+  let checkedMembers = 0;
+  let unknownMembers = 0;
+  let applicationStatus;
+  let applicationComplete = false;
+  let applicationReason = '';
+  const pageIncomplete = total !== null && total > updates.length;
+  if (memberError) {
+    applicationStatus = 'unknown';
+    applicationReason = 'update set members were not read';
+  } else if (!expectedApplicationId) {
+    applicationStatus = 'unknown';
+    applicationReason = "the update set's application ID was not readable";
+  } else {
+    for (const u of updates) {
+      const applicationId = rawApplicationId(u.application);
+      if (!applicationId) { unknownMembers += 1; continue; }
+      checkedMembers += 1;
+      if (applicationId !== expectedApplicationId) {
+        mismatchedMembers.push({ sys_id: rawReferenceId(u.sys_id), name: getStringField(u, 'name'), application_id: applicationId });
+      }
+    }
+    applicationComplete = !pageIncomplete && unknownMembers === 0;
+    applicationStatus = mismatchedMembers.length > 0 ? 'mismatch' : (applicationComplete ? 'clean' : 'partial');
+    if (pageIncomplete) warnings.push(`Application check was partial: ${total} members exist but only the newest ${updates.length} were checked; members beyond the listed page were not checked.`);
+    if (unknownMembers > 0) warnings.push(`Application check was partial: ${unknownMembers} member(s) have an unknown application (the application field was not readable).`);
+  }
+  const applicationCheck = {
+    status: applicationStatus,
+    expected_application_id: expectedApplicationId || null,
+    complete: applicationComplete,
+    checked_members: checkedMembers,
+    unknown_members: unknownMembers,
+    mismatched: mismatchedMembers,
+    ...(applicationReason ? { reason: applicationReason } : {}),
+  };
 
   const lines = [];
   lines.push(`Update set: ${name}`);
@@ -757,6 +811,24 @@ export async function formatUpdateSetDetail(app, record) {
   }
   for (const c of children) {
     lines.push(`    ${c.name}`);
+  }
+  const applicationIdLabel = value => (value === 'global' ? 'global (Global)' : value);
+  if (applicationCheck.status === 'clean') {
+    lines.push(`  Application check: ${checkedMembers === 0 ? 'no members to check' : `all ${checkedMembers} members in application ${applicationIdLabel(expectedApplicationId)}`}`);
+  } else if (applicationCheck.status === 'mismatch') {
+    lines.push(`  ⚠️ Application check: ${mismatchedMembers.length} of ${updates.length} members are in another application (set is ${applicationIdLabel(expectedApplicationId)})`);
+    for (const m of mismatchedMembers.slice(0, 10)) {
+      lines.push(`    ⚠️ ${m.sys_id || '?'} ${m.name || '(name not read)'} application ${applicationIdLabel(m.application_id)}`);
+    }
+    if (mismatchedMembers.length > 10) lines.push(`    … and ${mismatchedMembers.length - 10} more`);
+    if (!applicationCheck.complete) lines.push('    Incomplete: not every member had a readable application or was checked.');
+  } else if (applicationCheck.status === 'partial') {
+    const parts = [];
+    if (unknownMembers > 0) parts.push(`${unknownMembers} member(s) have an unknown application (application field was not readable)`);
+    if (total !== null && total > updates.length) parts.push(`checked ${updates.length} of ${total} members; members beyond the listed page were not checked`);
+    lines.push(`  ⚠️ Application check: incomplete — ${parts.join('; ')}`);
+  } else {
+    lines.push(`  Application check: unknown — ${applicationReason}`);
   }
   lines.push(`  Link:      ${link}`);
 
@@ -795,7 +867,7 @@ export async function formatUpdateSetDetail(app, record) {
   if (!isClosed) {
     hints.push({
       action: 'complete',
-      cmd: 'jsn updatesets complete',
+      cmd: 'jsn updatesets complete --notes "<what changed>"',
       description: 'Mark the current update set as complete (set it first with jsn updatesets set)',
     });
     hints.push({
@@ -825,6 +897,7 @@ export async function formatUpdateSetDetail(app, record) {
     by_type: byType,
     risky_count: riskyCount,
     risky,
+    application_check: applicationCheck,
     ...(warnings.length ? { warnings } : {}),
     link,
     _formatted: lines.join('\n'),
@@ -837,7 +910,7 @@ export function updateSetsCmd(wrap) {
     ...deferredFamilyDefinition('updatesets'),
     builder: (yargs) => {
       return yargs
-        .epilogue(DATA_RECORDS_NOTE)
+        .epilogue(`${DATA_RECORDS_NOTE}\n\nA noninteractive import, retrieve, preview or commit needs --yes once your user approves the target; a terminal asks instead. Without --expect-count and --yes, move only previews.`)
         .command({
           command: 'diff',
           describe: 'Read-only captured-set comparison: jsn updatesets diff --source dev --target test [--from 2w|2026-10-01]. Not deployment readiness; bounded count-verified reads (20 x 200 rows/query).',
@@ -889,7 +962,7 @@ export function updateSetsCmd(wrap) {
         .command({
           command: 'show <name>',
           aliases: ['get', 'review'],
-          describe: 'Show an update set (members, type counts, risky items)',
+          describe: 'Show an update set (members, type counts, risky items, application mismatch check)',
           handler: wrap(async (argv, app) => {
             const record = await resolveUpdateSetByName(app, argv.name, DETAIL_FIELDS);
             const detail = await formatUpdateSetDetail(app, record);
@@ -973,6 +1046,7 @@ export function updateSetsCmd(wrap) {
           command: 'import <file>',
           describe: 'Load XML as a retrieved update set; never preview, commit, or select it automatically',
           builder: y => y
+            .usage('Usage: jsn updatesets import <file> --yes [options]')
             .positional('file', { type: 'string', describe: 'Update set XML export' })
             .option('dry-run', { type: 'boolean', describe: 'Inspect locally without any instance requests' })
             .option('yes', { type: 'boolean', describe: 'Confirm loading the displayed XML into the selected target' })
@@ -1010,7 +1084,7 @@ export function updateSetsCmd(wrap) {
             app.ok({ ...summary, ...result, committed: false }, {
               summary: summaryText,
               breadcrumbs: [
-                { action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(result.sys_id)}`, description: 'Preview against this instance before committing' },
+                { action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(result.sys_id)} --yes`, description: 'Preview against this instance before committing' },
                 { action: 'problems', cmd: `jsn updatesets problems ${quoteShellArg(result.sys_id)}`, description: 'Review preview problems' },
               ],
             });
@@ -1020,6 +1094,7 @@ export function updateSetsCmd(wrap) {
           command: 'preview <name>',
           describe: 'Run the platform preview for a loaded retrieved update set and report its problems',
           builder: y => y
+            .usage('Usage: jsn updatesets preview <name> --yes [options]')
             .positional('name', { type: 'string', describe: 'Retrieved update set name or sys_id' })
             .option('yes', { type: 'boolean', describe: 'Confirm starting the preview on the selected target' })
             .option('timeout', { type: 'number', describe: 'Seconds to wait for the preview tracker (default 600)' }),
@@ -1111,6 +1186,7 @@ export function updateSetsCmd(wrap) {
           command: 'retrieve <set>',
           describe: 'Retrieve a completed update set from a configured remote instance (loads it; does not preview or commit)',
           builder: y => y
+            .usage('Usage: jsn updatesets retrieve <set> --source <source> --yes [options]')
             .positional('set', { type: 'string', describe: 'Source instance sys_update_set sys_id (32 hex characters)' })
             .option('source', { type: 'string', demandOption: true, describe: 'Configured source name or sys_update_set_source sys_id (see: jsn updatesets sources)' })
             .option('yes', { type: 'boolean', describe: 'Confirm loading the retrieved set onto the selected target' })
@@ -1164,7 +1240,7 @@ export function updateSetsCmd(wrap) {
               cleanup_retrieved: false,
             }, {
               summary: `Retrieved "${name}" from source "${source.name}" (state: ${state}); ${state === 'previewed' ? 'already previewed, not committed' : 'not previewed or committed'}`,
-              breadcrumbs: [{ action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(sysID)}`, description: 'Preview against this instance before committing' }],
+              breadcrumbs: [{ action: 'preview', cmd: `jsn updatesets preview ${quoteShellArg(sysID)} --yes`, description: 'Preview against this instance before committing' }],
             });
           }),
         })
@@ -1172,6 +1248,7 @@ export function updateSetsCmd(wrap) {
           command: 'commit <name..>',
           describe: 'Commit a previewed retrieved update set once its preview problems are resolved; --ordered commits several in the given order through commitMultiple',
           builder: y => y
+            .usage('Usage: jsn updatesets commit <name..> --yes [options]')
             .positional('name', { type: 'string', array: true, describe: 'Retrieved update set name or sys_id; several with --ordered' })
             .option('ordered', { type: 'boolean', describe: 'Commit every set in the given order with one CICD commitMultiple request' })
             .option('yes', { type: 'boolean', describe: 'Confirm applying the update set(s) to the selected target' })
@@ -1195,7 +1272,7 @@ export function updateSetsCmd(wrap) {
             const name = getStringField(target, 'name');
             const state = remoteState(target);
             if (state === 'loaded') {
-              throw errUsage(`Retrieved update set "${name}" has not been previewed yet.\nRun: jsn updatesets preview ${quoteShellArg(sysID)}`);
+              throw errUsage(`Retrieved update set "${name}" has not been previewed yet.\nRun: jsn updatesets preview ${quoteShellArg(sysID)} --yes`);
             }
             if (state !== 'previewed') {
               throw errUsage(`Cannot commit a retrieved update set in state "${state}"; expected previewed.`);
@@ -1240,6 +1317,7 @@ export function updateSetsCmd(wrap) {
           command: 'move',
           describe: 'Move customer updates to another in-progress update set in the same application; preview by default',
           builder: y => y
+            .usage('Usage: jsn updatesets move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes] [options]')
             .option('from', { type: 'string', demandOption: true, describe: 'Source update set name or sys_id' })
             .option('to', { type: 'string', describe: 'Target update set name or sys_id (in progress, same application)' })
             .option('to-default', { type: 'boolean', default: false, describe: "Target the Default update set of the source set's application (instead of --to)" })
@@ -1388,16 +1466,17 @@ export function updateSetsCmd(wrap) {
             // Scope selection can reset the session's capture set. Select the
             // scope first, then the requested set, and verify both picker writes.
             const scopeSysId = updateSetApp?.value || (typeof updateSetApp === 'string' ? updateSetApp : '');
-            let scopeNote = '';
+            let scopeNote = '', scope;
             if (scopeSysId) {
               await setCurrentApplication(app.sdk, userSysID, scopeSysId);
               const scopeName = updateSetApp?.display_value || updateSetApp;
               scopeNote = ` — scope switched to ${scopeName}`;
+              scope = { name: scopeName, sys_id: scopeSysId };
             }
             // Selecting a scope can bring back this set, and the picker refuses a PUT naming the current set.
             if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
               summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}`,
               breadcrumbs: [switchBack(previous)],
             });
@@ -1501,7 +1580,7 @@ export function updateSetsCmd(wrap) {
                 },
                 {
                   action: 'complete',
-                  cmd: `jsn updatesets complete "${name}"`,
+                  cmd: `jsn updatesets complete "${name}" --notes "<what changed>"`,
                   description: 'Mark as complete when done',
                 },
                 ...(back ? [switchBack(previous)] : []),
@@ -1513,9 +1592,19 @@ export function updateSetsCmd(wrap) {
           command: 'complete [name]',
           describe: 'Complete a named or current update set with completion notes',
           builder: (y) => y
+            .usage('Usage: jsn updatesets complete [name] (--notes <text> | --notes-file <path>) [--force] [options]')
             .positional('name', { type: 'string', describe: 'Unique update set name, defaults to the current set' })
-            .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; opens an editor when omitted interactively' }),
+            .option('notes', { type: 'string', describe: 'Completion notes, one bullet per line; a noninteractive run needs this or --notes-file (a terminal opens an editor without either)' })
+            .option('notes-file', { type: 'string', describe: 'Read the notes from a file, or - for stdin; for several lines, write them there instead of quoting newlines' })
+            .epilogue('When the set already has a Description (updatesets create always gives it one), the notes go below it, and a noninteractive run confirms that with --force once your user approves. For a named set, --expect-scope and --expect-update-set name that set and its application; it need not be current.\nExample: jsn updatesets complete "My set" --notes "Added the rate check" --expect-scope global --expect-update-set "My set" --force'),
           handler: wrap(async (argv, app) => {
+            if (argv.notes !== undefined && argv.notesFile !== undefined) throw errUsage('Give --notes or --notes-file, not both. Nothing was completed.');
+            let notes = argv.notes;
+            if (argv.notesFile !== undefined) {
+              if (argv.notesFile === '-' && process.stdin.isTTY) throw errUsage('--notes-file - reads piped or redirected input; pass a file path instead. Nothing was completed.');
+              try { notes = fs.readFileSync(argv.notesFile === '-' ? 0 : argv.notesFile, 'utf8'); }
+              catch (error) { throw errUsage(`--notes-file: cannot read ${argv.notesFile} (${error.code || error.message}). Nothing was completed.`); }
+            }
             const current = await resolveCompletionTarget(app, argv.name);
             // The capture-context guard verified a named set by sys_id; complete only that set.
             const verified = app.mutationContext?.source === 'named_update_set' && app.mutationContext.update_set.sys_id;
@@ -1531,24 +1620,22 @@ export function updateSetsCmd(wrap) {
               ? record.description.value ?? '' : record.description ?? '');
             const interactive = !argv.json && !argv.get && (!argv.format || argv.format === FormatAuto)
               && app.output?.getFormat() === FormatAuto && canPrompt();
-            let notes = argv.notes;
             let description;
             try {
               if (notes === undefined) {
-                if (!interactive) throw errUsage('Provide nonempty completion notes with --notes in noninteractive mode');
+                if (!interactive) throw errUsage('Provide nonempty completion notes with --notes or --notes-file in noninteractive mode');
                 notes = await editor({ message: `Completion notes for "${current.name}". Write concise bullets, one per line` });
               }
               const bullets = String(notes).split(/\r?\n/)
                 .map(line => line.trim().replace(/^[-*•]\s*/, '').trim()).filter(Boolean)
                 .map(line => `- ${line}`).join('\n');
-              if (!bullets) throw errUsage('Provide nonempty completion notes with --notes');
+              if (!bullets) throw errUsage('Provide nonempty completion notes with --notes or --notes-file');
               description = existing ? `${existing}\n\n${bullets}` : bullets;
               if (existing && !argv.force && getActiveProfile(app.config)?.skip_confirmations !== true) {
                 // Appending keeps the existing text, so the approval is for a state change, not a destructive one.
                 const question = `Append notes and complete "${current.name}"? The existing Description is kept and the notes are added below it.\nExisting Description:\n${existing}\n\nNew notes:\n${bullets}`;
-                if (!interactive) throw errConfirmationRequired(question, buildRerunCommand(argv, {
-                  rerun: ['updatesets', 'complete', ...(argv.name !== undefined ? [argv.name] : []), '--notes', String(notes)],
-                }), { destructive: false });
+                // The rerun repeats the invocation as given: the notes source and the --expect-* flags the context check needs.
+                if (!interactive) throw errConfirmationRequired(question, buildRerunCommand(argv), { destructive: false });
                 if (!await confirm({ message: question, default: false })) return;
               }
             } catch (error) {
@@ -1606,17 +1693,17 @@ export function updateSetsCmd(wrap) {
         console.log('  export <name>  Export an update set to XML (stdout or --out)');
         console.log('  import <file>  Load retrieved XML (--dry-run inspects locally; --yes confirms)');
         console.log('  sources        List configured remote instances (no credentials shown)');
-        console.log('  retrieve <set> Load a completed set from a configured remote instance (--source)');
-        console.log('  preview <set>  Platform preview of a loaded retrieved set; reports problems');
+        console.log('  retrieve <set> Load a completed set from a configured remote instance (--source; --yes confirms)');
+        console.log('  preview <set>  Platform preview of a loaded retrieved set; reports problems (--yes confirms)');
         console.log('  problems <set> List preview problems (read-only; never resolves them)');
-        console.log('  commit <set>   Commit a previewed retrieved set after problems are resolved');
+        console.log('  commit <set>   Commit a previewed retrieved set after problems are resolved (--yes confirms)');
         console.log('  commit --ordered <set> <set>...  Commit several sets in the given order');
         console.log('  reopen <name>  Explicitly return a closed set to in progress');
         console.log('  move           Move customer updates to another set (--from, --to or --to-default)');
         console.log('  current        Show the current scope and update set (read-only)');
         console.log('  set  [name]    Set the current update set (picker when run bare)');
         console.log('  create         Create a new update set (auto-sets as current)');
-        console.log('  complete [name] Complete a named or current set with --notes (editor when omitted)');
+        console.log('  complete [name] Complete a named or current set (--notes or --notes-file; --force when it has a Description)');
         console.log('  ignore         Ignore the current update set');
         console.log('  parent <name>  Set the parent of an update set');
         console.log('\nRun "jsn updatesets <command> --help" for details.');

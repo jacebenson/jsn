@@ -24,14 +24,14 @@ jsn records bulk --table incident --query "active=true^priority=5" -f priority=4
 
 - `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--force`. On a profile with confirmations turned off (`jsn auth modify <profile> --no-confirm-deletes`), none of them, nor `records bulk --execute`, needs `--force`. `store install` and `store update` preview with `--dry-run`.
 - `records update-many` and `records delete-many` preview until you pass `--yes`; `delete-many` also needs `--expect-count`.
-- `updatesets import`, `preview` and `commit` take `--yes`.
+- `updatesets import`, `retrieve`, `preview` and `commit` take `--yes`. `updatesets move` previews until you pass `--expect-count` and `--yes`.
 - `skipped-updates process` and `customizations revert` take the `--confirm <token>` their preview prints.
 
 ## Update-set and scope capture checks
 
 Before writing developer artifacts (scripts, business rules, UI policies, catalog scripts, etc.), `jsn` verifies your active scope and update set so changes are not accidentally captured in `Default` or the wrong scope.
 
-Use `jsn updatesets set "<name>"` to select your target update set before making development changes.
+Name the target on the write with `--expect-scope` and `--expect-update-set`. When another scope or update set is selected, the write selects the named pair first (as `jsn updatesets set "<name>"` would), checks it again and leaves it selected, and says so; it does this before the command's own checks, so a preview or a refused write can leave the pair selected. A pair whose update set belongs to another application, is not in progress, or is Global + Default is refused before anything is switched.
 
 ## Skipped update review
 

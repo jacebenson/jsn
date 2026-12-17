@@ -33,6 +33,9 @@
 //     // instance (e.g. `eval --sandbox` evaluates one expression). When one is
 //     // true the capture-context guard does not apply.
 //     mutationContextReadOnlyFlags: ['sandbox'],
+//     // A command often run only to read: a missing-intent refusal names
+//     // these read commands before saying how to go ahead as a write.
+//     mutationContextReadsHint: 'Only reading? jsn records list ...',
 //     // Subcommand → flags that make that declared mutation read-only, so the
 //     // read-only-profile guard, the preference guard and the mutation guard
 //     // treat the invocation as a read (e.g. `app deploy --plan`).
@@ -297,6 +300,7 @@ const CAPABILITY_SCHEMA = {
   mutationContextNamedSetSubcommands: isStringArray,
   mutationContextReadMethods: isStringArray,
   mutationContextReadOnlyFlags: isStringArray,
+  mutationContextReadsHint: v => typeof v === 'string',
   mutationReadOnlyFlags: isStringArrayRecord,
   mutationSubcommands: isStringArray,
   noImpersonateSubcommands: isStringArray,
@@ -324,6 +328,7 @@ const SCHEMA_DESCRIPTIONS = {
   mutationContextNamedSetSubcommands: 'an array of strings',
   mutationContextReadMethods: 'an array of strings',
   mutationContextReadOnlyFlags: 'an array of strings',
+  mutationContextReadsHint: 'a string',
   mutationReadOnlyFlags: 'a map of subcommand -> string[]',
   mutationSubcommands: 'an array of strings',
   noImpersonateSubcommands: 'an array of strings',

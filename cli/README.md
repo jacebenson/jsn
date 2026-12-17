@@ -51,6 +51,21 @@ jsn --help
 
 Instance reads use your selected profile; add `--profile <name>` to choose another. Documentation search uses the hosted service by default and needs no ServiceNow connection; with a profile selected and no release named, it reads the instance's release to choose the documentation family. Use `jsn <command> --help` for options or `jsn --all-commands --help` for the full reference.
 
+## The instance's clock
+
+```sh
+jsn platform time
+jsn platform time --get data.utc
+```
+
+Reads the instance's current time from the Date header of a Table API response
+and prints it in UTC, as raw date-times are stored, and in your time zone, as
+reads print them. Your zone is your user record's, else `glide.sys.default.tz`,
+else the platform default America/Los_Angeles, and the output says which. No
+script runs, so a read-only profile can use it. `jsn eval --sandbox` cannot
+read it: the platform prints nothing from a sandbox run and refuses `gs.print`
+there.
+
 ## Why a user holds a role
 
 ```sh
@@ -93,6 +108,31 @@ role contain the second, and `remove-contained` deletes it. Without `--yes` each
 previews how many users hold the first role and so gain or lose the second. Both
 refuse a role containing itself, a link that is already there or not there, and
 exit nonzero unless the read-back agrees.
+
+```sh
+jsn acls create -f name=x_acme_case.cost -f operation=write --role x_acme.manager --role x_acme.finance
+jsn acls add-role x_acme_case x_acme.reader --operation read          # preview
+jsn acls add-role x_acme_case x_acme.reader --operation read --yes
+jsn acls remove-role <acl sys_id> x_acme.writer --yes
+```
+
+`acls create --role` makes the ACL with its Requires role list in one call; a
+user needs any one listed role. Every role is found before the first write. The
+ACL is inserted inactive, given its roles, cleared of any role the platform adds
+by itself (with Explicit Roles on, a new ACL without roles gets `snc_internal`),
+and made active only when its roles read back as exactly the ones given, so a
+failure part way leaves it inactive.
+
+`add-role` writes the `sys_security_acl_role` row that puts a role on an ACL's
+Requires role list, and `remove-role` deletes it; `jsn acls show` lists the
+roles. ACL names repeat across operations, so a name needs `--operation` when it
+matches more than one ACL, and a wildcard name (`incident.*`) needs the sys_id.
+The preview shows the ACL's roles now. Removing the last role is refused unless
+`--allow-no-roles`, since an ACL with no role listed passes its role check for
+every user.
+
+All three exit nonzero unless the read-back agrees and the selected update set
+holds each row's capture (`INSERT_OR_UPDATE`, or `DELETE` for a removed row).
 
 ## Why a user cannot sign in
 
@@ -605,8 +645,8 @@ optional `--condition`), at least one recipient (`--users`, `--groups`, or
 registration, recipient fields, users, groups, template and condition are all
 checked before the write, and any failure writes nothing. A new notification
 can send email, so it is created inactive unless `--active` is given. The
-record is read back. Like other customization writes it needs a scope and
-update set selected (`--expect-scope` and `--expect-update-set` in scripts);
+record is read back. Like other customization writes it needs an intended
+scope and update set (`--expect-scope` and `--expect-update-set` in scripts);
 `--dry-run` needs neither, prints the record and writes nothing.
 
 ## HTTP connections and their credentials
@@ -750,8 +790,11 @@ single_score report. Without `--yes` it previews the record and how many rows
 the filter matches now, and writes nothing. It checks the title is unused, and
 the table, `--group-by` and `--field` columns, filter, roles, groups and users,
 before the first write. A new report is visible to you only; `--visible-to
-everyone` (with optional `--roles`) or `--groups` and `--users` share it. Every
-row is read back, and a write that does not read back exits 1.
+everyone` (with optional `--roles`) or `--groups` and `--users` share it.
+`--groups` and `--users` share it with only those groups and users, so they take
+no `--visible-to`; given both, the command is refused and the refusal prints the
+same command without `--visible-to`. Every row is read back, and a write that
+does not read back exits 1.
 
 `update <report>` changes a report in place with the same flags, except
 `--table`, and writes only the fields that change; the preview lists each
@@ -1036,6 +1079,8 @@ the tests it added, and exits 1.
 Use `jsn auth modify <profile> --read-only` to block instance writes. ServiceNow roles and ACLs still decide what you can access. Help and discovery may show a compact command list for the connected account; this is not an access grant or an exhaustive capability check.
 
 Writes are not universally dry-run operations or confirmation prompts. Inspect each command's help, target profile, scope, and update set before changing anything. Use `--force` only for an approved operation. See [safety guidance](https://jsn.jace.pro/docs/safety/).
+
+A customization write (a script, business rule, table or other application file) names where it lands with `--expect-scope` and `--expect-update-set`. When another scope or update set is selected, the write selects the named pair first, the way `jsn updatesets set` does, verifies it again and leaves it selected; it says so on stderr and in `context.mutation.diagnostics`, with the command that selects the previous set again. The switch comes before the command's own checks, so a preview or a write the command then refuses can leave the pair selected. A pair whose update set belongs to another application, is not in progress, or is Global + Default is refused before anything is switched, and a selection jsn cannot read is refused as before.
 
 To run a command as another user, add `--impersonate <user_name or sys_id>`: `jsn records list --table incident --impersonate abel.tuter` shows what that user sees. It needs the admin or impersonator role and runs on a private session that is switched back and logged out afterwards. A record write as that user asks first in a terminal; elsewhere it runs only with `--impersonate-writes`, once your user has approved it, and the usual write guards still apply. Customization writes, `eval` and `rest` writes are refused under `--impersonate`.
 

@@ -97,7 +97,7 @@ higher than the installed one, so committing the set would not be an upgrade.
 ```bash
 jsn updatesets import Probe-App.xml --dry-run
 jsn updatesets import Probe-App.xml --yes --profile dev
-jsn updatesets preview "Probe App" --profile dev
+jsn updatesets preview "Probe App" --yes --profile dev
 ```
 
 `import` loads the XML as a retrieved update set. It never previews, commits, or
