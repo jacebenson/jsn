@@ -47,6 +47,12 @@ npm run lint
 
 Run focused tests first, then the full suite and lint before pushing. Keep the
 actual exit status; do not hide failures behind output-filtering pipelines.
+The offline CLI suite has a hard ceiling of **1,000 registered tests**, enforced
+by `npm test` (and checked again from the runner summary in CI). New tests are
+not automatic: prefer extending existing mocked YAML workflow coverage or an
+existing focused contract file. Add a new test only for a costly failure not
+already covered, and do not replace deleted tests with bulk parameterized
+assertions just to approach the ceiling.
 Use `node:test` and follow the **outcome-based testing** policy in `cli/TESTING.md`:
 - Write 1–5 failing **CLI-boundary outcome tests** first (Red → Green) before implementing.
 - Test observable CLI outcomes (exit code, stdout/JSON contract, and exact HTTP/SDK calls) rather than internal helper unit tests.
