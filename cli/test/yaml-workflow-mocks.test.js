@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createYamlWorkflowMock, failure, json, IDS } from './helpers/yaml-workflow-mock.js';
 import { quoteShellArg } from '../src/helpers.js';
 
+const yaml = createRequire(new URL('../package.json', import.meta.url))('js-yaml');
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const RUN = 'jsn-yaml-demo-mock';
 const RUN_SLUG = RUN.replaceAll('-', '_');
@@ -1052,6 +1056,313 @@ test('6-flow-author-revision scenario: write-guard refusal, authored flow/versio
   assert.equal(final.envelope.data.scope, context.envelope.data.scope);
   assert.equal(final.envelope.data.update_set.sys_id, context.envelope.data.update_set.sys_id);
   assert.equal(final.envelope.data.user, 'fixture');
+});
+
+test('synthetic-app-acceptance scenario: shared scoped app, ATF steps/run, diagnostics fix and exact cleanup', async t => {
+  const APP_ID = '1'.repeat(32), SET_ID = '2'.repeat(32), ROLE_ID = '3'.repeat(32);
+  const TEST_ID = '4'.repeat(32), RESULT_ID = '5'.repeat(32), PROGRESS_ID = '6'.repeat(32);
+  const INCLUDE_ID = '7'.repeat(32), RULE_ID = '8'.repeat(32);
+  const SCRIPT_DIR = path.join(REPO, '.github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/assets');
+  let mock, guardFixed = false, createSeq = 0;
+  const route = req => {
+    const table = req.pathname.split('/').pop();
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_app') {
+      const created = { ...(req.json() || {}), sys_id: APP_ID };
+      mock.add('sys_app', created);
+      mock.add('sys_scope', { sys_id: APP_ID, scope: created.scope, name: created.name });
+      return json({ result: created }, { status: 201 });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_update_set') {
+      const created = { ...(req.json() || {}), sys_id: SET_ID, state: 'in progress', application: APP_ID };
+      mock.add('sys_update_set', created);
+      return json({ result: created }, { status: 201 });
+    }
+    if (req.method === 'POST' && ['sys_db_object', 'sys_dictionary', 'sys_choice', 'sys_user_role'].includes(table)) {
+      const body = req.json() || {};
+      const created = { ...body, sys_id: table === 'sys_user_role' ? ROLE_ID : `9${String(++createSeq).padStart(31, '0')}` };
+      if (table === 'sys_db_object') created.super_class = body.super_class ?? '';
+      mock.add(table, created);
+      return json({ result: created }, { status: 201 });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_user_has_role') {
+      const created = { ...(req.json() || {}), sys_id: 'h'.repeat(32), inherited: 'false' };
+      mock.add('sys_user_has_role', created);
+      return json({ result: created }, { status: 201 });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/table/sys_security_acl') {
+      return json({ result: mock.table('sys_security_acl') }, { headers: { 'X-Total-Count': '4' } });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/table/sys_security_acl_role') {
+      return json({ result: mock.table('sys_security_acl_role') }, { headers: { 'X-Total-Count': '4' } });
+    }
+    if (req.method === 'GET' && req.pathname === '/api/now/table/syslog') {
+      const rows = mock.table('syslog').filter(row => String(row.message).startsWith('JSN synthetic guard rejected state=blocked'));
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_script_include') {
+      const created = { ...(req.json() || {}), sys_scope: `x_${RUN_SLUG}`, sys_id: INCLUDE_ID };
+      mock.add('sys_script_include', created);
+      return json({ result: created }, { status: 201 });
+    }
+    if ((req.method === 'PATCH' || req.method === 'PUT') && req.pathname === `/api/now/table/sys_script_include/${INCLUDE_ID}`) {
+      const row = mock.table('sys_script_include').find(item => item.sys_id === INCLUDE_ID);
+      Object.assign(row, req.json() || {});
+      guardFixed = true;
+      return json({ result: row });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/now/table/sys_script') {
+      const created = { ...(req.json() || {}), sys_scope: `x_${RUN_SLUG}`, sys_id: RULE_ID };
+      mock.add('sys_script', created);
+      return json({ result: created }, { status: 201 });
+    }
+    if ((req.method === 'PATCH' || req.method === 'PUT') && req.pathname.startsWith('/api/now/table/') && req.pathname.includes('_record/')) {
+      const body = req.json() || {};
+      if (body.state === 'blocked' && !guardFixed) return failure(500, 'JSN synthetic guard rejected state=blocked');
+      return undefined;
+    }
+    if (req.method === 'POST' && req.pathname === '/xmlhttp.do') {
+      return { status: 200, body: `<?xml version="1.0"?><xml answer="${PROGRESS_ID}"/>`, headers: { 'content-type': 'application/xml' } };
+    }
+    if (req.method === 'GET' && req.pathname === `/api/now/table/sys_execution_tracker/${PROGRESS_ID}`) {
+      for (const tableName of ['sys_app', 'sys_scope', 'sys_update_set', 'sys_db_object', 'sys_user_role']) {
+        const rows = mock.table(tableName);
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (rows[i].sys_id === APP_ID || rows[i].sys_id === SET_ID || rows[i].sys_id === ROLE_ID) rows.splice(i, 1);
+        }
+      }
+      const objects = mock.table('sys_db_object');
+      for (let i = objects.length - 1; i >= 0; i--) if (String(objects[i].name).includes('_record')) objects.splice(i, 1);
+      return json({ result: { sys_id: PROGRESS_ID, state: 'successful', message: 'Deleted' } });
+    }
+    if (req.method === 'POST' && req.pathname === '/api/sn_cicd/tests/run_test') {
+      return json({ result: { links: { progress: { id: PROGRESS_ID }, results: { id: RESULT_ID } } } });
+    }
+    if (req.method === 'GET' && req.pathname === `/api/sn_cicd/progress/${PROGRESS_ID}`) {
+      return json({ result: { status: '2', percent_complete: 100, links: { results: { id: RESULT_ID } } } });
+    }
+    if (req.method === 'GET' && req.pathname === `/api/sn_cicd/tests/test/results/${RESULT_ID}`) {
+      return json({ result: { test_status: 'passed', test_name: 'JSN 1157 ATF synthetic' } });
+    }
+    return undefined;
+  };
+  const tables = {
+    sys_glide_object: [{ sys_id: 'g1', name: 'string', super_class: '' }, { sys_id: 'g2', name: 'choice', super_class: '' }],
+    sys_db_object: [
+      { sys_id: 'd1', name: 'sys_db_object', super_class: '', is_extendable: 'true' },
+      { sys_id: 'd2', name: 'sys_dictionary', super_class: '', is_extendable: 'true' },
+      { sys_id: 'd3', name: 'sys_choice', super_class: '', is_extendable: 'true' },
+      { sys_id: 'd4', name: 'sys_metadata', super_class: '', is_extendable: 'true' },
+    ],
+    sys_dictionary: [{ sys_id: 'x1', name: 'sys_db_object', element: 'name', super_class: '' }],
+    sys_security_acl: ['create', 'read', 'write', 'delete'].map((op, i) => ({ sys_id: `a${i}`, name: 'x_jsn_test_record', type: 'record', operation: op, active: 'true' })),
+    sys_security_acl_role: ['create', 'read', 'write', 'delete'].map((op, i) => ({ sys_id: `ar${i}`, sys_security_acl: `a${i}`, sys_user_role: ROLE_ID })),
+    sys_properties: [{ sys_id: 'p1', name: 'sn_atf.runner.enabled', value: 'true' }],
+    sys_atf_test: [{ sys_id: TEST_ID, name: `JSN 1157 ATF ${RUN}`, active: 'true' }],
+    sys_atf_step: [1, 2, 3, 4].map(order => ({ sys_id: String(order).repeat(32), test: TEST_ID, order: String(order), active: 'true', step_config: 'cfg', description: `step ${order}` })),
+    sys_variable_value: [{ sys_id: 'v1', document: 'sys_atf_step', document_key: '1'.repeat(32), variable: { element: 'user', internal_type: 'string' }, 'variable.element': 'user', 'variable.internal_type': 'string', value: 'jsn_atf', order: '1' }],
+    sys_atf_test_result: [{ sys_id: RESULT_ID, test: TEST_ID, status: 'passed', start_time: '2026-12-17 00:00:00', end_time: '2026-12-17 00:00:01' }],
+    sys_atf_test_result_step: [1, 2, 3, 4].map(order => ({ sys_id: `s${order}`, test_result: RESULT_ID, order: String(order), step: 'cfg', status: 'passed', summary: '', output: '', start_time: '2026-12-17 00:00:00', end_time: '2026-12-17 00:00:01' })),
+    syslog: [{ sys_id: 'l1', message: 'JSN synthetic guard rejected state=blocked', level: '2', source: `JSNGuard_${RUN_SLUG}`, sys_created_on: '2026-12-17 00:00:00' }],
+  };
+  mock = await createYamlWorkflowMock(t, { route, tables });
+  // YAML: .github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/scenario.yaml
+  const context = await mock.run(['scopes', 'current']);
+  assert.equal(context.envelope.data.writes_ready, true);
+  assert.equal((await mock.run(['scopes', 'list', '--query', `scope=x_${RUN_SLUG}`, '--limit', '2'])).envelope.data.count, 0);
+  const app = await mock.run(['scopes', 'create', '--name', `JSN 1157 Fixture ${RUN}`, '--scope', `x_${RUN_SLUG}`, '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.equal(app.exit, 0, app.stdout + app.stderr);
+  assert.equal(app.envelope.data.sys_id, APP_ID);
+  assert.equal((await mock.run(['records', 'get', '--table', 'sys_app', '--sys-id', APP_ID, '--display-values', 'raw'])).envelope.data.scope, `x_${RUN_SLUG}`);
+  await mock.run(['scopes', 'set', APP_ID]);
+  const set = await mock.run(['updatesets', 'create', '--name', `${RUN} set`, '--description', 'fixture', '--scope', APP_ID]);
+  assert.equal(set.envelope.data.sys_id, SET_ID);
+  const selected = await mock.run(['scopes', 'current']);
+  assert.equal(selected.envelope.data.writes_ready, true);
+  assert.equal(selected.envelope.data.update_set.sys_id, SET_ID);
+  const table = await mock.run(['tables', 'create', '-f', `name=x_${RUN_SLUG}_record`, '-f', 'label=JSN Synthetic Record', '--column', 'state:choice:State', '--column', 'status:string:Status', '--role', `x_${RUN_SLUG}.user`, '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(table.exit, 0, table.stdout + table.stderr);
+  assert.equal(table.envelope.data.verified, true);
+  assert.equal(table.envelope.data.role.sys_id, ROLE_ID);
+  const tableName = `x_${RUN_SLUG}_record`;
+
+  // ATF prerequisite, disposable user/role grant, form record and step/run evidence.
+  assert.equal((await mock.run(['records', 'list', '--table', 'sys_properties', '--query', 'name=sn_atf.runner.enabled', '--limit', '1', '--display-values', 'raw'])).envelope.data.records[0].value, 'true');
+  const user = await mock.run(['users', 'create', '--username', `jsn_${RUN_SLUG}`, '--name', `JSN 1157 User ${RUN}`, '--email', `${RUN_SLUG}@example.invalid`, '--data', '{"active":"true"}']);
+  assert.equal(user.exit, 0, user.stdout + user.stderr);
+  const userId = user.envelope.data.sys_id;
+  const granted = await mock.run(['userroles', 'add', '--role', `x_${RUN_SLUG}.user`, '--user', userId, '--yes']);
+  assert.equal(granted.exit, 0, granted.stdout + granted.stderr);
+  assert.equal(granted.envelope.data.verified, true);
+  assert.equal(granted.envelope.data.granted[0].user_name, `jsn_${RUN_SLUG}`);
+  const formRecord = await mock.run(['records', 'create', '--table', tableName, '--data', '{"state":"new","status":"pending"}']);
+  assert.equal(formRecord.exit, 0, formRecord.stdout + formRecord.stderr);
+  const steps = await mock.run(['atf', 'steps', TEST_ID, '--full']);
+  assert.equal(steps.exit, 0, steps.stdout + steps.stderr);
+  assert.equal(steps.envelope.data.steps.count, 4);
+  assert.equal(steps.envelope.data.steps.records[0].inputs[0].name, 'user');
+  const ran = await mock.run(['atf', 'run', TEST_ID, '--force', '--timeout', '120']);
+  assert.equal(ran.exit, 0, ran.stdout + ran.stderr);
+  assert.equal(ran.envelope.data.status, 'passed');
+  const result = await mock.run(['atf', 'results', RESULT_ID, '--logs']);
+  assert.equal(result.exit, 0, result.stdout + result.stderr);
+  assert.equal(result.envelope.data.result_record.status, 'passed');
+  assert.deepEqual(result.envelope.data.steps.records.map(step => step.status), ['passed', 'passed', 'passed', 'passed']);
+
+  // Diagnostics: rejecting include/rule, failure with zero persisted change, read-only evidence, known fix retry.
+  const guardClass = `JSNGuard_${RUN_SLUG}`;
+  assert.equal((await mock.run(['includes', 'list', '--query', `name=${guardClass}`, '--limit', '1'])).envelope.data.count, 0);
+  const rejectScript = `var ${guardClass} = Class.create();\n${guardClass}.prototype = { validate: function() { throw new Error('JSN synthetic guard rejected state=blocked'); }, type: '${guardClass}' };\n`;
+  const include = await mock.run(['includes', 'create', '--data', JSON.stringify({ name: guardClass, api_name: `x_${RUN_SLUG}.${guardClass}`, active: 'true', sys_scope: APP_ID, script: rejectScript }), '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(include.exit, 0, include.stdout + include.stderr);
+  assert.equal(include.envelope.data.sys_id, INCLUDE_ID);
+  assert.equal(include.envelope.data.name, guardClass);
+  const rule = await mock.run(['rules', 'create', '--data', JSON.stringify({ name: `JSN Guard Rule ${RUN}`, collection: tableName, when: 'before', active: 'true', action_update: 'true', sys_scope: APP_ID, script: `(function executeRule(current) { new ${guardClass}().validate(current); })(current);` }), '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(rule.exit, 0, rule.stdout + rule.stderr);
+  assert.equal(rule.envelope.data.sys_id, RULE_ID);
+  const diagRecord = await mock.run(['records', 'create', '--table', tableName, '--data', '{"state":"new","status":"pending"}']);
+  const diagId = diagRecord.envelope.data.sys_id;
+  const rejected = await mock.run(['records', 'update', '--table', tableName, '--sys-id', diagId, '--data', '{"state":"blocked","status":"should-not-persist"}']);
+  assert.equal(rejected.exit, 1);
+  assert.equal(rejected.envelope.ok, false);
+  assert.match(rejected.envelope.error, /synthetic guard rejected/);
+  const unchanged = await mock.run(['records', 'get', '--table', tableName, '--sys-id', diagId, '--display-values', 'raw']);
+  assert.equal(unchanged.envelope.data.state, 'new');
+  assert.equal(unchanged.envelope.data.status, 'pending');
+  const inspected = await mock.run(['records', 'inspect', tableName, diagId]);
+  assert.equal(inspected.exit, 0, inspected.stdout + inspected.stderr);
+  assert.equal(inspected.envelope.data.businessRules[0].name, `JSN Guard Rule ${RUN}`);
+  const searched = await mock.run(['rules', 'list', '--query', `collection=${tableName}^active=true`, '--columns', 'sys_id,name,collection,when', '--limit', '5', '--display-values', 'raw']);
+  assert.equal(searched.envelope.data.count, 1);
+  assert.equal(searched.envelope.data.records[0].sys_id, RULE_ID);
+  const rejectionLog = await mock.run(['logs', 'list', '--since', '30m', '--query', 'messageSTARTSWITHJSN synthetic guard rejected state=blocked', '--columns', 'sys_created_on,level,source,message', '--limit', '1']);
+  assert.equal(rejectionLog.exit, 0, rejectionLog.stdout + rejectionLog.stderr);
+  assert.equal(rejectionLog.envelope.data.count, 1);
+  assert.equal(rejectionLog.envelope.data.records[0].source, guardClass);
+  assert.equal((await mock.run(['includes', 'show', INCLUDE_ID, '--display-values', 'raw'])).envelope.data.sys_id, INCLUDE_ID);
+  const allowTemplate = fs.readFileSync(path.join(SCRIPT_DIR, 'guard-allow.js.template'), 'utf8');
+  const allowPath = path.join(mock.directory, 'guard-allow.js');
+  fs.writeFileSync(allowPath, allowTemplate.replaceAll('${run.slug}', RUN_SLUG));
+  const fixed = await mock.run(['includes', 'update', INCLUDE_ID, '--script-file', allowPath, '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`]);
+  assert.equal(fixed.exit, 0, fixed.stdout + fixed.stderr);
+  const allowed = await mock.run(['records', 'update', '--table', tableName, '--sys-id', diagId, '--data', '{"state":"blocked","status":"fixed"}']);
+  assert.equal(allowed.exit, 0, allowed.stdout + allowed.stderr);
+  assert.equal(allowed.envelope.data.state, 'blocked');
+  assert.equal((await mock.run(['records', 'get', '--table', tableName, '--sys-id', diagId, '--display-values', 'raw'])).envelope.data.status, 'fixed');
+
+  // Cleanup: exact config/data deletes, native uninstall, context restore and absence reads.
+  assert.equal((await mock.run(['rules', 'delete', RULE_ID, '--force', '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`])).exit, 0);
+  assert.equal((await mock.run(['includes', 'delete', INCLUDE_ID, '--force', '--expect-scope', APP_ID, '--expect-update-set', `${RUN} set`])).exit, 0);
+  assert.equal((await mock.run(['userroles', 'remove', '--role', ROLE_ID, '--user', userId, '--expect-count', '1', '--yes'])).envelope.data.verified, true);
+  const deletedUser = await mock.run(['users', 'delete', userId, '--force']);
+  assert.equal(deletedUser.exit, 0, deletedUser.stdout + deletedUser.stderr);
+  assert.equal(deletedUser.envelope.data.identifier, userId);
+  assert.equal(deletedUser.envelope.data.message, 'User deleted');
+  const uninstalled = await mock.run(['app', 'uninstall', APP_ID, '--yes', '--wait', '300']);
+  assert.equal(uninstalled.exit, 0, uninstalled.stdout + uninstalled.stderr);
+  assert.equal(uninstalled.envelope.data.uninstalled, true);
+  await mock.run(['scopes', 'set', 'global']);
+  await mock.run(['updatesets', 'set', context.envelope.data.update_set.sys_id]);
+  const restored = await mock.run(['scopes', 'current']);
+  assert.equal(restored.envelope.data.scope, context.envelope.data.scope);
+  assert.equal(restored.envelope.data.update_set.sys_id, context.envelope.data.update_set.sys_id);
+  assert.equal((await mock.run(['records', 'list', '--table', 'sys_app', '--query', `sys_id=${APP_ID}`, '--limit', '1'])).envelope.data.count, 0);
+});
+
+test('synthetic acceptance offline: read-only and provider-denied refusals write nothing', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-synthetic-readonly-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configDir = path.join(dir, 'servicenow');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({
+    default_profile: 'fixture',
+    profiles: { fixture: { instance_url: 'http://127.0.0.1:9', auth_method: 'basic', username: 'fixture', skip_confirmations: true, read_only: true } },
+  }));
+  const refused = spawnSync(process.execPath, [
+    path.join(REPO, 'cli/bin/jsn.js'), '--profile', 'fixture', 'scopes', 'create',
+    '--name', 'Blocked', '--scope', 'x_blocked', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set', '--json',
+  ], {
+    cwd: REPO, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: path.join(dir, 'cache'), JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_SESSION_CACHE: '1' },
+  });
+  assert.equal(refused.status, 1, refused.stderr || refused.stdout);
+  assert.equal(JSON.parse(refused.stdout).code, 'read_only');
+  // The unreachable instance URL proves the guard refused before any network/write request.
+
+  let denied;
+  const route = req => (req.method !== 'GET' && req.pathname === '/api/now/table/sys_app') ? failure(403, 'Insufficient rights to create sys_app') : undefined;
+  denied = await createYamlWorkflowMock(t, { tables: { sys_app: [] }, route });
+  const unauthorized = await denied.run(['scopes', 'create', '--name', 'Denied', '--scope', 'x_denied', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.notEqual(unauthorized.exit, 0, unauthorized.stdout);
+  assert.equal(unauthorized.envelope.ok, false);
+  assert.equal(unauthorized.envelope.code, 'forbidden');
+  assert.equal(denied.table('sys_app').length, 0);
+});
+
+test('synthetic acceptance runner: validates scenario and refuses unauthorized write with no committed mutation', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-synthetic-runner-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runMjs = path.join(REPO, '.github/scripts/acceptance/yaml-demo/run.mjs');
+  const scenario = path.join(REPO, '.github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/scenario.yaml');
+  const validation = spawnSync(process.execPath, [runMjs, scenario, '--validate'], { cwd: REPO, encoding: 'utf8', timeout: 20000 });
+  assert.equal(validation.status, 0, validation.stderr || validation.stdout);
+  const validated = JSON.parse(validation.stdout);
+  assert.equal(validated.valid, true);
+  assert.equal(validated.cases, 2);
+
+  const refusalScenario = path.join(dir, 'refusal.yaml');
+  const log = path.join(dir, 'fake.log');
+  fs.writeFileSync(refusalScenario, [
+    'run:', '  prefix: jsn-refusal', 'steps:', '  - name: unauthorized write refused',
+    '    argv: [deny, records, create, --table, sys_app, --data, "{}"]',
+    '    expect:', '      exit: 1', '      ok: false', '      code: forbidden', 'cleanup: []', '',
+  ].join('\n'));
+  const fake = path.join(REPO, '.github/scripts/acceptance/yaml-demo/test-fixtures/fake-jsn.mjs');
+  const refusal = spawnSync(process.execPath, [runMjs, refusalScenario, '--profile', 'selected', '--expect-instance', 'https://dev.example.com', '--expect-user', 'admin'], {
+    cwd: REPO, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, JSN_YAML_DEMO_CLI: fake, JSN_YAML_DEMO_TEST_LOG: log },
+  });
+  assert.equal(refusal.status, 0, refusal.stderr || refusal.stdout);
+  const report = JSON.parse(refusal.stdout);
+  assert.equal(report.ok, true);
+  const commands = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line).args);
+  assert.equal(commands.filter(args => args.includes('deny')).length, 1);
+  assert.ok(commands.every(args => (args.includes('auth') && args.includes('status')) || args.includes('deny')), 'only preflight reads and the refused mutation were invoked');
+});
+
+test('synthetic acceptance preflight: provider ATF step configs and inputs validate read-only before any write', async t => {
+  const configs = [
+    ['c-imp', 'Impersonate', [['user', 'true']]],
+    ['c-open', 'Open an Existing Record', [['table', 'true'], ['record_id', 'true'], ['form_ui', 'false']]],
+    ['c-set', 'Set Field Values', [['table', 'true'], ['field_values', 'true']]],
+    ['c-val', 'Field Values Validation', [['table', 'true'], ['conditions', 'true']]],
+  ];
+  const tables = {
+    sys_atf_step_config: configs.map(([sys_id, name]) => ({ sys_id, name, active: 'true' })),
+    atf_input_variable: configs.flatMap(([model_id, , inputs]) => inputs.map(([element, mandatory]) => ({
+      sys_id: `${model_id}-${element}`.slice(0, 32).padEnd(32, '0'), model_id, element, mandatory, default_value: '', active: 'true',
+    }))),
+  };
+  const mock = await createYamlWorkflowMock(t, { tables });
+  const asset = path.join(REPO, '.github/scripts/acceptance/yaml-demo/synthetic-app-acceptance/assets/atf-form-test.yaml');
+  const definition = yaml.load(fs.readFileSync(asset, 'utf8')
+    .replaceAll('${run.name}', RUN)
+    .replaceAll('${atf_user_name}', 'fixture.user')
+    .replaceAll('${table_name}', 'u_fixture')
+    .replaceAll('${record_id}', 'a'.repeat(32)));
+  const ok = await mock.run(['atf', 'create', '--data', JSON.stringify(definition), '--dry-run', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.equal(ok.exit, 0, ok.stdout + ok.stderr);
+  assert.equal(ok.envelope.data.dry_run, true);
+  assert.equal(ok.envelope.data.steps[1].inputs.record_id, 'a'.repeat(32));
+  assert.equal(mock.writes().length, 0);
+
+  const unknown = structuredClone(definition);
+  unknown.name = `${RUN} unknown`;
+  unknown.steps[0].step_config = 'Impersonate User';
+  const refused = await mock.run(['atf', 'create', '--data', JSON.stringify(unknown), '--dry-run', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set']);
+  assert.notEqual(refused.exit, 0, refused.stdout);
+  assert.equal(refused.envelope.ok, false);
+  assert.match(refused.envelope.error, /No ATF step config/);
+  assert.equal(mock.writes().length, 0);
 });
 
 test('offline mock helper fails explicitly on unsupported encoded-query predicates', async t => {

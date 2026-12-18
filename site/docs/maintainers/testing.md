@@ -145,6 +145,7 @@ scenario by default; when one leg is impractical, document why.
 | `10-mid-ecc-discovery-ire` | `10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-only IRE preview payload` — expected blocked read, read-only preview. | Actual MID discovery/queue/events and live IRE insert execution. |
 | `11-knowledge-attachment-search` | `11-knowledge-attachment-search scenario: article, attachment bytes, GraphQL readback, codesearch and cleanup` — article/attachment/hash query/codesearch/cleanup. | Real attachment transport, live KB GraphQL engine and code search index. |
 | `catalog-approval-lifecycle` | `catalog-approval-lifecycle scenario: order, bounded approval poll, denial zero-write, task denial, close polls and cleanup` — order, poll, denial, task completion, cleanup. | Real non-admin actor ACLs, catalog flow provisioning/execution and generated records. |
+| `synthetic-app-acceptance` | `synthetic-app-acceptance scenario: shared scoped app, ATF steps/run, diagnostics fix and exact cleanup` — offline mock of scoped app/table setup, ATF steps/result readback, rejection zero-write, inspect/search/log evidence, known fix retry, native uninstall and context restore. | Real ATF step-config/input validation and browser-runner execution, script execution by the business rule/Script Include, provider ACLs, native app uninstall worker and app-scoped update-set capture. Pending live proof; excluded from required PASS gate inventory and default run-all. |
 
 ## Focused contract tests to keep
 
