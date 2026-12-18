@@ -1,20 +1,8 @@
 name: "Internal: CLI Tests (called by CI)"
-# CI owns automatic path selection. Manual runs remain available for diagnosis.
+# PRs, main, releases and manual runs all execute the full offline CLI suite.
 on:
   workflow_call:
-    inputs:
-      full_suite:
-        description: Run the full offline CLI suite instead of the PR-affected subset
-        required: false
-        type: boolean
-        default: false
   workflow_dispatch:
-    inputs:
-      full_suite:
-        description: Run the full offline CLI suite (manual dispatches are full by default)
-        required: false
-        type: boolean
-        default: false
 permissions:
   contents: read
 env:
@@ -45,8 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # PR selection diffs the exact base/head commits, so the merge-ref
-          # checkout needs both parents and their history.
           fetch-depth: 0
       - name: Exclude ephemeral workspace and temp from Windows Defender scanning
         if: runner.os == 'Windows'
@@ -63,24 +49,13 @@ jobs:
           cache: npm
           cache-dependency-path: cli/package-lock.json
       - run: npm ci
-      - name: Select affected tests
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          JSN_FULL_SUITE: ${{ inputs.full_suite }}
-          JSN_SELECTED_TESTS_FILE: ${{ runner.temp }}/jsn-selected-tests.json
-        run: node ../.github/scripts/affected-tests.mjs
       - name: Run CLI test suite
         if: runner.os != 'Windows'
         env:
           JSN_TEST_COUNT_FILE: ${{ runner.temp }}/jsn-test-count.json
-          JSN_SELECTED_TESTS_FILE: ${{ github.event_name == 'pull_request' && format('{0}/jsn-selected-tests.json', runner.temp) || '' }}
         run: npm test -- --test-shard=${{ matrix.shard }}
       - name: Run CLI test suite (Windows)
         if: runner.os == 'Windows'
-        env:
-          JSN_SELECTED_TESTS_FILE: ${{ github.event_name == 'pull_request' && format('{0}/jsn-selected-tests.json', runner.temp) || '' }}
         run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=5
       - name: Check offline test count budget
         if: matrix.lint
