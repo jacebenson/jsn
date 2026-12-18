@@ -1094,7 +1094,9 @@ jsn elevate enable security_admin     # asks first; --yes after your user approv
 jsn elevate disable                   # turn every elevated role off
 ```
 
-Every command on the profile is elevated, in any terminal, until `disable` or until the kept session lapses, at most ten minutes after `enable`. A browser-session (gck) profile shares its browser's elevation, until `disable` or that session ends. A profile whose session ends with each command (environment credentials, a supplied token, Bitwarden, an MFA sign-in) is refused. Elevation does not skip JSN's write guards.
+Every command on the profile is elevated, in any terminal, until `disable` or until the kept session lapses, at most ten minutes after `enable`. A browser-session (gck) profile shares its browser's elevation, until `disable` or that session ends. `enable` refuses a profile whose session ends with each command (environment credentials, a supplied token, Bitwarden, an MFA sign-in). Elevation does not skip JSN's write guards.
+
+To hold a role for one command only, add `--elevate <role>` to it: `jsn acls create --data <json> --elevate security_admin`. JSN elevates the profile's session, runs the command, then turns the role off again, also when the command fails or is interrupted, and says so on stderr. A role that was already on stays on. It asks first, as `enable` does; elsewhere it runs only with `--elevate-yes`, once your user has approved. It works for a profile whose session ends with each command, but not for a supplied token or OAuth with `JSN_ALWAYS_WARM_SESSION=0`, which send their requests without the session. Other commands on the same profile hold the role too while this one runs.
 
 ## AI agents
 

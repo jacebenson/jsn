@@ -43,7 +43,7 @@
 //     // Subcommands --impersonate refuses because they would not run as the
 //     // target user: they read through another profile, keep running after the
 //     // command returns, or change a session that command discards. '' refuses
-//     // the whole command.
+//     // the whole command. --elevate refuses them for the same reasons.
 //     noImpersonateSubcommands: ['watch'],
 //     // A refused `records delete` on queryTable names this subcommand: each
 //     // flag takes the row's raw field of the same name, and `only` lists raw

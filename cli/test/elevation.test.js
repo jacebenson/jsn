@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import http from 'node:http';
 import { once } from 'node:events';
@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import '../src/cli.js';
-import { listElevation, setElevation } from '../src/elevation.js';
+import { elevationRefusal, listElevation, runElevated, setElevation } from '../src/elevation.js';
 import { impersonationRefusal } from '../src/impersonation.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { needsMutationContext } from '../src/mutation-context.js';
@@ -279,6 +279,7 @@ const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
 const credentialStore = new URL('../src/auth/credential-store.js', import.meta.url).href;
 const portableKeyring = ['--import', new URL('./helpers/portable-keyring.js', import.meta.url).href];
+const ipcSignal = ['--import', new URL('./helpers/ipc-signal.js', import.meta.url).href];
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(SN_|SERVICENOW_|JSN_)/.test(key)));
 
 async function instance() {
@@ -307,11 +308,12 @@ async function instance() {
     }
     if (url.pathname === '/api/now/table/sys_user_role') return json({ result: session.security_admin ? [{ sys_id: 'a'.repeat(32), name: 'security_admin' }] : [] });
     if (url.pathname === '/api/now/table/sys_user') return json({ result: [{ sys_id: 'c'.repeat(32), user_name: 'admin', name: 'Admin' }] });
+    if (url.pathname === '/api/now/table/incident') return; // a command still running when it is interrupted
     json({ result: [] });
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { server, requests, url: `http://127.0.0.1:${server.address().port}`, posts: () => requests.filter(r => r.path === '/ui_page_process.do').length };
+  return { server, requests, sessions, url: `http://127.0.0.1:${server.address().port}`, posts: () => requests.filter(r => r.path === '/ui_page_process.do').length };
 }
 
 async function withCLI(run, { profile = {} } = {}) {
@@ -327,23 +329,42 @@ async function withCLI(run, { profile = {} } = {}) {
     execFileSync(process.execPath, [...portableKeyring, '--input-type=module', '-e',
       `import { saveCredentials } from ${JSON.stringify(credentialStore)}; saveCredentials(${JSON.stringify(fake.url)}, ${JSON.stringify(CREDS)}, 'admin');`],
     { cwd: root, env: { ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, ...keyring }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 });
-    const jsn = async (args, env = {}) => {
+    const env = overrides => ({ ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: path.join(root, 'cache'),
+      JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', ...keyring, ...overrides });
+    const jsn = async (args, overrides = {}, started = () => {}) => {
+      const run = execute(process.execPath, [...portableKeyring, cli, ...args], {
+        cwd: root, encoding: 'utf8', timeout: 30000, env: env(overrides),
+      });
+      started(run.child);
       try {
-        const { stdout, stderr } = await execute(process.execPath, [...portableKeyring, cli, ...args], {
-          cwd: root, encoding: 'utf8', timeout: 30000,
-          env: { ...cleanEnv(), HOME: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: path.join(root, 'cache'),
-            JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1', JSN_NO_PROMPTS: '1', ...keyring, ...env },
-        });
+        const { stdout, stderr } = await run;
         return { code: 0, stdout, stderr };
       } catch (error) { return { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
     };
-    await run({ ...fake, jsn });
+    // Windows cannot deliver SIGINT to a child with child.kill(); it force-terminates
+    // it. This variant carries the signal over IPC into the child's own Node signal event.
+    const jsnWithSignal = (args, overrides = {}, started = () => {}) => {
+      const child = spawn(process.execPath, [...ipcSignal, ...portableKeyring, cli, ...args], {
+        cwd: root, env: env(overrides), stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+      let stdout = '', stderr = '';
+      child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+      const done = new Promise(resolve => {
+        child.once('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+      });
+      started(child);
+      return done;
+    };
+    await run({ ...fake, jsn, jsnWithSignal });
   } finally {
     fake.server.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-const readRole = jsn => jsn(['records', 'list', '--table', 'sys_user_role', '--query', 'name=security_admin', '--json']).then(r => JSON.parse(r.stdout).data);
+const readArgs = () => ['records', 'list', '--table', 'sys_user_role', '--query', 'name=security_admin', '--json'];
+const readRole = jsn => jsn(readArgs()).then(r => JSON.parse(r.stdout).data);
 const rows = data => Array.isArray(data) ? data : data.records;
 
 test('spawned CLI: a role enabled by one command is held by the next and gone after disable', async () => {
@@ -380,12 +401,16 @@ test('spawned CLI: no kept session, a read-only profile, --impersonate and unkno
     assert.notEqual((await jsn(['elevate', 'enable', 'security_admin', '--yes', '--bogus'])).code, 0);
     const bare = await jsn(['elevate', 'enable', '--yes', '--json']);
     assert.match(bare.stdout + bare.stderr, /usage_error/);
+    const elevated = await jsn(['elevate', 'list', '--json', '--elevate', 'security_admin', '--elevate-yes']);
+    assert.match(elevated.stdout, /cannot run with --elevate/);
     assert.equal(posts(), 0);
   });
   await withCLI(async ({ jsn, posts }) => {
-    const refused = await jsn(['elevate', 'enable', 'security_admin', '--yes', '--json']);
-    assert.notEqual(refused.code, 0);
-    assert.match(refused.stdout + refused.stderr, /read-only/i);
+    for (const args of [['elevate', 'enable', 'security_admin', '--yes', '--json'], [...readArgs(), '--elevate', 'security_admin', '--elevate-yes']]) {
+      const refused = await jsn(args);
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.stdout + refused.stderr, /read-only/i);
+    }
     assert.equal(posts(), 0);
   }, { profile: { read_only: true } });
 });
@@ -427,4 +452,108 @@ test('a role still missing on the new session, or a kept session holding an elev
   await assert.rejects(setElevation(held.next(), { enable: ['security_admin'], confirm: yes }), /cannot elevate to "security_admin"/);
   assert.equal(signIns(held), 1, 'an elevated session is never dropped to look again');
   assert.equal(held.posts().length, 0);
+});
+
+// --elevate: one command holds the role, and it is off again however the command ends.
+const elevateApp = (sdk, notes = []) => ({ sdk, output: { errorWriter: { write: text => notes.push(text) } }, getEffectiveInstance: () => BASE });
+const acl = { _: ['acls', 'create'], elevate: 'security_admin', elevateYes: true };
+
+test('--elevate holds the role for the command and turns it off after success, failure or SIGTERM; a role already on stays on', async t => {
+  const f = fixture(t, { roles: { security_admin: false, workspace_list_admin: true } });
+  const notes = [];
+  const seen = [];
+  await runElevated(elevateApp(f.sdk, notes), acl, async () => { seen.push(f.state.security_admin); });
+  assert.deepEqual(seen, [true]);
+  assert.deepEqual(f.state, { security_admin: false, workspace_list_admin: true }, 'only the role it turned on is turned off');
+  assert.deepEqual(f.posts().map(post => post.body.get('elevated_roles')), ['security_admin,workspace_list_admin', 'workspace_list_admin']);
+  assert.match(notes.join(''), /security_admin was elevated for this command only and is off again/);
+
+  await assert.rejects(runElevated(elevateApp(f.sdk, notes), acl, async () => { throw new Error('ACL insert refused'); }), /ACL insert refused/);
+  assert.equal(f.state.security_admin, false, 'a failed command still turns the role off');
+  assert.equal(f.posts().length, 4);
+
+  f.state.security_admin = true;
+  const kept = [];
+  await runElevated(elevateApp(f.sdk, kept), { ...acl, elevateYes: false }, async () => {});
+  assert.equal(f.state.security_admin, true, 'what jsn elevate enable turned on is left on');
+  assert.equal(f.posts().length, 4, 'and nothing is sent or asked');
+  assert.match(kept.join(''), /already on when this command started/);
+
+  // SIGTERM (a harness timeout) runs the same handler as Ctrl-C, with its own exit code.
+  f.state.security_admin = false;
+  let stop;
+  const stopped = new Promise(resolve => { stop = resolve; });
+  await runElevated(elevateApp(f.sdk), acl, () => { process.listeners('SIGTERM').at(-1)('SIGTERM'); return stopped; }, { exit: stop });
+  assert.equal(await stopped, 143);
+  assert.equal(f.state.security_admin, false);
+  assert.equal(f.posts().length, 6, 'turned off once, not again when the command then returned');
+});
+
+test('--elevate reports a role it could not turn off, and needs approval before anything is sent', async t => {
+  const stuck = fixture(t, { post: entry => entry.body.get('elevated_roles') === '' ? new Response('no', { status: 500 }) : undefined });
+  await assert.rejects(runElevated(elevateApp(stuck.sdk), acl, async () => {}),
+    error => /"jsn acls create" finished, but security_admin could not be turned off/.test(error.message) && /jsn elevate disable security_admin/.test(error.hint));
+  t.mock.restoreAll();
+
+  const unapproved = fixture(t);
+  let ran = false;
+  await assert.rejects(runElevated(elevateApp(unapproved.sdk), { ...acl, elevateYes: false }, async () => { ran = true; }),
+    error => error.code === 'confirmation_required' && /--elevate-yes/.test(error.message + error.hint));
+  assert.equal(ran, false);
+  assert.equal(unapproved.posts().length, 0);
+  t.mock.restoreAll();
+
+  const previous = process.env.JSN_ALWAYS_WARM_SESSION;
+  t.after(() => { if (previous === undefined) delete process.env.JSN_ALWAYS_WARM_SESSION; else process.env.JSN_ALWAYS_WARM_SESSION = previous; });
+  for (const [creds, headerOnly] of [[{ auth_method: 'token', access_token: 't' }, ''], [{ auth_method: 'oauth', access_token: 'a', refresh_token: 'r' }, '0']]) {
+    process.env.JSN_ALWAYS_WARM_SESSION = headerOnly;
+    const skipped = fixture(t, { creds });
+    await assert.rejects(runElevated(elevateApp(skipped.sdk), acl, async () => { ran = true; }), /do not use the session/, creds.auth_method);
+    assert.equal(skipped.requests.length + Number(ran), 0, creds.auth_method);
+    t.mock.restoreAll();
+  }
+  process.env.JSN_ALWAYS_WARM_SESSION = '';
+
+  const perCommand = fixture(t, { keep: false });
+  await runElevated(elevateApp(perCommand.sdk), acl, async () => { ran = perCommand.state.security_admin; });
+  assert.equal(ran, true, 'a session that ends with the process still holds the role for its one command');
+  assert.equal(perCommand.state.security_admin, false);
+
+  for (const [argv, expected] of [
+    [{ _: ['acls', 'create'], elevate: '' }, /name a role/],
+    [{ _: ['acls', 'create'], elevate: 'a^ORb' }, /not a role name/],
+    [{ _: ['acls', 'create'], elevate: 'security_admin', impersonate: 'abel.tuter' }, /--impersonate/],
+    [{ _: ['setup'], elevate: 'security_admin' }, /local state/],
+    [{ _: ['elevate', 'list'], elevate: 'security_admin' }, /session alone/],
+    [{ _: ['records', 'watch'], elevate: 'security_admin' }, /session alone/],
+  ]) assert.match(elevationRefusal(argv) || '', expected, argv._.join(' '));
+  assert.equal(elevationRefusal({ _: ['acls', 'create'], elevate: 'security_admin,workspace_list_admin' }), null);
+});
+
+test('spawned CLI: --elevate holds the role for its command only, and Ctrl-C or a closed pipe still turns it off', async () => {
+  await withCLI(async ({ jsn, jsnWithSignal, posts, requests, sessions }) => {
+    const elevated = [...readArgs(), '--elevate', 'security_admin', '--elevate-yes'];
+    const run = await jsn(elevated);
+    assert.equal(run.code, 0, run.stdout + run.stderr);
+    assert.equal(rows(JSON.parse(run.stdout).data).length, 1, 'the command read with the role on');
+    assert.match(run.stderr, /security_admin was elevated for this command only and is off again/);
+    assert.equal(posts(), 2);
+
+    let child;
+    const interruptArgs = ['records', 'list', '--table', 'incident', '--json', '--elevate', 'security_admin', '--elevate-yes'];
+    // POSIX delivers a real SIGINT; Windows forces termination on child.kill('SIGINT'),
+    // so the child receives the signal through its IPC preload instead.
+    const interrupted = (process.platform === 'win32' ? jsnWithSignal : jsn)(interruptArgs, {}, started => { child = started; });
+    while (!requests.some(r => r.path === '/api/now/table/incident')) await new Promise(resolve => setTimeout(resolve, 20));
+    if (process.platform === 'win32') child.send({ signal: 'SIGINT' });
+    else child.kill('SIGINT');
+    const { code, stderr } = await interrupted;
+    assert.equal(code, 130);
+    assert.match(stderr, /off again/);
+    // A reader that went away (| head) does not end the process before the role is off.
+    const piped = await jsn(elevated, {}, started => started.stdout.destroy());
+    assert.match(piped.stderr, /off again/);
+    assert.ok([...sessions.values()].every(session => !session.security_admin), 'no session is left elevated');
+    assert.equal(posts(), 6);
+  });
 });

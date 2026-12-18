@@ -48,6 +48,7 @@ export function elevateCmd(wrap) {
             'A profile whose session ends with each command is refused: environment credentials, supplied tokens, Bitwarden, an MFA sign-in or JSN_NO_SESSION_CACHE=1.',
             'A browser-session (gck) profile elevates the browser\'s own session.',
             'Elevation does not skip any jsn write guard.',
+            'To hold a role for one command only, add --elevate <role> to that command instead.',
             'Examples:',
             '  jsn elevate enable security_admin',
             '  jsn elevate enable security_admin --yes --json',
@@ -73,6 +74,12 @@ export function elevateCmd(wrap) {
           const data = await setElevation(app.sdk, { disable: argv.roles || [] });
           report(app, data, data.changed.length ? `Turned off ${data.changed.join(', ')}` : 'Nothing is elevated in this session; nothing sent');
         }),
-      }),
+      })
+      .epilogue([
+        'For one command only, add --elevate <role> to it. The role is turned off when that command ends, even if it fails; one already on stays on.',
+        'It asks first; --elevate-yes skips the prompt once your user has approved.',
+        'Example:',
+        '  jsn acls create --data <json> --expect-scope global --expect-update-set <set> --elevate security_admin',
+      ].join('\n')),
   };
 }

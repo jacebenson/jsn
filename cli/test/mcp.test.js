@@ -199,6 +199,8 @@ test('MCP refuses restricted profiles, disabled operations, missing approval and
     ['--i', 'http://elsewhere.invalid', ...read],
     ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'x=y', '--force'],
     ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'x=y', '--yes'],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'x=y', '--elevate', 'security_admin'],
+    ['records', 'update', '--table', 'incident', '--sys-id', ROW, '-f', 'x=y', '--elevate-yes'],
     ['-p', 'ro', ...read],
     ['records', 'list', '--table', 'incident', '--quiet'],
     ['records', 'list', '--table', 'incident', '--S'],

@@ -5,7 +5,7 @@
 // controls, and keeps approval/output controls outside tool input.
 
 const DENIED_CANONICAL = new Set([
-  'profile', 'instance', 'force', 'yes', 'impersonate', 'impersonate-writes',
+  'profile', 'instance', 'force', 'yes', 'impersonate', 'impersonate-writes', 'elevate', 'elevate-yes',
   'format', 'json', 'quiet', 'csv', 'tsv', 'markdown', 'styled', 'get',
   'raw', 'verbose', 'timeout', 'all-commands', 'help', 'version',
   'stdin', 'data-stdin', 'repl', 'confirm',
