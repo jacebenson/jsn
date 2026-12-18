@@ -105,6 +105,7 @@ test('real CLI verifies intended customization context and never writes on refus
     ['records', 'update', '--table', 'sys_script', '--sys-id', other, '--data', '{"active":"false"}'],
     ['records', 'delete', '--table', 'sys_script', '--sys-id', other, '--force'],
     ['records', 'bulk', '--table', 'sys_script', '--query', 'active=true', '-f', 'name=changed', '--execute', '--force'],
+    ['records', 'update-many', '--table', 'sys_script', '--data', JSON.stringify([{ sys_id: other, name: 'changed' }]), '--yes'],
     ['records', 'create', '--table', 'sys_script', '--data', JSON.stringify({ sys_scope: other })],
   ]) {
     const rejected = await run([...args, ...intent, '--json']);

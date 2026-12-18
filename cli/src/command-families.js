@@ -244,7 +244,7 @@ const deferredFamilies = {
       queryTable: argv => argv._?.[1] === "deleted" ? "sys_audit_delete" : argv.table,
       mutationContext: "table",
       filteredMutationSubcommands: ["delete-many", "bulk"],
-      mutationSubcommands: ["create", "update", "delete", "delete-many", "bulk", "undelete", "revert", "import", "find"],
+      mutationSubcommands: ["create", "update", "update-many", "delete", "delete-many", "bulk", "undelete", "revert", "import", "find"],
       executionSubcommands: ["find"],
       mutationContextExemptSubcommands: ["import", "find"],
       localPreviewSubcommands: ["import"],

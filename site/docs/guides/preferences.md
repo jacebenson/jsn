@@ -36,7 +36,7 @@ jsn preferences set operations.delete false
 jsn records delete-many --table incident --query "active=true"   # operation_denied, no write
 ```
 
-The guard is a workflow preference, not a security boundary. It classifies operations JSN itself declares (create/update/delete verbs, `records delete-many`, `attachments upload`, update-set lifecycle, raw REST with an explicit `DELETE`/`POST`/`PUT`/`PATCH` method, and `eval`, which is treated as update). It does not analyze scripts or arbitrary code and cannot stop mutations made through `fix scripts`, background scripts, GraphQL, or REST calls from other tools. A read-only profile still takes precedence and `--force` cannot bypass a disabled operation.
+The guard is a workflow preference, not a security boundary. It classifies operations JSN itself declares (create/update/delete verbs, `records update-many`, `records delete-many`, `attachments upload`, update-set lifecycle, raw REST with an explicit `DELETE`/`POST`/`PUT`/`PATCH` method, and `eval`, which is treated as update). It does not analyze scripts or arbitrary code and cannot stop mutations made through `fix scripts`, background scripts, GraphQL, or REST calls from other tools. A read-only profile still takes precedence and `--force` cannot bypass a disabled operation.
 
 ## Testing guidance
 

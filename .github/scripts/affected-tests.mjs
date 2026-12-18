@@ -72,7 +72,7 @@ export const COMMAND_FAMILIES = {
       'query-truncated', 'records-bulk', 'records-delete-many',
       'records-delete-refusal', 'records-export', 'records-import',
       'records-revert', 'records-undelete', 'records-undelete-related',
-      'records-update-set-delete', 'update-set-import', 'write-back',
+      'records-update-many', 'records-update-set-delete', 'update-set-import', 'write-back',
       'write-back-sanitizer',
     ),
   },
@@ -214,7 +214,7 @@ export const COMMAND_FAMILIES = {
       'cli/src/field-check.js',
       'cli/src/field-behavior.js',
     ],
-    tests: tests('field-troubleshooting'),
+    tests: tests('field-troubleshooting', 'records-update-many'),
   },
   mcp: {
     sources: ['cli/src/commands/mcp.js', 'cli/src/mcp/'],
