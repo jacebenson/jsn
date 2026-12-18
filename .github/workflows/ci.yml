@@ -72,10 +72,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cli == 'true'
     uses: ./.github/workflows/cli.yml
-    with:
-      # PRs run the affected subset by default; add the full-cli-suite label
-      # or dispatch the workflow directly to force the complete offline suite.
-      full_suite: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-cli-suite') || false }}
 
   workflows:
     name: GitHub tooling tests

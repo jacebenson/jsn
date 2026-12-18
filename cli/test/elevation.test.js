@@ -138,16 +138,14 @@ test('kept_until stops at the OAuth refresh that drops the session', async t => 
   assert.equal(result.kept_until, new Date((expires_at - 300) * 1000).toISOString());
 });
 
-test('disable in a newly signed-in session says an earlier one is untouched', async t => {
+test('disable in a newly signed-in session says an earlier one is untouched, and a readback from a replaced session is not evidence', async t => {
   const f = fixture(t);
   assert.equal((await setElevation(f.sdk, { disable: [] })).new_session, true);
   const next = new SDKClient(BASE, f.sdk.authProvider, { timeout: 500, sessionCache: f.sdk.sessionCache });
   assert.equal((await setElevation(next, { disable: [] })).new_session, undefined);
-});
-
-test('a readback from a replaced session is not evidence', async t => {
-  const f = fixture(t, { roles: { security_admin: true }, post: () => { f.sdk._sessionGeneration += 1; } });
-  await assert.rejects(setElevation(f.sdk, { disable: [] }), /replaced before.*may have changed/s);
+  t.mock.restoreAll();
+  const replaced = fixture(t, { roles: { security_admin: true }, post: () => { replaced.sdk._sessionGeneration += 1; } });
+  await assert.rejects(setElevation(replaced.sdk, { disable: [] }), /replaced before.*may have changed/s);
 });
 
 test('disable turns off one role or all of them, without asking', async t => {
@@ -458,7 +456,7 @@ test('a role still missing on the new session, or a kept session holding an elev
 const elevateApp = (sdk, notes = []) => ({ sdk, output: { errorWriter: { write: text => notes.push(text) } }, getEffectiveInstance: () => BASE });
 const acl = { _: ['acls', 'create'], elevate: 'security_admin', elevateYes: true };
 
-test('--elevate holds the role for the command and turns it off after success, failure or SIGTERM; a role already on stays on', async t => {
+test('--elevate holds the role for the command, reports cleanup failures and approvals, and turns it off on SIGTERM, Ctrl-C or a closed pipe', async t => {
   const f = fixture(t, { roles: { security_admin: false, workspace_list_admin: true } });
   const notes = [];
   const seen = [];
@@ -487,9 +485,8 @@ test('--elevate holds the role for the command and turns it off after success, f
   assert.equal(await stopped, 143);
   assert.equal(f.state.security_admin, false);
   assert.equal(f.posts().length, 6, 'turned off once, not again when the command then returned');
-});
 
-test('--elevate reports a role it could not turn off, and needs approval before anything is sent', async t => {
+  t.mock.restoreAll();
   const stuck = fixture(t, { post: entry => entry.body.get('elevated_roles') === '' ? new Response('no', { status: 500 }) : undefined });
   await assert.rejects(runElevated(elevateApp(stuck.sdk), acl, async () => {}),
     error => /"jsn acls create" finished, but security_admin could not be turned off/.test(error.message) && /jsn elevate disable security_admin/.test(error.hint));
@@ -528,9 +525,8 @@ test('--elevate reports a role it could not turn off, and needs approval before 
     [{ _: ['records', 'watch'], elevate: 'security_admin' }, /session alone/],
   ]) assert.match(elevationRefusal(argv) || '', expected, argv._.join(' '));
   assert.equal(elevationRefusal({ _: ['acls', 'create'], elevate: 'security_admin,workspace_list_admin' }), null);
-});
 
-test('spawned CLI: --elevate holds the role for its command only, and Ctrl-C or a closed pipe still turns it off', async () => {
+  t.mock.restoreAll();
   await withCLI(async ({ jsn, jsnWithSignal, posts, requests, sessions }) => {
     const elevated = [...readArgs(), '--elevate', 'security_admin', '--elevate-yes'];
     const run = await jsn(elevated);

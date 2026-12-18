@@ -24,8 +24,8 @@ JSN follows an **outcome-based testing** strategy inspired by Matt Pocock and La
 
 ## Target Budget
 
-**Ceiling: at most 1,000 registered offline tests.** The current suite is 86
-files / 964 registered tests (#1150). `npm test` prints
+**Ceiling: at most 1,000 registered offline tests.** The current suite is 93
+files / 1,000 registered tests. `npm test` prints
 `Offline registered tests: N / 1000` from the actual Node test-runner summary
 and fails above the ceiling or if the summary cannot be read; CI also checks
 the saved summary with `node .github/scripts/check-test-budget.mjs <summary.json> 1000`.

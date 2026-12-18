@@ -133,38 +133,48 @@ test('selector errors fail loudly and never write an empty selection', () => {
   }
 });
 
-test('workflows wire affected selection into PR CI on all three OS lanes without changing main or release gates', () => {
+test('PR and main CLI workflows run the full offline suite and budget the complete run', () => {
   const cli = workflow('cli.yml');
   const ci = workflow('ci.yml');
   const yamlLive = workflow('yaml-live-acceptance.yml');
   const triggers = document => document.on ?? document[true] ?? {};
+  const cliSource = fs.readFileSync(path.join(root, '.github/workflows/cli.yml'), 'utf8');
+  const ciSource = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
 
-  assert.equal(triggers(cli).workflow_call.inputs.full_suite.type, 'boolean');
-  assert.equal(triggers(cli).workflow_dispatch.inputs.full_suite.type, 'boolean');
+  assert.equal(triggers(cli).workflow_call?.inputs, undefined, 'no full/subset input remains');
+  assert.equal(triggers(cli).workflow_dispatch?.inputs, undefined, 'manual dispatch is not a subset path');
   const matrix = cli.jobs.cli.strategy.matrix.include.map(({ os: runnerOs, label }) => ({ os: runnerOs, label }));
   assert.deepEqual(matrix.map(({ label }) => label), ['ubuntu', 'macos', 'windows']);
 
-  const checkout = cli.jobs.cli.steps.find(step => String(step.uses || '').startsWith('actions/checkout@'));
-  assert.equal(checkout.with['fetch-depth'], 0, 'PR selection needs full merge-ref history for base/head diff');
-  const selection = cli.jobs.cli.steps.find(step => step.name === 'Select affected tests');
-  assert.equal(String(selection.if), "github.event_name == 'pull_request'");
-  assert.match(selection.run, /affected-tests\.mjs/);
-  assert.match(String(selection.env.JSN_SELECTED_TESTS_FILE), /jsn-selected-tests\.json/);
-  assert.match(String(selection.env.BASE_SHA), /pull_request\.base\.sha/);
-  assert.match(String(selection.env.HEAD_SHA), /pull_request\.head\.sha/);
-  assert.match(String(selection.env.JSN_FULL_SUITE), /inputs\.full_suite/);
+  assert.equal(cliSource.includes('affected-tests'), false, 'PR CI does not invoke affected selection');
+  assert.equal(cliSource.includes('Select affected tests'), false);
+  assert.equal(cliSource.includes('JSN_SELECTED_TESTS_FILE'), false, 'the CLI workflow never passes a subset selection');
+  assert.equal(cliSource.includes('JSN_FULL_SUITE'), false, 'the full suite is the only CI path');
+  for (const step of cli.jobs.cli.steps) {
+    assert.equal(step.env?.JSN_SELECTED_TESTS_FILE, undefined);
+    assert.equal(step.env?.JSN_FULL_SUITE, undefined);
+  }
 
   const testSteps = cli.jobs.cli.steps.filter(step => String(step.run || '').startsWith('npm test'));
-  assert.equal(testSteps.length, 2, 'both non-Windows and Windows test steps stay wired');
+  assert.equal(testSteps.length, 2, 'both non-Windows and Windows test steps stay wired to the full suite');
+  assert.match(String(testSteps[0].env.JSN_TEST_COUNT_FILE), /jsn-test-count\.json/);
   for (const step of testSteps) {
-    assert.match(String(step.env?.JSN_SELECTED_TESTS_FILE), /github\.event_name == 'pull_request'/);
+    assert.equal(step.env?.JSN_SELECTED_TESTS_FILE, undefined);
+    assert.match(String(step.run), /npm test -- --test-shard=\$\{\{ matrix\.shard \}\}/);
   }
-  assert.ok(cli.jobs.cli.steps.some(step => step.name === 'Check offline test count budget' && String(step.run).includes('check-test-budget.mjs')));
+
+  const budget = cli.jobs.cli.steps.find(step => step.name === 'Check offline test count budget');
+  assert.ok(budget, 'Ubuntu lane keeps the budget check');
+  assert.match(String(budget.run), /check-test-budget\.mjs/);
+  assert.match(String(budget.run), /jsn-test-count\.json/);
 
   const cliCall = ci.jobs.cli;
   assert.equal(cliCall.uses, './.github/workflows/cli.yml');
-  assert.match(String(cliCall.with.full_suite), /full-cli-suite/);
-  assert.match(String(cliCall.with.full_suite), /github\.event_name == 'pull_request'/);
+  assert.equal(cliCall.with, undefined, 'PR CI does not pass a subset/full override');
+  assert.equal(ciSource.includes('full-cli-suite'), false, 'no label can switch PR CI back to a subset');
+  assert.equal(ciSource.includes('affected-tests'), false);
+  assert.ok(fs.existsSync(path.join(root, '.github/scripts/affected-tests.mjs')), 'selector tooling remains available for manual diagnosis');
+
   assert.equal(triggers(yamlLive).pull_request, undefined, 'live YAML gate remains manual/release only');
   assert.equal(fs.readFileSync(path.join(root, '.github/workflows/yaml-live-acceptance.yml'), 'utf8').includes('affected-tests'), false);
   for (const name of ['publish-prod.yml', 'release-prod.yml']) {

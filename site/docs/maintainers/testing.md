@@ -55,7 +55,7 @@ the same runner and credentials setup documented there.
 ### Budget
 
 The offline CLI suite has a hard ceiling of **1,000 registered tests** and
-currently has **86 files / 964 tests**. `cli/scripts/test.mjs` reads Node's final
+currently has **93 files / 1,000 tests**. `cli/scripts/test.mjs` reads Node's final
 test-runner summary through `cli/scripts/test-count-reporter.mjs`, prints the
 count, and exits nonzero if the count exceeds 1,000 or the summary is missing or
 malformed. `.github/workflows/cli.yml` saves the summary on the Ubuntu lane and
@@ -68,14 +68,15 @@ keep ordinary test files under about two seconds where practical. Do not weaken
 assertions or guards to make a test pass; if a prerequisite is unavailable,
 report the platform gap instead of faking state.
 
-### Affected PR selection
+### Manual affected-test selector
 
-`.github/scripts/affected-tests.mjs` chooses offline CLI tests for pull requests
-from `git diff --name-status -z -M <base> <head>`. The selector is deliberately
+`.github/scripts/affected-tests.mjs` remains available for local or manual
+diagnosis, choosing offline CLI tests from
+`git diff --name-status -z -M <base> <head>`. The selector is deliberately
 small: an explicit `COMMAND_FAMILIES` map connects concrete command source files
 or directories to focused test files; it does not infer a dependency graph.
 
-For an affected PR it always runs all twelve offline mocked YAML workflow cases
+For a selected diff it always runs all twelve offline mocked YAML workflow cases
 (`cli/test/yaml-workflow-mocks.test.js`). Changed `.test.js` files run
 themselves. It falls back to the complete offline suite for shared or unknown
 source paths, dependencies/config (`cli/package*.json`), CLI tooling/scripts,
@@ -84,10 +85,11 @@ empty diffs, deletions, renames, copies and unhandled diff statuses. It logs the
 changed paths, families, fallback reason and selected tests. A selector error or
 missing/empty/malformed selection fails loudly instead of running zero tests.
 
-PR CI runs affected selection on Ubuntu, macOS and Windows; push to `main`,
-release jobs and manual dispatches run the full suite, and the live YAML gate is
-unchanged. Override selection with the `full-cli-suite` PR label, `--all`,
-`JSN_FULL_SUITE=1`, or a manual `cli.yml` dispatch.
+Automatic PR CI does not use the selector: PRs, push to `main`, release jobs and
+manual dispatches all run the complete offline CLI suite on Ubuntu, macOS and
+Windows, so the saved runner-summary budget covers every offline test. The live
+YAML gate is unchanged. Locally, `--all`, `JSN_FULL_SUITE=1` or a manual
+`--out`/`JSN_SELECTED_TESTS_FILE` run remain available for diagnosis.
 
 ### Optional checks
 
