@@ -129,6 +129,8 @@ export class App {
   }
 
   err(error) {
+    // jsn mcp runs an approved command again, so its first refusal has to say what the guard already selected.
+    if (process.env.JSN_MCP_PIN && error?.approval && this.mutationContext?.diagnostics.length) error.context ??= this.mutationContext;
     this.output.err(error);
   }
 
