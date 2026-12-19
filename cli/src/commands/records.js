@@ -56,6 +56,10 @@ const tableDefaultColumns = {
   kb_knowledge: ['number', 'short_description', 'workflow_state', 'author'],
 };
 
+// What a table with no preset is asked for: the fields that name a record on most tables, and when it last changed.
+// ServiceNow leaves the ones a table lacks out of every row, so the rows say which to show and no metadata is read.
+const namingColumns = ['sys_id', 'number', 'name', 'title', 'short_description', 'label', 'sys_updated_on'];
+
 /**
  * Raw sys_id from a reference field (string or {display_value, link, value}).
  */
@@ -94,10 +98,6 @@ export function relationshipBreadcrumbs(record) {
     });
   }
   return crumbs;
-}
-
-function getDefaultColumns(table) {
-  return tableDefaultColumns[table] || ['sys_id'];
 }
 
 // The XML import writes in system context and skips business rules, so it is
@@ -301,12 +301,15 @@ export function recordsCmd(wrap) {
               'JSON shape (abbreviated): {"ok":true,"data":{"records":[{"sys_id":"...","number":"INC0010001"}]},...}',
               'Records are at data.records; fields are directly on each record (e.g. record.number).',
               'Array only: jsn records list --table incident --get data.records',
+              'Without --columns, common tables such as incident list their usual columns; any other table lists sys_id, those of',
+              'number, name, title, short_description and label that it has, and sys_updated_on.',
               'Discover fields with: jsn columns list --table incident',
               'Date-times print in the user\'s time zone (a warning names the offset); --display-values raw prints them in UTC.',
             ].join('\n')),
           handler: wrap(async (argv, app) => {
             const table = argv.table;
-            const columns = argv.columns ? argv.columns.split(',') : getDefaultColumns(table);
+            const chosen = argv.columns ? argv.columns.split(',') : tableDefaultColumns[table];
+            const requested = chosen || namingColumns;
             let query = argv.query || '';
             const verdict = await validateReadQuery(app, { table, query: argv.query || '', refresh: argv['refresh-metadata'] });
 
@@ -319,7 +322,7 @@ export function recordsCmd(wrap) {
             // Interactive picker (only when no --sys-id filter, otherwise go straight to results)
             if (!argv['sys-id']) {
               const picked = await interactiveList({
-                app, table, singular: 'record', columns, limit: argv.limit, query, labelField: 'sys_id',
+                app, table, singular: 'record', columns: requested, limit: argv.limit, query, labelField: 'sys_id',
                 formatLabel: r => {
                   // Relationship rows read best as "parent <type> child [sys_id]"
                   if (table === 'cmdb_rel_ci') {
@@ -328,7 +331,7 @@ export function recordsCmd(wrap) {
                     const child = getStringField(r, 'child');
                     return `${parent || '?'} ${type} ${child || '?'} [${getStringField(r, 'sys_id')}]`;
                   }
-                  const cols = getDefaultColumns(table);
+                  const cols = tableDefaultColumns[table] || (chosen ? ['sys_id'] : namingColumns.filter(c => c in r));
                   return cols.map(c => `${c}: ${getStringField(r, c) || '-'}`).join(' | ');
                 },
               });
@@ -343,10 +346,11 @@ export function recordsCmd(wrap) {
             }
 
             // Text/table fallback (or sys-id direct lookup)
-            const fields = resolveFieldsParam(columns);
+            const fields = chosen ? resolveFieldsParam(chosen) : namingColumns.join(',');
             const params = recordListParams({ limit: argv['sys-id'] ? 1 : argv.limit, offset: argv.offset, fields, query: sysIdTieBreak(query) });
             const responseMetadata = {};
             const records = await listRecords(app.sdk, { table, params, displayValues: argv.displayValues, responseMetadata });
+            const columns = chosen || namingColumns.filter(c => c === 'sys_id' || records.some(r => c in r));
             const missingColumns = fields ? findOmittedColumns(records, columns) : [];
             const presentColumns = missingColumns.length ? columns.filter(c => !missingColumns.includes(c)) : columns;
             const displayRecords = fields && !argv.displayValues ? records.map(r => formatRecordForDisplay(r, presentColumns)) : records;

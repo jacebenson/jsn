@@ -22,6 +22,8 @@ jsn records get --table incident --identifier INC0010001 --identifier-field numb
 jsn records aggregate --table incident --query "active=true" --count
 ```
 
+Without `--fields` (or `--columns`), common tables such as `incident` list their usual columns. Any other table lists `sys_id`, whichever of `number`, `name`, `title`, `short_description` and `label` it has, and `sys_updated_on`.
+
 `--query` is validated before sending so misspelled field names or malformed operators fail fast instead of silently returning unfiltered rows. That includes a filter a shell has cut short: a lone field name, or a filter ending at `>`, `>=`, `<` or `<=` with no value, is refused before any request instead of being sent unfiltered.
 
 ### Quoting a filter on Windows
