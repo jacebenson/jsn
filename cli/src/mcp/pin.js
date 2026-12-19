@@ -27,3 +27,12 @@ export function mcpPinViolation(session, env = process.env) {
   }
   return null;
 }
+
+/**
+ * A person accepted this one run's Global + Default capture through the MCP
+ * client. The server sets it for that worker only. Unlike --force it answers
+ * the capture question alone, so the command still asks its own.
+ */
+export function mcpContextApproved(env = process.env) {
+  try { return JSON.parse(env.JSN_MCP_PIN || 'null')?.contextApproved === true; } catch { return false; }
+}
