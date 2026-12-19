@@ -143,7 +143,7 @@ test('interactive records preserves structured MFA errors before aggregate fallb
   assert.equal(h.requests.length, 1);
 });
 
-test('actual records list handler preserves Escape from the masked code prompt', async t => {
+test('actual records list handler preserves Escape from the masked code prompt, and labels picker rows with the columns they have', async t => {
   interactiveTerminal(t);
   const input = new PassThrough(), output = new PassThrough();
   let visible = '';
@@ -167,6 +167,20 @@ test('actual records list handler preserves Escape from the masked code prompt',
   assert.ok(!h.requests.some(r => new URL(r.url).pathname === '/api/now/table/incident'));
   assert.equal(input.listenerCount('keypress'), 0);
   assert.doesNotMatch(visible, /fixture-password|123456/);
+
+  // The page's own map hands back the labels the picker draws, then the pending count cancels the picker.
+  const label = async (argv, row) => {
+    let labels, fields, cancel;
+    const rows = Object.assign([row], { map(fn) { const choices = Array.from(this, fn); labels = choices.map(choice => choice.name); cancel(Object.assign(new Error('cancelled'), { name: 'PromptCancelled' })); return choices; } });
+    const sdk = { aggregateCount: () => new Promise((_resolve, reject) => { cancel = reject; }), list: async (_table, params) => { fields = params.get('sysparm_fields'); return rows; } };
+    await assert.rejects(handler({ limit: 20, ...argv }, { ...app, sdk }), { name: 'PromptCancelled' });
+    return [...labels, fields];
+  };
+  const id = 'a'.repeat(32);
+  assert.deepEqual(await label({ table: 'kb_knowledge_base' }, { sys_id: id, title: 'IT', sys_updated_on: '2026-11-02 03:04:05' }),
+    [`sys_id: ${id} | title: IT | sys_updated_on: 2026-11-02 03:04:05`, 'sys_id,sys_id,number,name,title,short_description,label,sys_updated_on']);
+  assert.deepEqual(await label({ table: 'kb_knowledge_base', columns: 'title' }, { sys_id: id, title: 'IT' }), [`sys_id: ${id}`, 'sys_id,sys_id,title']);
+  assert.deepEqual(await label({ table: 'sys_user' }, { sys_id: id, user_name: 'abel' }), ['user_name: abel | name: - | email: - | active: -', 'sys_id,sys_id,user_name,name,email,active']);
 });
 
 for (const name of ['PromptCancelled', 'mfa_required', 'mfa_code_rejected']) {

@@ -458,7 +458,14 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const attachmentHash = createHash('sha256').update(attachmentBytes).digest('hex');
   const storedBytes = new Map();
   let mock;
+  // This table has no number or name, and ServiceNow leaves a field a table lacks out of the row without an error.
+  const BASE_ROW = { sys_id: BASE_ID, title: 'IT', active: 'true', sys_updated_on: '2026-11-02 03:04:05' };
   const route = req => {
+    if (req.method === 'GET' && req.pathname === '/api/now/table/kb_knowledge_base') {
+      const fields = req.searchParams.get('sysparm_fields').split(',');
+      const rows = req.query.startsWith('title=None') ? [] : [Object.fromEntries(Object.entries(BASE_ROW).filter(([field]) => fields.includes(field)))];
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
     if (req.method === 'POST' && req.pathname === '/api/now/table/kb_knowledge') {
       const body = req.json();
       const row = { ...body, sys_id: ARTICLE_ID, number: 'KB0010001', summary: { value: SUMMARY_ID } };
@@ -508,7 +515,6 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   };
   mock = await createYamlWorkflowMock(t, {
     route,
-    tables: { kb_knowledge_base: [{ sys_id: BASE_ID, title: 'IT', active: 'true' }] },
   });
   // YAML: .github/scripts/acceptance/yaml-demo/11-knowledge-attachment-search/scenario.yaml
   const context = await mock.run(['scopes', 'current']);
@@ -519,6 +525,22 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const base = await mock.run(['records', 'list', '--table', 'kb_knowledge_base', '--query', 'title=IT^active=true', '--columns', 'sys_id,title,active', '--limit', '2', '--display-values', 'raw']);
   assert.equal(base.envelope.data.count, 1);
   const baseId = base.envelope.data.records[0].sys_id;
+  // Without --columns, a table with no preset answers with what names its records, in one read, and only the columns it has.
+  mock.requests.length = 0;
+  const named = await mock.run(['records', 'list', '--table', 'kb_knowledge_base', '--limit', '1']);
+  assert.deepEqual(named.envelope.data.records, [{ sys_id: BASE_ID, title: 'IT', sys_updated_on: '2026-11-02 03:04:05' }]);
+  assert.deepEqual(named.envelope.data.columns, ['sys_id', 'title', 'sys_updated_on']);
+  assert.deepEqual([named.envelope.data.missing_columns, named.envelope.data.warnings], [undefined, undefined]);
+  assert.deepEqual(mock.requests.filter(req => req.pathname.startsWith('/api/now/')).map(req => req.pathname), ['/api/now/table/kb_knowledge_base']);
+  // No row says which columns the table has, so none is claimed.
+  const empty = await mock.run(['records', 'list', '--table', 'kb_knowledge_base', '--query', 'title=None', '--limit', '1']);
+  assert.deepEqual([empty.envelope.data.count, empty.envelope.data.columns, empty.envelope.data.missing_columns], [0, ['sys_id'], undefined]);
+  // Columns the caller named, and a table's own preset, still report what came back without them.
+  const asked = await mock.run(['records', 'list', '--table', 'kb_knowledge_base', '--columns', 'title,number', '--limit', '1']);
+  assert.deepEqual([asked.envelope.data.records, asked.envelope.data.columns, asked.envelope.data.missing_columns], [[{ sys_id: BASE_ID, title: 'IT' }], ['title', 'number'], ['number']]);
+  const preset = await mock.run(['records', 'list', '--table', 'sys_user', '--limit', '1']);
+  assert.equal(mock.requestsTo('GET', '/api/now/table/sys_user').at(-1).searchParams.get('sysparm_fields'), 'sys_id,user_name,name,email,active');
+  assert.deepEqual([preset.envelope.data.columns, preset.envelope.data.missing_columns], [['user_name', 'name', 'email', 'active'], ['email', 'active']]);
   assert.equal((await mock.run(['records', 'list', '--table', 'kb_knowledge', '--query', `short_description=${RUN}`, '--limit', '1'])).envelope.data.count, 0);
 
   const article = await mock.run(['records', 'create', '--table', 'kb_knowledge', '--data', JSON.stringify({
