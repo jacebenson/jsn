@@ -151,9 +151,17 @@ test('find reaches updatesets current after auth status --context, and offers pa
     assert.deepEqual(rows.slice(0, within).find(row => row.invocation === invocation)?.matched, matched, query);
   }
   // No match at all, common words only, one known word in three, and an unknown table name with no action to run on it.
-  for (const query of ['zorp blimfark', 'zorp blimfark incident', 'zorp blimfark list', 'create zorp', 'zorp_blimfark', 'zorp_one blim_two', 'how can it zorp']) assert.deepEqual(rankedDiscoveries(every, { query }), [], query);
-  const demo = { name: 'demo', describe: { describe: 'Demo', keywords: ['blimfark'], commands: [{ invocation: 'jsn demo ping', description: 'Reach a host' }] } };
+  for (const query of ['zorp blimfark', 'zorp blimfark incident', "zorp blimfark's incident", 'zorp x', 'make me a sandwich', 'zorp blimfark list', 'create zorp', 'zorp_blimfark', 'zorp_one blim_two', 'how can it zorp']) assert.deepEqual(rankedDiscoveries(every, { query }), [], query);
+  const demo = { name: 'demo', describe: { describe: 'Demo', keywords: ['blimfark', 'u_blim_feed'], commands: [{ invocation: 'jsn demo ping', description: 'Reach a host' }] } };
   assert.deepEqual(rankedDiscoveries(every, { query: 'zorp blimfark', extensions: [demo] }).map(row => [row.invocation, row.match, row.matched]), [['jsn demo ping', 'partial', ['blimfark']]]);
+  assert.deepEqual(rankedDiscoveries(every, { query: 'nightly u_blim_feed', extensions: [demo] }).map(row => row.matched), [['u_blim_feed']]);
+  // An unknown name may be a field or a property as well as a table: the command named in the search still leads, and no write is offered on it.
+  for (const [query, first] of [['update incident u_zorp_score', 'jsn incidents update <number>'], ['delete property x_zorp_debug', 'jsn properties delete <identifier>']]) {
+    const rows = rankedDiscoveries(every, { query });
+    assert.equal(rows[0]?.invocation, first, query);
+    assert.equal(rows.some(row => row.args.includes(query.split(' ').at(-1))), false, query);
+  }
+  assert.equal(rankedDiscoveries(every, { query: 'list incident u_zorp_score' })[0]?.invocation, 'jsn incidents list');
   const full = rankedDiscoveries(every, { query: 'export update set xml' });
   assert.deepEqual(full.map(row => [row.invocation, row.match, 'matched' in row]), [['jsn updatesets export <name>', 'action', false]]);
 

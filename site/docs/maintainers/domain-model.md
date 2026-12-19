@@ -497,9 +497,12 @@ hold counts for more, and so does one in the action's name than one in its
 description or tasks, then its examples, options and group. A partial match needs
 a word in the name, description or tasks, two words when the query has more than
 two, and enough rarity between them that common words such as `list` never match
-alone. Connecting words such as `from` and `how` are left out. A query word with
-an underscore that no registration mentions is taken for a table name, so
-`department cmn_department list` finds `records list --table cmn_department`.
+alone. Connecting words such as `from` and `how`, and single letters, are left
+out. A query word with an underscore that no registration mentions may be a
+table, so a read that needs only `--table` is offered with it filled in:
+`department cmn_department list` finds `records list --table cmn_department`. It
+may as well be a field or a property, so it does not raise that row's rank, and
+no write is ever offered on it.
 Extensions come after every built-in partial match.
 
 Extensions are the one source outside the registrations. A search with words

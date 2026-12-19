@@ -1,5 +1,6 @@
 import { collectCapabilities, declareCapabilities, queryTable } from '../capabilities.js';
 import { describeExtensions } from '../extensions.js';
+import { isMutationCommand } from '../mutations.js';
 
 declareCapabilities('find', { noInstance: true, skipDailyChecks: true });
 
@@ -101,7 +102,7 @@ function indexedEntries(entries) {
 }
 
 // Words that join a phrase together say nothing about which command is meant, so a partial match never rests on one.
-const connecting = new Set(['and', 'or', 'on', 'in', 'into', 'by', 'with', 'from', 'this', 'that', 'it', 'i', 'am', 'how', 'do', 'does', 'can', 'want', 'need']);
+const connecting = new Set(['and', 'or', 'on', 'in', 'into', 'by', 'with', 'from', 'this', 'that', 'it', 'i', 'am', 'how', 'do', 'does', 'can', 'want', 'need', 'make', 'be', 'at', 'now', 'when', 'where']);
 // A partial match must hold a word as rare as one found in 1 command of 15, or several common words that add up to it.
 const PARTIAL_FLOOR = Math.log(15);
 
@@ -125,24 +126,25 @@ function partialCandidates({ registry, items, kept, words, extensions, suggest }
     [0.5, item.options.filter(({ option }) => !everywhere.has(option.name)).map(({ text }) => text).join(' ')],
     [0.5, item.groupText],
   ]]));
-  const terms = [...new Set(words)].filter(word => !connecting.has(word)).map(word => {
+  const terms = [...new Set(words)].filter(word => word.length > 1 && !connecting.has(word)).map(word => {
     const test = wordMatcher(word);
     const found = [...fields.values()].filter(own => own.some(([, text]) => test(text))).length;
-    // A name with an underscore that no command mentions is taken for a table, which a command that only needs --table can read.
+    // A name with an underscore that no command mentions may be a table, so it fits a read that only needs --table. It may as
+    // well be a field or a property, so it adds nothing to that read's rank.
     return { word, test, weight: Math.log(items.length / Math.max(found, 1)), table: found === 0 && /^[a-z][a-z0-9]*_[a-z0-9_]*[a-z0-9]$/.test(word) };
   });
   const sum = list => list.reduce((total, { weight, share = 1 }) => total + weight * share, 0);
   const rate = (own, takesTable = false) => {
-    const found = terms.map(term => ({ ...term, share: term.table && takesTable ? 1 : Math.max(0, ...own.filter(([, text]) => term.test(text)).map(([share]) => share)) }))
+    const found = terms.map(term => ({ ...term, table: term.table && takesTable })).map(term => ({ ...term, share: term.table ? 1 : Math.max(0, ...own.filter(([, text]) => term.test(text)).map(([share]) => share)) }))
       .filter(({ share }) => share > 0);
     // Options and group text add to a match, but one word has to be in what the action is: its name, description or tasks.
     if (!found.some(({ table, share }) => !table && share > 0.5) || (found.length < 2 && terms.length > 2) || sum(found) < PARTIAL_FLOOR) return null;
-    return { score: sum(found), matched: found.map(({ word }) => word), table: found.find(({ table }) => table)?.word };
+    return { score: sum(found.filter(({ table }) => !table)), matched: found.map(({ word }) => word), table: found.find(({ table }) => table)?.word };
   };
   const out = [];
   for (const item of kept) {
     const { entry } = item, required = entry.options.filter(option => option.demandOption);
-    const rated = rate(fields.get(item), required.length === 1 && required[0].name === 'table');
+    const rated = rate(fields.get(item), required.length === 1 && required[0].name === 'table' && !isMutationCommand({ _: entry.path }));
     if (!rated) continue;
     const said = texts => sum(terms.filter(({ test }) => texts.some(test)));
     const own = said([[...item.pathWords].join(' '), normalize(entry.description)]);
