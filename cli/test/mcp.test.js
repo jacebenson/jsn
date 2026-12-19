@@ -410,14 +410,14 @@ test('MCP runs a command that needs approval once, and only after the person acc
     assert.deepEqual(writes(requests), [write]);
     assert.equal(client.asked.length, 1);
     const { message, requestedSchema } = client.asked[0].params;
-    assert.ok(message.includes(`jsn --profile work --json ${args.join(' ')} ${flag}\n`), message);
+    assert.ok(message.endsWith(`\nCommand: jsn --profile work --json ${args.join(' ')} ${flag}`), message);
     assert.ok(message.includes('Profile: work\n') && message.includes(`Instance: ${instance}\n`), message);
     assert.deepEqual(requestedSchema, { type: 'object', properties: {} });
     // The approval was for that one call: the same command asks again.
     if (args === preview) {
       envelope(await client.execute(['updatesets', 'preview', '--', ROW]));
       assert.equal(client.asked.length, 2);
-      assert.ok(client.asked[1].params.message.includes(`updatesets preview --yes -- ${ROW}\n`), 'the flag never lands after --');
+      assert.ok(client.asked[1].params.message.includes(`updatesets preview --yes -- ${ROW}`), 'the flag never lands after --');
       assert.deepEqual(writes(requests), [write, write]);
     }
   }
@@ -475,8 +475,22 @@ test('MCP runs a command that needs approval once, and only after the person acc
   assert.equal(forging.asked.length, 1);
   assert.doesNotMatch(forging.asked[0].params.message, /^Profile: sandbox/m);
 
-  // Global + Default asks for --force through the capture-context guard; missing or wrong intent is refused unasked.
-  const SET = 'b'.repeat(32);
+  // An approved write that is stopped may have landed, so the answer is to check, never to retry.
+  let stopped;
+  const slow = await fixture(t, { respond: (entry, res) => {
+    if (entry.method === 'DELETE') { stopped.send({ method: 'notifications/cancelled', params: { requestId: 'stopped' } }); return; }
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ result: [{ sys_id: ROW, name: 'incident', super_class: '' }] }));
+  } });
+  stopped = await stdioClient(t, serverFor('work', { instance: slow.instance }), { capabilities: elicitation, answer: () => accept });
+  const unknown = refused(await stopped.execute(remove, 'stopped'));
+  assert.equal(unknown.code, 'mcp_cancelled');
+  assert.match(unknown.hint, /outcome is unknown.*Check the target with a read/);
+  assert.equal(writes(slow.requests).length, 1);
+
+  // Global + Default is its own question, so accepting it never answers the command's; missing or wrong intent is refused unasked.
+  const SET = 'b'.repeat(32), TASK = 'c'.repeat(32);
+  let selected = SET;
   const custom = await fixture(t, { respond: ({ method, url, body }, res) => {
     const table = url.pathname.split('/')[4], query = url.searchParams.get('sysparm_query') || '';
     // A read by sys_id answers one object, a query a list.
@@ -484,16 +498,21 @@ test('MCP runs a command that needs approval once, and only after the person acc
     const send = result => res.end(JSON.stringify({ result: byId && Array.isArray(result) ? result[0] : result }));
     res.setHeader('Content-Type', 'application/json');
     if (url.pathname.endsWith('/concoursepicker/application')) return send({ current: 'global' });
-    if (url.pathname.endsWith('/concoursepicker/updateset')) return send({ current: { sysId: SET } });
+    if (url.pathname.endsWith('/concoursepicker/updateset')) {
+      if (method === 'PUT') selected = TASK;
+      return send({ current: { sysId: selected } });
+    }
     if (table === 'sys_user') return send([{ sys_id: ROW, user_name: 'fixture', name: 'Fixture' }]);
-    if (table === 'sys_user_preference') return send([{ value: query.includes('apps.current_app') ? 'global' : SET, user: ROW }]);
+    if (table === 'sys_user_preference') return send([{ value: query.includes('apps.current_app') ? 'global' : selected, user: ROW }]);
     if (table === 'sys_scope') return send(query.includes('x_other') ? [{ sys_id: ROW, scope: 'x_other' }] : [{ sys_id: 'global', scope: 'global', name: 'Global' }]);
-    if (table === 'sys_update_set') return send([{ sys_id: SET, name: 'Default', application: 'global', state: 'in progress' }]);
+    if (table === 'sys_update_set') return send([{ application: 'global', state: 'in progress',
+      ...(`${url.pathname}${query}`.includes(TASK) || query.includes('Task set') ? { sys_id: TASK, name: 'Task set' } : { sys_id: SET, name: 'Default' }) }]);
     if (table === 'sys_db_object') {
       const parent = { sys_id: SET, name: 'sys_metadata', super_class: '' };
       return send(byId ? parent : [query.includes('sys_script') ? { sys_id: ROW, name: 'sys_script', super_class: SET } : parent]);
     }
-    if (table === 'sys_script') return send(method === 'POST' ? { sys_id: ROW, ...JSON.parse(body) } : [{ sys_id: ROW, name: 'fixture' }]);
+    if (method === 'DELETE') { res.statusCode = 204; res.end(); return undefined; }
+    if (table === 'sys_script') return send(method === 'POST' ? { sys_id: ROW, ...JSON.parse(body) } : [{ sys_id: ROW, name: 'fixture', sys_scope: 'global' }]);
     return send({});
   } });
   const customizing = await stdioClient(t, serverFor('work', { instance: custom.instance }), { capabilities: elicitation, answer: () => accept });
@@ -502,11 +521,29 @@ test('MCP runs a command that needs approval once, and only after the person acc
     assert.notEqual(refused(await customizing.execute([...create, ...intent])).code, 'confirmation_required');
   }
   assert.deepEqual([customizing.asked, writes(custom.requests)], [[], []]);
-  assert.equal(envelope(await customizing.execute([...create, '--expect-scope', 'global', '--expect-update-set', 'Default'])).ok, true);
+  const context = ['--expect-scope', 'global', '--expect-update-set', 'Default'];
+  assert.equal(envelope(await customizing.execute([...create, ...context])).ok, true);
   assert.equal(customizing.asked.length, 1);
   assert.match(customizing.asked[0].params.message, /Global scope \+ Default update set/);
-  assert.deepEqual(custom.requests.filter(request => request.method === 'POST' && request.url.pathname !== '/angular.do')
-    .map(request => [request.url.pathname, JSON.parse(request.body)]), [['/api/now/table/sys_script', { name: 'Fixture rule' }]]);
+  assert.doesNotMatch(customizing.asked[0].params.message, /--force/);
+  const record = `/api/now/table/sys_script/${ROW}`;
+  const records = () => custom.requests.filter(({ method, url }) => method !== 'GET' && url.pathname.startsWith('/api/now/table/sys_script'))
+    .map(({ method, url, body }) => [method, url.pathname, ...(body ? [JSON.parse(body)] : [])]);
+  assert.deepEqual(records().splice(0), [['POST', '/api/now/table/sys_script', { name: 'Fixture rule' }]]);
+
+  const drop = ['records', 'delete', '--table', 'sys_script', '--sys-id', ROW];
+  const half = await stdioClient(t, serverFor('work', { instance: custom.instance }), { capabilities: elicitation,
+    answer: (_message, client) => (client.asked.length === 1 ? accept : { result: { action: 'decline' } }) });
+  assert.equal(refused(await half.execute([...drop, ...context])).code, 'confirmation_required');
+  assert.deepEqual(half.asked.map(({ params }) => /Asks: (\w+ \w+)/.exec(params.message)[1]), ['Mutation in', 'Delete record']);
+  assert.equal(records().length, 1, 'accepting the capture question alone deletes nothing');
+
+  // The refused first run selects the set the task names; the approved result still says so.
+  const switching = await stdioClient(t, serverFor('work', { instance: custom.instance }), { capabilities: elicitation, answer: () => accept });
+  const switched = envelope(await switching.execute([...drop, '--expect-scope', 'global', '--expect-update-set', 'Task set']));
+  assert.equal(switching.asked.length, 1);
+  assert.deepEqual(switched.context.mutation.diagnostics.map(item => [item.code, item.previous_update_set.name]), [['selection_switched', 'Default']]);
+  assert.deepEqual(records().slice(1), [['DELETE', record]]);
 });
 
 test('MCP bounds a hanging command with a deadline and remains usable', async t => {

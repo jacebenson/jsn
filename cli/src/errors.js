@@ -377,9 +377,12 @@ export function errConfirmationRequired(question, rerunCmd = '', { destructive =
   ), '--force');
 }
 
-/** Name the one flag that carries the approval a refusal asks for, so a caller never reads it out of the wording. */
-export function approvable(error, flag) {
-  error.approval_flag = flag;
+/**
+ * Name the approval a refusal asks for (`--force`, `--yes`, or `context` for a Global + Default capture), so jsn mcp
+ * never reads it out of the wording and one accept never answers two questions.
+ */
+export function approvable(error, approval) {
+  error.approval = approval;
   return error;
 }
 

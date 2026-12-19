@@ -8,7 +8,7 @@
 import { once } from 'node:events';
 import { collectCapabilities } from '../capabilities.js';
 import { rankedDiscoveries } from '../commands/find.js';
-import { approvalFlagOf, approvalMessage, assertSafeArgs, mcpError, runnableSuggestion, withApproval, MAX_ARGS } from './policy.js';
+import { approvalOf, approvalMessage, assertSafeArgs, mcpError, runnableSuggestion, withApproval, MAX_ARGS } from './policy.js';
 import { runCli } from './runner.js';
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -264,18 +264,27 @@ export function createMcpServer({
     active = { id: requestId, controller };
     try {
       let argv = ['--profile', profile, '--json', ...args];
+      const granted = new Set();
       let { payload, code } = await runOnce(argv, controller.signal);
-      // Every guard has already run and refused before any write. An accepted flag is added to these arguments for the
-      // next run only; a command asks at most once for each flag, so one that asks again for the same flag is refused.
-      for (let flag; (flag = approvalFlagOf(payload)) && !argv.includes(flag);) {
-        const approved = withApproval(argv, flag);
+      const switched = selectionSwitch(payload);
+      // The refusal came before any record write. An accepted approval is added to these arguments for the next run
+      // only, each question is put once, and a command that asks again for what it was given is refused.
+      for (let approval; (approval = approvalOf(payload)) && !granted.has(approval);) {
+        const approved = withApproval(argv, approval);
         const accepted = await askPerson(approvalMessage({ argv: approved, profile, instance, reason: payload.error }), controller.signal);
         if (controller.signal.aborted) throw cancelledError();
         if (!accepted) break;
         argv = approved;
-        ({ payload, code } = await runOnce(argv, controller.signal));
+        granted.add(approval);
+        ({ payload, code } = await runOnce(argv, controller.signal, granted));
       }
-      const { approval_flag: _flag, ...shown } = payload;
+      const { approval: _approval, ...shown } = payload;
+      // The first run selected the named scope and update set, so the approved run found nothing to switch or report.
+      if (switched && !selectionSwitch(shown)) {
+        const before = shown.ok ? shown.context?.mutation : shown.context;
+        const context = { ...before, diagnostics: [switched, ...(before?.diagnostics || [])] };
+        shown.context = shown.ok ? { ...shown.context, mutation: context } : context;
+      }
       if (shown.code === 'confirmation_required') {
         return toolResult({
           ...shown,
@@ -288,6 +297,7 @@ export function createMcpServer({
     }
   }
 
+  const selectionSwitch = payload => (payload.ok ? payload.context?.mutation : payload.context)?.diagnostics?.find(item => item.code === 'selection_switched');
   const cancelledError = () => mcpError('mcp_cancelled', 'The MCP request was cancelled.', 'Retry if the command is still needed.');
 
   /**
@@ -320,12 +330,18 @@ export function createMcpServer({
     if (question && question.id === message.id) question.resolve(message);
   }
 
-  async function runOnce(argv, signal) {
+  async function runOnce(argv, signal, granted = new Set()) {
     const result = await runCli(argv, {
-      pin: { profile, instance, readOnly: readOnly === true, aiAccess },
+      pin: { profile, instance, readOnly: readOnly === true, aiAccess, contextApproved: granted.has('context') },
       timeoutMs: commandTimeoutMs,
       signal,
     });
+    // An approved run may already have sent its write when it is stopped, and a blind retry would send it again.
+    if (granted.size && (result.cancelled || result.timedOut)) {
+      throw mcpError(result.cancelled ? 'mcp_cancelled' : 'mcp_timeout',
+        result.cancelled ? 'The MCP request was cancelled while an approved command was running.' : 'An approved command exceeded the MCP execution deadline.',
+        'It may have reached the instance, so its outcome is unknown. Check the target with a read before running it again. The operator can raise JSN_MCP_COMMAND_TIMEOUT_MS on the server.');
+    }
     if (result.cancelled) throw cancelledError();
     if (result.timedOut) throw mcpError('mcp_timeout', 'The command exceeded the MCP execution deadline.', 'Narrow the request or raise JSN_MCP_COMMAND_TIMEOUT_MS on the server.');
     if (result.truncated) {

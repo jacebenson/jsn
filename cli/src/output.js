@@ -263,7 +263,7 @@ export class OutputWriter {
     if (e.resolution) resp.resolution = e.resolution;
     if (e.context) resp.context = e.context;
     // Only for jsn mcp, which puts the approval to a person; the CLI envelope is unchanged.
-    if (e.approval_flag && process.env.JSN_MCP_PIN) resp.approval_flag = e.approval_flag;
+    if (e.approval && process.env.JSN_MCP_PIN) resp.approval = e.approval;
     if (e.status === 401 || e.status === 403) resp.status = e.status;
     if (e.recovery) {
       resp.recovery = e.recovery;

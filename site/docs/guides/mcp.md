@@ -62,14 +62,18 @@ CLI.
 Some commands refuse to run until a person approves them: a delete, for example,
 or a customization in Global scope with the Default update set. When the client
 declared the MCP `elicitation` capability (form mode), the server asks the person
-through the client. The request shows the exact command with the `--yes` or
-`--force` it would run with, the pinned profile and instance, and the reason
-`jsn` gave. Accepting runs that command once, with those arguments. The next call
-asks again, and a command that needs both flags asks for each in turn.
+through the client. The request shows the pinned profile and instance, what `jsn`
+asks, and the exact command, with the `--yes` or `--force` it would run with.
+Accepting runs that command once, with those arguments. The next call asks again.
+Each question is put on its own: deleting a customization in Global + Default asks
+about the update set, then about the delete.
 
 A decline, a cancelled dialog, no answer within five minutes, or a client without
-elicitation returns a structured `confirmation_required` refusal and writes
-nothing. Run the command in a terminal in that case. The profile, read-only,
+elicitation returns a structured `confirmation_required` refusal and changes no
+record. Run the command in a terminal in that case. The scope and update set that
+`--expect-scope` and `--expect-update-set` name may already be selected; the result
+says so. If an approved command is cancelled or passes the deadline, its outcome is
+unknown: check the target with a read before running it again. The profile, read-only,
 AI-access, operation and scope/update-set guards run first and again on the
 approved run, so an approval cannot pass a command they refuse.
 
@@ -77,8 +81,9 @@ The server relies on the client to show the request to a person. A client set up
 to accept elicitation requests automatically, such as through a hook, approves on
 that person's behalf.
 
-A command that previews by default returns its preview and does not ask, so its
-write still needs a terminal. `--elevate`, `--impersonate` and the preview token of
+A command that previews by default still only previews, so its write needs a
+terminal. In Global + Default the update set question comes first even for a
+preview. `--elevate`, `--impersonate` and the preview token of
 `skipped-updates process` are not offered for approval either.
 
 Host-file and unbounded operations stay in the CLI and are refused by MCP.
