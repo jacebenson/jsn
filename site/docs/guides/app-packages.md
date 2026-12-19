@@ -137,6 +137,24 @@ jsn app remove sys_script/my_rule --dir ./my-app
 
 `jsn app add <table>` writes `records/<table>/<slug>.json` and contacts no instance. The file name comes from the record's name, as `jsn app pull` names it, or from `--slug`. It reads the project back the way `jsn app build` does and keeps the file only when the record builds. It does not replace an existing file without `--force`, which rewrites the fields and script and keeps the sys_id; a file that also holds grouped children, an `install` policy or other code is left for you to edit. The script stays in its own file inside the project; `-f <field>=@<file>` stores a file's text in the record instead. Field names are not checked against the table until a build with `--schema` or `--check-schema`.
 
+## Publishing to the Application Repository
+
+```bash
+# Preview: the application and version that would be published
+jsn app publish x_myco_app --version 1.2.0 --dev-notes "Adds laptop returns" --plan
+
+# Publish it, wait for the tracker, then read the new version back
+jsn app publish x_myco_app --version 1.2.0 --dev-notes "Adds laptop returns" --yes
+```
+
+`jsn app publish` sends an application developed on the selected instance to your company's ServiceNow Application Repository, from where your other instances can install it. It publishes what the instance holds and reads no project directory. The account needs the `admin` or `sn_cicd.sys_ci_automation` role.
+
+Without `--version` it publishes the version the application has now. A new `--version` also becomes the application's version on the instance. ServiceNow refuses a downgrade, a version that is already in the repository, and an application with uncommitted source control changes.
+
+The request is sent once. If the wait ends first (`--wait`, 900 seconds by default), the publish may still finish: read its tracker with `jsn store status <tracker>` before publishing again.
+
+A personal developer instance cannot publish to the Application Repository ([Understanding PDIs](https://www.servicenow.com/docs/r/application-development/understanding_pdis.html)). The instance accepts the request, then the tracker fails with "SNC apps must be registered before upload to AppRepo".
+
 ## Four rules for clean installs
 
 1. **Scope prefix must match the target instance's company code** (`x_<company_code>_<app>`).

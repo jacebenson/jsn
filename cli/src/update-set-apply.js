@@ -181,7 +181,7 @@ function cicdUnavailable(error) {
  *   {"result":{"status":"3","status_label":"Failed","error":"Update set with id ... cannot be found"}}
  * That is a rejected operation, not an absent plugin.
  */
-function cicdOperationError(error) {
+export function cicdOperationError(error) {
   const body = error?.message;
   if (typeof body !== 'string') return '';
   // errAPI prefixes the HTTP status, so the JSON envelope may not start the

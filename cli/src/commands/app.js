@@ -31,9 +31,12 @@
 // memory, uploads it through the platform's app upload processor, waits for the
 // install tracker, and then reads the application row and every packaged record
 // back to prove the instance holds what was uploaded. It is the only command in
-// this family that writes to an instance, and it is declared as such. A package
+// this family that installs on an instance, and it is declared as such. A package
 // with tombstones also deletes rows, so an unattended run must pass
 // `--allow-deletes` and an interactive one is asked about each row.
+//
+// `publish` sends an application the instance holds to the company Application
+// Repository. It reads no project directory.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,6 +56,7 @@ import { deployAppPackage } from '../app-deploy.js';
 import {
   parseUninstallTarget, resolveAppTarget, assertUninstallScope, uninstallApplication,
 } from '../app-uninstall.js';
+import { DEFAULT_PUBLISH_WAIT_SECONDS, planPublish, publishApp } from '../app-publish.js';
 import { appVersionLine, appVersionWarning, checkInstalledAppVersion } from '../app-version.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
@@ -1323,6 +1327,56 @@ export function appCmd(wrap) {
               + `  tracker ${report.progress_id}: ${report.tracker.state}${report.tracker.message ? ` — ${report.tracker.message}` : ''}\n`
               + `  readback: sys_app ${report.readback.sys_app}, sys_scope ${report.readback.sys_scope}, sys_package ${report.readback.sys_package}\n`
               + '  The native delete left Deleted Application File records in sys_metadata_delete and captured the deletion in the active update set.',
+          });
+        }),
+      })
+      .command({
+        command: 'publish <application>',
+        describe: 'Publish a scoped application to the company Application Repository (sends it off the instance); --plan previews without writing',
+        builder: b => b
+          .positional('application', { type: 'string', describe: 'Exact application sys_id (32 hex) or exact scope value (x_...); display names are refused' })
+          .option('version', { type: 'string', describe: 'Version to publish, such as 1.2.0 (default: the version the application has now)' })
+          .option('dev-notes', { type: 'string', describe: 'Developer notes to store with this version' })
+          .option('plan', { type: 'boolean', describe: 'Read-only preview: the application and version that would be published' })
+          .option('yes', { type: 'boolean', describe: 'Confirm publishing this version from the selected instance' })
+          .option('wait', { type: 'number', describe: `Seconds to wait for the publish to finish (default ${DEFAULT_PUBLISH_WAIT_SECONDS})` })
+          .epilogue('Publishes through the CICD API (POST /api/sn_cicd/app_repo/publish), follows its progress tracker, then\n'
+            + 'reads a new version back from the application. Needs the admin role or sn_cicd.sys_ci_automation.\n'
+            + 'The request is sent once. A failed, unfinished or unreadable tracker exits nonzero; after a timeout,\n'
+            + 'read the tracker with jsn store status before publishing again.\n'
+            + 'A new --version also becomes the application\'s version on the instance. ServiceNow refuses a downgrade,\n'
+            + 'a version already in the repository, and uncommitted source control changes. By default every company\n'
+            + 'instance can install what is published. A personal developer instance (PDI) cannot publish.\n'
+            + 'Example: jsn app publish x_1234_my_app --version 1.2.0 --dev-notes "Adds laptop returns" --plan'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          if (argv.wait !== undefined && !(Number.isFinite(argv.wait) && argv.wait > 0)) {
+            throw errUsageHint(`--wait must be a positive number of seconds, got "${argv.wait}".`, 'Example: --wait 1800');
+          }
+          const plan = await planPublish(app.sdk, argv.application, { version: argv.version, devNotes: argv['dev-notes'] });
+          const what = `"${plan.app}" (${plan.scope}) version ${plan.version}`;
+          const rerun = ['app', 'publish', plan.sys_id, '--version', plan.version, ...(plan.dev_notes ? ['--dev-notes', plan.dev_notes] : []), ...(argv.wait ? ['--wait', String(argv.wait)] : []), '--yes'];
+          if (argv.plan === true) {
+            const command = buildRerunCommand(argv, { rerun });
+            app.ok({ ...plan, plan: true, written_to_instance: false }, {
+              summary: `Plan: would publish ${what} from ${app.getEffectiveInstance()} to the company Application Repository\n`
+                + `  version on the instance now: ${plan.instance_version ?? '(none)'}\n`
+                + '  Nothing was sent.',
+              breadcrumbs: [{ action: 'publish', cmd: command, description: 'Publish this version' }],
+            });
+            return;
+          }
+          if (!await confirmWrite(argv, app, `Publish ${what} from ${app.getEffectiveInstance()} to the company Application Repository?`, { rerun })) return;
+          const report = await publishApp(app.sdk, plan, {
+            ...(argv.wait ? { timeoutMs: argv.wait * 1000 } : {}),
+            statusCommand: id => buildRerunCommand(argv, { rerun: ['store', 'status', id] }),
+          });
+          app.ok(report, {
+            summary: `Published ${what} from ${app.getEffectiveInstance()} to the company Application Repository\n`
+              + `  tracker ${report.progress_id}: ${report.tracker.status_label}${report.tracker.status_message ? `, ${report.tracker.status_message}` : ''}\n`
+              + (report.version_changed
+                ? `  version on the instance: ${report.previous_version ?? '(none)'} before, ${report.version} now`
+                : `  version on the instance: ${report.version}, as before, so the tracker is the only evidence`),
           });
         }),
       })

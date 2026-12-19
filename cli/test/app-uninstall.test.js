@@ -134,7 +134,7 @@ function loopbackInstance(t, { state = 'Successful', message = 'Application dele
   }));
 }
 
-test('app uninstall is a declared mutation and its plan is read-only', () => {
+test('app uninstall is a declared mutation whose --plan resolves the exact scope read-only and never calls the delete processor', async t => {
   buildCLI([]);
   const caps = collectCapabilities().get('app');
   assert.ok(caps.mutationSubcommands.includes('uninstall'));
@@ -142,9 +142,7 @@ test('app uninstall is a declared mutation and its plan is read-only', () => {
   assert.equal(isMutationCommand({ _: ['app', 'uninstall'], application: SCOPE }), true);
   assert.equal(isMutationCommand({ _: ['app', 'uninstall'], application: SCOPE, plan: true }), false);
   assert.ok(mutationPaths().some(pattern => pattern[0] === 'app' && pattern[1] === 'uninstall'));
-});
 
-test('--plan resolves the exact scope read-only and never calls the delete processor', async t => {
   const instance = await loopbackInstance(t);
   const result = await instance.run(['app', 'uninstall', SCOPE, '--plan']);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -157,7 +155,7 @@ test('--plan resolves the exact scope read-only and never calls the delete proce
   assert.ok(instance.requests.every(call => call.method === 'GET' || call.path.includes('angular.do')));
 });
 
-test('refuses a name-shaped selector and an unconfirmed run before any delete call', async t => {
+test('refuses a name-shaped selector, an unconfirmed run and a foreign session scope before any delete call', async t => {
   const instance = await loopbackInstance(t);
   const named = await instance.run(['app', 'uninstall', 'JSN Probe App']);
   assert.notEqual(named.status, 0);
@@ -169,6 +167,14 @@ test('refuses a name-shaped selector and an unconfirmed run before any delete ca
   assert.equal(unconfirmed.json.code, 'confirmation_required');
   assert.equal(instance.requests.some(call => call.path === '/xmlhttp.do'), false);
   assert.equal(instance.tables.sys_app.length, 1);
+
+  const foreign = await loopbackInstance(t, { currentApp: 'global' });
+  const result = await foreign.run(['app', 'uninstall', SCOPE, '--yes']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.json.error, /current application scope/);
+  assert.match(result.json.hint, /jsn scopes set x_8821_probe/);
+  assert.equal(foreign.requests.some(call => call.path === '/xmlhttp.do'), false);
+  assert.equal(foreign.tables.sys_app.length, 1);
 });
 
 test('uninstall posts the native processor request once, polls the tracker, and verifies absent rows', async t => {
@@ -200,16 +206,6 @@ test('uninstall posts the native processor request once, polls the tracker, and 
   assert.ok(reads.length > 0);
   assert.ok(reads.every(call => /^sys_id=[0-9a-f]{32}(\^ORscope=[A-Za-z0-9_.-]+)?$/.test(call.query.sysparm_query || '')
     || /^scope=[A-Za-z0-9_.-]+$/.test(call.query.sysparm_query || '')));
-});
-
-test('refuses a foreign session scope before starting the native delete worker', async t => {
-  const instance = await loopbackInstance(t, { currentApp: 'global' });
-  const result = await instance.run(['app', 'uninstall', SCOPE, '--yes']);
-  assert.notEqual(result.status, 0);
-  assert.match(result.json.error, /current application scope/);
-  assert.match(result.json.hint, /jsn scopes set x_8821_probe/);
-  assert.equal(instance.requests.some(call => call.path === '/xmlhttp.do'), false);
-  assert.equal(instance.tables.sys_app.length, 1);
 });
 
 test('a failed tracker is reported once and never retried', async t => {
