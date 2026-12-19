@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import { paginatedSearch } from './paginated-search.js';
 import { isTTY, FormatAuto } from './output.js';
 import { getActiveProfile } from './config.js';
-import { AppError, CodeConfirmationRequired, errConfirmationRequired, isTerminalAuthError } from './errors.js';
+import { AppError, CodeConfirmationRequired, approvable, errConfirmationRequired, isTerminalAuthError } from './errors.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
 import { HTML_PERSISTED_TYPES, normalizePersistedHtml } from './html-persisted.js';
 
@@ -190,8 +190,8 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
 export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
   if (argv.yes) return true;
   if (!canPrompt() || argv.json || argv.get || (argv.format && argv.format !== FormatAuto)) {
-    throw new AppError(CodeConfirmationRequired, `${question} — confirmation required. Pass --yes after approving this target.`,
-      `Rerun: ${buildRerunCommand(argv, { rerun })}`);
+    throw approvable(new AppError(CodeConfirmationRequired, `${question} — confirmation required. Pass --yes after approving this target.`,
+      `Rerun: ${buildRerunCommand(argv, { rerun })}`), '--yes');
   }
   // Loaded on demand: this helper is reachable from every command module, and
   // only an interactive confirmation needs the prompt engine.

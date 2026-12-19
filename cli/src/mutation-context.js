@@ -4,7 +4,7 @@ import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
 import { assertSafeExactMatch, canUsePicker, getStringField, quoteShellArg } from './helpers.js';
 import { confirm } from './prompts.js';
-import { AppError, CodeConfirmationRequired, errUsage, errUsageHint, unknownTableHint } from './errors.js';
+import { AppError, CodeConfirmationRequired, approvable, errUsage, errUsageHint, unknownTableHint } from './errors.js';
 import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
 import { readEffectiveUpdateSet, requestSessionPicker, refreshSharedSession, setCurrentApplication, setCurrentUpdateSet } from './context.js';
 
@@ -179,7 +179,7 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
     if (argv.force) context.approved = true;
     else if (interactive) context.approved = await ask({ message: `Scope: Global; update set: Default. Approve this exact mutation: ${['jsn', ...rawArgs].map(quoteShellArg).join(' ')}?`, default: false });
     if (!context.approved) {
-      const error = new AppError(CodeConfirmationRequired, 'Mutation in Global scope + Default update set requires explicit approval.', 'Select a dedicated set or obtain user approval for this exact operation, then rerun with --force and explicit expectations.');
+      const error = approvable(new AppError(CodeConfirmationRequired, 'Mutation in Global scope + Default update set requires explicit approval.', 'Select a dedicated set or obtain user approval for this exact operation, then rerun with --force and explicit expectations.'), '--force');
       error.context = context; throw error;
     }
   }

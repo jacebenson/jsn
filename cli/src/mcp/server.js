@@ -8,7 +8,7 @@
 import { once } from 'node:events';
 import { collectCapabilities } from '../capabilities.js';
 import { rankedDiscoveries } from '../commands/find.js';
-import { assertSafeArgs, mcpError, MAX_ARGS } from './policy.js';
+import { approvalFlagOf, approvalMessage, assertSafeArgs, mcpError, runnableSuggestion, withApproval, MAX_ARGS } from './policy.js';
 import { runCli } from './runner.js';
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -49,7 +49,7 @@ const TOOLS = [
   },
   {
     name: 'jsn_execute',
-    description: 'Run a registered JSN command with the operator-pinned profile. Use an argv token array, never a shell string. The server never adds --yes or --force; commands that require approval return confirmation_required.',
+    description: 'Run a registered JSN command with the operator-pinned profile. Use an argv token array, never a shell string. A command that requires approval is put to the person through the client when it supports elicitation, and returns confirmation_required otherwise or when they do not accept. Tool input cannot approve it: --yes and --force are refused.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -92,6 +92,7 @@ export function createMcpServer({
   surface,
   version = '',
   commandTimeoutMs = Number(process.env.JSN_MCP_COMMAND_TIMEOUT_MS) || 120_000,
+  approvalTimeoutMs = 300_000,
   diagnostics = process.stderr,
 } = {}) {
   if (!profile) throw new Error('MCP requires a pinned profile');
@@ -100,6 +101,10 @@ export function createMcpServer({
   }
   let details;
   let active = null;
+  let send = null;          // writes a server-to-client message, once a transport is attached
+  let canElicit = false;    // the client declared form elicitation when it initialized
+  let question = null;      // the one approval request waiting for the client, if any
+  let questions = 0;
 
   function registryDetails() {
     if (!details) details = surface.commandRegistry({ details: true });
@@ -188,17 +193,21 @@ export function createMcpServer({
       && entry.path.every((name, index) => name === pathNames[index]));
   }
 
-  function eligibleDiscovery(result) {
-    if (result.source === 'extension' || !Array.isArray(result.args) || result.args.length === 0) return false;
-    return Boolean(resolvePath(result.args)?.length) && eligibilityError(resolvePath(result.args)) === null;
+  // A suggestion jsn_execute would refuse is left out, and one that only drops a terminal flag is offered without it.
+  function runnableDiscovery(result) {
+    if (result.source === 'extension' || !Array.isArray(result.args) || result.args.length === 0) return null;
+    const nodes = resolvePath(result.args);
+    return nodes?.length && eligibilityError(nodes) === null ? runnableSuggestion(result, { optionConfig: optionConfig(nodes) }) : null;
   }
 
   async function search(input) {
     const query = typeof input.query === 'string' ? input.query : '';
     const table = typeof input.table === 'string' ? input.table : '';
     const limit = Math.min(20, Math.max(1, Number.isInteger(input.limit) ? input.limit : 5));
+    const seen = new Set();
     const results = rankedDiscoveries(registryDetails(), { query, table, limit: 20 })
-      .filter(eligibleDiscovery)
+      .map(runnableDiscovery)
+      .filter(result => result && !seen.has(result.invocation) && seen.add(result.invocation))
       .slice(0, limit);
     return toolResult({ results, count: results.length });
   }
@@ -253,17 +262,71 @@ export function createMcpServer({
     }
     const controller = new AbortController();
     active = { id: requestId, controller };
-    let result;
     try {
-      result = await runCli(['--profile', profile, '--json', ...args], {
-        pin: { profile, instance, readOnly: readOnly === true, aiAccess },
-        timeoutMs: commandTimeoutMs,
-        signal: controller.signal,
-      });
+      let argv = ['--profile', profile, '--json', ...args];
+      let { payload, code } = await runOnce(argv, controller.signal);
+      // Every guard has already run and refused before any write. An accepted flag is added to these arguments for the
+      // next run only; a command asks at most once for each flag, so one that asks again for the same flag is refused.
+      for (let flag; (flag = approvalFlagOf(payload)) && !argv.includes(flag);) {
+        const approved = withApproval(argv, flag);
+        const accepted = await askPerson(approvalMessage({ argv: approved, profile, instance, reason: payload.error }), controller.signal);
+        if (controller.signal.aborted) throw cancelledError();
+        if (!accepted) break;
+        argv = approved;
+        ({ payload, code } = await runOnce(argv, controller.signal));
+      }
+      const { approval_flag: _flag, ...shown } = payload;
+      if (shown.code === 'confirmation_required') {
+        return toolResult({
+          ...shown,
+          hint: 'This action needs operator approval outside the MCP tool call. Ask the operator to run the exact jsn command in a terminal, then retry the read-only verification. The MCP server adds the CLI approval flag only when a person accepts its approval request in the client.',
+        }, true);
+      }
+      return toolResult(shown, shown.ok === false || code !== 0);
     } finally {
       if (active?.id === requestId) active = null;
     }
-    if (result.cancelled) throw mcpError('mcp_cancelled', 'The MCP request was cancelled.', 'Retry if the command is still needed.');
+  }
+
+  const cancelledError = () => mcpError('mcp_cancelled', 'The MCP request was cancelled.', 'Retry if the command is still needed.');
+
+  /**
+   * Put one approval to the person through the client. Only an `accept` answer
+   * to this request counts; a decline, a cancel, an error, a timeout, a client
+   * without elicitation and a lost transport are all "no".
+   */
+  async function askPerson(message, signal) {
+    if (!canElicit || !send || signal.aborted) return false;
+    const id = `jsn-approval-${++questions}`;
+    const answer = new Promise(resolve => { question = { id, resolve }; });
+    const withdraw = () => question?.id === id && question.resolve(null);
+    const timer = setTimeout(withdraw, approvalTimeoutMs);
+    signal.addEventListener('abort', withdraw, { once: true });
+    try {
+      const sent = await send({ jsonrpc: '2.0', id, method: 'elicitation/create', params: { message, requestedSchema: { type: 'object', properties: {} } } });
+      if (!sent) return false;
+      const response = await answer;
+      if (!response) await send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'The approval request is no longer waiting.' } });
+      return response?.result?.action === 'accept';
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', withdraw);
+      question = null;
+    }
+  }
+
+  /** Take a client's response to a server request. An answer nothing is waiting for is dropped. */
+  function handleResponse(message) {
+    if (question && question.id === message.id) question.resolve(message);
+  }
+
+  async function runOnce(argv, signal) {
+    const result = await runCli(argv, {
+      pin: { profile, instance, readOnly: readOnly === true, aiAccess },
+      timeoutMs: commandTimeoutMs,
+      signal,
+    });
+    if (result.cancelled) throw cancelledError();
     if (result.timedOut) throw mcpError('mcp_timeout', 'The command exceeded the MCP execution deadline.', 'Narrow the request or raise JSN_MCP_COMMAND_TIMEOUT_MS on the server.');
     if (result.truncated) {
       throw mcpError('output_too_large', 'The command output exceeded the MCP capture limit.',
@@ -288,13 +351,7 @@ export function createMcpServer({
       throw mcpError('mcp_internal_error', 'The command did not return a recognized JSN envelope.',
         'Run the same command directly with jsn to inspect its output.');
     }
-    if (payload.code === 'confirmation_required') {
-      return toolResult({
-        ...payload,
-        hint: 'This action needs operator approval outside the MCP tool call. Ask the operator to run the exact jsn command in a terminal, then retry the read-only verification. The MCP server never adds the CLI approval flag.',
-      }, true);
-    }
-    return toolResult(payload, payload.ok === false || result.code !== 0);
+    return { payload, code: result.code };
   }
 
   function cancelRequest(requestId) {
@@ -316,6 +373,9 @@ export function createMcpServer({
 
     if (message.method === 'initialize') {
       if (!hasId) return null;
+      const elicitation = params.capabilities?.elicitation;
+      // `{}` is form elicitation; a client that lists its modes has to list the form one.
+      canElicit = Boolean(elicitation) && typeof elicitation === 'object' && (Boolean(elicitation.form) || Object.keys(elicitation).length === 0);
       const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
       return {
         jsonrpc: '2.0', id,
@@ -323,7 +383,7 @@ export function createMcpServer({
           protocolVersion: SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'jsn', version: version || 'unknown' },
-          instructions: `Commands run against the profile "${profile}" pinned when jsn mcp started. The server never adds --yes or --force; a write that needs approval returns confirmation_required.`,
+          instructions: `Commands run against the profile "${profile}" pinned when jsn mcp started. A write that needs approval is put to the person when this client supports elicitation, and returns confirmation_required otherwise; tool input can never carry --yes or --force.`,
         },
       };
     }
@@ -355,7 +415,7 @@ export function createMcpServer({
     return rpcError(id, -32601, `Method not found: ${message.method}`);
   }
 
-  return { handleMessage, cancelRequest, shutdown, profile, instance, readOnly, aiAccess };
+  return { handleMessage, handleResponse, attach: write => { send = write; }, cancelRequest, shutdown, profile, instance, readOnly, aiAccess };
 }
 
 /**
@@ -386,6 +446,8 @@ export async function serveStdio(server, {
       return false;
     }
   };
+
+  server.attach(writeLine);
 
   const processLine = async (line) => {
     let message;
@@ -427,6 +489,11 @@ export async function serveStdio(server, {
       const requestId = message.params && message.params.requestId;
       if (requestId !== undefined) cancelled.add(requestId);
       server.cancelRequest(requestId);
+      return;
+    }
+    // The queue is waiting on the very command this answers, so a response never joins it.
+    if (message && typeof message === 'object' && message.method === undefined && (Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error'))) {
+      server.handleResponse(message);
       return;
     }
     if (queue.length >= maxQueue) {

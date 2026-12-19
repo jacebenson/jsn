@@ -4,6 +4,8 @@
 // like --p, -o, --select and --S cannot sidestep a policy), rejects host-file
 // controls, and keeps approval/output controls outside tool input.
 
+import { quoteShellArg } from '../helpers.js';
+
 const DENIED_CANONICAL = new Set([
   'profile', 'instance', 'force', 'yes', 'impersonate', 'impersonate-writes', 'elevate', 'elevate-yes',
   'format', 'json', 'quiet', 'csv', 'tsv', 'markdown', 'styled', 'get',
@@ -14,6 +16,11 @@ const HOST_IO_CANONICAL = new Set([
   'out', 'out-dir', 'overwrite', 'file', 'data-file', 'inputs-file',
   'dir', 'directory', 'log-file', 'script-file', 'json-file', 'archive',
 ]);
+
+// Flags a suggestion carries for a terminal. The MCP result is always the one JSON envelope, and help is jsn_describe.
+const TERMINAL_ONLY = new Set(['--json', '--help']);
+// The approvals a person can give through the client. Anything else a refusal may ask for stays with the CLI.
+const APPROVAL_FLAGS = new Set(['--force', '--yes']);
 
 export const MAX_ARGS = 64;
 export const MAX_ARG_CHARS = 16_384;
@@ -127,4 +134,38 @@ export function assertSafeArgs(value, { optionConfig } = {}) {
     }
   }
   return value;
+}
+
+/** A search suggestion as jsn_execute takes it, or null when it is built on a flag the policy refuses. */
+export function runnableSuggestion(result, { optionConfig } = {}) {
+  const args = result.args.filter(token => !TERMINAL_ONLY.has(token));
+  try { assertSafeArgs(args, { optionConfig }); } catch { return null; }
+  return { ...result, args, invocation: result.invocation.split(' ').filter(token => !TERMINAL_ONLY.has(token)).join(' ') };
+}
+
+/** The approval flag a refused command asked for, or null when a person cannot give it through the client. */
+export function approvalFlagOf(payload) {
+  return payload.code === 'confirmation_required' && APPROVAL_FLAGS.has(payload.approval_flag) ? payload.approval_flag : null;
+}
+
+/** The same argv with one approval flag added as an option, never as a word after `--`. */
+export function withApproval(argv, flag) {
+  const end = argv.indexOf('--');
+  return end < 0 ? [...argv, flag] : [...argv.slice(0, end), flag, ...argv.slice(end)];
+}
+
+/**
+ * What the person reads before approving. The refusal text can quote record
+ * names and the argv comes from the agent, so control and direction characters
+ * are shown escaped: neither can add a line or reorder one.
+ */
+export function approvalMessage({ argv, profile, instance, reason }) {
+  const plain = text => String(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char => `\\u{${char.codePointAt(0).toString(16)}}`);
+  return [
+    'An agent asks to run this ServiceNow command, once:',
+    `Command: ${plain(['jsn', ...argv].map(quoteShellArg).join(' '))}`,
+    `Profile: ${plain(profile)}`,
+    `Instance: ${plain(instance)}`,
+    `jsn asked for approval: ${plain(reason)}`,
+  ].join('\n');
 }

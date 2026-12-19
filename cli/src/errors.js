@@ -370,11 +370,17 @@ export function errConfirmationRequired(question, rerunCmd = '', { destructive =
   const hint = cmd
     ? `${lead} Ask your user to approve this exact command, then re-run:\n  ${cmd} --force`
     : `${lead} Ask your user to approve it, then re-run the same command with --force.`;
-  return new AppError(
+  return approvable(new AppError(
     CodeConfirmationRequired,
     `${question} — confirmation required. Pass --force only after your user approves this operation.`,
     hint
-  );
+  ), '--force');
+}
+
+/** Name the one flag that carries the approval a refusal asks for, so a caller never reads it out of the wording. */
+export function approvable(error, flag) {
+  error.approval_flag = flag;
+  return error;
 }
 
 export function asError(err) {

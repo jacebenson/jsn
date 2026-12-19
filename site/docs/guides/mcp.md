@@ -45,18 +45,41 @@ written to stderr, never as a CLI envelope on the MCP stream.
 
 The server exposes three tools:
 
-- `jsn_search` — find commands by task words or table.
+- `jsn_search` — find commands by task words or table. Each result's `args` can go
+  to `jsn_execute` as it stands once its `<placeholders>` are filled in.
 - `jsn_describe` — inspect one command path's parser-declared options,
   positionals, subcommands and safety metadata.
 - `jsn_execute` — run one command with an argv array, for example
   `{"args":["incidents","list","--limit","5","--query","active=true"]}`.
 
-`jsn_execute` never takes a shell string and never adds `--yes` or `--force`.
-The command runs through the same profile, read-only, AI-access, operation,
+`jsn_execute` never takes a shell string, and refuses `--yes` and `--force` in
+tool input. The command runs through the same profile, read-only, AI-access, operation,
 confirmation, scope/update-set, capture-context and validation guards as the
-CLI. A write that needs approval returns a structured
-`confirmation_required` refusal that asks for operator approval outside the
-tool call; it does not suggest a flag the MCP surface would reject.
+CLI.
+
+## Approvals
+
+Some commands refuse to run until a person approves them: a delete, for example,
+or a customization in Global scope with the Default update set. When the client
+declared the MCP `elicitation` capability (form mode), the server asks the person
+through the client. The request shows the exact command with the `--yes` or
+`--force` it would run with, the pinned profile and instance, and the reason
+`jsn` gave. Accepting runs that command once, with those arguments. The next call
+asks again, and a command that needs both flags asks for each in turn.
+
+A decline, a cancelled dialog, no answer within five minutes, or a client without
+elicitation returns a structured `confirmation_required` refusal and writes
+nothing. Run the command in a terminal in that case. The profile, read-only,
+AI-access, operation and scope/update-set guards run first and again on the
+approved run, so an approval cannot pass a command they refuse.
+
+The server relies on the client to show the request to a person. A client set up
+to accept elicitation requests automatically, such as through a hook, approves on
+that person's behalf.
+
+A command that previews by default returns its preview and does not ask, so its
+write still needs a terminal. `--elevate`, `--impersonate` and the preview token of
+`skipped-updates process` are not offered for approval either.
 
 Host-file and unbounded operations stay in the CLI and are refused by MCP.
 That includes attachment download/upload, record and update-set import/export,
@@ -84,7 +107,8 @@ process exits when the client closes stdin.
 The repository tests drive both the in-process MCP boundary and a real spawned
 `jsn mcp` stdio client against a loopback fixture profile. They prove startup,
 discovery, description, an allowed read, an exact intended edit request,
-refusal paths with no record writes or host-file writes, protocol framing,
+refusal paths with no record writes or host-file writes, approval requests that
+are accepted, declined, cancelled and left unanswered, protocol framing,
 oversized requests, a hanging-command deadline, malformed requests and
 credential-free errors. Data is synthetic. A real ServiceNow acceptance run
 needs a separately approved disposable target.

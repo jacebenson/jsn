@@ -43,6 +43,7 @@ async function fixture(t, { profiles = {}, preferences, respond } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-mcp-'));
   const requests = [];
   let current = { sys_id: ROW, number: 'INC0010001', short_description: 'Fixture' };
+  let remoteState = 'loaded';
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -60,6 +61,35 @@ async function fixture(t, { profiles = {}, preferences, respond } = {}) {
     }
     if (req.method === 'GET' && entry.url.pathname === '/api/now/table/sys_dictionary') {
       res.end(JSON.stringify({ result: [{ name: 'incident', element: 'short_description', internal_type: 'string', max_length: '160' }] }));
+      return;
+    }
+    if (entry.url.pathname === '/api/now/table/sys_remote_update_set') {
+      res.end(JSON.stringify({ result: [{ sys_id: ROW, name: 'Fixture set', state: remoteState }] }));
+      return;
+    }
+    if (entry.url.pathname.startsWith('/api/now/table/sys_user')) {
+      res.end(JSON.stringify({ result: [{ sys_id: ROW, user_name: 'fixture.user', name: 'Fixture User', active: 'true', locked_out: 'true',
+        password_needs_reset: 'false', failed_attempts: '5', last_login_time: '', web_service_access_only: 'false', internal_integration_user: 'false' }] }));
+      return;
+    }
+    if (entry.url.pathname === '/api/now/table/sys_update_preview_problem') {
+      res.end(JSON.stringify({ result: [] }));
+      return;
+    }
+    if (req.method === 'POST' && entry.url.pathname === `/api/sn_cicd/update_set/preview/${ROW}`) {
+      remoteState = 'previewed';
+      res.end(JSON.stringify({ result: { status: '2', status_label: 'Successful', percent_complete: 100 } }));
+      return;
+    }
+    if (req.method === 'DELETE' && entry.url.pathname === `/api/now/table/incident/${ROW}`) {
+      current = null;
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    if (!current && entry.url.pathname.includes(`/${ROW}`)) {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: { message: 'No Record found' } }));
       return;
     }
     if (req.method === 'GET' && entry.url.pathname.startsWith('/api/now/table/')) {
@@ -110,6 +140,7 @@ function serverFor(profile, extra = {}) {
     surface: cliModule.cli,
     version: '5.8.10-test',
     ...(extra.commandTimeoutMs ? { commandTimeoutMs: extra.commandTimeoutMs } : {}),
+    ...(extra.approvalTimeoutMs ? { approvalTimeoutMs: extra.approvalTimeoutMs } : {}),
   });
 }
 
@@ -129,6 +160,41 @@ function refused(response) {
   return JSON.parse(response.result.content[0].text);
 }
 
+/** A stdio client that answers elicitation/create with `answer(request, client)`; undefined leaves it unanswered. */
+async function stdioClient(t, server, { capabilities = {}, answer = () => undefined } = {}) {
+  const input = new PassThrough();
+  const waiting = new Map();
+  const client = {
+    asked: [], notified: [],
+    send: message => input.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`),
+    request(method, params, id = nextId++) {
+      return new Promise(resolve => { waiting.set(id, resolve); client.send({ id, method, params }); });
+    },
+    execute: (args, id) => client.request('tools/call', { name: 'jsn_execute', arguments: { args } }, id),
+  };
+  let buffer = '';
+  const output = new Writable({ write(chunk, _encoding, callback) {
+    buffer += chunk.toString();
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      const message = JSON.parse(line);
+      if (message.method === 'elicitation/create') {
+        client.asked.push(message);
+        const result = answer(message, client);
+        if (result !== undefined) client.send({ id: message.id, ...result });
+      } else if (message.method) client.notified.push(message);
+      else waiting.get(message.id)?.(message);
+    }
+    callback();
+  } });
+  const running = serveStdio(server, { input, output });
+  client.close = async () => { input.end(); await running; };
+  t.after(client.close);
+  await client.request('initialize', { protocolVersion: '2025-06-18', capabilities });
+  return client;
+}
+
 test('MCP discovers three tools, describes a parser command, and completes an allowed read', async t => {
   const { requests, instance } = await fixture(t);
   const server = serverFor('work', { instance });
@@ -141,6 +207,24 @@ test('MCP discovers three tools, describes a parser command, and completes an al
   const search = await server.handleMessage({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'jsn_search', arguments: { query: 'incidents' } } });
   const found = JSON.parse(search.result.content[0].text);
   assert.ok(found.results.some(result => result.args[0] === 'incidents'));
+
+  // Whatever search suggests, execute takes: the one JSON envelope is already the MCP output, and flags that stay
+  // with the operator are never suggested.
+  const suggest = async query => JSON.parse((await server.handleMessage({ jsonrpc: '2.0', id: nextId++, method: 'tools/call',
+    params: { name: 'jsn_search', arguments: { query, limit: 20 } } })).result.content[0].text).results;
+  const maps = (await suggest('field map')).find(result => result.args.join(' ').startsWith('import maps'));
+  assert.deepEqual(maps.args, ['import', 'maps', '<target>']);
+  assert.doesNotMatch(maps.invocation, /--json/);
+  for (const query of ['', 'json', 'csv', 'help', 'yes', 'force', 'elevate', 'profile', 'timeout', 'file', 'out', 'delete', 'health']) {
+    const results = await suggest(query);
+    assert.equal(new Set(results.map(result => result.args.join(' '))).size, results.length, `"${query}" repeats a suggestion`);
+    for (const { args } of results) {
+      const body = JSON.parse((await call(serverFor('work', { instance, aiAccess: 'AI:0' }), 'jsn_execute', args)).result.content[0].text);
+      assert.equal(body.code, 'ai_access_denied', `"${query}" suggested ${args.join(' ')} -> ${body.code}`);
+    }
+  }
+  assert.deepEqual((await suggest('scheduled job health'))[0].args, ['scheduledjobs', 'health']);
+  assert.ok((await suggest('')).some(result => result.args.join(' ') === 'acls'), 'a group is offered by its name');
 
   const describe = await server.handleMessage({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name: 'jsn_describe', arguments: { args: ['incidents', 'list'] } } });
   const described = JSON.parse(describe.result.content[0].text);
@@ -303,13 +387,126 @@ test('MCP refuses host-file, streaming and session commands before any request o
   assert.equal(fs.existsSync(outside), false, 'no attachment download wrote a host file');
 });
 
-test('MCP carries the opaque confirmation hint without suggesting --force', async t => {
-  const { instance } = await fixture(t);
-  const body = refused(await call(serverFor('work', { instance }), 'jsn_execute',
-    ['records', 'delete', '--table', 'incident', '--sys-id', ROW]));
-  assert.equal(body.code, 'confirmation_required');
-  assert.doesNotMatch(body.hint, /--force/);
-  assert.match(body.hint, /operator/i);
+test('MCP runs a command that needs approval once, and only after the person accepts it', async t => {
+  const remove = ['records', 'delete', '--table', 'incident', '--sys-id', ROW];
+  const preview = ['updatesets', 'preview', ROW];
+  // POST /angular.do only opens the fixture session.
+  const writes = requests => requests.filter(request => request.method !== 'GET' && request.url.pathname !== '/angular.do').map(request => `${request.method} ${request.url.pathname}`);
+  const accept = { result: { action: 'accept', content: {} } };
+  const elicitation = { elicitation: {} };
+
+  // Accept: the --force and the --yes kind each send their own request, once.
+  for (const [args, flag, write] of [
+    [remove, '--force', `DELETE /api/now/table/incident/${ROW}`],
+    [preview, '--yes', `POST /api/sn_cicd/update_set/preview/${ROW}`],
+  ]) {
+    const { requests, instance } = await fixture(t);
+    const before = [];
+    const client = await stdioClient(t, serverFor('work', { instance }), { capabilities: elicitation,
+      answer: () => { before.push(...writes(requests)); return accept; } });
+    const body = envelope(await client.execute(args));
+    assert.equal(body.ok, true);
+    assert.deepEqual(before, [], 'nothing is written before the answer');
+    assert.deepEqual(writes(requests), [write]);
+    assert.equal(client.asked.length, 1);
+    const { message, requestedSchema } = client.asked[0].params;
+    assert.ok(message.includes(`jsn --profile work --json ${args.join(' ')} ${flag}\n`), message);
+    assert.ok(message.includes('Profile: work\n') && message.includes(`Instance: ${instance}\n`), message);
+    assert.deepEqual(requestedSchema, { type: 'object', properties: {} });
+    // The approval was for that one call: the same command asks again.
+    if (args === preview) {
+      envelope(await client.execute(['updatesets', 'preview', '--', ROW]));
+      assert.equal(client.asked.length, 2);
+      assert.ok(client.asked[1].params.message.includes(`updatesets preview --yes -- ${ROW}\n`), 'the flag never lands after --');
+      assert.deepEqual(writes(requests), [write, write]);
+    }
+  }
+
+  // Anything else is today's refusal, with zero writes.
+  const { requests, instance } = await fixture(t);
+  const refusal = refused(await call(serverFor('work', { instance }), 'jsn_execute', remove));
+  assert.equal(refusal.code, 'confirmation_required');
+  assert.deepEqual(Object.keys(refusal).sort(), ['code', 'error', 'hint', 'ok']);
+  assert.doesNotMatch(refusal.hint, /--force/);
+  assert.match(refusal.hint, /operator/i);
+  for (const [name, capabilities, asked, answer] of [
+    ['decline', elicitation, 1, () => ({ result: { action: 'decline' } })],
+    ['cancel', elicitation, 1, () => ({ result: { action: 'cancel' } })],
+    ['client error', elicitation, 1, () => ({ error: { code: -32603, message: 'no dialog' } })],
+    ['malformed answer', elicitation, 1, () => ({ result: { content: { action: 'accept' } } })],
+    ['answer to another request', elicitation, 1, (_message, client) => { client.send({ id: 'other', ...accept }); }],
+    ['timeout', elicitation, 1, () => undefined],
+    ['no elicitation', {}, 0, () => accept],
+    ['URL elicitation only', { elicitation: { url: {} } }, 0, () => accept],
+  ]) {
+    const client = await stdioClient(t, serverFor('work', { instance, approvalTimeoutMs: 150 }), { capabilities, answer });
+    assert.deepEqual(refused(await client.execute(remove)), refusal, name);
+    assert.equal(client.asked.length, asked, name);
+    if (name === 'timeout') {
+      assert.deepEqual(client.notified.map(note => [note.method, note.params.requestId]), [['notifications/cancelled', client.asked[0].id]]);
+      client.send({ id: client.asked[0].id, ...accept }); // too late to count
+    }
+    assert.deepEqual((await client.request('ping')).result, {}, name);
+    await client.close();
+    assert.deepEqual(writes(requests), [], `${name} wrote`);
+  }
+
+  // Cancelling the tool call withdraws its question, and the agent cannot approve itself or get past a guard by being approved.
+  const cancelling = await stdioClient(t, serverFor('work', { instance }), { capabilities: elicitation,
+    answer: (message, client) => { client.send({ method: 'notifications/cancelled', params: { requestId: 'doomed' } }); client.send({ id: message.id, ...accept }); } });
+  assert.equal(refused(await cancelling.execute(remove, 'doomed')).code, 'mcp_cancelled');
+  const approving = await stdioClient(t, serverFor('work', { instance }), { capabilities: elicitation, answer: () => accept });
+  for (const [args, code] of [
+    [[...remove, '--force'], 'mcp_boundary'],
+    [[...preview, '--yes'], 'mcp_boundary'],
+    [[...remove, '--elevate', 'security_admin', '--elevate-yes'], 'mcp_boundary'],
+    [['skipped-updates', 'process', '--confirm', 'digest'], 'mcp_boundary'],
+  ]) assert.equal(refused(await approving.execute(args)).code, code, args.join(' '));
+  const dry = envelope(await approving.execute(['users', 'unlock', ROW]));
+  assert.equal(dry.data.dry_run, true, 'a preview stays a preview');
+  const pinned = await stdioClient(t, serverFor('work', { instance, readOnly: true }), { capabilities: elicitation, answer: () => accept });
+  assert.equal(refused(await pinned.execute(remove)).code, 'mcp_profile_mismatch');
+  assert.deepEqual([approving.asked, pinned.asked], [[], []]);
+  assert.deepEqual(writes(requests), []);
+
+  // A line break in an argument cannot forge a line of the question.
+  const forging = await stdioClient(t, serverFor('work', { instance }), { capabilities: elicitation, answer: () => ({ result: { action: 'decline' } }) });
+  await forging.execute([...remove, '--expect-scope', 'x\nProfile: sandbox']);
+  assert.equal(forging.asked.length, 1);
+  assert.doesNotMatch(forging.asked[0].params.message, /^Profile: sandbox/m);
+
+  // Global + Default asks for --force through the capture-context guard; missing or wrong intent is refused unasked.
+  const SET = 'b'.repeat(32);
+  const custom = await fixture(t, { respond: ({ method, url, body }, res) => {
+    const table = url.pathname.split('/')[4], query = url.searchParams.get('sysparm_query') || '';
+    // A read by sys_id answers one object, a query a list.
+    const byId = url.pathname.split('/').length > 5;
+    const send = result => res.end(JSON.stringify({ result: byId && Array.isArray(result) ? result[0] : result }));
+    res.setHeader('Content-Type', 'application/json');
+    if (url.pathname.endsWith('/concoursepicker/application')) return send({ current: 'global' });
+    if (url.pathname.endsWith('/concoursepicker/updateset')) return send({ current: { sysId: SET } });
+    if (table === 'sys_user') return send([{ sys_id: ROW, user_name: 'fixture', name: 'Fixture' }]);
+    if (table === 'sys_user_preference') return send([{ value: query.includes('apps.current_app') ? 'global' : SET, user: ROW }]);
+    if (table === 'sys_scope') return send(query.includes('x_other') ? [{ sys_id: ROW, scope: 'x_other' }] : [{ sys_id: 'global', scope: 'global', name: 'Global' }]);
+    if (table === 'sys_update_set') return send([{ sys_id: SET, name: 'Default', application: 'global', state: 'in progress' }]);
+    if (table === 'sys_db_object') {
+      const parent = { sys_id: SET, name: 'sys_metadata', super_class: '' };
+      return send(byId ? parent : [query.includes('sys_script') ? { sys_id: ROW, name: 'sys_script', super_class: SET } : parent]);
+    }
+    if (table === 'sys_script') return send(method === 'POST' ? { sys_id: ROW, ...JSON.parse(body) } : [{ sys_id: ROW, name: 'fixture' }]);
+    return send({});
+  } });
+  const customizing = await stdioClient(t, serverFor('work', { instance: custom.instance }), { capabilities: elicitation, answer: () => accept });
+  const create = ['records', 'create', '--table', 'sys_script', '--data', '{"name":"Fixture rule"}'];
+  for (const intent of [[], ['--expect-scope', 'x_other', '--expect-update-set', 'Default']]) {
+    assert.notEqual(refused(await customizing.execute([...create, ...intent])).code, 'confirmation_required');
+  }
+  assert.deepEqual([customizing.asked, writes(custom.requests)], [[], []]);
+  assert.equal(envelope(await customizing.execute([...create, '--expect-scope', 'global', '--expect-update-set', 'Default'])).ok, true);
+  assert.equal(customizing.asked.length, 1);
+  assert.match(customizing.asked[0].params.message, /Global scope \+ Default update set/);
+  assert.deepEqual(custom.requests.filter(request => request.method === 'POST' && request.url.pathname !== '/angular.do')
+    .map(request => [request.url.pathname, JSON.parse(request.body)]), [['/api/now/table/sys_script', { name: 'Fixture rule' }]]);
 });
 
 test('MCP bounds a hanging command with a deadline and remains usable', async t => {
