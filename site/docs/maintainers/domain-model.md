@@ -489,6 +489,19 @@ so a command repeats only when fewer than five commands match. Human output
 shows these suggestions first; exact-table searches also retain configured
 columns and view benefits.
 
+When no task, example, option, action or extension matches the whole search, the
+results are partial matches instead: `match` is `partial`, `matched` lists the
+query words found, and human output says so first. One suggestion per action is
+ranked by the words found anywhere in its registration. A word that few actions
+hold counts for more, and so does one in the action's name than one in its
+description or tasks, then its examples, options and group. A partial match needs
+a word in the name, description or tasks, two words when the query has more than
+two, and enough rarity between them that common words such as `list` never match
+alone. Connecting words such as `from` and `how` are left out. A query word with
+an underscore that no registration mentions is taken for a table name, so
+`department cmn_department list` finds `records list --table cmn_department`.
+Extensions come after every built-in partial match.
+
 Extensions are the one source outside the registrations. A search with words
 and no `--table` also lists the `jsn-<name>` programs on PATH that dispatch can
 reach (a built-in name or alias always wins, and such a program is never run)
