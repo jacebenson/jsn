@@ -361,6 +361,12 @@ if (process.argv[2] === '--jsn-describe') {
     }]);
     // A row that is not the extension's own command is dropped, and describe sees no credentials.
     assert.equal(rows.some((row) => row.invocation.startsWith('jsn records delete')), false);
+
+    // With a word nothing knows, the extension's rows are partial matches, after every built-in one and still marked as its own.
+    const partial = results(runJsn(['find', 'zorp host', '--json'], { env: findEnv(binDir) }));
+    assert.ok(partial.every((row) => row.match === 'partial' && row.matched.join() === 'host'), JSON.stringify(partial));
+    assert.deepEqual(partial.slice(-2).map((row) => [row.invocation, row.source]), [['jsn demo ping <host>', 'extension'], ['jsn demo probe <host>', 'extension']]);
+    assert.ok(partial.length > 2 && partial.slice(0, -2).every((row) => row.source === undefined), JSON.stringify(partial));
   });
 
   // find waits at most 2 s per extension; 5 s leaves room for a cold start on a busy Windows runner.

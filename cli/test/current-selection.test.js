@@ -13,7 +13,8 @@ import { updateSetsCmd } from '../src/commands/updatesets.js';
 import { scopesCmd } from '../src/commands/scopes.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { yargs } from '../src/cli-adapter.js';
-import { rankedDiscoveries } from '../src/commands/find.js';
+import { buildCLI } from '../src/cli.js';
+import { discoverCmd, rankedDiscoveries } from '../src/commands/find.js';
 import { authCmd } from '../src/commands/auth.js';
 
 const execute = promisify(execFile);
@@ -121,12 +122,58 @@ test('no saved update set fails with the command that selects one, and writes no
   assert.deepEqual(writes(f.calls), []);
 });
 
-test('find reaches updatesets current, after the existing auth status --context reader', () => {
+test('find reaches updatesets current after auth status --context, and offers partial matches only when no command matches the whole search', async () => {
   const registry = yargs().option('json', { type: 'boolean' }).command(authCmd(fn => fn)).command(updateSetsCmd(fn => fn)).command(scopesCmd(fn => fn)).commandRegistry({ details: true });
   const invocations = query => rankedDiscoveries(registry, { query }).map(result => result.invocation);
   assert.deepEqual(invocations('current update set').slice(0, 2), ['jsn auth status --context --json', 'jsn updatesets current']);
   assert.equal(invocations('which update set am I in')[0], 'jsn updatesets current');
   assert.ok(invocations('current scope').includes('jsn scopes current'));
+
+  const every = buildCLI().commandRegistry({ details: true });
+  // A table keeps the search off PATH, where the real machine's extensions live.
+  const find = async (query, table) => {
+    let output;
+    await discoverCmd(fn => fn, () => every).handler({ query: query.split(' '), table }, { ok: (data, options) => { output = { ...data, ...options }; } });
+    return output;
+  };
+  for (const [query, within, invocation, matched] of [
+    ['switch current update set', 3, 'jsn updatesets set', ['current', 'update', 'set']],
+    ['change field map coalesce', 1, 'jsn import maps <target>', ['field', 'map', 'coalesce']],
+    ['import scheduled', 1, 'jsn import --help', ['import']],
+    ['list acl for table', 1, 'jsn acls list', ['list', 'acl']],
+    ['department cmn_department list', 1, 'jsn records list --table cmn_department', ['cmn_department', 'list']],
+    ['weekly department import scheduled import set', 3, 'jsn import --help', ['import', 'set']],
+    ['zorp capture context', 1, 'jsn auth status --context --json', ['capture', 'context']],
+    ['sysauto_script list', 1, 'jsn scheduledjobs list', ['sysauto_script', 'list']],
+  ]) {
+    const rows = rankedDiscoveries(every, { query });
+    assert.ok(rows.length <= 5 && rows.every(row => row.match === 'partial'), query);
+    assert.deepEqual(rows.slice(0, within).find(row => row.invocation === invocation)?.matched, matched, query);
+  }
+  // No match at all, common words only, one known word in three, and an unknown table name with no action to run on it.
+  for (const query of ['zorp blimfark', 'zorp blimfark incident', "zorp blimfark's incident", 'zorp x', 'make me a sandwich', 'zorp blimfark list', 'create zorp', 'zorp_blimfark', 'zorp_one blim_two', 'how can it zorp']) assert.deepEqual(rankedDiscoveries(every, { query }), [], query);
+  const demo = { name: 'demo', describe: { describe: 'Demo', keywords: ['blimfark', 'u_blim_feed'], commands: [{ invocation: 'jsn demo ping', description: 'Reach a host' }] } };
+  assert.deepEqual(rankedDiscoveries(every, { query: 'zorp blimfark', extensions: [demo] }).map(row => [row.invocation, row.match, row.matched]), [['jsn demo ping', 'partial', ['blimfark']]]);
+  assert.deepEqual(rankedDiscoveries(every, { query: 'nightly u_blim_feed', extensions: [demo] }).map(row => row.matched), [['u_blim_feed']]);
+  // An unknown name may be a field or a property as well as a table: the command named in the search still leads, and no write is offered on it.
+  for (const [query, first] of [['update incident u_zorp_score', 'jsn incidents update <number>'], ['delete property x_zorp_debug', 'jsn properties delete <identifier>']]) {
+    const rows = rankedDiscoveries(every, { query });
+    assert.equal(rows[0]?.invocation, first, query);
+    assert.equal(rows.some(row => row.args.includes(query.split(' ').at(-1))), false, query);
+  }
+  assert.equal(rankedDiscoveries(every, { query: 'list incident u_zorp_score' })[0]?.invocation, 'jsn incidents list');
+  const full = rankedDiscoveries(every, { query: 'export update set xml' });
+  assert.deepEqual(full.map(row => [row.invocation, row.match, 'matched' in row]), [['jsn updatesets export <name>', 'action', false]]);
+
+  const incidents = await find('zorp incident', 'incident');
+  assert.ok(incidents.results.length && incidents.results.every(row => row.match === 'partial' && row.args[0] === 'incidents'));
+  assert.match(incidents._formatted, /^Partial matches: no command matches the whole search/);
+  assert.match(incidents._formatted, /; matches: incident$/m);
+  assert.match(incidents.summary, /^\d partial match\(es\), as no command matches the whole search; 0 legacy matching command\(s\)/);
+  for (const query of ['zorp blimfark', 'import scheduled']) {
+    const none = await find(query, 'incident');
+    assert.deepEqual([none.results, none._formatted.startsWith('No registered matches.')], [[], true], query);
+  }
 });
 
 test('real CLI: updatesets current runs on a read-only profile, prints JSON and text, and rejects extra arguments', async t => {
