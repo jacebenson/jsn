@@ -370,11 +370,20 @@ export function errConfirmationRequired(question, rerunCmd = '', { destructive =
   const hint = cmd
     ? `${lead} Ask your user to approve this exact command, then re-run:\n  ${cmd} --force`
     : `${lead} Ask your user to approve it, then re-run the same command with --force.`;
-  return new AppError(
+  return approvable(new AppError(
     CodeConfirmationRequired,
     `${question} — confirmation required. Pass --force only after your user approves this operation.`,
     hint
-  );
+  ), '--force');
+}
+
+/**
+ * Name the approval a refusal asks for (`--force`, `--yes`, or `context` for a Global + Default capture), so jsn mcp
+ * never reads it out of the wording and one accept never answers two questions.
+ */
+export function approvable(error, approval) {
+  error.approval = approval;
+  return error;
 }
 
 export function asError(err) {
