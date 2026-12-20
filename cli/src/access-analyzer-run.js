@@ -13,6 +13,7 @@ const malformed = () => new AppError(CodeAPI, 'The access evaluation returned no
 
 export function parseRunOptions({ user, table, record, operations, field, save } = {}) {
   const options = parseCheckOptions({ user, table, record, operations });
+  if (options.operations.includes('create')) throw errUsage('--operations takes read, write and delete, separated by commas.');
   const name = field === undefined || field === null ? '' : String(field).trim();
   if (name && !/^[a-z0-9_]{1,80}$/.test(name)) throw errUsage('--field must be a field name on --table, such as state.');
   return { ...options, field: name, save: save === true };

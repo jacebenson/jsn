@@ -45,7 +45,7 @@ export function parseEmailWindow(since = '7d', now = new Date()) {
 }
 
 /** Unwrap display-value envelopes; returns the raw value. */
-function rawValue(value) {
+export function rawValue(value) {
   if (value && typeof value === 'object') return value.value ?? '';
   return value ?? '';
 }
@@ -56,7 +56,7 @@ export function displayValue(value) {
   return value ?? '';
 }
 
-function isTrue(value) {
+export function isTrue(value) {
   const v = String(rawValue(value)).toLowerCase();
   if (v === 'true') return true;
   if (v === 'false') return false;
@@ -109,7 +109,7 @@ function sumCounts(groups) {
  * Run one read and convert a provider failure into unavailable evidence.
  * Never substitutes a zero count for a failed read.
  */
-async function attempt(source, table, read) {
+export async function attempt(source, table, read) {
   try {
     return { ok: true, value: await read() };
   } catch (error) {
@@ -117,7 +117,7 @@ async function attempt(source, table, read) {
   }
 }
 
-function tableParams(fields, { query = '', limit = 20, display = 'all' } = {}) {
+export function tableParams(fields, { query = '', limit = 20, display = 'all' } = {}) {
   const params = new URLSearchParams();
   if (query) params.set('sysparm_query', query);
   if (fields?.length) params.set('sysparm_fields', fields.join(','));
@@ -310,7 +310,7 @@ function emailDirection(type) {
 
 function resolveIdentifier(identifier) {
   const text = String(identifier ?? '').trim();
-  if (!text) throw errUsage('jsn email why needs a sys_email sys_id or message_id.');
+  if (!text) throw errUsage('Pass the sys_id or message_id of one email.');
   if (text.includes('^') || text.includes('=') || /[\r\n]/.test(text)) {
     throw errUsage('Identifier contains encoded-query control characters; pass a plain sys_id or message_id.');
   }
@@ -318,7 +318,22 @@ function resolveIdentifier(identifier) {
   return { field: 'message_id', value: text };
 }
 
-async function readSourceRecord(sdk, watermark) {
+/** The one sys_email row a sys_id or message_id names. */
+export async function findEmail(sdk, identifier, fields) {
+  const target = resolveIdentifier(identifier);
+  const rows = await sdk.list('sys_email', tableParams(fields, {
+    query: `${target.field}=${target.value}`, limit: 2, display: 'all',
+  }));
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw errNotFound('email', identifier);
+  }
+  if (rows.length > 1) {
+    throw errUsage(`More than one email matches ${target.field}=${target.value}; pass the sys_id instead.`);
+  }
+  return { target, record: rows[0] };
+}
+
+export async function readSourceRecord(sdk, watermark) {
   const table = String(watermark.source_table || '');
   const sysId = String(watermark.source_id || '');
   if (!SOURCE_TABLES.test(table) || !sysId) return null;
@@ -387,20 +402,9 @@ async function readEventRows(sdk, ids, unavailable) {
  * @param {object} [options]
  */
 export async function buildEmailWhy(sdk, identifier, { now = new Date() } = {}) {
-  const target = resolveIdentifier(identifier);
   const unavailable = [];
   const notes = [];
-
-  const rows = await sdk.list('sys_email', tableParams(EMAIL_FIELDS, {
-    query: `${target.field}=${target.value}`, limit: 2, display: 'all',
-  }));
-  if (!Array.isArray(rows) || rows.length === 0) {
-    throw errNotFound('email', identifier);
-  }
-  if (rows.length > 1) {
-    throw errUsage(`More than one email matches ${target.field}=${target.value}; pass the sys_id instead.`);
-  }
-  const record = rows[0];
+  const { target, record } = await findEmail(sdk, identifier, EMAIL_FIELDS);
   const sysId = String(rawValue(record.sys_id));
   const type = String(rawValue(record.type));
   const direction = emailDirection(type);
