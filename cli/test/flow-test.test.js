@@ -40,7 +40,7 @@ async function readBody(req) {
 async function fixture({
   definitionScope = SCOPE,
   savedFlow = {},
-  contextRecord = { sys_id: CONTEXT, state: 'Complete', error_message: '', run_time: '1,000', outputs: '{}' },
+  contextRecord = { sys_id: CONTEXT, state: 'Complete', error_message: '', run_time: '1535', outputs: '{}' },
 } = {}) {
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -65,6 +65,10 @@ async function fixture({
       }
       if (url.pathname === '/api/now/table/incident') return { result: [{ sys_id: RECORD }] };
       if (url.pathname === `/api/now/table/sys_flow_context/${CONTEXT}`) return { result: contextRecord };
+      if (url.pathname === '/api/now/table/sys_flow_context') return { result: [{ ...contextRecord, flow: FLOW, sys_created_on: '2026-12-01 00:00:00' }] };
+      if (url.pathname === '/api/now/table/sys_flow_log') return { result: [] };
+      if (url.pathname === '/api/now/table/sys_db_object') return { result: [{ sys_id: 'incident', name: 'incident', super_class: '' }] };
+      if (url.pathname === '/api/now/table/sys_dictionary') return { result: [{ name: 'incident', element: 'number', internal_type: 'string' }] };
       if (url.pathname === `/api/now/processflow/flow/${FLOW}`) {
         return { result: { data: { ...definition, scope: definitionScope } } };
       }
@@ -106,7 +110,7 @@ async function fixture({
 
 const posts = requests => requests.filter(request => request.method === 'POST' && request.path !== '/angular.do');
 
-test('flows test reads the saved sys_scope and dispatches the flow definition with the raw scope', async () => {
+test('flows test dispatches the flow definition with the raw saved sys_scope, and every command gives the run time in seconds too', async () => {
   const { requests, run, close } = await fixture();
   try {
     const result = await run(['flows', 'test', FLOW, '--record', RECORD, '--force']);
@@ -117,7 +121,16 @@ test('flows test reads the saved sys_scope and dispatches the flow definition wi
     assert.equal(output.data.status, 'completed');
     assert.equal(output.data.success, true, JSON.stringify(output));
     assert.equal(output.data.context_id, CONTEXT);
-    assert.deepEqual(output.data.execution, { sys_id: CONTEXT, state: 'Complete', error_message: null, run_time: '1,000' });
+    assert.deepEqual(output.data.execution, { sys_id: CONTEXT, state: 'Complete', error_message: null, run_time: '1535', run_time_seconds: 1.535 });
+    for (const [args, find] of [
+      [['flows', 'executions', 'show', CONTEXT], data => data.execution],
+      [['flows', 'why', FLOW, '--record', `incident:${RECORD}`], data => data.executions.latest[0]],
+    ]) {
+      const shown = await run(args);
+      assert.equal(shown.code, 0, shown.stdout + shown.stderr);
+      const { run_time, run_time_seconds } = find(JSON.parse(shown.stdout).data);
+      assert.deepEqual({ run_time, run_time_seconds }, { run_time: '1535', run_time_seconds: 1.535 }, args.join(' '));
+    }
 
     const flowRead = requests.find(request => request.path === '/api/now/table/sys_hub_flow');
     assert.ok(flowRead.query.includes('sys_scope'), 'the saved read must request sys_scope');
