@@ -14,11 +14,8 @@ describe('mutations.js', () => {
     assert.ok(MUTATION_COMMANDS.length > 0);
   });
 
-  it('should detect incidents create as mutation', () => {
+  it('should detect incidents create, and not incidents list, as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['incidents', 'create'] }), true);
-  });
-
-  it('should not detect incidents list as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['incidents', 'list'] }), false);
   });
 
@@ -83,11 +80,8 @@ describe('mutations.js', () => {
     }
   });
 
-  it('should detect users create as mutation', () => {
+  it('should detect users create, and not users list, as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['users', 'create'] }), true);
-  });
-
-  it('should not detect users list as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['users', 'list'] }), false);
   });
 
