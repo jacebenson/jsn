@@ -78,6 +78,8 @@ test('email reprocess shows what a second run would do, and queues it only with 
   const again = await mock.run(['email', 'reprocess', MAIL, '--yes']);
   assert.notEqual(again.exit, 0);
   assert.match(again.stdout + again.stderr, /already waiting/);
+  // Once a node takes the event its state is "queued." and the node's id: it is still being worked on.
+  mock.table('sysevent').at(-1).state = `queued.${id(9)}`;
   const waiting = await mock.run(['email', 'reprocess', MAIL]);
   assert.deepEqual([waiting.exit, waiting.data.rerun], [0, undefined], 'offers no run that would be refused');
   assert.match(formatEmailReprocess(waiting.data), /--yes would be refused[\s\S]*already waiting/);

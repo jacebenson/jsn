@@ -40,7 +40,7 @@ export async function planEmailReprocess(sdk, identifier) {
     attempt('what would take it', 'sys_email', () => buildEmailTest(sdk, { from: text(record.user), subject: text(record.subject), body: body || undefined, inReplyTo, stored })),
   ]);
   if (!expected.ok) expected.unavailable.error = expected.unavailable.error.replace('--from', 'The stored sender');
-  const past = keep(runs), test = keep(expected), waiting = past?.find(run => run.state === 'ready') ?? null;
+  const past = keep(runs), test = keep(expected), waiting = past?.find(run => /^(ready|queued)/.test(run.state)) ?? null;
   // One reason for both the preview and --yes, so a preview never offers a run that would be refused.
   const refusal = waiting ? `This email is already waiting in the event queue since ${waiting.created} (event ${waiting.sys_id}), and queueing it again would handle it twice.`
     : !past ? 'The event log could not be read, so jsn could not tell whether the email was queued.' : null;
