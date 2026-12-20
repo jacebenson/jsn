@@ -3,6 +3,7 @@
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 import { errNoRecord, errUsage } from './errors.js';
 import { tableReadParams } from './table-read-params.js';
+import { maskPasswords, rawRow } from './password-mask.js';
 
 export function displayValue(mode, fallback = 'all') {
   if (mode === undefined) return fallback;
@@ -67,14 +68,25 @@ export function recordListParams({ limit, offset, query, fields, displayValue: r
   return params;
 }
 
-export function listRecords(sdk, { table, params, displayValues, responseMetadata, ...options }) {
+// --display-values raw reads both values: only the display value shows which fields are passwords.
+// An internal read asks for raw with displayValue 'false' and gets the stored values as they are.
+const requestMode = displayValues => (displayValues === 'raw' ? 'all' : displayValue(displayValues));
+const printable = async (sdk, table, rows, displayValues) => {
+  const masked = await maskPasswords(sdk, table, rows);
+  return displayValues === 'raw' ? masked.map(rawRow) : masked;
+};
+
+// masked: false is for a read whose values are compared and never printed.
+export async function listRecords(sdk, { table, params, displayValues, responseMetadata, masked = true, ...options }) {
   const query = tableReadParams(params || recordListParams(options), sdk);
-  if (displayValues !== undefined) query.set('sysparm_display_value', displayValue(displayValues));
-  return responseMetadata ? sdk.list(table, query, { responseMetadata }) : sdk.list(table, query);
+  if (displayValues !== undefined) query.set('sysparm_display_value', requestMode(displayValues));
+  const rows = await (responseMetadata ? sdk.list(table, query, { responseMetadata }) : sdk.list(table, query));
+  return masked && Array.isArray(rows) ? printable(sdk, table, rows, displayValues) : rows;
 }
 
-export function getRecord(sdk, options) {
-  return resolveRecord(sdk, { ...options, displayValue: displayValue(options.displayValues, options.displayValue || 'all') });
+export async function getRecord(sdk, options) {
+  const record = await resolveRecord(sdk, { ...options, displayValue: options.displayValues === undefined ? options.displayValue || 'all' : requestMode(options.displayValues) });
+  return (await printable(sdk, options.table, [record], options.displayValues))[0];
 }
 
 // These print the record the write sent back, so no record back is an error. A caller

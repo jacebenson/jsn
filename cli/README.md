@@ -590,6 +590,8 @@ jsn usercriteria show "Any user for KB"
 jsn usercriteria create -f name="Service desk only" -f group=<group_sys_id> \
   --expect-scope global --expect-update-set "Catalog access"
 jsn usercriteria check abel.tuter "Request a laptop"
+jsn usercriteria check abel.tuter --article KB0010001
+jsn usercriteria check abel.tuter --kb IT
 ```
 
 Replace `<group_sys_id>` with the group's sys_id.
@@ -612,7 +614,22 @@ instance logs the run, as it does every background script. When the verdict
 differs from what the criteria alone predict, it says something else decided,
 such as the admin role. Criteria scripts that read the session
 instead of `user_id` evaluate as you. Category and catalog criteria are not
-checked, and knowledge articles are not covered.
+checked.
+
+`check <user> --article <number or sys_id>` and `check <user> --kb <title or
+sys_id>` answer the same question for knowledge: whether the user can read the
+article or knowledge base, or contribute to it. The script lists the knowledge
+base's active Can Read, Cannot Read, Can Contribute and Cannot Contribute
+criteria and the article's own Can Read and Cannot Read, marks which match, and
+takes the verdict from Knowledge's User Criteria Diagnostics (`KBDiagnostics`).
+Cannot overrides Can. It says when the owner, a manager, `knowledge_admin` (not
+on a scoped knowledge base) or the article's ownership group bypasses the
+criteria, and prints `glide.knowman.block_access_with_no_user_criteria`,
+`glide.knowman.apply_article_read_criteria` and
+`glide.knowman.search.apply_role_based_security`. The diagnostics do not check
+the article's roles or the read ACL, so the output names the roles the user
+lacks and the `jsn access-analyzer check` command that gives the ACL's answer.
+An article number means its published version, or its latest when none is published.
 
 ## Who can see a catalog item
 
@@ -633,6 +650,35 @@ Not available for wins over Available for, and an item with no active Available
 for criteria is open to everyone else. So `access remove` refuses to take off
 the last active one unless `--allow-everyone` is given. For one user's answer, with
 the criteria that matched, use `jsn usercriteria check`.
+
+## Knowledge bases and stale articles
+
+```sh
+jsn knowledge bases
+jsn knowledge bases IT
+jsn knowledge audit --kb IT --older-than 180
+jsn knowledge audit --limit 1000 --out audit.json
+```
+
+`bases` shows each knowledge base's owner, managers, version, article validity
+days, the publish and retire flow or workflow it runs, and its Can Read, Cannot
+Read, Can Contribute and Cannot Contribute user criteria. The workflow runs when
+its field is filled and its dictionary entry is active, as the platform decides;
+otherwise the flow does. A base with no Can Read or no Can Contribute criteria is
+flagged with what that means: with
+`glide.knowman.block_access_with_no_user_criteria` true, only knowledge admins,
+the owner and managers (and, for reading, contributors) get in; with it false,
+or not set (ServiceNow's fallback is false), everyone can read and any user with
+a role can contribute. When the profile cannot read the property or the
+dictionary, it says so instead of guessing.
+
+`audit` counts published articles past their Valid to date or with it blank,
+which ServiceNow leaves out of search and no job retires; drafts and reviews not
+updated in `--older-than` days (default 90); and published translations whose
+parent article is retired, when the translation plugin's `parent` field exists.
+It then lists up to `--limit` rows of each (default 10). Both commands read
+tables directly, so they show what the profile can read; `search` and `show` go
+through the Knowledge API's access checks.
 
 ## Data policies
 

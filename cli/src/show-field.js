@@ -2,7 +2,8 @@
 
 import { getRecord } from './records-engine.js';
 import { isSysId, unwrapSysId } from './resolve-record.js';
-import { AppError, CodeNotFound, errUsage } from './errors.js';
+import { AppError, CodeNotFound, errUsage, errUsageHint } from './errors.js';
+import { isPasswordMask } from './password-mask.js';
 
 export const fieldOption = y => y.option('field', { type: 'string', describe: 'Print one field exactly as stored, such as script, and nothing else; add --out <file> to save it' });
 
@@ -24,6 +25,7 @@ export async function showField(app, field, lookup) {
   if (typeof value !== 'string') {
     throw new AppError(CodeNotFound, `${field} was not returned for this ${table} record: the field does not exist there, or this user cannot read it.`, `Run jsn columns list --table ${table} for its fields.`);
   }
+  if (isPasswordMask(value)) throw errUsageHint(`${field} on this ${table} record is a password field, so jsn does not print it: ${value}.`, `To check only that one is set, run: jsn records show --table ${table} ${unwrapSysId(record)} --columns ${field}`);
   const warnings = value ? [] : [`${field} is empty: it has no stored value, this user cannot read it, or it is a journal field, whose entries are stored elsewhere.`];
   if (!app.output.outFile) for (const warning of warnings) app.output.errorWriter.write(`Warning: ${warning}\n`);
   app.output.writeDocument(value, { sys_id: unwrapSysId(record), table, field, ...(warnings.length ? { warnings } : {}) });

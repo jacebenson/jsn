@@ -286,8 +286,8 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API",
-      summary: "Search and read knowledge articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases and stale articles",
+      summary: "Knowledge articles, bases and stale articles",
     },
     capabilities: { mutationSubcommands: [] },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
@@ -418,6 +418,7 @@ const deferredFamilies = {
     definition: {
       command: "codesearch [subcommand]",
       describe: "Search code across ServiceNow artifacts with read-only GraphQL queries",
+      summary: "Find text in scripts and other code across the instance",
     },
     capabilities: { mutationSubcommands: [] },
     module: "./commands/codesearch.js", exportName: "codesearchCmd",

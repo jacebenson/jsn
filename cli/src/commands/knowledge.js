@@ -1,6 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCommandList, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
+import { AUDIT_LIMIT, auditKnowledge, formatKnowledgeAudit, formatKnowledgeBases, knowledgeAuditSummary, knowledgeBasesSummary, readKnowledgeBases } from '../knowledge-admin.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
 const KM_API_APP_ID = '19d067c3b7160010dc250bedce11a9f0';
@@ -104,9 +105,9 @@ export function knowledgeCmd(wrap) {
     ...deferredFamilyDefinition('knowledge'),
     handler: wrap(async (argv, app) => emit(app, argv,
       { subcommands: argv.subcommands || [], _formatted: formatCommandList({ title: 'Knowledge articles', commands: argv.subcommands || [] }) },
-      'Search and read knowledge articles', [{ action: 'search', cmd: 'jsn knowledge search <text>', description: 'Find accessible articles' }])),
+      'Knowledge articles, bases and stale articles', [{ action: 'search', cmd: 'jsn knowledge search <text>', description: 'Find accessible articles' }])),
     builder: y => y
-      .epilogue('Requires the Knowledge API (sn_km_api). Uses its access checks; no fallback to direct knowledge-table reads. Reading does not request view-count updates.')
+      .epilogue('search and show require the Knowledge API (sn_km_api) and use its access checks; no fallback to direct knowledge-table reads. Reading does not request view-count updates. bases and audit are Table API reads for knowledge administrators.')
       .command({ command: 'search <text>', describe: 'Search accessible knowledge articles',
         builder: p => p.positional('text', { type: 'string', describe: 'Search text; quote multiple words' })
           .option('limit', { type: 'number', default: 20, describe: 'Maximum articles (1–100)' })
@@ -146,6 +147,27 @@ export function knowledgeCmd(wrap) {
           emit(app, argv, { ...article, _formatted: `${article.number || argv.id}: ${article.short_description || ''}\n\n${htmlToMarkdown(article.content)}` },
             article.short_description || article.number || argv.id,
             [{ action: 'search', cmd: 'jsn knowledge search <text>', description: 'Find more articles' }]);
+        }) })
+      .command({ command: 'bases [kb]', describe: 'Show each knowledge base\'s owner, managers, publish and retire process, article validity and user criteria',
+        builder: p => p.strict().positional('kb', { type: 'string', describe: 'Knowledge base sys_id or exact title; all when omitted' })
+          .epilogue('Warns when a base has no Can Read or Can Contribute criteria, and says what that means under glide.knowman.block_access_with_no_user_criteria.\nExample: jsn knowledge bases IT'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const data = await readKnowledgeBases(app.sdk, { kb: argv.kb });
+          Object.defineProperty(data, '_formatted', { value: formatKnowledgeBases(data), enumerable: false });
+          emit(app, argv, data, knowledgeBasesSummary(data), [{ action: 'audit', cmd: 'jsn knowledge audit', description: 'Find articles hidden from search or left in draft' }]);
+        }) })
+      .command({ command: 'audit', describe: 'Count published articles past or without Valid to, stale drafts and reviews, and published translations of retired articles',
+        builder: p => p.strict()
+          .option('kb', { type: 'string', describe: 'Knowledge base sys_id or exact title; all when omitted' })
+          .option('older-than', { type: 'number', default: 90, describe: 'Days since a draft or review was last updated (1–3650)' })
+          .option('limit', { type: 'number', default: 10, describe: `Sample rows per check (1–${AUDIT_LIMIT})` })
+          .epilogue(`Counts every match, then shows up to --limit rows of each. Published articles past Valid to, or with it blank, do not appear in search, and nothing retires them.\nExample: jsn knowledge audit --kb IT --limit ${AUDIT_LIMIT} --out audit.json`),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const data = await auditKnowledge(app.sdk, { kb: argv.kb, olderThan: argv.olderThan, limit: argv.limit });
+          Object.defineProperty(data, '_formatted', { value: formatKnowledgeAudit(data), enumerable: false });
+          emit(app, argv, data, knowledgeAuditSummary(data), [{ action: 'bases', cmd: 'jsn knowledge bases', description: 'Show knowledge bases and their criteria' }]);
         }) }),
   };
 }

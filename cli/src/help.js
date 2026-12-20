@@ -13,7 +13,7 @@
 import { SITE_ORIGIN, ROOT_DOC_LINK } from './docs-links.js';
 
 const COMMON_COMMANDS = [
-  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'find',
+  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'codesearch', 'setup', 'find',
 ];
 
 const CONCISE_FLAGS = ['instance', 'profile', 'json', 'csv', 'tsv'];
@@ -60,7 +60,7 @@ function renderGroup(name, commands, width = helpWidth()) {
 }
 
 const CORE_COMMANDS = [
-  { name: 'knowledge', alias: 'kb', desc: 'Search and read knowledge articles' },
+  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases and stale articles' },
   { name: 'incidents', alias: 'inc', desc: 'Manage incidents' },
   { name: 'changes', alias: 'chg', desc: 'Manage change requests' },
   { name: 'requests', alias: 'req', desc: 'Manage service catalog requests' },
@@ -102,7 +102,7 @@ const ACCESS_COMMANDS = [
   { name: 'b4rules', alias: 'b4r', desc: 'Before-query business rules (see also Automation)' },
   { name: 'roles', alias: 'role', desc: 'Roles' },
   { name: 'privileges', alias: 'priv', desc: 'Scope privileges' },
-  { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items)' },
+  { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
   { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
