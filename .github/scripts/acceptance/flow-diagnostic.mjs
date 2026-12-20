@@ -24,7 +24,7 @@ export function flowCommandDiagnostic(args, result) {
     errorCode: ['confirmation_required','forbidden','unauthorized','validation_error','flow_create_failed','internal_error'].includes(code) ? code : null,
     exceptionType: text.match(/(?:^|\n)(?:Error: )?(TypeError|ReferenceError|SyntaxError|RangeError|AggregateError|Error):/)?.[1] || null,
     transportCode: text.match(/\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ERR_MODULE_NOT_FOUND|ERR_DLOPEN_FAILED|ERR_REQUIRE_ESM)\b/)?.[1] || null,
-    failurePhase: /creation incomplete and left orphan draft flow/.test(text) ? 'parent-allocated-content-incomplete' : null,
+    failurePhase: /creation incomplete and left orphan draft flow/.test(text) ? 'parent-allocated-content-incomplete' : /creation failed and the draft it made \(\w+\) was removed/.test(text) ? 'parent-allocated-then-removed' : null,
     reason: REASONS.find(([literal]) => text.includes(literal))?.[1] || (result.exitCode === 0 ? null : 'cli.failure.unclassified'),
   };
 }

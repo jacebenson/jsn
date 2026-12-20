@@ -45,6 +45,10 @@ When a flow does not trigger as expected:
 
 ## Authoring flow manifests
 
+`jsn flows create --help` prints a complete manifest whose later steps use an earlier one. Refer to a step's output by its order, `{{step_1.record}}`, or by its name when only one step has it, `{{Create Record_1.record}}`. The trigger's outputs are `{{Created_1.current}}` and so on. An If condition is a pill followed directly by `=`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `NOT LIKE`, `ISEMPTY` or `ISNOTEMPTY`, the operators a flow can run: `{{step_1.record}}ISNOTEMPTY`, `{{Created_1.current.priority}}=1`. A pill or condition that does not resolve is refused before anything is written, with the pills that do.
+
+If creation fails part way, jsn removes the draft it made. A draft whose steps were already saved is kept, and the error gives the `jsn flows delete` command.
+
 `jsn flows create` and `jsn flows update` accept the manifests `jsn flows export` writes, so an exported flow can be replayed without hand-editing it.
 
 - **Flow variables** are part of a creation manifest and are also accepted by `update`. Each entry is `{ name, label, type, order, mandatory, readonly }`; `uiUniqueIdentifier` is accepted when replaying an export so references stay stable. Both paths write them in the same patch as the other changes and verify each inserted variable in the ProcessFlow read-back, refusing a provider acknowledgement that did not persist it.
