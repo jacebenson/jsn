@@ -42,7 +42,7 @@ async function instance(t, { properties = [{ name: 'glide.ais.enabled', value: '
         { sys_id: id(31), profile: id(10), search_source: id(41), exclude_in_regular_search: 'false', exclude_in_now_assist_genius_results: 'false' }],
       ais_search_source: [{ sys_id: id(40), name: 'Tasks - Incidents', active: 'true', condition: 'active=true^EQ', datasource: 'incident' },
         { sys_id: id(41), name: 'Problems', active: 'true', condition: '', datasource: 'problem' }],
-      ais_search_profile_ais_dictionary_m2m: [{ sys_id: id(60), profile: id(10), dictionary: id(61), marked_for_deletion: 'false' }],
+      ais_search_profile_ais_dictionary_m2m: [{ sys_id: id(60), profile: id(10), dictionary: id(61), marked_for_deletion: 'true' }, { sys_id: id(62), profile: id(10), dictionary: id(63), marked_for_deletion: 'false' }],
       ais_dictionary: [{ sys_id: id(61), name: 'default_synonym_dictionary', label: 'Default Synonym Dictionary', type: 'SYNONYM', state: 'DRAFT', active: 'true', locale: 'en' }],
       ais_rule: [{ sys_id: id(70), profile: id(10), label: 'Boost open incidents', state: 'PUBLISHED', trigger: 'vpn', condition_table: 'incident', start_date: '', end_date: '', genius_only: 'false', marked_for_deletion: 'false' }],
       ais_rule_action: [{ sys_id: id(71), rule: id(70), label: 'Boost active', type: 'BOOST', order: '100', state: 'PUBLISHED', boost_type: 'field', boost_field_name: 'active', boost_value: 'true', boost_number: '500', block_doc: '', promote_doc: '', marked_for_deletion: 'false' }],
@@ -90,8 +90,10 @@ test('aisearch status says whether AI Search is on and, per indexed source, its 
   // Properties that cannot be read leave the state unknown, never "not enabled".
   const hidden = (await (await instance(t, { deny: { sys_properties: 403 } })).run(['aisearch', 'status'])).data;
   assert.deepEqual([hidden.ai_search.state, hidden.ai_search.enabled], ['unknown', null]);
-  for (const [properties, service, state] of [[[{ name: 'glide.ais.enabled', value: 'true' }, { name: 'glide.ais.initialized', value: 'true' }], false, 'ready'], [undefined, false, 'not_enabled'], [[{ name: 'glide.ais.enabled', value: 'true' }, { name: 'glide.ais.initialized', value: 'false' }], true, 'initializing']]) {
-    assert.equal((await (await instance(t, { properties, service })).run(['aisearch', 'status'])).data.ai_search.state, state);
+  // An unreadable request record is unknown too: the request may be under way.
+  for (const [options, state] of [[{ properties: [{ name: 'glide.ais.enabled', value: 'true' }, { name: 'glide.ais.initialized', value: 'true' }], service: false }, 'ready'], [{ service: false }, 'not_enabled'],
+    [{ properties: [{ name: 'glide.ais.enabled', value: 'true' }, { name: 'glide.ais.initialized', value: 'false' }] }, 'initializing'], [{ deny: { sys_service: 403 } }, 'unknown']]) {
+    assert.equal((await (await instance(t, options)).run(['aisearch', 'status'])).data.ai_search.state, state, JSON.stringify(options));
   }
   // A missing, denied or malformed source table is an error, never an empty index.
   for (const route of [() => failure(400, 'Invalid table ais_datasource'), () => failure(403), () => json({ result: { nope: true } })]) {
@@ -134,7 +136,9 @@ test('aisearch apps and profile show each application\'s engine and profile, and
   assert.deepEqual(data.sources.map(source => [source.name, source.table, source.indexed_source?.name, source.indexed_source?.active, source.excluded_from_genius_results]),
     [['Tasks - Incidents', 'incident', 'Incident', true, true], ['Problems', 'problem', 'Problem', false, false]]);
   assert.ok(data.warnings.some(text => /Problems reads the indexed source Problem \(problem\), which is inactive/.test(text)), data.warnings.join('\n'));
-  assert.deepEqual(data.dictionaries, [{ sys_id: id(61), name: 'default_synonym_dictionary', label: 'Default Synonym Dictionary', type: 'SYNONYM', state: 'DRAFT', active: true, locale: 'en', terms: 42 }]);
+  // A link whose dictionary is gone is reported, not dropped.
+  assert.deepEqual(data.dictionaries, [{ sys_id: id(61), name: 'default_synonym_dictionary', label: 'Default Synonym Dictionary', type: 'SYNONYM', state: 'DRAFT', active: true, locale: 'en', terms: 42, marked_for_deletion: true }, { sys_id: id(63), missing: true }]);
+  assert.ok(data.warnings.includes(`A linked dictionary ${id(63)} was not found or cannot be read.`), data.warnings.join('\n'));
   assert.deepEqual(data.rules.map(rule => [rule.label, rule.trigger, rule.actions.map(action => [action.type, action.order, action.boost_field_name])]), [['Boost open incidents', 'vpn', [['BOOST', 100, 'active']]]]);
   assert.deepEqual(data.genius_results.map(row => [row.order, row.name, row.active]), [[100, 'People', false], [300, 'Q&A', true]]);
   assert.deepEqual(data.applications, [{ sys_id: id(20), name: 'Portal Search', engine: 'ai_search' }]);

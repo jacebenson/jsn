@@ -62,7 +62,7 @@ async function readState(sdk) {
   const [enabled, initialized] = [value('glide.ais.enabled'), value('glide.ais.initialized')];
   const service = await readOptional(sdk, 'sys_service', 'name=AISearch', 'sys_id,sys_created_on', 1);
   const requested_on = service?.length ? raw(service[0].sys_created_on) : null;
-  const state = enabled === true ? (initialized === true ? 'ready' : 'initializing') : enabled === false ? (requested_on ? 'requested' : 'not_enabled') : 'unknown';
+  const state = enabled === true ? (initialized === true ? 'ready' : 'initializing') : enabled === false && service ? (requested_on ? 'requested' : 'not_enabled') : 'unknown';
   return { state, enabled, initialized, requested_on };
 }
 
@@ -114,19 +114,21 @@ export async function aiSearchStatus(sdk, { limit = 100, offset = 0 } = {}) {
   const countRows = keys.length ? await readOptional(sdk, 'ais_datasource_stats', `datasourceIN${keys.join(',')}^ORDERBYDESCsys_updated_on`, 'datasource,document_count,type,sys_updated_on', HISTORY + 1) : [];
   if (tableRows === null) warnings.push('ais_ingest_table_stats could not be read, so tables with errors are not listed.');
   if (countRows === null) warnings.push('ais_datasource_stats could not be read, so indexed record counts are unknown.');
+  if (tableRows?.length > HISTORY) warnings.push(`Only ${HISTORY} ais_ingest_table_stats rows were read, so tables with errors may be missing.`);
+  if (countRows?.length > HISTORY) warnings.push(`Only the newest ${HISTORY} ais_datasource_stats rows were read, so a source may show no record count.`);
 
   for (const source of sources) {
     const last = latest.get(source.table) ?? null;
     source.status = sourceStatus(source, last, windowFull);
     source.last_ingestion = last;
     if (last && tableRows) {
-      source.tables_with_problems = tableRows.filter(row => raw(row.datasource_stats) === last.sys_id && (int(row.error_count) || int(row.warning_count) || raw(row.state) === 'cancelled'))
+      source.tables_with_problems = tableRows.slice(0, HISTORY).filter(row => raw(row.datasource_stats) === last.sys_id && (int(row.error_count) || int(row.warning_count) || raw(row.state) === 'cancelled'))
         .map(row => ({ table: raw(row.table), state: raw(row.state), errors: int(row.error_count) ?? 0, minor_errors: int(row.minor_error_count) ?? 0, warnings: int(row.warning_count) ?? 0, records_processed: int(row.records_processed) }));
     }
     if (last?.errors || last?.warnings) source.logs = `jsn logs list --since ${quoteShellArg(last.start)} --query ${quoteShellArg(`sourceSTARTSWITHAIS-Datasource^sourceLIKE${source.table}^level=${last.errors ? 2 : 1}`)}`;
     if (countRows && source.type !== 'external') {
       const seen = new Set();
-      source.indexed_records = countRows.filter(row => [source.table, source.sys_id].includes(raw(row.datasource)))
+      source.indexed_records = countRows.slice(0, HISTORY).filter(row => [source.table, source.sys_id].includes(raw(row.datasource)))
         .filter(row => !seen.has(raw(row.type)) && seen.add(raw(row.type)))
         .map(row => ({ type: raw(row.type), count: int(row.document_count), as_of: raw(row.sys_updated_on) }));
     }
@@ -239,11 +241,18 @@ export async function aiSearchProfile(sdk, identifier) {
   const dictionaryLinks = await linked('ais_search_profile_ais_dictionary_m2m', 'dictionary', 'marked_for_deletion');
   const dictionaryRows = await children(sdk, 'ais_dictionary', 'sys_id', dictionaryLinks.map(link => raw(link.dictionary)).filter(isSysId), 'sys_id,name,label,type,state,active,locale', warnings);
   const dictionaries = [];
-  for (const dictionary of dictionaryRows) {
+  for (const link of dictionaryLinks) {
+    const dictionary = dictionaryRows.find(row => raw(row.sys_id) === raw(link.dictionary));
+    if (!dictionary) {
+      warnings.push(`A linked dictionary ${raw(link.dictionary)} was not found or cannot be read.`);
+      dictionaries.push({ sys_id: raw(link.dictionary), missing: true });
+      continue;
+    }
     const terms = await sdk.aggregateCount('ais_dictionary_term', `dictionary=${raw(dictionary.sys_id)}`, { strict: true });
-    dictionaries.push({ sys_id: raw(dictionary.sys_id), name: raw(dictionary.name), label: raw(dictionary.label), type: raw(dictionary.type), state: raw(dictionary.state), active: isOn(dictionary.active), locale: raw(dictionary.locale), terms });
+    dictionaries.push({ sys_id: raw(dictionary.sys_id), name: raw(dictionary.name), label: raw(dictionary.label), type: raw(dictionary.type), state: raw(dictionary.state), active: isOn(dictionary.active), locale: raw(dictionary.locale), terms,
+      ...(isOn(link.marked_for_deletion) ? { marked_for_deletion: true } : {}) });
   }
-  const unpublishedDictionaries = dictionaries.filter(dictionary => dictionary.state !== 'PUBLISHED');
+  const unpublishedDictionaries = dictionaries.filter(dictionary => !dictionary.missing && dictionary.state !== 'PUBLISHED');
   if (unpublishedDictionaries.length) warnings.push(`Linked dictionaries not published: ${unpublishedDictionaries.map(dictionary => `${dictionary.name} (${dictionary.state || 'no state'})`).join(', ')}.`);
 
   const ruleRows = await linked('ais_rule', 'label', 'sys_id,state,trigger,condition_table,start_date,end_date,genius_only,marked_for_deletion', '^ORDERBYlabel');
@@ -274,7 +283,7 @@ export function formatProfile(data) {
   const lines = [`${p.label || p.name} (${p.name}) [${p.sys_id}]`, `  State ${p.state || '(empty)'}${p.active ? '' : ', inactive'}; updated ${p.updated} UTC`, ...data.warnings.map(text => `! ${text}`), '', `Search sources (${data.sources.length})`];
   for (const s of data.sources) lines.push(s.missing ? `  ${s.sys_id}: not found` : `  ${s.name}: ${s.table}${s.indexed_source ? ` (${s.indexed_source.name}${s.indexed_source.active ? '' : ', inactive'})` : ''}${s.active ? '' : ', inactive'}${s.condition ? `, where ${s.condition}` : ''}${s.excluded_from_search ? ', excluded from search' : ''}${s.excluded_from_genius_results ? ', excluded from Genius Results' : ''}`);
   lines.push(`Dictionaries (${data.dictionaries.length})`);
-  for (const d of data.dictionaries) lines.push(`  ${d.label || d.name}: ${d.type}, ${d.state}, ${d.terms} terms${d.locale ? `, ${d.locale}` : ''}`);
+  for (const d of data.dictionaries) lines.push(d.missing ? `  ${d.sys_id}: not found` : `  ${d.label || d.name}: ${d.type}, ${d.state}, ${d.terms} terms${d.locale ? `, ${d.locale}` : ''}${d.marked_for_deletion ? ', link marked for deletion' : ''}`);
   lines.push(`Result improvement rules (${data.rules.length})`);
   for (const r of data.rules) {
     lines.push(`  ${r.label}: ${r.state}${r.trigger ? `, when the search matches "${r.trigger}"` : ''}${r.table ? ` on ${r.table}` : ''}${r.start_date || r.end_date ? `, ${r.start_date || '...'} to ${r.end_date || '...'}` : ''}`);

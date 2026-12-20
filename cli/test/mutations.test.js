@@ -83,16 +83,10 @@ describe('mutations.js', () => {
     }
   });
 
-  it('should detect users create as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['users', 'create'] }), true);
-  });
-
-  it('should not detect users list as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['users', 'list'] }), false);
-  });
-
-  it('should detect groups delete as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['groups', 'delete'] }), true);
+  it('should detect users create and groups delete as mutations, and not users list', () => {
+    for (const [path, mutates] of [[['users', 'create'], true], [['users', 'list'], false], [['groups', 'delete'], true]]) {
+      assert.strictEqual(isMutationCommand({ _: path }), mutates, path.join(' '));
+    }
   });
 
   // The real command is `catalogitems create` (src/commands/catalog.js).
