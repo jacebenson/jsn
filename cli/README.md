@@ -587,6 +587,23 @@ over the Table API, and server side if the row is still there. Each previews
 without `--yes`, reads back after writing, and exits 1 unless the read-back
 agrees.
 
+## Inbound email
+
+```sh
+jsn email queue
+jsn email why <sys_id>
+jsn email test --from ana@example.com --to support@example.com --subject "Re: INC0010001 Printer jams" --body "Still jams"
+```
+
+`email test` says which inbound email flow or inbound action would take a
+message, in order, and why each of the others would not. It reads only, and
+creates no message. It classes the message as forward, reply or new, names the
+record a reply would match and whether that came from the watermark, the number
+in the subject or `--in-reply-to`, then walks the active flows with an inbound
+email trigger and the inbound actions. A condition script is not run. Where the
+answer rests on one, on a field the sample does not set, on upper or lower case,
+or on a table you cannot read, the result is `may_run` with the reason.
+
 ## Outbound email notifications
 
 ```sh

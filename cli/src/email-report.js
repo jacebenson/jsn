@@ -1,4 +1,4 @@
-// Human-readable styled views for `jsn email queue` and `jsn email why`.
+// Human-readable styled views for `jsn email queue`, `jsn email why` and `jsn email test`.
 //
 // These renderers only read the data envelopes built by email-analysis.js.
 // JSON output keeps the same data without these strings (`_formatted` is
@@ -183,5 +183,26 @@ export function formatEmailWhy(data, { instance } = {}) {
 
   lines.push(...unavailableLines(data));
   lines.push(...noteLines(data));
+  return lines.join('\n');
+}
+
+const RESULTS = { runs: 'takes it', may_run: 'may take it', not_reached: 'not reached', no_match: 'does not take it' };
+const handlerName = handler => `${handler.kind === 'flow' ? 'flow' : 'inbound action'} "${handler.name}"`;
+
+export function formatEmailTest(data, { instance } = {}) {
+  const { message, classification } = data, record = classification.record;
+  const lines = [`Email test${instance ? ` — ${instance}` : ''}`, ...table([['from', message.from], ['to', message.to ?? '(not given)'], ['subject', message.subject || '(empty)']])];
+  lines.push('', `Classed as: ${classification.possible_types.join(', or ')}${record ? `, matched to ${record.table} ${record.label || record.sys_id} by ${classification.matched_by.replaceAll('_', ' ')}` : ', matched to no record'}`, `  ${classification.reason}`);
+  lines.push(...classification.doubts.map(doubt => `  not certain: ${doubt}`));
+  if (data.sender.note) lines.push(`  not certain: ${data.sender.note}`);
+  lines.push('', `Taken by: ${data.taken_by.map(handlerName).join(', then ') || (data.may_be_taken_by.length || !data.complete ? 'not certain' : 'nothing')}`);
+  if (data.may_be_taken_by.length) lines.push(`May be taken by: ${data.may_be_taken_by.map(handlerName).join(', ')}`);
+  lines.push(...section('In order (flows first, then inbound actions)'));
+  if (!data.handlers.length) lines.push('  none found');
+  data.handlers.forEach((handler, index) => {
+    const detail = [handler.type, handler.table, handler.order === null ? null : `order ${handler.order}`, handler.stops_processing === false ? 'lets others run' : handler.stops_processing ? 'stops processing' : 'may stop processing'].filter(Boolean).join(', ');
+    lines.push(`  ${index + 1}. ${handlerName(handler)} (${detail}): ${RESULTS[handler.result]}`, ...handler.reasons.map(reason => `       ${reason}`));
+  });
+  lines.push(...warningLines(data), ...unavailableLines(data), ...noteLines(data));
   return lines.join('\n');
 }

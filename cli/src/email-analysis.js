@@ -45,7 +45,7 @@ export function parseEmailWindow(since = '7d', now = new Date()) {
 }
 
 /** Unwrap display-value envelopes; returns the raw value. */
-function rawValue(value) {
+export function rawValue(value) {
   if (value && typeof value === 'object') return value.value ?? '';
   return value ?? '';
 }
@@ -56,7 +56,7 @@ export function displayValue(value) {
   return value ?? '';
 }
 
-function isTrue(value) {
+export function isTrue(value) {
   const v = String(rawValue(value)).toLowerCase();
   if (v === 'true') return true;
   if (v === 'false') return false;
@@ -109,7 +109,7 @@ function sumCounts(groups) {
  * Run one read and convert a provider failure into unavailable evidence.
  * Never substitutes a zero count for a failed read.
  */
-async function attempt(source, table, read) {
+export async function attempt(source, table, read) {
   try {
     return { ok: true, value: await read() };
   } catch (error) {
@@ -117,7 +117,7 @@ async function attempt(source, table, read) {
   }
 }
 
-function tableParams(fields, { query = '', limit = 20, display = 'all' } = {}) {
+export function tableParams(fields, { query = '', limit = 20, display = 'all' } = {}) {
   const params = new URLSearchParams();
   if (query) params.set('sysparm_query', query);
   if (fields?.length) params.set('sysparm_fields', fields.join(','));
@@ -318,7 +318,7 @@ function resolveIdentifier(identifier) {
   return { field: 'message_id', value: text };
 }
 
-async function readSourceRecord(sdk, watermark) {
+export async function readSourceRecord(sdk, watermark) {
   const table = String(watermark.source_table || '');
   const sysId = String(watermark.source_id || '');
   if (!SOURCE_TABLES.test(table) || !sysId) return null;

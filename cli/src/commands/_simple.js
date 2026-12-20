@@ -172,6 +172,7 @@ export const emailCmd = (wrap) => withEmailExtras(buildProfileCommand('email', w
   extraSubcommands: [
     { name: 'queue', description: 'Read-only email queue health (sys_email counts, oldest send-ready, switches, accounts)' },
     { name: 'why', description: 'Read-only explanation of one sys_email (watermark, inbound actions, log evidence)' },
+    { name: 'test', description: 'Which inbound flow or action would take a message, in order, and why (read-only)' },
   ],
 }), wrap);
 
