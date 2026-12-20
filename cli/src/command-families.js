@@ -465,7 +465,8 @@ const deferredFamilies = {
     capabilities: {
       mutationContext: "table",
       table: "sys_dictionary",
-      mutationSubcommands: ["create", "update", "delete"],
+      mutationSubcommands: ["create", "update", "delete", "override"],
+      operations: { override: "update" },
     },
     module: "./commands/_simple.js", exportName: "columnsCmd",
   },
