@@ -432,6 +432,7 @@ jsn access-analyzer show <request-id> --json
 jsn access-analyzer show <result-id> --format styled
 jsn access-analyzer show <request-id> --get data.request.user.value
 jsn access-analyzer check --user abel.tuter --table incident --record <sys_id>
+jsn access-analyzer check --user abel.tuter --table incident --operations create --with-role itil
 jsn access-analyzer run --user abel.tuter --table incident --record <sys_id> --operations read,write
 jsn access-analyzer run --user abel.tuter --table incident --record <sys_id> --field state --save
 ```
@@ -450,8 +451,8 @@ per-operation execution IDs; these are not shared run IDs and do not imply
 that outcomes belong to the request's last run. `show` takes either id: a request prints one line per operation, an operation result prints its checks ordered by log sequence then sys_id, and the JSON `kind` says which was found. A sys_id is unique per table, not across tables, so a request wins if an id exists in both.
 
 `check` evaluates access live and saves no analysis. It runs the Access Analyzer's
-own evaluation as a background script without a rollback context (`--operations`,
-default `read,write,delete`),
+own evaluation as a background script without a rollback context (`--operations`
+takes `create`, `read`, `write` and `delete`),
 lists the active before-query business rules on the table, its parents and
 `global` (the `b4rules` filter), and reads the record as `--user` through
 `--impersonate`'s session. "Blocked by ACL" comes from the analyzer's ACL result
@@ -460,6 +461,16 @@ skipped or left undefined is shown as undecided, never as allowed. When ACLs all
 read but the read as the user returns nothing, it says a listed rule is the
 likely cause. It needs a basic or OAuth profile that can run background scripts
 and impersonate, and each run leaves an impersonation entry in the instance's logs.
+Without `--record` the answer is for the table, as for a create, and `--operations`
+defaults to `create,read,write,delete`; with `--record` it defaults to
+`read,write,delete`. For a table the analyzer checks roles and security attributes
+but not ACL conditions or scripts, the output says so, and no record is read as the
+user. An admin's table-level answer with an empty ACL log is reported as not known,
+and the command exits 1; give `--record` for an answer that evaluates the ACLs.
+`--with-role <role>` also evaluates that role on its own and prints it beside the
+user's answer. The analyzer does not evaluate a user with a role added, so the two
+are reported apart; when it cannot evaluate the role the output says what the role
+allows is not known, and the command exits 1.
 Raw reference values and display labels are retained in JSON; joins use raw IDs.
 Passed, Blocked, Skipped and Undefined remain distinct. A record-availability
 failure with Business Rule evidence is not automatically an ACL failure.
