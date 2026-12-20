@@ -4,9 +4,12 @@
 // flows with an inbound email trigger see it first; then inbound actions run from the lowest order up
 // until one stops processing. Reads are GET only.
 //
-// Every check has three answers. A condition script, a field a sample message does not carry, a match
-// that rests on upper or lower case, or a table this user cannot read is "cannot tell", and what
-// depends on it is reported as may_run. It is never turned into a yes or a no.
+// Every check has three answers. A condition script, a field a sample message does not carry or a table
+// this user cannot read is "cannot tell", and what depends on it is reported as may_run. It is never
+// turned into a yes or a no.
+//
+// Where the documentation is silent or differs, this follows what an instance did with real messages:
+// prefixes and filters ignore case, a forward needs no "From:" line, anything may follow a record number.
 
 import { attempt, displayValue, isTrue, rawValue, readSourceRecord, tableParams } from './email-analysis.js';
 import { errUsage } from './errors.js';
@@ -21,7 +24,7 @@ const CLAUSE = /^([a-z0-9_.]+?)(ISNOTEMPTY|ISEMPTY|STARTSWITH|ENDSWITH|NOT LIKE|
 const WATERMARK = /Ref:\s*([A-Za-z][A-Za-z0-9]*\d(?:[A-Za-z0-9]*_\s?[A-Za-z0-9]+)?)/g;
 // No ^ , or : so neither can carry query syntax or a javascript: value.
 const ADDRESS = /^[\w.!#$%&'*+/?`{|}~-]+@[\w.-]+$/, MESSAGE_ID = /^<?([^\s<>^,:()]+@[^\s<>^,:()]+)>?$/;
-const NUMBER = /^([A-Za-z][A-Za-z_-]*)(\d+)(\W*)$/;
+const NUMBER = /^([A-Za-z][A-Za-z_-]*)(\d+)/;
 
 const text = value => String(rawValue(value) ?? '');
 const list = value => String(value || '').split(',').map(item => item.trim()).filter(Boolean);
@@ -54,9 +57,7 @@ function clause(token, fields) {
     if (operator === 'ENDSWITH') return have.endsWith(want);
     return (operator.endsWith('IN') ? want.split(',') : [want]).includes(have);
   };
-  const exact = test(value, wanted), loose = test(value.toLowerCase(), wanted.toLowerCase());
-  if (exact !== loose) return unsure(`"${token}" ${negative ? 'is met only if case counts' : 'matches only if case is ignored'}, and ServiceNow's filters can go either way`);
-  return exact !== negative ? pass : fail(`"${token}" is not met`);
+  return test(value.toLowerCase(), wanted.toLowerCase()) !== negative ? pass : fail(`"${token}" is not met`);
 }
 
 const every = results => results.find(r => r.ok === false) || results.find(r => r.ok === null) || pass;
@@ -77,12 +78,8 @@ function condition(query, fields) {
   return some(sets);
 }
 
-/** 'exact', 'case' when only the case differs, or null. */
-function prefixed(subject, prefixes) {
-  const start = subject.trimStart();
-  if (prefixes.some(prefix => start.startsWith(prefix))) return 'exact';
-  return prefixes.some(prefix => start.toLowerCase().startsWith(prefix.toLowerCase())) ? 'case' : null;
-}
+/** The prefix the subject starts with, whatever its case. */
+const prefixed = (subject, prefixes) => prefixes.find(prefix => subject.trimStart().toLowerCase().startsWith(prefix.toLowerCase()));
 
 async function readProperties(ctx) {
   const rows = await ctx.read('email properties', 'sys_properties', ['name', 'value'], `nameIN${PROPERTIES.join(',')}`, PROPERTIES.length);
@@ -94,25 +91,25 @@ async function readProperties(ctx) {
 async function recordByNumber(ctx, subject, doubts) {
   const tokens = subject.split(/\s+/), numbers = tokens.map(token => NUMBER.exec(token)).filter(Boolean);
   const glued = tokens.find(token => !NUMBER.test(token) && /[A-Za-z]{2,}\d{4,}/.test(token));
-  const hint = glued && `${glued} is not read as a record number, because ServiceNow needs a space before it`;
+  let hint = glued && `${glued} is not read as a record number, because ServiceNow needs a space before it`;
   if (!numbers.length) return { why: hint || 'the subject has no record number' };
-  const prefixes = [...new Set(numbers.map(found => found[1]))];
+  const prefixes = [...new Set(numbers.flatMap(found => [found[1], found[1].toUpperCase()]))];
   const rows = await ctx.read('record number prefixes', 'sys_number', ['prefix', 'category'], `prefixIN${prefixes.join(',')}`, 100);
   if (!rows) { doubts.push('record number prefixes could not be read'); return { why: 'the record number could not be looked up' }; }
-  const tables = prefix => [...new Set(rows.filter(row => text(row.prefix).toLowerCase() === prefix.toLowerCase()).map(row => text(row.category)).filter(name => /^[a-z][a-z0-9_]*$/.test(name)))];
-  const known = [...new Map(numbers.map(found => [(found[1] + found[2]).toUpperCase(), found])).values()].filter(([, prefix]) => tables(prefix).length), records = [];
-  for (const [, prefix, digits, trailing] of known) {
+  const tables = prefix => [...new Set(rows.filter(row => text(row.prefix) === prefix).map(row => text(row.category)).filter(name => /^[a-z][a-z0-9_]*$/.test(name)))];
+  const other = numbers.find(([, prefix]) => !tables(prefix).length && rows.some(row => text(row.prefix).toLowerCase() === prefix.toLowerCase()));
+  if (other) hint ||= `${other[0]} is not read as a record number, because the prefix is ${other[1].toUpperCase()}, in that case`;
+  const known = [...new Map(numbers.map(found => [found[0], found])).values()].filter(([, prefix]) => tables(prefix).length), records = [];
+  for (const [number, prefix] of known) {
     for (const table of tables(prefix)) {
-      const number = `${prefix}${digits}`;
       const found = await ctx.read('quoted record', table, ['sys_id', 'number', 'short_description'], `number=${number}`, 2);
       if (!found) { doubts.push(`${number} could not be looked up in ${table}`); continue; }
       if (found.length !== 1) continue;
-      if (trailing) doubts.push(`${number} is followed by "${trailing}", and ServiceNow's documentation asks for a space`);
       records.push({ table, sys_id: text(found[0].sys_id), label: number });
     }
   }
-  if (records.length && known.length > 1) doubts.push(`the subject has more than one record number (${known.map(found => found[1] + found[2]).join(', ')}), and ServiceNow does not say which it uses`);
-  return records.length ? { records } : { why: `no record has the number ${names(numbers.map(found => found[1] + found[2]))}${hint ? `, and ${hint}` : ''}` };
+  if (records.length && known.length > 1) doubts.push(`the subject has more than one record number (${known.map(found => found[0]).join(', ')}), and ServiceNow does not say which it uses`);
+  return records.length ? { records } : { why: `no record has the number ${names(numbers.map(found => found[0]))}${hint ? `, and ${hint}` : ''}` };
 }
 
 async function watermarkRecord(ctx, query, doubts) {
@@ -139,13 +136,7 @@ async function classify(ctx, message, properties) {
     if (/^\s*[^\s:]{1,12}\s*:/.test(subject)) for (const type of ['forward', 'reply', 'new']) possible.add(type);
   }
 
-  const forward = prefixed(subject, list(properties.get('glide.email.forward_subject_prefix')));
-  if (forward) {
-    const quoted = /\bFrom\s*:/i.test(body);
-    if (quoted && forward === 'exact') return settle('forward', 'the subject starts with a forward prefix and the body has a "From:" line');
-    doubts.push(quoted ? 'the forward prefix matches only if case is ignored' : 'the subject starts with a forward prefix but the body has no "From:" line');
-    possible.add('forward');
-  }
+  if (prefixed(subject, list(properties.get('glide.email.forward_subject_prefix')))) return settle('forward', 'the subject starts with a forward prefix');
 
   // The last watermark counts when a message has several. "Our Ref: PO12345" is one only in the old form, without the random part.
   const found = [...`${subject}\n${body}`.matchAll(WATERMARK)].map(match => match[1].replace(/\s/g, '')), random = found.filter(mark => mark.includes('_'));
@@ -163,9 +154,8 @@ async function classify(ctx, message, properties) {
   const reply = prefixed(subject, list(properties.get('glide.email.reply_subject_prefix')));
   let quoted = {};
   if (reply) {
-    quoted = await recordByNumber(ctx, subject, doubts);
+    quoted = await recordByNumber(ctx, subject.trimStart().slice(reply.length), doubts);
     if (quoted.records) {
-      if (reply === 'case') doubts.push('the reply prefix matches only if case is ignored, and ServiceNow\'s documentation says it counts');
       return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', { mayBeNew: doubts.length > 0, records: quoted.records });
     }
   }
@@ -244,15 +234,18 @@ async function readActions(ctx) {
   })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
 }
 
-async function tableCheck(ctx, table, records) {
+async function tableCheck(ctx, { kind, table }, records) {
   const checks = [];
   for (const record of records) {
     if (!table || table === record.table) { checks.push(pass); continue; }
+    const other = fail(`it works on ${table}; the reply belongs to ${record.table} ${record.label || record.sys_id}`);
+    // ServiceNow skips an action on a parent table. It does not say what a flow's target table does.
+    if (kind !== 'flow') { checks.push(other); continue; }
     ctx.ancestors[record.table] ??= attempt('table hierarchy', 'sys_db_object', () => loadHierarchy(ctx.sdk, record.table));
     const ancestors = await ctx.ancestors[record.table];
     if (!ancestors.ok) checks.push(unsure(`it works on ${table}, and whether ${record.table} extends that could not be read`));
     else if (ancestors.value.some(node => node.name === table)) checks.push(unsure(`it works on ${table}, a parent of ${record.table}, and ServiceNow does not say whether that counts`));
-    else checks.push(fail(`it works on ${table}; the reply belongs to ${record.table} ${record.label || record.sys_id}`));
+    else checks.push(other);
   }
   if (checks.every(check => check.ok === false)) return checks[0];
   return checks.every(check => check.ok) ? pass : checks.find(check => check.ok === null) || unsure(`it works on ${table}, and only one of the records in the subject is there`);
@@ -270,7 +263,7 @@ function roleCheck(action, sender, held) {
   const needed = `it needs the sender to have ${action.roles.join(', ')}`;
   if (held === null || sender.users === null || sender.users.length > 1) return unsure(needed);
   if (action.roles.every(role => held.has(role))) return pass;
-  return held.has('admin') || action.roles.some(role => held.has(role)) ? unsure(`${needed}, and the sender has only some of that`) : fail(needed);
+  return held.has('admin') ? unsure(`${needed}, and the sender has admin instead`) : fail(needed);
 }
 
 function senderCheck(action, sender) {
@@ -338,11 +331,11 @@ export async function buildEmailTest(sdk, input) {
     const flow = handler.kind === 'flow', checks = [handler.active === false ? fail('it is inactive') : handler.active === null ? unsure('whether it is active could not be read') : pass];
     if (flow) {
       if (handler.unread) checks.push(unsure(handler.unread));
-      if (handler.table) checks.push(record ? await tableCheck(ctx, handler.table, records) : unsure(`its target table is ${handler.table}, and this message is not matched to a record`));
+      if (handler.table) checks.push(record ? await tableCheck(ctx, handler, records) : unsure(`its target table is ${handler.table}, and this message is not matched to a record`));
     } else {
       const types = classification.possible_types, takes = `it takes ${handler.type || 'an unset type of'} mail; this is ${types.join(' or ')}`;
       checks.push(types.includes(handler.type) ? (types.length === 1 ? pass : unsure(takes)) : handler.type ? fail(takes) : unsure(takes));
-      if (handler.type === 'reply' && record) checks.push(await tableCheck(ctx, handler.table, records));
+      if (handler.type === 'reply' && record) checks.push(await tableCheck(ctx, handler, records));
       checks.push(sender.gate, senderCheck(handler, sender), roleCheck(handler, sender, held));
       if (handler.scripted) checks.push(unsure('it has a condition script, which jsn does not run'));
     }

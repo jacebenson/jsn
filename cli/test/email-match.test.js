@@ -13,7 +13,7 @@ const action = (sys_id, name, more = {}) => ({ sys_id: id(sys_id), name, active:
 function world(more = {}) {
   return {
     sys_properties: [
-      { name: 'glide.email.reply_subject_prefix', value: 're:,Re:,aw:' }, { name: 'glide.email.forward_subject_prefix', value: 'fw:,fwd:,FW:' },
+      { name: 'glide.email.reply_subject_prefix', value: 're:,aw:' }, { name: 'glide.email.forward_subject_prefix', value: 'fw:,fwd:' },
       { name: 'glide.email.read.active', value: 'true' }, { name: 'glide.user.trusted_domain', value: 'example.com' },
     ],
     sys_user: [{ sys_id: ANA, user_name: 'ana', name: 'Ana Silva', email: 'ana@customer.test', active: 'true', locked_out: 'false' }],
@@ -75,12 +75,20 @@ test('email test names what takes a message, in order, and why each of the other
   assert.match(bracketed.data.classification.reason, /\[INC0010001\].*space before/);
   assert.deepEqual(bracketed.data.taken_by.map(h => h.name), ['Create support incident']);
 
+  // Only the start of a number counts: what follows it does not matter, and the prefix must be in its own case.
+  for (const [subject, type] of [['RE:INC0010001 jams', 'reply'], ['re: INC0010001: jams', 'reply'], ['re: about INC0010001abc', 'reply'], ['re: "INC0010001"', 'new'], ['re: jams/INC0010001', 'new'], ['re: inc0010001', 'new']]) {
+    const { classification } = (await ask(mock, subject)).data;
+    assert.deepEqual([classification.type, classification.certain, classification.record?.sys_id], [type, true, type === 'reply' ? INC : undefined], subject);
+  }
+  assert.match((await ask(mock, 're: inc0010001')).data.classification.reason, /prefix is INC, in that case/);
+
   const marked = await ask(mock, 'Printer', ['--body', 'Thanks\nRef:MSG0000008_aLJc130zDhCV']);
   assert.deepEqual([marked.data.classification.type, marked.data.classification.matched_by], ['reply', 'watermark']);
   const threaded = await ask(mock, 'Printer', ['--in-reply-to', '<sent=1@example.com>']);
   assert.deepEqual([threaded.data.classification.matched_by, threaded.data.classification.record.sys_id], ['in_reply_to', INC]);
   const forwarded = await ask(mock, 'FW: INC0010001', ['--body', 'From: bo@example.com\nRef:MSG0000008_aLJc130zDhCV']);
   assert.deepEqual([forwarded.data.classification.type, forwarded.data.taken_by], ['forward', []]);
+  assert.deepEqual((await ask(mock, 'Fwd: Printer')).data.classification.possible_types, ['forward'], 'needs no quoted From: line');
 
   // Two that share an order: ServiceNow may evaluate every action then, even past one that stops processing.
   Object.assign(mock.table('sysevent_in_email_action').find(row => row.name === 'Late catch all'), { order: '50' });
@@ -105,13 +113,13 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
     tables: world({
       sysevent_in_email_action: [
         action('a', 'Scripted', { order: '10', condition_script: 'answer = look(email);' }),
-        action('b', 'Case', { order: '20', filter_condition: 'subjectLIKEPRINTER' }),
+        action('b', 'Case', { order: '20', filter_condition: 'subjectLIKEPRINTER', stop_processing: 'false' }),
         action('c', 'Header', { order: '30', filter_condition: 'headersLIKEX-Spam' }),
         action('d', 'Either', { order: '40', filter_condition: 'headersLIKEX-Spam^ORsubjectLIKEjams', stop_processing: 'false' }),
         action('e', 'For Bo', { order: '50', from: id(1) }),
-        action('f', 'Staff', { order: '60', required_roles: 'itil' }),
+        action('f', 'Staff', { order: '60', required_roles: 'itil,agent' }),
       ],
-      sys_hub_flow: [], sys_hub_trigger_instance_v2: [], sys_user_has_role: [],
+      sys_hub_flow: [], sys_hub_trigger_instance_v2: [], sys_user_has_role: [{ user: ANA, 'role.name': 'itil' }],
     }),
     route: req => denied.has(req.pathname.split('/').pop()) ? failure(403, 'denied') : undefined,
   });
@@ -121,15 +129,14 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual(outcome(unsure.data), { Scripted: 'may_run', Case: 'may_run', Header: 'may_run', Either: 'may_run', 'For Bo': 'no_match', Staff: 'no_match' });
   assert.deepEqual(unsure.data.taken_by, []);
   assert.match(reason(unsure.data, 'Scripted'), /condition script, which jsn does not run/);
-  assert.match(reason(unsure.data, 'Case'), /only if case is ignored/);
+  assert.equal(reason(unsure.data, 'Case'), 'only if "Scripted" does not stop it first', 'filters ignore case');
   assert.match(reason(unsure.data, 'Header'), /headers/);
   assert.equal(unsure.data.handlers.find(h => h.name === 'Either').reasons.length, 1);
-  assert.match(reason(unsure.data, 'Either'), /only if "Scripted", "Case" or "Header" does not stop it first/);
-  assert.match(reason(unsure.data, 'Staff'), /itil/);
+  assert.match(reason(unsure.data, 'Either'), /only if "Scripted" or "Header" does not stop it first/);
+  assert.match(reason(unsure.data, 'Staff'), /needs the sender to have itil, agent/);
 
-  // An unknown sender and a reply prefix in another case are doubts, not answers.
-  const stranger = await mock.run(['email', 'test', '--from', 'x@elsewhere.test', '--subject', 'RE: INC0010001']);
-  assert.deepEqual(stranger.data.classification.possible_types, ['reply', 'new']);
+  // An unknown sender is a doubt, not an answer.
+  const stranger = await mock.run(['email', 'test', '--from', 'x@elsewhere.test', '--subject', 'Printer jams']);
   assert.match(reason(stranger.data, 'Either'), /no active user/);
 
   // A field nobody gave, a limit whose user is gone and a hidden active flag are not answers either; a certain stop still ends the walk.
@@ -158,6 +165,15 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   const incidents = mock.table('incident').splice(0);
   assert.deepEqual((await ask(mock, 'Printer', MARK)).data.classification.possible_types, ['new', 'reply']);
   mock.table('incident').push(...incidents);
+
+  // An action on a parent table does not take the reply; whether a flow's target table would is not documented.
+  mock.tables.set('sys_db_object', [{ sys_id: id(1), name: 'incident', super_class: id(2) }, { sys_id: id(2), name: 'task', super_class: '' }]);
+  mock.table('sysevent_in_email_action').push(action('b', 'Any task', { type: 'reply', table: 'task', order: '1' }));
+  mock.tables.set('sys_hub_flow', [{ sys_id: FLOW, name: 'Task mail', active: 'true', status: 'published', master_snapshot: SNAP }]);
+  mock.tables.set('sys_hub_trigger_instance_v2', [{ sys_id: LIVE_TRIGGER, flow: SNAP, trigger_type: 'email', trigger_inputs: gzip({ target_table: 'task' }) }]);
+  const parent = outcome((await ask(mock, 'Re: INC0010001')).data);
+  assert.deepEqual([parent['Any task'], parent['Task mail']], ['no_match', 'may_run']);
+  for (const table of ['sys_hub_flow', 'sys_hub_trigger_instance_v2']) mock.tables.set(table, []);
 
   // ServiceNow ships prefixes and inbound actions, so none at all means they are hidden.
   const properties = mock.table('sys_properties').splice(0);
