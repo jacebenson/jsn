@@ -21,7 +21,7 @@ const LOANS = [
 
 // u_loan, which u_long_loan extends, with line items that cascade and reports that do not. Rows are matched as the
 // platform matches these conditions: each ^NQ branch on its own, and an empty date never older than a cutoff.
-async function instance(t, { rule = {}, rules, policy = {}, keepWrites = true, counts = true, policyStatus, runStatus, lastRun = { start: '2026-11-29 02:28:00', end: '2026-11-29 02:28:01', state: 'complete', record_count: '4' }, ...options } = {}) {
+async function instance(t, { rule = {}, rules, policy = {}, keepWrites = true, counts = true, policyStatus, runStatus, lastRun = { start: '2026-11-29 02:28:00', end: '2026-11-29 02:28:01', state: 'complete', record_count: '4', rule_id: RULE }, ...options } = {}) {
   const matches = (row, query) => query.split('^NQ').some(branch => branch.split('^').every(term => {
     if (!term || term === 'EQ' || term.startsWith('ORDERBY')) return true;
     const [, field, operator, value] = /^([a-z_]+)(ISNOTEMPTY|[<=])(.*)$/.exec(term) || assert.fail(`unexpected term ${term}`);
@@ -93,7 +93,7 @@ test('cleanup list, show and preview give the age in plain units, say when a rul
   assert.deepEqual([counted.count, counted.rule.age.text, counted.will_run], [3, '90 days', true]);
   assert.ok(counted.warnings.some(text => /to every \^NQ branch/.test(text)), counted.warnings.join('\n'));
   // A rule with no table does not hide the others.
-  const partial = await instance(t, { rules: [{ sys_id: id(3), name: 'Blank', tablename: '', age: '60', active: 'true' }, { sys_id: RULE, name: 'Good', tablename: 'u_loan', matchfield: 'u_returned', age: '3600', active: 'true' }] });
+  const partial = await instance(t, { rules: [{ sys_id: id(3), name: 'Blank', tablename: '', age: '60', active: 'true' }, { sys_id: RULE, name: 'Good', tablename: 'u_loan', matchfield: 'u_returned', age: '3600', conditions: '', active: 'true', cascade_delete: 'false' }] });
   assert.deepEqual((await partial.run(['cleanup', 'list'])).data.rules.map(rule => [rule.sys_id, rule.table, rule.will_run]), [[id(3), '', null], [RULE, 'u_loan', true]]);
   // A policy that cannot be read is unknown, never on; a table with none still has its rules run.
   for (const [options, will_run, state] of [[{ policyStatus: 403 }, null, 'unreadable'], [{ policy: null }, true, 'none'], [{ rule: { active: 'false' } }, false, 'on'], [{ rule: { age: '' } }, false, 'on']]) {
@@ -102,7 +102,7 @@ test('cleanup list, show and preview give the age in plain units, say when a rul
   }
   // The cleaner's log says what a rule last did; no run and no readable log are told apart.
   assert.deepEqual(data.last_run, { state: 'complete', start: '2026-11-29 02:28:00', end: '2026-11-29 02:28:01', records_deleted: 4 });
-  for (const [options, last_run, warned] of [[{ lastRun: null }, null, true], [{ runStatus: 404 }, { state: 'unreadable' }, false]]) {
+  for (const [options, last_run, warned] of [[{ lastRun: null }, null, true], [{ runStatus: 404 }, { state: 'unreadable' }, false], [{ lastRun: { rule_id: POLICY, state: 'complete', record_count: '9' } }, { state: 'unreadable' }, false]]) {
     const other = (await (await instance(t, options)).run(['cleanup', 'show', RULE])).data;
     assert.deepEqual([other.last_run, other.warnings.some(text => /holds no run of this rule/.test(text))], [last_run, warned]);
   }
@@ -112,7 +112,14 @@ test('cleanup list, show and preview give the age in plain units, say when a rul
   assert.deepEqual([alone.query, alone.cutoff, alone.count, alone.examples[0].number], ['u_hold=true', null, 1, 'LN2']);
   assert.match(alone.warnings[0], /no age and no match field.*however new/);
   const unanchored = await ageless.run(['cleanup', 'update', RULE, '--age', '90d', '--dry-run']);
-  assert.deepEqual([unanchored.ok, /Pass --match-field with --age/.test(unanchored.stdout + unanchored.stderr)], [false, true]);
+  assert.deepEqual([unanchored.ok, /Pass --age and --match-field together/.test(unanchored.stdout + unanchored.stderr)], [false, true]);
+  // A rule with a match field and no age is dormant, so giving it one starts it deleting: that comes first.
+  const dormant = (await (await instance(t, { rule: { age: '' } })).run(['cleanup', 'update', RULE, '--age', '90d', '--dry-run'])).data;
+  assert.deepEqual([dormant.will_run, dormant.effect.now.count, /^This change starts the rule/.test(dormant.warnings[0])], [true, null, true]);
+  // A field missing from the row was not read: the list says unknown, and the rest refuse.
+  const hidden = await instance(t, { rule: { active: undefined, conditions: undefined } });
+  assert.deepEqual((await hidden.run(['cleanup', 'list'])).data.rules.map(rule => [rule.will_run, rule.unreadable_fields]), [[null, ['conditions', 'active']]]);
+  for (const verb of ['show', 'preview']) assert.equal((await hidden.run(['cleanup', verb, RULE])).ok, false, verb);
   // An unreadable count is an error, never zero.
   for (const counts of [false, 'total only']) {
     const broken = await (await instance(t, { counts })).run(['cleanup', 'preview', RULE]);
@@ -158,7 +165,7 @@ test('cleanup update previews the effect and writes nothing until --yes, and ref
     assert.notEqual(refused.exit, 0, args.join(' '));
     assert.match(refused.stdout + refused.stderr, message);
   }
-  const twice = await instance(t, { rules: [1, 3].map(n => ({ sys_id: id(n), name: '', tablename: 'u_loan', matchfield: 'u_returned', age: '3600', conditions: '', active: 'true' })) });
+  const twice = await instance(t, { rules: [1, 3].map(n => ({ sys_id: id(n), name: '', tablename: 'u_loan', matchfield: 'u_returned', age: '3600', conditions: '', active: 'true', cascade_delete: 'false' })) });
   for (const [mocked, name, message] of [[twice, 'u_loan', /2 cleanup rules.*0{31}1.*0{31}3/s], [mock, 'No such rule', /not found/], [mock, 'Loans, returned', /by its sys_id/]]) {
     const refused = await mocked.run(['cleanup', 'update', name, '--age', '90d', ...CONTEXT, '--yes']);
     assert.equal(refused.ok, false, name);

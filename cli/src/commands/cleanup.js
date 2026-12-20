@@ -32,7 +32,7 @@ export function cleanupCmd(wrap) {
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await showRule(app.sdk, argv.rule);
-        respond(app, data, formatRule, { summary: `${data.name || data.table}: ${data.conditions_only ? 'no age, conditions alone' : `${data.age?.text ?? 'unreadable age'} after ${data.match_field}`}${runNote(data)}`,
+        respond(app, data, formatRule, { summary: `${data.name || data.table}: ${data.conditions_only ? 'no age, conditions alone' : `${data.missing_age ? 'no age' : `${data.age?.text ?? 'unreadable age'} after ${data.match_field}`}`}${runNote(data)}`,
           breadcrumbs: [{ action: 'preview', cmd: `jsn cleanup preview ${data.sys_id}`, description: 'Count the records it matches now' }] });
       }),
     }).command({ command: 'preview <rule>', describe: 'Count the records a cleanup rule matches now, by class, with the oldest as examples (read-only)',
@@ -56,7 +56,7 @@ export function cleanupCmd(wrap) {
         .epilogue([
           'Without --yes, shows each old and new value and how many records match now and with the change, and writes nothing. With --yes, writes only the fields that differ, reads the rule back, and exits 1 when a value did not hold.',
           'Conditions replace the old ones in full. Every field and operator in them is checked first, because the platform ignores a condition it cannot read and deletes by the rest.',
-          'It does not create, delete or switch on a rule. Cleanup rules are captured in update sets, so run it with --expect-scope and --expect-update-set. Only --dry-run needs neither: it previews and leaves the selected update set alone.',
+          'It does not create or delete a rule, or change whether it is active. Cleanup rules are captured in update sets, so run it with --expect-scope and --expect-update-set. Only --dry-run needs neither: it previews and leaves the selected update set alone.',
         ].join('\n')),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
@@ -68,11 +68,11 @@ export function cleanupCmd(wrap) {
           const flags = [['--age', argv.age], ['--match-field', argv.matchField], ['--conditions', argv.conditions], ['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet], ['--expect-domain', argv.expectDomain]];
           data.rerun = buildRerunCommand(argv, { rerun: ['cleanup', 'update', data.rule.sys_id, ...flags.filter(([, value]) => value !== undefined).flat(), '--yes'] });
           if (argv.expectScope === undefined || argv.expectUpdateSet === undefined) data.rerun_note = 'Add --expect-scope and --expect-update-set to the write, unless your project config names them.';
-          return respond(app, data, formatUpdate, { summary: `Dry run: ${name} would match ${data.effect.after.count} record(s) now, against ${data.effect.now.count ?? 'an unknown number'} today; nothing was written${runNote(data)}`,
+          return respond(app, data, formatUpdate, { summary: `Dry run: ${name} would match ${data.effect.after.count} record(s) now, against ${data.effect.now.count ?? (data.rule.missing_age ? 'none, as it does not run,' : 'an unknown number')} today; nothing was written${runNote(data)}`,
             breadcrumbs: [{ action: 'update', cmd: data.rerun, description: `Write this change after your user approves it${data.rerun_note ? `. ${data.rerun_note}` : ''}` }] });
         }
         await assertMutationRecordScope(app, CLEANUP_TABLE, data.rule.sys_id);
-        Object.assign(data, await writeUpdate(app.sdk, { rule: data.rule, payload }), { writes_performed: true });
+        Object.assign(data, await writeUpdate(app.sdk, { rule: data.rule, payload, policy: data.policy }), { writes_performed: true });
         respond(app, data, formatUpdate, { summary: data.verified ? `Updated ${name} and read it back: it matches ${data.effect.after.count} record(s) now${runNote(data)}` : `${name} was sent the update, but it did not check out` });
         if (!data.verified) process.exitCode = 1;
       }),

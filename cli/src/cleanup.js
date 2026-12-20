@@ -64,10 +64,12 @@ function readRule(row, { lenient = false } = {}) {
   if (lenient && isSysId(rule.sys_id) && !TABLE.test(rule.table)) rule.table = '';
   else if (!isSysId(rule.sys_id) || !TABLE.test(rule.table)) throw new AppError(CodeAPI, `A ${CLEANUP_TABLE} row came back without a readable sys_id or table. Check your read access to ${CLEANUP_TABLE} (admin).`);
   const age = raw(row.age);
-  // Both fields came back and both are empty. A field the caller cannot read is missing from the row, which is not the same.
-  const seen = row.age !== undefined && row.matchfield !== undefined;
-  rule.conditions_only = seen && !age && !rule.match_field;
-  rule.missing_age = seen && !age && Boolean(rule.match_field);
+  // A field the caller cannot read is missing from the row, which is not the same as empty or false.
+  const hidden = ['matchfield', 'age', 'conditions', 'active', 'cascade_delete'].filter(field => row[field] === undefined);
+  if (hidden.length && !lenient) throw new AppError(CodeAPI, `${CLEANUP_TABLE} ${rule.sys_id} came back without ${hidden.join(', ')}, so what it does is unknown. Check your read access to those fields (admin).`);
+  if (hidden.length) rule.unreadable_fields = hidden;
+  rule.conditions_only = !hidden.length && !age && !rule.match_field;
+  rule.missing_age = !hidden.length && !age && Boolean(rule.match_field);
   if (/^\d+$/.test(age)) rule.age = { seconds: Number(age), text: ageText(Number(age)) };
   return rule;
 }
@@ -82,10 +84,10 @@ async function findRule(sdk, identifier) {
   catch (error) { throw errUsageHint(error.message, 'Name the rule by its sys_id instead; jsn cleanup list shows it.'); }
   for (const field of isSysId(value) ? ['sys_id'] : ['name', 'tablename']) {
     const clock = {};
-    const rows = (await sdk.listStrict(CLEANUP_TABLE, read(`${field}=${value}`, FIELDS, 21), { responseClock: clock })).map(readRule);
+    const rows = (await sdk.listStrict(CLEANUP_TABLE, read(`${field}=${value}`, FIELDS, 21), { responseClock: clock })).map(row => readRule(row));
     if (rows.length > 1) {
       throw new AppError(CodeAmbiguous, `${rows.length > 20 ? 'More than 20' : rows.length} cleanup rules match "${value}". Name one by sys_id.`,
-        rows.slice(0, 20).map(rule => `${rule.sys_id}  ${rule.name || '(no name)'} on ${rule.table}: ${rule.age?.text ?? 'unreadable age'} after ${rule.match_field}${trimEnd(rule.conditions) ? `, ${trimEnd(rule.conditions)}` : ''}`).join('\n'));
+        rows.slice(0, 20).map(rule => `${rule.sys_id}  ${rule.name || '(no name)'} on ${rule.table}: ${ageLine(rule)}${trimEnd(rule.conditions) ? `, ${trimEnd(rule.conditions)}` : ''}`).join('\n'));
     }
     const now = Date.parse(clock.date);
     if (rows.length) return { rule: rows[0], now: Number.isNaN(now) ? Date.now() : now };
@@ -117,13 +119,20 @@ async function readPolicies(sdk, tables) {
 }
 
 /** false when the cleaner skips the rule, null when jsn cannot tell. */
-const willRun = (rule, policy) => !rule.active || rule.missing_age || policy.state === 'off' ? false : policy.state === 'unreadable' || !rule.table ? null : true;
+function willRun(rule, policy) {
+  if (policy.state === 'off') return false;
+  if (rule.unreadable_fields || !rule.table) return null;
+  if (!rule.active || rule.missing_age) return false;
+  return policy.state !== 'unreadable' && (rule.conditions_only || Boolean(rule.age && rule.match_field)) ? true : null;
+}
 
 // The rule's newest run in the cleaner's log: null when the log holds none, state unreadable when it cannot be read (an
 // earlier release has no such table).
 async function readLastRun(sdk, rule) {
   try {
-    const [row] = await sdk.listStrict(RUN_TABLE, read(`rule_id=${rule.sys_id}^ORDERBYDESCstart`, 'start,end,state,record_count', 1));
+    const [row] = await sdk.listStrict(RUN_TABLE, read(`rule_id=${rule.sys_id}^ORDERBYDESCstart`, 'rule_id,start,end,state,record_count', 1));
+    // The platform drops a condition it cannot read, and then this is some other rule's run.
+    if (row && raw(row.rule_id) !== rule.sys_id) return { state: 'unreadable' };
     return row ? { state: raw(row.state), start: raw(row.start), end: raw(row.end), records_deleted: /^\d+$/.test(raw(row.record_count)) ? Number(raw(row.record_count)) : null } : null;
   } catch (error) {
     if (![400, 403, 404].includes(error?.status)) throw error;
@@ -140,7 +149,7 @@ function ruleWarnings(rule, policy) {
   else if (rule.missing_age) out.push(`This rule will not run: it has a match field and no age. Set one: jsn cleanup update ${rule.sys_id} --age <age> --dry-run`);
   else if (!rule.age) out.push('The rule has no readable age.');
   else if (rule.age.seconds < HOUR) out.push(`The age is ${rule.age.text} after ${rule.match_field}. The stored number is seconds, and the cleaner runs about once an hour.${rule.age.seconds ? ` If ${rule.age.seconds} was meant as days: jsn cleanup update ${rule.sys_id} --age ${rule.age.seconds}d --dry-run` : ''}`);
-  if (!trimEnd(rule.conditions)) out.push(`The rule has no conditions, so it deletes every ${rule.table} record${rule.conditions_only ? '' : ' past the age'}.`);
+  if (!trimEnd(rule.conditions) && !rule.missing_age) out.push(`The rule has no conditions, so it deletes every ${rule.table} record${rule.conditions_only ? '' : ' past the age'}.`);
   return out;
 }
 
@@ -249,7 +258,7 @@ function effectWarnings(rule, effect) {
 }
 
 const CHECKED = 'Whether a rule runs is judged by the rule and its policy alone. jsn does not check for table rotation, the Disable Table Cleaner attribute, or a slow rule the cleaner is leaving out for now; jsn cleanup show gives a rule\'s last run from the cleaner\'s log.';
-const NEVER_RAN = 'The cleaner\'s log (sys_dm_run) holds no run of this rule that you can read. A rule that can run does so about once an hour.';
+const NEVER_RAN = 'The cleaner\'s log (sys_dm_run) holds no run of this rule that you can read. A rule that can run does so about once an hour, so one added or changed in the last hour may not have run yet.';
 const VISIBLE = `Counts cover the records you can read. The cleaner is not limited by your access, so it can delete more. ${CHECKED}`;
 
 function checkLimit(limit) {
@@ -259,7 +268,7 @@ function checkLimit(limit) {
 // A rule with no age, or no usable match field, has no effect jsn can count.
 function assertCountable(rule, metadata) {
   if (rule.conditions_only) return;
-  if (!rule.age) throw errUsage(`${ruleLabel(rule)} has no ${rule.missing_age ? '' : 'readable '}age, so there is nothing to count. Set one with jsn cleanup update ${rule.sys_id} --age <age>.`);
+  if (!rule.age) throw errUsage(`${ruleLabel(rule)} has no ${rule.missing_age ? '' : 'readable '}age, so there is nothing to count. Set one with jsn cleanup update ${rule.sys_id} --age <age> --dry-run.`);
   if (!resolveField(metadata, rule.table, rule.match_field)) throw errUsage(`Cannot count what ${ruleLabel(rule)} matches: ${matchFieldProblem(metadata, rule.table, rule.match_field)}.`);
 }
 
@@ -284,7 +293,7 @@ export async function planUpdate(app, identifier, { age, matchField, conditions,
   const { sdk } = app;
   const { rule, now } = await findRule(sdk, identifier);
   const metadata = await readTableMetadata(sdk, rule.table);
-  if (!rule.match_field && seconds !== undefined && matchField === undefined) throw errUsageHint(`${ruleLabel(rule)} has no match field for an age to count from. Nothing was written.`, 'Pass --match-field with --age, such as --match-field sys_created_on.');
+  if (!rule.match_field && (seconds === undefined) !== (matchField === undefined)) throw errUsageHint(`${ruleLabel(rule)} has no match field${rule.age ? '' : ' and no age'}. Nothing was written.`, 'Pass --age and --match-field together, such as --age 90d --match-field sys_created_on. The cleaner skips a rule that has a match field and no age.');
   const proposed = { ...rule, ...(seconds === undefined ? {} : { age: { seconds, text: ageText(seconds) } }), ...(matchField === undefined ? {} : { match_field: String(matchField).trim() }), ...(conditions === undefined ? {} : { conditions: String(conditions).trim() }) };
   proposed.conditions_only = rule.conditions_only && seconds === undefined && matchField === undefined;
   proposed.missing_age = !proposed.conditions_only && !proposed.age && (rule.conditions_only || rule.missing_age);
@@ -312,17 +321,18 @@ export async function planUpdate(app, identifier, { age, matchField, conditions,
   // A rule too broken to count is one this command is there to fix, so that count is unknown rather than a refusal.
   let before = { count: null };
   try {
+    if (rule.missing_age) throw errUsage('the rule has no age, so it does not run');
     assertCountable(rule, metadata);
     if (trimEnd(rule.conditions)) await validateReadQuery(app, { table: rule.table, query: trimEnd(rule.conditions) });
     before = await readEffect(sdk, rule, metadata, now, 0);
   } catch (error) { before.error = error.message; }
   return { rule, proposed, payload, changes, policy, will_run: willRun(proposed, policy), as_of: utc(now),
     effect: { now: { count: before.count, ...(before.query ? { query: before.query } : {}), ...(before.error ? { error: before.error } : {}) }, after },
-    warnings: [...ruleWarnings(proposed, policy), ...diagnostics, ...effectWarnings(proposed, after)], note: VISIBLE };
+    warnings: [...(willRun(rule, policy) === false && willRun(proposed, policy) !== false ? ['This change starts the rule: it does not run today, because it has no age.'] : []), ...ruleWarnings(proposed, policy), ...diagnostics, ...effectWarnings(proposed, after)], note: VISIBLE };
 }
 
 /** Write the planned fields and read the rule back. */
-export async function writeUpdate(sdk, { rule, payload }) {
+export async function writeUpdate(sdk, { rule, payload, policy }) {
   await sdk.update(CLEANUP_TABLE, rule.sys_id, payload);
   let row;
   try { [row] = await sdk.listStrict(CLEANUP_TABLE, read(`sys_id=${rule.sys_id}`, FIELDS, 1)); }
@@ -330,11 +340,12 @@ export async function writeUpdate(sdk, { rule, payload }) {
   if (!row) return { rule, verified: false, mismatches: [], error: 'The update was sent, but the rule was not there when it was read back.' };
   const got = field => field === 'conditions' ? trimEnd(row.conditions) : raw(row[field]);
   const mismatches = Object.entries(payload).filter(([field, sent]) => got(field) !== (field === 'conditions' ? trimEnd(sent) : sent)).map(([field, sent]) => ({ field, sent, got: raw(row[field]) }));
-  return { rule: readRule(row), verified: !mismatches.length, mismatches };
+  const stored = readRule(row, { lenient: true });
+  return { rule: stored, will_run: willRun(stored, policy), verified: !mismatches.length, mismatches, ...(mismatches.length ? { warnings: ruleWarnings(stored, policy) } : {}) };
 }
 
 const runs = value => value === null ? 'unknown' : value ? 'yes' : 'no';
-const ageLine = rule => rule.conditions_only ? 'none; the conditions alone decide' : rule.age ? `${rule.age.text} after ${rule.match_field} (stored as ${rule.age.seconds})` : 'unreadable';
+const ageLine = rule => rule.conditions_only ? 'none; the conditions alone decide' : rule.missing_age ? `none (match field ${rule.match_field})` : rule.age ? `${rule.age.text} after ${rule.match_field} (stored as ${rule.age.seconds})` : 'unreadable';
 const names = (list, none = 'none') => list.length ? list.join(', ') : none;
 const warningLines = warnings => warnings.map(text => `! ${text}`);
 
@@ -352,7 +363,7 @@ export function formatRule(data) {
   return [ruleLabel(data), ...(data.description ? [`  ${data.description}`] : []), ...warningLines(data.warnings),
     `  Table:       ${data.table}`, `  Age:         ${ageLine(data)}`, `  Conditions:  ${trimEnd(data.conditions) || 'none'}`,
     `  Will run:    ${runs(data.will_run)} (rule ${data.active ? 'active' : 'inactive'}, policy ${data.policy.state})`,
-    `  Last run:    ${!data.last_run ? 'none in the log' : data.last_run.state === 'unreadable' ? 'unknown (the log could not be read)' : `${data.last_run.start} UTC, ${data.last_run.state}, ${data.last_run.records_deleted ?? 'an unreadable number of'} deleted, with any referring records`}`,
+    `  Last run:    ${!data.last_run ? 'none in the log that you can read' : data.last_run.state === 'unreadable' ? 'unknown (the log could not be read)' : `${data.last_run.start} UTC, ${data.last_run.state}, ${data.last_run.records_deleted ?? 'an unreadable number of'} deleted, with any referring records`}`,
     `  Also deletes: ${names([...(also.child_tables.length ? [`rows in child tables ${also.child_tables.slice(0, 10).join(', ')}${also.child_tables.length > 10 || also.child_tables_truncated ? ' and more' : ''}`] : []), ...(also.journals ? ['journal entries'] : []), ...(also.audit ? ['audit records'] : [])], 'nothing else')}`,
     ...(references ? ['  Cascade delete: on. Reference fields to these records, by their own delete rule:', `    set to delete: ${names(references.set_to_delete)}`, `    set to restrict: ${names(references.set_to_restrict)}`,
       `    neither, so kept without the reference, or with a dead one where the rule is none: ${names(references.kept)}${references.kept_count > references.kept.length ? ` and ${references.kept_count - references.kept.length} more` : ''}`, ...(references.truncated ? [`    Only the first ${REFERENCE_LIMIT} reference fields were read.`] : [])]

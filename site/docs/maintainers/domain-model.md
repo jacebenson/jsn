@@ -1256,7 +1256,8 @@ return save success or hide an earlier partial-write error.
 view gives it in plain units too, and `update` refuses an age with no unit.
 `will_run` is false for an inactive rule, a rule with a match field but no age, or
 a table whose `sys_dm_policy` is off, and null when the policy is unreadable. A
-table with no policy still has its rules run. `show` adds the rule's newest
+table with no policy row the caller can read is taken as having none, and its
+rules still run. A rule row missing a field is refused, or listed as unknown. `show` adds the rule's newest
 `sys_dm_run` row, and tells no run apart from an unreadable log.
 
 The effect of a rule is its conditions plus `match field < now - age`, with now
