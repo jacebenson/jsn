@@ -61,21 +61,13 @@ async function withStderr(fn) {
 }
 
 describe('generic writes refuse a payload with no column the table has', () => {
-  it('create writes nothing when every supplied field is not a column', async () => {
-    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'create');
-    await assert.rejects(handler({ field: ['u_bogus=1'] }, app), /is a column on u_widget/);
-    assert.deepEqual(sdk.writes, []);
-    assert.equal(app.outputCalls.length, 0);
-  });
-
-  it('update writes nothing when every supplied field is not a column', async () => {
+  it('create and update write nothing when every supplied field is not a column', async () => {
     const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: { [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo-widget' }] } });
     const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'update');
-    await assert.rejects(handler({ identifier: 'demo-widget', field: ['u_bogus=1'] }, app), /is a column on u_widget/);
+    await assert.rejects(findHandler(command(), 'create')({ field: ['u_bogus=1'] }, app), /is a column on u_widget/);
+    await assert.rejects(findHandler(command(), 'update')({ identifier: 'demo-widget', field: ['u_bogus=1'] }, app), /is a column on u_widget/);
     assert.deepEqual(sdk.writes, []);
+    assert.equal(app.outputCalls.length, 0);
   });
 
   it('create still writes and warns when one supplied field is a column', async () => {
@@ -125,11 +117,11 @@ describe('the records command makes the same refusal', () => {
 });
 
 describe('write-payload shape is checked at every generic ingress', () => {
-  it('refuses an empty JSON payload instead of creating an empty record', async () => {
-    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] } });
+  it('refuses an empty JSON payload on create and update', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: { [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo-widget' }] } });
     const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'create');
-    await assert.rejects(handler({ data: '{}' }, app), /no fields to write/i);
+    await assert.rejects(findHandler(command(), 'create')({ data: '{}' }, app), /no fields to write/i);
+    await assert.rejects(findHandler(command(), 'update')({ identifier: 'demo-widget', data: '{}' }, app), /no fields to write/i);
     assert.deepEqual(sdk.writes, []);
     assert.equal(app.outputCalls.length, 0);
   });
@@ -139,14 +131,6 @@ describe('write-payload shape is checked at every generic ingress', () => {
     const app = makeApp({ sdk });
     const handler = findHandler(command(), 'create');
     await assert.rejects(handler({ data: '{"bad-field":1}' }, app), /"bad-field" is not a legal field name/);
-    assert.deepEqual(sdk.writes, []);
-  });
-
-  it('refuses an empty payload on update', async () => {
-    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: { [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo-widget' }] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'update');
-    await assert.rejects(handler({ identifier: 'demo-widget', data: '{}' }, app), /no fields to write/i);
     assert.deepEqual(sdk.writes, []);
   });
 });
