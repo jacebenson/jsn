@@ -139,14 +139,14 @@ test('create without a record is a table-level answer, and --with-role reports t
   assert.equal(f.reads.length, 0, 'no record, so nothing is read as the user');
   assert.equal(f.calls[2].params.get('sysparm_query'), `user=${USER}^role=${ROLE}^state=active`);
   const { script } = f.calls[3];
-  for (const part of [`evaluate(out, '${USER}', 'User')`, `evaluate(out.role, '${ROLE}', 'Role')`, `targetRecord: ''`, 'targetOperations: ["create","read","write","delete"]']) assert.ok(script.includes(part), part);
+  for (const part of [`evaluate(out, '${USER}', 'User')`, `evaluate(out.role, '${ROLE}', 'Role')`, `targetRecord: ''`, 'targetOperations: ["create","read","write","delete"]', 'Array.isArray(d.debugLogs)']) assert.ok(script.includes(part), part);
   assert.ok(!script.includes('gr.get('), 'no record is looked up');
   assert.doesNotThrow(() => new Function(script));
   assert.deepEqual([data.record, data.read_as_user, data.with_role.evaluated, data.with_role.role], ['', 'not_checked', true, { sys_id: ROLE, name: 'x_acme.user', held_by_user: false }]);
   assert.match(data.verdict, /^Table-level check \(roles and security attributes only\) of abel\.tuter on incident: create blocked by ACL; .* The role x_acme\.user on its own: create allowed; .* abel\.tuter is refused create, read, write, delete now and the role alone is not\.$/);
   const human = formatAccessCheck(data);
   assert.match(human, /on incident, table level \(no analysis saved\)\ncreate: blocked by ACL[\s\S]*Role x_acme\.user on its own:\n {2}create: allowed/);
-  assert.match(human, /not ACL conditions or scripts[\s\S]*not the user with the role added/);
+  assert.match(human, /not ACL conditions or scripts[\s\S]*can be allowed here and still be refused a record\.[\s\S]*not the user with the role added/);
   assert.doesNotMatch(human, /Read as/);
 
   const both = fixture({ output: printed({ ...evaluation({ ops }), role: evaluation({ ops }) }) });
@@ -170,6 +170,27 @@ test('create without a record is a table-level answer, and --with-role reports t
     assert.match(unknown.verdict, /create allowed; .* could not evaluate the role x_acme\.user .*so what it allows is not known\.$/);
     assert.match(unknown.with_role.reason, reason);
   }
+  // An admin's table-level reply is a decision with an empty log (seen live). The real script tells that apart from a log that is missing.
+  const reply = (body, options) => {
+    const g = fixture();
+    g.sdk.list = f.sdk.list;
+    g.sdk.listStrict = async table => ({ sys_user: [{ sys_id: USER, user_name: 'abel.tuter' }], sys_script: [] }[table] || []);
+    g.sdk.executeScript = async script => {
+      let out = '';
+      class GlideRecord { isValid() { return true; } get() { return true; } }
+      class TableUtils { getTables() { return { size: () => 1, get: () => 'incident' }; } }
+      const api = { CrossScopeGetDebugLogsAPI: class { getDebugLogs(request) { return JSON.stringify({ error: 0, securityDebug: { delete: request.entityType === 'User' ? body.user : body.role } }); } } };
+      new Function('gs', 'GlideRecord', 'TableUtils', 'sn_access_analyzer', script)({ print: text => { out += text; } }, GlideRecord, TableUtils, api);
+      return out;
+    };
+    return checkAccess(g.sdk, { user: 'abel.tuter', table: 'incident', operations: 'delete', ...options }, g);
+  };
+  const blocked = { status: false, debugLogs: [{ logType: 'SecurityRulesInfo', returnCodeDisplayValue: 'Blocked', acls: [] }] };
+  const unlisted = await reply({ user: blocked, role: { status: true, debugLogs: [] } }, { withRole: 'x_acme.user' });
+  assert.match(unlisted.verdict, /delete blocked by ACL\. The role x_acme\.user on its own: delete allowed \(the analyzer listed no ACL\)\. abel\.tuter is refused delete now and the role alone is not\.$/);
+  assert.match((await reply({ user: { status: false, debugLogs: [] } })).verdict, /: delete denied \(the analyzer listed no ACL\)\.$/);
+  await assert.rejects(reply({ user: { status: true } }), /no readable result/);
+  await assert.rejects(reply({ user: { status: true, debugLogs: [] } }, { record: RECORD }), /no readable result/);
   const onRecord = fixture({ output: printed(evaluation({ ops: ['create', 'read'] })) });
   assert.equal((await checkAccess(onRecord.sdk, input({ operations: 'create,read' }), onRecord)).verdict, 'abel.tuter can read this record. Create: allowed.');
 });

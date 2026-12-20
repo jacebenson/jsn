@@ -17,7 +17,7 @@ const RULE_LIMIT = 50;
 // (source_app_id for scope sn_access_analyzer); the same id App Manager uses.
 const ANALYZER_APP_ID = '21d5e77677171110638cfe21fe5a993c';
 const malformed = () => new AppError(CodeAPI, 'The access evaluation returned no readable result.');
-const TABLE_LEVEL_NOTE = 'No --record was given, so this is a table-level answer: the analyzer checks roles and security attributes, not ACL conditions or scripts. Give --record to check those too.';
+const TABLE_LEVEL_NOTE = 'No --record was given, so this is a table-level answer: the analyzer checks roles and security attributes, not ACL conditions or scripts, so a user can be allowed here and still be refused a record. Give --record to check those too.';
 const ROLE_NOTE = 'The analyzer evaluated the role on its own, not the user with the role added; an ACL condition or script that looks at the user can answer differently.';
 
 const isName = value => Boolean(value) && !/^-|[\^\p{Cc}]/u.test(value);
@@ -39,6 +39,7 @@ export function parseCheckOptions({ user, table, record, operations, withRole },
 
 // Inputs are validated above (table [a-z0-9_], record, user and role hex), so they are safe inside quotes.
 // The analyzer's answer embeds HTML, which script output strips, so only the fields used are printed.
+// Array.isArray, not a truth test: an empty array is false in the instance's global-scope engine.
 function evaluationScript(userSysId, roleSysId, { table, record, operations }) {
   return `(function () {
   var out = {}, gr = new GlideRecord('${table}');
@@ -66,7 +67,7 @@ function evaluationScript(userSysId, roleSysId, { table, record, operations }) {
             reference: a.controlledByReference && a.controlledByReference.evalResult } });
         });
       });
-      into.ops[op] = { status: d.status, results: results, rules: rules, acls: acls };
+      into.ops[op] = { status: d.status, results: results, rules: rules, acls: acls, empty_log: Array.isArray(d.debugLogs) && d.debugLogs.length === 0 };
     }
   }
   gs.print('${MARK}' + JSON.stringify(out));
@@ -81,10 +82,12 @@ function aclResult(checks) {
 }
 
 // One evaluation's answer per operation; anything missing or unreadable throws.
-function readOperations(answer, names) {
+// For a table, the analyzer answers an admin with a decision and an empty log: that is its answer, with no ACL behind it.
+function readOperations(answer, names, record) {
   return names.map(op => {
     const d = answer.ops?.[op];
     if (!d || typeof d.status !== 'boolean' || !Array.isArray(d.acls) || !Array.isArray(d.rules)) throw malformed();
+    if (!record && d.empty_log === true) return { operation: op, allowed: d.status, acl_result: 'none_listed', acls: [] };
     const results = Array.isArray(d.results) ? d.results.map(result => String(result).toLowerCase()) : [];
     if (!results.length || results.some(result => !ACL_RESULTS.includes(result))) throw malformed();
     if (d.acls.some(acl => !acl || !isSysId(acl.sys_id) || !acl.checks || typeof acl.checks !== 'object')) throw malformed();
@@ -94,7 +97,7 @@ function readOperations(answer, names) {
   });
 }
 
-const operationState = op => ({ blocked: 'blocked by ACL', passed: op.allowed ? 'allowed' : 'denied by the analyzer, though no ACL blocks it' }[op.acl_result]
+const operationState = op => ({ blocked: 'blocked by ACL', passed: op.allowed ? 'allowed' : 'denied by the analyzer, though no ACL blocks it', none_listed: `${op.allowed ? 'allowed' : 'denied'} (the analyzer listed no ACL)` }[op.acl_result]
   ?? `${op.allowed ? 'allowed' : 'denied'} by the analyzer, ACL check ${op.acl_result}`);
 const stateList = operations => operations.map(op => `${op.operation} ${operationState(op)}`).join('; ');
 
@@ -149,18 +152,18 @@ async function findRoleToCheck(sdk, options, userSysId) {
 }
 
 // A role the analyzer cannot evaluate is reported as that, beside the user's own answer.
-function roleAnswer(role, answer, names) {
+function roleAnswer(role, answer, names, record) {
   const failed = reason => ({ role, evaluated: false, reason, operations: [] });
   if (!answer) return failed('the analyzer returned no answer for it');
   if (answer.thrown) return failed(String(answer.thrown));
   if (answer.error !== 0) return failed(String(answer.errorMessage || 'no reason given'));
-  try { return { role, evaluated: true, operations: readOperations(answer, names) }; } catch { return failed('the analyzer returned no readable result for it'); }
+  try { return { role, evaluated: true, operations: readOperations(answer, names, record) }; } catch { return failed('the analyzer returned no readable result for it'); }
 }
 
 function roleVerdict(user, operations, answer) {
   const { role } = answer;
   if (!answer.evaluated) return `The analyzer could not evaluate the role ${role.name} (${answer.reason}), so what it allows is not known.`;
-  const opened = answer.operations.filter((op, i) => op.allowed && op.acl_result === 'passed' && !operations[i].allowed).map(op => op.operation);
+  const opened = answer.operations.filter((op, i) => op.allowed && ['passed', 'none_listed'].includes(op.acl_result) && !operations[i].allowed).map(op => op.operation);
   return `The role ${role.name} on its own: ${stateList(answer.operations)}.${opened.length ? ` ${user} is refused ${opened.join(', ')} now and the role alone is not.` : ''}${role.held_by_user ? ` ${user} already holds ${role.name}.` : ''}`;
 }
 
@@ -188,7 +191,7 @@ export async function checkAccess(sdk, input, { asUser }) {
   }
   if (out.error !== 0) throw new AppError(CodeAPI, `Access Analyzer could not evaluate access: ${out.errorMessage || 'no reason given'}.`);
   if (!Array.isArray(out.tables) || !out.tables.length || out.tables.some(name => !/^[a-z0-9_]{1,80}$/.test(name))) throw malformed();
-  const operations = readOperations(out, options.operations);
+  const operations = readOperations(out, options.operations, record);
 
   // A query rule on global runs for every table.
   const ruleRows = await sdk.listStrict('sys_script', new URLSearchParams({
@@ -211,7 +214,7 @@ export async function checkAccess(sdk, input, { asUser }) {
   const answer = record
     ? `${verdict(user.user_name, operations, read, rules)}${create ? ` Create: ${operationState(create)}.` : ''}`
     : `Table-level check (roles and security attributes only) of ${user.user_name} on ${table}: ${stateList(operations)}.`;
-  const withRole = role && roleAnswer(role, out.role, options.operations);
+  const withRole = role && roleAnswer(role, out.role, options.operations, record);
   const notes = [...(record ? [] : [TABLE_LEVEL_NOTE]), ...(withRole?.evaluated ? [ROLE_NOTE] : [])];
   return {
     user, table, record, tables: out.tables, operations,
