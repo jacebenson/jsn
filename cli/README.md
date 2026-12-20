@@ -559,6 +559,11 @@ lists its policies with those on the variable sets it includes
 (`io_set_item`, up to 50 sets): a set's policy has `variable_set` and no
 `catalog_item`, yet applies on every item that includes the set. A `--query`
 pinned on `catalog_item=<sys_id>` warns when it leaves such policies out.
+`applies_catalog`, `applies_req_item` and `applies_sc_task` say where a policy
+runs: the item's order form, the requested item form and the catalog task form.
+A policy that hides a variable on the order form alone leaves it showing on the
+other two. `show` has every field, with the setting for records made by a record
+producer.
 `show` finds a policy by its short description and lists its actions from
 `catalog_ui_policy_action` in order, up to 100, joined on the policy's raw
 sys_id: each action's variable, by name and as the `IO:<sys_id>` stored in
