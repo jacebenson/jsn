@@ -326,7 +326,11 @@ export async function buildEmailTest(sdk, input) {
       // A locked out sender stops a flow too. One nobody knows does not: the flow runs as guest.
       checks.push(sender.flowGate);
       if (handler.unread) checks.push(unsure(handler.unread));
-      if (handler.table && record) checks.push(tableCheck(handler.table, records, unsettled));
+      if (handler.table && record) {
+        const match = tableCheck(handler.table, records, unsettled);
+        // ServiceNow also skips the flow when the sender has no access to the record, which is for its access rules to say.
+        checks.push(match.ok ? unsure(`it runs only if the sender can open ${record.table} ${record.label || record.sys_id}, which jsn does not check`) : match);
+      }
       // Without a record there, ServiceNow skips a flow that names a target table.
       if (handler.table && (!record || types.length > 1)) checks.push((types.length > 1 ? unsure : fail)(`its target table is ${handler.table}, and this message ${types.length > 1 ? 'may not be' : 'is not'} matched to a record`));
     } else {
