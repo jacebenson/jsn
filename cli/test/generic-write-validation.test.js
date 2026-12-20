@@ -125,11 +125,11 @@ describe('the records command makes the same refusal', () => {
 });
 
 describe('write-payload shape is checked at every generic ingress', () => {
-  it('refuses an empty JSON payload instead of creating an empty record', async () => {
-    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] } });
+  it('refuses an empty JSON payload on create and update', async () => {
+    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: { [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo-widget' }] } });
     const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'create');
-    await assert.rejects(handler({ data: '{}' }, app), /no fields to write/i);
+    await assert.rejects(findHandler(command(), 'create')({ data: '{}' }, app), /no fields to write/i);
+    await assert.rejects(findHandler(command(), 'update')({ identifier: 'demo-widget', data: '{}' }, app), /no fields to write/i);
     assert.deepEqual(sdk.writes, []);
     assert.equal(app.outputCalls.length, 0);
   });
@@ -139,14 +139,6 @@ describe('write-payload shape is checked at every generic ingress', () => {
     const app = makeApp({ sdk });
     const handler = findHandler(command(), 'create');
     await assert.rejects(handler({ data: '{"bad-field":1}' }, app), /"bad-field" is not a legal field name/);
-    assert.deepEqual(sdk.writes, []);
-  });
-
-  it('refuses an empty payload on update', async () => {
-    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: { [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo-widget' }] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'update');
-    await assert.rejects(handler({ identifier: 'demo-widget', data: '{}' }, app), /no fields to write/i);
     assert.deepEqual(sdk.writes, []);
   });
 });
