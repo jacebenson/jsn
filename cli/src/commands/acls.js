@@ -37,7 +37,7 @@ const roleCommand = (wrap, action) => ({
 
 const forCommand = wrap => ({
   command: 'for <column>',
-  describe: 'Show every ACL that applies to a field: read, write, create and delete, in evaluation order (read-only)',
+  describe: 'Show every ACL that applies to a field: read, write, create and delete, in the documented order (read-only)',
   builder: y => y.strict()
     .positional('column', { type: 'string', describe: 'The field as <table>.<field>, such as incident.short_description' })
     .epilogue(['Lists the table and field rules on the table, those inherited from parent tables and the * wildcards, with each rule\'s roles, condition, script, decision type and active state.',
@@ -80,7 +80,7 @@ const createHooks = {
 export const aclsCmd = wrap => {
   const command = buildProfileCommand('acls', wrap, {
     ...createHooks,
-    extraSubcommands: [{ name: 'for', description: 'Every ACL that applies to a field, per operation, in evaluation order' },
+    extraSubcommands: [{ name: 'for', description: 'Every ACL that applies to a field, per operation, in the documented order' },
       { name: 'add-role', description: 'Add a role to an ACL, previewed first' },
       { name: 'remove-role', description: 'Remove a role from an ACL, previewed first' }],
   });
