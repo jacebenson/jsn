@@ -100,7 +100,8 @@ export async function sniffLoginBody(response, limit = LOGIN_BODY_LIMIT) {
         chunks.push(chunk);
         received += chunk.length;
       }
-      await reader.cancel().catch(() => {});
+      // Not awaited: a cloned body's cancel settles only once the caller's copy is finished, and nothing reads that yet.
+      reader.cancel().catch(() => {});
       return Buffer.concat(chunks).subarray(0, limit).toString('utf8');
     }
     const text = await clone.text();

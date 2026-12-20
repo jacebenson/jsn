@@ -2,15 +2,17 @@ import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import { tablesCmd } from '../src/commands/_simple.js';
+import { createYamlWorkflowMock } from './helpers/yaml-workflow-mock.js';
 
 const id = character => character.repeat(32);
 const TASK = id('a');
 const ITIL = id('c');
 const OPERATIONS = ['create', 'read', 'write', 'delete'];
 
-// A Table API stand-in. Creates land in `tables`, so the read-back sees them; a sys_db_object insert with
+// A Table API stand-in. Creates land in `tables`, so the read-back sees them. A sys_db_object insert keeps its
+// label with each word capitalised when it is the table's name in other capitals, as the platform does, and one with
 // create_access_controls true gets the four table ACLs for its user_role, as the platform's business rule writes them.
-function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }], aclReadError } = {}) {
+function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }], aclReadError, stored = () => ({}) } = {}) {
   const tables = {
     sys_db_object: [{ sys_id: TASK, name: 'task', is_extendable: 'true' }],
     sys_glide_object: ['string', 'integer', 'glide_date', 'glide_date_time', 'date', 'datetime'].map(name => ({ name })),
@@ -38,7 +40,7 @@ function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }]
     },
     async create(table, data) {
       calls.push({ method: 'create', table, data: { ...data } });
-      const row = { ...data, sys_id: newId(), sys_scope: 'global' };
+      const row = { ...data, ...(table === 'sys_db_object' && data.label?.toLowerCase() === data.name.replace(/^u_/, '').replaceAll('_', ' ') ? { label: data.label.replace(/\b[a-z]/g, letter => letter.toUpperCase()) } : {}), ...stored(table), sys_id: newId(), sys_scope: 'global' };
       tables[table].push(row);
       if (table === 'sys_db_object' && data.create_access_controls === 'true' && data.user_role && platformAcls) {
         for (const operation of OPERATIONS) {
@@ -69,7 +71,7 @@ afterEach(() => { process.exitCode = exitCode; });
 
 test('--role with a new name makes the role, writes user_role and create_access_controls, and reads back the four ACLs', async () => {
   const sdk = fakeSdk();
-  const { data, meta } = await run(sdk, { field: ['name=u_demo', 'label=Demo'], extends: 'task', column: ['u_size:integer:Size'], role: 'u_demo_user' });
+  const { data, meta } = await run(sdk, { field: ['name=u_demo', 'label=demo'], extends: 'task', column: ['u_size:integer:Size'], role: 'u_demo_user' });
   const writes = sdk.writes();
   assert.deepEqual(writes.map(call => call.table), ['sys_user_role', 'sys_db_object', 'sys_dictionary']);
   assert.deepEqual(writes[0].data, { name: 'u_demo_user' });
@@ -85,6 +87,12 @@ test('--role with a new name makes the role, writes user_role and create_access_
   assert.match(meta.summary, /^Created table u_demo with 1 column\(s\) and 0 choice\(s\), and role u_demo_user with create, read, write and delete ACLs; every record read back$/);
   assert.ok(meta.breadcrumbs.some(crumb => crumb.cmd === 'jsn grouproles add --group <group> --role u_demo_user'));
   assert.equal(process.exitCode, exitCode);
+
+  // Only the case of the table's own label may differ.
+  for (const [table, field, sent, stored] of [['sys_db_object', 'label', 'demo', 'Other'], ['sys_dictionary', 'column_label', 'Size', 'size']]) {
+    const other = await run(fakeSdk({ stored: name => name === table ? { [field]: stored } : {} }), { field: ['name=u_demo', 'label=demo'], column: ['u_size:integer:Size'], role: 'itil' });
+    assert.deepEqual([other.data.verified, other.data.mismatches.map(item => [item.table, item.field, item.sent, item.stored]), process.exitCode], [false, [[table, field, sent, stored]], 1]);
+  }
 });
 
 test('--role naming an existing role reuses it, and a dry run says what it would do and writes nothing', async () => {
@@ -101,22 +109,47 @@ test('--role naming an existing role reuses it, and a dry run says what it would
   assert.deepEqual(data.role, { name: 'itil', sys_id: ITIL, created: false });
 });
 
-test('without --role the table is made, and the output says plainly it has no ACLs of its own', async () => {
+test('with no access chosen nothing is written and both choices are named; --no-acls makes the table and says it has no ACLs of its own', async t => {
+  const choices = { hint: 'Add --role <name>, and the platform makes create, read, write and delete ACLs for that role, or --no-acls to make the table without any.' };
+  for (const [argv, message] of [
+    [{ field: ['name=u_demo'] }, 'No access chosen for u_demo: a table with no ACLs of its own can be used only by admin. No change was made.'],
+    [{ field: ['name=u_demo'], extends: 'task' }, 'No access chosen for u_demo: a table with no ACLs of its own can be used only by admin, beyond what the ACLs on task allow. No change was made.'],
+    [{ field: ['name=u_demo'], dryRun: true }, 'No access chosen for u_demo: a table with no ACLs of its own can be used only by admin. No change was made.'],
+    // user_role alone has the platform write nothing, so it is not a choice.
+    [{ field: ['name=u_demo', `user_role=${ITIL}`] }, 'No access chosen for u_demo: a table with no ACLs of its own can be used only by admin. No change was made.'],
+  ]) {
+    const sdk = fakeSdk();
+    await assert.rejects(run(sdk, argv), { code: 'usage_error', message, ...choices });
+    assert.deepEqual(sdk.calls, [], JSON.stringify(argv));
+  }
+
+  // The real parser and guards: the same command is refused without --no-acls and runs with it.
+  const mock = await createYamlWorkflowMock(t);
+  const create = ['tables', 'create', '-f', 'name=u_demo', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+  const refused = await mock.run(create);
+  assert.deepEqual([refused.envelope.ok, refused.envelope.code, refused.exit === 0], [false, 'usage_error', false]);
+  assert.deepEqual(mock.writes(), []);
+  const made = await mock.run([...create, '--no-acls']);
+  assert.equal(made.envelope.ok, true, made.stdout + made.stderr);
+  assert.deepEqual(mock.writes().map(req => [req.pathname, req.json()]), [['/api/now/table/sys_db_object', { name: 'u_demo' }]]);
+
   const sdk = fakeSdk();
-  const { data, meta } = await run(sdk, { field: ['name=u_demo'], extends: 'task' }, { format: 'styled' });
+  const { data, meta } = await run(sdk, { field: ['name=u_demo'], extends: 'task', acls: false }, { format: 'styled' });
   assert.deepEqual(sdk.writes().map(call => call.table), ['sys_db_object']);
   assert.ok(sdk.calls.some(call => call.method === 'list' && call.table === 'sys_security_acl' && call.query === 'name=u_demo^type=record'));
   assert.deepEqual(data.access_controls, []);
   assert.equal(data.verified, true);
-  const warning = 'u_demo has no ACLs of its own, so only admin can read or change its records, beyond what the ACLs on task allow. jsn tables create --role <name> has the platform make create, read, write and delete ACLs for a role, as the New Table form does.';
-  assert.deepEqual(meta.meta.warnings, [warning]);
+  assert.equal('create_access_controls' in sdk.writes()[0].data, false);
+  assert.equal(meta.meta, undefined);
+  assert.match(meta.summary, /^Created table u_demo with 0 column\(s\) and 0 choice\(s\), with no ACLs of its own; every record read back$/);
   assert.match(data._formatted, /Access: no ACLs of its own/);
   assert.equal(process.exitCode, exitCode);
 
-  const dry = await run(fakeSdk(), { field: ['name=u_other'], dryRun: true });
-  assert.deepEqual(dry.meta.meta.warnings, ['u_other would have no ACLs of its own, so only admin could read or change its records. jsn tables create --role <name> has the platform make create, read, write and delete ACLs for a role, as the New Table form does.']);
+  const dry = await run(fakeSdk(), { field: ['name=u_other'], dryRun: true, acls: false });
+  assert.match(dry.meta.summary, /^Dry run: would create table u_other with 0 column\(s\) and 0 choice\(s\), with no ACLs of its own; nothing written$/);
 
-  // Setting the two fields by hand is the platform's own route to the ACLs, so it gets no warning.
+  // create_access_controls in the payload is the form's own choice, either way.
+  assert.equal((await run(fakeSdk(), { field: ['name=u_other', 'create_access_controls=false'] })).data.verified, true);
   const manual = await run(fakeSdk(), { field: ['name=u_other', 'create_access_controls=true', `user_role=${ITIL}`], dryRun: true }, { format: 'styled' });
   assert.equal(manual.meta.meta, undefined);
   assert.match(manual.data._formatted, /Access: create_access_controls is true, so the platform writes ACLs for user_role/);
@@ -141,9 +174,10 @@ test('an ACL read that fails, or a role row with no sys_id, is never reported as
   assert.equal(process.exitCode, 1);
   process.exitCode = exitCode;
 
-  const unread = await run(fakeSdk({ aclReadError: 'HTTP 500' }), { field: ['name=u_demo'] }, { format: 'styled' });
+  const unread = await run(fakeSdk({ aclReadError: 'HTTP 500' }), { field: ['name=u_demo'], acls: false }, { format: 'styled' });
   assert.deepEqual(unread.meta.meta.warnings, ['Could not read back the ACLs on u_demo: HTTP 500']);
   assert.doesNotMatch(unread.data._formatted, /no ACLs of its own/);
+  assert.doesNotMatch(unread.meta.summary, /no ACLs of its own/);
 
   const blank = await run(fakeSdk({ roles: [{ sys_id: '', name: 'itil' }] }), { field: ['name=u_demo'], role: 'itil' });
   assert.equal(blank.data.verified, false);
@@ -152,7 +186,7 @@ test('an ACL read that fails, or a role row with no sys_id, is never reported as
 
 test('date and datetime column types are stored and verified as glide_date and glide_date_time', async () => {
   const sdk = fakeSdk();
-  const { data } = await run(sdk, { field: ['name=u_event'], column: ['u_day:date:Day', 'u_at:datetime:At'] });
+  const { data } = await run(sdk, { field: ['name=u_event'], column: ['u_day:date:Day', 'u_at:datetime:At'], acls: false });
   const dictionaries = sdk.writes().filter(call => call.table === 'sys_dictionary');
   assert.deepEqual(dictionaries.map(call => call.data.internal_type), ['glide_date', 'glide_date_time']);
   assert.deepEqual(data.columns.map(column => column.internal_type), ['glide_date', 'glide_date_time']);
@@ -160,9 +194,12 @@ test('date and datetime column types are stored and verified as glide_date and g
   assert.equal(process.exitCode, exitCode);
 });
 
-test('a bad --role is refused before any write', async () => {
+test('a bad --role, or --no-acls beside another access choice, is refused before any write', async () => {
   const cases = [
     [{ field: ['name=u_demo', 'user_role=itil'], role: 'itil' }, {}, /Give --role or user_role and create_access_controls in -f\/--data, not both\. No change was made\./],
+    [{ field: ['name=u_demo'], role: 'itil', acls: false }, {}, /Give --role or --no-acls, not both\. No change was made\./],
+    [{ field: ['name=u_demo', 'create_access_controls=true'], acls: false }, {}, /Give --no-acls or user_role and create_access_controls in -f\/--data, not both\. No change was made\./],
+    [{ field: ['name=u_demo', 'user_role=itil'], acls: false }, {}, /Give --no-acls or user_role and create_access_controls in -f\/--data, not both\./],
     [{ field: ['name=u_demo'], role: 'has space' }, {}, /Role name "has space"/],
     [{ field: ['name=u_demo'], role: '' }, {}, /Role name ""/],
     [{ field: ['name=u_demo'], role: id('d') }, {}, new RegExp(`Role ${id('d')} was not found\\. No change was made\\.`)],
