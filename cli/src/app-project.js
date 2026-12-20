@@ -476,7 +476,8 @@ export function validateAppProject(dir = '.') {
   // an update-set commit writes every field of a sys_app row, and one rebuilt
   // from app.js alone would blank the rest. app.js names the same app, so the
   // two must agree on what they share.
-  const appRow = project.records.find(record => record.table === 'sys_app' && record.sys_id === project.app.sys_id);
+  // A row that was already refused has its own error, so it is not read here.
+  const appRow = accepted.find(record => record.table === 'sys_app' && record.sys_id === project.app.sys_id);
   if (appRow && !String(appRow.fields?.version ?? '').trim()) {
     errors.push(`${appRow.file}: fields.version is required, because a commit writes the whole row `
       + 'and a row without one blanks the installed app\'s version');
@@ -610,6 +611,11 @@ export function readProjectTombstones(dir = '.') {
     }
   }
   return tombstones;
+}
+
+/** `<slug>` for a record at `<slug>.json`, `<slug>.js` or `<slug>/index.js`. */
+function recordSlug(file) {
+  return file.endsWith('/index.js') ? file.slice(0, -'/index.js'.length) : file.slice(0, -path.extname(file).length);
 }
 
 function validateRecord(context) {
@@ -837,17 +843,70 @@ function validateCleanup({ root, table, tableDir, file, errors, liveByIdentity, 
 }
 
 /**
+ * The two record files an author writes most, keyed by path: columns only, and
+ * columns with the script in a code file. The help and `jsn app init` print
+ * these, so there is one copy to keep true.
+ */
+export function recordExamples(scope = 'x_1234_my_app') {
+  return {
+    'records/sys_user_role/loan-user.json': {
+      sys_id: '11111111111111111111111111111111',
+      table: 'sys_user_role',
+      fields: { name: scope === 'global' ? 'loan_user' : `${scope}.loan_user`, description: 'Can request a loan' },
+    },
+    'records/sys_script/set-priority.json': {
+      sys_id: '22222222222222222222222222222222',
+      table: 'sys_script',
+      fields: { name: 'Set priority', collection: 'incident', when: 'before', action_insert: 'true', active: 'true' },
+      code: { script: 'code/set-priority.js' },
+    },
+  };
+}
+
+/** The examples as text: a path, what it is, then JSON that can be pasted as it stands. */
+export function formatRecordExamples(scope) {
+  return 'Write one file per record. Column values go inside "fields", "table" matches the directory, and a code\n'
+    + 'path starts at the project root. Give each record its own sys_id: 32 random lowercase hex characters.\n'
+    + Object.entries(recordExamples(scope)).map(([file, record]) => (
+      `  ${file}${record.code ? `  (script in ${record.code.script})` : ''}\n`
+      + `    { ${Object.entries(record).map(([key, value]) => `"${key}": ${JSON.stringify(value)}`).join(',\n      ')} }\n`
+    )).join('');
+}
+
+/** `keys "a", "b", "c" and 4 more`, so a wide record stays one readable line. */
+function named(noun, names) {
+  const shown = names.slice(0, 3).map(name => `"${name}"`).join(', ');
+  return `${noun}${names.length > 1 ? 's' : ''} ${shown}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
+}
+
+/**
  * Validate one record's metadata and resolve every code field to its text.
  *
  * `body` is the script above the default export for a `.js` record, and null
  * for a `.json` record (which has no file body to claim).
  */
 function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, body, customGrouping }) {
-  for (const key of Object.keys(raw)) {
-    if (!RECORD_KEYS.includes(key)) errors.push(`${display}: unknown key "${key}"`);
-  }
-
   const sysId = raw.sys_id;
+  const unknown = Object.keys(raw).filter(key => !RECORD_KEYS.includes(key));
+  if (unknown.length && raw.fields === undefined) {
+    // Columns at the top level: the whole file has the wrong shape, so it is one
+    // error that shows the right one. Its other checks would only repeat that.
+    const validId = typeof sysId === 'string' && SYS_ID.test(sysId);
+    const ownTable = typeof raw.table === 'string' && raw.table ? raw.table : table;
+    // `script` and `code` stay beside `fields`: a path moved into it would ship
+    // as the script's text.
+    const shape = {
+      sys_id: validId ? sysId : '<32 lowercase hex characters>', table: ownTable, fields: { name: '...' },
+      ...(raw.script === undefined ? {} : { script: '...' }), ...(raw.code === undefined ? {} : { code: { script: 'code/...' } }),
+    };
+    errors.push(`${display}: no "fields" object, and ${named('unknown key', unknown)}; `
+      + `column values go inside "fields": ${JSON.stringify(shape)}`);
+    if (ownTable !== table) errors.push(`${display}: table "${ownTable}" does not match its directory records/${table}`);
+    if (validId && !seenSysIds.has(sysId)) seenSysIds.set(sysId, display);
+    return { table, slug: recordSlug(file), file: display, sys_id: validId ? sysId : '', fields: {}, code: {}, children: [] };
+  }
+  if (unknown.length) errors.push(`${display}: ${named('unknown key', unknown)}`);
+
   if (typeof sysId !== 'string' || !SYS_ID.test(sysId)) {
     errors.push(`${display}: sys_id must be 32 lowercase hexadecimal characters`);
   } else if (seenSysIds.has(sysId) && !(table === 'sys_app' && seenSysIds.get(sysId) === 'app.js')) {
@@ -905,9 +964,7 @@ function assembleRecord({ root, table, file, display, raw, errors, seenSysIds, b
   }
   return {
     table,
-    slug: file.endsWith('/index.js')
-      ? file.slice(0, -'/index.js'.length)
-      : file.slice(0, -path.extname(file).length),
+    slug: recordSlug(file),
     file: display,
     sys_id: typeof sysId === 'string' ? sysId : '',
     ...(install ? { install } : {}),
@@ -939,6 +996,7 @@ function validateFieldMap({ display, prefix, table = '', fields, errors }) {
     return {};
   }
   const normalized = {};
+  const notScalar = [];
   for (const [name, value] of Object.entries(fields)) {
     if (!FIELD_NAME.test(name)) errors.push(`${display}: ${prefix}field "${name}" is not a valid field name`);
     if (table && GZIP_JSON_FIELDS.has(`${table}.${name}`) && value !== null && typeof value === 'object') {
@@ -946,12 +1004,17 @@ function validateFieldMap({ display, prefix, table = '', fields, errors }) {
       continue;
     }
     if (!['string', 'number', 'boolean'].includes(typeof value)) {
-      errors.push(`${display}: ${prefix}field "${name}" must be a string, number, or boolean`);
+      notScalar.push(name);
     } else if (typeof value === 'string') {
       const invalid = invalidXmlCharacter(value);
       if (invalid) errors.push(`${display}: ${prefix}field "${name}" contains ${invalid}, which XML cannot represent`);
     }
     normalized[name] = value;
+  }
+  // One line however many columns hold an object: a row copied with
+  // {value, display_value} pairs is one mistake, not one per column.
+  if (notScalar.length) {
+    errors.push(`${display}: ${prefix}${named('field', notScalar)} must ${notScalar.length > 1 ? 'each ' : ''}be a string, number, or boolean`);
   }
   return normalized;
 }
@@ -1004,13 +1067,13 @@ function validateChild({ display, parentTable, parentRecord, at, defaultTable, r
     return null;
   }
 
-  for (const key of Object.keys(rawChild)) {
-    if (CHILD_KEYS.includes(key)) continue;
-    if (key === 'code' || key === 'script') {
-      errors.push(`${display}: ${at}: a child record cannot carry "${key}" (a child is a record, not a second file body)`);
-    } else {
-      errors.push(`${display}: ${at}: unknown key "${key}"`);
-    }
+  const unknown = Object.keys(rawChild).filter(key => !CHILD_KEYS.includes(key));
+  for (const key of unknown.filter(name => name === 'code' || name === 'script')) {
+    errors.push(`${display}: ${at}: a child record cannot carry "${key}" (a child is a record, not a second file body)`);
+  }
+  const stray = unknown.filter(key => key !== 'code' && key !== 'script');
+  if (stray.length) {
+    errors.push(`${display}: ${at}: ${named('unknown key', stray)}${rawChild.fields === undefined ? '; column values go inside "fields"' : ''}`);
   }
 
   const tableName = typeof rawChild.table === 'string' && rawChild.table ? rawChild.table : defaultTable;

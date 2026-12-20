@@ -37,7 +37,7 @@ import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
   errInvalidProject, readAppProject, readProjectCleanups, readProjectTombstones, tombstoneKey, validateAppProject,
-  TABLE_NAME, TOMBSTONE_EXTENSION,
+  TABLE_NAME, TOMBSTONE_EXTENSION, formatRecordExamples, recordExamples,
 } from '../app-project.js';
 import { cleanupFile, cleanupKey } from '../app-cleanup.js';
 import { projectRecordCount } from '../app-install-unit.js';
@@ -478,6 +478,7 @@ export function appCmd(wrap) {
             + 'Global is an explicit target: pass --scope global. It is never chosen from the directory.\n'
             + 'A scoped project must name the application sys_id the instance holds; jsn app pull reads it\n'
             + 'from an application you already have.\n'
+            + formatRecordExamples()
             + 'Example: jsn app init --dir ./my-app --name "My App" --scope x_1234_my_app --sys-id <32 hex>'),
         handler: wrap(async (argv, app) => {
           const result = initAppProject(argv.dir, {
@@ -499,6 +500,7 @@ export function appCmd(wrap) {
             sys_id: result.app.sys_id ?? null,
             version: result.app.version,
             backend: result.app.backend,
+            record_examples: recordExamples(result.app.scope),
             created: result.created,
             written_to_instance: false,
             app_js: result.text,
@@ -506,6 +508,7 @@ export function appCmd(wrap) {
           }, {
             summary: `Created app project for "${result.app.name}" (${result.app.scope}) in ${result.root}\n`
               + `  app.js, records/, code/\n`
+              + formatRecordExamples(result.app.scope)
               + 'Nothing was written to any instance. Next:\n'
               + `  ${pullCommand}   # bring an existing application down\n`
               + `  ${buildCommand}  # build what is here`,
@@ -821,7 +824,8 @@ export function appCmd(wrap) {
             + '--check-schema performs one read-only sys_dictionary read (via sys_db_object for inheritance);\n'
             + 'it never writes, and it says which fields it could not check. It also reads the installed\n'
             + 'app\'s version (sys_app, else sys_store_app, by scope) and warns when the build\'s is not higher.\n'
-            + 'A record is records/<table>/<slug>.json, or one .js file whose script is the code above its default export.\n'
+            + formatRecordExamples()
+            + 'A record can also be one .js file whose script is the code above its default export.\n'
             + 'update-set: promote with jsn updatesets import, then preview and commit. The app\'s version ships\n'
             + 'only in a records/sys_app record (jsn app convert keeps the SDK build\'s); a commit writes that\n'
             + 'whole row. Without one the installed app keeps its version, and the build says so.\n'
