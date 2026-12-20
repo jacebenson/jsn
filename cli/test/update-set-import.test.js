@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import vm from 'node:vm';
 import { inspectUpdateSetXML, updateSetFilename } from '../src/update-set-xml.js';
 import { SDKClient } from '../src/sdk.js';
 import { isMutationCommand } from '../src/mutations.js';
@@ -12,7 +13,7 @@ import '../src/cli.js';
 import { yargs } from '../src/cli-adapter.js';
 import { updateSetsCmd } from '../src/commands/updatesets.js';
 import { App } from '../src/app.js';
-import { createYamlWorkflowMock, json } from './helpers/yaml-workflow-mock.js';
+import { createYamlWorkflowMock, html, json } from './helpers/yaml-workflow-mock.js';
 const id = 'a'.repeat(32), source = 'b'.repeat(32), memberID = 'c'.repeat(32);
 const xml = `<unload><sys_remote_update_set action="INSERT_OR_UPDATE"><name>Example &amp; test</name><sys_id>${id}</sys_id><remote_sys_id>${source}</remote_sys_id><state>loaded</state></sys_remote_update_set><sys_update_xml action="INSERT_OR_UPDATE"><sys_id>${memberID}</sys_id><name>sys_properties_example</name><remote_update_set>${id}</remote_update_set><action>DELETE</action><target_name>Example</target_name><payload><![CDATA[<record_update><sys_properties action="DELETE"><name>example</name></sys_properties></record_update>]]></payload></sys_update_xml></unload>`;
 
@@ -22,6 +23,13 @@ test('XML inspection decodes fields, reports inert delete payloads, and handles 
   assert.equal(result.count, 1);
   assert.deepEqual(result.summary, [{ table: 'sys_properties', action: 'DELETE', count: 1 }]);
   assert.equal(result.members[0].target_name, 'Example');
+  // Subsidiary payload operations and platform-default actions are listed too.
+  const value = xml.replace('</record_update>', '<sys_translated_text action="delete_multiple"/><sys_documentation/></record_update>');
+  assert.deepEqual(inspectUpdateSetXML(value).payload_operations, [
+    { table: 'sys_properties', action: 'DELETE', count: 1 },
+    { table: 'sys_translated_text', action: 'delete_multiple', count: 1 },
+    { table: 'sys_documentation', action: 'platform_default', count: 1 },
+  ]);
 });
 for (const [name, transform] of [
   ['malformed XML', s => s.slice(0, -5)],
@@ -50,6 +58,7 @@ test('only the declared import preview bypasses mutations; real imports and reop
   assert.equal(isMutationCommand({ _: ['updatesets', 'import'], dryRun: true }), false);
   assert.equal(isMutationCommand({ _: ['updatesets', 'import'] }), true);
   assert.equal(isMutationCommand({ _: ['updatesets', 'reopen'] }), true);
+  assert.equal(isMutationCommand({ _: ['updatesets', 'resolve'] }), true);
   assert.equal(isMutationCommand({ _: ['records', 'delete'], dryRun: true }), true);
   assert.equal(needsMutationContext({ _: ['updatesets', 'import'] }), false);
 });
@@ -63,7 +72,7 @@ test('usage lines name the confirmation each write takes, and complete says when
   };
   assert.match(await help(), /noninteractive import, retrieve, preview or commit needs --yes/);
   for (const [command, usage] of [['import', 'import <file> --yes'], ['preview', 'preview <name> --yes'], ['retrieve', 'retrieve <set> --source <source> --yes'],
-    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] (--notes <text> | --notes-file <path>) [--force]']]) {
+    ['commit', 'commit <name..> --yes'], ['resolve', 'resolve <name> [<problem> (--skip | --accept) [--yes]]'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] (--notes <text> | --notes-file <path>) [--force]']]) {
     assert.equal((await help(command)).split('\n')[0], `Usage: jsn updatesets ${usage} [options]`);
   }
   const complete = await help('complete');
@@ -142,15 +151,6 @@ test('member collisions refuse before opening the upload form', async () => {
   sdk.list = async table => table === 'sys_update_xml' ? [{ sys_id: memberID }] : [];
   await assert.rejects(sdk.importUpdateSet(xml, inspectUpdateSetXML(xml)), /refusing to overwrite or move/);
   assert.equal(calls.some(call => call.endpoint), false);
-});
-
-test('inspection includes subsidiary payload operations and platform-default actions', () => {
-  const value = xml.replace('</record_update>', '<sys_translated_text action="delete_multiple"/><sys_documentation/></record_update>');
-  assert.deepEqual(inspectUpdateSetXML(value).payload_operations, [
-    { table: 'sys_properties', action: 'DELETE', count: 1 },
-    { table: 'sys_translated_text', action: 'delete_multiple', count: 1 },
-    { table: 'sys_documentation', action: 'platform_default', count: 1 },
-  ]);
 });
 
 // Loading is not transactional with the HTTP response that reports it: the
@@ -259,5 +259,103 @@ test('a preview that finds problems lists them, a skipped collision counts as re
     const failed = await failing.run(['updatesets', 'preview', 'Passes', '--yes']);
     assert.equal(failed.exit, 1, failed.stdout);
     assert.match(failed.envelope.error, /^Update set preview did not succeed \((?:Failed|Cancelled)\): Preview problems for Passes/);
+  }
+});
+
+test('resolve skips or accepts one preview problem through ServiceNow\'s own action, only with --yes or --force, and reads the outcome back', async t => {
+  const SKIP = 'd'.repeat(32), ACCEPT = 'f'.repeat(32), [first, second, third] = ['1', '2', '3'].map(digit => digit.repeat(32));
+  const actions = labelled(`${ACCEPT},${SKIP}`, 'Accept remote update, Skip remote update');
+  const row = (digit, fields) => problem(digit, { available_actions: actions, ...fields });
+  // The posted script runs here for real, against just enough of the platform for the two actions.
+  const setup = async ({ status = {}, proposed = {}, condition = 'current.status.nil();', crash = false, state = 'previewed', rows } = {}) => {
+    const scripts = [];
+    const mock = await promotionMock(t, { state, problems: rows ?? [row('1'), row('2'), row('3', { remote_update: labelled(MISSING, 'sys_dictionary_u_fee') })], route: (req, app) => {
+      if (req.pathname !== '/sys.scripts.do') return undefined;
+      if (req.method === 'GET') return html('<input name="sysparm_ck" type="hidden" value="ck">');
+      const script = new URLSearchParams(req.bodyText).get('script'), printed = [];
+      scripts.push(script);
+      const find = id => app.table('sys_update_preview_problem').find(item => item.sys_id === id);
+      vm.runInNewContext(script, {
+        gs: { print: line => printed.push(line) },
+        GlideRecord: class { get(id) {
+          this.row = find(id);
+          if (this.row) this.status = { nil: () => !this.row.status.value };
+          return Boolean(this.row);
+        } getValue(field) { const value = this.row[field]; return (value?.value ?? value) || null; } },
+        GlidePreviewProblemAction: class {
+          constructor(action, current) { assert.equal(action, null); this.row = current.row; }
+          decide(value, action) {
+            this.row.status = labelled(status.value ?? value, 'label');
+            const update = app.table('sys_update_preview_xml').find(item => item.remote_update === this.row.remote_update.value);
+            update.proposed_action = proposed.value ?? action ?? update.proposed_action;
+          }
+          skipUpdate() { this.decide('skipped', 'skip'); }
+          ignoreProblem() { this.decide('ignored'); }
+        },
+      });
+      if (crash) return html('', { status: 502 });
+      return html(`<PRE>${printed.map(line => `*** Script: ${line}`).join('<BR/>').replace(/"/g, '&quot;')}<BR/></PRE>`);
+    } });
+    mock.tables.set('sys_update_preview_xml', [{ sys_id: '8'.repeat(32), remote_update: UPDATE, proposed_action: 'commit' }, { sys_id: '9'.repeat(32), remote_update: MISSING, proposed_action: 'commit' }]);
+    mock.tables.set('sys_ui_action', [[SKIP, 'Skip remote update', 'skipUpdate'], [ACCEPT, 'Accept remote update', 'ignoreProblem']].map(([sys_id, name, method]) => (
+      { sys_id, name, table: 'sys_update_preview_problem', active: 'true', condition, script: `var ppa = new GlidePreviewProblemAction(action, current);\r\nppa.${method}();` })));
+    return { mock, scripts, resolve: (...args) => mock.run(['updatesets', 'resolve', 'Passes', ...args]) };
+  };
+  const statuses = mock => mock.table('sys_update_preview_problem').map(item => item.status.value);
+
+  const { mock, scripts, resolve } = await setup();
+  mock.table('sys_update_preview_problem').push(row('0', { remote_update_set: labelled(source, 'Another set') }));
+  const ok = t.mock.method(App.prototype, 'ok');
+  const listed = await resolve();
+  assert.deepEqual([listed.exit, listed.data.unresolved, listed.data.problems.map(item => item.sys_id)], [0, 3, [first, second, third]]);
+  for (const [choice, effect] of [['--skip', /Commit leaves "sys_script_include_fees" out/], ['--accept', /Commit applies the update set's version of "sys_script_include_fees"/]]) {
+    const preview = await resolve(first, choice);
+    assert.equal(preview.exit, 0, preview.stdout);
+    assert.deepEqual([preview.exit, preview.data.dry_run, preview.data.changed, preview.data.same_update.map(item => item.sys_id)], [0, true, false, [second]]);
+    assert.match(preview.data.effect, effect);
+    assert.equal(preview.data.rerun, `jsn updatesets resolve ${SET} ${first} ${choice} --yes`);
+    assert.match(ok.mock.calls.at(-1).arguments[1].summary, /Nothing was changed\. This is your user's decision/);
+  }
+  // Refused before anything is sent: no decision, both, no problem named, a problem that is not a sys_id, and one that is not in this set.
+  for (const [args, error] of [[[first], /Pass --skip/], [[first, '--skip', '--accept', '--yes'], /only one of them/], [['--skip', '--yes'], /one problem at a time/], [['sys_script_include_fees', '--skip', '--yes'], /32-character sys_id/], [['4'.repeat(32), '--skip', '--yes'], /not found/i], [['0'.repeat(32), '--skip', '--yes'], /not found/i]]) {
+    const refused = await resolve(...args);
+    assert.notEqual(refused.exit, 0, args.join(' '));
+    assert.match(refused.envelope.error, error);
+  }
+  assert.deepEqual([scripts.length, mock.writes().length, statuses(mock)], [0, 0, ['', '', '', '']]);
+
+  const skipped = await resolve(first, '--skip', '--yes');
+  assert.equal(skipped.exit, 0, skipped.stdout);
+  assert.deepEqual([skipped.exit, skipped.data.changed, skipped.data.problem.status, skipped.data.status, skipped.data.proposed_action, skipped.data.unresolved], [0, true, 'skipped', 'skipped', 'skip', 2], skipped.stdout);
+  assert.ok(scripts[0].includes('var ppa = new GlidePreviewProblemAction(action, current);\nppa.skipUpdate();'));
+  const accepted = await resolve(third, '--accept', '--force');
+  assert.deepEqual([accepted.exit, accepted.data.status, accepted.data.proposed_action, accepted.data.unresolved], [0, 'ignored', 'commit', 1], accepted.stdout);
+  assert.deepEqual(statuses(mock), ['skipped', '', 'ignored', '']);
+  // Commit acts on the update: a skip on one of its problems wins, so accepting the other is refused before it is recorded.
+  for (const flags of [[], ['--yes']]) {
+    const beaten = await resolve(second, '--accept', ...flags);
+    assert.notEqual(beaten.exit, 0);
+    assert.match(beaten.envelope.error, /would not bring "sys_script_include_fees" in: the preview says commit will "skip" it, because another problem on it was skipped\. Nothing was changed/);
+  }
+  assert.deepEqual((await resolve(second, '--skip')).data.same_update.map(item => [item.sys_id, item.status]), [[first, 'skipped']]);
+  assert.match(ok.mock.calls.at(-1).arguments[1].summary, /on the same update, which this decision also affects:\n- error: .* 1{32} \(skipped\)\n/);
+  // The same decision again is no change; the other one is refused.
+  assert.deepEqual([(await resolve(first, '--skip', '--yes')).data.changed, (await resolve(first, '--accept', '--yes')).exit === 0, scripts.length], [false, false, 2]);
+
+  // Not previewed, no such action offered, or no update named: nothing runs. A condition that says no runs nothing of the action.
+  for (const [options, error, ran] of [[{ state: 'loaded' }, /in state "loaded"/, 0], [{ rows: [problem('1')] }, /does not offer one active "Skip remote update"/, 0], [{ rows: [problem('1', { available_actions: labelled(ACCEPT, 'Accept remote update') })] }, /it offers: Accept remote update/, 0], [{ rows: [row('1', { remote_update: '' })] }, /names no update/, 0], [{ condition: 'false' }, /condition on ServiceNow's own action refused it/, 1]]) {
+    const other = await setup(options), refused = await other.resolve(first, '--skip', '--yes');
+    assert.notEqual(refused.exit, 0);
+    assert.match(refused.envelope.error, error);
+    assert.deepEqual([other.scripts.length, statuses(other.mock)[0]], [ran, '']);
+  }
+  // Only the records say it worked: a lost response after the write is a success, and records that disagree are a failure.
+  assert.equal((await (await setup({ crash: true })).resolve(first, '--skip', '--yes')).data.status, 'skipped');
+  for (const [options, error] of [[{ status: { value: '' } }, /is still undecided/], [{ status: { value: 'ignored' } }, /reads "ignored"/], [{ proposed: { value: 'commit' } }, /the preview says commit will "commit"/]]) {
+    const { resolve: again } = await setup(options), wrong = await again(first, '--skip', '--yes');
+    assert.equal(wrong.exit, 1, wrong.stdout);
+    assert.match(wrong.envelope.error, error);
+    // The status alone does not turn the same command into a success the second time.
+    assert.notEqual((await again(first, '--skip', '--yes')).exit, 0);
   }
 });

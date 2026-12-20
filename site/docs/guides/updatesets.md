@@ -61,6 +61,16 @@ jsn -p test updatesets commit "My Feature" --yes
 
 `preview` lists each problem it finds with the update it is about and its sys_id; `jsn updatesets problems "My Feature"` lists them again. `commit` refuses while any is unresolved. Accepted, skipped and skipped-collision problems count as resolved. Previewing the set again makes the problems anew and discards those decisions.
 
+Decide the problems in ServiceNow, or record one decision at a time here:
+
+```bash
+jsn updatesets resolve "My Feature"                           # list the unresolved problems
+jsn updatesets resolve "My Feature" <problem_sys_id> --skip   # show what skipping would do
+jsn updatesets resolve "My Feature" <problem_sys_id> --skip --yes
+```
+
+`--skip` leaves the update out of the commit, so the instance keeps what it has; `--accept` commits the update set's version despite the problem. Commit acts on the whole update: when an update has several problems, skipping any one leaves it out, and accepting another is then refused. Nothing changes without `--yes` (or `--force`). jsn runs ServiceNow's own "Skip remote update" or "Accept remote update" action and reads the result back. The account needs background script access.
+
 You can also retrieve from a configured remote update source (`jsn updatesets retrieve`) or move individual `sys_update_xml` entries between sets (`jsn updatesets move`).
 
 ## Cross-instance update-set diff

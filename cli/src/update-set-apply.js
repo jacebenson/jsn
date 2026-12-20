@@ -17,8 +17,8 @@
 // bypasses the platform's own validation and is not a public contract.
 //
 // Nothing here resolves, ignores, or skips a preview problem. A human decides
-// those in ServiceNow; jsn reports them and refuses to commit while unresolved
-// problems remain.
+// those, in ServiceNow or one at a time through update-set-resolve.js; jsn
+// reports them and refuses to commit while unresolved problems remain.
 import { AppError, CodeAPI, CodeUsage, errUsage } from './errors.js';
 
 // sn_cicd progress statuses (same vocabulary as commands/atf.js).
@@ -343,6 +343,7 @@ export function normalizePreviewProblem(record) {
     missing_item: text(record?.missing_item),
     missing_item_table: text(record?.missing_item_table),
     remote_update: text(record?.remote_update),
+    remote_update_id: stored(record?.remote_update),
     available_actions: text(record?.available_actions),
     sys_created_on: text(record?.sys_created_on),
   };
@@ -363,8 +364,8 @@ export async function listPreviewProblems(sdk, sysID, { limit = 500 } = {}) {
   return { problems, count: problems.length, unresolved, truncated: problems.length >= limit };
 }
 
-/** One line a problem: what is wrong, the update it is about, and the problem's sys_id. */
-export const problemLine = problem => `- ${problem.type ? `${problem.type}: ` : ''}${problem.description || '(no description)'} [${problem.remote_update || [problem.missing_item_table, problem.missing_item].filter(Boolean).join('/') || 'no update named'}] ${problem.sys_id}`;
+/** One line a problem: what is wrong, the update it is about, the problem's sys_id, and the decision if it has one. */
+export const problemLine = problem => `- ${problem.type ? `${problem.type}: ` : ''}${problem.description || '(no description)'} [${problem.remote_update || [problem.missing_item_table, problem.missing_item].filter(Boolean).join('/') || 'no update named'}] ${problem.sys_id}${problem.status ? ` (${problem.status})` : ''}`;
 export const problemLines = (problems, limit = 20) => [...problems.slice(0, limit).map(problemLine), ...(problems.length > limit ? [`… and ${problems.length - limit} more`] : [])].join('\n');
 
 /**
@@ -379,6 +380,6 @@ export function assertNoUnresolvedProblems({ problems, unresolved, truncated }) 
   throw errUsage(
     `Refusing to commit: ${unresolved.length} of ${problems.length} preview problem(s) are unresolved.\n` +
     `${problemLines(unresolved, 10)}\n` +
-    'Resolve each problem in ServiceNow (Accept or Skip remote update), then commit. Running preview again discards those decisions. jsn does not resolve problems automatically.',
+    'Ask your user to decide each one, in ServiceNow or with jsn updatesets resolve <set> <problem sys_id> --skip (or --accept), then commit. Running preview again discards those decisions. jsn does not resolve problems automatically.',
   );
 }
