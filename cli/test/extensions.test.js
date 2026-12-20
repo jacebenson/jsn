@@ -157,7 +157,7 @@ describe('extensions — CLI dispatch', () => {
     cli.middlewares = [() => { ran += 1; }];
     t.mock.method(process.stdout, 'write', text => { page += text; return true; });
     for (const [line, message] of [
-      ['updatset list', 'updatset. Did you mean updatesets?'],
+      ['updatset list', 'updatset. Did you mean updatesets?'], ['RECORDS list', 'RECORDS. Did you mean records?'],
       ['update-sets --help', 'update-sets. Did you mean updatesets?'],
       ['help incidnet', 'incidnet. Did you mean incidents?'], ['help recrod --help', 'recrod. Did you mean records?'],
       ['help records delet', 'delet. Did you mean records delete?'], ['help greet', 'help'],
@@ -171,11 +171,11 @@ describe('extensions — CLI dispatch', () => {
       assert.equal(failures.pop(), `Unknown command: ${message}`, line);
     }
     assert.deepEqual([ran, page, failures], [0, '', []]);
-    for (const line of ['record --help', 'records --help', 'help record', 'updateset list --help']) {
+    for (const line of ['record --help', 'records --help', 'help record', 'updateset list --help', 'docs glide --help']) {
       page = '';
       cli.args = line.split(' ');
       await cli.parse();
-      assert.match(page, /^Usage: jsn (records <command>|updatesets list)/, line);
+      assert.match(page, /^Usage: jsn (records <command>|updatesets list|docs "search terms")/, line);
     }
     assert.deepEqual(failures, []);
   });
