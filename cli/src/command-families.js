@@ -418,6 +418,7 @@ const deferredFamilies = {
     definition: {
       command: "codesearch [subcommand]",
       describe: "Search code across ServiceNow artifacts with read-only GraphQL queries",
+      summary: "Find text in scripts and other code across the instance",
     },
     capabilities: { mutationSubcommands: [] },
     module: "./commands/codesearch.js", exportName: "codesearchCmd",

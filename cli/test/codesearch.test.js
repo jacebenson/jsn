@@ -40,13 +40,18 @@ const hit = (table, n) => ({ sys_id: { value: id(n) }, ...Object.fromEntries(COD
 const queriesOf = (calls) => calls.filter((call) => call.options).map((call) => JSON.parse(call.options.body).query);
 const CATALOG = Object.keys(CODESEARCH_CATALOG);
 
-test('public command registration preserves options and read-only classification', () => {
+test('public command registration preserves options and read-only classification', async () => {
   for (const args of [['codesearch', '--help'], ['codesearch', 'search', '--help']]) {
     const result = spawnSync(process.execPath, [CLI, ...args], { env, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /search/);
     if (args.length > 2) for (const option of ['table', 'scope', 'limit', 'search-group', 'all-scopes', 'max-pages', 'max-requests']) assert.ok(result.stdout.includes(`--${option}`));
   }
+  // The short root page lists it among the common commands, with a summary that fits the 80-column page.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-codesearch-help-'));
+  const root = spawnSync(process.execPath, [CLI, '--help'], { env: { ...env, HOME: dir, XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir, JSN_DATA_HOME: dir }, encoding: 'utf8' });
+  assert.equal(root.status, 0, root.stderr);
+  assert.match(root.stdout.split('ALL COMMANDS BY GROUP')[0], /^ {2}codesearch +Find text in scripts and other code across the instance$/m);
   assert.notEqual(spawnSync(process.execPath, [CLI, 'codesearch', 'search', '--json'], { env }).status, 0);
   codesearchCmd((fn) => fn);
   assert.equal(isMutationCommand({ _: ['codesearch', 'search', 'needle'] }), false);
