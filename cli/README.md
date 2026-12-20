@@ -417,10 +417,11 @@ jsn attachments delete <attachment-id>
 `--sys-id` and `--record` are one option: a sys_id, or with `--table` a number
 or name. With `--table`, only files stored under the record's own table count
 (an incident named through `task` is on `incident`); files the same sys_id has
-under another table are named. `upload` and `replace` store the
-type the filename gives (`--content-type` sets another), then compare the
-stored file with the local one, by the SHA-256 the instance reports or else by
-downloading it, and fail if they differ. `replace` deletes the old file only
+under another table are named. `upload` and `replace` send the type the filename
+gives, or the one in `--content-type`. An instance that checks file types may
+store its own, or refuse the file; the result shows the type stored. They then
+compare the stored file with the local one, by the SHA-256 the instance reports
+or else by downloading it, and fail if they differ. `replace` deletes the old file only
 after that check, and refuses when several files share the name. `download-all`
 keeps files that share a name as `name (2).ext`, and exits 1 if any file fails.
 

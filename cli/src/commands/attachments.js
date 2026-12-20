@@ -66,7 +66,7 @@ const elsewhere = others => others.length ? `; this sys_id also has files under 
 async function localFile(argv) {
   const name = argv.name || path.basename(argv.file), type = argv['content-type'] ?? contentTypeOf(name);
   if (!/^[\w.+-]+\/[\w.+-]+(;[ -~]*)?$/.test(type)) throw errUsage('--content-type must look like text/csv.');
-  return { name, type, content: await fs.readFile(argv.file) };
+  return { name, type, asked: argv['content-type'] !== undefined, content: await fs.readFile(argv.file) };
 }
 
 // An image field's file is left out: replacing it would leave the field empty.
@@ -89,9 +89,14 @@ async function storeFile(app, parent, file) {
     }
   } catch (error) { cause = error; problem = `it could not be checked: ${error.message}`; }
   if (problem) throw new AppError('attachment_unverified', `"${file.name}" was uploaded as attachment ${id}, but ${problem}.`, `Remove the upload before trying again: jsn attachments delete ${id}`, 0, cause);
+  const content_type = raw(stored.content_type) || file.type;
   return { sys_id: id, file_name: raw(stored.file_name) || file.name, table: parent.table, recordsys_id: parent.id,
-    content_type: raw(stored.content_type) || file.type, size_bytes: file.content.length, verified };
+    content_type, ...(file.asked && bareType(content_type) !== bareType(file.type) ? { content_type_sent: file.type } : {}), size_bytes: file.content.length, verified };
 }
+
+// Some instances store the type they work out from the file and ignore the one sent.
+const bareType = type => type.split(';')[0].trim().toLowerCase();
+const typeNote = stored => stored.content_type_sent ? `. The instance stored it as ${stored.content_type}, not ${bareType(stored.content_type_sent)}` : '';
 
 // Deleted means the instance no longer returns it, not that the request was accepted.
 async function removeFile(app, id) {
@@ -112,7 +117,7 @@ function uniqueName(name, used) {
 
 const uploadOptions = y => y
   .option('name', { type: 'string', describe: 'Attachment filename (default: local basename)' })
-  .option('content-type', { type: 'string', describe: 'Type to store, for example text/csv (default: from the filename)' });
+  .option('content-type', { type: 'string', describe: 'Type to send, for example text/csv (default: from the filename); the instance may store its own' });
 
 export const attachmentsCmd = wrap => ({
   ...deferredFamilyDefinition('attachments'),
@@ -214,7 +219,7 @@ export const attachmentsCmd = wrap => ({
         const already = same.length ? `The record already has ${same.length} file${same.length > 1 ? 's' : ''} named "${file.name}"` : '';
         await confirmAction(app, argv, `${already ? `${already}; "attachments replace" swaps one instead of adding another. ` : ''}Upload "${argv.file}" as an attachment on ${parent.table} ${parent.label}?`, { destructive: false });
         const stored = await storeFile(app, parent, file);
-        app.ok({ ...stored, ...(same.length ? { same_name: same } : {}) }, { summary: `Attached ${stored.file_name}${already ? `. ${already} before this upload` : ''}` });
+        app.ok({ ...stored, ...(same.length ? { same_name: same } : {}) }, { summary: `Attached ${stored.file_name}${already ? `. ${already} before this upload` : ''}${typeNote(stored)}` });
       }),
     })
     .command({
@@ -236,12 +241,12 @@ export const attachmentsCmd = wrap => ({
         const original = raw(same[0].sys_id);
         await confirmDelete(app, argv, `Replace "${file.name}" on ${where} with ${quoteShellArg(argv.file)}? This deletes attachment ${details(same[0])}. Links to it stop working`);
         let stored;
-        try { stored = await storeFile(app, parent, file); } catch (error) { error.message += ` The original ${original} was not removed.`; throw error; }
+        try { stored = await storeFile(app, parent, file); } catch (error) { error.message = `${error.message.replace(/\.$/, '')}. The original ${original} was not removed.`; throw error; }
         // Were the upload ever to reuse the original's id, deleting it would lose the only copy.
         try { if (stored.sys_id !== original) await removeFile(app, original); } catch (error) {
           throw new AppError('attachment_not_removed', `"${file.name}" was uploaded and checked as attachment ${stored.sys_id}, but the original ${original} could not be confirmed deleted: ${error.message}`, `Both may be on the record. Check with: jsn attachments list --table ${parent.table} --sys-id ${parent.id}. Remove the original with: jsn attachments delete ${original}`, 0, error);
         }
-        app.ok({ ...stored, replaced: original }, { summary: `Replaced ${stored.file_name}` });
+        app.ok({ ...stored, replaced: original }, { summary: `Replaced ${stored.file_name}${typeNote(stored)}` });
       }),
     })
     .command({

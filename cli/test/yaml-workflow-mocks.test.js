@@ -480,7 +480,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
       const row = {
         sys_id, table_name: broken === 'other table' ? 'task' : req.searchParams.get('table_name'),
         table_sys_id: req.searchParams.get('table_sys_id'), file_name: req.searchParams.get('file_name'),
-        content_type: req.headers['content-type'], size_bytes: String(bytes.length),
+        content_type: broken === 'own type' ? 'text/plain' : req.headers['content-type'], size_bytes: String(bytes.length),
         ...(broken === 'no hash' ? {} : { hash: createHash('sha256').update(bytes).digest('hex') }),
         sys_created_by: 'fixture', sys_created_on: '2026-12-16 00:00:00',
       };
@@ -679,7 +679,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   broken = 'truncate';
   const [damaged, damagedWrites] = await sent(['replace', binary, ...on]);
   assert.deepEqual([damaged.exit, damaged.envelope.code, damagedWrites], [1, 'attachment_unverified', ['POST /api/now/attachment/file']]);
-  assert.match(damaged.envelope.error, new RegExp(`original ${original} was not removed`));
+  assert.match(damaged.envelope.error, new RegExp(`\\. The original ${original} was not removed`));
   assert.ok(kept().includes(original));
   broken = 'other table';
   const [misplaced] = await sent(['upload', binary, ...on, '--name', 'misplaced.bin']);
@@ -687,8 +687,14 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   broken = 'truncate';
   const [plain] = await sent(['upload', binary, ...on, '--name', 'damaged.bin']);
   assert.deepEqual([plain.exit, plain.envelope.code], [1, 'attachment_unverified']);
+  // Some instances store the type they work out, so a type that was asked for and not kept is said.
+  broken = 'own type';
+  const [typed] = await sent(['upload', binary, ...on, '--name', 'typed.txt', '--content-type', 'text/csv; charset=UTF-8']);
+  assert.deepEqual([typed.exit, typed.envelope.data.content_type, typed.envelope.data.content_type_sent], [0, 'text/plain', 'text/csv; charset=UTF-8']);
+  const [untyped] = await sent(['upload', binary, ...on, '--name', 'untyped.csv']);
+  assert.deepEqual([untyped.envelope.data.content_type, untyped.envelope.data.content_type_sent], ['text/plain', undefined]);
   broken = null;
-  for (const id of kept().slice(-3)) assert.equal((await attachments('delete', id)).exit, 0);
+  for (const id of kept().slice(-5)) assert.equal((await attachments('delete', id)).exit, 0);
   broken = 'delete';
   const [leftover] = await sent(['replace', binary, ...on]);
   assert.deepEqual([leftover.exit, leftover.envelope.code], [1, 'attachment_not_removed']);
