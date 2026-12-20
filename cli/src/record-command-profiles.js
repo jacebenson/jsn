@@ -72,7 +72,7 @@ export default {
     identifierField: 'title', options: { singular: 'workspace list', scopeValidation: true, readOnly: true } },
   uxapplicability: { table: 'sys_ux_applicability_m2m_list', aliases: ['uxapp'], columns: ['list', 'applicability', 'active', 'order', 'sys_scope'],
     identifierField: 'sys_id', options: { singular: 'workspace applicability', scopeValidation: true, readOnly: true } },
-  cataloguipolicies: { table: 'catalog_ui_policy', aliases: ['cataloguipolicy', 'cup'], columns: ['short_description', 'catalog_item', 'variable_set', 'active', 'sys_scope'],
+  cataloguipolicies: { table: 'catalog_ui_policy', aliases: ['cataloguipolicy', 'cup'], columns: ['short_description', 'catalog_item', 'variable_set', 'applies_catalog', 'applies_req_item', 'applies_sc_task', 'active', 'sys_scope'],
     identifierField: 'short_description', options: { singular: 'catalog UI policy', scopeValidation: true },
     relationships: { essential: [{ name: 'actions', table: 'catalog_ui_policy_action', foreignKey: 'ui_policy', limit: 100, orderBy: 'order',
       columns: ['variable', 'catalog_variable', 'visible', 'mandatory', 'disabled', 'cleared', 'value_action'] }] } },
