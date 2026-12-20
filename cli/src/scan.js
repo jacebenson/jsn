@@ -32,7 +32,7 @@ export async function scanList(sdk, table, { limit = 50, offset = 0, fields, que
 }
 
 export async function resolveScanRecord(sdk, table, identifier, matchField = 'name', { partial } = {}) {
-  const record = await getRecord(sdk, { table, identifier, matchField, displayValues: 'raw', resource: table, partial });
+  const record = await getRecord(sdk, { table, identifier, matchField, displayValue: 'false', resource: table, partial });
   if (table !== 'scan_check') return record;
   const subtype = String(raw(record.sys_class_name) || '');
   if (!Object.values(CHECK_TABLES).includes(subtype)) return record;

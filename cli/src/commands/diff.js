@@ -2,6 +2,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage, errUsageHint } from '../errors.js';
 import { resolveSession } from '../session.js';
 import { resolveRecord } from '../resolve-record.js';
+import { maskPasswords } from '../password-mask.js';
 
 const DEFAULT_IGNORED_FIELDS = [
   'sys_created_by',
@@ -154,6 +155,11 @@ export function diffCmd(wrap) {
         if (sideA.status === 'found' && sideB.status === 'found') {
           differences = compareRecords(sideA.record, sideB.record, ignored);
           status = differences.length ? 'different' : 'equal';
+          // Compared first, so a password that differs is still a difference; only its values are hidden.
+          await Promise.all([[targetA, sideA.record, 'a'], [targetB, sideB.record, 'b']].map(async ([target, record, side]) => {
+            await maskPasswords(sdkForProfile(app, target), table, [record]);
+            for (const difference of differences) if (Object.hasOwn(difference, side)) difference[side] = record[difference.field];
+          }));
         } else if (sideA.status === 'missing' && sideB.status === 'missing') {
           status = 'both_missing';
         } else if (sideA.status === 'missing' || sideB.status === 'missing') {

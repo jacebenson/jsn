@@ -46,7 +46,7 @@ function appFor(table, fields, { dictionary = true } = {}) {
 
 const SLA_FIELDS = { name: 'string', start_condition: 'conditions', stop_condition: 'conditions' };
 
-test('records update and create refuse a condition\'s display text and write nothing', async () => {
+test('records update and create and the generic factory refuse a condition\'s display text and write nothing', async () => {
   const commands = captureCommands(recordsCmd(fn => fn));
   for (const [command, argv] of [['update', { table: 'contract_sla', 'sys-id': SLA }], ['create', { table: 'contract_sla' }]]) {
     const run = appFor('contract_sla', SLA_FIELDS);
@@ -66,6 +66,10 @@ test('records update and create refuse a condition\'s display text and write not
   const dotted = appFor('contract_sla', SLA_FIELDS);
   await assert.rejects(findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: ['start_condition=Caller.Department = Finance'] }, dotted.app), /start_condition/);
   assert.equal(dotted.writes.length, 0, 'a dot-walked label is display text too');
+
+  const generic = appFor('sys_ui_policy', { short_description: 'string', conditions: 'conditions' });
+  await assert.rejects(findHandler(captureCommands(buildProfileCommand('uipolicies', fn => fn)), 'update')({ identifier: SLA, field: ['conditions=Category = Network .or. Priority = 1 - Critical'] }, generic.app), /conditions/);
+  assert.equal(generic.writes.length, 0);
 });
 
 test('an encoded query, a non-condition field and an unreadable dictionary are written as before', async () => {
@@ -86,11 +90,4 @@ test('an encoded query, a non-condition field and an unreadable dictionary are w
   const denied = appFor('contract_sla', SLA_FIELDS, { dictionary: false });
   await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`start_condition=${SHOWN}`] }, denied.app);
   assert.deepEqual(denied.writes, [{ start_condition: SHOWN }], 'no dictionary, no opinion');
-});
-
-test('the generic factory refuses a condition\'s display text before its write', async () => {
-  const commands = captureCommands(buildProfileCommand('uipolicies', fn => fn));
-  const run = appFor('sys_ui_policy', { short_description: 'string', conditions: 'conditions' });
-  await assert.rejects(findHandler(commands, 'update')({ identifier: SLA, field: ['conditions=Category = Network .or. Priority = 1 - Critical'] }, run.app), /conditions/);
-  assert.equal(run.writes.length, 0);
 });
