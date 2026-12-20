@@ -611,10 +611,10 @@ updated, its earlier runs still in the event log, what the email log says handle
 it, and what would take it this time. With `--yes` it runs the script of the
 instance's own **Reprocess Email** action, in a session with the admin role, and
 confirms the `email.read` event that queues. ServiceNow works through the queue
-in its own time, so check the result by previewing again. The inbound flows and actions run again, which can create a
-second record, add the same reply again and send mail. Mail that was not
-received, and an email already waiting in the queue, are refused. A read-only
-profile can preview with `--dry-run`.
+in its own time, so check the result by previewing again. The inbound flows and
+actions run again, which can create a second record, add the same reply again and
+send mail. Mail that was not received, and an email already waiting in the queue,
+are refused. A read-only profile can preview with `--dry-run`.
 
 ## Outbound email notifications
 
