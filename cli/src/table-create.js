@@ -167,7 +167,9 @@ export async function writeTableCreate(sdk, plan, context) {
     try { stored = await sdk.get(record.table, record.sys_id); } catch (failure) { stored = null; record.read_error = failure.message || String(failure); }
     if (!stored) { mismatches.push({ table: record.table, sys_id: record.sys_id, field: null, sent: null, stored: null }); continue; }
     for (const [field, sent] of Object.entries(expected)) {
-      if (String(raw(stored[field])) !== String(sent)) mismatches.push({ table: record.table, sys_id: record.sys_id, field, sent: String(sent), stored: String(raw(stored[field])) });
+      // A label that is the table's name in lower case is kept capitalised on the table row; sys_documentation, the label people see, has it as sent.
+      const compared = value => record.table === 'sys_db_object' && field === 'label' ? String(value).toLowerCase() : String(value);
+      if (compared(raw(stored[field])) !== compared(sent)) mismatches.push({ table: record.table, sys_id: record.sys_id, field, sent: String(sent), stored: String(raw(stored[field])) });
     }
   }
   let access = [];

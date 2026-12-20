@@ -5,6 +5,7 @@
 // evidence and existing sys_flow_context executions for that record.
 
 import { getStringField } from './helpers.js';
+import { secondsFromMillis } from './flow-context.js';
 import { errUsage } from './errors.js';
 import { resolveRecord, unwrapSysId } from './resolve-record.js';
 import { flowStatus, readFlowTrigger } from './flow-publish.js';
@@ -151,6 +152,7 @@ export async function flowWhy(sdk, { flowIdentifier, recordTable, recordIdentifi
         // Raw: sys_created_on in UTC, run_time in milliseconds with no thousands separator.
         created_on: rawValue(row.sys_created_on) || undefined,
         run_time: rawValue(row.run_time) || undefined,
+        run_time_seconds: secondsFromMillis(rawValue(row.run_time)) ?? undefined,
         error: getStringField(row, 'error_message') || undefined,
       })),
     },
