@@ -482,13 +482,21 @@ architecture invariant, alongside parser and eager-policy behavior checks.
 
 ## Attachment transfer
 
-`attachments` is the standalone owner of file listing, download and upload.
+`attachments` is the standalone owner of file listing, download, upload,
+replacement and deletion.
 `download`/`get` identifies the attachment itself, without requiring its parent;
 `upload`/`add` identifies the destination table and parent record and declares a
 mutation capability. The former `records attachments` subtree is removed.
 `records get --attachments` remains an optional record-view enrichment. Download
 metadata cannot choose directories or device filenames, and existing local
 files require explicit `--overwrite`. Results use the normal output envelope.
+
+An upload succeeds only when the stored file matches the local one: by the
+SHA-256 the Attachment API reports, or by downloading it when that is absent or
+differs. `replace` deletes the original after that check and never before, and
+counts as a delete for `operations.delete`. A record's own class is
+the attachment table, not the parent table it was named through. Files of image fields are stored under `ZZ_YY<table>`; they are listed
+and downloaded with the record, and never replaced.
 
 ## Command discovery
 
