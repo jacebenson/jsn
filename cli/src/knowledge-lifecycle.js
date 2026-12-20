@@ -129,6 +129,8 @@ function parse(output, verb, article, { act, replacement }) {
   return out;
 }
 
+const STATE = { review: 'in review', scheduled_publish: 'scheduled to publish', pending_retirement: 'pending retirement' };
+const stateOf = state => STATE[state] || state;
 const list = states => states.map(s => s.replace('_', ' ')).join(' or ');
 // The platform's checks return only true or false, so the reason is the first precondition the facts show failing.
 function refusal(verb, article, out, replacement) {
@@ -193,7 +195,7 @@ const RESULT = {
 export function formatLifecycle(data) {
   const a = data.article, lines = [];
   if (data.dry_run) {
-    lines.push(`Preview: ${data.user} may ${data.action} ${label(a)} (${a.state.replace('_', ' ')}) in ${a.kb.title}. Nothing was changed.`);
+    lines.push(`Preview: ${data.user} may ${data.action === 'checkout' ? 'check out' : data.action} ${label(a)} (${a.state.replace('_', ' ')}) in ${a.kb.title}. Nothing was changed.`);
     if (data.process) lines.push(`It would run ${proc(data.process)}.`);
     if (data.action === 'recall') lines.push(data.waiting ? `It would cancel ${data.waiting.type} ${data.waiting.name} and ${data.approvals} requested approval(s).` : `No running publish flow or workflow was found; ${data.approvals} requested approval(s).`);
     if (data.replacement) lines.push(`${data.replacement.number} would be named as its replacement.`);
@@ -203,10 +205,10 @@ export function formatLifecycle(data) {
   }
   const now = data.new_version || data.after;
   const head = data.status === 'failed' ? `${data.action} failed on ${label(a)}: ${data.error}`
-    : data.status === 'unchanged' ? `${data.action} did not change ${label(a)}: it is still ${(data.after?.state || a.state).replace('_', ' ')}`
+    : data.status === 'unchanged' ? `${data.action} did not change ${label(a)}: it is still ${stateOf(data.after?.state || a.state)}`
       : `${a.number} ${RESULT[data.status]}`;
   lines.push(head + '.');
-  if (now) lines.push(`Now: ${now.number} version ${now.version || '?'} [${now.sys_id}] is ${now.state.replace('_', ' ')}${data.new_version ? `; ${a.number} version ${a.version || '?'} stays ${a.state}` : ''}.`);
+  if (now) lines.push(`Now: ${now.number} version ${now.version || '?'} [${now.sys_id}] is ${stateOf(now.state)}${data.new_version ? `; ${a.number} version ${a.version || '?'} stays ${a.state}` : ''}${data.replacement ? `, replaced by ${data.replacement.number}` : ''}.`);
   if (data.process) lines.push(`Ran ${proc(data.process)} as ${data.user}.`);
   if (data.execution) lines.push(`The script ran with a rollback context; jsn eval rollback ${data.execution} previews undoing it.`);
   return lines.join('\n');

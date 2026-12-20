@@ -48,7 +48,7 @@ export const knowledgeLifecycleCommand = (verb, wrap) => ({ command: `${verb} <a
     const name = `${data.article.number}${data.article.version ? ` v${data.article.version}` : ''}`;
     if (data.dry_run) data.rerun = buildRerunCommand(argv, { rerun: ['knowledge', verb, data.article.sys_id, ...(data.replacement ? ['--replacement', data.replacement.sys_id] : []), '--yes'] });
     Object.defineProperty(data, '_formatted', { value: formatLifecycle(data), enumerable: false });
-    if (data.dry_run) return app.ok(data, { summary: `Preview: ${data.user} may ${verb} ${name}; nothing written`, breadcrumbs: [{ action: verb, cmd: data.rerun, description: `${verb} this article` }] });
+    if (data.dry_run) return app.ok(data, { summary: `Preview: ${data.user} may ${verb === 'checkout' ? 'check out' : verb} ${name}; nothing written`, breadcrumbs: [{ action: verb, cmd: data.rerun, description: `${verb} this article` }] });
     app.ok(data, { summary: data.ok ? `${verb}: ${name} is now ${(data.new_version || data.after).state}` : `${verb} did not change ${name}` });
     if (!data.ok) process.exitCode = 1;
   }) });
