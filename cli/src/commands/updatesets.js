@@ -12,7 +12,8 @@ import { getCurrentApplication, getCurrentUpdateSet, readEffectiveUpdateSet, req
 import { errAPI, errUsage, errUsageHint, errConfirmationRequired } from '../errors.js';
 import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
-import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS } from '../update-set-apply.js';
+import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS, problemLines } from '../update-set-apply.js';
+import { planProblemDecision, readDecision, recordProblemDecision } from '../update-set-resolve.js';
 import { currentSelectionCommand } from '../current-selection.js';
 import { commandWith } from '../mutation-context.js';
 import { recallPreviousSet, rememberPreviousSet } from '../previous-update-set.js';
@@ -955,7 +956,7 @@ export function updateSetsCmd(wrap) {
     ...deferredFamilyDefinition('updatesets'),
     builder: (yargs) => {
       return yargs
-        .epilogue(`${DATA_RECORDS_NOTE}\n\nA noninteractive import, retrieve, preview or commit needs --yes once your user approves the target; a terminal asks instead. Without --expect-count and --yes, move only previews.`)
+        .epilogue(`${DATA_RECORDS_NOTE}\n\nA noninteractive import, retrieve, preview or commit needs --yes once your user approves the target; a terminal asks instead. Without --expect-count and --yes, move only previews; resolve previews until --yes or --force.`)
         .command({
           command: 'diff',
           describe: 'Read-only captured-set comparison: jsn updatesets diff --source dev --target test [--from 2w|2026-10-01]. Not deployment readiness; bounded count-verified reads (20 x 200 rows/query).',
@@ -1153,12 +1154,22 @@ export function updateSetsCmd(wrap) {
             }
             const question = `Preview retrieved update set "${getStringField(target, 'name')}" (state: ${state}) on ${app.getEffectiveInstance()}? Preview does not commit changes.`;
             if (!await confirmUpdateSetMutation(argv, app, question, ['updatesets', 'preview', sysID, '--yes'])) return;
-            const progress = await app.sdk.previewUpdateSet(sysID, { timeoutMs: timeoutFrom(argv) });
+            // The tracker ends Failed when the preview finds problems, as when it does not run. Each preview makes its problem rows anew,
+            // so a row that was not there before, on a set now previewed, is what says it ran.
+            const earlier = new Set(state === 'previewed' ? (await app.sdk.listUpdateSetPreviewProblems(sysID)).problems.map(problem => problem.sys_id) : []);
+            let failure;
+            const progress = await app.sdk.previewUpdateSet(sysID, { timeoutMs: timeoutFrom(argv) }).catch(error => {
+              if (!error.progress) throw error;
+              failure = error;
+              return error.progress;
+            });
             const verified = await fetchRetrievedUpdateSet(app, sysID);
             if (!verified || remoteState(verified) !== 'previewed') {
+              if (failure) throw failure;
               throw errAPI(200, `Preview reported "${progress.label}" but the retrieved update set is in state "${verified ? remoteState(verified) || 'unknown' : 'unreadable'}".\nInspect it in ServiceNow before committing; jsn will not commit a set the platform has not previewed.`);
             }
             const { problems, count, unresolved, truncated } = await app.sdk.listUpdateSetPreviewProblems(sysID);
+            if (failure && !problems.some(problem => !earlier.has(problem.sys_id))) throw failure;
             app.ok({
               update_set: getStringField(target, 'name'),
               sys_id: sysID,
@@ -1169,9 +1180,10 @@ export function updateSetsCmd(wrap) {
               truncated,
               problems_detail: problems,
             }, {
-              summary: `Previewed retrieved update set "${getStringField(target, 'name')}": ${unresolved.length} unresolved problem(s) of ${count}`,
+              summary: `Previewed retrieved update set "${getStringField(target, 'name')}": ${unresolved.length} unresolved problem(s) of ${count}${unresolved.length ? `\n${problemLines(unresolved)}` : ''}`,
               breadcrumbs: unresolved.length
-                ? [{ action: 'problems', cmd: `jsn updatesets problems ${quoteShellArg(sysID)}`, description: 'Review the problems a human must resolve' }]
+                ? [{ action: 'problems', cmd: `jsn updatesets problems ${quoteShellArg(sysID)}`, description: 'Review the problems a human must resolve' },
+                  { action: 'resolve', cmd: `jsn updatesets resolve ${quoteShellArg(sysID)} <problem> --skip`, description: 'Show what skipping one would do (--accept takes the update); writes only with --yes' }]
                 : [{ action: 'commit', cmd: `jsn updatesets commit ${quoteShellArg(sysID)} --yes`, description: 'Commit after reviewing the preview' }],
             });
           }),
@@ -1198,8 +1210,57 @@ export function updateSetsCmd(wrap) {
               truncated,
               problems: shown,
             }, {
-              summary: `${unresolved.length} unresolved preview problem(s) for "${getStringField(target, 'name')}" (${count} total)`,
+              summary: `${unresolved.length} unresolved preview problem(s) for "${getStringField(target, 'name')}" (${count} total)${shown.length ? `\n${problemLines(shown)}` : ''}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn records get sys_remote_update_set ${quoteShellArg(sysID)}`, description: 'Open the retrieved update set record' }],
+            });
+          }),
+        })
+        .command({
+          command: 'resolve <name> [problem]',
+          describe: 'Record your user\'s decision on one preview problem (previews until --yes); without a problem, list them',
+          builder: y => y
+            .usage('Usage: jsn updatesets resolve <name> [<problem> (--skip | --accept) [--yes]] [options]')
+            .positional('name', { type: 'string', describe: 'Retrieved update set name or sys_id' })
+            .positional('problem', { type: 'string', describe: 'Preview problem sys_id; omit to list the unresolved ones' })
+            .option('skip', { type: 'boolean', describe: 'Leave the update out of the commit, keeping what this instance has' })
+            .option('accept', { type: 'boolean', describe: 'Commit the update set\'s version despite the problem' })
+            .option('yes', { type: 'boolean', describe: 'Record the decision your user made; without it nothing changes' })
+            .option('force', { type: 'boolean', describe: 'Same as --yes' }),
+          handler: wrap(async (argv, app) => {
+            const decision = readDecision(argv);
+            app.requireInstance();
+            const target = await resolveRetrievedUpdateSet(app, argv.name);
+            const sysID = getStringField(target, 'sys_id'), setName = getStringField(target, 'name'), state = remoteState(target);
+            const cmd = (problem, choice) => `jsn updatesets resolve ${quoteShellArg(sysID)} ${problem} --${choice}`;
+            if (!decision) {
+              const { problems, count, unresolved, truncated } = await app.sdk.listUpdateSetPreviewProblems(sysID);
+              app.ok({ update_set: setName, sys_id: sysID, state, count, unresolved: unresolved.length, truncated, problems: unresolved }, {
+                summary: `${unresolved.length} unresolved preview problem(s) for "${setName}" (${truncated ? 'only the first ' : ''}${problems.length}${truncated ? ' were read' : ' total'})${unresolved.length ? `\n${problemLines(unresolved)}` : ''}`,
+                breadcrumbs: unresolved.length ? ['skip', 'accept'].map(choice => ({ action: choice, cmd: cmd(unresolved[0].sys_id, choice), description: 'Show what it would do; add --yes once your user decides' })) : [],
+              });
+              return;
+            }
+            if (state !== 'previewed') throw errUsage(`Cannot resolve a problem of a retrieved update set in state "${state}"; expected previewed. Nothing was changed.`);
+            const problemID = argv.problem.toLowerCase(), { action, decided, ...plan } = await planProblemDecision(app.sdk, sysID, problemID, decision);
+            const data = { update_set: setName, sys_id: sysID, ...plan };
+            if (decided) {
+              app.ok({ ...data, changed: false }, { summary: `Problem ${problemID} already reads "${plan.problem.status}". Nothing was changed.` });
+              return;
+            }
+            const same = plan.same_update.length ? `\nOther problems on the same update, which this decision also affects:\n${problemLines(plan.same_update)}` : '';
+            if (!argv.yes && !argv.force) {
+              const rerun = `${cmd(problemID, decision)} --yes`;
+              app.ok({ ...data, dry_run: true, changed: false, ui_action: action.name, rerun }, {
+                summary: `${problemLines([plan.problem])}\n${action.name}: ${plan.effect}${same}\nNothing was changed. This is your user's decision; once they make it: ${rerun}`,
+                breadcrumbs: [{ action: 'confirm', cmd: rerun, description: 'Record the decision after your user makes it' }],
+              });
+              return;
+            }
+            const { remaining, ...recorded } = await recordProblemDecision(app.sdk, sysID, { ...plan, action });
+            app.ok({ ...data, same_update: undefined, changed: true, ui_action: action.name, ...recorded, unresolved: remaining.length }, {
+              summary: `Recorded ${decision} for problem ${problemID} of "${setName}" (status: ${recorded.status}). ${plan.effect} ${remaining.length} unresolved problem(s) left${recorded.truncated ? ', of those jsn could read' : ''}.`,
+              breadcrumbs: [remaining.length || recorded.truncated ? { action: 'next', cmd: `jsn updatesets resolve ${quoteShellArg(sysID)}`, description: 'List the problems still to decide' }
+                : { action: 'commit', cmd: `jsn updatesets commit ${quoteShellArg(sysID)} --yes`, description: 'Commit once your user approves' }],
             });
           }),
         })
@@ -1747,6 +1808,7 @@ export function updateSetsCmd(wrap) {
         console.log('  retrieve <set> Load a completed set from a configured remote instance (--source; --yes confirms)');
         console.log('  preview <set>  Platform preview of a loaded retrieved set; reports problems (--yes confirms)');
         console.log('  problems <set> List preview problems (read-only; never resolves them)');
+        console.log('  resolve <set> [problem] Skip or accept one preview problem (--skip or --accept; previews until --yes)');
         console.log('  commit <set>   Commit a previewed retrieved set after problems are resolved (--yes confirms)');
         console.log('  commit --ordered <set> <set>...  Commit several sets in the given order');
         console.log('  reopen <name>  Explicitly return a closed set to in progress');

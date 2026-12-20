@@ -648,11 +648,17 @@ platform validation and are not a public contract. A missing plugin (404) or rol
 (403) is reported as "nothing was started" instead of degrading silently.
 
 Preview problems live in `sys_update_preview_problem` keyed by `remote_update_set`.
-`updatesets problems` reports them read-only; jsn never accepts, skips, or ignores
-one, and commit refuses while any remains unresolved. Resolving a problem is a
-human decision made in ServiceNow. Both operations verify the retrieved set's
-state afterwards (`previewed`, `committed`) and report an unverified outcome as an
-error rather than assuming the platform applied it. Neither operation selects an
+`updatesets problems` reports them read-only, and commit refuses while any remains
+unresolved. Resolving a problem is a human decision, made in ServiceNow or passed
+to `updatesets resolve`, which takes one problem sys_id and one explicit `--skip` or
+`--accept`, previews until `--yes` or `--force`, and has no form for several problems
+or for a default choice. It runs the script of the problem's own "Skip remote update"
+or "Accept remote update" UI action, read from the instance, and only when the problem
+offers that action and its condition passes; the Table API does not keep a written
+status. Success is read back from the problem and from the update's
+`sys_update_preview_xml.proposed_action`. Preview and commit verify the retrieved
+set's state afterwards (`previewed`, `committed`) and report an unverified outcome
+as an error rather than assuming the platform applied it. Neither operation selects an
 update set or changes scope. The proposed import modifiers `--name`, `--local`, and
 `--state` are refused with the supported alternative: a retrieved set keeps the
 identity in its XML envelope, import never converts it to a local set, and state
