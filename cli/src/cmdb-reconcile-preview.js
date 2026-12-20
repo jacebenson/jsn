@@ -57,12 +57,34 @@ async function readChains(sdk, classes) {
   return chains;
 }
 
+const RULE_FIELDS = ['sys_id', 'applies_to', 'attributes', 'discovery_source', 'priority', 'condition'];
+const SOURCE_FIELDS = ['record', 'attribute', 'discovery_source', 'updated_on'];
+const SOURCE_KEY_FIELDS = ['record', 'attribute', 'discovery_source'];
+
+// The Table API leaves out a column the caller may not read. A row missing a field we asked for
+// cannot be read as if that field were empty; callers turn the thrown error into an unknown result.
+function requireFields(table, rows, fields) {
+  for (const row of rows) {
+    const missing = fields.filter(field => !Object.hasOwn(row, field));
+    if (missing.length) throw new Error(`${table} omitted ${missing.join(', ')}`);
+  }
+  return rows;
+}
+
 async function readRules(sdk, classes) {
-  const rows = await read(sdk, 'cmdb_reconciliation_definition', `active=true^applies_toIN${classes.join(',')}`, ['sys_id', 'applies_to', 'attributes', 'discovery_source', 'priority', 'condition'], MAX_RULES);
+  const rows = requireFields('cmdb_reconciliation_definition',
+    await read(sdk, 'cmdb_reconciliation_definition', `active=true^applies_toIN${classes.join(',')}`, RULE_FIELDS, MAX_RULES),
+    RULE_FIELDS);
   return rows.map(row => ({
     sys_id: raw(row.sys_id), class: raw(row.applies_to), source: raw(row.discovery_source), priority: raw(row.priority), condition: raw(row.condition) || null,
     attributes: raw(row.attributes).split(',').map(name => name.trim()).filter(Boolean),
   }));
+}
+
+async function readSources(sdk, ids, attributes) {
+  const rows = await read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}^attributeIN${attributes.join(',')}^ORDERBYDESCupdated_on`, SOURCE_FIELDS, MAX_SOURCES);
+  // updated_on only adds a time; record, attribute and discovery_source decide the state.
+  return requireFields('cmdb_datasource_last_update', rows, SOURCE_KEY_FIELDS);
 }
 
 // ServiceNow's precedence: rules that name the attribute beat rules for the whole class, then the nearest class wins. A filter
@@ -113,6 +135,10 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
     for (const target of group) {
       target.row = current.value?.find(row => raw(row.sys_id) === target.item.sys_id);
       if (!target.row) target.item.fields_not_compared = current.error ? `current values could not be read: ${current.error}` : `the record is not visible in ${table}; it may be in another class or hidden from this user`;
+      else if (!Object.hasOwn(target.row, 'sys_class_name')) {
+        target.item.fields_not_compared = `the record's class could not be read: ${table} omitted sys_class_name`;
+        target.row = null;
+      }
     }
   }
   const compared = targets.filter(target => target.row);
@@ -150,7 +176,7 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
   const ids = unique(compared.map(target => target.item.sys_id));
   // The table's class column holds the base table, not the CI's class, so rows are matched on the record alone.
   const sources = attributes.length
-    ? await attempt(() => read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}^attributeIN${attributes.join(',')}^ORDERBYDESCupdated_on`, ['record', 'attribute', 'discovery_source', 'updated_on'], MAX_SOURCES))
+    ? await attempt(() => readSources(sdk, ids, attributes))
     : { value: [] };
   if (sources.error) warnings.push(`Recorded sources could not be read, so this preview does not say who last wrote each field: ${sources.error}`);
   const unprotected = [];

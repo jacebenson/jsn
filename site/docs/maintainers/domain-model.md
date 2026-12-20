@@ -371,7 +371,10 @@ claiming an unreadable count is zero. Failed strict reads remain errors.
 `cmdb reconcile` without `--yes` posts to the engine's query endpoint, then compares
 the first 50 matched records field by field with bounded reads. A failed read is
 reported as unknown, never as "no rule" or "no recorded source", and does not fail
-the preview. Values are compared as stored text.
+the preview. A column ServiceNow omits because the user cannot read it is treated as
+unknown too, never as an empty value, so a rule without its columns is not read as
+whole-class or unfiltered and a source row without `discovery_source` is not "none
+recorded". Values are compared as stored text.
 
 `held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
 for the IdentificationEngine script API but not for REST. On the Brazil release the

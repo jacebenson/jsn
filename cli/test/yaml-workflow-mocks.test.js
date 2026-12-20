@@ -414,9 +414,25 @@ test('8-scoped-app-lifecycle scenario: BLOCKED prerequisite gate plus local init
 });
 
 test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-only IRE preview payload', async t => {
-  let mock, reply, deniedTable;
+  let mock, reply, deniedTable, omittedRuleColumn, omittedSourceColumn;
   const route = req => {
     if (deniedTable && req.pathname === `/api/now/table/${deniedTable}`) return failure(403, 'Denied by ACL');
+    if (omittedRuleColumn && req.method === 'GET' && req.pathname === '/api/now/table/cmdb_reconciliation_definition') {
+      const match = req.query.match(/applies_toIN([^^]+)/);
+      const classes = match ? match[1].split(',') : [];
+      const rows = mock.table('cmdb_reconciliation_definition')
+        .filter(row => row.active === 'true' && (!classes.length || classes.includes(row.applies_to)))
+        .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => name !== omittedRuleColumn)));
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
+    if (omittedSourceColumn && req.method === 'GET' && req.pathname === '/api/now/table/cmdb_datasource_last_update') {
+      const recordMatch = req.query.match(/recordIN([^^]+)/), attributeMatch = req.query.match(/attributeIN([^^]+)/);
+      const records = recordMatch ? recordMatch[1].split(',') : [], attributes = attributeMatch ? attributeMatch[1].split(',') : [];
+      const rows = mock.table('cmdb_datasource_last_update')
+        .filter(row => (!records.length || records.includes(String(row.record))) && (!attributes.length || attributes.includes(String(row.attribute))))
+        .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => name !== omittedSourceColumn)));
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
     if (reply && req.method === 'POST' && req.pathname.startsWith('/api/now/identifyreconcile')) return json({ result: { items: reply, relations: [] } });
     if (req.method === 'POST' && req.pathname === '/api/now/identifyreconcile/query') {
       const payload = req.json();
@@ -546,6 +562,71 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.deepEqual([field(hiddenParent.items[0], 'os').rules, field(hiddenParent.items[1], 'os').rules.length], [null, 3]);
   assert.match(hiddenParent.warnings.join('\n'), /rules are unknown for cmdb_ci_linux_server: the parent classes could not be read/);
   linux['super_class.name'] = parent;
+
+  // ServiceNow omits a column the user cannot read. That is unknown, never empty: a rule without
+  // attributes is not whole-class, a rule without a condition is not unfiltered, and a source row
+  // without discovery_source is not "none recorded". Explicit empty columns still count as empty.
+  const omitColumn = async (table, column, run) => {
+    const rows = mock.table(table).filter(row => Object.hasOwn(row, column));
+    const saved = rows.map(row => row[column]);
+    for (const row of rows) delete row[column];
+    try {
+      return await run();
+    } finally {
+      rows.forEach((row, i) => { row[column] = saved[i]; });
+    }
+  };
+  for (const column of ['sys_id', 'attributes', 'discovery_source', 'priority', 'condition']) {
+    const result = await omitColumn('cmdb_reconciliation_definition', column, () => mock.run(['cmdb', 'reconcile', fieldPath]));
+    assert.equal(result.exit, 0, result.stdout + result.stderr);
+    const entries = result.envelope.data.items.slice(0, 2).flatMap(item => item.fields);
+    assert.ok(entries.length > 0 && entries.every(entry => entry.rules === null && entry.unprotected === null), `omitted rule ${column} is unknown, not no rule or a matching rule`);
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Reconciliation rules could not be read') && warning.includes(`omitted ${column}`)));
+  }
+  // The query still matches applies_to on the server even when the response omits that column.
+  omittedRuleColumn = 'applies_to';
+  try {
+    const result = await mock.run(['cmdb', 'reconcile', fieldPath]);
+    assert.equal(result.exit, 0, result.stdout + result.stderr);
+    const entries = result.envelope.data.items.slice(0, 2).flatMap(item => item.fields);
+    assert.ok(entries.length > 0 && entries.every(entry => entry.rules === null && entry.unprotected === null), 'omitted rule applies_to is unknown, not no rule or a matching rule');
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Reconciliation rules could not be read') && warning.includes('omitted applies_to')));
+  } finally {
+    omittedRuleColumn = undefined;
+  }
+  // Omitting the condition on just the nearer class's unfiltered-style rule must not stop at it and hide the parent rule.
+  const nearest = mock.table('cmdb_reconciliation_definition').find(row => row.sys_id === 'a'.repeat(32));
+  const nearestCondition = nearest.condition;
+  delete nearest.condition;
+  try {
+    const result = await mock.run(['cmdb', 'reconcile', fieldPath]);
+    assert.ok(result.envelope.data.items.slice(0, 2).flatMap(item => item.fields).every(entry => entry.rules === null && entry.unprotected === null));
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Reconciliation rules could not be read') && warning.includes('omitted condition')));
+  } finally {
+    nearest.condition = nearestCondition;
+  }
+  for (const column of ['record', 'attribute', 'discovery_source']) {
+    omittedSourceColumn = column;
+    let result;
+    try {
+      result = await mock.run(['cmdb', 'reconcile', fieldPath]);
+    } finally {
+      omittedSourceColumn = undefined;
+    }
+    assert.equal(result.exit, 0, result.stdout + result.stderr);
+    const entries = result.envelope.data.items.slice(0, 2).flatMap(item => item.fields);
+    assert.ok(entries.length > 0 && entries.every(entry => entry.source.state === 'unknown' && entry.unprotected === null), `omitted source ${column} is unknown, not none recorded`);
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Recorded sources could not be read') && warning.includes(`omitted ${column}`)));
+  }
+  const omittedClass = await omitColumn('cmdb_ci_server', 'sys_class_name', () => mock.run(['cmdb', 'reconcile', fieldPath]));
+  assert.equal(omittedClass.exit, 0, omittedClass.stdout + omittedClass.stderr);
+  assert.deepEqual([omittedClass.envelope.data.items[0].fields, omittedClass.envelope.data.items[0].fields_not_compared],
+    [null, "the record's class could not be read: cmdb_ci_server omitted sys_class_name"]);
+  const restored = await mock.run(['cmdb', 'reconcile', fieldPath]);
+  assert.ok(field(restored.envelope.data.items[0], 'ip_address').rules.some(rule => rule.source === 'ServiceNow'), 'an explicit empty attributes column is still whole-class');
+  assert.ok(field(restored.envelope.data.items[0], 'os').rules.some(rule => rule.source === 'Manual Entry'), 'an explicit empty condition column is still unfiltered');
+  assert.equal(field(restored.envelope.data.items[0], 'ip_address').source.state, 'none_found');
+  assert.equal(mock.requestsTo('POST', '/api/now/identifyreconcile').filter(req => !req.pathname.endsWith('/query')).length, 0, 'omitted-column previews write nothing');
 
   reply = [{ ...reply[0], operation: 'UPDATE_WITH_UPGRADE' }];
   assert.match((await mock.run(['cmdb', 'reconcile', fieldPath, '--styled'])).stdout, /Fields not compared: this update would change the record's class/);
