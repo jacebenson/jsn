@@ -110,6 +110,35 @@ refuse a role containing itself, a link that is already there or not there, and
 exit nonzero unless the read-back agrees.
 
 ```sh
+jsn acls for incident.short_description
+jsn acls for incident.short_description --json
+```
+
+`acls for <table>.<field>` lists every record ACL that applies to one field, for
+read, write, create and delete: the table rules and the field rules, from the
+exact name through parent tables to the `*` wildcards and data type rules
+(`*.[string]`). Each shows where it comes from, its roles, security attribute,
+condition, script, Applies To, decision type and whether it is active.
+
+It marks which rules the platform uses. A user must pass the table rules and the
+field rules. Within each, the platform takes the nearest name that has Deny Unless
+rules, where every one must pass, and separately the nearest name that has Allow If
+rules, where any one is enough. Deny Unless rules on the field's data type must
+pass as well. When those fail it does not go on to a further name, so an Allow If
+rule on `incident.*` changes nothing while `incident.priority` has an active Allow
+If rule for every record. In JSON, `use` is `all_must_pass`, `any_is_enough`,
+`not_used`, `inactive`, or `unclear` when the rows do not settle it. When an operation has no active rule on the field itself, the output says so
+and names the rule used instead, so a create rule that differs from the write rule
+is in plain sight.
+
+Some ACLs and required roles are hidden from the Table API, even for an admin.
+The command compares the rows with the instance's own counts and says where any
+are missing.
+The list is the rules, not a verdict for a user: for the operations it takes,
+`access-analyzer check` gives one for a record, and `access-analyzer run --field`
+for the field on a profile that is not read-only.
+
+```sh
 jsn acls create -f name=x_acme_case.cost -f operation=write --role x_acme.manager --role x_acme.finance
 jsn acls add-role x_acme_case x_acme.reader --operation read          # preview
 jsn acls add-role x_acme_case x_acme.reader --operation read --yes
