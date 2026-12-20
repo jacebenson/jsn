@@ -33,21 +33,17 @@ function runReadOnly(args) {
   }
 }
 
-test('real CLI: raw REST GET on a read-only profile explains the raw-REST policy, not a mutation', () => {
-  const result = runReadOnly(['rest', '/api/now/table/incident?sysparm_limit=1']);
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  const envelope = JSON.parse(result.stdout);
-  assert.equal(envelope.ok, false);
-  assert.equal(envelope.code, 'read_only');
-  assert.equal(envelope.error, 'Profile "ro" is read-only. Raw REST is blocked on read-only profiles for every method, including GET; use `jsn records list` / `get` instead.');
-  assert.doesNotMatch(envelope.error, /Mutations are blocked/);
-});
-
-test('real CLI: raw REST POST on a read-only profile still reports the mutation refusal', () => {
-  const result = runReadOnly(['rest', '/api/now/table/incident', '--method', 'POST', '--data', '{}']);
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  const envelope = JSON.parse(result.stdout);
-  assert.equal(envelope.ok, false);
-  assert.equal(envelope.code, 'read_only');
-  assert.equal(envelope.error, 'Profile "ro" is read-only. Mutations are blocked.');
+test('real CLI: read-only profile explains raw REST GET policy and mutation refusals', () => {
+  for (const [label, args, expected] of [
+    ['raw REST GET', ['rest', '/api/now/table/incident?sysparm_limit=1'], 'Profile "ro" is read-only. Raw REST is blocked on read-only profiles for every method, including GET; use `jsn records list` / `get` instead.'],
+    ['raw REST POST', ['rest', '/api/now/table/incident', '--method', 'POST', '--data', '{}'], 'Profile "ro" is read-only. Mutations are blocked.'],
+  ]) {
+    const result = runReadOnly(args);
+    assert.equal(result.status, 1, `${label}: ${result.stdout}${result.stderr}`);
+    const envelope = JSON.parse(result.stdout);
+    assert.equal(envelope.ok, false, label);
+    assert.equal(envelope.code, 'read_only', label);
+    assert.equal(envelope.error, expected, label);
+    if (label === 'raw REST GET') assert.doesNotMatch(envelope.error, /Mutations are blocked/);
+  }
 });

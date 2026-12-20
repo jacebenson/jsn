@@ -34,8 +34,9 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 3. Choose or create the application scope and update set.
 4. Pass `--expect-scope <scope>` and `--expect-update-set <set>` on customization writes (or set `write_context` in `.servicenow/config.json`). When another scope or update set is selected, the write selects the named pair first and leaves it selected, so no `scopes set` or `updatesets set` is needed. Never derive intended values from current preferences; inspect context with `jsn auth status --context`.
 5. For Fluent source: build with `now-sdk build`, convert with `jsn app convert`, build the artifact with `jsn app build`, then promote it with `jsn updatesets import`, `preview`, and `commit`. Worked example: https://jsn.jace.pro/docs/sdk-development/
-6. Read the change back from the instance and verify the record's intended scope and the update set that captured it. Report where it landed.
-7. Complete an update set only when the human explicitly asks; completing returns selection to Default. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
+6. AIUX frontends: build with Vite (or your own bundler) outside jsn, then deploy the built `dist/` artifact with `jsn aiux deploy ./dist --target spwidget --dry-run` (or `--target uipage`). JSN has no bundler dependency; it inlines local CSS/JS and refuses unsupported/remote/escaping assets, ambiguous targets, and unverified scope before writing.
+7. Read the change back from the instance and verify the record's intended scope and the update set that captured it. Report where it landed.
+8. Complete an update set only when the human explicitly asks; completing returns selection to Default. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
 
 ## Encoded queries
 

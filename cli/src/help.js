@@ -133,6 +133,7 @@ const UX_COMMANDS = [
   { divider: '── Service Portal ──' },
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
+  { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
 
   { divider: '── Next Experience (Workspaces) ──' },
   { name: 'uxscripts', alias: 'ux', desc: 'UX source scripts' },

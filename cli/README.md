@@ -835,6 +835,34 @@ difference exits nonzero and names the widget. `--dry-run` does the reads and ch
 nothing; like the write, it needs a writable profile and a capture context. Updating and deleting
 widgets stay with `jsn records`.
 
+## Deploy a built AIUX frontend
+
+Build the frontend with your own toolchain (Vite, esbuild, etc.) and deploy the
+built artifact with jsn. JSN core has no bundler dependency; `vite`/`vite dev` is
+not called by jsn.
+
+```sh
+npx vite build                         # writes dist/index.html + local CSS/JS assets
+jsn aiux deploy ./dist --dry-run       # check artifact resolution and plan only
+jsn aiux deploy ./dist --target spwidget \
+  --expect-scope x_acme --expect-update-set "AIUX" --json
+```
+
+`--target uipage` (default) writes a `sys_ui_page`; `--target spwidget` writes a
+`sp_widget` plus its page/container/row/column/instance graph; `--target aiux`
+refuses with native-SDK guidance. `--name`, `--description`, `--public` and the
+usual global `--profile`, `--json`, `--get` and `--out` options apply. The
+artifact must be built: an entry `dist/index.html` (or `index.html`), local
+link/script files, and no unbuilt module imports. Local CSS and JavaScript are
+inlined into the record payload; multiple scripts are emitted in document order.
+Missing/remote assets, path or symlink escapes, `@import`, non-data CSS `url(...)`,
+and other unhandled HTML resources are refused before any write. Deploys are
+exact-name upserts that refuse ambiguous or foreign-scope records, read the
+stored fields and widget graph back, and report any already-written record IDs
+if a later step fails. `--dry-run` makes no instance requests and works on a
+read-only profile; a real deploy still needs a writable profile and intended
+scope/update-set context.
+
 ## Fix scripts
 
 ```sh

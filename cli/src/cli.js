@@ -579,6 +579,7 @@ export function buildCLI() {
     .command(deferredFamily('eval', wrap))
     .command(deferredFamily('fixscripts', wrap))
     .command(deferredFamily('rest', wrap))
+    .command(deferredFamily('aiux', wrap))
     .command(skillCmd(wrap))
     .command(docsCmd(wrap))
     .command(mcpCmd(wrap, { surface: () => cliInstance, version: getVersion() }))
