@@ -97,7 +97,12 @@ it('does not treat a guest session as completed login', async () => {
   assert.equal(killed || closedGracefully, true);
 });
 
-it('fails account mismatches immediately and removes the temporary profile', async () => {
+it('reports a browser that cannot start, and fails account mismatches immediately and removes the temporary profile', async () => {
+  await assert.rejects(launchBrowserSession(instance, {
+    browser,
+    spawnBrowser: () => { throw new Error('Executable could not start'); },
+  }), /Executable could not start/);
+
   readSession = async () => credentials;
   await assert.rejects(launchBrowserSession(instance, {
     browser, spawnBrowser: spawnFixture,
@@ -118,7 +123,7 @@ it('times out with a useful verification reason and cleans up', async () => {
   assert.equal(fs.existsSync(directory), false);
 });
 
-it('cancels login without retaining the temporary browser profile', async () => {
+it('cancels login or account verification without returning credentials or retaining the temporary browser profile', async () => {
   const controller = new AbortController();
   readSession = async () => {
     controller.abort();
@@ -127,26 +132,17 @@ it('cancels login without retaining the temporary browser profile', async () => 
   await assert.rejects(launchBrowserSession(instance, { browser, spawnBrowser: spawnFixture, signal: controller.signal }), /cancelled/);
   assert.equal(killed || closedGracefully, true);
   assert.equal(fs.existsSync(directory), false);
-});
 
-it('reports browser launch failure and cleans up', async () => {
-  await assert.rejects(launchBrowserSession(instance, {
-    browser,
-    spawnBrowser: () => { throw new Error('Executable could not start'); },
-  }), /Executable could not start/);
-});
-
-it('does not return credentials if cancelled during account verification', async () => {
-  const controller = new AbortController();
+  // Cancelled while the account is being verified.
+  const verifying = new AbortController();
   readSession = async () => credentials;
   await assert.rejects(launchBrowserSession(instance, {
-    browser, spawnBrowser: spawnFixture, signal: controller.signal,
-    verify: async creds => { controller.abort(); return creds; },
+    browser, spawnBrowser: spawnFixture, signal: verifying.signal,
+    verify: async creds => { verifying.abort(); return creds; },
   }), /cancelled/);
   assert.equal(killed || closedGracefully, true);
   assert.equal(fs.existsSync(directory), false);
 });
-
 
 it('generates Windows paths with semicolon PATH, mixed-case env, and spaces', () => {
   const env = {

@@ -55,7 +55,8 @@ async function nearestScope(sdk, identifier) {
   } catch { return ''; }
 }
 
-export async function exactContextRecord(sdk, table, field, identifier, onMissing) {
+/** `scope` is the intended scope's record, sent or read: a set name several applications use, as every one has a Default, means the one in that scope. */
+export async function exactContextRecord(sdk, table, field, identifier, { onMissing, scope } = {}) {
   if (typeof identifier !== 'string' || !identifier.trim()) throw contextFailure(`Missing intended ${table} identifier.`);
   assertSafeExactMatch(identifier);
   // The canonical Global record's sys_id is the literal 'global'. Matched by value it can tie with
@@ -85,7 +86,13 @@ export async function exactContextRecord(sdk, table, field, identifier, onMissin
     throw contextFailure(`"${identifier}" matches no readable scope on this instance${near ? `; did you mean "${near}"?` : '.'}`, `Pass the scope value or name from jsn scopes list. ${CONTEXT_HINT}`);
   }
   if (!records.length) throw contextFailure(`No readable ${table} matches "${identifier}" on this instance.`);
-  if (records.length > 1) throw contextFailure(`"${identifier}" matches more than one ${table}: ${records.map(row => `${raw(row, 'sys_id')} (${getStringField(row, 'name') || 'unnamed'})`).join(', ')}. Pass the sys_id instead.`);
+  const owner = records.length > 1 && await scope;
+  if (owner) {
+    params.set('sysparm_query', `${field}=${identifier}^application=${raw(owner, 'sys_id')}`);
+    records = await sdk.list(table, params);
+    if (!records.length) throw contextFailure(`"${identifier}" names update sets of other applications, and none of ${raw(owner, 'scope')}.`);
+  }
+  if (records.length > 1) throw contextFailure(`"${identifier}" matches more than one ${table}${owner ? ` in ${raw(owner, 'scope')}` : ''}: ${records.map(row => `${raw(row, 'sys_id')} (${getStringField(row, 'name') || 'unnamed'})`).join(', ')}. Pass the sys_id instead.`);
   if (!raw(records[0], 'sys_id')) throw contextFailure(`Intended ${table} "${identifier}" came back without a sys_id, so it is unreadable.`);
   return records[0];
 }
