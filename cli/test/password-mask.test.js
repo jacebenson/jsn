@@ -103,10 +103,10 @@ test('no write prints a password it sent or got back, and printed mask text is r
   const set = ['-f', `pass_phrase_text=${TYPED}`];
   const writes = requests => requests.filter(call => call.table === TABLE && call.method !== 'GET');
   await withInstance(async ({ run, requests, rows }) => {
-    const many = value => ['records', 'update-many', '--table', TABLE, '--data', JSON.stringify([{ sys_id: ID, pass_phrase_text: value }]), '--json', '--get', 'data.records'];
-    assert.deepEqual((await run(...many(TYPED))).json, [{ sys_id: ID, current: { pass_phrase_text: TWO_WAY }, set: { pass_phrase_text: TWO_WAY } }]);
-    const bulk = await run('records', 'bulk', '--table', TABLE, '--query', `sys_id=${ID}`, ...set, '-f', 'name=Gate', '--json');
-    assert.deepEqual(bulk.data.set, { pass_phrase_text: TWO_WAY, name: 'Gate' });
+    const many = value => ['records', 'update-many', '--table', TABLE, '--data', JSON.stringify([{ sys_id: ID, pass_phrase_text: value, owner: EMPTY }]), '--json', '--get', 'data.records'];
+    assert.deepEqual((await run(...many(TYPED))).json, [{ sys_id: ID, current: { pass_phrase_text: TWO_WAY, owner: OWNER }, set: { pass_phrase_text: TWO_WAY, owner: EMPTY } }]);
+    const bulk = await run('records', 'bulk', '--table', TABLE, '--query', `sys_id=${ID}`, ...set, '-f', 'door_code=', '-f', 'name=Gate', '--json');
+    assert.deepEqual(bulk.data.set, { pass_phrase_text: TWO_WAY, door_code: '', name: 'Gate' });
     for (const args of [['update', '--sys-id', ID], ['create']]) {
       const refused = await run('records', args[0], '--table', TABLE, ...args.slice(1), '-f', `pass_phrase_text=${TWO_WAY}`, '--json');
       assert.equal(refused.code, 2);

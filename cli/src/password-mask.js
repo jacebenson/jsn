@@ -30,9 +30,9 @@ export async function maskPasswords(sdk, table, rows) {
   const cells = rows.flatMap(row => Object.entries(row && typeof row === 'object' ? row : {})
     .filter(([, cell]) => MASKED.test(typeof cell === 'string' ? cell : cell?.display_value)).map(([field, cell]) => ({ row, field, cell })));
   if (!cells.length) return rows;
-  const metadata = await readTableMetadata(sdk, table).catch(() => null);
+  const metadata = await readTableMetadata(sdk, table);
   for (const { row, field, cell } of cells) {
-    const type = metadata ? resolveField(metadata, table, field)?.type : '';
+    const type = resolveField(metadata, table, field)?.type;
     if (!isPasswordField(type, field) && !(cell.value && cell.value !== cell.display_value)) continue;
     row[field] = typeof cell === 'string' ? label(type) : { ...cell, ...(Object.hasOwn(cell, 'value') ? { value: label(type) } : {}), display_value: label(type) };
   }
