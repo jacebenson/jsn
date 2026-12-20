@@ -593,6 +593,26 @@ such as the admin role. Criteria scripts that read the session
 instead of `user_id` evaluate as you. Category and catalog criteria are not
 checked, and knowledge articles are not covered.
 
+## Who can see a catalog item
+
+```sh
+jsn catalogitems access "Request a laptop"
+jsn catalogitems access add "Request a laptop" "Service desk only" \
+  --expect-scope global --expect-update-set "Catalog access"
+jsn catalogitems access remove "Request a laptop" "Contractors" --not-available \
+  --expect-scope global --expect-update-set "Catalog access" --yes
+```
+
+`access <item>` shows the user criteria in the item's Available for and Not
+available for lists. `access add` and `access remove` change one entry, in
+Available for unless `--not-available` is given. Both preview without `--yes`,
+say what the change does to who can see the item, and read the lists back.
+
+Not available for wins over Available for, and an item with no active Available
+for criteria is open to everyone else. So `access remove` refuses to take off
+the last active one unless `--allow-everyone` is given. For one user's answer, with
+the criteria that matched, use `jsn usercriteria check`.
+
 ## Data policies
 
 ```sh
