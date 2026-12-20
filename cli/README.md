@@ -122,10 +122,10 @@ from, its roles, security attribute, condition, script, Applies To, decision typ
 and whether it is active; inactive rules come last with no step number. When an
 operation has no active rule on the field itself, it says so and names the rule
 that comes first instead, so a create rule that differs from the write rule is in
-plain sight. Data type rules (`*.[string]`) are listed without a step, since their
+plain sight. A Deny Unless rule restricts access and never counts as that rule. Data type rules (`*.[string]`) are listed without a step, since their
 place in the order is not documented. These are the rules, not a verdict for a
-user: `access-analyzer check` gives one for a record, and `access-analyzer run
---field` for the field.
+user: for the operations it takes, `access-analyzer check` gives one for a record,
+and `access-analyzer run --field` for the field.
 
 ```sh
 jsn acls create -f name=x_acme_case.cost -f operation=write --role x_acme.manager --role x_acme.finance

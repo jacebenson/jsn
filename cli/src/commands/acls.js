@@ -37,12 +37,12 @@ const roleCommand = (wrap, action) => ({
 
 const forCommand = wrap => ({
   command: 'for <column>',
-  describe: 'List every ACL that applies to <table>.<field>: read, write, create and delete, in evaluation order (read-only)',
+  describe: 'Show every ACL that applies to a field: read, write, create and delete, in evaluation order (read-only)',
   builder: y => y.strict()
     .positional('column', { type: 'string', describe: 'The field as <table>.<field>, such as incident.short_description' })
     .epilogue(['Lists the table and field rules on the table, those inherited from parent tables and the * wildcards, with each rule\'s roles, condition, script, decision type and active state.',
       'It says when an operation has no rule on the field itself and which rule comes first instead. Other operations, such as report_on and query_range: jsn acls list.',
-      'The list is the rules, not a verdict: nothing is evaluated. Whether one user passes them on one record: jsn access-analyzer check, or jsn access-analyzer run --field for the field.',
+      'The list is the rules, not a verdict: nothing is evaluated. Whether one user passes them on one record, for the operations access-analyzer takes: jsn access-analyzer check, or jsn access-analyzer run --field for the field.',
       'Example: jsn acls for incident.short_description'].join('\n')),
   handler: wrap(async (argv, app) => {
     app.requireInstance();

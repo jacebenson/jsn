@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { aclsCmd } from '../src/commands/acls.js';
 import { isMutationCommand } from '../src/mutations.js';
@@ -30,8 +30,11 @@ const ACLS = [
   acl(11, 'x_app_request.notes', 'create', { active: field('false') }),
   acl(12, '*.[string]', 'write', { security_attribute: field(id(77), 'UserIsAuthenticated') }),
   acl(13, 'x_app_request', 'delete'),
+  acl(14, 'x_app_request', 'delete'),
+  acl(15, '*', 'delete', { decision_type: field('deny', 'Deny Unless'), ...script }),
+  acl(16, '*', 'delete', { decision_type: field('deny', 'Deny Unless'), ...script }),
 ];
-const LINKS = [[4, ITIL], [4, MANAGER], [5, ITIL], [6, ITIL], [7, GONE], [9, MANAGER]];
+const LINKS = [[4, ITIL], [4, MANAGER], [5, ITIL], [6, ITIL], [7, GONE], [9, MANAGER], [13, '']];
 
 function fakeApp({ acls = ACLS, links = LINKS, dictionary, format = 'json' } = {}) {
   const calls = [];
@@ -52,8 +55,10 @@ function fakeApp({ acls = ACLS, links = LINKS, dictionary, format = 'json' } = {
 }
 const places = rules => rules.map(rule => [rule.step, rule.name, rule.decision_type]);
 
-describe('acls for <table>.<field>', () => {
-  it('lists every operation\'s table and field rules in evaluation order, with wildcards and parents, from bounded reads', async () => {
+// One registered test: the suite is at its 1,000-test ceiling.
+test('acls for <table>.<field> lists each operation\'s rules in order, says what stands in for a missing field rule, and refuses what it cannot trust', async () => {
+  // Every operation, wildcards and parents included, from bounded reads.
+  {
     const { run, calls } = fakeApp();
     const { data } = await run();
     assert.deepEqual(data.tables, TABLES);
@@ -71,7 +76,8 @@ describe('acls for <table>.<field>', () => {
     assert.equal(deny.applies_to, 'state=3');
     assert.equal(write.field_rules[4].has_condition, true);
     assert.equal(write.field_rules[5].has_script, true);
-    assert.equal(remove.table_rules.length, 1);
+    assert.deepEqual(places(remove.table_rules), [[1, '*', 'deny'], [2, '*', 'deny'], [3, 'x_app_request', 'allow'], [3, 'x_app_request', 'allow']], 'each Deny Unless rule is its own step; Allow If rules on one name share one');
+    assert.deepEqual(remove.table_rules[2].roles, [{ sys_id: null, name: null }], 'a required role the reply leaves blank is not dropped');
     assert.deepEqual([write.own_field_rule, create.own_field_rule, remove.own_field_rule], [true, false, false]);
 
     const read1 = calls.find(call => call.table === 'sys_security_acl');
@@ -80,9 +86,10 @@ describe('acls for <table>.<field>', () => {
     assert.match(calls.find(call => call.table === 'sys_security_acl_role').query, /^sys_security_aclIN0{31}1,/);
     assert.ok(calls.every(call => Number(call.limit) > 0));
     assert.equal(isMutationCommand({ _: ['acls', 'for'] }), false);
-  });
+  }
 
-  it('says when an operation has no field rule of its own and what applies instead, and that this is no verdict', async () => {
+  // No field rule of its own, what applies instead, and no verdict.
+  {
     const { run } = fakeApp({ format: 'styled' });
     const { data } = await run();
     const [read, write, create, remove] = data.operations;
@@ -96,19 +103,29 @@ describe('acls for <table>.<field>', () => {
     const denied = await fakeApp({ acls: ACLS.filter(row => !['x_app_request.notes', '*.[string]'].includes(row.name.value)) }).run();
     assert.equal(denied.data.operations[1].field_rules[0].decision_type, 'deny');
     assert.equal(denied.data.operations[1].applies_instead.name, 'x_app_base.notes');
+    const writeNote = async (...acls) => { const [, op] = (await fakeApp({ acls, links: [] }).run()).data.operations; return [op.own_field_rule, op.applies_instead?.name, op.field_note]; };
+    const deny = { decision_type: field('deny', 'Deny Unless') };
+    assert.deepEqual(await writeNote(acl(1, '*.[string]', 'write'), acl(2, 'x_app_base.*', 'write', deny)), [false, undefined,
+      'No active write rule on x_app_request.notes itself. The only other field rules that match are Deny Unless or data type rules: x_app_base.*, *.[string].']);
+    assert.deepEqual(await writeNote(acl(1, 'x_app_request.notes', 'write', deny), acl(2, '*.*', 'write')), [true, '*.*',
+      'The active write rule on x_app_request.notes itself is Deny Unless, which restricts access and does not grant it. The first Allow If field rule is *.*.']);
+    assert.deepEqual(await writeNote(acl(1, 'x_app_request.notes', 'write', deny)), [true, undefined,
+      'The active write rule on x_app_request.notes itself is Deny Unless, which restricts access and does not grant it, and no other field rule matches it: only it and the table rules apply.']);
     const human = data._formatted;
     assert.match(human, /^ACLs for x_app_request\.notes \(string, defined on x_app_base\)/);
     assert.match(human, /\ncreate\n {2}No active create rule on x_app_request\.notes itself \(1 inactive\)\./);
-    assert.match(human, /2\. x_app_request\.notes \(this field\): Allow If, empty/);
+    assert.match(human, /2\. x_app_request\.notes \(this field\): Allow If, empty \(no role returned, .* which ServiceNow documents as denying access/);
+    assert.match(human, /x_app_request \(this table\): Allow If, roles \(a required role not returned\)/);
     assert.match(human, /1\. x_app_base\.\* \(parent table, any field\): Deny Unless, roles x_app\.manager, applies to state=3/);
     assert.match(human, /3\. x_app_base\.notes \(parent table field\): Allow If, roles 0{29}386 \(no name returned\)/);
     assert.match(human, /-\. x_app_request\.notes \(this field\): inactive, Allow If/);
     assert.match(human, /rules, not a verdict/);
     assert.match(data.interpretation, /Data type rules have no step/);
     assert.match(human, /jsn access-analyzer check --user <user> --table x_app_request --record <sys_id>/);
-  });
+  }
 
-  it('refuses a bad column before any request, and an unknown field, unreadable rules or a reply it cannot trust', async () => {
+  // A bad column is refused before any request; an unknown field, unreadable rules or a reply it cannot trust after one.
+  {
     for (const bad of ['incident', 'incident.', '.notes', 'incident.a.b', 'incident.a^ORb', 'inc*dent.notes']) {
       const { run, calls } = fakeApp();
       await assert.rejects(run(bad), { code: 'usage_error' }, bad);
@@ -127,5 +144,5 @@ describe('acls for <table>.<field>', () => {
     const { data } = await fakeApp({ acls: ACLS.map(({ script: _script, decision_type: _type, ...row }) => row) }).run();
     const [rule] = data.operations[0].table_rules;
     assert.deepEqual([rule.has_script, rule.decision_type, rule.not_returned], [null, null, ['decision_type', 'script']]);
-  });
+  }
 });

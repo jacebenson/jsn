@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const fixed = 'when=before^action_query=true';
-test('fixed factory filters remain present for literal user AND clauses, ordering and empty queries', async () => {
+test('fixed factory filters stay on every literal query, and NQ, OR and dynamic clauses fail before transport', async () => {
   assert.equal(constrainQuery('', fixed), fixed);
   assert.equal(constrainQuery('collection=sys_user^active=true', fixed), `${fixed}^collection=sys_user^active=true`);
   assert.equal(constrainQuery('order<100^ORDERBYorder^EQ', fixed), `${fixed}^order<100^ORDERBYorder`);
@@ -22,8 +22,6 @@ test('fixed factory filters remain present for literal user AND clauses, orderin
     });
     assert.deepEqual(calls, [['sys_script', `${expected}^collection=sys_user^active=true^ORDERBYDESCsys_updated_on^ORDERBYDESCsys_id`]]);
   }
-});
-test('NQ, OR and dynamic clauses cannot bypass a constrained view and fail before transport', async () => {
   const unsafe = ['NQwhen=after', 'nqwhen=after', 'active=true^oraction_query=false', 'active=true^NQwhen=after', 'active=true^ORaction_query=false', 'ORaction_query=false',
     'active=true^^NQactive=false', 'name=javascript:gs.getUserID()', 'active=true^EQ^NQactive=false'];
   const list = captureCommands(b4rulesCmd(fn => fn)).find(c => c.command === 'list');

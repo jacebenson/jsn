@@ -67,7 +67,7 @@ async function readRoles(sdk, ids) {
     for (const row of page) {
       const list = roles.get(raw(row?.sys_security_acl)), role = raw(row?.sys_user_role);
       if (!list) throw malformed('sys_security_acl_role', 'a row belongs to another ACL');
-      if (role) list.push({ sys_id: role, name: shown(row.sys_user_role) || null });
+      list.push({ sys_id: role || null, name: (role && shown(row.sys_user_role)) || null });
     }
   }
   return roles;
@@ -90,34 +90,38 @@ function describeRule(row, [name, from], roles) {
   return not_returned.length ? { ...rule, not_returned } : rule;
 }
 
-// Rules on one name with one decision type share a step: the platform treats them as alternatives.
+// Allow If rules on one name share a step, as ServiceNow documents them as alternatives. Each Deny Unless rule has to
+// pass, so each has its own.
 function inOrder(rules) {
   const place = rule => rule.active === false ? 3 : rule.from === 'data type' ? 2 : rule.decision_type === 'deny' ? 0 : 1;
   const sorted = rules.map((rule, index) => ({ rule, index })).sort((a, b) => place(a.rule) - place(b.rule) || a.index - b.index).map(entry => entry.rule);
   let step = 0, last;
   for (const rule of sorted) {
     if (place(rule) > 1) continue;
-    const key = `${place(rule)} ${rule.name}`;
-    if (key !== last) step += 1;
-    last = key;
+    if (rule.name !== last) step += 1;
+    last = rule.decision_type === 'deny' ? undefined : rule.name;
     rule.step = step;
   }
   return sorted;
 }
 
+// What stands in for a missing field rule is the first one that can grant access and has a documented place. A Deny
+// Unless rule only gates access, so a field whose own rule is one still takes its access from a rule further down.
 function fieldNote(operation, column, rules) {
-  const own = rules.filter(rule => rule.from === 'this field');
-  if (own.some(rule => rule.active !== false)) return { own_field_rule: true, applies_instead: null };
-  // A Deny Unless rule is an extra gate; what stands in for the missing rule is the first Allow If one.
-  const active = rules.filter(rule => rule.active !== false), next = active.find(rule => rule.decision_type !== 'deny') || active[0];
-  const none = `No active ${operation} rule on ${column} itself${own.length ? ` (${own.length} inactive)` : ''}`;
-  if (!next) return { own_field_rule: false, applies_instead: null, field_note: `${none}, and no other field rule matches it: only the table rules apply.` };
-  const shipped = operation === 'create' && next.name === '*.*' ? ' As shipped, that rule gives create the same conditions as write.' : '';
-  return { own_field_rule: false, applies_instead: { name: next.name, from: next.from }, field_note: `${none}. The first field rule in its place is ${next.name}.${shipped}` };
+  const own = rules.filter(rule => rule.from === 'this field'), activeOwn = own.filter(rule => rule.active !== false);
+  if (activeOwn.some(rule => rule.decision_type !== 'deny')) return { own_field_rule: true, applies_instead: null };
+  const others = rules.filter(rule => rule.active !== false && rule.from !== 'this field');
+  const next = others.find(rule => rule.decision_type !== 'deny' && rule.from !== 'data type');
+  const none = activeOwn.length ? `The active ${operation} rule on ${column} itself is Deny Unless, which restricts access and does not grant it`
+    : `No active ${operation} rule on ${column} itself${own.length ? ` (${own.length} inactive)` : ''}`;
+  const result = { own_field_rule: activeOwn.length > 0, applies_instead: next ? { name: next.name, from: next.from } : null };
+  if (next) return { ...result, field_note: `${none}. The first ${activeOwn.length ? 'Allow If field rule' : 'field rule in its place'} is ${next.name}.${operation === 'create' && next.name === '*.*' ? ' As shipped, that rule gives create the same conditions as write.' : ''}` };
+  if (!others.length) return { ...result, field_note: `${none}, and no other field rule matches it: only ${activeOwn.length ? 'it and ' : ''}the table rules apply.` };
+  return { ...result, field_note: `${none}. The only other field rules that match are Deny Unless or data type rules: ${[...new Set(others.map(rule => rule.name))].join(', ')}.` };
 }
 
-const interpretation = operations => ['These are the rules, not a verdict for a user, and only rules this account can read are listed.',
-  'A user must pass both the table rules and the field rules. Rules with the same step are alternatives, and every Deny Unless rule must pass.',
+const interpretation = operations => ['These are the rules, not a verdict for a user, and only rules and roles this account can read are listed.',
+  'ServiceNow documents that a user must pass both the table rules and the field rules: every Deny Unless rule that applies to the record, then the Allow If rules in step order until one passes. Allow If rules with the same step are alternatives.',
   ...(operations.some(op => op.field_rules.some(rule => rule.from === 'data type')) ? ['Data type rules have no step: ServiceNow does not document their place in the order.'] : [])].join(' ');
 
 export async function aclsForField(sdk, input) {
@@ -143,14 +147,14 @@ function ruleLine(rule) {
   if (rule.active === false) parts.push('inactive');
   if (rule.active === null) parts.push('active state not returned');
   parts.push({ allow: 'Allow If', deny: 'Deny Unless' }[rule.decision_type] ?? (rule.decision_type || 'decision type not returned'));
-  if (rule.roles.length) parts.push(`roles ${rule.roles.map(role => role.name || `${role.sys_id} (no name returned)`).join(', ')}`);
+  if (rule.roles.length) parts.push(`roles ${rule.roles.map(role => role.name || (role.sys_id ? `${role.sys_id} (no name returned)` : '(a required role not returned)')).join(', ')}`);
   if (rule.security_attribute) parts.push(`security attribute ${rule.security_attribute}`);
   if (rule.condition) parts.push(`condition ${rule.condition}`);
   if (rule.has_script) parts.push(`script${rule.advanced === false ? ' (Advanced is off)' : ''}`);
   const unread = (rule.not_returned || []).filter(name => !['active', 'decision_type', 'advanced', 'admin_overrides'].includes(name));
   if (rule.controlled_by_refs) parts.push(`controlled by references ${rule.controlled_by_refs}`);
   if (unread.length) parts.push(`not returned: ${unread.join(', ')}`);
-  else if (!rule.roles.length && !rule.security_attribute && !rule.condition && !rule.has_script && !rule.controlled_by_refs) parts.push('empty (no role, security attribute, condition or script)');
+  else if (!rule.roles.length && !rule.security_attribute && !rule.condition && !rule.has_script && !rule.controlled_by_refs) parts.push('empty (no role returned, and no security attribute, condition or script), which ServiceNow documents as denying access');
   if (rule.applies_to) parts.push(`applies to ${rule.applies_to}`);
   return `    ${rule.step ?? '-'}. ${rule.name} (${rule.from}): ${parts.join(', ')} [${rule.sys_id}]`;
 }
@@ -165,6 +169,6 @@ export function formatAclsForField(data) {
       lines.push(`  ${label}:${rules.length ? '' : ' none returned'}`, ...rules.map(ruleLine));
     }
   }
-  lines.push('', data.interpretation, `Whether one user passes them on one record: ${data.verdict_commands.record}`, `The same for this field: ${data.verdict_commands.field}`);
+  lines.push('', data.interpretation, `Whether one user passes them on one record, for the operations access-analyzer takes: ${data.verdict_commands.record}`, `The same for this field: ${data.verdict_commands.field}`);
   return lines.join('\n');
 }
