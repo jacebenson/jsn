@@ -110,6 +110,24 @@ refuse a role containing itself, a link that is already there or not there, and
 exit nonzero unless the read-back agrees.
 
 ```sh
+jsn acls for incident.short_description
+jsn acls for incident.short_description --json
+```
+
+`acls for <table>.<field>` lists every record ACL that applies to one field, for
+read, write, create and delete, in the order ServiceNow documents: the table
+rules, then the field rules, each from the exact name through parent tables to
+the `*` wildcards, with Deny Unless rules first. Each rule shows where it comes
+from, its roles, security attribute, condition, script, Applies To, decision type
+and whether it is active; inactive rules come last with no step number. When an
+operation has no active rule on the field itself, it says so and names the rule
+that comes first instead, so a create rule that differs from the write rule is in
+plain sight. Data type rules (`*.[string]`) are listed without a step, since their
+place in the order is not documented. These are the rules, not a verdict for a
+user: `access-analyzer check` gives one for a record, and `access-analyzer run
+--field` for the field.
+
+```sh
 jsn acls create -f name=x_acme_case.cost -f operation=write --role x_acme.manager --role x_acme.finance
 jsn acls add-role x_acme_case x_acme.reader --operation read          # preview
 jsn acls add-role x_acme_case x_acme.reader --operation read --yes

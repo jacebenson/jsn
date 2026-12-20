@@ -43,7 +43,7 @@ test('actual CLI help explains schema-backed field investigations, constrained q
   assert.match(rules, /when=before\^action_query=true/); assert.match(rules, /OR, NQ and dynamic/);
   const fields = await help(['columns']);
   assert.match(fields, /sys_dictionary_override/); assert.match(fields, /no fixed priority order/);
-  assert.match(fields, /inherited-table and wildcard ACLs/); assert.match(fields, /Never bypass/);
+  assert.match(fields, /inherited-table and wildcard ACLs/); assert.match(fields, /Never bypass/); assert.match(fields, /jsn acls for incident\.caller_id/);
   const acls = await help(['acls', 'list']);
   assert.match(acls, /Exact name=incident alone does not cover/); assert.match(acls, /conditions and scripts/);
 });

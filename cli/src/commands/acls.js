@@ -3,6 +3,7 @@ import { buildRerunCommand, reportNotPersisted, verifyWriteBack } from '../helpe
 import { createRecord } from '../records-engine.js';
 import { invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId } from '../resolve-record.js';
+import { aclsForField, formatAclsForField } from '../acl-field.js';
 import { aclCreateSummary, aclRoleSummary, changeAclRole, createActivates, finishAclCreate, formatAclCreate, formatAclRole, planAclRoles } from '../acl-roles.js';
 
 const CAPTURE_HELP = 'The rows are application files: the write needs a capture context like any customization write, and afterwards jsn reads the selected update set for each row\'s capture (INSERT_OR_UPDATE, or DELETE for a removed row) and exits nonzero when one is missing.';
@@ -34,6 +35,24 @@ const roleCommand = (wrap, action) => ({
   }),
 });
 
+const forCommand = wrap => ({
+  command: 'for <column>',
+  describe: 'List every ACL that applies to <table>.<field>: read, write, create and delete, in evaluation order (read-only)',
+  builder: y => y.strict()
+    .positional('column', { type: 'string', describe: 'The field as <table>.<field>, such as incident.short_description' })
+    .epilogue(['Lists the table and field rules on the table, those inherited from parent tables and the * wildcards, with each rule\'s roles, condition, script, decision type and active state.',
+      'It says when an operation has no rule on the field itself and which rule comes first instead. Other operations, such as report_on and query_range: jsn acls list.',
+      'The list is the rules, not a verdict: nothing is evaluated. Whether one user passes them on one record: jsn access-analyzer check, or jsn access-analyzer run --field for the field.',
+      'Example: jsn acls for incident.short_description'].join('\n')),
+  handler: wrap(async (argv, app) => {
+    app.requireInstance();
+    const data = await aclsForField(app.sdk, argv.column);
+    Object.defineProperty(data, '_formatted', { value: formatAclsForField(data), enumerable: false });
+    const missing = data.operations.filter(op => !op.own_field_rule).map(op => op.operation);
+    app.ok(data, { summary: `${data.count} ACL(s) apply to ${data.table}.${data.field}${missing.length ? `; no active rule of its own for ${missing.join(', ')}` : ''}` });
+  }),
+});
+
 const createHooks = {
   createOptions: y => y.option('role', { type: 'string', array: true, describe: 'A role the ACL requires (name or sys_id); repeatable, and a user needs any one' }),
   createHelp: ['--role writes the ACL with its Requires role list in one call: every role is found before the first write, the ACL is inserted inactive, given the roles, cleared of any role the platform adds by itself (snc_internal when Explicit Roles is on), and made active only when its roles read back as exactly the ones given. A failure part way leaves it inactive and exits 1.',
@@ -61,10 +80,11 @@ const createHooks = {
 export const aclsCmd = wrap => {
   const command = buildProfileCommand('acls', wrap, {
     ...createHooks,
-    extraSubcommands: [{ name: 'add-role', description: 'Add a role to an ACL, previewed first' },
+    extraSubcommands: [{ name: 'for', description: 'Every ACL that applies to a field, per operation, in evaluation order' },
+      { name: 'add-role', description: 'Add a role to an ACL, previewed first' },
       { name: 'remove-role', description: 'Remove a role from an ACL, previewed first' }],
   });
   const baseBuilder = command.builder;
-  command.builder = yargs => baseBuilder(yargs).command(roleCommand(wrap, 'add-role')).command(roleCommand(wrap, 'remove-role'));
+  command.builder = yargs => baseBuilder(yargs).command(forCommand(wrap)).command(roleCommand(wrap, 'add-role')).command(roleCommand(wrap, 'remove-role'));
   return command;
 };
