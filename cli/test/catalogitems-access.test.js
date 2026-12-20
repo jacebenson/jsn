@@ -1,12 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatCatalogAccess } from '../src/catalog-access.js';
-import { createYamlWorkflowMock, json } from './helpers/yaml-workflow-mock.js';
+import { formatKnowledgeCriteriaCheck } from '../src/usercriteria-knowledge.js';
+import { createYamlWorkflowMock, IDS, json } from './helpers/yaml-workflow-mock.js';
 
 const id = c => c.repeat(32);
 const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
 const FOR = 'sc_cat_item_user_criteria_mtom', NOT = 'sc_cat_item_user_criteria_no_mtom';
 const link = (c, item, criteria, scope = 'global') => ({ sys_id: id(c), sc_cat_item: id(item), user_criteria: id(criteria), sys_scope: scope });
+// What the usercriteria check's background script prints; each test sets the payload it needs.
+const script = { reply: '' };
+const knowledge = (over = {}) => `JSN_UC_KB:${JSON.stringify({ scoped: false, owner: false, manager: false, admin: false, knowledge_admin: false, ownership_group: false, roles: [], has_role: false, state: 'published',
+  lists: { can_read: [{ sys_id: id('a'), name: 'Staff' }], cannot_read: [{ sys_id: id('b'), name: 'Contractors' }], can_contribute: [{ sys_id: id('c'), name: 'Writers' }], cannot_contribute: [], article_can_read: [], article_cannot_read: [] },
+  matched: [id('a')], properties: { 'glide.knowman.block_access_with_no_user_criteria': 'true', 'glide.knowman.apply_article_read_criteria': 'false', 'glide.knowman.search.apply_role_based_security': null }, summary: 1, ...over })}`;
 
 // keep(table, body) stands in for what the instance stores; null stores nothing and still answers 201.
 async function fixture(t, keep = (_table, body) => body) {
@@ -15,8 +21,14 @@ async function fixture(t, keep = (_table, body) => body) {
       sc_cat_item: [{ sys_id: id('1'), name: 'Laptop', active: 'true', sys_scope: 'global' }, { sys_id: id('2'), name: 'Phone', active: 'true', sys_scope: 'global' }, { sys_id: id('3'), name: 'Badge', active: 'true', sys_scope: id('9') }],
       user_criteria: [{ sys_id: id('a'), name: 'Staff', active: 'true' }, { sys_id: id('b'), name: 'Contractors', active: 'true' }, { sys_id: id('c'), name: 'Old team', active: 'false' }],
       [FOR]: [link('4', '1', 'a'), link('5', '1', 'c')], [NOT]: [link('6', '1', 'b')],
+      kb_knowledge_base: [{ sys_id: id('d'), title: 'IT', active: 'true' }],
+      kb_knowledge: [{ sys_id: id('e'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'outdated', kb_knowledge_base: id('d'), latest: 'false' },
+        { sys_id: id('f'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'published', kb_knowledge_base: id('d'), latest: 'false' },
+        { sys_id: id('0'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'draft', kb_knowledge_base: id('d'), latest: 'true' }],
     },
     route: req => {
+      if (req.pathname === '/sys.scripts.do') return { status: 200, headers: { 'content-type': 'text/html' },
+        body: req.method === 'GET' ? '<html><input name="sysparm_ck" type="hidden" value="csrf-token"></html>' : `<html><PRE>${script.reply}</PRE></html>` };
       const table = req.pathname.split('/').pop();
       if (req.method === 'POST' && [FOR, NOT].includes(table)) {
         const row = keep(table, { ...req.json(), sys_id: id('7'), sys_scope: 'global' });
@@ -35,7 +47,7 @@ async function fixture(t, keep = (_table, body) => body) {
   return { mock, run: (...args) => mock.run(['catalogitems', 'access', ...args]), rows: (table, item) => mock.table(table).filter(row => row.sc_cat_item === id(item)).map(row => row.user_criteria) };
 }
 
-test('catalogitems access shows both lists, and add and remove preview, then write one link and read it back', async t => {
+test('catalogitems access shows both lists, and add and remove preview, then write one link and read it back; usercriteria check explains a catalog item, an article and a knowledge base', async t => {
   const { mock, run, rows } = await fixture(t);
 
   const shown = await run('Laptop');
@@ -80,9 +92,47 @@ test('catalogitems access shows both lists, and add and remove preview, then wri
   // An active state that does not come back is never taken for inactive.
   delete mock.table('user_criteria')[2].active;
   assert.match(formatCatalogAccess((await run('Laptop')).data), /Whether these Available for criteria are active could not be read/);
+
+  // usercriteria check: a catalog item still asks canViewCheck, and an article asks Knowledge's own diagnostics.
+  const check = (...args) => mock.run(['usercriteria', 'check', 'fixture', ...args]);
+  script.reply = `JSN_UC_CHECK:${JSON.stringify({ guest: false, can_view: true, lists: { available_for: [{ sys_id: id('a'), name: 'Staff' }], not_available_for: [] }, matched: [id('a')] })}`;
+  const item = await check('Laptop');
+  assert.equal(item.exit, 0, item.stdout + item.stderr);
+  assert.equal(item.data.verdict, 'fixture can see Laptop. fixture matches Available for: Staff.');
+  assert.match(mock.requestsTo('POST', '/sys.scripts.do').at(-1).bodyText, /canViewCheck/);
+
+  script.reply = knowledge({ roles: ['itil'] });
+  const seen = mock.requests.length;
+  const article = await check('--article', 'kb0010001');
+  assert.equal(article.exit, 0, article.stdout + article.stderr);
+  // The published version is checked, not the checked-out draft that is the latest, and its knowledge base is read by raw sys_id.
+  assert.deepEqual(mock.requests.slice(seen).filter(r => r.pathname.startsWith('/api/now/table/')).map(r => [r.pathname, r.query]),
+    [['/api/now/table/sys_user', 'user_name=fixture'], ['/api/now/table/kb_knowledge', 'number=KB0010001^workflow_state=published^NQnumber=KB0010001^latest=true'],
+      ['/api/now/table/kb_knowledge_base', `sys_id=${id('d')}`]]);
+  const posted = decodeURIComponent(mock.requestsTo('POST', '/sys.scripts.do').at(-1).bodyText.replace(/\+/g, ' '));
+  assert.match(posted, new RegExp(`new KBDiagnostics\\(true, '${IDS.user}', '${id('f')}'\\)`));
+  assert.doesNotMatch(posted, /\.(insert|update|deleteRecord|deleteMultiple|updateMultiple)\(/);
+  assert.deepEqual([article.data.access, article.data.article.sys_id, article.data.knowledge_base.title], ['read', id('f'), 'IT']);
+  assert.deepEqual(article.data.knowledge_base_criteria.can_read.map(r => [r.name, r.matched]), [['Staff', true]]);
+  assert.equal(article.data.verdict, 'Knowledge\'s user criteria diagnostics say fixture can read KB0010001 in IT, but cannot contribute. fixture matches Can Read: Staff. '
+    + 'fixture matches none of the Can Contribute criteria. The article also needs the role itil, which fixture does not have; the diagnostics do not check roles, but the read ACL does.');
+  assert.match(formatKnowledgeCriteriaCheck(article.data), new RegExp(`Knowledge base Can Read:\n {2}matches: Staff \\[a{32}\\]\nKnowledge base Cannot Read:\n {2}no match: Contractors[^]*`
+    + `glide\\.knowman\\.search\\.apply_role_based_security: not set[^]*jsn access-analyzer check --user fixture --table kb_knowledge --record ${id('f')} --operations read$`));
+
+  // Cannot Read wins over Can Read, and an owner keeps contribute access whatever the criteria say.
+  script.reply = knowledge({ matched: [id('a'), id('b')], summary: 3 });
+  const blocked = await check('--kb', 'IT');
+  assert.equal(blocked.exit, 0, blocked.stdout + blocked.stderr);
+  assert.equal(blocked.data.article, undefined);
+  assert.match(blocked.data.verdict, /^Knowledge's user criteria diagnostics say fixture cannot read the knowledge base IT\. fixture matches Cannot Read: Contractors, which overrides Can Read\./);
+  script.reply = knowledge({ owner: true, matched: [], summary: 0 });
+  assert.match((await check('--kb', id('d'))).data.verdict, /can read and contribute to the knowledge base IT\. fixture owns the knowledge base, which bypasses its user criteria\./);
+  // An admin is named as one, not as a knowledge_admin, though the platform's role check says both.
+  script.reply = knowledge({ admin: true, knowledge_admin: true, matched: [], summary: 0 });
+  assert.match((await check('--kb', 'IT')).data.verdict, /fixture has the admin role, which bypasses/);
 });
 
-test('catalogitems access refuses a change that is wrong or opens the item, and fails when the list reads back different', async t => {
+test('catalogitems access refuses a change that is wrong or opens the item, and fails when the list reads back different; usercriteria check refuses bad knowledge input', async t => {
   const { mock, run } = await fixture(t, () => null);
   const refused = async (args, reason) => {
     const out = await run(...args, '--yes', ...INTENT);
@@ -113,4 +163,24 @@ test('catalogitems access refuses a change that is wrong or opens the item, and 
   const lost = await run('add', 'Phone', 'Staff', '--yes', ...INTENT);
   assert.equal(lost.exit, 1);
   assert.match(lost.stdout, /was accepted, but the list reads back without it/);
+
+  // usercriteria check on knowledge: bad input asks nothing of the instance, and an unreadable answer is never a verdict.
+  const sent = mock.requests.length;
+  for (const [args, reason] of [[['Laptop', '--kb', 'IT'], /one of/], [['--article', 'KB0010001', '--kb', 'IT'], /one of/], [[], /one of/],
+    [['--article', 'VPN'], /--article must be/], [['--kb', 'IT^ORtitle=HR'], /--kb must be/]]) {
+    const out = await mock.run(['usercriteria', 'check', 'fixture', ...args]);
+    assert.equal(out.exit, 2, args.join(' '));
+    assert.match(out.stdout, reason);
+  }
+  assert.equal(mock.requests.length, sent);
+  const missing = await mock.run(['usercriteria', 'check', 'fixture', '--article', 'KB0099999']);
+  assert.notEqual(missing.exit, 0);
+  assert.match(missing.stdout, /KB0099999/);
+  assert.equal(mock.requestsTo('POST', '/sys.scripts.do').length, 0);
+  for (const reply of ['Script completed', knowledge({ summary: 7 }), knowledge({ lists: { can_read: [{ name: 'Staff' }] } })]) {
+    script.reply = reply;
+    const broken = await mock.run(['usercriteria', 'check', 'fixture', '--kb', 'IT']);
+    assert.notEqual(broken.exit, 0, reply);
+    assert.match(broken.stdout, /returned no readable result/);
+  }
 });
