@@ -36,7 +36,8 @@ export async function maskPasswords(sdk, table, rows) {
   const metadata = await readTableMetadata(sdk, table);
   for (const { row, field, cell } of cells) {
     const type = resolveField(metadata, table, field)?.type;
-    if (!isPasswordField(type, field) && !isMaskedCell(cell)) continue;
+    // An unset password displays as asterisks too; a read that has the value shows it is empty.
+    if ((!isPasswordField(type, field) && !isMaskedCell(cell)) || (typeof cell === 'object' && Object.hasOwn(cell, 'value') && !cell.value)) continue;
     row[field] = typeof cell === 'string' ? label(type) : { ...cell, ...(Object.hasOwn(cell, 'value') ? { value: label(type) } : {}), display_value: label(type) };
   }
   return rows;

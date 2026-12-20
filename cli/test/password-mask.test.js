@@ -32,7 +32,8 @@ const TABLES = [TABLE, 'cmdb_ci', 'sys_user', 'sys_user_group'];
 function instance({ dictionary = true, tables = dictionary, keeps = true } = {}) {
   const rows = [{ ...ROW }, { ...ROW, sys_id: EMPTY, pass_phrase_text: '', door_code: '' }];
   const requests = [];
-  const shown = (field, value) => (value && TYPES[field].startsWith('password') ? '**********' : field === 'owner' ? 'Abel Tuter' : value);
+  // An unset password displays as asterisks too.
+  const shown = (field, value) => (TYPES[field].startsWith('password') ? '**********' : field === 'owner' ? 'Abel Tuter' : value);
   const cell = (field, value, mode) => (mode === 'all' ? { value, display_value: shown(field, value) } : mode === 'true' ? shown(field, value) : value);
   const answer = (method, table, params, sent, id = ID) => {
     const query = params.get('sysparm_query') || '', mode = params.get('sysparm_display_value') || 'false';
