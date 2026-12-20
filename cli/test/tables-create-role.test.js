@@ -8,9 +8,10 @@ const TASK = id('a');
 const ITIL = id('c');
 const OPERATIONS = ['create', 'read', 'write', 'delete'];
 
-// A Table API stand-in. Creates land in `tables`, so the read-back sees them; a sys_db_object insert with
+// A Table API stand-in. Creates land in `tables`, so the read-back sees them. A sys_db_object insert keeps its
+// label with each word capitalised when it is the table's name in other capitals, as the platform does, and one with
 // create_access_controls true gets the four table ACLs for its user_role, as the platform's business rule writes them.
-function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }], aclReadError } = {}) {
+function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }], aclReadError, stored = () => ({}) } = {}) {
   const tables = {
     sys_db_object: [{ sys_id: TASK, name: 'task', is_extendable: 'true' }],
     sys_glide_object: ['string', 'integer', 'glide_date', 'glide_date_time', 'date', 'datetime'].map(name => ({ name })),
@@ -38,7 +39,7 @@ function fakeSdk({ platformAcls = true, roles = [{ sys_id: ITIL, name: 'itil' }]
     },
     async create(table, data) {
       calls.push({ method: 'create', table, data: { ...data } });
-      const row = { ...data, sys_id: newId(), sys_scope: 'global' };
+      const row = { ...data, ...(table === 'sys_db_object' && data.label?.toLowerCase() === data.name.replace(/^u_/, '').replaceAll('_', ' ') ? { label: data.label.replace(/\b[a-z]/g, letter => letter.toUpperCase()) } : {}), ...stored(table), sys_id: newId(), sys_scope: 'global' };
       tables[table].push(row);
       if (table === 'sys_db_object' && data.create_access_controls === 'true' && data.user_role && platformAcls) {
         for (const operation of OPERATIONS) {
@@ -69,7 +70,7 @@ afterEach(() => { process.exitCode = exitCode; });
 
 test('--role with a new name makes the role, writes user_role and create_access_controls, and reads back the four ACLs', async () => {
   const sdk = fakeSdk();
-  const { data, meta } = await run(sdk, { field: ['name=u_demo', 'label=Demo'], extends: 'task', column: ['u_size:integer:Size'], role: 'u_demo_user' });
+  const { data, meta } = await run(sdk, { field: ['name=u_demo', 'label=demo'], extends: 'task', column: ['u_size:integer:Size'], role: 'u_demo_user' });
   const writes = sdk.writes();
   assert.deepEqual(writes.map(call => call.table), ['sys_user_role', 'sys_db_object', 'sys_dictionary']);
   assert.deepEqual(writes[0].data, { name: 'u_demo_user' });
@@ -85,6 +86,12 @@ test('--role with a new name makes the role, writes user_role and create_access_
   assert.match(meta.summary, /^Created table u_demo with 1 column\(s\) and 0 choice\(s\), and role u_demo_user with create, read, write and delete ACLs; every record read back$/);
   assert.ok(meta.breadcrumbs.some(crumb => crumb.cmd === 'jsn grouproles add --group <group> --role u_demo_user'));
   assert.equal(process.exitCode, exitCode);
+
+  // Only the case of the table's own label may differ.
+  for (const [table, field, sent, stored] of [['sys_db_object', 'label', 'demo', 'Other'], ['sys_dictionary', 'column_label', 'Size', 'size']]) {
+    const other = await run(fakeSdk({ stored: name => name === table ? { [field]: stored } : {} }), { field: ['name=u_demo', 'label=demo'], column: ['u_size:integer:Size'], role: 'itil' });
+    assert.deepEqual([other.data.verified, other.data.mismatches.map(item => [item.table, item.field, item.sent, item.stored]), process.exitCode], [false, [[table, field, sent, stored]], 1]);
+  }
 });
 
 test('--role naming an existing role reuses it, and a dry run says what it would do and writes nothing', async () => {

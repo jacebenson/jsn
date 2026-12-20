@@ -68,7 +68,7 @@ const createHooks = {
     invalidateAfterMutation(app, 'sys_security_acl');
     const sysId = unwrapSysId(record);
     if (!sysId) throw new Error('The sys_security_acl insert returned no sys_id, so no role was written. Look for the inactive ACL with jsn acls list.');
-    reportNotPersisted(await verifyWriteBack(app, 'sys_security_acl', sysId, sent, record), { action: 'create', writeMode: 'table', table: 'sys_security_acl', sysId, app });
+    reportNotPersisted(await verifyWriteBack(app, 'sys_security_acl', sysId, sent, record, { created: true }), { action: 'create', writeMode: 'table', table: 'sys_security_acl', sysId, app });
     const result = await finishAclCreate(app.sdk, { record, wanted, activate: createActivates(payload), set: app.mutationContext?.update_set });
     const data = { ...record, ...result, sys_id: sysId };
     if (!data.verified || data.capture.status !== 'captured') process.exitCode = 1;
