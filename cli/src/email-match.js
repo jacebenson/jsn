@@ -305,7 +305,7 @@ function settleOrder(handlers, state) {
   }
 }
 
-/** The whole answer for one message. */
+/** The whole answer for one message. `stored` carries further sys_email fields when the message is a real row. */
 export async function buildEmailTest(sdk, input) {
   const message = { from: address(input.from), to: input.to === undefined ? null : String(input.to).split(',').map(part => address(part, '--to')).join(','), subject: String(input.subject ?? ''), body: input.body === undefined ? null : String(input.body), in_reply_to: null };
   if (input.inReplyTo !== undefined) {
@@ -331,6 +331,7 @@ export async function buildEmailTest(sdk, input) {
   const fields = { type: 'received', user: message.from, subject: message.subject };
   if (message.to !== null) fields.recipients = fields.direct = message.to;
   if (message.body !== null) fields.body = fields.body_text = message.body;
+  Object.assign(fields, input.stored);
   if (classification.possible_types.length === 1) Object.assign(fields, { receive_type: classification.type, target_table: record?.table ?? '' });
 
   for (const handler of [...(flows || []), ...(actions || [])]) {

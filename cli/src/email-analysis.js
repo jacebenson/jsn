@@ -310,12 +310,27 @@ function emailDirection(type) {
 
 function resolveIdentifier(identifier) {
   const text = String(identifier ?? '').trim();
-  if (!text) throw errUsage('jsn email why needs a sys_email sys_id or message_id.');
+  if (!text) throw errUsage('Pass the sys_id or message_id of one email.');
   if (text.includes('^') || text.includes('=') || /[\r\n]/.test(text)) {
     throw errUsage('Identifier contains encoded-query control characters; pass a plain sys_id or message_id.');
   }
   if (/^[0-9a-f]{32}$/i.test(text)) return { field: 'sys_id', value: text.toLowerCase() };
   return { field: 'message_id', value: text };
+}
+
+/** The one sys_email row a sys_id or message_id names. */
+export async function findEmail(sdk, identifier, fields) {
+  const target = resolveIdentifier(identifier);
+  const rows = await sdk.list('sys_email', tableParams(fields, {
+    query: `${target.field}=${target.value}`, limit: 2, display: 'all',
+  }));
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw errNotFound('email', identifier);
+  }
+  if (rows.length > 1) {
+    throw errUsage(`More than one email matches ${target.field}=${target.value}; pass the sys_id instead.`);
+  }
+  return { target, record: rows[0] };
 }
 
 export async function readSourceRecord(sdk, watermark) {
@@ -387,20 +402,9 @@ async function readEventRows(sdk, ids, unavailable) {
  * @param {object} [options]
  */
 export async function buildEmailWhy(sdk, identifier, { now = new Date() } = {}) {
-  const target = resolveIdentifier(identifier);
   const unavailable = [];
   const notes = [];
-
-  const rows = await sdk.list('sys_email', tableParams(EMAIL_FIELDS, {
-    query: `${target.field}=${target.value}`, limit: 2, display: 'all',
-  }));
-  if (!Array.isArray(rows) || rows.length === 0) {
-    throw errNotFound('email', identifier);
-  }
-  if (rows.length > 1) {
-    throw errUsage(`More than one email matches ${target.field}=${target.value}; pass the sys_id instead.`);
-  }
-  const record = rows[0];
+  const { target, record } = await findEmail(sdk, identifier, EMAIL_FIELDS);
   const sysId = String(rawValue(record.sys_id));
   const type = String(rawValue(record.type));
   const direction = emailDirection(type);

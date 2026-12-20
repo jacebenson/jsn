@@ -593,6 +593,7 @@ agrees.
 jsn email queue
 jsn email why <sys_id>
 jsn email test --from ana@example.com --to support@example.com --subject "Re: INC0010001 Printer jams" --body "Still jams"
+jsn email reprocess <sys_id>
 ```
 
 `email test` says which inbound email flow or inbound action would take a
@@ -603,6 +604,17 @@ in the subject or `--in-reply-to`, then walks the active flows with an inbound
 email trigger and the inbound actions. A condition script is not run. Where the
 answer rests on one, on a field the sample does not set, on upper or lower case,
 or on a table you cannot read, the result is `may_run` with the reason.
+
+`email reprocess` puts one received email through inbound processing again.
+Without `--yes` it writes nothing: it shows the record the email made or
+updated, its earlier runs still in the event log, and what would take it this
+time. With `--yes` it runs the script of the instance's own **Reprocess Email**
+action, in a session with the admin role, and confirms the `email.read` event that
+queues. ServiceNow works through the queue in its own time, so check the result
+with `email why`. The inbound flows and actions run again, which can create a
+second record, add the same reply again and send mail. Mail that was not
+received, and an email already waiting in the queue, are refused. A read-only
+profile can preview with `--dry-run`.
 
 ## Outbound email notifications
 
