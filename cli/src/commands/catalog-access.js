@@ -41,7 +41,7 @@ export const accessCommand = wrap => ({
     .positional('item', { type: 'string', describe: 'Catalog item sys_id or exact name' })
     .command(changeCommand(wrap, 'add'))
     .command(changeCommand(wrap, 'remove'))
-    .epilogue('An item with no active Available for criteria is open to everyone, and Not available for wins over Available for. Whether one user can see it, and why: jsn usercriteria check <user> <item>'),
+    .epilogue('Not available for wins over Available for, and an item with no active Available for criteria is open to everyone else. Whether one user can see it, and why: jsn usercriteria check <user> <item>'),
   handler: wrap(async (argv, app) => {
     app.requireInstance();
     report(app, await readCatalogAccess(app.sdk, argv.item));

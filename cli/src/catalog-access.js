@@ -45,15 +45,20 @@ export async function readCatalogAccess(sdk, identifier) {
 }
 
 const restricts = rows => rows.some(row => row.active === true);
+// False as well when an entry's active state did not come back.
+const open = rows => rows.every(row => row.active === false);
+const audience = notAvailable => notAvailable.some(row => row.active !== false) ? 'everyone except people who match Not available for' : 'everyone';
+const HIDDEN = 'unless ACLs hide some from you';
 
 /** What the change does to who can see the item, beyond the list edit itself. */
 function effects({ adding, list, criterion, lists }) {
   const out = [];
   if (criterion.active === false) out.push(`${criterion.name} is inactive, so it has no effect until it is active.`);
   else if (list === LISTS.available) {
-    const rest = lists.available.rows.filter(row => row.sys_id !== criterion.sys_id);
-    if (!restricts(rest)) out.push(adding ? `Everyone can see the item now, as it has no active Available for criteria; after this only people who match ${criterion.name} can.` : 'With no active Available for criteria left, everyone can see the item.');
-  } else if (!adding) out.push(`People who match ${criterion.name} are no longer kept out.`);
+    const rest = lists.available.rows.filter(row => row.sys_id !== criterion.sys_id), who = audience(lists.not_available.rows);
+    if (open(rest)) out.push(adding ? `No other Available for criteria is active${rest.length ? '' : `, ${HIDDEN}`}, so the item is open to ${who} now; after this it needs a match with ${criterion.name}.` : `With no active Available for criteria left, the item is open to ${who}.`);
+    else if (!restricts(rest)) out.push('Whether the other Available for criteria are active could not be read, so this may change who can see the item more than it looks.');
+  } else if (!adding) out.push(`${criterion.name} no longer keeps anyone out; the rest of both lists still applies.`);
   if (adding && list === LISTS.available && lists.not_available.rows.some(row => row.sys_id === criterion.sys_id)) out.push(`${criterion.name} is also in Not available for, which wins, so those people still cannot see the item.`);
   return out;
 }
@@ -75,7 +80,7 @@ export async function changeCatalogAccess(sdk, { action, item: itemName, criteri
   if (adding) assertMutationScope(context, item.scope, 'Catalog item');
   else for (const row of matching) assertMutationScope(context, row.scope, `${list.label} entry`);
   const opens = !adding && !notAvailable && criterion.active !== false && !restricts(current.rows.filter(row => row.sys_id !== criterion.sys_id));
-  if (opens && !allowEveryone) throw errUsageHint(`${criterion.name} is the last active Available for criteria on ${item.name}; without it everyone can see the item. ${NOTHING}`,
+  if (opens && !allowEveryone) throw errUsageHint(`${criterion.name} is the last active Available for criteria on ${item.name}; without it the item is open to ${audience(lists.not_available.rows)}. ${NOTHING}`,
     'Add its replacement first, or pass --allow-everyone to open the item.');
   const base = { action, list: list.key, item: people(item), criteria: criterion, effects: effects({ adding, list, criterion, lists }) };
   if (!yes) return { ...base, dry_run: true, available_for: entries(lists.available.rows), not_available_for: entries(lists.not_available.rows) };
@@ -93,11 +98,12 @@ export async function changeCatalogAccess(sdk, { action, item: itemName, criteri
 const listLines = (label, rows, empty) => [`${label}:${rows.length ? '' : ` ${empty}`}`, ...rows.map(row => `  ${row.name} [${row.sys_id}]${row.active === false ? ' (inactive, no effect)' : ''}`)];
 
 export function formatCatalogAccess(data) {
-  const lists = [...listLines('Available for', data.available_for, 'none, so everyone'), ...listLines('Not available for', data.not_available_for, 'none')];
+  const lists = [...listLines('Available for', data.available_for, 'none'), ...listLines('Not available for', data.not_available_for, 'none')];
   if (!data.action) {
     return [`${data.item.name} [${data.item.sys_id}]${data.item.active === false ? ' (inactive)' : ''}`, ...lists,
       ...(data.has_more ? [`Only the first ${LIMIT} of each list are shown.`] : []),
-      ...(data.available_for.length && !restricts(data.available_for) ? ['No Available for criteria is active, so everyone can see the item.'] : []),
+      ...(open(data.available_for) ? [`No Available for criteria is active${data.available_for.length ? '' : `, ${HIDDEN}`}, so the item is open to ${audience(data.not_available_for)}.`]
+        : restricts(data.available_for) ? [] : ['Whether these Available for criteria are active could not be read.']),
       ...(data.not_available_for.length ? ['Not available for wins over Available for.'] : []),
       '', 'Whether one user can see it, and why: jsn usercriteria check <user> <item>'].join('\n');
   }

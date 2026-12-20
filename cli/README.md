@@ -530,8 +530,8 @@ Available for unless `--not-available` is given. Both preview without `--yes`,
 say what the change does to who can see the item, and read the lists back.
 
 Not available for wins over Available for, and an item with no active Available
-for criteria is open to everyone. So `access remove` refuses to take off the
-last active one unless `--allow-everyone` is given. For one user's answer, with
+for criteria is open to everyone else. So `access remove` refuses to take off
+the last active one unless `--allow-everyone` is given. For one user's answer, with
 the criteria that matched, use `jsn usercriteria check`.
 
 ## Data policies

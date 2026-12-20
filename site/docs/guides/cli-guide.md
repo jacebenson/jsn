@@ -52,7 +52,7 @@ jsn cataloguipolicies show "When Is email active is True"
 - **Data** — `records` (`list`, `get`, `create`, `update`, `delete`, `aggregate`, `bulk`, `watch`), `attachments` (`list`, `download`, `upload`), `diff record`, `tables`, `columns`, `includes`, `import` (`list`, `show`, `load`, `transform`, `runs`, `maps`), `logs` (`list`, `show`, `follow`), `snippets` (`save`, `run`), `users`, `groups`
 - **Development** — `updatesets`, `rules`, `scriptactions`, `scheduledjobs`, `restmessage`, `scrapi`, `eval`, `graphql`, `atf`, `app`
 - **User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `datapolicies`, `catalogscripts`, `cataloguipolicies`, `uiactions`, `workspaces`
-- **Catalog & Automation** — `catalogitems` (`list`, `show`, `variables`), `flows`, `actions`, `notifications`, `events`
+- **Catalog & Automation** — `catalogitems` (`list`, `show`, `variables`, `access`), `flows`, `actions`, `notifications`, `events`
 - **Access & Platform** — `acls` (`create --role`, `add-role` and `remove-role` set an ACL's required roles), `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `auth`
 
 ### Output, profiles & safety

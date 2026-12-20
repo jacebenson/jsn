@@ -43,12 +43,12 @@ test('catalogitems access shows both lists, and add and remove preview, then wri
   assert.deepEqual(shown.data.available_for.map(r => [r.name, r.active]), [['Staff', true], ['Old team', false]]);
   assert.deepEqual(shown.data.not_available_for.map(r => r.sys_id), [id('b')]);
   assert.match(formatCatalogAccess(shown.data), /Available for:\n {2}Staff \[a{32}\]\n {2}Old team \[c{32}\] \(inactive, no effect\)\nNot available for:\n {2}Contractors/);
-  assert.match(formatCatalogAccess((await run('Phone')).data), /Available for: none, so everyone/);
+  assert.match(formatCatalogAccess((await run('Phone')).data), /Available for: none\nNot available for: none\nNo Available for criteria is active, unless ACLs hide some from you, so the item is open to everyone\./);
 
   const preview = await run('add', 'Phone', 'Staff', ...INTENT);
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
   assert.equal(preview.data.dry_run, true);
-  assert.match(preview.data.effects.join(), /Everyone can see the item now.*only people who match Staff/);
+  assert.match(preview.data.effects.join(), /open to everyone now; after this it needs a match with Staff/);
   assert.equal(preview.data.rerun, `jsn catalogitems access add Phone Staff --expect-scope global --expect-update-set 'Fixture Set' --yes --profile fixture`);
   assert.equal(mock.writes().length, 0);
 
@@ -60,7 +60,11 @@ test('catalogitems access shows both lists, and add and remove preview, then wri
   // Contractors is kept out of Laptop, so adding it to Available for changes nothing for them.
   const beaten = await run('add', 'Laptop', 'Contractors', ...INTENT);
   assert.match(beaten.data.effects.join(), /also in Not available for, which wins/);
-  assert.doesNotMatch(beaten.data.effects.join(), /Everyone/);
+  assert.doesNotMatch(beaten.data.effects.join(), /open to/);
+
+  // An entry in Not available for still keeps people out of an item that is otherwise open.
+  const partly = await run('remove', 'Laptop', 'Staff', '--allow-everyone', ...INTENT);
+  assert.match(partly.data.effects.join(), /open to everyone except people who match Not available for/);
 
   const removed = await run('remove', 'Laptop', 'Contractors', '--not-available', '--yes', ...INTENT);
   assert.equal(removed.exit, 0, removed.stdout + removed.stderr);
@@ -70,8 +74,12 @@ test('catalogitems access shows both lists, and add and remove preview, then wri
   // Staff is the last active one; the inactive one left behind does not keep anybody out.
   const opened = await run('remove', 'Laptop', 'Staff', '--allow-everyone', '--yes', ...INTENT);
   assert.equal(opened.exit, 0, opened.stdout + opened.stderr);
-  assert.match(opened.data.effects.join(), /everyone can see the item/);
+  assert.match(opened.data.effects.join(), /the item is open to everyone\.$/);
   assert.deepEqual(rows(FOR, '1'), [id('c')]);
+
+  // An active state that does not come back is never taken for inactive.
+  delete mock.table('user_criteria')[2].active;
+  assert.match(formatCatalogAccess((await run('Laptop')).data), /Whether these Available for criteria are active could not be read/);
 });
 
 test('catalogitems access refuses a change that is wrong or opens the item, and fails when the list reads back different', async t => {
@@ -84,7 +92,7 @@ test('catalogitems access refuses a change that is wrong or opens the item, and 
   };
   await refused(['add', 'Laptop', 'Staff'], /Staff is already in Available for on Laptop/);
   await refused(['remove', 'Laptop', 'Contractors'], /Contractors is not in Available for on Laptop/);
-  await refused(['remove', 'Laptop', 'Staff'], /last active Available for.*everyone can see the item.*--allow-everyone/);
+  await refused(['remove', 'Laptop', 'Staff'], /last active Available for.*open to everyone except.*--allow-everyone/);
   await refused(['add', 'Missing', 'Staff'], /Catalog item/);
   await refused(['add', 'Laptop', 'Nobody'], /User criteria/);
   await refused(['add', 'Badge', 'Staff'], /Catalog item scope/);
