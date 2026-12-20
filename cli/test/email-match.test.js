@@ -86,6 +86,10 @@ test('email test names what takes a message, in order, and why each of the other
   assert.deepEqual([marked.data.classification.type, marked.data.classification.matched_by], ['reply', 'watermark']);
   const threaded = await ask(mock, 'Printer', ['--in-reply-to', '<sent=1@example.com>']);
   assert.deepEqual([threaded.data.classification.matched_by, threaded.data.classification.record.sys_id], ['in_reply_to', INC]);
+  const disagree = (await ask(mock, 'Re: PRB0040001', ['--in-reply-to', '<sent=1@example.com>'])).data;
+  assert.deepEqual([disagree.classification.matched_by, disagree.classification.certain, outcome(disagree)['Update incident'], outcome(disagree)['Update problem']], ['in_reply_to', false, 'may_run', 'may_run']);
+  assert.match(disagree.classification.doubts.join(), /PRB0040001/);
+  assert.equal((await ask(mock, 'Re: INC0010001', ['--in-reply-to', '<elsewhere@example.com>'])).data.taken_by[0]?.name, 'Update incident', 'a message nobody here sent leaves the number');
   const forwarded = await ask(mock, 'FW: INC0010001', ['--body', 'From: bo@example.com\nRef:MSG0000008_aLJc130zDhCV']);
   assert.deepEqual([forwarded.data.classification.type, forwarded.data.taken_by], ['forward', []]);
   assert.deepEqual((await ask(mock, 'Fwd: Printer')).data.classification.possible_types, ['forward'], 'needs no quoted From: line');
@@ -151,7 +155,9 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   mock.tables.set('sysevent_in_email_action', [action('a', 'New'), action('c', 'Update incident', { type: 'reply', order: '10' }), action('d', 'Update problem', { type: 'reply', order: '20', table: 'problem' })]);
   const mixed = { New: 'may_run', 'Update incident': 'may_run', 'Update problem': 'may_run' }, incidentOnly = { ...mixed, 'Update problem': 'no_match' };
   assert.deepEqual(outcome((await ask(mock, 'Re: INC0010001 and PRB0040001')).data), mixed);
-  assert.deepEqual(outcome((await ask(mock, 'Re: INC0010001 and PRB0049999')).data), incidentOnly);
+  const missing = (await ask(mock, 'Re: INC0010001 and PRB0049999')).data;
+  assert.deepEqual([outcome(missing), missing.classification.certain], [incidentOnly, false]);
+  assert.match(missing.classification.doubts.join(), /more than one record number \(INC0010001, PRB0049999\)/);
   const MARK = ['--body', 'Ref:MSG0000008_aLJc130zDhCV\nOur Ref: PO12345'];
   assert.deepEqual(outcome((await ask(mock, 'Printer', MARK)).data), { New: 'no_match', 'Update incident': 'runs', 'Update problem': 'no_match' });
   // An everyday reference is no watermark, and one number written twice is one number.
