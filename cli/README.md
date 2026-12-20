@@ -253,9 +253,9 @@ and the result names that set, its update name and the update set.
 ## Create a table with its columns
 
 ```sh
-jsn tables create -f name=u_asset_check -f label="Asset check" --extends task --column u_serial:string:Serial --dry-run
-jsn tables create -f name=u_asset_check -f label="Asset check" --column u_serial:string:Serial --expect-scope global --expect-update-set "My set"
-jsn tables create --data-file table.json --expect-scope x_acme_app --expect-update-set "My set"
+jsn tables create -f name=u_asset_check -f label="Asset check" --extends task --column u_serial:string:Serial --no-acls --dry-run
+jsn tables create -f name=u_asset_check -f label="Asset check" --column u_serial:string:Serial --no-acls --expect-scope global --expect-update-set "My set"
+jsn tables create --data-file table.json --role x_acme_app.user --expect-scope x_acme_app --expect-update-set "My set"
 jsn tables create -f name=u_key_loan -f label="Key loan" --extends task --role u_key_loan_user --expect-scope global --expect-update-set "My set"
 ```
 
@@ -270,9 +270,10 @@ carry the selected scope's prefix (`u_` in global). Inserts stop at the first
 failure, every record made is read back and listed, and a failure or a
 difference exits 1. `--dry-run` makes the checks and writes nothing.
 
-A table made without `--role` (or `create_access_controls`) has no ACLs of its
-own, so only admin can use it (beyond any ACLs on its parent), and the result
-says so. `--role <name>` does
+Say who gets access: `--role <name>` or `--no-acls`. With neither, and no
+`create_access_controls` in the payload, jsn stops with nothing written, in a
+`--dry-run` too. `--no-acls` makes a table with no ACLs of its own, so only
+admin can use it (beyond any ACLs on its parent). `--role <name>` does
 what the New Table form's Create access controls does: it sets `user_role` and
 `create_access_controls`, making the role first when none has that name, and the
 platform writes create, read, write and delete ACLs that require the role. jsn
