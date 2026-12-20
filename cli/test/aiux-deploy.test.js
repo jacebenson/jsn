@@ -106,8 +106,13 @@ async function startFixture(t) {
     if (req.method === 'GET') {
       const selected = rows.filter((row) => matchesQuery(row, query));
       const limit = Number(url.searchParams.get('sysparm_limit') || selected.length || 1000);
+      const fieldsParam = url.searchParams.get('sysparm_fields');
+      const requested = fieldsParam ? fieldsParam.split(',').map((field) => field.trim()).filter(Boolean) : null;
+      const project = (row) => requested
+        ? Object.fromEntries(requested.map((field) => [field, row[field]]).filter(([, value]) => value !== undefined))
+        : row;
       res.setHeader('X-Total-Count', String(selected.length));
-      return send(selected.slice(0, limit));
+      return send(selected.slice(0, limit).map(project));
     }
     if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
       if (state.failTable === table) return fail(`Synthetic ${table} failure`, 500);
@@ -123,6 +128,8 @@ async function startFixture(t) {
         action = 'update';
       }
       if (state.corrupt && state.corrupt.table === table) stored = { ...stored, [state.corrupt.field]: state.corrupt.value };
+      // Mimic the live provider's field bounds: sp_widget.name keeps 40 chars.
+      if (table === 'sp_widget' && typeof stored.name === 'string') stored = { ...stored, name: stored.name.slice(0, 40) };
       const nextRows = action === 'create'
         ? [...rows, stored]
         : rows.map((row) => (row.sys_id === stored.sys_id ? stored : row));
@@ -362,6 +369,24 @@ async function scenarioRefusals(t) {
   assert.notEqual(ambiguousGraph.code, 0, ambiguousGraph.stdout);
   assert.match(json(ambiguousGraph, 'ambiguous graph').error, /ambiguous|more than one/i);
   assert.equal(state.writes.length, 0, 'ambiguous widget graph must fail before any write');
+
+  // A foreign-scope sp_instance in an otherwise matching graph refuses during
+  // preflight, before widget or page writes.
+  const graph = {
+    widget: '6'.repeat(32), page: '7'.repeat(32), container: '8'.repeat(32),
+    row: '9'.repeat(32), column: '0'.repeat(32), instance: '1'.repeat(32),
+  };
+  state.rows.clear();
+  state.rows.set('sp_widget', [{ sys_id: graph.widget, id: 'aiux_fixture', name: 'Fixture artifact', sys_scope: scopeId }]);
+  state.rows.set('sp_page', [{ sys_id: graph.page, id: 'aiux_fixture', title: 'Fixture artifact', sys_scope: scopeId }]);
+  state.rows.set('sp_container', [{ sys_id: graph.container, sp_page: graph.page, order: '1', width: 'container-fluid', sys_scope: scopeId }]);
+  state.rows.set('sp_row', [{ sys_id: graph.row, sp_container: graph.container, order: '1', sys_scope: scopeId }]);
+  state.rows.set('sp_column', [{ sys_id: graph.column, sp_row: graph.row, order: '1', size: '12', sys_scope: scopeId }]);
+  state.rows.set('sp_instance', [{ sys_id: graph.instance, sp_column: graph.column, sp_widget: graph.widget, order: '1', sys_scope: otherScope }]);
+  const foreignInstance = await runCli(['aiux', 'deploy', valid, '--target', 'spwidget', '--json', ...intent], home);
+  assert.notEqual(foreignInstance.code, 0, foreignInstance.stdout);
+  assert.match(json(foreignInstance, 'foreign sp_instance').error, /scope/i);
+  assert.equal(state.writes.length, 0, 'foreign-scope graph row must fail preflight with zero writes');
 }
 
 async function scenarioSpwidgetGraph(t) {
@@ -459,10 +484,33 @@ async function scenarioReadbackAndPartialFailure(t) {
   assert.ok(partialEnvelope.error.includes('sp_widget'), partialEnvelope.error);
 }
 
+async function scenarioLongMetadataDescription(t) {
+  const { state, baseUrl } = await startFixture(t);
+  const home = fixtureHome(t, baseUrl);
+  const description = 'AIUX production Vite instance-down SP widget';
+  const artifact = writeArtifact(home, 'aiux_fixture', { description });
+
+  const created = await runCli(['aiux', 'deploy', artifact, '--target', 'spwidget', '--json', ...intent], home);
+  assert.equal(created.code, 0, created.stdout + created.stderr);
+  const widgetWrite = state.writes.find((write) => write.table === 'sp_widget');
+  assert.ok(widgetWrite.body.name.length <= 40, `widget name must fit the provider bound: ${widgetWrite.body.name}`);
+  assert.equal(widgetWrite.body.name, description.slice(0, 40));
+  assert.equal(widgetWrite.body.description, description, 'full metadata description must not be lost when the display name is bounded');
+  const stored = state.rows.get('sp_widget')[0];
+  assert.equal(stored.name, description.slice(0, 40));
+  assert.equal(stored.description, description);
+
+  const redeployed = await runCli(['aiux', 'deploy', artifact, '--target', 'spwidget', '--json', ...intent], home);
+  assert.equal(redeployed.code, 0, redeployed.stdout + redeployed.stderr);
+  assert.equal(json(redeployed, 'long metadata redeploy').data.action, 'updated');
+  assert.equal(state.rows.get('sp_widget').length, 1);
+}
+
 test('aiux deploy: built artifact guards, upserts, spwidget graph, readback and partial failures', async (t) => {
   await scenarioDryRunAndGuard(t);
   await scenarioUiPageUpsert(t);
   await scenarioRefusals(t);
   await scenarioSpwidgetGraph(t);
   await scenarioReadbackAndPartialFailure(t);
+  await scenarioLongMetadataDescription(t);
 });

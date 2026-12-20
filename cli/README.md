@@ -855,6 +855,8 @@ usual global `--profile`, `--json`, `--get` and `--out` options apply. The
 artifact must be built: an entry `dist/index.html` (or `index.html`), local
 link/script files, and no unbuilt module imports. Local CSS and JavaScript are
 inlined into the record payload; multiple scripts are emitted in document order.
+The `sp_widget.name` display name is bounded to the provider's 40-character limit
+while the full metadata description is stored in `sp_widget.description`.
 Missing/remote assets, path or symlink escapes, `@import`, non-data CSS `url(...)`,
 and other unhandled HTML resources are refused before any write. Deploys are
 exact-name upserts that refuse ambiguous or foreign-scope records, read the

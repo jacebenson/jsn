@@ -13,7 +13,22 @@ import {
 import { errUsage } from '../errors.js';
 
 const SP_PAGE_CSS = 'section.page, main.body, .container-fluid, .row, .col-md-12 { padding: 0 !important; margin: 0 !important; border: 0 !important; }';
+// Live sp_widget.name keeps 40 characters; the full metadata description lives
+// in the separate sp_widget.description field.
+const SP_WIDGET_NAME_MAX = 40;
 const raw = (record, field) => record?.[field]?.value ?? record?.[field];
+
+function boundedWidgetName(description, fallback) {
+  return String(description || fallback || '').slice(0, SP_WIDGET_NAME_MAX);
+}
+
+function withScopeFields(fields) {
+  const tokens = String(fields || 'sys_id').split(',').map((field) => field.trim()).filter(Boolean);
+  for (const required of ['sys_id', 'sys_scope']) {
+    if (!tokens.includes(required)) tokens.push(required);
+  }
+  return [...new Set(tokens)].join(',');
+}
 
 function snippet(value) {
   const text = value === undefined ? 'missing' : String(value);
@@ -23,7 +38,7 @@ function snippet(value) {
 async function findExact(sdk, table, query, fields = 'sys_id,sys_scope') {
   const rows = await sdk.listStrict(table, new URLSearchParams({
     sysparm_query: query,
-    sysparm_fields: fields,
+    sysparm_fields: withScopeFields(fields),
     sysparm_limit: '3',
     sysparm_display_value: 'false',
   }));
@@ -84,11 +99,12 @@ function verifyGraphFields(table, row, expected) {
 
 async function ensureGraphRow(sdk, table, query, payload, { context, written }) {
   const fields = ['sys_id', ...Object.keys(payload)].join(',');
-  const existing = await findExact(sdk, table, query, fields);
+  const existing = await findExact(sdk, table, query, withScopeFields(fields));
   if (!existing) {
     const entry = await upsertVerified(sdk, table, query, payload, { context, written, lookupFields: fields });
     return { sys_id: entry.sys_id, ...payload };
   }
+  assertExistingScope(context, existing, table);
   verifyGraphFields(table, existing, payload);
   return existing;
 }
@@ -103,22 +119,28 @@ async function preflightSpGraph(sdk, plan, context) {
   assertExistingScope(context, page, 'sp_page');
   if (!page) return;
   const pageId = raw(page, 'sys_id');
-  const container = await findExact(sdk, 'sp_container', `sp_page=${pageId}`, 'sys_id,sp_page,order,width');
+  const container = await findExact(sdk, 'sp_container', `sp_page=${pageId}`, 'sys_id,sys_scope,sp_page,order,width');
   if (!container) return;
+  assertExistingScope(context, container, 'sp_container');
   const containerId = raw(container, 'sys_id');
   verifyGraphFields('sp_container', container, { sp_page: pageId, order: '1', width: 'container-fluid' });
-  const row = await findExact(sdk, 'sp_row', `sp_container=${containerId}`, 'sys_id,sp_container,order');
+  const row = await findExact(sdk, 'sp_row', `sp_container=${containerId}`, 'sys_id,sys_scope,sp_container,order');
   if (!row) return;
+  assertExistingScope(context, row, 'sp_row');
   const rowId = raw(row, 'sys_id');
   verifyGraphFields('sp_row', row, { sp_container: containerId, order: '1' });
-  const col = await findExact(sdk, 'sp_column', `sp_row=${rowId}`, 'sys_id,sp_row,order,size');
+  const col = await findExact(sdk, 'sp_column', `sp_row=${rowId}`, 'sys_id,sys_scope,sp_row,order,size');
   if (!col) return;
+  assertExistingScope(context, col, 'sp_column');
   const colId = raw(col, 'sys_id');
   verifyGraphFields('sp_column', col, { sp_row: rowId, order: '1', size: '12' });
   if (!widget) return;
   const widgetId = raw(widget, 'sys_id');
-  const instance = await findExact(sdk, 'sp_instance', `sp_column=${colId}^sp_widget=${widgetId}`, 'sys_id,sp_column,sp_widget,order');
-  if (instance) verifyGraphFields('sp_instance', instance, { sp_column: colId, sp_widget: widgetId, order: '1' });
+  const instance = await findExact(sdk, 'sp_instance', `sp_column=${colId}^sp_widget=${widgetId}`, 'sys_id,sys_scope,sp_column,sp_widget,order');
+  if (instance) {
+    assertExistingScope(context, instance, 'sp_instance');
+    verifyGraphFields('sp_instance', instance, { sp_column: colId, sp_widget: widgetId, order: '1' });
+  }
 }
 
 async function ensureSpPage(sdk, plan, widgetSysId, { context, written, isPublic = false }) {
@@ -149,7 +171,7 @@ async function ensureSpPage(sdk, plan, widgetSysId, { context, written, isPublic
     'sp_instance',
     `sp_column=${col.sys_id}^sp_widget=${widgetSysId}`,
     { sp_column: col.sys_id, sp_widget: widgetSysId, order: '1' },
-    { context, written, lookupFields: 'sys_id' },
+    { context, written },
   );
   return { page_sys_id: page.sys_id, instance_sys_id: inst.sys_id, path: `/sp?id=${plan.name}` };
 }
@@ -170,11 +192,13 @@ export async function deployArtifactPlan(sdk, plan, options = {}) {
     const table = isSp ? 'sp_widget' : 'sys_ui_page';
     if (isSp) await preflightSpGraph(sdk, plan, context);
     const keyField = isSp ? 'id' : 'name';
+    const widgetDescription = plan.description || plan.name;
     const spCss = `${plan.bundle.styles.replace(/:root\b|\bbody\b/g, '.jsn-aiux-root')}\n.jsn-aiux-root h1, .jsn-aiux-root h2, .jsn-aiux-root h3, .jsn-aiux-root strong { color: inherit; }`;
     const payload = isSp
       ? {
           id: plan.name,
-          name: plan.description || plan.name,
+          name: boundedWidgetName(widgetDescription, plan.name),
+          description: widgetDescription,
           ...(options.isPublic ? { public: 'true' } : {}),
           template: `<style>\n${spCss}\n</style>\n<div class="jsn-aiux-root">\n${plan.bundle.bodyHtml}\n</div>`,
           css: '',
