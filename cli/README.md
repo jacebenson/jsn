@@ -1035,6 +1035,23 @@ difference exits nonzero and names the widget. `--dry-run` does the reads and ch
 nothing; like the write, it needs a writable profile and a capture context. Updating and deleting
 widgets stay with `jsn records`.
 
+## Create a Service Portal page
+
+```sh
+jsn sppages create --id acme-home --title "Acme home" --widget acme-hello --roles itil --dry-run
+jsn sppages show acme-home
+```
+
+A page shows nothing until it holds a container, a row, a column and a widget
+instance. `sppages create` makes all five records with one full-width column,
+for one widget named by id or sys_id. Before the first write it checks that no
+page uses the id and finds the widget and every role; the platform itself
+accepts a role that does not exist. Without `--roles` any signed-in user can
+open the page. If a step fails, the error names each record already created and
+the command that deletes them. All five are read back, and a difference exits
+nonzero. `--dry-run` checks everything and writes nothing, so it works on a
+read-only profile and needs no capture context.
+
 ## Deploy a built AIUX frontend
 
 Build the frontend with your own toolchain (Vite, esbuild, etc.) and deploy the
