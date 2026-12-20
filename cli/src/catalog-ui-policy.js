@@ -164,7 +164,7 @@ async function setPoliciesLeftOut(sdk, itemId, query) {
 }
 
 export const itemPolicyList = {
-  help: 'A variable set\'s policies have no catalog_item, yet apply on every item that includes the set: jsn cataloguipolicies list --item "Standard Laptop" lists them with the item\'s own.',
+  help: 'A variable set\'s policies have no catalog_item, yet apply on every item that includes the set: jsn cataloguipolicies list --item "Standard Laptop" lists them with the item\'s own.\napplies_catalog, applies_req_item and applies_sc_task say where a policy runs: the item\'s order form, the requested item form and the catalog task form. show has every field, with the setting for records made by a record producer.',
   listOptions: y => y.option('item', { type: 'string', describe: 'Catalog item (exact name or sys_id): its policies and those on its variable sets' }),
   listFilter: async (argv, app) => {
     const query = String(argv.query || '');
