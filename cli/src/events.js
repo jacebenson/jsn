@@ -207,6 +207,41 @@ async function listConsumerRows(sdk, table, query, fields, limit = CONSUMER_LIMI
 }
 
 /**
+ * Is the record this event is about still there? An empty read is not proof of a delete (an ACL
+ * answers the same way), so "deleted" needs a Deleted Records row naming this table and sys_id.
+ */
+export async function readEventRecord(sdk, event) {
+  const table = event.table;
+  const id = event.record.toLowerCase();
+  if (!id) return { status: 'none' };
+  if (!/^[a-z0-9_]{1,80}$/.test(table) || !isSysId(id)) return { status: 'unchecked', reason: 'the event does not name a table and a 32-hex sys_id' };
+  try {
+    const rows = await sdk.listStrict(table, { sysparm_query: `sys_id=${id}`, sysparm_fields: 'sys_id', sysparm_limit: '1', sysparm_display_value: 'false' });
+    if (rows.length) return raw(rows[0]?.sys_id).toLowerCase() === id ? { status: 'found' } : { status: 'unchecked', reason: `the ${table} read returned a different record` };
+  } catch (error) {
+    return { status: 'unchecked', reason: `${table} could not be read: ${error.message}` };
+  }
+  // Best effort: only admins read Deleted Records by default, and not every table audits deletes.
+  const [entry] = await sdk.listStrict('sys_audit_delete', {
+    sysparm_query: `tablename=${table}^documentkey=${id}^ORDERBYDESCsys_created_on`,
+    sysparm_fields: 'sys_id,tablename,documentkey,sys_created_on,sys_created_by', sysparm_limit: '1', sysparm_display_value: 'all',
+  }).catch(() => []);
+  if (!entry || raw(entry.documentkey).toLowerCase() !== id || raw(entry.tablename) !== table) return { status: 'not_found' };
+  return { status: 'deleted', deleted_on: display(entry.sys_created_on), deleted_by: raw(entry.sys_created_by) };
+}
+
+function eventRecordNote(event, record) {
+  const what = `${event.table} ${event.record}`;
+  const note = {
+    deleted: `The record this event is about no longer exists: ${what} was deleted ${record.deleted_on} by ${record.deleted_by || 'an unrecorded user'}.`,
+    not_found: `The record this event is about was not found: you can read no ${what}. It was deleted, or it is hidden from you.`,
+    unchecked: `jsn could not check whether the record this event is about still exists: ${record.reason}.`,
+  }[record.status];
+  const gone = record.status === 'deleted' || record.status === 'not_found';
+  return note && gone && event.state === 'error' ? `${note} The platform does not record whether that is why the event ended in error.` : note;
+}
+
+/**
  * Everything the event log can tell us about one event: the row itself, its
  * timing/node, the registry entry, and the consumers registered for its name.
  * Joins use raw sys_ids; display labels are presentation only.
@@ -220,7 +255,7 @@ export async function describeEvent(sdk, sysId) {
   // and say so rather than read the wrong rows.
   const queryableName = isQueryableEventName(name);
 
-  const [registry, scriptActions, notifications, emailLogs] = await Promise.all([
+  const [registry, scriptActions, notifications, emailLogs, eventRecord] = await Promise.all([
     queryableName ? listConsumerRows(sdk, EVENT_REGISTRY_TABLE, `event_name=${name}`, 'sys_id,event_name,table,description') : [],
     queryableName ? listConsumerRows(sdk, EVENT_SCRIPT_ACTION_TABLE, `event_name=${name}`, 'sys_id,event_name,active,condition_script') : [],
     queryableName
@@ -232,15 +267,19 @@ export async function describeEvent(sdk, sysId) {
       sysparm_limit: String(EMAIL_LIMIT),
       sysparm_display_value: 'all',
     }).then(rows => (Array.isArray(rows) ? rows : [])),
+    readEventRecord(sdk, event),
   ]);
 
   const stateNotes = [];
   if (name && !queryableName) stateNotes.push('The event name is not a plain name (letters, digits, dot, dash and underscore), so the registry, script-action and notification lookups were skipped rather than send it as a query value the instance would evaluate.');
   if (event.state === 'error') stateNotes.push(NO_ERROR_REASON);
   if (event.state === 'transferred') stateNotes.push(TRANSFERRED_NOTE);
+  const recordNote = eventRecordNote(event, eventRecord);
+  if (recordNote) stateNotes.push(recordNote);
 
   return {
     event,
+    record_status: eventRecord,
     timing: {
       created: event.created,
       scheduled_for: event.process_on,
@@ -515,7 +554,7 @@ export function formatEventDetail(data) {
     `Event ${event.name || '(no name)'}  [${event.state || 'unknown state'}]`,
     `  sys_id:        ${event.sys_id}`,
     `  queue:         ${event.queue || '(default queue)'}`,
-    `  record:        ${event.table || '(none)'}${event.record ? ` / ${event.record}` : ''}`,
+    `  record:        ${event.table || '(none)'}${event.record ? ` / ${event.record}` : ''}${{ deleted: ' (no longer exists)', not_found: ' (not found)', unchecked: ' (not checked)' }[data.record_status.status] || ''}`,
     `  parm1/parm2:   ${event.parm1 || '-'} / ${event.parm2 || '-'}`,
     `  created:       ${timing.created || '-'} by ${event.created_by || '-'}`,
     `  scheduled for: ${timing.scheduled_for || '-'}`,
