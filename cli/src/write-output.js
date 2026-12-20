@@ -56,13 +56,21 @@ export function shortWrite(data, { omit = [], unconfirmed = [] } = {}) {
     }
     return copy;
   };
-  let short = visit(data, 0);
-  const large = omit.filter(key => isObject(short) && short[key] !== undefined);
-  if (large.length) {
-    short = Object.defineProperties({}, Object.getOwnPropertyDescriptors(short));
-    for (const key of large) { omitted.push(`${key} (${JSON.stringify(short[key]).length} characters)`); delete short[key]; }
-  }
+  const dropped = new Map();
+  const short = omit.length ? without(visit(data, 0), new Set(omit), dropped) : visit(data, 0);
+  for (const [key, size] of dropped) omitted.push(`${key} (${size} characters)`);
   return { data: short, omitted, wrote };
+}
+
+// The keys a command names as bulk, wherever they sit: a flow's capture evidence holds its whole XML once per check.
+function without(value, keys, dropped) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => without(item, keys, dropped));
+  const out = Object.defineProperties({}, Object.getOwnPropertyDescriptors(value));
+  for (const key of Object.keys(value)) {
+    if (keys.has(key) && value[key] !== undefined) { dropped.set(key, (dropped.get(key) || 0) + JSON.stringify(value[key]).length); delete out[key]; } else out[key] = without(value[key], keys, dropped);
+  }
+  return out;
 }
 
 /** Where the write landed. The flags' own values, the checks' sources and the constants stay in the whole result. */

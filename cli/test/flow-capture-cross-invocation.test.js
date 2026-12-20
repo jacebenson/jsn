@@ -327,7 +327,10 @@ test('two CLI invocations: create/select set in process 1, edit flow in process 
     assert.equal(out.data.update_set_capture.attempts, 3);
     // The definition can run to hundreds of thousands of characters; the default names its size instead.
     assert.equal(out.data.processflow, undefined);
-    assert.match(out.meta.omitted.join(), /^processflow \(\d+ characters\)$/);
+    assert.match(out.meta.omitted.join(), /^processflow \(\d+ characters\),payload \(\d+ characters\)$/);
+    // Each capture check carries the flow's XML; the default keeps the row's id and version, not the XML.
+    assert.doesNotMatch(editRes.stdout, /record_update/);
+    assert.equal(out.data.update_set_capture.records[0].sys_id.value, 'xml-fresh');
     assert.equal(out.data.update_set_capture.diagnosis, undefined);
 
     const leaseDeleteIdx = requests.findIndex(r => r.path === '/api/now/graphql' && String(r.body?.query).includes('delete:'));

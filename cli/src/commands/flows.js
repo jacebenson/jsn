@@ -643,7 +643,7 @@ export function flowsCmd(wrap) {
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
             app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
-              omit: ['processflow'],
+              omit: ['processflow', 'payload', 'inputs', 'outputs'],
               summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft flow' }],
             });
@@ -713,7 +713,7 @@ export function flowsCmd(wrap) {
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
             return app.ok({ ...result, _formatted: diff }, {
-              omit: ['processflow'],
+              omit: ['processflow', 'payload'],
               summary: `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation${captureNote}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the updated flow' }],
             });
@@ -963,7 +963,7 @@ export function flowsCmd(wrap) {
                   ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
                   : '';
                 app.ok({ ...result }, {
-                  omit: ['processflow'],
+                  omit: ['processflow', 'payload'],
                   summary: `Created draft subflow "${result.flow.name}" (${result.flow.id}) without activation${captureNote}`,
                   breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft subflow' }],
                 });
