@@ -185,7 +185,7 @@ const lines = value => value.replace(/\r\n/g, '\n');
 /** Sends the script, then reads the test, steps, inputs and suite row back. */
 export async function executeAtfCreate(sdk, plan, { scope } = {}) {
   const made = parseCreateOutput(await sdk.executeScript(buildCreateScript(plan), scope || 'global'));
-  const mismatches = [];
+  const mismatches = [], replacedDescriptions = [];
   // References to the source test's steps were rewritten to the new steps; expect the same.
   const renamed = plan.steps.map((step, index) => [step.sys_id, made.steps[index]]).filter(([was, now]) => was && now);
   const expected = value => renamed.reduce((text, [was, now]) => text.split(was).join(now), value);
@@ -202,6 +202,9 @@ export async function executeAtfCreate(sdk, plan, { scope } = {}) {
       const got = records[index];
       if (!got) return;
       if (got.step_config !== step.step_config.sys_id) mismatches.push(`step ${index + 1} is ${got.step_config_name || got.step_config}, not ${step.step_config.name}`);
+      // A step config's description script can write its own text as the step is saved, so that is reported and fails nothing.
+      if (step.description && lines(got.description) !== lines(step.description)) replacedDescriptions.push({ step: index + 1, sent: step.description, stored: got.description });
+      if (step.notes && lines(got.notes) !== lines(step.notes)) mismatches.push(`step ${index + 1} notes reads back ${got.notes ? `as ${JSON.stringify(got.notes.slice(0, 80))}` : 'unset'}`);
       for (const [name, value] of Object.entries(step.inputs)) {
         const stored = got.inputs.find(input => input.name === name);
         if (!stored && readback.input_values.has_more) continue;
@@ -223,6 +226,7 @@ export async function executeAtfCreate(sdk, plan, { scope } = {}) {
     suite: plan.suite ? { ...plan.suite, member } : null,
     failure: made.failed,
     mismatches,
+    replaced_descriptions: replacedDescriptions,
     writes_performed: Boolean(made.test),
     verified: Boolean(made.test) && !made.failed && !mismatches.length,
   };
@@ -251,6 +255,7 @@ export function formatCreateResult(data) {
   if (data.failure) out.push('', `Failed at ${data.failure.stage}${data.failure.index >= 0 ? ` ${data.failure.index + 1}` : ''}: ${data.failure.error || 'the insert returned no sys_id'}`);
   if (data.failure && data.test.sys_id) out.push(`The test ${data.test.sys_id} is left with ${data.steps.count} of ${data.steps.planned} step(s); delete it or add the rest.`);
   for (const mismatch of data.mismatches) out.push(`Readback: ${mismatch}`);
+  for (const item of data.replaced_descriptions) out.push(`Step ${item.step} does not keep the description you gave; the instance stored ${JSON.stringify(item.stored)}`);
   return out.join('\n');
 }
 
