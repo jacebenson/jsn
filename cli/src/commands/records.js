@@ -621,7 +621,7 @@ export function recordsCmd(wrap) {
             const record = await createRecord(app.sdk, { table: argv.table, data: recordData });
             invalidateAfterMutation(app, argv.table);
             const sysID = getStringField(record, 'sys_id');
-            const mismatches = await verifyWriteBack(app, argv.table, sysID, recordData);
+            const mismatches = await verifyWriteBack(app, argv.table, sysID, recordData, undefined, { created: true });
             reportNotPersisted(mismatches, { action: 'create', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: sysID, app });
             app.ok(record, { summary: `Created record in ${argv.table}`, ...writeZoneMeta(recordData) });
           }),
@@ -667,7 +667,7 @@ export function recordsCmd(wrap) {
             }
             const record = await updateRecord(app.sdk, { table: argv.table, record: resolved, data: recordData });
             invalidateAfterMutation(app, argv.table);
-            const mismatches = await verifyWriteBack(app, argv.table, unwrapSysId(resolved), recordData);
+            const mismatches = await verifyWriteBack(app, argv.table, unwrapSysId(resolved), recordData, undefined, { before: resolved });
             reportNotPersisted(mismatches, { action: 'update', strict: argv.strict, writeMode: 'table', table: argv.table, sysId: unwrapSysId(resolved), app });
             app.ok(record, { summary: `Updated record in ${argv.table}`, ...writeZoneMeta(recordData) });
           }),
