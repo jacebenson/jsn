@@ -369,6 +369,8 @@ test('MCP refuses host-file, streaming and session commands before any request o
     ['attachments', 'download', 'attachment-id', '-o', outside, '--overwrite'],
     ['attachments', 'upload', secret, '--table', 'incident', '--sys-id', ROW],
     ['attachments', 'upload', secret, '--table', 'incident', '--sys-id', ROW, '--force'],
+    ['attachments', 'replace', secret, '--table', 'incident', '--sys-id', ROW, '--force'],
+    ['attachments', 'download-all', '--sys-id', ROW, '-o', directory],
     ['logs', 'follow'],
     ['records', 'watch', '--table', 'incident', '--sys-id', ROW],
     ['records', 'export', '--table', 'incident'],

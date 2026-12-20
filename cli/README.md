@@ -450,6 +450,27 @@ jsn customizations revert --scope sn_hr_core --confirm <token>
 repository application, 100 files a run, after a preview and its token. Files
 added on the instance are listed, never deleted.
 
+## Files on a record
+
+```sh
+jsn attachments list --table incident --record INC0010001
+jsn attachments download-all --table incident --record INC0010001 --out ./files
+jsn attachments upload ./report.pdf --table incident --record INC0010001
+jsn attachments replace ./report.pdf --table incident --record INC0010001
+jsn attachments delete <attachment-id>
+```
+
+`--sys-id` and `--record` are one option: a sys_id, or with `--table` a number
+or name. With `--table`, only files stored under the record's own table count
+(an incident named through `task` is on `incident`); files the same sys_id has
+under another table are named. `upload` and `replace` send the type the filename
+gives, or the one in `--content-type`. An instance that checks file types may
+store its own, or refuse the file; the result shows the type stored. They then
+compare the stored file with the local one, by the SHA-256 the instance reports
+or else by downloading it, and fail if they differ. `replace` deletes the old file only
+after that check, and refuses when several files share the name. `download-all`
+keeps files that share a name as `name (2).ext`, and exits 1 if any file fails.
+
 ## Where a record is used
 
 ```sh
@@ -1013,6 +1034,23 @@ the `sp_widget`, links each provider through `m2m_sp_ng_pro_sp_widget`, and read
 difference exits nonzero and names the widget. `--dry-run` does the reads and checks and writes
 nothing; like the write, it needs a writable profile and a capture context. Updating and deleting
 widgets stay with `jsn records`.
+
+## Create a Service Portal page
+
+```sh
+jsn sppages create --id acme-home --title "Acme home" --widget acme-hello --roles itil --dry-run
+jsn sppages show acme-home
+```
+
+A page shows nothing until it holds a container, a row, a column and a widget
+instance. `sppages create` makes all five records with one full-width column,
+for one widget named by id or sys_id. Before the first write it checks that no
+page uses the id and finds the widget and every role; the platform itself
+accepts a role that does not exist. Without `--roles` any signed-in user can
+open the page. If a step fails, the error names each record already created and
+the command that deletes them. All five are read back, and a difference exits
+nonzero. `--dry-run` checks everything and writes nothing, so it works on a
+read-only profile and needs no capture context.
 
 ## Deploy a built AIUX frontend
 
