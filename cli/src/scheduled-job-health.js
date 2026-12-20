@@ -85,10 +85,10 @@ function longRun(row) {
   return { sys_id: raw(row, 'sys_id'), logged: raw(row, 'sys_created_on'), job: raw(row, 'url').replace(/^JOB: /, ''), response_time_ms: Number(raw(row, 'response_time')), system_id: raw(row, 'system_id') };
 }
 
-// A timed-out scan is reported as not read (items null, never an empty list) so the five other checks survive it.
-async function readLongRuns(sdk, limit, timeout) {
+// A timed-out scan is reported as not read (items null, never an empty list) so the other checks survive it.
+async function readLongRuns(sdk, limit, timeout, query = LONG_QUERY) {
   try {
-    return await bounded(sdk, 'syslog_transaction', LONG_QUERY, LONG_FIELDS, limit, longRun, { timeout });
+    return await bounded(sdk, 'syslog_transaction', query, LONG_FIELDS, limit, longRun, { timeout });
   } catch (error) {
     if (!error.timedOut) throw error;
     // The instance keeps running a query jsn stops waiting for, so cancel it there, in jsn's UI session, as jsn eval does.
@@ -200,7 +200,7 @@ function whyFindings({ job, triggers, run_as: runAs, nodes, long_runs: longRuns,
   if (runAs?.missing) out.push({ code: 'run_as_missing', message: `Run as points at sys_user ${runAs.sys_id}, which was not found or not readable.` });
   else if (runAs && !runAs.active) out.push({ code: 'inactive_run_as', message: `Run as user ${runAs.user_name} is inactive.` });
   if (job?.conditional) out.push({ code: 'conditional', message: 'The job is conditional: it runs only when its condition script returns true. jsn does not evaluate the condition.' });
-  if (longRuns.length) {
+  if (longRuns?.length) {
     const longest = Math.round(Math.max(...longRuns.map(run => run.response_time_ms)) / 60000);
     out.push({ code: 'long_run', message: more ? `More than ${longRuns.length} runs in the last 7 days took over an hour; the longest of the newest ${longRuns.length} took ${longest} minutes.` : `${longRuns.length} run(s) in the last 7 days took over an hour; the longest took ${longest} minutes.` });
   }
@@ -219,8 +219,8 @@ export async function explainScheduledJob(sdk, name, { now = Date.now() } = {}) 
   const classification = triggers.find(item => item.job_classification)?.job_classification;
   const history = classification ? await readHistory(sdk, classification) : null;
   const jobName = queryable(triggers[0]?.name || job.name, 'Job name');
-  const longRows = await read(sdk, 'syslog_transaction', LONG_QUERY.replace('^response_time', `^url=JOB: ${jobName}^response_time`), LONG_FIELDS, LONG_RUNS + 1);
-  const data = { query: name, job, triggers, run_as: runAs, nodes, history, long_runs: longRows.slice(0, LONG_RUNS).map(longRun), long_runs_truncated: longRows.length > LONG_RUNS };
+  const long = await readLongRuns(sdk, LONG_RUNS, sdk.timeout, LONG_QUERY.replace('^response_time', `^url=JOB: ${jobName}^response_time`));
+  const data = { query: name, job, triggers, run_as: runAs, nodes, history, long_runs: long.items, long_runs_truncated: long.truncated, ...(long.items ? {} : { long_runs_not_read: long.not_read, partial: true }) };
   return { ...data, findings: whyFindings(data, now) };
 }
 
@@ -263,7 +263,9 @@ export function formatScheduledJobWhy(data) {
     if (!data.history.available) lines.push('    sys_scheduler_job_history is not on this instance');
     else lines.push(...(data.history.windows.length ? data.history.windows.map(w => `    ${w.start} UTC  ${w.runs} run(s), average ${w.average_ms} ms, max ${w.max_ms} ms, average wait ${w.average_wait_ms} ms`) : ['    no runs in the last 7 days']));
   }
-  if (data.long_runs.length) lines.push(`Runs over an hour, last 7 days (${data.long_runs.length}${data.long_runs_truncated ? ', more not shown' : ''})`, ...data.long_runs.map(run => `    ${run.logged} UTC  ${minutes(run.response_time_ms)} on ${run.system_id}`));
-  lines.push('Findings', ...(data.findings.length ? data.findings.map(f => `  - ${f.code}: ${f.message}`) : ['  No cause found in the trigger, node, run-as user or history.']));
+  if (data.partial) lines.push('Runs over an hour, last 7 days (not read)', `    ${data.long_runs_not_read}`);
+  else if (data.long_runs.length) lines.push(`Runs over an hour, last 7 days (${data.long_runs.length}${data.long_runs_truncated ? ', more not shown' : ''})`, ...data.long_runs.map(run => `    ${run.logged} UTC  ${minutes(run.response_time_ms)} on ${run.system_id}`));
+  lines.push('Findings', ...(data.findings.length ? data.findings.map(f => `  - ${f.code}: ${f.message}`)
+    : [`  No cause found in the trigger, node, run-as user or history${data.partial ? '; runs over an hour were not read, so one may still be the cause' : ''}.`]));
   return lines.join('\n');
 }

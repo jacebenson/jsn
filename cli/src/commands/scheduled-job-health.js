@@ -19,6 +19,7 @@ const WHY_EPILOGUE = [
   'Finds the job in sysauto_script (its child classes included) by name or sys_id, then its sys_trigger rows by document_key; with no job definition, a sys_trigger row by name or sys_id.',
   'Then reads the Run as user, sys_cluster_state, the last windows in sys_scheduler_job_history (when the instance has it; kept 7 days) and scheduler rows over an hour in syslog_transaction.',
   'Findings: job_inactive, no_trigger, on_demand, ran_once, trigger_disabled, paused, error_state, errors_recorded, overdue, dead_node, inactive_run_as, run_as_missing, conditional, long_run. jsn does not evaluate a conditional job\'s condition script.',
+  'When the syslog_transaction read times out (60s, or --timeout), it is cancelled on the instance and marked not read, the rest is still shown, and the command exits 1.',
 ].join('\n');
 
 // Non-enumerable, so piped JSON from the auto format does not repeat the view.
@@ -65,9 +66,10 @@ export function withScheduledJobHealth(command, wrap) {
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await explainScheduledJob(app.sdk, argv.job);
+        if (data.partial) process.exitCode = 1;
         const name = data.job?.name || data.triggers[0].name;
         app.ok(view(app, data, formatScheduledJobWhy), {
-          summary: data.findings.length ? `${name}: ${data.findings.map(f => f.code).join(', ')}` : `${name}: no cause found`,
+          summary: `${name}: ${data.findings.map(f => f.code).join(', ') || 'no cause found'}${data.partial ? ' (runs over an hour not read: timed out)' : ''}`,
           breadcrumbs: [
             ...(data.job ? [{ action: 'show', cmd: `jsn scheduledjobs show ${data.job.sys_id}`, description: 'Show the job definition' }] : []),
             { action: 'list', cmd: 'jsn scheduledjobs health', description: 'Scheduler health across all jobs' },
