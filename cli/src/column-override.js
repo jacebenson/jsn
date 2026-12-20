@@ -7,12 +7,19 @@ import { loadHierarchy } from './table-behavior.js';
 // that extend it) and leaves the parent's dictionary entry alone. A row with no base_table saves without error and
 // changes nothing, and each value counts only with its own <field>_override flag on.
 const TABLE = 'sys_dictionary_override';
-// argv key, the override's value field, and what people call it. Read-only is left out: the platform keeps it in two field pairs.
-const ASPECTS = [['default', 'default_value', 'default value'], ['mandatory', 'mandatory', 'mandatory'], ['referenceQual', 'reference_qual', 'reference qualifier'], ['attributes', 'attributes', 'attributes']];
+// argv key, the override's value field, what people call it, and the longest value the field holds. Read-only is left out: the platform keeps it in two field pairs.
+const ASPECTS = [['default', 'default_value', 'default value', 512], ['mandatory', 'mandatory', 'mandatory'], ['referenceQual', 'reference_qual', 'reference qualifier', 255], ['attributes', 'attributes', 'attributes', 1000]];
 const COLUMN = /^([a-z0-9_]+)\.([a-z0-9_]+)$/;
 const NOTHING = 'Nothing was written.';
 const raw = value => String((value && typeof value === 'object' ? value.value : value) ?? '');
 const label = field => ASPECTS.find(([, name]) => name === field)?.[2] || field;
+
+// A dictionary entry keeps its qualifier in the field its kind names; an override has only reference_qual.
+function dictionaryValue(row, field) {
+  const kind = field === 'reference_qual' ? raw(row.use_reference_qualifier) || 'simple' : '';
+  if (kind === 'dynamic') return `dynamic filter option ${raw(row.dynamic_ref_qual)}`;
+  return raw(row[kind === 'simple' ? 'reference_qual_condition' : field]);
+}
 
 const read = (sdk, table, query, fields, limit) => sdk.listStrict(table, new URLSearchParams({
   sysparm_query: query, sysparm_fields: fields, sysparm_limit: String(limit), sysparm_display_value: 'false' }));
@@ -31,11 +38,12 @@ export async function planColumnOverride(sdk, argv, context) {
   const [identifier, table, element] = match;
   const wanted = ASPECTS.filter(([key]) => argv[key] !== undefined).map(([key, field]) => [field, String(argv[key])]);
   if (!wanted.length) throw errUsage(`Say what to override: --default, --mandatory, --reference-qual or --attributes. ${NOTHING}`);
+  for (const [key, , name, max] of ASPECTS) if (max && String(argv[key] ?? '').length > max) throw errUsage(`The ${name} is ${String(argv[key]).length} characters; an override holds ${max}. ${NOTHING}`);
 
   const hierarchy = await loadHierarchy(sdk, table);
   const names = hierarchy.map(node => node.name);
   const rows = await read(sdk, 'sys_dictionary', `nameIN${names.join(',')}^element=${element}`,
-    'sys_id,name,element,reference,default_value,mandatory,reference_qual,attributes', names.length + 1);
+    'sys_id,name,element,reference,default_value,mandatory,use_reference_qualifier,reference_qual,reference_qual_condition,dynamic_ref_qual,attributes', names.length + 1);
   if (rows.some(row => !isSysId(unwrapSysId(row)) || !names.includes(raw(row.name)) || raw(row.element).toLowerCase() !== element)) throw errAPI(200, `Malformed sys_dictionary response for ${identifier}. ${NOTHING}`);
   // CMDB classes keep their own copy of an inherited column, so the table furthest up that has it is the base.
   const parent = names.slice(1).findLast(name => rows.some(row => raw(row.name) === name));
@@ -57,15 +65,22 @@ export async function planColumnOverride(sdk, argv, context) {
     if (existing) assertMutationScope(context, existing.sys_scope, 'Existing override');
   }
 
-  // What the table has now: the nearest parent's override for that value, else the dictionary entry.
-  const inherited = field => names.slice(1).map(name => overrides.find(row => raw(row.name) === name && raw(row[`${field}_override`]) === 'true')).find(Boolean) || base;
+  // What the table has now: the nearest table's say, where an override beats that table's own copy of the column.
+  const inherited = field => {
+    for (const name of names) {
+      const override = name !== table && overrides.find(row => raw(row.name) === name && raw(row[`${field}_override`]) === 'true');
+      if (override) return { value: raw(override[field]), name };
+      const entry = rows.find(row => raw(row.name) === name);
+      if (entry) return { value: dictionaryValue(entry, field), name };
+    }
+  };
   const changes = [];
   const payload = {};
   const set = (field, value) => { if (!existing || raw(existing[field]) !== value) payload[field] = value; };
   for (const [field, value] of wanted) {
     const from = existing && raw(existing[`${field}_override`]) === 'true' ? raw(existing[field]) : null;
     const source = inherited(field);
-    if (from !== value) changes.push({ field, inherited: raw(source[field]), inherited_from: raw(source.name), from, to: value });
+    if (from !== value) changes.push({ field, inherited: source.value, inherited_from: source.name, from, to: value });
     set(field, value);
     set(`${field}_override`, 'true');
   }

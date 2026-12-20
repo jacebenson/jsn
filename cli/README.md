@@ -253,9 +253,8 @@ and the result names that set, its update name and the update set.
 ## Give one table its own field settings
 
 ```sh
-jsn columns override incident.priority --default 5          # preview
-jsn columns override incident.priority --default 5 --yes
-jsn columns override incident.assignment_group --mandatory --reference-qual "active=true"
+jsn columns override incident.priority --default 5 \
+  --expect-scope global --expect-update-set "Incident defaults"
 ```
 
 `columns override` changes an inherited column on one table, and on the tables
@@ -263,7 +262,9 @@ that extend it, with a dictionary override (`sys_dictionary_override`). The
 parent's dictionary entry stays as it is. It works out the base table, which
 an override needs before it has any effect, and adds to the table's existing
 override instead of making a second. A column the table defines itself is
-refused: change that one with `jsn columns update`.
+refused: change that one with `jsn columns update`. Without `--yes` it shows what
+would change; like the write, the preview needs a writable profile and a capture
+context.
 
 ## Create a table with its columns
 

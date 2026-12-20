@@ -19,8 +19,8 @@ const tables = () => ({
   ],
   sys_dictionary: [
     column(id('a'), 'u_asset', 'u_state', { default_value: 'requested' }), column(id('b'), 'u_asset', 'u_cost'),
-    column(id('c'), 'u_asset', 'u_owner', { internal_type: 'reference', reference: 'sys_user', attributes: 'tree_picker=true' }), column(id('d'), 'u_vehicle', 'u_plate'),
-    column(id('0'), 'u_vehicle', 'u_owner', { internal_type: 'reference', reference: 'sys_user' }), // CMDB classes keep a copy like this; u_asset is still the base
+    column(id('c'), 'u_asset', 'u_owner', { internal_type: 'reference', reference: 'sys_user', use_reference_qualifier: 'simple', reference_qual_condition: 'active=true', reference_qual: 'stale' }), column(id('d'), 'u_vehicle', 'u_plate'),
+    column(id('0'), 'u_vehicle', 'u_owner', { internal_type: 'reference', reference: 'sys_user', use_reference_qualifier: 'simple', reference_qual_condition: 'vip=true', attributes: 'own=1' }), // CMDB classes keep a copy like this; u_asset is still the base
   ],
   sys_dictionary_override: [{ sys_id: id('e'), sys_scope: 'global', name: 'u_vehicle', element: 'u_state', base_table: 'u_asset', default_value: 'parked', default_value_override: 'true', mandatory: 'false', mandatory_override: 'false' }],
 });
@@ -39,6 +39,11 @@ test('columns override works out the base table, previews first, and adds to an 
   assert.deepEqual(preview.data.changes, [{ field: 'default_value', inherited: 'parked', inherited_from: 'u_vehicle', from: null, to: 'awaiting_keys' }]);
   assert.equal(preview.data.rerun, `jsn columns override u_van.u_state --default awaiting_keys --expect-scope global --expect-update-set 'Fixture Set' --yes --profile fixture`);
 
+  // With no override above, the nearest copy of the column counts, and a simple qualifier is not in reference_qual.
+  const owner = await run('u_van.u_owner', '--reference-qual', 'x=1', '--attributes', 'y=1');
+  assert.equal(owner.data.column.base_table, 'u_asset');
+  assert.deepEqual(owner.data.changes.map(c => [c.inherited, c.inherited_from]), [['vip=true', 'u_vehicle'], ['own=1', 'u_vehicle']]);
+
   const created = await run('u_van.u_state', '--default', 'awaiting_keys', '--yes');
   assert.equal(created.exit, 0, created.stdout + created.stderr);
   assert.deepEqual(mock.writes().map(r => [r.method, r.pathname, r.json()]), [['POST', FILES, { name: 'u_van', element: 'u_state', base_table: 'u_asset', default_value: 'awaiting_keys', default_value_override: 'true' }]]);
@@ -52,6 +57,9 @@ test('columns override works out the base table, previews first, and adds to an 
   assert.deepEqual([mock.writes()[1].method, mock.writes()[1].pathname, mock.writes()[1].json()], ['PUT', `${FILES}/${row}`, { mandatory: 'true', mandatory_override: 'true' }]);
   assert.equal(mock.table('sys_dictionary_override').length, 2);
   assert.equal(mock.table('sys_dictionary_override')[1].default_value, 'awaiting_keys');
+
+  const again = await run('u_van.u_state', '--default', 'sold');
+  assert.deepEqual(again.data.changes, [{ field: 'default_value', inherited: 'parked', inherited_from: 'u_vehicle', from: 'awaiting_keys', to: 'sold' }]);
 
   const same = await run('u_van.u_state', '--mandatory', '--yes');
   assert.equal(same.exit, 0, same.stdout + same.stderr);
@@ -83,6 +91,7 @@ test('columns override refuses what cannot work before any write, and fails when
   };
   await refused(['u_van', '--default', 'x'], /<table>\.<column>/);
   await refused(['u_van.u_state'], /--default, --mandatory, --reference-qual or --attributes/);
+  await refused(['u_van.u_owner', '--reference-qual', 'x'.repeat(256)], /256 characters; an override holds 255/);
   await refused(['u_vehicle.u_plate', '--default', 'x'], /u_plate is defined on u_vehicle itself.*jsn columns update d{32}/);
   await refused(['u_van.u_missing', '--default', 'x'], /u_van does not inherit a column u_missing/);
   await refused(['u_asset.u_state', '--default', 'x'], /u_state is defined on u_asset itself/);
