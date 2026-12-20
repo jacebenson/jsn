@@ -659,8 +659,9 @@ jsn events fire x_acme.order.sent --table x_acme_order --record <sys_id> --dry-r
 
 Notifications and script actions can use an event only once it is in the event
 registry (`sysevent_register`). `events register` previews without `--yes`,
-refuses a name already registered and a table outside the scope you write in,
-and reads the registration back. It raises nothing: a server script does that
+refuses a name already registered and one longer than the 40 characters the
+platform keeps, and reads the registration back. In a scoped app the name has to
+start with the scope, as here; the table can be in any scope. It raises nothing: a server script does that
 with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
 changes and deletes registrations.
 

@@ -78,7 +78,7 @@ const AUTOMATION_COMMANDS = [
   { name: 'scheduledjobs', desc: 'Scheduled jobs' },
   { name: 'schedules', alias: 'schedule', desc: 'Schedules and their entries, in the schedule\'s time zone' },
   { name: 'triggers', desc: 'Event triggers' },
-  { name: 'events', desc: 'Event log, backlog, reprocess and fire' },
+  { name: 'events', desc: 'Event log, backlog, reprocess, register and fire' },
   { name: 'asyncrules', desc: 'Asynchronous business rules' },
 
   { divider: '── In Memory ──' },

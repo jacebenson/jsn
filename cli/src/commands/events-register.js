@@ -1,13 +1,14 @@
 import { errAPI, errUsage, errUsageHint } from '../errors.js';
 import { EVENT_REGISTRY_TABLE, isQueryableEventName, raw } from '../events.js';
 import { buildRerunCommand } from '../helpers.js';
-import { assertMutationScope } from '../intended-context.js';
 import { isSysId, unwrapSysId } from '../resolve-record.js';
 
 // `events register`: one sysevent_register row, which is what lets notifications and script actions pick the event.
 // Registering raises nothing: a business rule or script does that, with gs.eventQueue.
 const NOTHING = 'Nothing was written.';
-const FIELDS = ['event_name', 'table', 'queue', 'description', 'fired_by'];
+// The platform cuts a longer event name short without an error.
+const NAME_MAX = 40;
+const FIELDS = ['event_name', 'suffix', 'table', 'queue', 'description', 'fired_by'];
 const read = (sdk, table, query, fields, limit) => sdk.listStrict(table, new URLSearchParams({
   sysparm_query: query, sysparm_fields: ['sys_id', ...fields].join(','), sysparm_limit: String(limit), sysparm_display_value: 'false' }));
 
@@ -20,11 +21,15 @@ function text(flag, value) {
 async function planRegistration(sdk, argv, context) {
   const name = String(argv.name ?? '').trim();
   if (!isQueryableEventName(name)) throw errUsage(`An event name holds letters, digits, _ . and - only, for example x_acme.order.sent. ${NOTHING}`);
+  if (name.length > NAME_MAX) throw errUsage(`${name} is ${name.length} characters; an event name holds ${NAME_MAX}. ${NOTHING}`);
+  // A scoped app's event is <scope>.<suffix>, and the platform keeps the suffix in a field of its own.
+  const prefix = context?.scope && context.scope !== 'global' ? `${context.scope}.` : '';
+  if (prefix && !(name.startsWith(prefix) && name.length > prefix.length)) throw errUsageHint(`An event in ${context.scope} is named ${prefix}<name>, not ${name}. ${NOTHING}`, `Use ${prefix}${name}, or name the scope the event belongs in with --expect-scope.`);
   const table = String(argv.table ?? '').trim();
   if (!/^[a-z0-9_]+$/.test(table)) throw errUsage(`--table must be one table name, such as incident. ${NOTHING}`);
-  const payload = { event_name: name, table };
+  const payload = { event_name: name, ...(prefix ? { suffix: name.slice(prefix.length) } : {}), table };
   if (argv.queue !== undefined) {
-    if (!/^[a-z_]+$/.test(argv.queue)) throw errUsage(`--queue holds lowercase letters and _ only. ${NOTHING}`);
+    if (!/^[a-z0-9_.]+$/.test(argv.queue)) throw errUsage(`--queue holds lowercase letters, digits, _ and . only. ${NOTHING}`);
     payload.queue = argv.queue;
   }
   if (argv.description !== undefined) payload.description = text('description', argv.description);
@@ -32,27 +37,27 @@ async function planRegistration(sdk, argv, context) {
 
   const [taken] = await read(sdk, EVENT_REGISTRY_TABLE, `event_name=${name}`, FIELDS, 1);
   if (taken) throw errUsageHint(`${raw(taken.event_name)} is already registered, for ${raw(taken.table) || 'no table'} (${EVENT_REGISTRY_TABLE} ${unwrapSysId(taken)}). ${NOTHING}`, `See it: jsn triggers show ${unwrapSysId(taken)}`);
-  const [found] = await read(sdk, 'sys_db_object', `name=${table}`, ['name', 'sys_scope'], 1);
+  const [found] = await read(sdk, 'sys_db_object', `name=${table}`, ['name'], 1);
   if (!found) throw errUsageHint(`No table named ${table} is readable on this instance. ${NOTHING}`, 'Find it: jsn tables list --query "nameLIKE<text>"');
   if (raw(found.name) !== table) throw errAPI(200, `Malformed sys_db_object response for ${table}. ${NOTHING}`);
-  // The registry form offers only tables in the event's own scope.
-  assertMutationScope(context, found.sys_scope, `Table ${table}`);
 
   const notes = [];
-  const scope = context?.scope;
-  if (scope && scope !== 'global' && !name.startsWith(`${scope}.`)) notes.push(`The name does not start with ${scope}., as a scoped app's event names do.`);
-  if (payload.queue) notes.push(`Events wait in the ${payload.queue} queue until a job processes it; see jsn events backlog --queue ${payload.queue}.`);
+  // Some stock queues run from a job with no sysevent_queue record, so a missing one is pointed out, not refused.
+  if (payload.queue && !(await read(sdk, 'sysevent_queue', `queue=${payload.queue}`, ['queue'], 1)).length) {
+    notes.push(`No sysevent_queue record names the queue ${payload.queue}. Unless a job processes it, this event will wait there; see jsn events backlog --queue ${payload.queue}.`);
+  }
   return { payload, notes };
 }
 
-async function register(sdk, payload) {
+async function register(sdk, payload, context) {
   const sysId = unwrapSysId(await sdk.create(EVENT_REGISTRY_TABLE, payload));
   if (!isSysId(sysId)) throw errAPI(200, `Registering ${payload.event_name} returned no sys_id; check jsn triggers show ${payload.event_name} before trying again.`);
   const where = `${payload.event_name} was registered (${EVENT_REGISTRY_TABLE} ${sysId})`;
-  const [row] = await read(sdk, EVENT_REGISTRY_TABLE, `sys_id=${sysId}`, FIELDS, 1).catch(error => { throw errAPI(200, `${where} but could not be read back: ${error.message}`); });
+  const [row] = await read(sdk, EVENT_REGISTRY_TABLE, `sys_id=${sysId}`, [...FIELDS, 'sys_scope'], 1).catch(error => { throw errAPI(200, `${where} but could not be read back: ${error.message}`); });
   if (!row || unwrapSysId(row) !== sysId) throw errAPI(200, `${where} but did not read back.`);
   const differ = Object.keys(payload).filter(field => raw(row[field]) !== payload[field]);
   if (differ.length) throw errAPI(200, `${where} but reads back different ${differ.map(field => `${field} "${raw(row[field])}"`).join(', ')}.`);
+  if (context?.verified && raw(row.sys_scope) !== context.application_id) throw errAPI(200, `${where} but not in ${context.scope}: its scope reads back ${raw(row.sys_scope) || 'empty'}.`);
   return sysId;
 }
 
@@ -76,7 +81,7 @@ export const registerCommand = wrap => ({
     .option('queue', { type: 'string', describe: 'Event queue; leave out for the default queue' })
     .option('yes', { type: 'boolean', default: false, describe: 'Write the registration; without it, show what would be written' })
     .epilogue([
-      'Refuses a name that is already registered, a table that does not exist, and a table outside the scope you write in. The registration is read back; a difference exits nonzero.',
+      'Refuses a name that is already registered or longer than 40 characters, a table that does not exist, and in a scoped app a name that does not start with the scope. The table can be in any scope. The registration is read back; a difference exits nonzero.',
       'An event about no table, and changes to a registration: jsn triggers create, update and delete.',
       'Example: jsn events register x_acme.order.sent --table x_acme_order --fired-by "Order sent" --expect-scope x_acme --expect-update-set "Order events"',
     ].join('\n')),
@@ -88,7 +93,7 @@ export const registerCommand = wrap => ({
       data.rerun = buildRerunCommand(argv, { rerun: ['events', 'register', payload.event_name, '--table', payload.table,
         ...[['--description', payload.description], ['--fired-by', payload.fired_by], ['--queue', payload.queue], ['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet]]
           .flatMap(([flag, value]) => !value ? [] : value.startsWith('-') ? [`${flag}=${value}`] : [flag, value]), '--yes'] });
-    } else Object.assign(data, { event: { sys_id: await register(app.sdk, payload), ...payload }, verified: true });
+    } else Object.assign(data, { event: { sys_id: await register(app.sdk, payload, app.mutationContext), ...payload }, verified: true });
     Object.defineProperty(data, '_formatted', { value: format(data), enumerable: false });
     app.ok(data, { summary: data.dry_run ? `Dry run: would register ${payload.event_name} for ${payload.table}; nothing written` : `Registered ${payload.event_name} for ${payload.table}; read back` });
   }),
