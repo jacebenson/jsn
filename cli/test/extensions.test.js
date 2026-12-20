@@ -159,7 +159,9 @@ describe('extensions — CLI dispatch', () => {
     for (const [line, message] of [
       ['updatset list', 'updatset. Did you mean updatesets?'],
       ['update-sets --help', 'update-sets. Did you mean updatesets?'],
-      ['help incidnet', 'incidnet. Did you mean incidents?'],
+      ['help incidnet', 'incidnet. Did you mean incidents?'], ['help recrod --help', 'recrod. Did you mean records?'],
+      ['help records delet', 'delet. Did you mean records delete?'], ['help greet', 'help'],
+      ['flows activat', 'activat. Did you mean flows activate?'], ['cis', 'cis'],
       ['records delet INC0010001 --table incident --force', 'delet. Did you mean records delete?'],
       ['records updat --help', 'updat. Did you mean records update?'],
       ['test run', 'test'], ['api --help', 'api'], ['towr', 'towr'], ['records zap', 'zap'],
