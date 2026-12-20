@@ -1,5 +1,6 @@
 import { getStringField, formatRecordForDisplay, findOmittedColumns, interactiveList, resolveItemOptionType, formatCommandList, quoteShellArg, lookaheadLimit, cutList, buildRerunCommand } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
+import { accessCommand } from './catalog-access.js';
 import { catalogOrderCommands } from './catalog-order.js';
 import { resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { errUsage, errNotFoundHint } from '../errors.js';
@@ -175,6 +176,7 @@ export function catalogCmd(wrap) {
             await showItem(app, argv.id);
           }),
         })
+        .command(accessCommand(wrap))
         .command({
           command: 'variables <item>',
           // `variables <item>` reads; `variables add` is its mutation subcommand.

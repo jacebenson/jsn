@@ -279,12 +279,28 @@ inherited list). Choice rows have no update name of their own: a change is
 captured through the set, whose update name is `sys_choice_<table>_<element>`,
 and the result names that set, its update name and the update set.
 
+## Give one table its own field settings
+
+```sh
+jsn columns override incident.priority --default 5 \
+  --expect-scope global --expect-update-set "Incident defaults"
+```
+
+`columns override` changes an inherited column on one table, and on the tables
+that extend it, with a dictionary override (`sys_dictionary_override`). The
+parent's dictionary entry stays as it is. It works out the base table, which
+an override needs before it has any effect, and adds to the table's existing
+override instead of making a second. A column the table defines itself is
+refused: change that one with `jsn columns update`. Without `--yes` it shows what
+would change; like the write, the preview needs a writable profile and a capture
+context.
+
 ## Create a table with its columns
 
 ```sh
-jsn tables create -f name=u_asset_check -f label="Asset check" --extends task --column u_serial:string:Serial --dry-run
-jsn tables create -f name=u_asset_check -f label="Asset check" --column u_serial:string:Serial --expect-scope global --expect-update-set "My set"
-jsn tables create --data-file table.json --expect-scope x_acme_app --expect-update-set "My set"
+jsn tables create -f name=u_asset_check -f label="Asset check" --extends task --column u_serial:string:Serial --no-acls --dry-run
+jsn tables create -f name=u_asset_check -f label="Asset check" --column u_serial:string:Serial --no-acls --expect-scope global --expect-update-set "My set"
+jsn tables create --data-file table.json --role x_acme_app.user --expect-scope x_acme_app --expect-update-set "My set"
 jsn tables create -f name=u_key_loan -f label="Key loan" --extends task --role u_key_loan_user --expect-scope global --expect-update-set "My set"
 ```
 
@@ -299,9 +315,10 @@ carry the selected scope's prefix (`u_` in global). Inserts stop at the first
 failure, every record made is read back and listed, and a failure or a
 difference exits 1. `--dry-run` makes the checks and writes nothing.
 
-A table made without `--role` (or `create_access_controls`) has no ACLs of its
-own, so only admin can use it (beyond any ACLs on its parent), and the result
-says so. `--role <name>` does
+Say who gets access: `--role <name>` or `--no-acls`. With neither, and no
+`create_access_controls` in the payload, jsn stops with nothing written, in a
+`--dry-run` too. `--no-acls` makes a table with no ACLs of its own, so only
+admin can use it (beyond any ACLs on its parent). `--role <name>` does
 what the New Table form's Create access controls does: it sets `user_role` and
 `create_access_controls`, making the role first when none has that name, and the
 platform writes create, read, write and delete ACLs that require the role. jsn
@@ -432,6 +449,27 @@ jsn customizations revert --scope sn_hr_core --confirm <token>
 `customizations revert` does the same for every customised file of a Store or
 repository application, 100 files a run, after a preview and its token. Files
 added on the instance are listed, never deleted.
+
+## Files on a record
+
+```sh
+jsn attachments list --table incident --record INC0010001
+jsn attachments download-all --table incident --record INC0010001 --out ./files
+jsn attachments upload ./report.pdf --table incident --record INC0010001
+jsn attachments replace ./report.pdf --table incident --record INC0010001
+jsn attachments delete <attachment-id>
+```
+
+`--sys-id` and `--record` are one option: a sys_id, or with `--table` a number
+or name. With `--table`, only files stored under the record's own table count
+(an incident named through `task` is on `incident`); files the same sys_id has
+under another table are named. `upload` and `replace` send the type the filename
+gives, or the one in `--content-type`. An instance that checks file types may
+store its own, or refuse the file; the result shows the type stored. They then
+compare the stored file with the local one, by the SHA-256 the instance reports
+or else by downloading it, and fail if they differ. `replace` deletes the old file only
+after that check, and refuses when several files share the name. `download-all`
+keeps files that share a name as `name (2).ext`, and exits 1 if any file fails.
 
 ## Where a record is used
 
@@ -576,6 +614,26 @@ such as the admin role. Criteria scripts that read the session
 instead of `user_id` evaluate as you. Category and catalog criteria are not
 checked, and knowledge articles are not covered.
 
+## Who can see a catalog item
+
+```sh
+jsn catalogitems access "Request a laptop"
+jsn catalogitems access add "Request a laptop" "Service desk only" \
+  --expect-scope global --expect-update-set "Catalog access"
+jsn catalogitems access remove "Request a laptop" "Contractors" --not-available \
+  --expect-scope global --expect-update-set "Catalog access" --yes
+```
+
+`access <item>` shows the user criteria in the item's Available for and Not
+available for lists. `access add` and `access remove` change one entry, in
+Available for unless `--not-available` is given. Both preview without `--yes`,
+say what the change does to who can see the item, and read the lists back.
+
+Not available for wins over Available for, and an item with no active Available
+for criteria is open to everyone else. So `access remove` refuses to take off
+the last active one unless `--allow-everyone` is given. For one user's answer, with
+the criteria that matched, use `jsn usercriteria check`.
+
 ## Data policies
 
 ```sh
@@ -654,6 +712,35 @@ over the Table API, and server side if the row is still there. Each previews
 without `--yes`, reads back after writing, and exits 1 unless the read-back
 agrees.
 
+## Inbound email
+
+```sh
+jsn email queue
+jsn email why <sys_id>
+jsn email test --from ana@example.com --to support@example.com --subject "Re: INC0010001 Printer jams" --body "Still jams"
+jsn email reprocess <sys_id>
+```
+
+`email test` says which inbound email flow or inbound action would take a
+message, in order, and why each of the others would not. It reads only, and
+creates no message. It classes the message as forward, reply or new, names the
+record a reply would match and whether that came from the watermark, the number
+in the subject or `--in-reply-to`, then walks the active flows with an inbound
+email trigger and the inbound actions. A condition script is not run. Where the
+answer rests on one, on a field the sample does not set or on a table you cannot
+read, the result is `may_run` with the reason.
+
+`email reprocess` puts one received email through inbound processing again.
+Without `--yes` it writes nothing: it shows the record the email made or
+updated, its earlier runs still in the event log, what the email log says handled
+it, and what would take it this time. With `--yes` it runs the script of the
+instance's own **Reprocess Email** action, in a session with the admin role, and
+confirms the `email.read` event that queues. ServiceNow works through the queue
+in its own time, so check the result by previewing again. The inbound flows and
+actions run again, which can create a second record, add the same reply again and
+send mail. Mail that was not received, and an email already waiting in the queue,
+are refused. A read-only profile can preview with `--dry-run`.
+
 ## Outbound email notifications
 
 ```sh
@@ -716,6 +803,22 @@ record is read back. Like other customization writes it needs an intended
 scope and update set (`--expect-scope` and `--expect-update-set` in scripts);
 `--dry-run` needs neither, prints the record and writes nothing.
 
+## Register an event
+
+```sh
+jsn events register x_acme.order.sent --table x_acme_order --fired-by "Order sent" \
+  --expect-scope x_acme --expect-update-set "Order events"
+jsn events fire x_acme.order.sent --table x_acme_order --record <sys_id> --dry-run
+```
+
+Notifications and script actions can use an event only once it is in the event
+registry (`sysevent_register`). `events register` previews without `--yes`,
+refuses a name already registered and one longer than the 40 characters the
+platform keeps, and reads the registration back. In a scoped app the name has to
+start with the scope, as here; the table can be in any scope. It raises nothing: a server script does that
+with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
+changes and deletes registrations.
+
 ## HTTP connections and their credentials
 
 ```sh
@@ -762,6 +865,36 @@ converted to the caller's session zone instead, so these commands never use it.
 saved entry back and compare it; `update` takes the entry's sys_id and rewrites `--start` and
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
+
+## Table cleanup rules
+
+```sh
+jsn cleanup list --table sys_email
+jsn cleanup show "Old emails" --format styled
+jsn cleanup preview "Old emails"
+jsn cleanup update "Old emails" --age 90d --conditions "mailboxISNOTEMPTY" --dry-run
+```
+
+The platform's table cleaner deletes old records by the rules in
+`sys_auto_flush`. A rule stores its age in seconds, so 90 is a minute and a half,
+not 90 days; these commands show the age in plain units beside the stored
+number. `list --table` includes rules on the tables that table extends, because
+those delete its records too. `show` adds what else goes with each record and
+whether the rule will run, and its last run from the cleaner's log
+(`sys_dm_run`). A rule does not run while it is inactive, while it has a match
+field but no age, or while its table's data management policy (`sys_dm_policy`)
+is off; a policy you cannot read is reported as unknown.
+
+`preview` counts the records the rule matches now, by class when the table has
+child tables, with the oldest as examples. `update` takes an age with its unit
+(`90d`, `12h`, `30m`, `45s`; a bare number is refused), a Date/Time match field
+and conditions, shows the count now and with the change, and writes nothing
+until `--yes`. It then reads the rule back and exits 1 when a value did not hold.
+Rules are captured in update sets, so `update` needs `--expect-scope` and
+`--expect-update-set`; only a `--dry-run` preview needs neither. Table rotation and the Disable Table Cleaner attribute
+also stop the cleaner, and jsn does not check for them. With Cascade delete on,
+a record that refers to a deleted one is deleted too only where that reference
+field's own delete rule says so; `show` lists those fields.
 
 ## SLAs on a record
 

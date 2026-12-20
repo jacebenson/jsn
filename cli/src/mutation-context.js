@@ -32,7 +32,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function classifyTable(sdk, table) {
   const seen = new Set();
-  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table, () => errUsageHint(`No table named ${table} is readable on this instance.`, unknownTableHint(table)));
+  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table, { onMissing: () => errUsageHint(`No table named ${table} is readable on this instance.`, unknownTableHint(table)) });
   for (let depth = 0; depth < 32; depth++) {
     const name = row.name?.value ?? row.name;
     if (!name || seen.has(name)) throw contextFailure('Table ancestry is incomplete or cyclic.');
@@ -176,7 +176,7 @@ async function guardNamedUpdateSet(app, argv, expected, interactive, ask) {
   assertSafeExactMatch(name);
   const fail = message => contextFailure(message, NAMED_SET_HINT);
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
-  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
+  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set, { scope: sentScope }));
   const rows = await app.sdk.list('sys_update_set', new URLSearchParams({
     sysparm_query: `name=${name}`, sysparm_limit: '2', sysparm_display_value: 'all', sysparm_fields: 'sys_id,name,state,application',
   }));
@@ -207,7 +207,7 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const transactionScope = caps.transactionScopeOption ? argv[caps.transactionScopeOption] : undefined;
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
   const sentTransactionScope = transactionScope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', transactionScope));
-  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
+  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set, { scope: sentScope }));
   const sent = { sentScope, sentTransactionScope, sentSet };
   let context, selected;
   try { context = await verifySelection(app, sent); }

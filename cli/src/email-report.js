@@ -1,4 +1,4 @@
-// Human-readable styled views for `jsn email queue` and `jsn email why`.
+// Human-readable styled views for `jsn email queue`, `jsn email why`, `jsn email test` and `jsn email reprocess`.
 //
 // These renderers only read the data envelopes built by email-analysis.js.
 // JSON output keeps the same data without these strings (`_formatted` is
@@ -183,5 +183,48 @@ export function formatEmailWhy(data, { instance } = {}) {
 
   lines.push(...unavailableLines(data));
   lines.push(...noteLines(data));
+  return lines.join('\n');
+}
+
+const RESULTS = { runs: 'takes it', may_run: 'may take it', not_reached: 'not reached', no_match: 'does not take it' };
+const handlerName = handler => `${handler.kind === 'flow' ? 'flow' : 'inbound action'} "${handler.name}"`;
+
+export function formatEmailTest(data, { instance } = {}) {
+  const { message, classification } = data, record = classification.record;
+  const lines = [`Email test${instance ? ` — ${instance}` : ''}`, ...table([['from', message.from], ['to', message.to ?? '(not given)'], ['subject', message.subject || '(empty)']])];
+  lines.push('', `Classed as: ${classification.possible_types.join(', or ')}${record ? `, matched to ${record.table} ${record.label || record.sys_id} by ${classification.matched_by.replaceAll('_', ' ')}` : ', matched to no record'}`, `  ${classification.reason}`);
+  lines.push(...classification.doubts.map(doubt => `  not certain: ${doubt}`));
+  if (data.sender.note) lines.push(`  not certain: ${data.sender.note}`);
+  lines.push('', `Taken by: ${data.taken_by.map(handlerName).join(', then ') || (data.may_be_taken_by.length || !data.complete ? 'not certain' : 'nothing')}`);
+  if (data.may_be_taken_by.length) lines.push(`May be taken by: ${data.may_be_taken_by.map(handlerName).join(', ')}`);
+  lines.push(...section('In order (flows first, then inbound actions)'));
+  if (!data.handlers.length) lines.push('  none found');
+  data.handlers.forEach((handler, index) => {
+    const detail = [handler.type, handler.table, handler.order === null ? null : `order ${handler.order}`, handler.stops_processing === false ? 'lets others run' : handler.stops_processing ? 'stops processing' : 'may stop processing'].filter(Boolean).join(', ');
+    lines.push(`  ${index + 1}. ${handlerName(handler)} (${detail}): ${RESULTS[handler.result]}`, ...handler.reasons.map(reason => `       ${reason}`));
+  });
+  lines.push(...warningLines(data), ...unavailableLines(data), ...noteLines(data));
+  return lines.join('\n');
+}
+
+export function formatEmailReprocess(data, { instance } = {}) {
+  const { email, already_produced: produced, classification, event } = data, record = produced.record;
+  const lines = [`Email reprocess${instance ? ` — ${instance}` : ''}`, ...table([['email', email.sys_id], ['from', email.from || '—'], ['subject', email.subject || '(empty)'], ['type/state', `${email.type} / ${email.state || '—'}`], ['error', email.error || '—']])];
+  lines.push('', event ? `Queued as event ${event.sys_id} (${event.state}). ServiceNow handles it when its event queue runs.` : `Nothing was queued. This is a preview${data.refusal ? ', and --yes would be refused' : ''}.`);
+  if (data.script_error) lines.push(`The run reported a problem all the same: ${data.script_error}`);
+  lines.push(...section('So far'), ...table([
+    ['classed as', produced.classed_as || '—'],
+    ['record made or updated', !record ? 'none named on the email' : `${record.table} ${record.label || record.sys_id}${record.found === false ? ' (not found)' : record.found === null ? ` (unavailable: ${record.error})` : ''}`],
+    ['earlier runs', produced.runs ? `${produced.runs.length} email.read event(s) still in the event log${produced.runs[0] ? `, last ${produced.runs[0].created} (${produced.runs[0].state})` : ''}` : 'unavailable'],
+    ['email log', produced.log ? produced.log.length ? 'newest first, skips left out' : 'no line says a flow or action took it (skips are left out)' : 'unavailable'],
+  ]), ...(produced.log || []).map(line => `  ${line.created}  ${line.message}`));
+  lines.push(...section('This time'));
+  if (!classification) lines.push('  could not be worked out');
+  else {
+    lines.push(...table([['classed as', classification.possible_types.join(', or ')], ['taken by', data.would_be_taken_by.map(handlerName).join(', then ') || (data.may_be_taken_by.length || !data.complete ? 'not certain' : 'nothing')]]));
+    lines.push(...classification.doubts.map(doubt => `  not certain: ${doubt}`));
+    for (const handler of data.handlers.filter(item => item.result === 'may_run')) lines.push(`  may be taken by ${handlerName(handler)}: ${handler.reasons.join('; ')}`);
+  }
+  lines.push(...warningLines(data), ...unavailableLines(data), ...noteLines(data));
   return lines.join('\n');
 }

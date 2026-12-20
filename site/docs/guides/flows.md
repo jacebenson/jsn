@@ -45,7 +45,21 @@ When a flow does not trigger as expected:
 
 ## Authoring flow manifests
 
-`jsn flows create` and `jsn flows update` accept the manifests `jsn flows export` writes, so an exported flow can be replayed without hand-editing it.
+`jsn flows create --help` prints a complete manifest whose later steps use an earlier one. Refer to a step's output by its order, `{{step_1.record}}`, or by its name when only one step has it, `{{Create Record_1.record}}`. The trigger's outputs are `{{Created_1.current}}` and so on. An If condition is a pill followed directly by `=`, `!=`, `<`, `>`, `<=`, `>=`, `LIKE`, `NOT LIKE`, `ISEMPTY` or `ISNOTEMPTY`, the operators a flow can run: `{{step_1.record}}ISNOTEMPTY`, `{{Created_1.current.priority}}=1`. A pill or condition that does not resolve is refused before anything is written, with the pills that do.
+
+If creation fails part way, jsn removes the draft it made. A draft whose steps were already saved is kept, and the error gives the `jsn flows delete` command.
+
+To change a flow, export it, edit the file and send it back. `jsn flows update` takes the file as exported and writes only what differs; `--preview` lists the differences without writing, and an unchanged file writes nothing:
+
+```bash
+jsn flows export "Escalate stale incidents" --out flow.json
+jsn flows update "Escalate stale incidents" --data-file flow.json --preview
+jsn flows update "Escalate stale incidents" --data-file flow.json
+```
+
+A manifest can also hold only the changes; `jsn flows update --help` prints one. A saved step is found by its `order` alone, or by its exported `type` when only one step has that name. An order no step has adds a step and needs a `type`. Anything an exported manifest leaves out is kept and listed in the result. Remove a step with `"deleteSteps": [3]`; a step that stays and uses a deleted one is refused until it is given another value. To replace a step, list its order in `deleteSteps` and edit its entry: steps that use it follow the replacement. That is also how to change the values of a saved Set Flow Variables or Assign Subflow Outputs step. A flow's name, description, type and `runAs` are not changed by `update`; a manifest that differs there is refused.
+
+`jsn flows create` also accepts an export, under a new `name`. Exported pills name steps by order, so they follow the steps into the new flow.
 
 - **Flow variables** are part of a creation manifest and are also accepted by `update`. Each entry is `{ name, label, type, order, mandatory, readonly }`; `uiUniqueIdentifier` is accepted when replaying an export so references stay stable. Both paths write them in the same patch as the other changes and verify each inserted variable in the ProcessFlow read-back, refusing a provider acknowledgement that did not persist it.
 - **Trigger edits** cover every family the picker offers for creation (`record_create`, `record_update`, `record_create_or_update`, `daily`, `weekly`, `monthly`, `repeat`, `run_once`, `email`, `knowledge_management`, `service_catalog`, `sla_task`, `remote_table_query`). `update` edits declared inputs by name (`trigger.inputs`) or the `table`/`condition` shortcuts where the saved trigger declares them; the table shortcut must be a non-empty string. Changing the trigger family would replace the trigger instance and is refused before any write.

@@ -15,6 +15,7 @@ import { unwrapSysId } from '../resolve-record.js';
 import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS } from '../update-set-apply.js';
 import { currentSelectionCommand } from '../current-selection.js';
 import { commandWith } from '../mutation-context.js';
+import { recallPreviousSet, rememberPreviousSet } from '../previous-update-set.js';
 import { boundedReads, createReadDeduper } from '../bounded-reads.js';
 
 /**
@@ -411,37 +412,82 @@ async function fetchUpdateSetById(app, sysID) {
   return Array.isArray(records) && records.length > 0 ? records[0] : null;
 }
 
-/** The set selected before a switch, by its record name; switching back uses the sys_id because every application has its own "Default". */
+/**
+ * The set selected before a switch, by its record name, and whether there is a reason to go back to it: not to a Default
+ * set, where completing a set leaves the session, and not to a closed one, which cannot be selected.
+ */
 async function previousUpdateSet(app, effective) {
   const record = await fetchUpdateSetById(app, effective.sys_id);
-  return { name: record ? getStringField(record, 'name') : effective.name, sys_id: effective.sys_id };
+  const previous = { name: record ? getStringField(record, 'name') : effective.name, sys_id: effective.sys_id };
+  const goBack = Boolean(effective.sys_id) && !['complete', 'ignore'].includes(rawState(record)) && String(record?.is_default?.value ?? record?.is_default) !== 'true';
+  return { previous, goBack };
 }
 /** Whether the session still has this set selected; a selection that cannot be read only leaves the note out. */
 const stillCurrent = (app, sysID) => readEffectiveUpdateSet(app.sdk).then(effective => effective.sys_id === sysID, () => false);
-// By sys_id, as switch_back gives it: every application has its own "Default".
-const PUT_BACK = 'put back the set that was current before with the switch_back command create or set reported: jsn updatesets set <previous_update_set.sys_id>.';
-/** After completing the selected set: the picker may keep it, or move to the scope's Default (dev485581 does). */
+const NEXT_SET = 'Select the set to work in next: jsn updatesets set <set>. create and set report the one that was current before as previous_update_set.';
+/**
+ * Select a set and, first, its application: selecting a scope can reset the capture set, and can also bring this
+ * set back, in which case the picker refuses a PUT naming it.
+ */
+async function selectUpdateSet(app, scopeSysId, sysID) {
+  const userSysID = await requireCurrentUserSysId(app.sdk);
+  if (scopeSysId) await setCurrentApplication(app.sdk, userSysID, scopeSysId);
+  if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
+}
+/**
+ * After completing the selected set, go back to the one that was current before `create`, when jsn created this set
+ * on this machine and that one is still open. The set is already complete, so a failure here only changes the note.
+ */
+async function leaveCompletedSet(app, set) {
+  const previousID = recallPreviousSet(app, set.sys_id);
+  const back = previousID ? await goBackTo(app, previousID) : {};
+  if (back.current) {
+    const { current, scope, isDefault } = back;
+    return { current_update_set: current, scope, note: `"${current.name}" in ${scope.name} is current again, as it was before "${set.name}" was created.${isDefault ? ' It is a Default set, and changes made now are captured there.' : ''}` };
+  }
+  const notes = [await completionNote(app, set), back.kept].filter(Boolean);
+  return notes.length ? { note: [...notes, NEXT_SET].join(' ') } : {};
+}
+async function goBackTo(app, sysID) {
+  let name = sysID;
+  try {
+    const record = await fetchUpdateSetById(app, sysID);
+    if (!record) return { kept: `The set that was current before it was created (${sysID}) is gone or unreadable, so it was not put back.` };
+    name = getStringField(record, 'name');
+    const state = rawState(record);
+    if (state !== 'in progress') return { kept: `"${name}", current before it was created, is ${state === 'ignore' ? 'ignored' : state || 'in an unknown state'}, so it was not put back.` };
+    // Even when completing moved the session to this set: the application selected may still be the completed set's.
+    const scope = { name: getStringField(record, 'application'), sys_id: rawReferenceId(record.application) };
+    await selectUpdateSet(app, scope.sys_id, sysID);
+    return { current: { name, sys_id: sysID }, scope, isDefault: String(record.is_default?.value ?? record.is_default) === 'true' };
+  } catch (error) {
+    return { kept: `"${name}" was current before it was created but could not be selected again (${error.message}): jsn updatesets set ${sysID}. The selected scope may have changed: check it with jsn updatesets current.` };
+  }
+}
+/** Where the selection is after completing the selected set: the picker may keep it, or move to a Default set. */
 async function completionNote(app, set) {
   const after = await readEffectiveUpdateSet(app.sdk).catch(() => null);
   if (!after?.sys_id) return '';
   if (after.sys_id === set.sys_id) return closedButCurrent(set.name);
-  const now = await previousUpdateSet(app, after).catch(() => after);
-  return `Completing "${set.name}" moved your current update set to "${now.name}", so changes made now are captured there. Next, ${PUT_BACK}`;
+  const now = await previousUpdateSet(app, after).then(({ previous }) => previous, () => after);
+  return `Completing "${set.name}" moved your current update set to "${now.name}", so changes made now are captured there.`;
 }
 /** A closed set stops tracking changes but can stay selected. */
-const closedButCurrent = (name, state = 'complete') => `"${name}" is ${state === 'ignore' ? 'ignored' : 'complete'} but still your current update set, and changes made now are not tracked in it. Select the set to work in next, or ${PUT_BACK}`;
+const closedButCurrent = (name, state = 'complete') => `"${name}" is ${state === 'ignore' ? 'ignored' : 'complete'} but still your current update set, and changes made now are not tracked in it.`;
 /** Notes for an export that is not final: the set is still In progress, still selected, or both. */
 const completeCommand = name => `jsn updatesets complete "${name}" --notes "<what it delivers>"`;
 // ServiceNow's export procedure starts from a Complete set; Complete is the state that means ready to transfer.
 async function exportNotes(app, record, name) {
   const open = rawState(record) === 'in progress';
   const notes = open ? [`"${name}" is still In progress, so it is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after this export are not in this file. If this file is going to another instance, complete the set now: ${completeCommand(name)}.`] : [];
-  if (await stillCurrent(app, getStringField(record, 'sys_id'))) notes.push(open ? `"${name}" is also still your current update set, so what you change next is captured in it. When the work is done, ${PUT_BACK}` : closedButCurrent(name, rawState(record)));
+  if (await stillCurrent(app, getStringField(record, 'sys_id'))) notes.push(open ? `"${name}" is also still your current update set, so what you change next is captured in it. ${NEXT_SET}` : `${closedButCurrent(name, rawState(record))} ${NEXT_SET}`);
   return notes.join(' ');
 }
 const switchBack = previous => ({ action: 'set', cmd: `jsn updatesets set ${previous.sys_id}`, description: `Switch back to "${previous.name}", the update set that was current before, when done` });
 /** Agents read the note rather than a bare switch_back key, so the step back is a sentence there. */
 const switchBackNote = previous => `When this work is done, put "${previous.name}" back as current: ${switchBack(previous).cmd}.`;
+/** The same for a set jsn will go back to by itself. */
+const completeReturnsNote = previous => `Completing this set puts "${previous.name}" back as current; to go back sooner: ${switchBack(previous).cmd}.`;
 
 /** Completion refuses duplicate names rather than guessing a mutation target. */
 async function resolveCompletionTarget(app, name) {
@@ -1462,24 +1508,19 @@ export function updateSetsCmd(wrap) {
               app.ok({ update_set: name, sys_id: sysID, already_current: true, note: `${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, { summary: `Update set "${name}" is already current; nothing changed.\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}` });
               return;
             }
-            const previous = await previousUpdateSet(app, effective);
-            const userSysID = await requireCurrentUserSysId(app.sdk);
-            // Scope selection can reset the session's capture set. Select the
-            // scope first, then the requested set, and verify both picker writes.
+            const { previous, goBack } = await previousUpdateSet(app, effective);
             const scopeSysId = updateSetApp?.value || (typeof updateSetApp === 'string' ? updateSetApp : '');
             let scopeNote = '', scope;
             if (scopeSysId) {
-              await setCurrentApplication(app.sdk, userSysID, scopeSysId);
               const scopeName = updateSetApp?.display_value || updateSetApp;
               scopeNote = ` — scope switched to ${scopeName}`;
               scope = { name: scopeName, sys_id: scopeSysId };
             }
-            // Selecting a scope can bring back this set, and the picker refuses a PUT naming the current set.
-            if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
+            await selectUpdateSet(app, scopeSysId, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, ...(goBack ? { switch_back: switchBack(previous).cmd } : {}), note: `${goBack ? `${switchBackNote(previous)} ` : ''}${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
               summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}`,
-              breadcrumbs: [switchBack(previous)],
+              breadcrumbs: goBack ? [switchBack(previous)] : [],
             });
           }),
         })
@@ -1546,7 +1587,7 @@ export function updateSetsCmd(wrap) {
             }
             // Read before the scope switch, which can change the capture set. It
             // only informs the result, so an unreadable picker does not block creation.
-            const previous = await readEffectiveUpdateSet(app.sdk).then(effective => previousUpdateSet(app, effective)).catch(() => null);
+            const before = await readEffectiveUpdateSet(app.sdk).then(effective => previousUpdateSet(app, effective)).catch(() => null);
             if (scopeSysID) await setCurrentApplication(app.sdk, await requireCurrentUserSysId(app.sdk), scopeSysID);
             const record = await app.sdk.create('sys_update_set', {
               name,
@@ -1567,12 +1608,16 @@ export function updateSetsCmd(wrap) {
               selectionNote = `; not selected as current: ${error.message}. Run jsn updatesets set "${name}"`;
             }
 
-            const back = !selectionNote && previous;
             const selected = !selectionNote;
-            app.ok(back
-              ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE}` }
-              : selected ? { ...record, note: UPDATE_SET_SESSION_NOTE } : record, {
-              summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}${selected ? `\n${UPDATE_SET_SESSION_NOTE}` : ''}`,
+            const previous = selected && before?.previous;
+            // complete goes back to it, a Default set included; only another set is worth saying so for.
+            const returns = previous && rememberPreviousSet(app, sysID, previous.sys_id);
+            const back = previous && before.goBack;
+            app.ok(selected ? {
+              ...record, ...(previous ? { previous_update_set: previous } : {}), ...(back ? { switch_back: switchBack(previous).cmd } : {}),
+              note: `${back ? `${(returns ? completeReturnsNote : switchBackNote)(previous)} ` : ''}${UPDATE_SET_SESSION_NOTE}`,
+            } : record, {
+              summary: `Created update set: ${name}${selectionNote}${previous ? ` (was "${previous.name}")` : ''}${selected ? `\n${UPDATE_SET_SESSION_NOTE}` : ''}`,
               breadcrumbs: [
                 {
                   action: 'set',
@@ -1659,8 +1704,8 @@ export function updateSetsCmd(wrap) {
             if (mismatches.length) {
               throw errAPI(200, `Could not verify completion of update set "${current.name}" (${current.sys_id}): ${mismatches.map(item => item.field).join(', ')} did not persist or could not be read. The write may have partially succeeded; inspect the set before retrying.`);
             }
-            const note = selected ? await completionNote(app, current) : '';
-            app.ok({ update_set: current.name, sys_id: current.sys_id, state: 'complete', description, ...(note ? { note } : {}) }, { summary: `Update set marked complete: ${current.name}${note ? `\n${note}` : ''}` });
+            const left = selected ? await leaveCompletedSet(app, current) : {};
+            app.ok({ update_set: current.name, sys_id: current.sys_id, state: 'complete', description, ...left }, { summary: `Update set marked complete: ${current.name}${left.note ? `\n${left.note}` : ''}` });
           }),
         })
         .command({

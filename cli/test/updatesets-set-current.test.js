@@ -13,7 +13,7 @@ const SESSION_NOTE = "Current only in jsn's session and saved as your preference
 // has selected with this 400 (dev485581, 6 Dec 2026).
 const ALREADY_CURRENT = 'com.glide.ui.concourse.ConcoursePickerGenerator$ConcoursePickerException: Cannot set update set as current';
 
-function fixture({ current = OTHER, picker = null, restores = null } = {}) {
+function fixture({ current = OTHER, picker = null, restores = null, other = {} } = {}) {
   const calls = [];
   let output;
   const app = {
@@ -23,7 +23,7 @@ function fixture({ current = OTHER, picker = null, restores = null } = {}) {
         calls.push({ table, query: params.get('sysparm_query') });
         if (table === 'sys_update_set') {
           const [id, name] = params.get('sysparm_query') === `sys_id=${OTHER}` ? [OTHER, 'Default'] : [TARGET, 'Feature'];
-          return [{ sys_id: { value: id, display_value: id }, name: { value: name, display_value: name }, application: { value: 'global', display_value: 'Global' }, state: { value: 'in progress', display_value: 'In progress' } }];
+          return [{ sys_id: { value: id, display_value: id }, name: { value: name, display_value: name }, application: { value: 'global', display_value: 'Global' }, state: { value: 'in progress', display_value: 'In progress' }, is_default: 'false', ...(id === OTHER ? other : {}) }];
         }
         if (table === 'sys_user') return [{ sys_id: 'user' }];
         return [];
@@ -118,6 +118,15 @@ it('names the set that was current before and how to switch back to it', async (
   assert.ok(f.output().summary.includes(SESSION_NOTE));
   // Agents read the note, not a bare key, so the step back leads it.
   assert.ok(f.output().data.note.startsWith(`When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. ${SESSION_NOTE} An update set captures configuration`));
+  // Completing a set moves the session to a Default set, and selecting the next one must not send the work back there, nor to a closed set.
+  for (const other of [{ is_default: 'true' }, { state: 'complete' }, { state: 'ignore' }]) {
+    const g = fixture({ current: OTHER, other });
+    await g.command.handler({ name: 'Feature' }, g.app);
+    assert.deepEqual(g.output().data.previous_update_set, { name: 'Default', sys_id: OTHER });
+    assert.equal(Object.hasOwn(g.output().data, 'switch_back'), false);
+    assert.deepEqual(g.output().breadcrumbs, []);
+    assert.ok(g.output().data.note.startsWith(SESSION_NOTE));
+  }
 });
 
 it('selects a set named by its sys_id', async () => {
