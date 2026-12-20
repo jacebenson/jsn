@@ -147,6 +147,11 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual(outcome((await ask(mock, 'Re: INC0010001 and PRB0049999')).data), incidentOnly);
   const MARK = ['--body', 'Ref:MSG0000008_aLJc130zDhCV\nOur Ref: PO12345'];
   assert.deepEqual(outcome((await ask(mock, 'Printer', MARK)).data), { New: 'no_match', 'Update incident': 'runs', 'Update problem': 'no_match' });
+  // An everyday reference is no watermark, and one number written twice is one number.
+  assert.deepEqual(outcome((await ask(mock, 'Printer', ['--body', 'Our Ref: PO12345'])).data), { New: 'runs', 'Update incident': 'no_match', 'Update problem': 'no_match' });
+  assert.equal(outcome((await ask(mock, 'Re: INC0010001 update on INC0010001')).data)['Update incident'], 'runs');
+  assert.equal(outcome((await ask(mock, 'fw: Printer', MARK)).data).New, 'no_match', 'a watermark makes it a reply unless it is a forward');
+  assert.match((await ask(mock, 'Re: INC0099999')).data.notes.join(' '), /If it exists and you cannot see it, this is a reply/);
   denied.add('incident');
   assert.deepEqual(outcome((await ask(mock, 'Printer', MARK)).data), incidentOnly);
   denied.clear();

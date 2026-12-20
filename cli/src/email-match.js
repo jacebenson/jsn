@@ -27,7 +27,7 @@ const text = value => String(rawValue(value) ?? '');
 const list = value => String(value || '').split(',').map(item => item.trim()).filter(Boolean);
 const names = items => items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`;
 const pass = { ok: true }, fail = reason => ({ ok: false, reason }), unsure = reason => ({ ok: null, reason });
-const chunks = items => Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, i) => items.slice(i * CHUNK, (i + 1) * CHUNK));
+const chunks = (items, size = CHUNK) => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 
 /** One address from `Name <a@b>` or `a@b`; anything else is refused before a request is made. */
 function address(value, flag = '--from') {
@@ -100,7 +100,7 @@ async function recordByNumber(ctx, subject, doubts) {
   const rows = await ctx.read('record number prefixes', 'sys_number', ['prefix', 'category'], `prefixIN${prefixes.join(',')}`, 100);
   if (!rows) { doubts.push('record number prefixes could not be read'); return { why: 'the record number could not be looked up' }; }
   const tables = prefix => [...new Set(rows.filter(row => text(row.prefix).toLowerCase() === prefix.toLowerCase()).map(row => text(row.category)).filter(name => /^[a-z][a-z0-9_]*$/.test(name)))];
-  const known = numbers.filter(([, prefix]) => tables(prefix).length), records = [];
+  const known = [...new Map(numbers.map(found => [(found[1] + found[2]).toUpperCase(), found])).values()].filter(([, prefix]) => tables(prefix).length), records = [];
   for (const [, prefix, digits, trailing] of known) {
     for (const table of tables(prefix)) {
       const number = `${prefix}${digits}`;
@@ -118,12 +118,13 @@ async function recordByNumber(ctx, subject, doubts) {
 async function watermarkRecord(ctx, query, doubts) {
   const rows = await ctx.read('watermark', 'sys_watermark', ['number', 'source_table', 'source_id'], query, 1);
   if (!rows) { doubts.push('watermarks could not be read'); return null; }
-  const unseen = () => { doubts.push('the watermark or its record was not found, or you cannot see it'); return null; };
+  // Business mail is full of "Our Ref: PO12345", so only a mark with the random part raises a doubt when it leads nowhere.
+  const unseen = () => { if (!/^number=[^_]*$/.test(query)) doubts.push('the watermark or its record was not found, or you cannot see it'); return null; };
   if (!rows.length) return unseen();
   const source = await readSourceRecord(ctx.sdk, { source_table: text(rows[0].source_table), source_id: text(rows[0].source_id) });
   if (!source || source.found === false) return unseen();
   if (source.found === null) doubts.push(`the record behind the watermark could not be read: ${source.error}`);
-  return { table: source.table, sys_id: source.sys_id, label: source.label };
+  return { table: source.table, sys_id: source.sys_id, label: source.label, ...(source.found === null ? { unread: true } : {}) };
 }
 
 /** Forward, reply or new, in ServiceNow's documented order, with every type it could still be. */
@@ -149,15 +150,15 @@ async function classify(ctx, message, properties) {
   // The last watermark counts when a message has several. "Our Ref: PO12345" is one only in the old form, without the random part.
   const found = [...`${subject}\n${body}`.matchAll(WATERMARK)].map(match => match[1].replace(/\s/g, '')), random = found.filter(mark => mark.includes('_'));
   const marks = random.length ? random : found;
-  const replyTo = (record, reason, matched_by, records = [record]) => {
-    if (doubts.length) { possible.add('reply'); possible.add('new'); }
+  const replyTo = ({ unread, ...record }, reason, matched_by, { mayBeNew = unread, records = [record] } = {}) => {
+    if (mayBeNew) { possible.add('reply'); possible.add('new'); }
     return settle('reply', reason, { matched_by, record, records });
   };
   let why = '';
   if (marks.length) {
     const record = await watermarkRecord(ctx, `number=${marks.at(-1)}`, doubts);
     if (record) return replyTo(record, `the watermark ${marks.at(-1)} belongs to it`, 'watermark');
-    why = `the watermark ${marks.at(-1)} does not lead to a record here; `;
+    if (random.length) why = `the watermark ${marks.at(-1)} does not lead to a record here; `;
   }
   const reply = prefixed(subject, list(properties.get('glide.email.reply_subject_prefix')));
   let quoted = {};
@@ -165,7 +166,7 @@ async function classify(ctx, message, properties) {
     quoted = await recordByNumber(ctx, subject, doubts);
     if (quoted.records) {
       if (reply === 'case') doubts.push('the reply prefix matches only if case is ignored, and ServiceNow\'s documentation says it counts');
-      return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', quoted.records);
+      return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', { mayBeNew: doubts.length > 0, records: quoted.records });
     }
   }
   if (message.in_reply_to) {
@@ -207,8 +208,8 @@ async function readFlows(ctx) {
     for (const row of rows || []) if (!triggers.some(known => known.sys_id === text(row.sys_id))) triggers.push({ table, sys_id: text(row.sys_id), flow: text(row.flow) });
   }
   const byFlow = new Map(triggers.toReversed().map(trigger => [trigger.flow, trigger])), flows = [];
-  for (const ids of chunks([...byFlow.keys()].filter(Boolean))) {
-    const rows = await ctx.read('flows', 'sys_hub_flow', ['sys_id', 'name', 'active', 'status', 'master_snapshot'], `sys_idIN${ids.join(',')}^NQmaster_snapshotIN${ids.join(',')}`, CHUNK * 2);
+  for (const ids of chunks([...byFlow.keys()].filter(Boolean), CHUNK / 2)) {
+    const rows = await ctx.read('flows', 'sys_hub_flow', ['sys_id', 'name', 'active', 'status', 'master_snapshot'], `sys_idIN${ids.join(',')}^NQmaster_snapshotIN${ids.join(',')}`, CHUNK);
     if (!rows) return null;
     // The published copy is what runs, so its trigger counts and not the draft's.
     for (const row of rows) if (!flows.some(flow => text(flow.row.sys_id) === text(row.sys_id))) flows.push({ row, published: byFlow.get(text(row.master_snapshot)), draft: byFlow.get(text(row.sys_id)) });
@@ -365,6 +366,7 @@ export async function buildEmailTest(sdk, input) {
   if (message.to === null) notes.push('No --to was given, so conditions on the recipient could not be tested.');
   if (message.body === null) notes.push('No --body was given, so conditions on the body could not be tested and it was searched for no watermark.');
   if (flowRead?.complete && !flows.length) notes.push('No flow with an inbound email trigger was found. A user who cannot read flows sees none either.');
+  if (classed.type === 'new' && classed.certain && (message.in_reply_to || /no record has the number/.test(classed.reason))) notes.push('The record number or the message replied to was not found. If it exists and you cannot see it, this is a reply.');
   if (properties.get('glide.email.read.active') === 'false') notes.push('glide.email.read.active is false: this instance is not reading its mailbox.');
   if (properties.get('glide.inbound.email.classify.by.thread_index') === 'true' && classification.type === 'new') notes.push('glide.inbound.email.classify.by.thread_index is true: a real Outlook reply could still be matched by its thread-index.');
   return {
