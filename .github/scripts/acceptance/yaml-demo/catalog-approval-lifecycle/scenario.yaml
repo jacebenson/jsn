@@ -376,12 +376,12 @@ steps:
         data.number: "${request_number}"
         data.state: "3"
         data.close_notes: "Completed by ${run.name}"
-  - name: release published flow edit session before edit
+  # Creation releases its own session; this covers one that publishing leaves.
+  - name: ensure no edit session on published flow before edit
     argv: [flows, unlock, "${flow_id}", --force]
     expect:
       exit: 0
       json:
-        data.released: true
         data.after.canUserEdit: false
   - name: edit and save owned published flow action
     data_file: assets/flow-update.yaml
