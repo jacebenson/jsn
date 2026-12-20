@@ -79,8 +79,10 @@ function queryMatches(row, query, context) {
       }
       const starts = predicate.match(/^STARTSWITH(.*)$/);
       if (starts) return String(raw(row[field]) ?? '').startsWith(starts[1]);
+      const without = predicate.match(/^NOT LIKE(.*)$/);
+      if (without) return !String(raw(row[field]) ?? '').toLowerCase().includes(without[1].toLowerCase());
     }
-    throw new Error(`Unsupported encoded-query predicate in offline YAML mock: "${token}". Supported predicates are =, !=, IN, STARTSWITH and ISNOTEMPTY; add support or supply an explicit scenario route instead.`);
+    throw new Error(`Unsupported encoded-query predicate in offline YAML mock: "${token}". Supported predicates are =, !=, IN, STARTSWITH, NOT LIKE and ISNOTEMPTY; add support or supply an explicit scenario route instead.`);
   }));
 }
 

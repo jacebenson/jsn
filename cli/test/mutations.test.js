@@ -138,21 +138,19 @@ describe('mutations.js', () => {
   });
 
   // Dev CRUD registry expansion (read_only enforcement coverage)
-  it('should detect root dev CRUD create as mutation', () => {
+  it('should detect root dev CRUD create and email reprocess as mutations, not removed or read-only paths', () => {
+    assert.strictEqual(isMutationCommand({ _: ['email', 'reprocess', 'abc123'] }), true);
+    assert.strictEqual(isMutationCommand({ _: ['email', 'reprocess', 'abc123'], yes: true }), true);
+    assert.strictEqual(isMutationCommand({ _: ['email', 'reprocess', 'abc123'], dryRun: true }), false);
+    assert.strictEqual(isMutationCommand({ _: ['email', 'test'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['includes', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['rules', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['acls', 'create'] }), true);
-  });
-
-  it('does not detect removed dev-prefixed CRUD paths', () => {
     assert.strictEqual(isMutationCommand({ _: ['dev', 'includes', 'update'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'rules', 'delete'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'clientscripts', 'update'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'uiactions', 'create'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'acls', 'delete'] }), false);
-  });
-
-  it('should not detect read-only dev commands as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['sppages', 'create'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['import', 'create'] }), false);
   });

@@ -1,13 +1,15 @@
-// `jsn email queue` / `jsn email why` / `jsn email test` — read-only sys_email
-// analysis bolted onto the existing inbound-email-action command group.
+// `jsn email queue` / `why` / `test` / `reprocess` — sys_email
+// commands bolted onto the existing inbound-email-action command group.
 //
 // The email group itself is a record profile command (sysevent_in_email_action);
-// these subcommands only read sys_email and related evidence tables and
-// never write. The builder wrapper mirrors `tables behavior`.
+// queue, why and test only read. reprocess queues one received email
+// again, and only with --yes. The builder wrapper mirrors `tables behavior`.
 
 import { buildEmailQueue, buildEmailWhy } from '../email-analysis.js';
 import { buildEmailTest } from '../email-match.js';
-import { formatEmailQueue, formatEmailTest, formatEmailWhy } from '../email-report.js';
+import { formatEmailQueue, formatEmailReprocess, formatEmailTest, formatEmailWhy } from '../email-report.js';
+import { planEmailReprocess, runEmailReprocess } from '../email-reprocess.js';
+import { buildRerunCommand } from '../helpers.js';
 
 function attachView(data, view) {
   Object.defineProperty(data, '_formatted', { value: view, enumerable: false });
@@ -99,6 +101,37 @@ export function withEmailExtras(command, wrap) {
             { action: 'why', cmd: 'jsn email why <sys_id>', description: 'Explain a message that has already arrived' },
           ],
         });
+      }),
+    })
+    .command({
+      command: 'reprocess <identifier>',
+      describe: 'Put one received email through inbound processing again, with ServiceNow\'s own Reprocess Email action; preview by default',
+      builder: (y) => y
+        .strict()
+        .positional('identifier', { type: 'string', describe: 'sys_email sys_id or message_id' })
+        .option('yes', { type: 'boolean', default: false, describe: 'Queue it; without --yes, preview only' })
+        .option('dry-run', { type: 'boolean', default: false, describe: 'Preview only, whatever else is passed; the form a read-only profile may use' })
+        .epilogue([
+          'Without --yes, reads the email and shows the record it made or updated, what would take it this time, and writes nothing.',
+          'With --yes, runs the script of the instance\'s own Reprocess Email action on sys_email, in a session with the admin role, and looks for the email.read event it queues. ServiceNow works through that queue in its own time, so jsn can say the email is queued and never that it was handled.',
+          'The inbound flows and actions run again: that can create a second record, add the same reply again and send mail.',
+          'Only mail of type received or received-ignored is accepted, and an email already waiting in the queue is refused.',
+          'Example: jsn email reprocess 46f2c2a1b3c4d5e6f708192a3b4c5d6e',
+        ].join('\n')),
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const plan = await planEmailReprocess(app.sdk, argv.identifier), go = argv.yes === true && argv.dryRun !== true;
+        const data = go ? await runEmailReprocess(app.sdk, plan) : plan, id = data.email.sys_id;
+        const { script, ...action } = data.action;
+        data.action = { ...action, script_characters: script.length };
+        // --json prints the data alone, so the command that goes ahead is in it.
+        if (!go && !data.refusal) data.rerun = buildRerunCommand(argv, { rerun: ['email', 'reprocess', id, '--yes'] });
+        app.ok(attachView(data, formatEmailReprocess(data, { instance: app.getEffectiveInstance() })), {
+          summary: !go && data.refusal ? `Preview: --yes would be refused. ${data.refusal}` : !go ? `Preview: would queue email ${id} for inbound processing again; nothing was queued` : `Queued email ${id} for inbound processing again${data.script_error ? ', but the run reported a problem' : ''}`,
+          breadcrumbs: go ? [{ action: 'check', cmd: `jsn email reprocess ${id} --dry-run`, description: 'See what came of it, once the queue has run' }]
+            : data.rerun ? [{ action: 'reprocess', cmd: data.rerun, description: 'Queue it, once your user approves' }] : [],
+        });
+        if (data.script_error) process.exitCode = 1;
       }),
     });
   if (Array.isArray(command.discovery?.benefits)) {

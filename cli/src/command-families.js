@@ -150,7 +150,7 @@ const deferredFamilies = {
   asyncrules: profileFamily("asyncrules", "./commands/_simple.js", "asyncrulesCmd"),
   triggers: profileFamily("triggers", "./commands/_simple.js", "triggersCmd"),
   assignments: profileFamily("assignments", "./commands/_simple.js", "assignmentsCmd"),
-  email: profileFamily("email", "./commands/_simple.js", "emailCmd"),
+  email: profileFamily("email", "./commands/_simple.js", "emailCmd", { mutationSubcommands: ["reprocess"], operations: { reprocess: "update" }, mutationContextExemptSubcommands: ["reprocess"], localPreviewSubcommands: ["reprocess"] }),
   notifications: {
     definition: {
       command: "notifications [subcommand]",
