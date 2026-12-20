@@ -463,9 +463,8 @@ files require explicit `--overwrite`. Results use the normal output envelope.
 An upload succeeds only when the stored file matches the local one: by the
 SHA-256 the Attachment API reports, or by downloading it when that is absent or
 differs. `replace` deletes the original after that check and never before, and
-counts as a delete for `operations.delete`. A record found by number or name
-uses its own class as the attachment table, not the parent table it was found
-through. Files of image fields are stored under `ZZ_YY<table>`; they are listed
+counts as a delete for `operations.delete`. A record's own class is
+the attachment table, not the parent table it was named through. Files of image fields are stored under `ZZ_YY<table>`; they are listed
 and downloaded with the record, and never replaced.
 
 ## Command discovery

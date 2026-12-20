@@ -25,22 +25,32 @@ const raw = value => String((value && typeof value === 'object' ? value.value : 
 const sameName = (a, b) => a.normalize('NFC') === b.normalize('NFC');
 const PARENT = { alias: ['s', 'record'], type: 'string', demandOption: true, describe: 'Parent record sys_id, or with --table its number or name' };
 
+const ownTable = (record, table) => /^[a-z_][a-z0-9_]*$/.test(raw(record?.sys_class_name)) ? raw(record.sys_class_name) : table;
+
 /**
- * The record files are on. A sys_id is taken as given. A number or name is looked up in --table, and the
- * record's own class is the table its files are stored under (an incident found through task is on incident).
+ * The record files are on. Its own class is the table they are stored under, so an incident named through task is
+ * on incident. A number or name must be found in --table. A sys_id need not be: a deleted record, or one this user
+ * cannot read, keeps the table given.
  */
 async function parentRecord(app, argv) {
   const given = argv['sys-id'], table = argv.table;
   if (table !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) throw errUsage('Supply a valid parent table name.');
-  if (isSysId(given)) return { id: given.toLowerCase(), table, label: given };
+  if (isSysId(given)) {
+    const id = given.toLowerCase();
+    if (!table) return { id, table, label: given };
+    app.requireInstance();
+    const params = new URLSearchParams({ sysparm_query: `sys_id=${id}`, sysparm_fields: 'sys_id,sys_class_name', sysparm_display_value: 'all', sysparm_limit: '1' });
+    const [record] = await app.sdk.list(table, params).catch(() => []);
+    return { id, table: ownTable(record, table), label: given };
+  }
   if (!given?.trim()) throw errUsage('Supply a parent record sys_id, number or name.');
   if (!table) throw errUsage(`"${given}" is not a sys_id. Add --table to find the record by its number or name.`);
   app.requireInstance();
   const match = await positionalMatch(app.sdk, { table, identifier: given });
   const record = await resolveRecord(app.sdk, { table, identifier: given, ...match, fields: ['sys_class_name'], resource: 'Record', partial: false, fieldOption: null });
-  const id = unwrapSysId(record), own = raw(record.sys_class_name);
+  const id = unwrapSysId(record);
   if (!id) throw errUsage('The matched record has no readable sys_id; check field ACLs before retrying.');
-  return { id, table: /^[a-z_][a-z0-9_]*$/.test(own) ? own : table, label: given };
+  return { id, table: ownTable(record, table), label: given };
 }
 
 // The file behind an image field is stored under ZZ_YY<table>, and belongs to the record all the same.
@@ -71,7 +81,7 @@ async function storeFile(app, parent, file) {
   let problem, cause, stored, verified = 'sha256';
   try {
     stored = await app.sdk.getAttachmentInfo(id);
-    if (raw(stored.table_sys_id) !== parent.id) problem = 'it is on another record';
+    if (raw(stored.table_sys_id) !== parent.id || raw(stored.table_name) !== parent.table) problem = `it is on ${raw(stored.table_name)} ${raw(stored.table_sys_id)}, not ${parent.table} ${parent.id}`;
     else if (raw(stored.hash).toLowerCase() !== createHash('sha256').update(file.content).digest('hex')) {
       verified = 'bytes';
       const bytes = await app.sdk.getAttachment(id);
@@ -174,10 +184,11 @@ export const attachmentsCmd = wrap => ({
           if (present.length) throw errUsage(`${present.length} file(s) already there: ${present.slice(0, 5).join(', ')}${present.length > 5 ? ', ...' : ''}. Nothing was downloaded. Use another --out folder, or --overwrite to replace them.`);
         }
         if (planned.length) await fs.mkdir(argv.out, { recursive: true });
-        const files = [], failed = [];
+        const files = [], failed = [], sizes = new Map(rows.map(row => [raw(row.sys_id), raw(row.size_bytes)]));
         for (const file of planned) {
           try {
-            const bytes = await app.sdk.getAttachment(file.sys_id);
+            const bytes = await app.sdk.getAttachment(file.sys_id), listed = sizes.get(file.sys_id);
+            if (listed && Number(listed) !== bytes.length) throw new Error(`The instance sent ${bytes.length} bytes of a ${listed}-byte file; nothing was saved.`);
             await fs.writeFile(file.out, bytes, { flag: argv.overwrite ? 'w' : 'wx' });
             files.push({ ...file, bytes: bytes.length });
           } catch (error) { failed.push({ sys_id: file.sys_id, file_name: file.file_name, error: error.message }); }
@@ -223,10 +234,11 @@ export const attachmentsCmd = wrap => ({
         if (!same.length) throw errNotFoundHint('Attachment', `"${file.name}" on ${where}`, `Nothing was uploaded. See the names with: jsn attachments list --table ${parent.table} --sys-id ${parent.id}. To add a new file, use jsn attachments upload.`);
         if (same.length > 1) throw new AppError(CodeAmbiguous, `${same.length} files on ${where} are named "${file.name}". Nothing was changed.\n${same.map(row => `- ${details(row)}`).join('\n')}`, 'Delete the copies you do not want, then replace the one left: jsn attachments delete <attachment-id>');
         const original = raw(same[0].sys_id);
-        await confirmDelete(app, argv, `Replace "${file.name}" on ${where} with ${quoteShellArg(argv.file)}? This deletes attachment ${details(same[0])}`);
+        await confirmDelete(app, argv, `Replace "${file.name}" on ${where} with ${quoteShellArg(argv.file)}? This deletes attachment ${details(same[0])}. Links to it stop working`);
         let stored;
         try { stored = await storeFile(app, parent, file); } catch (error) { error.message += ` The original ${original} was not removed.`; throw error; }
-        try { await removeFile(app, original); } catch (error) {
+        // Were the upload ever to reuse the original's id, deleting it would lose the only copy.
+        try { if (stored.sys_id !== original) await removeFile(app, original); } catch (error) {
           throw new AppError('attachment_not_removed', `"${file.name}" was uploaded and checked as attachment ${stored.sys_id}, but the original ${original} could not be confirmed deleted: ${error.message}`, `Both may be on the record. Check with: jsn attachments list --table ${parent.table} --sys-id ${parent.id}. Remove the original with: jsn attachments delete ${original}`, 0, error);
         }
         app.ok({ ...stored, replaced: original }, { summary: `Replaced ${stored.file_name}` });

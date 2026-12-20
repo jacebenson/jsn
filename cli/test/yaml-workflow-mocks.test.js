@@ -474,10 +474,11 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
       return json({ result: row }, { status: 201 });
     }
     if (req.pathname === '/api/now/attachment/file' && req.method === 'POST') {
-      const sys_id = uploads++ ? createHash('md5').update(`upload-${uploads}`).digest('hex') : ATTACHMENT_ID;
+      const reused = broken === 'same id' && mock.table('sys_attachment').findIndex(item => item.file_name === req.searchParams.get('file_name'));
+      const sys_id = broken === 'same id' ? mock.table('sys_attachment').splice(reused, 1)[0].sys_id : uploads++ ? createHash('md5').update(`upload-${uploads}`).digest('hex') : ATTACHMENT_ID;
       const bytes = broken === 'truncate' ? req.bodyBuffer.subarray(1) : req.bodyBuffer;
       const row = {
-        sys_id, table_name: req.searchParams.get('table_name'),
+        sys_id, table_name: broken === 'other table' ? 'task' : req.searchParams.get('table_name'),
         table_sys_id: req.searchParams.get('table_sys_id'), file_name: req.searchParams.get('file_name'),
         content_type: req.headers['content-type'], size_bytes: String(bytes.length),
         ...(broken === 'no hash' ? {} : { hash: createHash('sha256').update(bytes).digest('hex') }),
@@ -496,6 +497,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
     }
     const one = req.pathname.match(/^\/api\/now\/attachment\/([0-9a-f]{32})$/);
     if (one && broken === 'delete' && req.method === 'DELETE') return failure(403, 'delete refused');
+    if (one && broken === 'delete ignored' && req.method === 'DELETE') return { status: 204, body: null };
     if (one) {
       const index = mock.table('sys_attachment').findIndex(row => row.sys_id === one[1]);
       if (index < 0) return failure(404, 'No Record found');
@@ -506,6 +508,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
     if (req.method === 'GET' && req.pathname.startsWith('/api/now/attachment/') && req.pathname.endsWith('/file')) {
       const id = req.pathname.split('/')[4];
       if (broken === id) return failure(403, 'file refused');
+      if (broken === `cut ${id}`) return { status: 200, body: 'not the file', headers: {} };
       return storedBytes.has(id) ? { status: 200, body: storedBytes.get(id), headers: { 'content-type': 'application/octet-stream' } } : failure(404, 'missing attachment');
     }
     if (req.method === 'GET' && req.pathname === '/api/now/table/sn_codesearch_table') {
@@ -598,12 +601,24 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const filtered = await attachments('list', ...on);
   assert.deepEqual([filtered.envelope.data.count, filtered.envelope.data.other_tables], [2, ['incident']]);
   assert.equal((await attachments('list', '--sys-id', ARTICLE_ID)).envelope.data.count, 3);
+  for (const name of ['image', 'other.txt']) {
+    const [elsewhere, writes] = await sent(['replace', attachmentAsset, ...on, '--name', name]);
+    assert.deepEqual([elsewhere.envelope.code, writes], ['not_found', []], name);
+  }
+  // Rejected input sends nothing at all, not even a read.
+  for (const args of [['upload', attachmentAsset, ...on, '--content-type', 'text'], ['upload', path.join(mock.directory, 'missing.txt'), ...on], ['replace', attachmentAsset, '--table', 'kb knowledge', '--sys-id', ARTICLE_ID], ['delete', 'KB0010001'], ['download-all', '--record', 'KB0010001', '--out', mock.directory]]) {
+    const before = mock.requests.length, result = await attachments(...args);
+    assert.notEqual(result.exit, 0, args.join(' '));
+    assert.equal(mock.requests.length, before, args.join(' '));
+  }
   mock.table('sys_attachment').splice(1, 2);
   // Found through a parent table, the record's own class is the table its files are under; a second page is read too.
   mock.add('task', { sys_id: '3'.repeat(32), number: 'INC0010009', sys_class_name: 'incident' });
   for (let i = 0; i < 1001; i++) mock.add('sys_attachment', { sys_id: String(i).padStart(32, '0'), table_name: 'incident', table_sys_id: '3'.repeat(32), file_name: 'many.txt' });
-  const many = await attachments('list', '--table', 'task', '--record', 'INC0010009');
-  assert.deepEqual([many.envelope.data.table, many.envelope.data.count, many.envelope.data.other_tables], ['incident', 1001, undefined]);
+  for (const record of ['INC0010009', '3'.repeat(32)]) {
+    const many = await attachments('list', '--table', 'task', '--record', record);
+    assert.deepEqual([many.envelope.data.table, many.envelope.data.count, many.envelope.data.other_tables], ['incident', 1001, undefined]);
+  }
   mock.table('sys_attachment').splice(1, 1001);
 
   // Every byte value and an accented name survive; a type the name does not give stays generic unless it is set.
@@ -629,6 +644,9 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   broken = accented[1];
   const partial = await attachments('download-all', ...on, '--out', folder);
   assert.deepEqual([partial.exit, partial.envelope.data.downloaded, partial.envelope.data.failed.map(row => row.sys_id)], [1, 3, [accented[1]]]);
+  broken = `cut ${accented[1]}`;
+  const cut = await attachments('download-all', ...on, '--out', path.join(mock.directory, 'cut'));
+  assert.deepEqual([cut.exit, cut.envelope.data.downloaded, cut.envelope.data.failed.map(row => row.sys_id)], [1, 3, [accented[1]]]);
   broken = null;
   const clash = await attachments('download-all', ...on, '--out', folder);
   assert.notEqual(clash.exit, 0);
@@ -642,6 +660,10 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   // Delete asks, removes one attachment by its id, and an unknown id writes nothing.
   const [refused, refusedWrites] = await sent(['delete', accented[1]], { profile: 'confirming' });
   assert.deepEqual([refused.envelope.code, refusedWrites], ['confirmation_required', []]);
+  broken = 'delete ignored';
+  const [ignored] = await sent(['delete', accented[1]]);
+  assert.deepEqual([ignored.exit, ignored.envelope.code], [1, 'write_error']);
+  broken = null;
   const [removed, removedWrites] = await sent(['delete', accented[1], '--force'], { profile: 'confirming' });
   assert.deepEqual([removed.envelope.data.sys_id, removed.envelope.data.file_name, removedWrites], [accented[1], 'Résumé été.bin2', [`DELETE /api/now/attachment/${accented[1]}`]]);
   const [unknown, unknownWrites] = await sent(['delete', accented[1], '--force']);
@@ -659,10 +681,14 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   assert.deepEqual([damaged.exit, damaged.envelope.code, damagedWrites], [1, 'attachment_unverified', ['POST /api/now/attachment/file']]);
   assert.match(damaged.envelope.error, new RegExp(`original ${original} was not removed`));
   assert.ok(kept().includes(original));
+  broken = 'other table';
+  const [misplaced] = await sent(['upload', binary, ...on, '--name', 'misplaced.bin']);
+  assert.deepEqual([misplaced.exit, misplaced.envelope.code], [1, 'attachment_unverified']);
+  broken = 'truncate';
   const [plain] = await sent(['upload', binary, ...on, '--name', 'damaged.bin']);
   assert.deepEqual([plain.exit, plain.envelope.code], [1, 'attachment_unverified']);
   broken = null;
-  for (const id of kept().slice(-2)) assert.equal((await attachments('delete', id)).exit, 0);
+  for (const id of kept().slice(-3)) assert.equal((await attachments('delete', id)).exit, 0);
   broken = 'delete';
   const [leftover] = await sent(['replace', binary, ...on]);
   assert.deepEqual([leftover.exit, leftover.envelope.code], [1, 'attachment_not_removed']);
@@ -670,6 +696,11 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   assert.ok(kept().includes(original));
   broken = null;
   assert.equal((await attachments('delete', kept().at(-1))).exit, 0);
+  // An instance that overwrote the file under its old id leaves nothing to delete.
+  broken = 'same id';
+  const [inPlace, inPlaceWrites] = await sent(['replace', binary, ...on]);
+  assert.deepEqual([inPlace.envelope.data.sys_id, inPlaceWrites], [original, ['POST /api/now/attachment/file']]);
+  assert.ok(kept().includes(original));
   // With no hash to compare, the stored file is downloaded and compared instead.
   broken = 'no hash';
   const [replaced, replacedWrites] = await sent(['replace', binary, ...on]);
