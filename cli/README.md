@@ -651,6 +651,35 @@ for criteria is open to everyone else. So `access remove` refuses to take off
 the last active one unless `--allow-everyone` is given. For one user's answer, with
 the criteria that matched, use `jsn usercriteria check`.
 
+## Knowledge bases and stale articles
+
+```sh
+jsn knowledge bases
+jsn knowledge bases IT
+jsn knowledge audit --kb IT --older-than 180
+jsn knowledge audit --limit 1000 --out audit.json
+```
+
+`bases` shows each knowledge base's owner, managers, version, article validity
+days, the publish and retire flow or workflow it runs, and its Can Read, Cannot
+Read, Can Contribute and Cannot Contribute user criteria. The workflow runs when
+its field is filled and its dictionary entry is active, as the platform decides;
+otherwise the flow does. A base with no Can Read or no Can Contribute criteria is
+flagged with what that means: with
+`glide.knowman.block_access_with_no_user_criteria` true, only knowledge admins,
+the owner and managers (and, for reading, contributors) get in; with it false,
+or not set (ServiceNow's fallback is false), everyone can read and any user with
+a role can contribute. When the profile cannot read the property or the
+dictionary, it says so instead of guessing.
+
+`audit` counts published articles past their Valid to date or with it blank,
+which ServiceNow leaves out of search and no job retires; drafts and reviews not
+updated in `--older-than` days (default 90); and published translations whose
+parent article is retired, when the translation plugin's `parent` field exists.
+It then lists up to `--limit` rows of each (default 10). Both commands read
+tables directly, so they show what the profile can read; `search` and `show` go
+through the Knowledge API's access checks.
+
 ## Data policies
 
 ```sh

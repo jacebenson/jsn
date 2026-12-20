@@ -13,7 +13,7 @@
 import { SITE_ORIGIN, ROOT_DOC_LINK } from './docs-links.js';
 
 const COMMON_COMMANDS = [
-  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'find',
+  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'codesearch', 'setup', 'find',
 ];
 
 const CONCISE_FLAGS = ['instance', 'profile', 'json', 'csv', 'tsv'];
@@ -60,7 +60,7 @@ function renderGroup(name, commands, width = helpWidth()) {
 }
 
 const CORE_COMMANDS = [
-  { name: 'knowledge', alias: 'kb', desc: 'Search and read knowledge articles' },
+  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases and stale articles' },
   { name: 'incidents', alias: 'inc', desc: 'Manage incidents' },
   { name: 'changes', alias: 'chg', desc: 'Manage change requests' },
   { name: 'requests', alias: 'req', desc: 'Manage service catalog requests' },

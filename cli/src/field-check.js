@@ -20,6 +20,10 @@ import { readTableMetadata, resolveField } from './query-metadata.js';
 import { createQueryMetadataCache } from './query-cache.js';
 import { metadataIdentity } from './query-validate.js';
 import { errUsageHint } from './errors.js';
+import { hidePasswords, isPasswordMask } from './password-mask.js';
+import { listRecords, recordListParams } from './records-engine.js';
+import { carryWrite } from './write-output.js';
+import { isSysId, unwrapSysId } from './resolve-record.js';
 
 const FIELD_NAME = /^[a-z][a-z0-9_]*$/i;
 
@@ -56,7 +60,14 @@ export async function checkFields(sdk, table, data, { refresh = false, cache, id
 const fieldNames = data => Object.keys(data || {}).filter(name => name !== 'sys_id' && FIELD_NAME.test(name));
 
 // The advisory check never blocks or reports on a write it could not evaluate: an unreadable dictionary is null.
-async function readFieldMetadata(sdk, table, { refresh = false, cache, identity = {} }) {
+const lastRead = new WeakMap();
+async function readFieldMetadata(sdk, table, options) {
+  const metadata = await readDictionary(sdk, table, options);
+  lastRead.set(sdk, { table, metadata });
+  return metadata;
+}
+
+async function readDictionary(sdk, table, { refresh = false, cache, identity = {} }) {
   const metaCache = cache || createQueryMetadataCache({ identity });
   try {
     if (refresh) metaCache.refresh(table);
@@ -68,6 +79,22 @@ async function readFieldMetadata(sdk, table, { refresh = false, cache, identity 
   } catch {
     return null;
   }
+}
+
+/**
+ * What a write sent or the instance's raw reply to it, for printing: the write's own dictionary read says which
+ * fields are passwords. With no readable dictionary, one read of the written record shows which the platform masks.
+ */
+export async function hideWrittenPasswords(app, table, values) {
+  if (!values || typeof values !== 'object') return values;
+  const last = lastRead.get(app.sdk);
+  const metadata = last?.table === table ? last.metadata : typeof app.sdk.list === 'function' ? await readFieldMetadata(app.sdk, table, { identity: metadataIdentity(app) }) : null;
+  const shown = hidePasswords(values, field => (metadata ? resolveField(metadata, table, field)?.type : ''));
+  const id = unwrapSysId(values);
+  if (Object.keys(metadata?.fields || {}).length || !isSysId(id) || typeof app.sdk.list !== 'function') return carryWrite(values, shown);
+  const rows = await listRecords(app.sdk, { table, params: recordListParams({ query: `sys_id=${id}`, limit: 1 }) }).catch(() => []);
+  const row = Array.isArray(rows) ? rows[0] : null;
+  return carryWrite(values, Object.fromEntries(Object.entries(shown).map(([field, value]) => [field, value && isPasswordMask(row?.[field]?.value) ? row[field].value : value])));
 }
 
 function judgeFields(table, data, metadata) {
@@ -116,6 +143,11 @@ function checkPayloadShape(table, data, action) {
     const shown = invalid.map(name => `"${name}"`).join(', ');
     throw errUsageHint(`${shown} ${invalid.length > 1 ? 'are' : 'is'} not a legal field name on ${table}: a column name starts with a letter and holds only letters, digits and underscores. Nothing was written.`,
       `List the table's columns with: jsn columns list --table ${table}`);
+  }
+  const masked = names.filter(name => isPasswordMask(data[name]?.value ?? data[name]));
+  if (masked.length) {
+    throw errUsageHint(`${masked.map(name => `"${name}"`).join(', ')} on ${table} holds the text jsn prints in place of a password, not a password. Nothing was written.`,
+      'Leave the field out to keep the stored password, or give the new one.');
   }
   if (!names.length) {
     const effect = action === 'create' ? 'the write would create an empty record' : 'the update would change nothing';

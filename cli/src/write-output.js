@@ -39,6 +39,12 @@ function shortRecord(record, omitted, unconfirmed) {
   return out;
 }
 
+/** A copy of a noted reply, such as one with its passwords hidden, keeps the note. */
+export function carryWrite(from, to) {
+  if (replies.has(from) && isObject(to)) replies.set(to, replies.get(from));
+  return to;
+}
+
 /** The short form of a command's data, and whether it carries a write's reply; data without one comes back as it is. */
 export function shortWrite(data, { omit = [], unconfirmed = [] } = {}) {
   const omitted = [], failed = new Set(unconfirmed.map(mismatch => mismatch.field));
