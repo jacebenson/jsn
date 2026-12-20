@@ -202,7 +202,7 @@ export function buildCLI() {
       'expect-domain': { type: 'string', description: 'Intended domain; refuses writes when effective domain cannot be proven' },
       force: {
         type: 'boolean',
-        description: 'Approve a Global + Default write, only after user approval; where a command asks first, also confirms like --yes',
+        description: 'Approve a Global + Default write, only after user approval; also confirms like --yes, so a command that previews without --yes writes',
       },
       instance: {
         type: 'string',

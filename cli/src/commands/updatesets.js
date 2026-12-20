@@ -14,6 +14,7 @@ import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS } from '../update-set-apply.js';
 import { currentSelectionCommand } from '../current-selection.js';
+import { commandWith } from '../mutation-context.js';
 import { boundedReads, createReadDeduper } from '../bounded-reads.js';
 
 /**
@@ -1627,7 +1628,8 @@ export function updateSetsCmd(wrap) {
             let description;
             try {
               if (notes === undefined) {
-                if (!interactive) throw errUsageHint('Provide nonempty completion notes with --notes or --notes-file in noninteractive mode', `Rerun with the notes${asks ? ', and --yes once your user approves adding them to this Description' : ''}:\n  ${buildRerunCommand(argv)} --notes '<what changed>'${asks ? ` --yes\nExisting Description:\n${existing}` : ''}`);
+                const rerun = commandWith(argv, ['--notes', '<what changed>', ...(asks ? ['--yes'] : [])], { keepForce: true });
+                if (!interactive) throw errUsageHint('Provide nonempty completion notes with --notes or --notes-file in noninteractive mode', `Rerun with the notes${asks && !process.env.JSN_MCP_PIN ? ', and --yes once your user approves adding them to this Description' : ''}${rerun && `:\n  ${rerun}`}${asks ? `\nExisting Description:\n${existing}` : ''}`);
                 notes = await editor({ message: `Completion notes for "${current.name}". Write concise bullets, one per line` });
               }
               const bullets = String(notes).split(/\r?\n/)

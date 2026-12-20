@@ -531,7 +531,7 @@ export function flowsCmd(wrap) {
             }
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
-            argv = { ...argv, identifier };
+            argv.identifier = identifier;
             let result;
             if (inputs !== undefined) {
               await confirmDesignerMutation(argv, app, `Execute subflow test for ${identifier}; actions may cause side effects`);
@@ -682,7 +682,7 @@ export function flowsCmd(wrap) {
             // refused with a permission message rather than a lifecycle label.
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
-            argv = { ...argv, identifier };
+            argv.identifier = identifier;
             let manifest;
             if (!hasDefinitionData(argv)) manifest = await guidedFlowEdit(argv, app);
             else try {

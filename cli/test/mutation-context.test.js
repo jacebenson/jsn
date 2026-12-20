@@ -174,7 +174,7 @@ it('a write naming another in-progress scope and update set selects them, writes
 
   // --yes and --force confirm alike, and the first refusal carries the intent and the confirmation together.
   const rows = ['5', '4'].map(digit => ({ sys_id: digit.repeat(32), name: 'fixture', sys_scope: 'global' }));
-  const tables = { sys_script: rows, sys_db_object: [{ sys_id: '6'.repeat(32), name: 'sys_script', super_class: meta }, { sys_id: meta, name: 'sys_metadata', super_class: '' }],
+  const tables = { sys_script: rows, sys_hub_flow: [{ sys_id: '8'.repeat(32), name: 'Intake', sys_scope: 'global' }], sys_db_object: [{ sys_id: '6'.repeat(32), name: 'sys_script', super_class: meta }, { sys_id: meta, name: 'sys_metadata', super_class: '' }],
     sys_dictionary: [{ sys_id: '3'.repeat(32), name: 'sys_script', element: 'name', internal_type: 'string', reference: '' }] };
   const profiles = { fixture: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: false } };
   const named = set => ['--expect-scope', 'global', '--expect-update-set', set];
@@ -187,8 +187,19 @@ it('a write naming another in-progress scope and update set selects them, writes
   assert.ok(bare.envelope.hint.endsWith(" --expect-scope global --expect-update-set 'Fixture Set' --yes"), bare.envelope.hint);
   // After `--` an added flag would be an argument, so no command is offered to paste.
   assert.doesNotMatch((await asking.run([...remove(rows[0]), '--'])).envelope.hint, /The whole command/);
+  // A value that may be a secret is never repeated; the flags are still offered.
+  const change = ['records', 'update', '--table', 'sys_script', '--sys-id', rows[0].sys_id];
+  const secret = (await asking.run([...change, '-f', 'password=hunter2'])).envelope.hint;
+  assert.match(secret, /rerun with --expect-scope global --expect-update-set 'Fixture Set'/);
+  assert.doesNotMatch(secret, /hunter2|The whole command/);
+  // A confirmation only one mode of a command asks for is reported in that mode.
+  assert.match((await asking.run([...change, '-f', 'name=x', '--write-mode', 'metadata'])).envelope.hint, /add --yes once your user approves.* --yes$/s);
+  assert.match((await asking.run([...change, '-f', 'name=x'])).envelope.hint, / --expect-update-set 'Fixture Set'$/);
   const unconfirmed = await asking.run([...remove(rows[0]), ...named('Fixture Set')]);
   assert.equal(unconfirmed.envelope.code, 'confirmation_required');
+  // A Flow Designer command repeats the flow and data it was given.
+  const flow = await asking.run(['flows', 'update', 'Intake', '--data', '{"trigger":{}}', ...named('Fixture Set')]);
+  assert.match(flow.envelope.hint, /flows update Intake --data '\{"trigger":\{\}\}' .*--expect-update-set 'Fixture Set'.* --yes$/);
   assert.deepEqual(changed(asking), []);
   for (const [index, flag] of ['--yes', '--force'].entries()) {
     const updated = await asking.run([...many, ...named('Fixture Set'), flag]);

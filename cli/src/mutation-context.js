@@ -73,7 +73,8 @@ export async function writesCustomization(sdk, argv) {
 /**
  * --force confirms whatever --yes confirms, so a command that previews until
  * --yes writes with either. Two exceptions keep it apart: in Global + Default
- * it approved the capture and the write still needs its own --yes, and a
+ * it approves the capture, so a command that previews still previews until its
+ * own --yes (one that asks first takes it for both, as it always has), and a
  * command that gives --force another job (Force Kill) declares so.
  */
 export function forceConfirms(argv, context) {
@@ -83,9 +84,11 @@ export function forceConfirms(argv, context) {
 }
 
 // The command as given with flags added, or '' when adding them would not give a command to paste: after `--` a flag is
-// an argument, and a long payload would bury the refusal. Through MCP the person approves in the client instead.
-function commandWith(argv, tokens, options) {
+// an argument, a long payload would bury the refusal, and a secret given as a value would reach logs. Through MCP the
+// person approves in the client instead.
+export function commandWith(argv, tokens, options) {
   if (!argv._rawArgs || argv._rawArgs.includes('--') || process.env.JSN_MCP_PIN) return '';
+  if (argv._rawArgs.some(token => /passw|pwd|passphrase|secret|token|credential|private.?key|api.?key/i.test(token))) return '';
   const command = [buildRerunCommand(argv, options), ...tokens.map(quoteShellArg)].join(' ');
   return command.length <= 600 ? command : '';
 }

@@ -766,6 +766,13 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   for (const part of ['This command also needs --notes <what changed>.', 'add --yes once your user approves', `updatesets complete ${quoteShellArg(RUN)} `, `--expect-scope global --expect-update-set ${quoteShellArg(RUN)} --notes '<what changed>' --yes`]) assert.ok(bare.envelope.hint.includes(part), bare.envelope.hint);
   const noNotes = await completeWith([], { profile: 'confirming' });
   assert.match(noNotes.envelope.hint, /--notes '<what changed>' --yes\nExisting Description:\nAcceptance promotion fixture/);
+  process.env.JSN_MCP_PIN = JSON.stringify({ profile: 'confirming', instance: profile.instance_url, readOnly: false });
+  try {
+    const client = await completeWith([], { profile: 'confirming' });
+    assert.match(client.envelope.hint, /^Rerun with the notes\nExisting Description:/);
+  } finally { delete process.env.JSN_MCP_PIN; }
+  const forced = await completeWith(['--force'], { profile: 'confirming' });
+  assert.match(forced.envelope.hint, / --force.* --notes '<what changed>'$/);
   const both = await completeWith(['--notes', 'inline', '--notes-file', notesFile]);
   assert.notEqual(both.exit, 0);
   assert.match(both.stdout + both.stderr, /Give --notes or --notes-file, not both\. Nothing was completed\./);

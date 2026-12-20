@@ -23,7 +23,7 @@ jsn records bulk --table incident --query "active=true^priority=5" -f priority=4
 ```
 
 - `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--yes`. On a profile with confirmations turned off (`jsn auth modify <profile> --no-confirm-deletes`), none of them, nor `records bulk --execute`, needs `--yes`. `store install` and `store update` preview with `--dry-run`.
-- Where a command asks, `--yes` and `--force` both answer it. `--force` can do more: it also approves a write into Global + Default, sends Force Kill in `transactions kill`, replaces local edits in `app pull`, removes leftover files in `app convert`, and reinstalls in `upgrade`. `--yes` does none of those.
+- `--yes` and `--force` both confirm: where a command asks first, either answers it, and where a command previews until `--yes`, either one writes. `--force` can do more: it also approves a write into Global + Default (where a command that previews still needs its own `--yes`), sends Force Kill in `transactions kill`, replaces local edits in `app pull`, removes leftover files in `app convert`, and reinstalls in `upgrade`. `--yes` does none of those.
 - `records update-many` and `records delete-many` preview until you pass `--yes`; `delete-many` also needs `--expect-count`.
 - `updatesets import`, `retrieve`, `preview` and `commit` take `--yes`. `updatesets move` previews until you pass `--expect-count` and `--yes`.
 - `skipped-updates process` and `customizations revert` take the `--confirm <token>` their preview prints.
