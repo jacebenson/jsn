@@ -680,6 +680,28 @@ It then lists up to `--limit` rows of each (default 10). Both commands read
 tables directly, so they show what the profile can read; `search` and `show` go
 through the Knowledge API's access checks.
 
+## Writing knowledge articles
+
+```sh
+jsn knowledge create --kb IT --category "IT / Email" --title "Reset your mail password" --text-file reset.html --yes
+jsn knowledge publish KB0010001 --yes
+jsn knowledge checkout KB0010001 --yes
+jsn knowledge retire KB0010001 --replacement KB0010002 --yes
+```
+
+`create` inserts a draft through the Table API; the instance sets its number,
+first version and Valid to (from the base's Article validity, or 2100-01-01 when
+that is blank), and jsn reads it back. `checkout`, `publish`, `retire`,
+`republish` and `recall` have no REST API, and setting `workflow_state` directly
+would skip the base's flows, approvals and versioning. Each runs one background
+script that asks the check the article form's button asks (`KBKnowledge.canPublish`,
+`KBVersioning.canCheckout` and so on) and, with `--yes`, calls the Knowledge
+method the button calls, then reads the article back. An approval flow leaves a
+published article in review, or a retired one pending retirement, and the output
+says so. Without `--yes` only the check runs, and the preview names the flow the
+base will run. The script runs as the profile's user. A number acts on the
+article's latest version.
+
 ## Data policies
 
 ```sh

@@ -21,24 +21,18 @@ describe('mutations.js', () => {
 
   // Read-only bypass regression (issue #143): root `jsn eval` and
   // `jsn rest` must be in the registry.
-  it('should detect root eval as mutation', () => {
+  it('should detect root eval and rest as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['eval'] }), true);
-  });
-
-  it('should detect rest as a mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['rest'] }), true);
   });
 
-  it('should not detect auth switch as mutation', () => {
+  it('should not detect auth switch or help as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['auth', 'switch', 'foo'] }), false);
+    assert.strictEqual(isMutationCommand({ _: ['help'] }), false);
   });
 
   it('should detect records delete as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['records', 'delete'] }), true);
-  });
-
-  it('should not detect help as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['help'] }), false);
   });
 
   it('should not detect setup as mutation', () => {

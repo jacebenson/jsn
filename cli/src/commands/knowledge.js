@@ -2,6 +2,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCommandList, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
 import { AUDIT_LIMIT, auditKnowledge, formatKnowledgeAudit, formatKnowledgeBases, knowledgeAuditSummary, knowledgeBasesSummary, readKnowledgeBases } from '../knowledge-admin.js';
+import { knowledgeCreateCommand, knowledgeLifecycleCommand } from './knowledge-write.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
 const KM_API_APP_ID = '19d067c3b7160010dc250bedce11a9f0';
@@ -168,6 +169,12 @@ export function knowledgeCmd(wrap) {
           const data = await auditKnowledge(app.sdk, { kb: argv.kb, olderThan: argv.olderThan, limit: argv.limit });
           Object.defineProperty(data, '_formatted', { value: formatKnowledgeAudit(data), enumerable: false });
           emit(app, argv, data, knowledgeAuditSummary(data), [{ action: 'bases', cmd: 'jsn knowledge bases', description: 'Show knowledge bases and their criteria' }]);
-        }) }),
+        }) })
+      .command(knowledgeCreateCommand(wrap))
+      .command(knowledgeLifecycleCommand('checkout', wrap))
+      .command(knowledgeLifecycleCommand('publish', wrap))
+      .command(knowledgeLifecycleCommand('retire', wrap))
+      .command(knowledgeLifecycleCommand('republish', wrap))
+      .command(knowledgeLifecycleCommand('recall', wrap)),
   };
 }
