@@ -286,8 +286,8 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API",
-      summary: "Search and read knowledge articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases and stale articles",
+      summary: "Knowledge articles, bases and stale articles",
     },
     capabilities: { mutationSubcommands: [] },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
