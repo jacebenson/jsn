@@ -139,6 +139,9 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.match(reason(unsure.data, 'Either'), /only if "Scripted" or "Header" does not stop it first/);
   assert.match(reason(unsure.data, 'Staff'), /needs the sender to have itil, agent/);
 
+  mock.table('sys_user_has_role').push({ user: ANA, 'role.name': 'admin' });
+  assert.match(reason((await ask(mock, 'Printer jams')).data, 'Staff'), /has admin instead/);
+
   // An unknown sender is a doubt, not an answer.
   const stranger = await mock.run(['email', 'test', '--from', 'x@elsewhere.test', '--subject', 'Printer jams']);
   assert.match(reason(stranger.data, 'Either'), /no active user/);
@@ -183,6 +186,15 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual([await targeted('Re: INC0010001'), await targeted('Printer'), await targeted('Re: INC0010001 and INC0099999'), await targeted('Re: INC0099999 and PRB0040001')], ['runs', 'no_match', 'may_run', 'no_match']);
   for (const table of ['sys_hub_flow', 'sys_hub_trigger_instance_v2']) mock.tables.set(table, []);
 
+  // The watermark and the header go before the number, so when either lookup fails the number does not settle which record it is.
+  mock.tables.set('sysevent_in_email_action', [action('a', 'New'), action('c', 'Update incident', { type: 'reply', order: '10' }), action('d', 'Update problem', { type: 'reply', order: '20', table: 'problem' }), action('b', 'Targeted', { type: 'reply', order: '30', table: '', filter_condition: 'target_table=problem' })]);
+  const unsettled = { New: 'no_match', 'Update incident': 'may_run', 'Update problem': 'may_run', Targeted: 'may_run' }, REPLIED = ['--in-reply-to', '<sent=1@example.com>'];
+  for (const [table, more] of [['sys_watermark', MARK], ['sys_watermark', REPLIED], ['sys_email', REPLIED]]) {
+    denied.add(table);
+    assert.deepEqual(outcome((await ask(mock, 'Re: PRB0040001', more)).data), unsettled, `${table} ${more[0]}`);
+    denied.clear();
+  }
+
   // ServiceNow ships prefixes and inbound actions, so none at all means they are hidden.
   const properties = mock.table('sys_properties').splice(0);
   assert.deepEqual((await ask(mock, 'SV: INC0010001 jams')).data.classification.possible_types, ['new', 'forward', 'reply']);
@@ -212,6 +224,12 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual(outcome(locked.data), { 'All mail': 'no_match', New: 'no_match' });
   assert.match(reason(locked.data, 'All mail'), /ana is locked out/);
   mock.table('sys_user')[0].locked_out = 'false';
+  mock.table('sys_user').at(-1).locked_out = 'true';
+  for (const from of ['x@example.com', 'x@elsewhere.test']) assert.equal(outcome((await mock.run(['email', 'test', '--from', from, '--subject', 'Hello'])).data)['All mail'], 'may_run', 'guest is locked out');
+  mock.table('sys_user').at(-1).locked_out = 'false';
+  denied.add('sys_user');
+  assert.equal(outcome((await ask(mock, 'Printer jams')).data)['All mail'], 'may_run', 'the sender could be locked out');
+  denied.clear();
   for (const table of ['sys_hub_flow', 'sys_hub_trigger_instance_v2']) mock.tables.set(table, []);
 
   // Flows run first, so flows that cannot be read leave every action unproved.
