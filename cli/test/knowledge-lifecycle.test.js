@@ -22,6 +22,7 @@ async function world(t) {
         { sys_id: OTHER_KB, title: 'HR', active: 'true', kb_version: '3', article_validity: '365' }, { sys_id: id('6'), title: 'Old', active: 'false', kb_version: '3', article_validity: '' }],
       kb_category: [{ sys_id: ROOT, label: 'IT', full_category: 'IT', parent_table: 'kb_knowledge_base', parent_id: KB, active: 'true' },
         { sys_id: EMAIL, label: 'Email', full_category: 'IT / Email', parent_table: 'kb_category', parent_id: ROOT, active: 'true' },
+        { sys_id: id('7'), label: 'Old', full_category: 'Old', parent_table: 'kb_knowledge_base', parent_id: KB, active: 'false' },
         { sys_id: STRAY, label: 'Email', full_category: 'Email', parent_table: 'kb_knowledge_base', parent_id: OTHER_KB, active: 'true' }],
       kb_knowledge: [article(DRAFT, 'KB0010001', 'draft', '0.01', 'true'), article(OLD, 'KB0010002', 'outdated', '1.0', 'false', { sys_created_on: '2026-11-01 00:00:00' }),
         article(PUBLISHED, 'KB0010002', 'published', '2.0', 'true'), article(REPLACEMENT, 'KB0010003', 'published', '1.0', 'true')],
@@ -77,7 +78,7 @@ test('knowledge create previews a draft, inserts it only with --yes, reads it ba
     assert.match(out.stdout + out.stderr, why);
   }
   assert.equal(mock.requests.length, before);
-  for (const [args, why] of [[['--kb', 'HR', '--category', 'IT / Email'], /No active category IT \/ Email is in HR/], [['--kb', 'Nope'], /not found/], [['--kb', 'Old'], /inactive/]]) {
+  for (const [args, why] of [[['--kb', 'HR', '--category', 'IT / Email'], /No active category IT \/ Email is in HR/], [['--kb', 'IT', '--category', id('7')], /No active category 7{32} is in IT/], [['--kb', 'Nope'], /not found/], [['--kb', 'Old'], /inactive/]]) {
     const out = await run('create', ...args, '--title', 'x', '--yes');
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why);
@@ -106,7 +107,7 @@ test('knowledge lifecycle verbs check first, act only with --yes, report the sta
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
   assert.deepEqual([preview.data.dry_run, preview.data.writes_performed, preview.data.process.name, scripts.length, scripts[0].rollback], [true, false, 'Knowledge - Approval Publish', 1, false]);
   assert.match(scripts[0].script, /new global\.KBKnowledge\(\)\.canPublish\(gr\)/);
-  assert.match(scripts[0].script, /if \(out\.allowed && false\)/);
+  assert.match(scripts[0].script, /if \(out\.allowed && false && /);
   assert.match(formatLifecycle(preview.data), /Preview: admin may publish KB0010001 v0\.01 "Article KB0010001" \[a{32}\] \(draft\) in IT\. Nothing was changed\.\nIt would run flow Knowledge - Approval Publish\./);
   assert.match(preview.data.rerun, new RegExp(`jsn knowledge publish ${DRAFT} --yes`));
 
@@ -151,12 +152,18 @@ test('knowledge lifecycle verbs check first, act only with --yes, report the sta
   const taken = await run('checkout', 'KB0010002', '--yes');
   assert.notEqual(taken.exit, 0);
   assert.match(taken.stdout, /KB0010002 version 2\.0 is already checked out: version 2\.01 \[d{32}\] is draft\. Nothing was changed\./);
-  assert.match(scripts.at(-1).script, /out\.allowed = !!\(new KBVersioning\(\)\.canCheckout\(gr\)\);\n\s*if \(out\.allowed && true\) \{\n\s*try \{ var made = new KBVersioning\(\)\.checkout\(gr\);/, 'the script checks out only when the check passes');
+  assert.match(scripts.at(-1).script, /out\.allowed = !!\(new KBVersioning\(\)\.canCheckout\(gr\)\);\n.*\n\s*if \(out\.allowed && true && [^\n]*\{\n\s*try \{ var made = new KBVersioning\(\)\.checkout\(gr\);/, 'the script checks out only when the check passes');
   s.reply = { ...s.reply, checked_out: null, versioning: false };
   assert.match((await run('checkout', 'KB0010002', '--yes')).stdout, /needs article versioning, which is off/);
   // A base with no publish flow would leave the article as it is, so publish refuses instead of claiming it.
   s.reply = { found: true, user: 'admin', before: snap(draft), versioning: true, block: false, duplicates: false, process: { type: 'none' }, allowed: true };
   assert.match((await run('publish', DRAFT)).stdout, /IT has no publish flow or workflow/);
+  const noFlow = await run('publish', DRAFT, '--yes');
+  assert.notEqual(noFlow.exit, 0);
+  assert.match(scripts.at(-1).script, /if \(out\.allowed && true && !\(out\.process && out\.process\.type == 'none'\)\) \{/, 'the script never calls publish on a base with no flow');
+  const self = scripts.length;
+  assert.match((await run('retire', 'KB0010002', '--replacement', PUBLISHED, '--yes')).stdout, /cannot replace itself/);
+  assert.equal(scripts.length, self);
   // A missing or malformed script result is an unknown outcome, never success.
   for (const reply of ['nothing printed', 'JSN_KB_LIFECYCLE:{not json', { found: true, user: 'admin', before: snap(published), versioning: true, allowed: true }]) {
     s.reply = reply;

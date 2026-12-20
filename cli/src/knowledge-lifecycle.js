@@ -100,7 +100,8 @@ function lifecycleScript(verb, sysId, { act, replacement }) {
     out.replacement = rep ? snap(rep) : null;
     if (rep) out.replacement.readable = !!new KBKnowledge().canRead(rep);` : ''}
     out.allowed = !!(${spec.check}${replacement ? ' && out.replacement_enabled && out.replacement && out.replacement.state == \'published\' && out.replacement.readable' : ''});
-    if (out.allowed && ${act ? 'true' : 'false'}) {
+    // A version 3 base with no flow or workflow: the platform's method would change nothing, so it is not called.
+    if (out.allowed && ${act ? 'true' : 'false'} && !(out.process && out.process.type == 'none')) {
       try { ${replacement ? `out.returned = new KBKnowledge().retireKnowledgeWithReplacementByIds(gr.getUniqueValue(), '${replacement}') === true;` : spec.act} }
       catch (e) { out.error = String(e && e.message ? e.message : e); }
       var after = load('${sysId}');
@@ -139,7 +140,7 @@ function refusal(verb, article, out, replacement) {
   if (!spec.from.includes(state)) return `${name} is ${state.replace('_', ' ')}; ${verb} needs it ${list(spec.from)}.`;
   if (!out) return null;
   if (spec.versioning && !out.versioning) return `${verb} needs article versioning, which is off on this instance (glide.knowman.versioning.enabled).`;
-  if (out.block) return `${name} is a knowledge block; blocks are not retired from the article form.`;
+  if (verb === 'retire' && out.block) return `${name} is a knowledge block; blocks are not retired from the article form.`;
   if (out.checked_out) return `${name} is already checked out: version ${out.checked_out.version || '?'} [${out.checked_out.sys_id}] is ${out.checked_out.state.replace('_', ' ')}.`;
   if (out.duplicates) return `${name} has duplicate articles waiting to be merged (kb_merge_article_source), so the form offers Manage duplicates instead of Publish.`;
   if (out.before.latest === false) return `${name} is not the latest version of the article.`;
@@ -169,6 +170,7 @@ export async function runLifecycle(sdk, verb, { article: input, replacement: rep
   const early = refusal(verb, article, null);
   if (early) throw errUsageHint(`${early} ${NOTHING}`, `jsn knowledge ${Object.keys(LIFECYCLE).find(v => LIFECYCLE[v].from.includes(article.state)) || 'show'} ${article.number} may apply instead.`);
   const replacement = replacementId === undefined ? null : await findArticle(sdk, replacementId);
+  if (replacement?.sys_id === article.sys_id) throw errUsage(`An article cannot replace itself. ${NOTHING}`);
   const options = { act: yes, replacement: replacement?.sys_id };
   // The preview records no rollback context: it only runs the check.
   const run = await sdk.runBackgroundScript(lifecycleScript(verb, article.sys_id, options), 'global', { rollback: yes, finished: /JSN_KB_LIFECYCLE:\{/ });
@@ -232,7 +234,7 @@ const CATEGORY_FIELDS = 'sys_id,label,full_category,parent_table,parent_id,activ
 const DEPTH = 10;
 // A category hangs under its base through parent_id, so each candidate is walked up to the base it belongs to.
 async function findCategory(sdk, category, base) {
-  const rows = await read(sdk, 'kb_category', SYS_ID.test(category) ? `sys_id=${category}` : `${category.includes(' / ') ? 'full_category' : 'label'}=${category}^active=true`, CATEGORY_FIELDS, 21);
+  const rows = await read(sdk, 'kb_category', `${SYS_ID.test(category) ? 'sys_id' : category.includes(' / ') ? 'full_category' : 'label'}=${category}^active=true`, CATEGORY_FIELDS, 21);
   if (rows.some(row => !row || !SYS_ID.test(raw(row.sys_id)))) throw malformed('a category row has no sys_id');
   const under = [];
   for (const row of rows.slice(0, 20)) {
