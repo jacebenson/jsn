@@ -116,7 +116,7 @@ test('includes call previews without --yes, refuses bad input and another scope 
     assert.equal(refused.scripts.length, 0, args.join(' '));
   }
 
-  for (const [argv, message] of [[{ args: '{"a":1}' }, /--args must be a JSON array/], [{ method: 'greet;gs.print(1)' }, /one JavaScript name/], [{ timeout: 0 }, /--timeout must be a whole number/], [{ timeout: 1.5 }, /--timeout must/]]) {
+  for (const [argv, message] of [[{ args: '{"a":1}' }, /--args must be a JSON array/], [{ method: 'greet;gs.print(1)' }, /one JavaScript name/], [{ timeout: 0 }, /--timeout must be a whole number/], [{ timeout: 1.5 }, /--timeout must/], [{ timeout: 86401 }, /--timeout must/]]) {
     assert.throws(() => checkCall({ method: 'greet', args: '[]', timeout: 240, ...argv }), { code: 'usage_error', message });
   }
 
