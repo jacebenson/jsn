@@ -777,6 +777,7 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   assert.equal(completed.envelope.data.update_set, RUN);
   assert.equal(completed.envelope.data.sys_id, setId);
   assert.equal(completed.envelope.data.state, 'complete');
+  assert.deepEqual([completed.envelope.context.mutation.user, completed.envelope.context.mutation.source], [undefined, 'named_update_set']);
   const completeCall = mock.requests.find(req => req.method === 'PUT' && req.pathname === `/api/now/table/sys_update_set/${setId}`);
   assert.equal(completeCall.json().state, 'complete');
   assert.match(completeCall.json().description, new RegExp(`- Acceptance fixture ${RUN}`));

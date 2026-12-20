@@ -113,7 +113,7 @@ export const actionsCmd = wrap => {
           const scope = guided?.scope ?? await designerScope(argv, app);
           assertMutationScope(app.mutationContext, scope, 'Action creation');
           const result = await app.sdk.createProcessFlowAction(scope, definition);
-          app.ok(result, { summary: `Created and verified action ${result.sys_id}` });
+          app.ok(result, { summary: `Created and verified action ${result.sys_id}`, omit: ['definition'] });
         }),
       })
       .command({
@@ -159,7 +159,7 @@ export const actionsCmd = wrap => {
           const definition = hasDefinitionData(argv) ? parseDataArg(argv)
             : await guidedActionEdit(argv, app, await app.sdk.getProcessFlowAction(id, scope));
           const result = await app.sdk.updateProcessFlowAction(id, scope, definition);
-          app.ok(result, { summary: `Saved and verified action ${id}` });
+          app.ok(result, { summary: `Saved and verified action ${id}`, omit: ['definition'] });
         }),
       })
       .command({

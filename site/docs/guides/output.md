@@ -42,10 +42,10 @@ jsn incidents update INC0010001 -f state=2 --json
 jsn incidents update INC0010001 -f state=2 --json --full
 ```
 
-- `meta.omitted` says what was left out. It counts the other fields, and names a value over 500 characters that the instance stored as you sent it, such as a script.
+- `meta.omitted` says what was left out (with `--quiet`, `--csv` and `--tsv`, a line on stderr). It counts the other fields, and names a value over 500 characters that the instance stored as you sent it, such as a script.
 - A field the instance did not store as sent still prints its stored value, with a warning on stderr and, in JSON, in `meta.warnings`.
 - `context.instance_url` names the instance that was written to.
-- `flows create` and `flows update` leave out `processflow`, the whole flow definition.
+- `flows create` and `flows update` leave out `processflow`, the whole flow definition; `actions create` and `actions update` leave out `definition`.
 - `--get` and `--out` work on the whole result, so a script that extracts a field reads it as before. A script that parses the JSON of a write and needs a field it did not send adds `--full`.
 
 [Browse the full feature catalog](/features/).

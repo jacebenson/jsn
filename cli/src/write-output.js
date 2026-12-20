@@ -1,8 +1,8 @@
 // What a create or update prints by default: the record, the fields that were set or changed, and what went wrong.
 // App.ok applies it to every command; --full, --get and --out read the whole reply.
 const replies = new WeakMap();
-// Which record, on which table, in which scope.
-const IDENTITY = new Set(['sys_id', 'number', 'name', 'user_name', 'sys_name', 'sys_class_name', 'sys_scope']);
+// Which record, on which table, in which scope; element, api_name and client_id are names the platform can make up.
+const IDENTITY = new Set(['sys_id', 'number', 'name', 'user_name', 'sys_name', 'sys_class_name', 'sys_scope', 'element', 'api_name', 'client_id']);
 // Every write moves these, so they are not news.
 const BOOKKEEPING = new Set(['sys_updated_on', 'sys_updated_by', 'sys_mod_count']);
 const LONG_VALUE = 500, DEPTH = 3;
@@ -66,8 +66,9 @@ export function shortWrite(data, { omit = [], unconfirmed = [] } = {}) {
 }
 
 /** Where the write landed. The flags' own values, the checks' sources and the constants stay in the whole result. */
-export function shortMutationContext({ user, scope, application_id, update_set, table, verified, approved, diagnostics }) {
-  return { user: { user_name: user?.user_name }, scope, application_id, update_set: { sys_id: update_set?.sys_id, name: update_set?.name }, ...(table ? { table } : {}), verified, approved, diagnostics };
+export function shortMutationContext({ user, scope, application_id, update_set, source, table, verified, approved, diagnostics }) {
+  // "updatesets complete <name>" names the set it acts on, which is not the one a write would land in.
+  return { ...(user ? { user: { user_name: user.user_name } } : {}), scope, application_id, update_set: { sys_id: update_set?.sys_id, name: update_set?.name }, ...(source === 'named_update_set' ? { source } : {}), ...(table ? { table } : {}), verified, approved, diagnostics };
 }
 
 /** A write-back failure as a warning for JSON, whose readers may never see stderr. The values are in data, or masked on stderr. */

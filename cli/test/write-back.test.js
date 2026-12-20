@@ -149,6 +149,8 @@ describe('ticket, user and group writes check what the instance stored', () => {
     const styled = await run(['incidents', 'update', 'INC0010001', '-f', 'state=2'], 'styled');
     assert.match(styled.stdout, /Not shown: 5 other field\(s\)/);
     assert.doesNotMatch(styled.stdout, /assigned_to|Assigned to/);
+    // Formats without an envelope say so on stderr.
+    for (const format of ['quiet', 'csv']) assert.equal((await run(['incidents', 'update', 'INC0010001', '-f', 'state=2'], format)).stderr, 'Not shown: 5 other field(s)\n', format);
     const created = await run(['incidents', 'create', '--description', 'VPN down']);
     assert.equal(created.stderr, '');
     assert.deepEqual(created.calls.map(call => call.method), ['POST']);
@@ -252,5 +254,7 @@ describe('generic factory writes check what the instance stored', () => {
     // A long value the reply echoed is still shown when the read back found another, or could not be made.
     const script = 'x'.repeat(501), short = field => shortWrite(noteWrite({ sys_id: 'w'.repeat(32), script }, { script }), { unconfirmed: [{ field }] });
     assert.deepEqual([short('script').data.script, short('(verify)').data.script, short('active').data.script], [script, script, undefined]);
+    // A name the platform made up for a new record is shown; the caller needs it next.
+    assert.deepEqual(shortWrite(noteWrite({ element: 'u_new', max_length: '40' }, { column_label: 'New' })).data, { element: 'u_new' });
   });
 });

@@ -249,7 +249,7 @@ export class OutputWriter {
       case FormatMarkdown:
         return this.writeMarkdown(data, opts);
       case FormatQuiet:
-        return this.writeQuiet(data);
+        return this.writeQuiet(data, opts);
       case FormatCSV:
         return this.writeCSV(data, opts);
       case FormatTSV:
@@ -336,8 +336,9 @@ export class OutputWriter {
     this.writer.write(JSON.stringify(resp, null, this.verbose ? 2 : undefined) + '\n');
   }
 
-  writeQuiet(data) {
+  writeQuiet(data, opts = {}) {
     this.writer.write(JSON.stringify(data, null, 2) + '\n');
+    if (notShown(opts)) this.errorWriter.write(notShown(opts));
   }
 
   writeMarkdown(data, opts) {
@@ -441,6 +442,7 @@ export class OutputWriter {
     }
     this.cutShown = cut;
     this.writeWarnings(data, opts, warning => cut && isCutWarning(warning));
+    if (notShown(opts)) this.errorWriter.write(notShown(opts));
   }
 
   writeCSVTable(rows) {
@@ -512,8 +514,8 @@ export class OutputWriter {
         // _formatted (e.g. cmdb show card) replaces the raw field dump —
         // the visual is the curated view; JSON/quiet keep full data.
         this.writeFormattedRecord(data, tableName);
+        this.writer.write(notShown(opts));
       }
-      if (!data._formatted) this.writer.write(notShown(opts));
 
       if (Array.isArray(data.warnings) && data.warnings.length > 0 && !data._formatted) {
         for (const w of data.warnings) {

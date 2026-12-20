@@ -25,7 +25,7 @@ function requiresMutationContext(path) {
   const exempt = caps.mutationContextExemptSubcommands || [];
   return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
 }
-// --full is global, so the pages of the commands it changes name it.
+// --full is global, so the pages of creates and updates name it.
 const printsShortWrite = (node, path) => ['create', 'update'].includes(path.at(-1)) && !node.options.has('full') && isMutationCommand({ _: path });
 // Query shorthand belongs only to commands that declare the query option.
 const optionSpec = (name, config = {}) => ({ ...config, name,
@@ -501,7 +501,7 @@ export class LocalCLI {
       usage: this._usageLine(node, path, commands.length > 0),
       description: node.definition.describe,
       commands,
-      options: [...this._optionRows(node), ...(printsShortWrite(node, path) ? [{ label: '--full', description: 'Print the whole reply; without it, the id, the fields set or changed, the update set and any warnings' }] : [])],
+      options: [...this._optionRows(node), ...(printsShortWrite(node, path) ? [{ label: '--full', description: 'Print the whole result; what the default leaves out is named in meta.omitted' }] : [])],
       epilogue: this._docsEpilogue(node, path),
     }));
   }
