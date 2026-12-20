@@ -782,6 +782,22 @@ record is read back. Like other customization writes it needs an intended
 scope and update set (`--expect-scope` and `--expect-update-set` in scripts);
 `--dry-run` needs neither, prints the record and writes nothing.
 
+## Register an event
+
+```sh
+jsn events register x_acme.order.sent --table x_acme_order --fired-by "Order sent" \
+  --expect-scope x_acme --expect-update-set "Order events"
+jsn events fire x_acme.order.sent --table x_acme_order --record <sys_id> --dry-run
+```
+
+Notifications and script actions can use an event only once it is in the event
+registry (`sysevent_register`). `events register` previews without `--yes`,
+refuses a name already registered and one longer than the 40 characters the
+platform keeps, and reads the registration back. In a scoped app the name has to
+start with the scope, as here; the table can be in any scope. It raises nothing: a server script does that
+with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
+changes and deletes registrations.
+
 ## HTTP connections and their credentials
 
 ```sh
