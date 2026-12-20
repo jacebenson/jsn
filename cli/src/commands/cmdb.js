@@ -18,7 +18,7 @@ import {
 } from '../helpers.js';
 import { errAmbiguous, errNotFound, errUsage } from '../errors.js';
 import { formatReconcileResult, loadReconcilePayload, reconcileCMDB } from '../cmdb-reconcile.js';
-import { sysIdTieBreak } from '../records-engine.js';
+import { listRecords, sysIdTieBreak } from '../records-engine.js';
 
 import { cmdbSearchCmd } from './cmdb-search.js';
 
@@ -439,7 +439,7 @@ export function cmdbCmd(wrap) {
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', sysIdTieBreak(argv.query));
-            const records = await app.sdk.list('cmdb_ci', params);
+            const records = await listRecords(app.sdk, { table: 'cmdb_ci', params });
             const displayRecords = fields ? records.map((r) => formatRecordForDisplay(r, columns)) : records;
 
             let total;

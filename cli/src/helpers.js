@@ -7,7 +7,7 @@ import { isTTY, FormatAuto } from './output.js';
 import { getActiveProfile } from './config.js';
 import { AppError, CodeConfirmationRequired, approvable, errConfirmationRequired, isTerminalAuthError } from './errors.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
-import { isPasswordField, maskPasswords } from './password-mask.js';
+import { isMaskedCell, isPasswordField, maskPasswords } from './password-mask.js';
 import { HTML_PERSISTED_TYPES, normalizePersistedHtml } from './html-persisted.js';
 
 // Journal fields the platform writes that are useful to read back by name.
@@ -415,7 +415,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
       continue;
     }
     // A password mismatch is reported without the value sent or the stored value.
-    const shown = value => isPasswordField(type, field) && value ? '********' : value;
+    const shown = value => (isPasswordField(type, field) || isMaskedCell(persisted[field])) && value ? '********' : value;
     mismatches.push({ field, sent: shown(sent), got: shown(got) });
   }
   if (sanitized.length) Object.defineProperty(mismatches, 'sanitized', { value: sanitized, enumerable: false });

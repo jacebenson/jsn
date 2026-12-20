@@ -12,6 +12,9 @@ const label = type => `[hidden: ${TYPES.has(type) ? type : 'password field'}]`;
 /** Text jsn printed in place of a password, which must never be written back as one. */
 export const isPasswordMask = value => typeof value === 'string' && /^\[hidden: password[^\]]*\]$/.test(value.trim());
 
+/** The platform hides this cell's value: what it shows is asterisks and what it holds is not. */
+export const isMaskedCell = cell => MASKED.test(cell?.display_value) && Boolean(cell.value) && cell.value !== cell.display_value;
+
 /** By dictionary type; by name only when the type is not known. */
 export const isPasswordField = (type, field) => (type ? TYPES.has(type) : NAME.test(field));
 
@@ -33,7 +36,7 @@ export async function maskPasswords(sdk, table, rows) {
   const metadata = await readTableMetadata(sdk, table);
   for (const { row, field, cell } of cells) {
     const type = resolveField(metadata, table, field)?.type;
-    if (!isPasswordField(type, field) && !(cell.value && cell.value !== cell.display_value)) continue;
+    if (!isPasswordField(type, field) && !isMaskedCell(cell)) continue;
     row[field] = typeof cell === 'string' ? label(type) : { ...cell, ...(Object.hasOwn(cell, 'value') ? { value: label(type) } : {}), display_value: label(type) };
   }
   return rows;

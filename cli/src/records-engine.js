@@ -76,11 +76,12 @@ const printable = async (sdk, table, rows, displayValues) => {
   return displayValues === 'raw' ? masked.map(rawRow) : masked;
 };
 
-export async function listRecords(sdk, { table, params, displayValues, responseMetadata, ...options }) {
+// masked: false is for a read whose values are compared and never printed.
+export async function listRecords(sdk, { table, params, displayValues, responseMetadata, masked = true, ...options }) {
   const query = tableReadParams(params || recordListParams(options), sdk);
   if (displayValues !== undefined) query.set('sysparm_display_value', requestMode(displayValues));
   const rows = await (responseMetadata ? sdk.list(table, query, { responseMetadata }) : sdk.list(table, query));
-  return Array.isArray(rows) ? printable(sdk, table, rows, displayValues) : rows;
+  return masked && Array.isArray(rows) ? printable(sdk, table, rows, displayValues) : rows;
 }
 
 export async function getRecord(sdk, options) {

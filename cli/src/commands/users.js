@@ -1,6 +1,6 @@
 import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, quoteShellArg, buildRerunCommand, confirmDelete, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { getRecord, writeZoneMeta } from '../records-engine.js';
+import { getRecord, listRecords, writeZoneMeta } from '../records-engine.js';
 import { resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
@@ -48,7 +48,7 @@ export function usersCmd(wrap) {
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', argv.query);
-            const { records, cut, more } = cutList(await app.sdk.list('sys_user', params), argv.limit);
+            const { records, cut, more } = cutList(await listRecords(app.sdk, { table: 'sys_user', params }), argv.limit);
             app.ok({
               table: 'sys_user',
               count: records.length,

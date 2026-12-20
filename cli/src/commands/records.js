@@ -225,11 +225,11 @@ function batchEntries(argv) {
 }
 
 // Reads records by sys_id, 100 to a request so the URL stays short; a row nobody asked for means the filter was not applied.
-async function readBySysId(app, table, ids, fields, displayValues) {
+async function readBySysId(app, table, ids, fields, options) {
   const rows = new Map();
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100);
-    const page = await listRecords(app.sdk, { table, displayValues, params: recordListParams({ query: `sys_idIN${chunk.join(',')}`, limit: chunk.length + 1, fields: ['sys_id', ...fields] }) });
+    const page = await listRecords(app.sdk, { table, ...options, params: recordListParams({ query: `sys_idIN${chunk.join(',')}`, limit: chunk.length + 1, fields: ['sys_id', ...fields] }) });
     for (const row of page) {
       if (!chunk.includes(unwrapSysId(row))) throw errAPI(200, `Reading ${table} by sys_id returned a record that was not asked for (${unwrapSysId(row) || 'no sys_id'}), so the read cannot be trusted.`);
       rows.set(unwrapSysId(row), row);
@@ -514,7 +514,7 @@ export function recordsCmd(wrap) {
                 sysparm_display_value: 'all',
               });
               if (stateFields) params.set('sysparm_fields', [...new Set(['sys_id', ...stateFields])].join(','));
-              const rows = await app.sdk.list(argv.table, params);
+              const rows = await listRecords(app.sdk, { table: argv.table, params });
               return rows[0] ?? null;
             };
 
@@ -697,16 +697,19 @@ export function recordsCmd(wrap) {
             await checkBatchWriteFields(app, argv.table, entries.map(entry => entry.fields), { action: 'update', refresh: argv['refresh-metadata'] });
             const zone = writeZoneMeta(Object.fromEntries(entries.flatMap(entry => Object.entries(entry.fields)).filter(([, value]) => writeZoneWarnings({ value }).length)));
             const ids = entries.map(entry => entry.id);
-            const current = await readBySysId(app, argv.table, ids, fields, 'raw');
+            const current = await readBySysId(app, argv.table, ids, fields, { displayValues: 'raw' });
             const missing = ids.filter(id => !current.has(id));
             if (missing.length) throw errUsageHint(`${missing.length} of the ${ids.length} records are not in ${argv.table}, or cannot be read: ${missing.join(', ')}. Nothing was updated.`, `Find a sys_id's table with: jsn records find ${missing[0]}`);
             if (!argv.yes || argv['dry-run']) {
               const source = argv['data-file'] !== undefined ? ['--data-file', argv['data-file']] : argv.data !== undefined ? ['--data', argv.data] : ['--data-stdin'];
-              const rerun = buildRerunCommand(argv, { rerun: ['records', 'update-many', '--table', argv.table, ...source, ...(argv.limit !== 200 ? ['--limit', String(argv.limit)] : []), ...intentFlags(argv), '--yes'] });
               const records = await Promise.all(entries.map(async ({ id, fields: set }) => ({ sys_id: id, current: Object.fromEntries(Object.keys(set).map(field => [field, getStringField(current.get(id), field)])), set: await hideWrittenPasswords(app, argv.table, set) })));
-              return app.ok({ table: argv.table, count: entries.length, dry_run: true, records, rerun }, {
-                summary: `Dry run: ${entries.length} record(s) in ${argv.table} would be updated; nothing was written`,
-                breadcrumbs: [{ action: 'update', cmd: rerun, description: 'Write these updates after your user approves them' }], ...zone });
+              // An inline batch that sets a password is not repeated back with it.
+              const secret = argv.data !== undefined && records.some(({ set }, index) => Object.keys(set).some(field => set[field] !== entries[index].fields[field]));
+              const note = secret ? 'This batch sets a password, so the command is not repeated here: run it again with --yes.' : '';
+              const rerun = secret ? undefined : buildRerunCommand(argv, { rerun: ['records', 'update-many', '--table', argv.table, ...source, ...(argv.limit !== 200 ? ['--limit', String(argv.limit)] : []), ...intentFlags(argv), '--yes'] });
+              return app.ok({ table: argv.table, count: entries.length, dry_run: true, records, ...(rerun ? { rerun } : { note }) }, {
+                summary: `Dry run: ${entries.length} record(s) in ${argv.table} would be updated; nothing was written${note && `. ${note}`}`,
+                breadcrumbs: rerun ? [{ action: 'update', cmd: rerun, description: 'Write these updates after your user approves them' }] : [], ...zone });
             }
             if (app.mutationContext?.verified) {
               for (const entry of entries) if (Object.hasOwn(entry.fields, 'sys_scope')) assertMutationScope(app.mutationContext, entry.fields.sys_scope, 'Batch payload');
@@ -721,7 +724,7 @@ export function recordsCmd(wrap) {
             if (updated.length) invalidateAfterMutation(app, argv.table);
             // Read every updated record back; a field the batch read shows as different is read again on its own before it counts.
             let readBack = new Map();
-            try { readBack = await readBySysId(app, argv.table, updated, fields, 'both'); } catch { /* each record is then read on its own */ }
+            try { readBack = await readBySysId(app, argv.table, updated, fields, { masked: false }); } catch { /* each record is then read on its own */ }
             const mismatches = [];
             const done = new Set(updated);
             for (const { id, fields: set } of entries.filter(entry => done.has(entry.id))) {

@@ -21,6 +21,8 @@ import { createQueryMetadataCache } from './query-cache.js';
 import { metadataIdentity } from './query-validate.js';
 import { errUsageHint } from './errors.js';
 import { hidePasswords, isPasswordMask } from './password-mask.js';
+import { listRecords, recordListParams } from './records-engine.js';
+import { isSysId, unwrapSysId } from './resolve-record.js';
 
 const FIELD_NAME = /^[a-z][a-z0-9_]*$/i;
 
@@ -78,12 +80,19 @@ async function readDictionary(sdk, table, { refresh = false, cache, identity = {
   }
 }
 
-/** What a write sent or the instance's raw reply to it, for printing: the write's own dictionary read says which fields are passwords. */
+/**
+ * What a write sent or the instance's raw reply to it, for printing: the write's own dictionary read says which
+ * fields are passwords. With no readable dictionary, one read of the written record shows which the platform masks.
+ */
 export async function hideWrittenPasswords(app, table, values) {
   if (!values || typeof values !== 'object') return values;
   const last = lastRead.get(app.sdk);
   const metadata = last?.table === table ? last.metadata : typeof app.sdk.list === 'function' ? await readFieldMetadata(app.sdk, table, { identity: metadataIdentity(app) }) : null;
-  return hidePasswords(values, field => (metadata ? resolveField(metadata, table, field)?.type : ''));
+  const shown = hidePasswords(values, field => (metadata ? resolveField(metadata, table, field)?.type : ''));
+  const id = unwrapSysId(values);
+  if (Object.values(metadata?.fields || {}).some(columns => Object.keys(columns).length) || !isSysId(id) || typeof app.sdk.list !== 'function') return shown;
+  const [row] = await listRecords(app.sdk, { table, params: recordListParams({ query: `sys_id=${id}`, limit: 1 }) }).catch(() => []);
+  return Object.fromEntries(Object.entries(shown).map(([field, value]) => [field, value && isPasswordMask(row?.[field]?.value) ? row[field].value : value]));
 }
 
 function judgeFields(table, data, metadata) {
@@ -133,7 +142,7 @@ function checkPayloadShape(table, data, action) {
     throw errUsageHint(`${shown} ${invalid.length > 1 ? 'are' : 'is'} not a legal field name on ${table}: a column name starts with a letter and holds only letters, digits and underscores. Nothing was written.`,
       `List the table's columns with: jsn columns list --table ${table}`);
   }
-  const masked = names.filter(name => isPasswordMask(data[name]));
+  const masked = names.filter(name => isPasswordMask(data[name]?.value ?? data[name]));
   if (masked.length) {
     throw errUsageHint(`${masked.map(name => `"${name}"`).join(', ')} on ${table} holds the text jsn prints in place of a password, not a password. Nothing was written.`,
       'Leave the field out to keep the stored password, or give the new one.');
