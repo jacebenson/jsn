@@ -131,15 +131,9 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['restmethods', 'create'] }, paths), false);
   });
 
-  it('should detect flows create as mutation', () => {
+  it('should detect flows create and scopes create, and not the removed dev flows list, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['flows', 'create'] }), true);
-  });
-
-  it('should not detect removed dev flows list as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['dev', 'flows', 'list'] }), false);
-  });
-
-  it('should detect scopes create as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['scopes', 'create'] }), true);
   });
 
