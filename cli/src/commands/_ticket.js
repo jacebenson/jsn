@@ -7,6 +7,7 @@ import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQueryS
 import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneMeta } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
+import { noteWrite } from '../write-output.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
 import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
@@ -204,7 +205,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', table, sysId, app });
             const summary = `Created ${displayName} ${getStringField(record, 'number')}`;
             if (lookup) checkStoredPriority(record, lookup, summary);
-            app.ok(record, {
+            app.ok(noteWrite(record, { ...recordData, ...(lookup ? { priority: lookup.priority } : {}) }), {
               summary: lookup ? `${summary}. ${lookup.notice}` : summary,
               ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [
@@ -237,7 +238,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, updated), { action: 'update', table, sysId, app });
             const summary = `Updated ${displayName} ${number}`;
             if (lookup) checkStoredPriority(updated, lookup, summary);
-            app.ok(updated, {
+            app.ok(noteWrite(updated, { ...recordData, ...(lookup ? { priority: lookup.priority } : {}) }), {
               summary: lookup ? `${summary}. ${lookup.notice}` : summary,
               ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [

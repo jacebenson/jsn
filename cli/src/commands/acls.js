@@ -51,7 +51,7 @@ const createHooks = {
     if (!sysId) throw new Error('The sys_security_acl insert returned no sys_id, so no role was written. Look for the inactive ACL with jsn acls list.');
     reportNotPersisted(await verifyWriteBack(app, 'sys_security_acl', sysId, sent, record), { action: 'create', writeMode: 'table', table: 'sys_security_acl', sysId, app });
     const result = await finishAclCreate(app.sdk, { record, wanted, activate: createActivates(payload), set: app.mutationContext?.update_set });
-    const data = { ...record, ...result, sys_id: sysId };
+    const data = Object.assign(record, result, { sys_id: sysId });
     if (!data.verified || data.capture.status !== 'captured') process.exitCode = 1;
     Object.defineProperty(data, '_formatted', { value: formatAclCreate(data), enumerable: false });
     app.ok(data, { summary: aclCreateSummary(data), breadcrumbs: [{ action: 'show', cmd: `jsn acls show ${data.sys_id}`, description: 'View the new ACL and its roles' }] });

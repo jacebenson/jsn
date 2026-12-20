@@ -1,7 +1,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { updateSetsCmd } from '../src/commands/updatesets.js';
+import { DATA_RECORDS_NOTE, updateSetsCmd } from '../src/commands/updatesets.js';
 
 function fixture({ missing = false, denied = false, ineffective = false, selectionDenied = false } = {}) {
   const calls = [];
@@ -85,7 +85,7 @@ it('resolves and verifies scope before creating, then selects the new set', asyn
   assert.equal(f.output().data.switch_back, 'jsn updatesets set previous-set');
   assert.ok(f.output().breadcrumbs.some(b => b.cmd === 'jsn updatesets set previous-set'));
   assert.match(f.output().summary, /was "Default"/);
-  assert.equal(f.output().data.note, `When this work is done, put "Default" back as current: jsn updatesets set previous-set. ${SESSION_NOTE}`);
+  assert.equal(f.output().data.note, `When this work is done, put "Default" back as current: jsn updatesets set previous-set. ${SESSION_NOTE} ${DATA_RECORDS_NOTE}`);
   assert.ok(f.output().summary.includes(SESSION_NOTE));
 });
 
@@ -120,5 +120,5 @@ it('reports successful creation separately from failed update-set selection', as
   assert.equal(f.output().data.sys_id, 'created-set');
   assert.match(f.output().summary, /not selected as current: set denied/);
   assert.equal(f.output().data.switch_back, undefined);
-  assert.equal(f.output().data.note, undefined);
+  assert.equal(f.output().data.note, DATA_RECORDS_NOTE);
 });

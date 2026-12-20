@@ -53,5 +53,6 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 
 ## Large results
 
+- A create or update returns the id, the fields set or changed, the update set and any warnings; `meta.omitted` says what was left out. Add `--full` for the whole record. To see more after a write, read the record; do not repeat the write.
 - Save a large list with `--out <file>`; jsn prints a summary and a sample.
 - For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `jsn records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.

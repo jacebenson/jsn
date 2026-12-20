@@ -52,7 +52,7 @@ steps:
         data.count: 0
   - name: create one owned kb_knowledge draft article
     data_file: assets/article.yaml
-    argv: [records, create, --table, kb_knowledge, --data-file, "${data_file}"]
+    argv: [records, create, --table, kb_knowledge, --data-file, "${data_file}", --full]
     save:
       article_id: data.sys_id
       article_number: data.number

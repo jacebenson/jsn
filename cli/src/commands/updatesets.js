@@ -796,7 +796,6 @@ export async function formatUpdateSetDetail(app, record) {
   lines.push('Payload / update XML:');
   lines.push(`  Updates:   ${total ?? 'not read'}`);
   for (const warning of warnings) lines.push(`  Warning:   ${warning}`);
-  lines.push(`  Note:      ${DATA_RECORDS_NOTE}`);
   const typeEntries = Object.entries(byType).sort((a, b) => b[1] - a[1]);
   if (typeEntries.length > 0) {
     lines.push(`  By type:  ${typeEntries.map(([t, n]) => `${t}×${n}`).join(', ')}`);
@@ -890,7 +889,6 @@ export async function formatUpdateSetDetail(app, record) {
     hierarchy: hierarchyData.hierarchy,
     hierarchy_cycles: hierarchyData.cycleIds,
     hierarchy_missing_parents: hierarchyData.missingParents,
-    note: DATA_RECORDS_NOTE,
     total,
     truncated: total !== null && total > children.length,
     children,
@@ -1458,7 +1456,7 @@ export function updateSetsCmd(wrap) {
             // previous set: that one is unknown here, and this set would hide the one create named.
             const effective = await readEffectiveUpdateSet(app.sdk);
             if (effective.sys_id === sysID) {
-              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: `${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, { summary: `Update set "${name}" is already current; nothing changed.\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}` });
+              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: UPDATE_SET_SESSION_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${UPDATE_SET_SESSION_NOTE}` });
               return;
             }
             const previous = await previousUpdateSet(app, effective);
@@ -1476,8 +1474,8 @@ export function updateSetsCmd(wrap) {
             // Selecting a scope can bring back this set, and the picker refuses a PUT naming the current set.
             if (!scopeSysId || (await readEffectiveUpdateSet(app.sdk)).sys_id !== sysID) await setCurrentUpdateSet(app.sdk, userSysID, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
-              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}`,
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE}` }, {
+              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}`,
               breadcrumbs: [switchBack(previous)],
             });
           }),
@@ -1568,10 +1566,9 @@ export function updateSetsCmd(wrap) {
 
             const back = !selectionNote && previous;
             const selected = !selectionNote;
-            app.ok(back
-              ? { ...record, previous_update_set: previous, switch_back: switchBack(previous).cmd, note: `${switchBackNote(previous)} ${UPDATE_SET_SESSION_NOTE}` }
-              : selected ? { ...record, note: UPDATE_SET_SESSION_NOTE } : record, {
-              summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}${selected ? `\n${UPDATE_SET_SESSION_NOTE}` : ''}`,
+            const note = [back && switchBackNote(previous), selected && UPDATE_SET_SESSION_NOTE, DATA_RECORDS_NOTE].filter(Boolean).join(' ');
+            app.ok(Object.assign(record || {}, back ? { previous_update_set: previous, switch_back: switchBack(previous).cmd } : {}, { note }), {
+              summary: `Created update set: ${name}${selectionNote}${back ? ` (was "${previous.name}")` : ''}${selected ? `\n${UPDATE_SET_SESSION_NOTE}` : ''}\n${DATA_RECORDS_NOTE}`,
               breadcrumbs: [
                 {
                   action: 'set',

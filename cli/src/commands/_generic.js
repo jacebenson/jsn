@@ -6,6 +6,7 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 
 import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg, verifyWriteBack, reportNotPersisted, withDateTimeWriteHelp } from '../helpers.js';
 import { checkWriteFields } from '../field-check.js';
+import { noteWrite } from '../write-output.js';
 import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
@@ -342,7 +343,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
             reportNotPersisted(await verifyWriteBack(app, table, sysID, recordData, updated), { action: 'update', writeMode: 'table', table, sysId: sysID, app });
-            app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated, recordData) });
+            app.ok(noteWrite(updated, recordData, record), { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated, recordData) });
           }),
         })
         .command({

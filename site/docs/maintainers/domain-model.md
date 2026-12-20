@@ -741,7 +741,8 @@ Formats: `auto`, `json`, `markdown`, `styled`, `quiet`, `csv`, `tsv`, plus `--ge
 
 Machine JSON is compact and omits top-level `summary` and `breadcrumbs`.
 `--verbose` restores those coaching fields and two-space JSON indentation.
-Record data, pagination, context, notices, errors and metadata are retained.
+Record data, pagination, context, notices, errors and metadata are retained,
+except that a create or update prints its short form by default (below).
 Extraction uses the same resolver for dotted and bracket array indexes;
 `--raw` prints selected strings without quotes and other selected values as
 compact JSON. Extraction bypasses interactive selection. Human formats and
@@ -785,6 +786,17 @@ cells to empty strings; use JSON for retained structure and metadata.
   never a re-scan of raw tokens. Precedence: the shortcut flags
   (`--json`/`--quiet`/`--styled`/`--markdown`/`--csv`/`--tsv`) beat `--format`, and the
   last shortcut applied wins (`tsv` > `csv` > `markdown` > `styled` > `quiet` > `json`).
+
+A create or update prints the record, the fields it set or changed and what went
+wrong. `sdk.create` and `sdk.update` register each Table API reply with
+`noteWrite` (`src/write-output.js`), and `App.ok` shortens registered replies for
+every command; keys a command adds itself, such as a note or a verdict, always
+print. A handler that read the record first passes it as `before`, so a field the
+platform moved also prints. `meta.omitted` names what was left out, `meta.warnings`
+repeats a failed write-back check in JSON, and `context.instance_url` names the
+instance. `--full`, `--get` and `--out` read the whole result. A handler that
+spreads a reply into a new object loses the registration and prints it whole, so
+add keys with `Object.assign(reply, ...)`.
 
 ## Catalog ordering
 
@@ -1473,7 +1485,7 @@ progress, is Global + Default, or differs from the command's transaction scope r
 before anything is switched. The switch runs before the command's own checks, so a
 preview or a later refusal can leave the pair selected. Global + Default retains
 separate exact-operation approval. `--force` cannot override failed verification.
-Machine writes carry `context.mutation`; human writes reuse it for one compact line.
+Machine writes carry `context.mutation` (its checks' sources and constants only with `--full`); human writes reuse it for one compact line.
 Ordinary data writes do not require capture context. Capability metadata declares
 operational exemptions; table-backed commands use provider table ancestry.
 `updatesets complete <name>` writes the named set's own record, which no set captures,

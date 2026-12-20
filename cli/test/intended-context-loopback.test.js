@@ -131,8 +131,11 @@ test('real CLI verifies intended customization context and never writes on refus
   assert.equal(result.code, 0, result.stdout + result.stderr);
   let output = JSON.parse(result.stdout);
   assert.equal(output.context.mutation.verified, true);
-  assert.equal(output.context.mutation.update_set.sys_id, set);
+  assert.deepEqual(output.context, { instance_url: instance, mutation: { user: { user_name: 'fixture-user' }, scope: 'x_fixture', application_id: scope, update_set: { sys_id: set, name: 'Feature' }, table: 'sys_script', verified: true, approved: false, diagnostics: [] } });
   assert.equal(requests.filter(r => r.method === 'POST' && r.path.endsWith('/sys_script')).length, 1);
+  result = await run([...write, ...intent, '--full']);
+  const { mutation } = JSON.parse(result.stdout).context;
+  assert.deepEqual([mutation.source, mutation.domain.status, mutation.expected, mutation.update_set.state], ['fresh_preferences_and_session', 'unverified', { scope: 'x_fixture', update_set: 'Feature' }, 'in progress']);
   result = await run([...write, ...intent, '--get', 'context.mutation.application_id']);
   assert.equal(JSON.parse(result.stdout), scope);
   result = await run(['records', 'create', '--table', 'incident', '--data', '{"short_description":"fixture"}', '--json']);

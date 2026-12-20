@@ -11,13 +11,14 @@ import { AuthManager, credentialStoreFor } from './auth.js';
 import { createAuthRecovery } from './auth-recovery.js';
 import { createSessionCache } from './auth/session-cache.js';
 import { SDKClient } from './sdk.js';
-import { OutputWriter, FormatAuto, FormatMarkdown, FORMATS } from './output.js';
+import { OutputWriter, FormatAuto, FormatJSON, FormatMarkdown, FORMATS } from './output.js';
 import { saveConfig, isTrustedCredentialDestination } from './config.js';
 import { resolveSession, applySession, contextFromSession, requireSessionInstance } from './session.js';
 import { errUsage, errAuth } from './errors.js';
 import { canPrompt, canUsePicker } from './helpers.js';
 import { queryDiagnostics, invalidateAfterMutation } from './query-validate.js';
 import { guardMutationContext } from './mutation-context.js';
+import { shortMutationContext, shortWrite, writeBackWarnings } from './write-output.js';
 
 
 export class App {
@@ -125,7 +126,14 @@ export class App {
     const diagnostics = queryDiagnostics(this.queryValidation);
     if (diagnostics.query_validation && data && typeof data === 'object' && !Array.isArray(data)) data = Object.assign(data, diagnostics, { warnings: [...(Array.isArray(data.warnings) ? data.warnings.filter(warning => !diagnostics.warnings.includes(warning)) : []), ...diagnostics.warnings] });
     else if (diagnostics.query_validation) opts = { ...opts, meta: { ...opts.meta, ...diagnostics } };
-    this.output.ok(data, this.mutationContext ? { ...opts, context: { ...opts.context, mutation: this.mutationContext } } : opts);
+    const { data: short, omitted, wrote } = shortWrite(data, { omit: opts.omit, unconfirmed: this.unconfirmed });
+    const full = this.output.wantsAll();
+    // stderr has the write-back failures already; only JSON would miss them.
+    const warnings = this.unconfirmed?.length && this.output.effectiveFormat() === FormatJSON ? writeBackWarnings(this.unconfirmed) : [];
+    const context = { ...opts.context, ...(wrote || this.mutationContext ? { instance_url: this.getEffectiveInstance() } : {}),
+      ...(this.mutationContext ? { mutation: full ? this.mutationContext : shortMutationContext(this.mutationContext) } : {}) };
+    const meta = { ...opts.meta, ...(warnings.length ? { warnings: [...(opts.meta?.warnings || []), ...warnings] } : {}), ...(!full && omitted.length ? { omitted } : {}) };
+    this.output.ok(full ? data : short, { ...opts, ...(Object.keys(context).length ? { context } : {}), ...(Object.keys(meta).length ? { meta } : {}) });
   }
 
   err(error) {

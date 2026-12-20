@@ -79,7 +79,7 @@ steps:
         data.target_field: u_key
         data.coalesce: "true"
   - name: create field map on owned value column
-    argv: [records, create, --table, sys_transform_entry, -f, "map=${map_id}", -f, "source_table=u_jsn_stage_${run.slug}", -f, "target_table=u_jsn_item_${run.slug}", -f, source_field=u_value, -f, target_field=u_value, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    argv: [records, create, --table, sys_transform_entry, -f, "map=${map_id}", -f, "source_table=u_jsn_stage_${run.slug}", -f, "target_table=u_jsn_item_${run.slug}", -f, source_field=u_value, -f, target_field=u_value, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}", --full]
     save:
       entry_value_id: data.sys_id
     expect:

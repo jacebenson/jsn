@@ -2,6 +2,7 @@
 
 import { batchRead } from './sdk-batch.js';
 import { tableReadParams } from './table-read-params.js';
+import { noteWrite } from './write-output.js';
 import { gunzipSync } from 'node:zlib';
 import { AppError, CodeAPI, CodeAuth, CodeNetwork, CodeRateLimit, errAuth, errAuthHint, errAPI, errNetwork, errNotJSON, errTimeout, errUsage } from './errors.js';
 import { assertCredentialTransport, assertCredentialDestination } from './auth/transport.js';
@@ -749,7 +750,7 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return withoutPasswordHash(result?.result || null);
+    return noteWrite(withoutPasswordHash(result?.result || null), data);
   }
 
   async update(table, sysID, data, { method = 'PUT', inputDisplayValue = false } = {}) {
@@ -760,7 +761,7 @@ export class SDKClient {
       body: JSON.stringify(data),
     });
     if (['sys_db_object', 'sys_dictionary', 'sys_dictionary_override'].includes(table)) this.afterMetadataMutation?.(table);
-    return withoutPasswordHash(result?.result || null);
+    return noteWrite(withoutPasswordHash(result?.result || null), data);
   }
 
   // One Basic Auth GET as the supplied account, used to prove a newly written

@@ -117,7 +117,7 @@ it('names the set that was current before and how to switch back to it', async (
   assert.match(f.output().summary, /was "Default"/);
   assert.ok(f.output().summary.includes(SESSION_NOTE));
   // Agents read the note, not a bare key, so the step back leads it.
-  assert.ok(f.output().data.note.startsWith(`When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. ${SESSION_NOTE} An update set captures configuration`));
+  assert.equal(f.output().data.note, `When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. ${SESSION_NOTE}`);
 });
 
 it('selects a set named by its sys_id', async () => {
