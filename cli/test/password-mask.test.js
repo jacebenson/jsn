@@ -34,7 +34,7 @@ function instance({ dictionary = true, tables = dictionary, keeps = true } = {})
   const requests = [];
   const shown = (field, value) => (value && TYPES[field].startsWith('password') ? '**********' : field === 'owner' ? 'Abel Tuter' : value);
   const cell = (field, value, mode) => (mode === 'all' ? { value, display_value: shown(field, value) } : mode === 'true' ? shown(field, value) : value);
-  const answer = (method, table, params, sent) => {
+  const answer = (method, table, params, sent, id = ID) => {
     const query = params.get('sysparm_query') || '', mode = params.get('sysparm_display_value') || 'false';
     requests.push({ method, table });
     if ((table === 'sys_dictionary' && !dictionary) || (table === 'sys_db_object' && !tables)) throw Object.assign(new Error('denied'), { status: 403, code: 'forbidden' });
@@ -43,7 +43,8 @@ function instance({ dictionary = true, tables = dictionary, keeps = true } = {})
     if (table === 'sys_dictionary') return Object.entries(TYPES).map(([element, type], i) => ({ sys_id: String(i).repeat(32), name: named, element, internal_type: type, reference: type === 'reference' ? 'sys_user' : '' }));
     if (!TABLES.includes(table)) return [];
     if (method === 'POST') return { ...ROW, ...(keeps ? sent : {}) };
-    if (method === 'PUT') return { ...(keeps ? Object.assign(rows[0], sent) : rows[0]) };
+    const row = rows.find(row => row.sys_id === id);
+    if (method === 'PUT') return { ...(keeps ? Object.assign(row, sent) : row) };
     const fields = params.get('sysparm_fields')?.split(',').filter(field => field in TYPES) || Object.keys(TYPES);
     const wanted = /sys_id(?:=|IN)([0-9a-f,]+)/.exec(query)?.[1].split(',');
     return rows.filter(row => !wanted || wanted.includes(row.sys_id)).map(row => Object.fromEntries(fields.map(field => [field, cell(field, row[field], mode)])));
@@ -56,7 +57,7 @@ function instance({ dictionary = true, tables = dictionary, keeps = true } = {})
     },
     aggregateCount: async () => 1,
     create: async (table, data) => answer('POST', table, new URLSearchParams(), data),
-    update: async (table, id, data) => answer('PUT', table, new URLSearchParams(), data),
+    update: async (table, id, data) => answer('PUT', table, new URLSearchParams(), data, id),
   } });
   const run = async (...args) => {
     const written = [], stderr = process.stderr.write, exitCode = process.exitCode, wrap = fn => argv => fn(argv, app);
@@ -212,6 +213,8 @@ test('no write prints a password it sent or got back, and printed mask text is r
     const { run } = instance({ keeps: false });
     const dropped = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
     assert.match(dropped.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: "\*{8}"\)/);
+    const unset = await run('records', 'update', '--table', TABLE, '--sys-id', EMPTY, ...set);
+    assert.match(unset.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: ""\)/);
   }
   await withCli(async jsn => {
     const { code, stdout } = await jsn('records', 'create', '--table', TABLE, ...set, '--json');
