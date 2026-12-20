@@ -61,21 +61,13 @@ async function withStderr(fn) {
 }
 
 describe('generic writes refuse a payload with no column the table has', () => {
-  it('create writes nothing when every supplied field is not a column', async () => {
-    const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'create');
-    await assert.rejects(handler({ field: ['u_bogus=1'] }, app), /is a column on u_widget/);
-    assert.deepEqual(sdk.writes, []);
-    assert.equal(app.outputCalls.length, 0);
-  });
-
-  it('update writes nothing when every supplied field is not a column', async () => {
+  it('create and update write nothing when every supplied field is not a column', async () => {
     const sdk = fakeSdk({ columns: { [TABLE]: ['name', 'value'] }, rows: { [TABLE]: [{ sys_id: 'a'.repeat(32), name: 'demo-widget' }] } });
     const app = makeApp({ sdk });
-    const handler = findHandler(command(), 'update');
-    await assert.rejects(handler({ identifier: 'demo-widget', field: ['u_bogus=1'] }, app), /is a column on u_widget/);
+    await assert.rejects(findHandler(command(), 'create')({ field: ['u_bogus=1'] }, app), /is a column on u_widget/);
+    await assert.rejects(findHandler(command(), 'update')({ identifier: 'demo-widget', field: ['u_bogus=1'] }, app), /is a column on u_widget/);
     assert.deepEqual(sdk.writes, []);
+    assert.equal(app.outputCalls.length, 0);
   });
 
   it('create still writes and warns when one supplied field is a column', async () => {
