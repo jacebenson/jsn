@@ -22,6 +22,8 @@ export function checkMethodName(method) {
 export function buildCallScript({ name, method, args, marker }) {
   if (!IDENTIFIER.test(name || '')) throw errUsage(`The Script Include name "${name}" is not a JavaScript name, so no class can be called by it. Nothing was run.`);
   return `(function () {
+  // A field (gr.number) or a Java object inside a result would stringify as {}; its text is what the method's caller reads.
+  function readable(key, item) { return item && typeof item === 'object' && !/^\\[object (Object|Array)\\]$/.test(Object.prototype.toString.call(item)) ? String(item) : item; }
   function describe(value) {
     if (value === undefined) return { type: 'undefined' };
     if (value === null) return { type: 'null', value: null };
@@ -29,7 +31,7 @@ export function buildCallScript({ name, method, args, marker }) {
     if (typeof value === 'number') return isFinite(value) ? { type: 'number', value: value } : { type: 'number', text: String(value) };
     var kind = Object.prototype.toString.call(value).slice(8, -1), out = { type: kind.toLowerCase() };
     if (kind === 'Object' || kind === 'Array') {
-      try { out.value = JSON.parse(JSON.stringify(value)); return out; } catch (e) { out.reason = String(e); }
+      try { out.value = JSON.parse(JSON.stringify(value, readable)); return out; } catch (e) { out.reason = String(e); }
     }
     out.type = kind;
     out.text = String(value);
@@ -49,7 +51,7 @@ export function buildCallScript({ name, method, args, marker }) {
     try { value = owner[method].apply(owner, args); } catch (e) { return { status: 'threw', message: String(e) }; }
     try { return { status: 'returned', returned: describe(value) }; } catch (e) { return { status: 'returned', returned: { type: typeof value, reason: String(e) } }; }
   }
-  var json = JSON.stringify(call()).replace(/[^\\x20-\\x7e]|[<>&]/g, function (char) { return '\\\\u' + ('000' + char.charCodeAt(0).toString(16)).slice(-4); });
+  var json = JSON.stringify(call()).replace(/[^\\x20-\\x7e]|[<>&]/g, function (c) { return '\\\\u' + ('000' + c.charCodeAt(0).toString(16)).slice(-4); });
   gs.print('${marker}' + json);
 })();`;
 }

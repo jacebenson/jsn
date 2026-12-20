@@ -878,8 +878,8 @@ Without `--yes` it shows the script that would run. With it, jsn creates the cla
 with no arguments in the Script Include's own scope, calls the method and prints
 what it returned and its type. jsn cannot tell whether a method writes, so every
 call is guarded as a customization write, and a throw, a missing method or an
-unreadable answer exits nonzero. A result that is not JSON, such as a GlideRecord,
-is shown as text with its table and sys_id.
+unreadable answer exits nonzero. A field such as `gr.number` is returned as its text,
+and a GlideRecord as its table and sys_id.
 
 ## Fix scripts
 

@@ -12,16 +12,19 @@ import { DEFAULT_TIMEOUT, runInterruptible } from './fixscript-run.js';
 const EPILOGUE = [
   'Without --yes, reads the Script Include and shows the script that would run, without running it. With --yes, creates the class with no arguments in the Script Include\'s own scope, calls the method with --args and prints what it returned, its type and anything the script printed. A method on the class itself, or on a plain object, is called there.',
   'jsn cannot tell whether a method writes, so every call is treated as a customization write: it is refused on a read-only profile, needs --expect-scope and --expect-update-set, and the Script Include\'s scope must be that scope. What it writes can be previewed for undoing with jsn eval rollback <execution>.',
+  'jsn cancels the call on the instance after --timeout seconds or on Ctrl-C. Past five minutes ServiceNow\'s load balancer drops the request, after which jsn can neither report on nor cancel it.',
   'Arguments are JSON values, so a method that wants a GlideRecord or reads request parameters (AbstractAjaxProcessor) needs jsn eval or an ATF test.',
   'Example: jsn includes call MyUtil getOwner --args \'["INC0010001"]\' --expect-scope global --expect-update-set "My fix" --yes',
 ].join('\n');
 
+export const checkCall = argv => {
+  checkMethodName(argv.method);
+  parseCallArgs(argv.args);
+  if (!(Number.isInteger(argv.timeout) && argv.timeout >= 1 && argv.timeout <= 86400)) throw errUsage('--timeout must be a whole number of seconds from 1 to 86400. Nothing was run.');
+};
+
 const usageGuard = argv => {
-  try {
-    checkMethodName(argv.method);
-    parseCallArgs(argv.args);
-    if (!(Number.isInteger(argv.timeout) && argv.timeout >= 1 && argv.timeout <= 86400)) throw errUsage('--timeout must be a whole number of seconds from 1 to 86400. Nothing was run.');
-  } catch (error) { guardExit(argv, { code: CodeUsage, message: error.message }); }
+  try { checkCall(argv); } catch (error) { guardExit(argv, { code: CodeUsage, message: error.message }); }
 };
 
 function callFailure({ answer, printed }, { name, method }, execution) {
@@ -29,10 +32,10 @@ function callFailure({ answer, printed }, { name, method }, execution) {
   const [message, hint] = {
     not_defined: [`${name} is not defined where its Script Include runs: ${answer?.message}. The method was not called.`, 'The class in the script must have the same name as the Script Include.'],
     create_threw: [`new ${name}() failed, so ${method} was not called: ${answer?.message}`, 'jsn creates the class with no arguments; one that needs them can be called with jsn eval.'],
-    no_method: [`${name} has no method ${method}, so nothing was called.`, answer?.methods?.length ? `Its methods: ${answer.methods.join(', ')}` : ''],
+    no_method: [`${name} has no method ${method}, so no method was called; ${name} itself was loaded.`, answer?.methods?.length ? `Its methods: ${answer.methods.join(', ')}` : ''],
     threw: [`${label} threw: ${answer?.message}`, ''],
   }[answer?.status] || [`The script ran but sent back no readable answer, so whether ${label} finished is not known. Check what it writes before calling it again.`, ''];
-  const undo = execution && answer?.status !== 'no_method' && answer?.status !== 'not_defined' ? `Anything it wrote is kept; preview undoing it with: jsn eval rollback ${execution}` : '';
+  const undo = execution ? `Anything it wrote is kept; preview undoing it with: jsn eval rollback ${execution}` : '';
   return new AppError(CodeAPI, `${message}${printed ? `\nScript output:\n${printed}` : ''}`, [hint, undo].filter(Boolean).join('\n'));
 }
 
@@ -72,7 +75,7 @@ export const withIncludeCall = (command, wrap) => {
         const summary = `Dry run: would call ${name}.${method} with ${args.length} argument(s) in its own scope; nothing was run`;
         return app.ok(withText({ ...plan, dry_run: true, script }, `${summary}\n\n${script}`), { summary, breadcrumbs: [{ action: 'call', cmd, description: 'Call this method' }] });
       }
-      const { output, execution_id: execution } = await runInterruptible(app.sdk, script, scope, { timeout: argv.timeout, finished: new RegExp(marker) }, 'Script Include call');
+      const { output, execution_id: execution } = await runInterruptible(app.sdk, script, scope, { timeout: argv.timeout, finished: new RegExp(`${marker}\\{`) }, 'Script Include call');
       const result = readCallOutput(output, marker);
       if (result.answer?.status !== 'returned') throw callFailure(result, { name, method }, execution);
       const { returned } = result.answer, text = returnedText(returned);
