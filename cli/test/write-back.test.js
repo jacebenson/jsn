@@ -53,6 +53,8 @@ function instance() {
       const named = /^name=(\w+)$/.exec(url.searchParams.get('sysparm_query') || '')?.[1];
       // records update checks that the table is an operational one before it writes.
       if (url.pathname === '/api/now/table/sys_db_object' && db[named]) return send([{ sys_id: 'd'.repeat(32), name: named, super_class: '', sys_scope: 'global', sys_package: 'global', sys_class_name: 'sys_db_object' }]);
+      const owner = url.pathname === '/api/now/table/sys_dictionary' && Object.keys(defaults).find(table => new RegExp(`name(?:=|IN)${table}\\b`).test(url.searchParams.get('sysparm_query')));
+      if (owner) return send(Object.keys(defaults[owner]).map((element, i) => ({ sys_id: String(i).repeat(32), name: owner, element, internal_type: 'string', reference: '' })));
       const m = /^\/api\/now\/table\/(incident|sys_user|sys_user_group)(?:\/(\w+))?$/.exec(url.pathname);
       if (!m) return send([]);
       const [, table, id] = m;

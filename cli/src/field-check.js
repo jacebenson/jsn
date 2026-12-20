@@ -90,8 +90,9 @@ export async function hideWrittenPasswords(app, table, values) {
   const metadata = last?.table === table ? last.metadata : typeof app.sdk.list === 'function' ? await readFieldMetadata(app.sdk, table, { identity: metadataIdentity(app) }) : null;
   const shown = hidePasswords(values, field => (metadata ? resolveField(metadata, table, field)?.type : ''));
   const id = unwrapSysId(values);
-  if (Object.values(metadata?.fields || {}).some(columns => Object.keys(columns).length) || !isSysId(id) || typeof app.sdk.list !== 'function') return shown;
-  const [row] = await listRecords(app.sdk, { table, params: recordListParams({ query: `sys_id=${id}`, limit: 1 }) }).catch(() => []);
+  if (Object.keys(metadata?.fields || {}).length || !isSysId(id) || typeof app.sdk.list !== 'function') return shown;
+  const rows = await listRecords(app.sdk, { table, params: recordListParams({ query: `sys_id=${id}`, limit: 1 }) }).catch(() => []);
+  const row = Array.isArray(rows) ? rows[0] : null;
   return Object.fromEntries(Object.entries(shown).map(([field, value]) => [field, value && isPasswordMask(row?.[field]?.value) ? row[field].value : value]));
 }
 
