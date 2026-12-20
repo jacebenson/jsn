@@ -151,7 +151,8 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['dev', 'clientscripts', 'update'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'uiactions', 'create'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'acls', 'delete'] }), false);
-    assert.strictEqual(isMutationCommand({ _: ['sppages', 'create'] }), false);
+    assert.strictEqual(isMutationCommand({ _: ['sppages', 'list'] }), false);
+    assert.strictEqual(isMutationCommand({ _: ['sppages', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['import', 'create'] }), false);
   });
 
