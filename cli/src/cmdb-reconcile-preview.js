@@ -171,7 +171,7 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
       + 'ServiceNow records sources only once a rule is enabled, so another source may still overwrite these values until an authorised source writes them through IRE. Rows hidden from this user look the same as none recorded, and dynamic rules are not checked.');
   }
   if (compared.some(({ item }) => !item.held_back && item.fields.some(entry => entry.differs))) {
-    warnings.push('ServiceNow did not report which fields a reconciliation rule would hold back, so a field shown as different may still be left unchanged.');
+    warnings.push('ServiceNow did not report which fields a reconciliation rule would hold back, so a field shown as different may still be left unchanged. The result of --yes lists the ones it reports as held back.');
   }
   return warnings;
 }

@@ -374,8 +374,10 @@ reported as unknown, never as "no rule" or "no recorded source", and does not fa
 the preview. Values are compared as stored text.
 
 `held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
-for the IdentificationEngine script API but not for REST. It is null when the reply
-omits it. Nothing is inferred about blocked fields from the rules themselves.
+for the IdentificationEngine script API but not for REST. On the Brazil release the
+write reply carries it and the query reply omits it, so previews there show null and
+the `--yes` result lists the fields. Nothing is inferred about blocked fields from the
+rules themselves.
 
 Rules are the active static ones (`cmdb_reconciliation_definition`). A rule that names
 the field beats a rule for the whole class, then the nearest class wins. Filter

@@ -501,7 +501,7 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.deepEqual([field(db, 'asset_tag').rules.map(entry => entry.source), field(db, 'asset_tag').unprotected], [['Filtered'], null]);
   assert.deepEqual([added.fields, added.fields_not_compared, broken.fields, broken.fields_not_compared], [null, 'new record', null, 'the engine reported an error']);
   assert.match(fields.envelope.data.warnings.join('\n'), /no recorded source was found[^\n]*"web1": ram, ip_address;[^\n]*"db1": os, ram\./);
-  assert.match(fields.envelope.data.warnings.join('\n'), /did not report which fields a reconciliation rule would hold back/);
+  assert.match(fields.envelope.data.warnings.join('\n'), /did not report which fields a reconciliation rule would hold back.*--yes lists the ones/);
   const previewReads = mock.requests.slice(before).filter(req => req.pathname.startsWith('/api/now/table/') && /cmdb|sys_db_object/.test(req.pathname));
   assert.deepEqual(previewReads.map(req => req.pathname.split('/').pop()), ['cmdb_ci_server', 'sys_db_object', 'cmdb_reconciliation_definition', 'cmdb_datasource_last_update']);
   assert.ok(previewReads.every(req => req.method === 'GET' && Number(req.searchParams.get('sysparm_limit')) > 0), 'every extra read is a bounded GET');
