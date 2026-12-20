@@ -5,8 +5,9 @@
 //
 // The cleaner's job runs hourly. It deletes the records of a rule's table, child tables included, whose match field is
 // older than the age and which match the conditions. It runs no rule that is inactive or whose table's data management
-// policy (sys_dm_policy) is off. With Cascade delete on, a record that refers to a deleted one goes by its own reference
-// field's delete rule; with it off, such records are left as they are.
+// policy (sys_dm_policy) is off. With Cascade delete off, records that refer to a deleted one are not deleted. With it on,
+// ServiceNow's page on cleanup rules says they all are, while its page on cascade rules leaves it to each reference field;
+// the views name the fields by their own delete rule and say that the rest are not confirmed safe.
 import { AppError, CodeAmbiguous, CodeAPI, errNotFoundHint, errUsage, errUsageHint } from './errors.js';
 import { assertSafeExactMatch, cutList, lookaheadLimit } from './helpers.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
@@ -52,22 +53,24 @@ function parseAge(value) {
   return seconds;
 }
 
-function readRule(row) {
+function readRule(row, { lenient = false } = {}) {
   const rule = { sys_id: raw(row?.sys_id), name: raw(row?.name), description: raw(row?.description), table: raw(row?.tablename), match_field: raw(row?.matchfield), age: null,
     conditions: raw(row?.conditions), active: isOn(row?.active), cascade_delete: isOn(row?.cascade_delete), clean_audit: isOn(row?.clean_audit), clean_journals: isOn(row?.clean_peripheral), scope: raw(row?.sys_scope) };
-  if (!isSysId(rule.sys_id) || !TABLE.test(rule.table)) throw new AppError(CodeAPI, `A ${CLEANUP_TABLE} row came back without a readable sys_id or table. Check your read access to ${CLEANUP_TABLE} (admin).`);
+  if (lenient && isSysId(rule.sys_id) && !TABLE.test(rule.table)) rule.table = '';
+  else if (!isSysId(rule.sys_id) || !TABLE.test(rule.table)) throw new AppError(CodeAPI, `A ${CLEANUP_TABLE} row came back without a readable sys_id or table. Check your read access to ${CLEANUP_TABLE} (admin).`);
   const age = raw(row.age);
   if (/^\d+$/.test(age)) rule.age = { seconds: Number(age), text: ageText(Number(age)) };
   return rule;
 }
 
-const ruleLabel = rule => `${rule.name || `Rule on ${rule.table}`} [${rule.sys_id}]`;
+const ruleLabel = rule => `${rule.name || (rule.table ? `Rule on ${rule.table}` : 'Rule')} [${rule.sys_id}]`;
 
 // A rule is named by sys_id, by name, or, as base system rules often have no name, by a table with one rule.
 async function findRule(sdk, identifier) {
   const value = String(identifier ?? '').trim();
   if (!value) throw errUsage('Name a cleanup rule by sys_id, name or table. jsn cleanup list lists them.');
-  assertSafeExactMatch(value);
+  try { assertSafeExactMatch(value); }
+  catch (error) { throw errUsageHint(error.message, 'Name the rule by its sys_id instead; jsn cleanup list shows it.'); }
   for (const field of isSysId(value) ? ['sys_id'] : ['name', 'tablename']) {
     const clock = {};
     const rows = (await sdk.listStrict(CLEANUP_TABLE, read(`${field}=${value}`, FIELDS, 21), { responseClock: clock })).map(readRule);
@@ -114,8 +117,9 @@ function ruleWarnings(rule, policy) {
   if (policy.state === 'none') out.push(`No data management policy for ${rule.table} was found, so jsn cannot say whether this rule runs. The platform makes one for each table with a cleanup rule, from Xanadu on.`);
   if (policy.state === 'unreadable') out.push(`The data management policy for ${rule.table} could not be read (${POLICY_TABLE}), so jsn cannot say whether this rule runs.`);
   if (!rule.age) out.push('The rule has no readable age.');
-  else if (rule.age.seconds < HOUR) out.push(`The age is ${rule.age.text} after ${rule.match_field}. The stored number is seconds, and the cleaner runs about once an hour.${rule.age.seconds ? ` If ${rule.age.seconds} was meant as days: jsn cleanup update ${rule.sys_id} --age ${rule.age.seconds}d` : ''}`);
+  else if (rule.age.seconds < HOUR) out.push(`The age is ${rule.age.text} after ${rule.match_field}. The stored number is seconds, and the cleaner runs about once an hour.${rule.age.seconds ? ` If ${rule.age.seconds} was meant as days: jsn cleanup update ${rule.sys_id} --age ${rule.age.seconds}d --dry-run` : ''}`);
   if (!trimEnd(rule.conditions)) out.push(`The rule has no conditions, so it deletes every ${rule.table} record past the age.`);
+  if (rule.conditions.includes('^NQ')) out.push('The conditions hold ^NQ (a new query). jsn applies the age to every ^NQ branch; that the cleaner does too is not confirmed, and if it does not, it deletes records of any age.');
   return out;
 }
 
@@ -141,22 +145,21 @@ async function childTables(sdk, table) {
   return { tables: [...found], truncated: parents.length > 0 };
 }
 
-// The reference fields that can point at a record the rule deletes, by what their own delete rule does with the referring
-// record. A field can point at the table, a child table, or an ancestor whose field holds this table's records too.
+// The reference fields that can point at a record the rule deletes, by their own delete rule. A field can point at the table, a child table, or an ancestor whose field holds this table's records too.
 async function referringFields(sdk, tables, own) {
   // Fields with a delete rule sort before the blank ones, so a cut list loses only fields that keep the platform's default.
   const rows = await sdk.listStrict('sys_dictionary', read(`internal_type=reference^referenceIN${tables.join(',')}^elementISNOTEMPTY^ORDERBYDESCreference_cascade_rule^ORDERBYname`, 'name,element,reference,reference_cascade_rule', lookaheadLimit(REFERENCE_LIMIT)));
   const { records, more } = cutList(rows, REFERENCE_LIMIT);
-  const out = { deleted: [], blocking: [], kept: [], truncated: Boolean(more) };
+  const out = { set_to_delete: [], set_to_restrict: [], other: [], truncated: Boolean(more) };
   for (const row of records) {
     const rule = raw(row?.reference_cascade_rule);
     const field = `${raw(row?.name)}.${raw(row?.element)}`;
-    if (['cascade', 'delete', 'delete_no_workflow'].includes(rule)) out.deleted.push(field);
-    else if (rule === 'restrict') out.blocking.push(field);
-    else if (own.includes(raw(row?.reference))) out.kept.push(field);
+    if (['cascade', 'delete', 'delete_no_workflow'].includes(rule)) out.set_to_delete.push(field);
+    else if (rule === 'restrict') out.set_to_restrict.push(field);
+    else if (own.includes(raw(row?.reference))) out.other.push(field);
   }
-  out.kept_count = out.kept.length;
-  out.kept = out.kept.slice(0, REFERENCES_SHOWN);
+  out.other_count = out.other.length;
+  out.other = out.other.slice(0, REFERENCES_SHOWN);
   return out;
 }
 
@@ -169,10 +172,11 @@ export async function listRules(sdk, { table, active, limit = 50, offset = 0 } =
   const params = read(query, FIELDS, lookaheadLimit(limit));
   params.set('sysparm_offset', String(offset));
   const { records, more } = cutList(await sdk.listStrict(CLEANUP_TABLE, params), limit);
-  const rules = records.map(readRule);
-  const policies = await readPolicies(sdk, rules.map(rule => rule.table));
-  return { ...(tables ? { table, tables_read: tables } : {}), count: rules.length, rules: rules.map(rule => ({ ...rule, policy: policies.get(rule.table), will_run: willRun(rule, policies.get(rule.table)) })),
-    pagination: { limit, offset, has_more: Boolean(more), ...(more ? { next_offset: offset + rules.length } : {}) } };
+  const rules = records.map(row => readRule(row, { lenient: true }));
+  const policies = await readPolicies(sdk, rules.map(rule => rule.table).filter(Boolean));
+  const policyOf = rule => policies.get(rule.table) ?? { state: 'none' };
+  return { ...(tables ? { table, tables_read: tables } : {}), count: rules.length, rules: rules.map(rule => ({ ...rule, policy: policyOf(rule), will_run: willRun(rule, policyOf(rule)) })),
+    pagination: { limit, offset, has_more: Boolean(more), ...(more ? { next_offset: offset + rules.length } : {}) }, note: CHECKED };
 }
 
 export async function showRule(sdk, identifier) {
@@ -183,8 +187,8 @@ export async function showRule(sdk, identifier) {
   const references = rule.cascade_delete ? await referringFields(sdk, [rule.table, ...children.tables, ...metadata.hierarchy.slice(1)], [rule.table, ...children.tables]) : null;
   const problem = matchFieldProblem(metadata, rule.table, rule.match_field);
   return { ...rule, policy, will_run: willRun(rule, policy),
-    also_deletes: { child_tables: children.tables, child_tables_truncated: children.truncated, journals: rule.clean_journals, audit: rule.clean_audit, referring_records: references?.deleted ?? [] },
-    references, warnings: [...ruleWarnings(rule, policy), ...(problem ? [`Check the match field: ${problem}.`] : [])], note: CHECKED };
+    also_deletes: { child_tables: children.tables, child_tables_truncated: children.truncated, journals: rule.clean_journals, audit: rule.clean_audit, referring_records: references?.set_to_delete ?? [] },
+    references, warnings: [...ruleWarnings(rule, policy), ...(references?.other_count ? [CASCADE] : []), ...(problem ? [`Check the match field: ${problem}.`] : [])], note: CHECKED };
 }
 
 // The cutoff joins every ^NQ branch. ^NQ starts a new query, so added once at the end it would leave the others unbounded.
@@ -216,11 +220,12 @@ function effectWarnings(rule, effect) {
   const others = (effect.by_class ?? []).filter(group => group.class !== rule.table);
   const total = others.reduce((n, group) => n + group.count, 0);
   if (!total) return [];
-  return [`${total} of the ${effect.count} records ${total === 1 ? 'is' : 'are'} in ${others.length === 1 ? 'a child table' : 'child tables'} (${others.slice(0, 5).map(group => group.class).join(', ')}${others.length > 5 ? ', ...' : ''}). To keep child tables, add sys_class_name=${rule.table} to the conditions.`];
+  return [`${total} of the ${effect.count} records ${total === 1 ? 'is' : 'are'} in ${others.length === 1 ? 'a child table' : 'child tables'} (${others.slice(0, 5).map(group => group.class).join(', ')}${others.length > 5 ? ', ...' : ''}). To keep child tables, add sys_class_name=${rule.table} to ${rule.conditions.includes('^NQ') ? 'every ^NQ branch of ' : ''}the conditions.`];
 }
 
-const CHECKED = 'will_run goes by the rule and its policy. jsn does not check for table rotation, the Disable Table Cleaner attribute, or a slow rule the cleaner is leaving out for now; the cleaner skips those too.';
-const VISIBLE = 'Counts cover the records you can read. The cleaner is not limited by your access, so it can delete more.';
+const CHECKED = 'Whether a rule runs is judged by the rule and its policy alone. jsn does not check for table rotation, the Disable Table Cleaner attribute, or a slow rule the cleaner is leaving out for now; the cleaner skips those too.';
+const VISIBLE = `Counts cover the records you can read. The cleaner is not limited by your access, so it can delete more. ${CHECKED}`;
+const CASCADE = 'Cascade delete is on. ServiceNow\'s page on cleanup rules says it deletes any record that refers to a deleted one, so do not take a reference field with no delete rule of its own as safe.';
 
 function checkLimit(limit) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw errUsage('--limit must be a whole number from 1 to 50.');
@@ -232,21 +237,21 @@ function assertCountable(rule, metadata) {
   if (!resolveField(metadata, rule.table, rule.match_field)) throw errUsage(`Cannot count what ${ruleLabel(rule)} matches: ${matchFieldProblem(metadata, rule.table, rule.match_field)}.`);
 }
 
-export async function previewRule(app, identifier, { limit = 5 } = {}) {
+export async function previewRule(app, identifier, { limit = 5, refresh = false } = {}) {
   checkLimit(limit);
   const { sdk } = app;
   const { rule, now } = await findRule(sdk, identifier);
   const metadata = await readTableMetadata(sdk, rule.table);
   assertCountable(rule, metadata);
   const policy = (await readPolicies(sdk, [rule.table])).get(rule.table);
-  const verdict = await validateReadQuery(app, { table: rule.table, query: trimEnd(rule.conditions) });
+  const verdict = await validateReadQuery(app, { table: rule.table, query: trimEnd(rule.conditions), refresh });
   const effect = await readEffect(sdk, rule, metadata, now, limit);
   return { rule, policy, will_run: willRun(rule, policy), as_of: utc(now), ...effect,
     warnings: [...ruleWarnings(rule, policy), ...(queryDiagnostics(verdict).warnings ?? []), ...effectWarnings(rule, effect)], note: VISIBLE };
 }
 
 /** Read the rule, work out the change and its effect, and refuse what cannot be checked. Writes nothing. */
-export async function planUpdate(app, identifier, { age, matchField, conditions, limit = 5 } = {}) {
+export async function planUpdate(app, identifier, { age, matchField, conditions, limit = 5, refresh = false } = {}) {
   if (age === undefined && matchField === undefined && conditions === undefined) throw errUsage('Name what to change: --age, --match-field or --conditions. Nothing was written.');
   checkLimit(limit);
   const seconds = age === undefined ? undefined : parseAge(age);
@@ -262,7 +267,7 @@ export async function planUpdate(app, identifier, { age, matchField, conditions,
   // The platform drops a condition it cannot read and deletes by the rest, so new conditions must check out in full.
   let diagnostics = [];
   if (trimEnd(proposed.conditions)) {
-    const check = { table: rule.table, query: trimEnd(proposed.conditions) };
+    const check = { table: rule.table, query: trimEnd(proposed.conditions), refresh };
     if (conditions === undefined) diagnostics = queryDiagnostics(await validateReadQuery(app, check)).warnings ?? [];
     else await assertWriteQuery(app, { ...check, action: 'Cleanup rule update' });
   }
@@ -306,9 +311,10 @@ const warningLines = warnings => warnings.map(text => `! ${text}`);
 
 export function formatRules(data) {
   const lines = ['Table cleanup rules (read-only)'];
-  for (const rule of data.rules) lines.push(`  ${rule.table}: ${ageLine(rule)}; runs: ${runs(rule.will_run)}${rule.will_run === false ? ` (${rule.active ? 'policy off' : 'inactive'})` : ''}`, `    ${ruleLabel(rule)}${trimEnd(rule.conditions) ? `; ${trimEnd(rule.conditions)}` : '; no conditions'}`);
+  for (const rule of data.rules) lines.push(`  ${rule.table || '(no readable table)'}: ${ageLine(rule)}; runs: ${runs(rule.will_run)}${rule.will_run === false ? ` (${rule.active ? 'policy off' : 'inactive'})` : ''}`, `    ${ruleLabel(rule)}${trimEnd(rule.conditions) ? `; ${trimEnd(rule.conditions)}` : '; no conditions'}`);
   if (!data.count) lines.push(`  No cleanup rules you can read${data.table ? ` reach ${data.table}` : ''}.`);
   if (data.pagination.has_more) lines.push(`More rules: --offset ${data.pagination.next_offset}`);
+  lines.push(data.note);
   return lines.join('\n');
 }
 
@@ -318,8 +324,8 @@ export function formatRule(data) {
     `  Table:       ${data.table}`, `  Age:         ${ageLine(data)}`, `  Conditions:  ${trimEnd(data.conditions) || 'none'}`,
     `  Will run:    ${runs(data.will_run)} (rule ${data.active ? 'active' : 'inactive'}, policy ${data.policy.state})`,
     `  Also deletes: ${names([...(also.child_tables.length ? [`rows in child tables ${also.child_tables.slice(0, 10).join(', ')}${also.child_tables.length > 10 || also.child_tables_truncated ? ' and more' : ''}`] : []), ...(also.journals ? ['journal entries'] : []), ...(also.audit ? ['audit records'] : [])], 'nothing else')}`,
-    ...(references ? ['  Cascade delete: on. Each record that refers to a deleted one goes by its own reference field\'s delete rule:', `    deleted too: ${names(references.deleted)}`, `    block the delete: ${names(references.blocking)}`,
-      `    kept, with the reference cleared or left: ${names(references.kept)}${references.kept_count > references.kept.length ? ` and ${references.kept_count - references.kept.length} more` : ''}`, ...(references.truncated ? [`    Only the first ${REFERENCE_LIMIT} reference fields were read.`] : [])]
+    ...(references ? ['  Cascade delete: on. Reference fields to these records, by their own delete rule:', `    set to delete: ${names(references.set_to_delete)}`, `    set to restrict: ${names(references.set_to_restrict)}`,
+      `    neither: ${names(references.other)}${references.other_count > references.other.length ? ` and ${references.other_count - references.other.length} more` : ''}`, ...(references.truncated ? [`    Only the first ${REFERENCE_LIMIT} reference fields were read.`] : [])]
       : ['  Cascade delete: off. Records that refer to a deleted one are not deleted.']), data.note].join('\n');
 }
 
@@ -335,5 +341,5 @@ export function formatUpdate(data) {
   return [`${ruleLabel(data.rule)} ${heading}`, ...(data.error ? [`! ${data.error}`] : []), ...(data.mismatches ?? []).map(item => `! ${item.field}: sent ${item.sent}, read back ${item.got}`), ...warningLines(data.warnings),
     ...data.changes.map(change => `  ${change.field}: ${change.from_text ? `${change.from_text} (${change.from})` : change.from || '(empty)'} -> ${change.to_text ? `${change.to_text} (${change.to})` : change.to || '(empty)'}`),
     `  Matches now: ${data.effect.now.count ?? `unknown (${data.effect.now.error})`}; with the change: ${data.effect.after.count}`, ...effectLines(data.effect.after, data.match_field),
-    `Times are UTC. ${data.note}`, ...(data.rerun ? [`Write it with: ${data.rerun}`] : [])].join('\n');
+    `Times are UTC. ${data.note}`, ...(data.rerun ? [`Write it with: ${data.rerun}`] : []), ...(data.rerun_note ? [data.rerun_note] : [])].join('\n');
 }

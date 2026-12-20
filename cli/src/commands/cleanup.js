@@ -24,11 +24,11 @@ export function cleanupCmd(wrap) {
         app.requireInstance();
         const data = await listRules(app.sdk, { table: argv.table, active: argv.active, limit: argv.limit, offset: argv.offset });
         const idle = data.rules.filter(rule => rule.will_run === false).length;
-        respond(app, data, formatRules, { summary: `${data.count} cleanup rule(s)${idle ? `, ${idle} that will not run` : ''}${data.pagination.has_more ? ', more available' : ''}` });
+        respond(app, data, formatRules, { summary: `${data.count} readable cleanup rule(s)${idle ? `, ${idle} that will not run` : ''}${data.pagination.has_more ? ', more available' : ''}` });
       }),
     }).command({ command: 'show <rule>', describe: 'Show one cleanup rule: age, conditions, what else it deletes, and whether it will run (read-only)',
       builder: sub => sub.positional('rule', { type: 'string', describe: RULE })
-        .epilogue('A rule runs only while it is active and its table\'s data management policy (sys_dm_policy) is on. With Cascade delete on, the records that refer to a deleted one are deleted only where that reference field\'s own delete rule says so; a field left at the default keeps them.'),
+        .epilogue('A rule runs only while it is active and its table\'s data management policy (sys_dm_policy) is on. With Cascade delete on, the reference fields to the table are listed by their own delete rule.'),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await showRule(app.sdk, argv.rule);
@@ -41,11 +41,11 @@ export function cleanupCmd(wrap) {
         .epilogue('Runs the rule\'s conditions and age as a query, on the instance\'s clock, whether or not the rule is on. It deletes nothing and does not start the cleaner.'),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
-        const data = await previewRule(app, argv.rule, { limit: argv.limit });
+        const data = await previewRule(app, argv.rule, { limit: argv.limit, refresh: argv['refresh-metadata'] });
         respond(app, data, formatPreview, { summary: `${data.count} ${data.rule.table} record(s) match now${runNote(data)}` });
       }),
     }).command({ command: 'update <rule>', describe: 'Change a cleanup rule\'s age, match field or conditions; preview by default',
-      discoveryTasks: [{ phrases: ['change retention', 'change cleanup age', 'set table cleaner age', 'keep records longer'], args: ['<rule>', '--age', '90d'], description: 'Preview a change to what the cleaner deletes; --yes writes it' }],
+      discoveryTasks: [{ phrases: ['change retention', 'change cleanup age', 'set table cleaner age', 'keep records longer'], args: ['<rule>', '--age', '90d', '--dry-run'], description: 'Preview a change to what the cleaner deletes; --yes in place of --dry-run writes it' }],
       builder: sub => sub.positional('rule', { type: 'string', describe: RULE })
         .option('age', { type: 'string', describe: 'Age with its unit: 90d, 12h, 30m or 45s' })
         .option('match-field', { type: 'string', describe: 'Date/Time field the age counts from, e.g. sys_created_on' })
@@ -56,19 +56,20 @@ export function cleanupCmd(wrap) {
         .epilogue([
           'Without --yes, shows each old and new value and how many records match now and with the change, and writes nothing. With --yes, writes only the fields that differ, reads the rule back, and exits 1 when a value did not hold.',
           'Conditions replace the old ones in full. Every field and operator in them is checked first, because the platform ignores a condition it cannot read and deletes by the rest.',
-          'It does not create, delete or switch on a rule. Cleanup rules are captured in update sets, so a write needs --expect-scope and --expect-update-set.',
+          'It does not create, delete or switch on a rule. Cleanup rules are captured in update sets, so run it with --expect-scope and --expect-update-set. Only --dry-run needs neither: it previews and leaves the selected update set alone.',
         ].join('\n')),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
-        const { payload, proposed, ...plan } = await planUpdate(app, argv.rule, { age: argv.age, matchField: argv.matchField, conditions: argv.conditions, limit: argv.limit });
+        const { payload, proposed, ...plan } = await planUpdate(app, argv.rule, { age: argv.age, matchField: argv.matchField, conditions: argv.conditions, limit: argv.limit, refresh: argv['refresh-metadata'] });
         const data = { ...plan, match_field: proposed.match_field, dry_run: !argv.yes || argv.dryRun === true, writes_performed: false };
         const name = data.rule.name || data.rule.table;
         if (!data.changes.length) return respond(app, data, formatUpdate, { summary: `${name} already has these values; nothing was written${runNote(data)}` });
         if (data.dry_run) {
           const flags = [['--age', argv.age], ['--match-field', argv.matchField], ['--conditions', argv.conditions], ['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet], ['--expect-domain', argv.expectDomain]];
           data.rerun = buildRerunCommand(argv, { rerun: ['cleanup', 'update', data.rule.sys_id, ...flags.filter(([, value]) => value !== undefined).flat(), '--yes'] });
+          if (argv.expectScope === undefined || argv.expectUpdateSet === undefined) data.rerun_note = 'Add --expect-scope and --expect-update-set to the write, unless your project config names them.';
           return respond(app, data, formatUpdate, { summary: `Dry run: ${name} would match ${data.effect.after.count} record(s) now, against ${data.effect.now.count ?? 'an unknown number'} today; nothing was written${runNote(data)}`,
-            breadcrumbs: [{ action: 'update', cmd: data.rerun, description: 'Write this change after your user approves it' }] });
+            breadcrumbs: [{ action: 'update', cmd: data.rerun, description: `Write this change after your user approves it${data.rerun_note ? `. ${data.rerun_note}` : ''}` }] });
         }
         await assertMutationRecordScope(app, CLEANUP_TABLE, data.rule.sys_id);
         Object.assign(data, await writeUpdate(app.sdk, { rule: data.rule, payload }), { writes_performed: true });

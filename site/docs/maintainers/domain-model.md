@@ -1258,7 +1258,8 @@ view gives it in plain units too, and `update` refuses an age with no unit.
 and null when the policy is missing or unreadable; it is never assumed true.
 
 The effect of a rule is its conditions plus `match field < now - age`, with now
-taken from the instance's response `Date`. The cutoff joins every `^NQ` branch.
+taken from the instance's response `Date`. The cutoff joins every `^NQ` branch;
+that the cleaner does the same is unconfirmed, so those rules carry a warning.
 An unreadable count is an error, not zero. `update` previews by default, writes
 only the fields that differ and reads them back. Creating, deleting and
 switching rules on are outside this command.

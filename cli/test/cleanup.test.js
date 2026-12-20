@@ -68,9 +68,10 @@ test('cleanup list, show and preview give the age in plain units, say when a rul
   assert.deepEqual([data.will_run, data.policy], [false, { state: 'off', sys_id: POLICY, name: 'Loans' }]);
   assert.match(data.warnings[0], /^This rule will not run: the data management policy for u_loan is off\. .*jsn records update --table sys_dm_policy/);
   assert.ok(data.warnings.some(text => /^The age is 90 seconds after u_returned\. .*--age 90d/.test(text)), data.warnings.join('\n'));
-  // What goes with each record: child tables, the fields that cascade, and the ones whose own rule keeps the record.
+  // What goes with each record: child tables and the fields set to delete. The docs do not say the rest are kept, so neither does jsn.
   assert.deepEqual(data.also_deletes, { child_tables: ['u_long_loan'], child_tables_truncated: false, journals: true, audit: false, referring_records: ['u_item.u_loan'] });
-  assert.deepEqual([data.references.kept, data.references.blocking], [['u_report.u_loan'], []]);
+  assert.deepEqual([data.references.other, data.references.set_to_restrict], [['u_report.u_loan'], []]);
+  assert.ok(data.warnings.some(text => /do not take a reference field with no delete rule of its own as safe/.test(text)), data.warnings.join('\n'));
 
   const listed = await mock.run(['cleanup', 'list', '--table', 'u_loan']);
   assert.deepEqual(listed.data.rules.map(rule => [rule.sys_id, rule.age.text, rule.will_run]), [[RULE, '90 seconds', false]]);
@@ -90,6 +91,10 @@ test('cleanup list, show and preview give the age in plain units, say when a rul
   const counted = (await branches.run(['cleanup', 'preview', RULE])).data;
   assert.equal(counted.query, `u_hold=true^u_returned<${ago(90)}^NQu_hold=false^u_returned<${ago(90)}`);
   assert.deepEqual([counted.count, counted.rule.age.text, counted.will_run], [3, '90 days', true]);
+  assert.ok(counted.warnings.some(text => /not confirmed/.test(text)) && counted.warnings.some(text => /to every \^NQ branch/.test(text)), counted.warnings.join('\n'));
+  // A rule with no table does not hide the others.
+  const partial = await instance(t, { rules: [{ sys_id: id(3), name: 'Blank', tablename: '', age: '60', active: 'true' }, { sys_id: RULE, name: 'Good', tablename: 'u_loan', matchfield: 'u_returned', age: '3600', active: 'true' }] });
+  assert.deepEqual((await partial.run(['cleanup', 'list'])).data.rules.map(rule => [rule.sys_id, rule.table, rule.will_run]), [[id(3), '', null], [RULE, 'u_loan', true]]);
   // A policy that cannot be read is unknown, never on, and an unreadable count is an error, never zero.
   for (const [options, will_run, state] of [[{ policyStatus: 403 }, null, 'unreadable'], [{ policy: null }, null, 'none'], [{ rule: { active: 'false' } }, false, 'on']]) {
     const other = (await (await instance(t, options)).run(['cleanup', 'show', RULE])).data;
@@ -120,7 +125,9 @@ test('cleanup update previews the effect and writes nothing until --yes, and ref
   }
   // A read-only profile may preview a change with --dry-run, and nothing else.
   const locked = await instance(t, { profiles: { locked: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: true } } });
-  assert.equal((await locked.run([...change, '--dry-run'])).data.dry_run, true);
+  const { data: bare } = await locked.run([...change, '--dry-run']);
+  assert.equal(bare.dry_run, true);
+  assert.match(bare.rerun_note, /--expect-scope and --expect-update-set/);
   assert.deepEqual([{ yes: true }, { yes: true, 'dry-run': true }, {}].map(flags => isMutationCommand({ _: ['cleanup', 'update'], ...flags })), [true, false, true]);
   for (const [args, message] of [
     [['--age', '90'], /--age needs a unit.*90d/],
@@ -138,7 +145,7 @@ test('cleanup update previews the effect and writes nothing until --yes, and ref
     assert.match(refused.stdout + refused.stderr, message);
   }
   const twice = await instance(t, { rules: [1, 3].map(n => ({ sys_id: id(n), name: '', tablename: 'u_loan', matchfield: 'u_returned', age: '3600', conditions: '', active: 'true' })) });
-  for (const [mocked, name, message] of [[twice, 'u_loan', /2 cleanup rules.*0{31}1.*0{31}3/s], [mock, 'No such rule', /not found/]]) {
+  for (const [mocked, name, message] of [[twice, 'u_loan', /2 cleanup rules.*0{31}1.*0{31}3/s], [mock, 'No such rule', /not found/], [mock, 'Loans, returned', /by its sys_id/]]) {
     const refused = await mocked.run(['cleanup', 'update', name, '--age', '90d', ...CONTEXT, '--yes']);
     assert.equal(refused.ok, false, name);
     assert.match(refused.stdout + refused.stderr, message);

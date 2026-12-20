@@ -702,7 +702,7 @@ record itself is an application file and does.
 jsn cleanup list --table sys_email
 jsn cleanup show "Old emails" --format styled
 jsn cleanup preview "Old emails"
-jsn cleanup update "Old emails" --age 90d --conditions "mailboxISNOTEMPTY"
+jsn cleanup update "Old emails" --age 90d --conditions "mailboxISNOTEMPTY" --dry-run
 ```
 
 The platform's table cleaner deletes old records by the rules in
@@ -719,9 +719,11 @@ child tables, with the oldest as examples. `update` takes an age with its unit
 (`90d`, `12h`, `30m`, `45s`; a bare number is refused), a Date/Time match field
 and conditions, shows the count now and with the change, and writes nothing
 until `--yes`. It then reads the rule back and exits 1 when a value did not hold.
-Rules are captured in update sets, so a write needs `--expect-scope` and
-`--expect-update-set`. Table rotation and the Disable Table Cleaner attribute
-also stop the cleaner, and jsn does not check for them.
+Rules are captured in update sets, so `update` needs `--expect-scope` and
+`--expect-update-set`; only a `--dry-run` preview needs neither. Table rotation and the Disable Table Cleaner attribute
+also stop the cleaner, and jsn does not check for them. With Cascade delete on,
+`show` lists the reference fields to the table by their own delete rule; do not
+take one with no rule as safe.
 
 ## SLAs on a record
 
