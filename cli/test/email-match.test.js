@@ -21,7 +21,7 @@ function world(more = {}) {
     incident: [{ sys_id: INC, number: 'INC0010001', short_description: 'Printer jams' }],
     problem: [{ sys_id: PRB, number: 'PRB0040001', short_description: 'Toner' }],
     sys_watermark: [{ number: 'MSG0000008_aLJc130zDhCV', source_table: 'incident', source_id: INC, email: id(2) }],
-    sys_email: [{ sys_id: id(2), message_id: '<sent-1@example.com>' }],
+    sys_email: [{ sys_id: id(2), message_id: '<sent=1@example.com>' }],
     sysevent_in_email_action: [
       action('a', 'Late catch all', { order: '900' }),
       action('b', 'Create support incident', { order: '50', filter_condition: `recipientsLIKEsales@example.com^NQrecipientsLIKE${BOX}^subjectISNOTEMPTY^EQ` }),
@@ -77,17 +77,26 @@ test('email test names what takes a message, in order, and why each of the other
 
   const marked = await ask(mock, 'Printer', ['--body', 'Thanks\nRef:MSG0000008_aLJc130zDhCV']);
   assert.deepEqual([marked.data.classification.type, marked.data.classification.matched_by], ['reply', 'watermark']);
-  const threaded = await ask(mock, 'Printer', ['--in-reply-to', '<sent-1@example.com>']);
+  const threaded = await ask(mock, 'Printer', ['--in-reply-to', '<sent=1@example.com>']);
   assert.deepEqual([threaded.data.classification.matched_by, threaded.data.classification.record.sys_id], ['in_reply_to', INC]);
   const forwarded = await ask(mock, 'FW: INC0010001', ['--body', 'From: bo@example.com\nRef:MSG0000008_aLJc130zDhCV']);
   assert.deepEqual([forwarded.data.classification.type, forwarded.data.taken_by], ['forward', []]);
 
-  // Two that stop at one order: ServiceNow does not say which goes first, but nothing after them runs.
+  // Two that share an order: ServiceNow may evaluate every action then, even past one that stops processing.
   Object.assign(mock.table('sysevent_in_email_action').find(row => row.name === 'Late catch all'), { order: '50' });
   mock.table('sysevent_in_email_action').push(action('f', 'Last', { order: '999' }));
   const tied = await ask(mock, 'Printer jams');
-  assert.deepEqual(outcome(tied.data), { 'Supplier mail': 'no_match', 'Old rule': 'no_match', 'Update incident': 'no_match', 'Update problem': 'no_match', 'Create support incident': 'may_run', 'Late catch all': 'may_run', Last: 'not_reached' });
+  assert.deepEqual(outcome(tied.data), { 'Supplier mail': 'no_match', 'Old rule': 'no_match', 'Update incident': 'no_match', 'Update problem': 'no_match', 'Create support incident': 'may_run', 'Late catch all': 'may_run', Last: 'may_run' });
   assert.match(reason(tied.data, 'Late catch all'), /same order as "Create support incident"/);
+
+  // A flow whose draft was moved to another trigger is still found by its published copy; the same snapshot in the old table changes nothing.
+  mock.table('sys_hub_trigger_instance_v2').shift();
+  mock.tables.set('sys_hub_trigger_instance', [{ sys_id: id(0), flow: SNAP, trigger_type: 'email' }]);
+  mock.table('sys_hub_flow').push({ sys_id: id(1), name: 'Second flow', active: 'true', status: 'published', master_snapshot: id(2) });
+  mock.table('sys_hub_trigger_instance_v2').push({ sys_id: 'f'.repeat(32), flow: id(2), trigger_type: 'email', trigger_inputs: gzip({ email_conditions: '', order: '10' }) });
+  assert.equal(outcome((await ask(mock, 'Printer jams')).data)['Second flow'], 'runs');
+  const both = outcome((await ask(mock, 'Where is my order')).data);
+  assert.deepEqual([both['Supplier mail'], both['Second flow']], ['may_run', 'may_run'], 'one has no order, so which goes first is not known');
   assert.equal(mock.writes().length, 0);
 });
 
@@ -123,10 +132,51 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual(stranger.data.classification.possible_types, ['reply', 'new']);
   assert.match(reason(stranger.data, 'Either'), /no active user/);
 
+  // A field nobody gave, a limit whose user is gone and a hidden active flag are not answers either; a certain stop still ends the walk.
+  mock.tables.set('sysevent_in_email_action', [
+    action('a', 'Copied', { order: '1', filter_condition: 'copiedISEMPTY' }), action('b', 'Gone', { order: '2', from: { value: id(9), display_value: '' } }), action('c', 'Hidden', { order: '3', active: undefined }),
+    action('d', 'To', { order: '4', filter_condition: `recipients=${BOX}` }), action('e', 'After', { order: '5' }),
+  ]);
+  const named = await mock.run(['email', 'test', '--from', 'ana@customer.test', '--to', `Support <${BOX}>`, '--subject', 'Printer jams']);
+  assert.deepEqual(outcome(named.data), { Copied: 'may_run', Gone: 'may_run', Hidden: 'may_run', To: 'may_run', After: 'not_reached' });
+
+  // Which record a reply belongs to is a doubt when there are two numbers, or when the watermark leads nowhere this user can see.
+  mock.tables.set('sysevent_in_email_action', [action('a', 'New'), action('c', 'Update incident', { type: 'reply', order: '10' }), action('d', 'Update problem', { type: 'reply', order: '20', table: 'problem' })]);
+  const mixed = { New: 'may_run', 'Update incident': 'may_run', 'Update problem': 'may_run' }, incidentOnly = { ...mixed, 'Update problem': 'no_match' };
+  assert.deepEqual(outcome((await ask(mock, 'Re: INC0010001 and PRB0040001')).data), mixed);
+  assert.deepEqual(outcome((await ask(mock, 'Re: INC0010001 and PRB0049999')).data), incidentOnly);
+  const MARK = ['--body', 'Ref:MSG0000008_aLJc130zDhCV\nOur Ref: PO12345'];
+  assert.deepEqual(outcome((await ask(mock, 'Printer', MARK)).data), { New: 'no_match', 'Update incident': 'runs', 'Update problem': 'no_match' });
+  denied.add('incident');
+  assert.deepEqual(outcome((await ask(mock, 'Printer', MARK)).data), incidentOnly);
+  denied.clear();
+  const incidents = mock.table('incident').splice(0);
+  assert.deepEqual((await ask(mock, 'Printer', MARK)).data.classification.possible_types, ['new', 'reply']);
+  mock.table('incident').push(...incidents);
+
+  // ServiceNow ships prefixes and inbound actions, so none at all means they are hidden.
+  const properties = mock.table('sys_properties').splice(0);
+  assert.deepEqual((await ask(mock, 'SV: INC0010001 jams')).data.classification.possible_types, ['new', 'forward', 'reply']);
+  mock.table('sys_properties').push(...properties);
+  mock.tables.set('sysevent_in_email_action', []);
+  const hidden = await ask(mock, 'Printer jams');
+  assert.deepEqual([hidden.data.complete, /ServiceNow ships some/.test(hidden.data.warnings)], [false, true]);
+
+  // An unknown sender at a trusted domain runs as guest, if guest is let in.
+  mock.tables.set('sysevent_in_email_action', [action('a', 'New')]);
+  const asGuest = () => mock.run(['email', 'test', '--from', 'x@example.com', '--subject', 'Hello']);
+  assert.equal(outcome((await asGuest()).data).New, 'may_run');
+  mock.table('sys_user').push({ sys_id: id(8), user_name: 'guest', locked_out: 'false' });
+  assert.equal(outcome((await asGuest()).data).New, 'runs');
+  denied.add('sys_hub_trigger_instance');
+  const partial = await asGuest();
+  assert.deepEqual([partial.data.complete, outcome(partial.data).New], [false, 'may_run']);
+  denied.clear();
+
   // Flows run first, so flows that cannot be read leave every action unproved.
   denied.add('sys_hub_trigger_instance_v2');
   const blind = await ask(mock, 'Printer jams');
-  assert.equal(outcome(blind.data).Either, 'may_run');
+  assert.equal(outcome(blind.data).New, 'may_run');
   assert.match(blind.data.unavailable.map(u => u.table).join(), /sys_hub_trigger_instance_v2/);
   assert.match(formatEmailTest(blind.data), /flows go first and not all of them could be read/);
   denied.clear();
@@ -136,7 +186,7 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.match(formatEmailTest(none.data), /Taken by: not certain/);
 
   const asked = mock.requests.length;
-  for (const args of [['--from', 'nobody', '--subject', 'x'], ['--from', 'a@b.test^active=true', '--subject', 'x'], ['--from', 'a@b.test', '--subject', 'x', '--in-reply-to', 'javascript:gs.log(1)@x']]) {
+  for (const args of [['--from', 'nobody', '--subject', 'x'], ['--from', 'a@b.test', '--to', 'nobody', '--subject', 'x'], ['--from', 'a@b.test^active=true', '--subject', 'x'], ['--from', 'a@b.test', '--subject', 'x', '--in-reply-to', 'javascript:gs.log(1)@x']]) {
     const refused = await mock.run(['email', 'test', ...args]);
     assert.notEqual(refused.exit, 0, args.join(' '));
   }

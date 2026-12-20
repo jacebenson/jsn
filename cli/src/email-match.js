@@ -15,12 +15,12 @@ import { loadHierarchy } from './table-behavior.js';
 
 const ACTION_LIMIT = 200, TRIGGER_LIMIT = 2000, CHUNK = 100;
 // Used only where the instance has no row for the property: ServiceNow's documented defaults.
-const DEFAULTS = { 'glide.email.reply_subject_prefix': 're:,aw:,r:,Accepted:,Tentative:,Declined:', 'glide.email.forward_subject_prefix': 'fw:,fwd:', 'glide.user.trusted_domain': 'servicenow.com', 'glide.pop3.process_locked_out': 'false' };
+const DEFAULTS = { 'glide.email.reply_subject_prefix': 're:,aw:,r:,Accepted:,Tentative:,Declined:', 'glide.email.forward_subject_prefix': 'fw:,fwd:', 'glide.user.trusted_domain': 'servicenow.com', 'glide.pop3.process_locked_out': 'false', 'glide.pop3readerjob.create_caller': 'false' };
 const PROPERTIES = [...Object.keys(DEFAULTS), 'glide.email.read.active', 'glide.inbound.email.classify.by.thread_index'];
 const CLAUSE = /^([a-z0-9_.]+?)(ISNOTEMPTY|ISEMPTY|STARTSWITH|ENDSWITH|NOT LIKE|NOT IN|LIKE|IN|!=|=)([\s\S]*)$/;
 const WATERMARK = /Ref:\s*([A-Za-z][A-Za-z0-9]*\d(?:[A-Za-z0-9]*_\s?[A-Za-z0-9]+)?)/g;
-// No ^ , = or : so neither can carry query syntax or a javascript: value.
-const ADDRESS = /^[\w.!#$%&'*+/?`{|}~-]+@[\w.-]+$/, MESSAGE_ID = /^<?([^\s<>^,:=()]+@[^\s<>^,:=()]+)>?$/;
+// No ^ , or : so neither can carry query syntax or a javascript: value.
+const ADDRESS = /^[\w.!#$%&'*+/?`{|}~-]+@[\w.-]+$/, MESSAGE_ID = /^<?([^\s<>^,:()]+@[^\s<>^,:()]+)>?$/;
 const NUMBER = /^([A-Za-z][A-Za-z_-]*)(\d+)(\W*)$/;
 
 const text = value => String(rawValue(value) ?? '');
@@ -30,9 +30,9 @@ const pass = { ok: true }, fail = reason => ({ ok: false, reason }), unsure = re
 const chunks = items => Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, i) => items.slice(i * CHUNK, (i + 1) * CHUNK));
 
 /** One address from `Name <a@b>` or `a@b`; anything else is refused before a request is made. */
-function address(value) {
+function address(value, flag = '--from') {
   const given = String(value ?? '').trim(), found = (/<([^<>]*)>\s*$/.exec(given)?.[1] ?? given).trim();
-  if (!ADDRESS.test(found)) throw errUsage(`--from must be one email address, such as ana@example.com. Got: ${given || '(empty)'}`);
+  if (!ADDRESS.test(found)) throw errUsage(`${flag} must be one email address, such as ana@example.com. Got: ${given || '(empty)'}`);
   return found;
 }
 
@@ -87,7 +87,8 @@ function prefixed(subject, prefixes) {
 async function readProperties(ctx) {
   const rows = await ctx.read('email properties', 'sys_properties', ['name', 'value'], `nameIN${PROPERTIES.join(',')}`, PROPERTIES.length);
   const stored = Object.fromEntries((rows || []).map(row => [text(row.name), text(row.value)]));
-  return { known: rows !== null, get: name => stored[name] || DEFAULTS[name] || '' };
+  // ServiceNow ships these, so none at all means this user cannot see them.
+  return { known: Boolean(rows?.length), get: name => stored[name] || DEFAULTS[name] || '' };
 }
 
 async function recordByNumber(ctx, subject, doubts) {
@@ -98,9 +99,10 @@ async function recordByNumber(ctx, subject, doubts) {
   const prefixes = [...new Set(numbers.map(found => found[1]))];
   const rows = await ctx.read('record number prefixes', 'sys_number', ['prefix', 'category'], `prefixIN${prefixes.join(',')}`, 100);
   if (!rows) { doubts.push('record number prefixes could not be read'); return { why: 'the record number could not be looked up' }; }
-  const records = [];
-  for (const [, prefix, digits, trailing] of numbers) {
-    for (const table of new Set(rows.filter(row => text(row.prefix).toLowerCase() === prefix.toLowerCase()).map(row => text(row.category)).filter(name => /^[a-z][a-z0-9_]*$/.test(name)))) {
+  const tables = prefix => [...new Set(rows.filter(row => text(row.prefix).toLowerCase() === prefix.toLowerCase()).map(row => text(row.category)).filter(name => /^[a-z][a-z0-9_]*$/.test(name)))];
+  const known = numbers.filter(([, prefix]) => tables(prefix).length), records = [];
+  for (const [, prefix, digits, trailing] of known) {
+    for (const table of tables(prefix)) {
       const number = `${prefix}${digits}`;
       const found = await ctx.read('quoted record', table, ['sys_id', 'number', 'short_description'], `number=${number}`, 2);
       if (!found) { doubts.push(`${number} could not be looked up in ${table}`); continue; }
@@ -109,16 +111,17 @@ async function recordByNumber(ctx, subject, doubts) {
       records.push({ table, sys_id: text(found[0].sys_id), label: number });
     }
   }
-  if (records.length > 1) doubts.push(`the subject has more than one record number (${records.map(r => r.label).join(', ')}), and ServiceNow does not say which it uses`);
-  return records.length ? { record: records[0] } : { why: `no record has the number ${names(numbers.map(found => found[1] + found[2]))}${hint ? `, and ${hint}` : ''}` };
+  if (records.length && known.length > 1) doubts.push(`the subject has more than one record number (${known.map(found => found[1] + found[2]).join(', ')}), and ServiceNow does not say which it uses`);
+  return records.length ? { records } : { why: `no record has the number ${names(numbers.map(found => found[1] + found[2]))}${hint ? `, and ${hint}` : ''}` };
 }
 
 async function watermarkRecord(ctx, query, doubts) {
   const rows = await ctx.read('watermark', 'sys_watermark', ['number', 'source_table', 'source_id'], query, 1);
   if (!rows) { doubts.push('watermarks could not be read'); return null; }
-  if (!rows.length) return null;
+  const unseen = () => { doubts.push('the watermark or its record was not found, or you cannot see it'); return null; };
+  if (!rows.length) return unseen();
   const source = await readSourceRecord(ctx.sdk, { source_table: text(rows[0].source_table), source_id: text(rows[0].source_id) });
-  if (!source || source.found === false) return null;
+  if (!source || source.found === false) return unseen();
   if (source.found === null) doubts.push(`the record behind the watermark could not be read: ${source.error}`);
   return { table: source.table, sys_id: source.sys_id, label: source.label };
 }
@@ -130,7 +133,10 @@ async function classify(ctx, message, properties) {
     possible.add(type);
     return { type, certain: possible.size === 1 && !doubts.length, possible_types: [type, ...[...possible].filter(other => other !== type)], reason, matched_by: null, record: null, ...more, doubts };
   };
-  if (!properties.known) doubts.push('the subject prefixes set on this instance could not be read, so ServiceNow\'s defaults were used');
+  if (!properties.known) {
+    doubts.push('the subject prefixes set on this instance could not be read, so ServiceNow\'s defaults were used');
+    if (/^\s*[^\s:]{1,12}\s*:/.test(subject)) for (const type of ['forward', 'reply', 'new']) possible.add(type);
+  }
 
   const forward = prefixed(subject, list(properties.get('glide.email.forward_subject_prefix')));
   if (forward) {
@@ -140,33 +146,37 @@ async function classify(ctx, message, properties) {
     possible.add('forward');
   }
 
-  // The last watermark counts when a message has several.
-  const marks = [...`${subject}\n${body}`.matchAll(WATERMARK)].map(found => found[1].replace(/\s/g, ''));
+  // The last watermark counts when a message has several. "Our Ref: PO12345" is one only in the old form, without the random part.
+  const found = [...`${subject}\n${body}`.matchAll(WATERMARK)].map(match => match[1].replace(/\s/g, '')), random = found.filter(mark => mark.includes('_'));
+  const marks = random.length ? random : found;
+  const replyTo = (record, reason, matched_by, records = [record]) => {
+    if (doubts.length) { possible.add('reply'); possible.add('new'); }
+    return settle('reply', reason, { matched_by, record, records });
+  };
   let why = '';
   if (marks.length) {
     const record = await watermarkRecord(ctx, `number=${marks.at(-1)}`, doubts);
-    if (record) return settle('reply', `the watermark ${marks.at(-1)} belongs to it`, { matched_by: 'watermark', record });
+    if (record) return replyTo(record, `the watermark ${marks.at(-1)} belongs to it`, 'watermark');
     why = `the watermark ${marks.at(-1)} does not lead to a record here; `;
   }
   const reply = prefixed(subject, list(properties.get('glide.email.reply_subject_prefix')));
   let quoted = {};
   if (reply) {
     quoted = await recordByNumber(ctx, subject, doubts);
-    if (quoted.record) {
+    if (quoted.records) {
       if (reply === 'case') doubts.push('the reply prefix matches only if case is ignored, and ServiceNow\'s documentation says it counts');
-      if (doubts.length) { possible.add('reply'); possible.add('new'); }
-      return settle('reply', `the subject has a reply prefix and the number ${quoted.record.label}`, { matched_by: 'record_number', record: quoted.record });
+      return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', quoted.records);
     }
   }
   if (message.in_reply_to) {
-    const mails = await ctx.read('message replied to', 'sys_email', ['sys_id'], `message_idIN${message.in_reply_to},<${message.in_reply_to}>`, 2);
+    const mails = await ctx.read('message replied to', 'sys_email', ['sys_id'], `message_id=<${message.in_reply_to}>^NQmessage_id=${message.in_reply_to}`, 2);
     if (!mails) doubts.push('the message replied to could not be looked up');
     for (const mail of mails || []) {
       const record = await watermarkRecord(ctx, `email=${text(mail.sys_id)}`, doubts);
-      if (record) return settle('reply', 'it replies to a message this instance sent about that record', { matched_by: 'in_reply_to', record });
+      if (record) return replyTo(record, 'it replies to a message this instance sent about that record', 'in_reply_to');
     }
   }
-  const unread = ctx.unavailable.some(entry => ['sys_watermark', 'sys_number', 'sys_email'].includes(entry.table)) || doubts.some(doubt => /could not be looked up/.test(doubt));
+  const unread = ctx.unavailable.some(entry => ['sys_watermark', 'sys_number', 'sys_email'].includes(entry.table)) || doubts.some(doubt => /could not be looked up|cannot see it/.test(doubt));
   const result = settle('new', `${why}${reply ? `the subject has a reply prefix, but ${quoted.why}` : 'the subject has no reply prefix'}`);
   return unread ? { ...result, certain: false, possible_types: [...new Set([...result.possible_types, 'reply'])] } : result;
 }
@@ -177,6 +187,10 @@ async function readSender(ctx, from, properties) {
   const users = rows.filter(row => isTrue(row.active) !== false).map(row => ({ sys_id: text(row.sys_id), user_name: text(row.user_name), name: text(row.name), locked_out: isTrue(row.locked_out) }));
   const sender = { address: from, users, gate: pass };
   const domain = from.split('@')[1].toLowerCase(), trusted = list(properties.get('glide.user.trusted_domain')).map(item => item.toLowerCase());
+  if (!users.length && properties.get('glide.pop3readerjob.create_caller') !== 'true' && (trusted.includes('*') || trusted.includes(domain))) {
+    const guest = await ctx.read('guest user', 'sys_user', ['locked_out'], 'user_name=guest', 1);
+    if (isTrue(guest?.[0]?.locked_out) !== false) sender.gate = unsure(`no active user has the address ${from}, so ServiceNow runs it as guest, who is locked out or cannot be read`);
+  }
   if (!users.length && !trusted.includes('*') && !trusted.includes(domain)) sender.gate = unsure(`no active user has the address ${from} and ${domain} is not a trusted domain, so ServiceNow may run it as guest or ignore the message as untrusted`);
   else if (users.length && users.every(user => user.locked_out) && properties.get('glide.pop3.process_locked_out') !== 'true') sender.gate = properties.known ? fail(`the sender ${users[0].user_name} is locked out`) : unsure(`the sender ${users[0].user_name} is locked out`);
   return sender;
@@ -184,18 +198,20 @@ async function readSender(ctx, from, properties) {
 
 async function readFlows(ctx) {
   const triggers = [];
+  let complete = true;
   for (const table of ['sys_hub_trigger_instance_v2', 'sys_hub_trigger_instance']) {
     // Flows last saved on an old release keep their trigger in the second table; a release without it is not a gap.
     const rows = await ctx.read('inbound email triggers', table, ['sys_id', 'flow'], 'trigger_type=email', TRIGGER_LIMIT, { optional: table === 'sys_hub_trigger_instance' });
     if (!rows && table === 'sys_hub_trigger_instance_v2') return null;
+    if (ctx.unavailable.some(entry => entry.table === table)) complete = false;
     for (const row of rows || []) if (!triggers.some(known => known.sys_id === text(row.sys_id))) triggers.push({ table, sys_id: text(row.sys_id), flow: text(row.flow) });
   }
-  const byFlow = new Map(triggers.map(trigger => [trigger.flow, trigger])), flows = [];
+  const byFlow = new Map(triggers.toReversed().map(trigger => [trigger.flow, trigger])), flows = [];
   for (const ids of chunks([...byFlow.keys()].filter(Boolean))) {
-    const rows = await ctx.read('flows', 'sys_hub_flow', ['sys_id', 'name', 'active', 'status', 'master_snapshot'], `sys_idIN${ids.join(',')}`, CHUNK);
+    const rows = await ctx.read('flows', 'sys_hub_flow', ['sys_id', 'name', 'active', 'status', 'master_snapshot'], `sys_idIN${ids.join(',')}^NQmaster_snapshotIN${ids.join(',')}`, CHUNK * 2);
     if (!rows) return null;
     // The published copy is what runs, so its trigger counts and not the draft's.
-    for (const row of rows) flows.push({ row, published: byFlow.get(text(row.master_snapshot)), draft: byFlow.get(text(row.sys_id)) });
+    for (const row of rows) if (!flows.some(flow => text(flow.row.sys_id) === text(row.sys_id))) flows.push({ row, published: byFlow.get(text(row.master_snapshot)), draft: byFlow.get(text(row.sys_id)) });
   }
   const wanted = flows.map(flow => flow.published || flow.draft).filter(trigger => trigger.table === 'sys_hub_trigger_instance_v2'), inputs = new Map();
   for (const ids of chunks(wanted.map(trigger => trigger.sys_id))) {
@@ -205,7 +221,7 @@ async function readFlows(ctx) {
       if (Array.isArray(decoded)) inputs.set(text(row.sys_id), Object.fromEntries(decoded.filter(input => input?.name).map(input => [input.name, String(input.value ?? '')])));
     }
   }
-  return flows.map(({ row, published, draft }) => {
+  const found = flows.map(({ row, published, draft }) => {
     const values = inputs.get((published || draft).sys_id);
     return {
       kind: 'flow', sys_id: text(row.sys_id), name: displayValue(row.name), active: isTrue(row.active), order: values?.order ? Number(values.order) : null,
@@ -213,6 +229,7 @@ async function readFlows(ctx) {
       unread: !values ? 'its trigger could not be decoded, so its conditions are unknown' : published ? null : 'only its draft trigger could be read, and the published one is what runs',
     };
   }).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
+  return { found, complete };
 }
 
 async function readActions(ctx) {
@@ -226,12 +243,18 @@ async function readActions(ctx) {
   })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
 }
 
-async function tableCheck(ctx, table, record) {
-  if (!table || table === record.table) return pass;
-  const ancestors = await attempt('table hierarchy', 'sys_db_object', () => loadHierarchy(ctx.sdk, record.table));
-  if (!ancestors.ok) return unsure(`it works on ${table}, and whether ${record.table} extends that could not be read`);
-  return ancestors.value.some(node => node.name === table) ? unsure(`it works on ${table}, a parent of ${record.table}, and ServiceNow does not say whether that counts`)
-    : fail(`it works on ${table}; the reply belongs to ${record.table} ${record.label || record.sys_id}`);
+async function tableCheck(ctx, table, records) {
+  const checks = [];
+  for (const record of records) {
+    if (!table || table === record.table) { checks.push(pass); continue; }
+    ctx.ancestors[record.table] ??= attempt('table hierarchy', 'sys_db_object', () => loadHierarchy(ctx.sdk, record.table));
+    const ancestors = await ctx.ancestors[record.table];
+    if (!ancestors.ok) checks.push(unsure(`it works on ${table}, and whether ${record.table} extends that could not be read`));
+    else if (ancestors.value.some(node => node.name === table)) checks.push(unsure(`it works on ${table}, a parent of ${record.table}, and ServiceNow does not say whether that counts`));
+    else checks.push(fail(`it works on ${table}; the reply belongs to ${record.table} ${record.label || record.sys_id}`));
+  }
+  if (checks.every(check => check.ok === false)) return checks[0];
+  return checks.every(check => check.ok) ? pass : checks.find(check => check.ok === null) || unsure(`it works on ${table}, and only one of the records in the subject is there`);
 }
 
 async function rolesHeld(ctx, actions, sender) {
@@ -251,7 +274,8 @@ function roleCheck(action, sender, held) {
 
 function senderCheck(action, sender) {
   if (!action.from) return pass;
-  const only = `it takes mail only from ${action.from.name || action.from.sys_id}`;
+  if (!action.from.name) return unsure('it is limited to a user who was not found, and ServiceNow drops the limit when that user is deleted');
+  const only = `it takes mail only from ${action.from.name}`;
   if (sender.users === null) return unsure(only);
   if (!sender.users.some(user => user.sys_id === action.from.sys_id)) return fail(only);
   return sender.users.length === 1 ? pass : unsure(`${only}, and ${sender.users.length} active users share this address`);
@@ -262,34 +286,34 @@ const label = handler => `"${handler.name}"`;
 /** Walk one kind of handler in order, turning each fit into what happens given who stops first. */
 function settleOrder(handlers, state) {
   for (const handler of handlers) {
-    const tied = handlers.filter(other => other !== handler && other.order === handler.order && other.fit !== false && other.stops !== false);
     if (handler.fit === false) { handler.result = 'no_match'; continue; }
-    if (state.stopped && !state.stopped.some(stopper => tied.includes(stopper))) {
+    if (state.stopped) {
       handler.result = 'not_reached';
-      handler.reasons = [`${state.stopped[0].kind === 'flow' && handler.kind !== 'flow' ? 'flow ' : ''}${names(state.stopped.map(label))} stops processing first`];
+      handler.reasons = [`${state.stopped.kind === 'flow' && handler.kind !== 'flow' ? 'flow ' : ''}${label(state.stopped)} stops processing first`];
       continue;
     }
-    const doubtful = state.doubtful.filter(other => !tied.includes(other));
+    // With a shared order ServiceNow may evaluate every action, even past one that stops processing.
+    const tied = handlers.filter(other => other !== handler && other.fit !== false && (other.order === handler.order || other.order === null || handler.order === null));
+    const rivals = tied.filter(other => other.stops !== false), doubtful = state.doubtful.filter(other => !tied.includes(other));
     if (doubtful.length) handler.reasons.push(`only if ${names(doubtful.map(label))} does not stop it first`);
     if (state.unread) handler.reasons.push(state.unread);
-    if (tied.length) handler.reasons.push(`it has the same order as ${names(tied.map(label))}, so which goes first is not certain`);
-    const others = tied.filter(other => other.fit && other.stops);
-    handler.result = handler.fit && !doubtful.length && !state.unread && !tied.length ? 'runs' : 'may_run';
-    if (handler.fit && handler.stops && !doubtful.length && !state.unread && others.length === tied.length) state.stopped = [handler, ...others];
+    if (rivals.length) handler.reasons.push(`it has the same order as ${names(rivals.map(label))}, or one has none, so which goes first is not certain`);
+    handler.result = handler.fit && !doubtful.length && !state.unread && !rivals.length ? 'runs' : 'may_run';
+    if (handler.fit && handler.stops && !tied.length) state.stopped = handler;
     else if (handler.stops !== false) state.doubtful.push(handler);
   }
 }
 
 /** The whole answer for one message. */
 export async function buildEmailTest(sdk, input) {
-  const message = { from: address(input.from), to: input.to === undefined ? null : String(input.to).trim(), subject: String(input.subject ?? ''), body: input.body === undefined ? null : String(input.body), in_reply_to: null };
+  const message = { from: address(input.from), to: input.to === undefined ? null : String(input.to).split(',').map(part => address(part, '--to')).join(','), subject: String(input.subject ?? ''), body: input.body === undefined ? null : String(input.body), in_reply_to: null };
   if (input.inReplyTo !== undefined) {
     message.in_reply_to = MESSAGE_ID.exec(String(input.inReplyTo).trim())?.[1];
     if (!message.in_reply_to) throw errUsage('--in-reply-to must be one Message-ID, such as "<abc123@mail.example.com>".');
   }
   const unavailable = [], truncated = [];
   const ctx = {
-    sdk, unavailable,
+    sdk, unavailable, ancestors: {},
     async read(source, table, fields, query, limit, { optional = false } = {}) {
       const result = await attempt(source, table, () => sdk.listStrict(table, tableParams(fields, { query, limit: limit + 1 })));
       if (!result.ok) { if (!(optional && [400, 404].includes(result.unavailable.status))) unavailable.push(result.unavailable); return null; }
@@ -300,23 +324,23 @@ export async function buildEmailTest(sdk, input) {
 
   const properties = await readProperties(ctx);
   const classification = await classify(ctx, message, properties);
-  const [sender, flows, actions] = await Promise.all([readSender(ctx, message.from, properties), readFlows(ctx), readActions(ctx)]);
-  const held = await rolesHeld(ctx, actions || [], sender), record = classification.record;
+  const [sender, flowRead, actions] = await Promise.all([readSender(ctx, message.from, properties), readFlows(ctx), readActions(ctx)]);
+  const flows = flowRead?.found, held = await rolesHeld(ctx, actions || [], sender), { records = [], ...classed } = classification, record = classed.record;
 
-  const fields = { type: 'received', user: message.from, subject: message.subject, copied: '', blind_copied: '' };
+  const fields = { type: 'received', user: message.from, subject: message.subject };
   if (message.to !== null) fields.recipients = fields.direct = message.to;
   if (message.body !== null) fields.body = fields.body_text = message.body;
   if (classification.possible_types.length === 1) Object.assign(fields, { receive_type: classification.type, target_table: record?.table ?? '' });
 
   for (const handler of [...(flows || []), ...(actions || [])]) {
-    const flow = handler.kind === 'flow', checks = [handler.active === false ? fail('it is inactive') : pass];
+    const flow = handler.kind === 'flow', checks = [handler.active === false ? fail('it is inactive') : handler.active === null ? unsure('whether it is active could not be read') : pass];
     if (flow) {
       if (handler.unread) checks.push(unsure(handler.unread));
-      if (handler.table) checks.push(record ? await tableCheck(ctx, handler.table, record) : unsure(`its target table is ${handler.table}, and this message is not matched to a record`));
+      if (handler.table) checks.push(record ? await tableCheck(ctx, handler.table, records) : unsure(`its target table is ${handler.table}, and this message is not matched to a record`));
     } else {
       const types = classification.possible_types, takes = `it takes ${handler.type || 'an unset type of'} mail; this is ${types.join(' or ')}`;
       checks.push(types.includes(handler.type) ? (types.length === 1 ? pass : unsure(takes)) : handler.type ? fail(takes) : unsure(takes));
-      if (handler.type === 'reply' && record) checks.push(await tableCheck(ctx, handler.table, record));
+      if (handler.type === 'reply' && record) checks.push(await tableCheck(ctx, handler.table, records));
       checks.push(sender.gate, senderCheck(handler, sender), roleCheck(handler, sender, held));
       if (handler.scripted) checks.push(unsure('it has a condition script, which jsn does not run'));
     }
@@ -329,18 +353,22 @@ export async function buildEmailTest(sdk, input) {
   const state = { stopped: null, doubtful: [], unread: null };
   settleOrder(flows || [], state);
   // Flows go first, so one that was not seen could still take the message.
-  if (!flows || truncated.some(entry => entry.table.startsWith('sys_hub_'))) state.unread = 'inbound email flows go first and not all of them could be read';
+  const flowsRead = flowRead?.complete && !truncated.some(entry => entry.table.startsWith('sys_hub_'));
+  if (!flowsRead) state.unread = 'inbound email flows go first and not all of them could be read';
   settleOrder(actions || [], state);
 
   const handlers = [...(flows || []), ...(actions || [])].map(({ kind, sys_id, name, order, type, table, condition: filter, stops, result, reasons }) => ({ kind, sys_id, name, order, ...(type === undefined ? {} : { type }), table, condition: filter || null, stops_processing: stops, result, reasons }));
   const pick = result => handlers.filter(handler => handler.result === result).map(({ kind, name, sys_id }) => ({ kind, name, sys_id }));
+  const warnings = truncated.map(entry => entry.message);
+  if (actions && !actions.length) warnings.push('No inbound actions were returned. ServiceNow ships some, so this user may not be able to read them.');
   const notes = ['Not checked: system address filters, email filters, ignored headers and subjects. Any of them can drop a real message before this point.'];
   if (message.to === null) notes.push('No --to was given, so conditions on the recipient could not be tested.');
   if (message.body === null) notes.push('No --body was given, so conditions on the body could not be tested and it was searched for no watermark.');
+  if (flowRead?.complete && !flows.length) notes.push('No flow with an inbound email trigger was found. A user who cannot read flows sees none either.');
   if (properties.get('glide.email.read.active') === 'false') notes.push('glide.email.read.active is false: this instance is not reading its mailbox.');
   if (properties.get('glide.inbound.email.classify.by.thread_index') === 'true' && classification.type === 'new') notes.push('glide.inbound.email.classify.by.thread_index is true: a real Outlook reply could still be matched by its thread-index.');
   return {
-    message, classification, sender: { address: sender.address, users: sender.users, note: sender.gate.reason ?? null }, handlers,
-    taken_by: pick('runs'), may_be_taken_by: pick('may_run'), complete: Boolean(flows && actions && !truncated.length), unavailable, warnings: truncated.map(entry => entry.message), notes, read_only: true,
+    message, classification: classed, sender: { address: sender.address, users: sender.users, note: sender.gate.reason ?? null }, handlers,
+    taken_by: pick('runs'), may_be_taken_by: pick('may_run'), complete: Boolean(flowsRead && actions?.length && !truncated.length), unavailable, warnings, notes, read_only: true,
   };
 }
