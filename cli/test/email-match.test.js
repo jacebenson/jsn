@@ -183,7 +183,8 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual([parent['Any task'], parent['Task mail']], ['no_match', 'no_match']);
   mock.table('sys_hub_trigger_instance_v2')[0].trigger_inputs = gzip({ target_table: 'incident' });
   const targeted = async subject => outcome((await ask(mock, subject)).data)['Task mail'];
-  assert.deepEqual([await targeted('Re: INC0010001'), await targeted('Printer'), await targeted('Re: INC0010001 and INC0099999'), await targeted('Re: INC0099999 and PRB0040001')], ['runs', 'no_match', 'may_run', 'no_match']);
+  assert.deepEqual([await targeted('Re: INC0010001'), await targeted('Printer'), await targeted('Re: INC0010001 and INC0099999'), await targeted('Re: INC0099999 and PRB0040001')], ['may_run', 'no_match', 'may_run', 'no_match']);
+  assert.match(reason((await ask(mock, 'Re: INC0010001')).data, 'Task mail'), /the sender can open incident INC0010001/);
   for (const table of ['sys_hub_flow', 'sys_hub_trigger_instance_v2']) mock.tables.set(table, []);
 
   // The watermark and the header go before the number, so when either lookup fails the number does not settle which record it is.
