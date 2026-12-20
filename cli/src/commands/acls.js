@@ -49,7 +49,7 @@ const forCommand = wrap => ({
     const data = await aclsForField(app.sdk, argv.column);
     Object.defineProperty(data, '_formatted', { value: formatAclsForField(data), enumerable: false });
     const missing = data.operations.filter(op => !op.own_field_rule).map(op => op.operation);
-    app.ok(data, { summary: `${data.count} ACL(s) apply to ${data.table}.${data.field}${data.hidden_count ? `, and ${data.hidden_count} more this account cannot read` : ''}${missing.length ? `; no active rule of its own for ${missing.join(', ')}` : ''}` });
+    app.ok(data, { summary: `${data.count} ACL(s) apply to ${data.table}.${data.field}${data.hidden_count ? `, and ${data.hidden_count} more this account cannot read` : ''}${data.hidden_check_error ? ', and hidden rules or roles could not be checked' : ''}${missing.length ? `; no active rule of its own for ${missing.join(', ')}` : ''}` });
   }),
 });
 

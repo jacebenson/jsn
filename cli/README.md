@@ -123,9 +123,11 @@ condition, script, Applies To, decision type and whether it is active.
 It marks which rules the platform uses. A user must pass the table rules and the
 field rules. Within each, the platform takes the nearest name that has Deny Unless
 rules, where every one must pass, and separately the nearest name that has Allow If
-rules, where any one is enough. When those fail it does not go on to a further
-name, so a rule on `incident.*` changes nothing while `incident.priority` has its
-own. When an operation has no active rule on the field itself, the output says so
+rules, where any one is enough. Deny Unless rules on the field's data type must
+pass as well. When those fail it does not go on to a further name, so an Allow If
+rule on `incident.*` changes nothing while `incident.priority` has an active Allow
+If rule for every record. In JSON, `use` is `all_must_pass`, `any_is_enough`,
+`not_used`, `inactive`, or `unclear` when the rows do not settle it. When an operation has no active rule on the field itself, the output says so
 and names the rule used instead, so a create rule that differs from the write rule
 is in plain sight.
 
