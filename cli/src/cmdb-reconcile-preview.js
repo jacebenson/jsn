@@ -66,18 +66,22 @@ async function readRules(sdk, classes) {
 }
 
 // ServiceNow's precedence: rules that name the attribute beat rules for the whole class, then the nearest class wins. A filter
-// is not evaluated, so where every rule at one level has a filter, the next level is listed too.
+// is not evaluated, so where every rule at one level has a filter, the next level is listed too. Only sources ranked at the level
+// that applies may write the field; the engine holds back every other source, recorded source or not. So a value with no recorded
+// source is open to a lower-priority source only where that level ranks two or more: `ranked` is true, false, or null when a filter decides.
 function rulesFor(field, chain, rules) {
-  const found = [];
-  if (!canHaveRule(field)) return found;
+  const found = [], several = level => new Set(level.map(rule => rule.source)).size > 1;
+  let ranked = false;
+  if (!canHaveRule(field)) return { found, ranked };
   for (const matches of [rule => rule.attributes.includes(field), rule => !rule.attributes.length]) {
     for (const table of chain) {
       const level = rules.filter(rule => rule.class === table && matches(rule)).sort((x, y) => Number(x.priority) - Number(y.priority));
+      if (several(level)) ranked = !found.length && several(level.filter(rule => !rule.condition)) ? true : null;
       found.push(...level.map(({ attributes: _attributes, ...rule }) => rule));
-      if (level.some(rule => !rule.condition)) return found;
+      if (level.some(rule => !rule.condition)) return { found, ranked };
     }
   }
-  return found;
+  return { found, ranked };
 }
 
 /**
@@ -132,11 +136,12 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
       const wasSent = Object.hasOwn(target.sent, field);
       const current = readable ? raw(target.row[field]) : null;
       const sent = wasSent ? sentText(target.sent[field]) : null;
+      const { found = null, ranked = null } = chain ? rulesFor(field, chain, rules.value) : {};
       return {
         field, current, current_display: readable ? shown(target.row[field]) : null, sent,
         differs: readable && wasSent ? current !== sent : null,
         held_back: target.item.held_back ? target.item.held_back.includes(field) : null,
-        source: null, rules: chain ? rulesFor(field, chain, rules.value) : null, unprotected: null,
+        source: null, rules: found, unprotected: ranked,
       };
     }).filter(entry => entry.differs !== false || entry.held_back || entry.rules?.length);
   }
@@ -156,10 +161,8 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
         const row = sources.value.find(candidate => raw(candidate.record) === item.sys_id && raw(candidate.attribute) === entry.field && raw(candidate.discovery_source));
         entry.source = row ? { state: 'recorded', name: raw(row.discovery_source), updated_on: raw(row.updated_on) || null } : { state: 'none_found' };
       }
-      if (!entry.rules || sources.error) continue;
-      const exposed = Boolean(entry.rules.length && entry.current && !entry.held_back && entry.source.state === 'none_found');
-      // Only rules with a filter: whether one applies to this record is not known.
-      entry.unprotected = exposed && entry.rules.every(rule => rule.condition) ? null : exposed;
+      if (sources.error) entry.unprotected = null;
+      else if (entry.rules && !(entry.current && !entry.held_back && entry.source.state === 'none_found')) entry.unprotected = false;
     }
     // A field that already matches matters only when a rule covers it and has nothing to go on yet.
     item.fields = item.fields.filter(entry => entry.differs !== false || entry.held_back || entry.unprotected);
@@ -167,8 +170,8 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
     if (names.length) unprotected.push(`${item.label}: ${names.join(', ')}`);
   }
   if (unprotected.length) {
-    warnings.push(`A reconciliation rule matches these fields, but no recorded source was found for their current values, so the rule may not protect them yet: ${unprotected.slice(0, 5).join('; ')}${unprotected.length > 5 ? `; and ${unprotected.length - 5} more record(s)` : ''}. `
-      + 'ServiceNow records sources only once a rule is enabled, so another source may still overwrite these values until an authorised source writes them through IRE. Rows hidden from this user look the same as none recorded, and dynamic rules are not checked.');
+    warnings.push(`More than one source has a reconciliation rule for these fields, and no recorded source was found for their current values, so a lower-priority source can overwrite them: ${unprotected.slice(0, 5).join('; ')}${unprotected.length > 5 ? `; and ${unprotected.length - 5} more record(s)` : ''}. `
+      + 'ServiceNow records sources only once a rule is enabled, and refuses the lower-priority source only after the highest-priority one has written the value through IRE. Rows hidden from this user look the same as none recorded, and dynamic rules are not checked.');
   }
   if (compared.some(({ item }) => !item.held_back && item.fields.some(entry => entry.differs))) {
     warnings.push('ServiceNow did not report which fields a reconciliation rule would hold back, so a field shown as different may still be left unchanged. The result of --yes lists the ones it reports as held back.');

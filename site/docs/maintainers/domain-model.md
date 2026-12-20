@@ -382,12 +382,17 @@ rules themselves.
 Rules are the active static ones (`cmdb_reconciliation_definition`). A rule that names
 the field beats a rule for the whole class, then the nearest class wins. Filter
 conditions are reported, not evaluated: a filtered rule never hides the next rule in
-line, and a field covered only by filtered rules has a null `unprotected`. Dynamic rules
-are not read. ServiceNow records the source of a value (`cmdb_datasource_last_update`) only once a rule is
-enabled, which is why a matching rule over a value with no recorded source is
-`unprotected`. That table's `class` is the base table, so it is matched by record. Rows an ACL hides
-look the same as none recorded, so the state is `none_found`. An update that would change
-the record's class is not compared.
+line, and `unprotected` is null when a filter decides which sources rank. Dynamic rules
+are not read.
+
+ServiceNow records the source of a value (`cmdb_datasource_last_update`) only once a rule
+is enabled. With no recorded source, the engine still holds back every source without a
+rule at the level that applies, but accepts any source that has one, whatever its
+priority. So a value is `unprotected` only when that level ranks two or more sources; the
+gap closes once the highest-priority source writes it. The table's `class` is the base
+table, so rows are matched by record. Rows an ACL hides look the same as none recorded,
+so the state is `none_found`. An update that would change the record's class is not
+compared.
 
 ## Record metadata reader
 

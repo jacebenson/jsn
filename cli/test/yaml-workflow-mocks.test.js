@@ -451,24 +451,30 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   // Field preview: one server whose rules, recorded sources and held back fields differ per field, beside a record the reply says nothing more about.
   const WEB = '1'.repeat(32), DB = '2'.repeat(32), OLD_OWNER = '3'.repeat(32), NEW_OWNER = '4'.repeat(32);
   mock.add('cmdb_ci_server', { sys_id: WEB, sys_class_name: { value: 'cmdb_ci_linux_server', display_value: 'Linux Server' }, name: 'web1', os: 'Linux', ram: '8192', ip_address: '10.0.0.1', asset_tag: '', owned_by: { value: OLD_OWNER, display_value: 'Pat Lee' } });
-  mock.add('cmdb_ci_server', { sys_id: DB, sys_class_name: 'cmdb_ci_server', name: 'db1', os: 'Linux', ram: '4096', asset_tag: 'A2' });
+  mock.add('cmdb_ci_server', { sys_id: DB, sys_class_name: 'cmdb_ci_server', name: 'db1', os: 'Linux', ram: '4096', asset_tag: 'A2', comments: 'old' });
   const ancestry = (...names) => Object.fromEntries(names.flatMap((name, level) => [[`${'super_class.'.repeat(level)}name`, name], [`${'super_class.'.repeat(level)}super_class`, names[level + 1] ? 'f'.repeat(32) : '']]));
   mock.add('sys_db_object', ancestry('cmdb_ci_linux_server', 'cmdb_ci_server', 'cmdb_ci'));
   mock.add('sys_db_object', ancestry('cmdb_ci_server', 'cmdb_ci'));
   const rule = (digit, applies_to, discovery_source, priority, attributes, extra) => mock.add('cmdb_reconciliation_definition', { sys_id: digit.repeat(32), applies_to, discovery_source, priority, attributes, condition: '', active: 'true', ...extra });
   rule('5', 'cmdb_ci_linux_server', 'ServiceNow', '10', '');
+  rule('c', 'cmdb_ci_linux_server', 'ImportSet', '20', '');
   rule('6', 'cmdb_ci', 'Manual Entry', '20', 'os,owned_by');
   rule('7', 'cmdb_ci', 'ImportSet', '5', 'os', { condition: 'nameSTARTSWITHweb^EQ' });
   rule('8', 'cmdb_ci_linux_server', 'Inactive', '1', 'os', { active: 'false' });
   rule('a', 'cmdb_ci_server', 'Filtered', '1', 'os,asset_tag', { condition: 'nameSTARTSWITHdb^EQ' });
   rule('b', 'cmdb_ci_server', 'Discovery', '1', 'ram');
+  rule('d', 'cmdb_ci', 'Discovery', '1', 'asset_tag');
+  rule('e', 'cmdb_ci', 'ImportSet', '2', 'asset_tag');
+  rule('0', 'cmdb_ci', 'ImportSet', '30', 'owned_by');
+  rule('1', 'cmdb_ci', 'Discovery', '1', 'comments', { condition: 'nameSTARTSWITHdb^EQ' });
+  rule('2', 'cmdb_ci', 'ImportSet', '2', 'comments');
   rule('9', 'cmdb_ci_win_server', 'Elsewhere', '1', 'os');
   // The class column holds the base table, as on an instance.
   mock.add('cmdb_datasource_last_update', { record: WEB, class: 'cmdb_ci', attribute: 'os', discovery_source: 'ImportSet', updated_on: '2026-12-01 02:03:04' });
   mock.add('cmdb_datasource_last_update', { record: WEB, class: 'cmdb_ci', attribute: 'name', discovery_source: 'ServiceNow', updated_on: '2026-12-01 02:03:04' });
   const fieldPayload = { items: [
     { className: 'cmdb_ci_server', values: { name: 'web1', os: 'Windows', ram: 16384, ip_address: '10.0.0.1', asset_tag: 'A1', owned_by: NEW_OWNER, u_gone: 'x' } },
-    { className: 'cmdb_ci_server', values: { name: 'db1', os: 'AIX', ram: null, asset_tag: 'A3' } },
+    { className: 'cmdb_ci_server', values: { name: 'db1', os: 'AIX', ram: null, asset_tag: 'A3', comments: 'new' } },
     { className: 'cmdb_ci_server', values: { name: 'new1', os: 'Linux' } },
     { className: 'cmdb_ci_server', values: { os: 'Linux' } },
   ] };
@@ -492,15 +498,17 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
     source: { state: 'recorded', name: 'ImportSet', updated_on: '2026-12-01 02:03:04' }, unprotected: false,
     rules: [{ sys_id: 'a'.repeat(32), class: 'cmdb_ci_server', source: 'Filtered', priority: '1', condition: 'nameSTARTSWITHdb^EQ' }, { sys_id: '7'.repeat(32), class: 'cmdb_ci', source: 'ImportSet', priority: '5', condition: 'nameSTARTSWITHweb^EQ' }, { sys_id: '6'.repeat(32), class: 'cmdb_ci', source: 'Manual Entry', priority: '20', condition: null }] });
   assert.deepEqual([field(web, 'owned_by').current_display, field(web, 'owned_by').differs, field(web, 'owned_by').source, field(web, 'owned_by').unprotected], ['Pat Lee', true, { state: 'none_found' }, false], 'a field the engine held back is protected');
-  assert.deepEqual([field(web, 'ip_address').differs, field(web, 'ip_address').unprotected, field(web, 'ip_address').rules[0].source], [false, true, 'ServiceNow'], 'a value that already matches is still unprotected');
+  assert.deepEqual([field(web, 'ip_address').differs, field(web, 'ip_address').unprotected, field(web, 'ip_address').rules[0].source], [false, true, 'ServiceNow'], 'a value that already matches can still be overwritten by the second source');
+  assert.deepEqual([field(web, 'ram').rules.map(entry => entry.source), field(web, 'ram').source, field(web, 'ram').unprotected, field(db, 'ram').unprotected], [['Discovery'], { state: 'none_found' }, false, false], 'one source with a rule shuts out the rest, even those with a broader rule');
   assert.equal(field(web, 'asset_tag').unprotected, false, 'an empty value has nothing to protect');
   assert.deepEqual([field(web, 'u_gone').current, field(web, 'u_gone').differs], [null, null], 'a field missing from the reply is unreadable, not changed');
-  assert.deepEqual([db.held_back, db.fields.map(entry => entry.field), field(db, 'os').held_back], [null, ['os', 'ram', 'asset_tag'], null]);
-  // A filter is not evaluated: it never hides the rule behind it, and on its own it proves nothing either way.
-  assert.deepEqual([field(db, 'os').rules.map(entry => entry.source), field(db, 'os').unprotected], [['Filtered', 'ImportSet', 'Manual Entry'], true]);
-  assert.deepEqual([field(db, 'asset_tag').rules.map(entry => entry.source), field(db, 'asset_tag').unprotected], [['Filtered'], null]);
+  assert.deepEqual([db.held_back, db.fields.map(entry => entry.field), field(db, 'os').held_back], [null, ['os', 'ram', 'asset_tag', 'comments'], null]);
+  // A filter is not evaluated: it never hides the rule behind it, and it leaves open which sources rank.
+  assert.deepEqual([field(db, 'os').rules.map(entry => entry.source), field(db, 'os').unprotected], [['Filtered', 'ImportSet', 'Manual Entry'], null]);
+  assert.deepEqual([field(db, 'asset_tag').rules.map(entry => entry.source), field(db, 'asset_tag').unprotected], [['Filtered', 'Discovery', 'ImportSet'], null]);
+  assert.equal(field(db, 'comments').unprotected, null);
   assert.deepEqual([added.fields, added.fields_not_compared, broken.fields, broken.fields_not_compared], [null, 'new record', null, 'the engine reported an error']);
-  assert.match(fields.envelope.data.warnings.join('\n'), /no recorded source was found[^\n]*"web1": ram, ip_address;[^\n]*"db1": os, ram\./);
+  assert.match(fields.envelope.data.warnings.join('\n'), /More than one source has a reconciliation rule[^\n]*no recorded source was found[^\n]*lower-priority source can overwrite them: cmdb_ci_server "web1": ip_address\. /);
   assert.match(fields.envelope.data.warnings.join('\n'), /did not report which fields a reconciliation rule would hold back.*--yes lists the ones/);
   const previewReads = mock.requests.slice(before).filter(req => req.pathname.startsWith('/api/now/table/') && /cmdb|sys_db_object/.test(req.pathname));
   assert.deepEqual(previewReads.map(req => req.pathname.split('/').pop()), ['cmdb_ci_server', 'sys_db_object', 'cmdb_reconciliation_definition', 'cmdb_datasource_last_update']);
@@ -510,7 +518,7 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   reply = reply.slice(0, 2);
   const human = (await mock.run(['cmdb', 'reconcile', fieldPath, '--styled'])).stdout;
   assert.match(human, /os: Linux → Windows \| held back by a reconciliation rule \| source: ImportSet at 2026-12-01 02:03:04 UTC \| rules: Filtered \(priority 1, filter not checked\), ImportSet \(priority 5, filter not checked\), Manual Entry \(priority 20\)/);
-  assert.match(human, /ip_address: 10\.0\.0\.1 \(already matches\) \| source: none recorded \| rules: ServiceNow \(priority 10\)/);
+  assert.match(human, /ip_address: 10\.0\.0\.1 \(already matches\) \| source: none recorded \| rules: ServiceNow \(priority 10\), ImportSet \(priority 20\)/);
 
   assert.match(human, /ram: 4096 → \(empty\) \(by default a rule's source cannot clear a value\)/);
 

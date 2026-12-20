@@ -668,7 +668,7 @@ export function cmdbCmd(wrap) {
               'jsn cmdb reconcile payload.json\n'
               + 'jsn cmdb reconcile payload.json --source ServiceNow\n'
               + 'jsn cmdb reconcile payload.json --source ServiceNow --yes\n'
-              + 'Without --yes, sends POST /api/now/identifyreconcile/query (nothing written), then reads each matched CI and lists the sent fields that differ, their recorded source (cmdb_datasource_last_update) and the static reconciliation rules that cover them. It warns when a rule matches a value with no recorded source.\n'
+              + 'Without --yes, sends POST /api/now/identifyreconcile/query (nothing written), then reads each matched CI and lists the sent fields that differ, their recorded source (cmdb_datasource_last_update) and the static reconciliation rules that cover them. It warns when two or more sources have a rule for a value with no recorded source, because the lower-priority one can overwrite it.\n'
               + 'With --yes, sends POST /api/now/identifyreconcile and reports written sys_ids and any fields a reconciliation rule held back. Any item or relation error exits non-zero.',
             ),
           handler: wrap(async (argv, app) => {
