@@ -141,7 +141,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     const record = await createRecord(app.sdk, { table, data: recordData });
     invalidateAfterMutation(app, table);
     const sysId = getStringField(record, 'sys_id');
-    reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', writeMode: 'table', table, sysId, app });
+    reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record, { created: true }), { action: 'create', writeMode: 'table', table, sysId, app });
     app.ok(record, {
       summary: `Created ${singular}`,
       breadcrumbs: [
@@ -341,7 +341,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             if (opts.update) return opts.update(argv, app, recordData, record);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
-            reportNotPersisted(await verifyWriteBack(app, table, sysID, recordData, updated), { action: 'update', writeMode: 'table', table, sysId: sysID, app });
+            reportNotPersisted(await verifyWriteBack(app, table, sysID, recordData, updated, { before: record }), { action: 'update', writeMode: 'table', table, sysId: sysID, app });
             app.ok(updated, { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated, recordData) });
           }),
         })
