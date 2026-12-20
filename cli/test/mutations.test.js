@@ -77,20 +77,10 @@ describe('mutations.js', () => {
   });
 
   // New commands from #97, #100, #102
-  it('should detect tickets create as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'create'] }), true);
-  });
-
-  it('should detect tickets update as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'update'] }), true);
-  });
-
-  it('should detect tickets delete as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'delete'] }), true);
-  });
-
-  it('should not detect tickets list as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'list'] }), false);
+  it('should detect tickets create, update and delete as mutations, and not list', () => {
+    for (const [verb, mutates] of [['create', true], ['update', true], ['delete', true], ['list', false]]) {
+      assert.strictEqual(isMutationCommand({ _: ['tickets', verb] }), mutates, verb);
+    }
   });
 
   it('should detect users create as mutation', () => {

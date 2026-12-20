@@ -525,6 +525,14 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "cleanup": {
+    definition: {
+      command: "cleanup [subcommand]",
+      describe: "Table cleaner rules (sys_auto_flush, data retention): what each deletes and when, preview and update",
+    },
+    capabilities: { queryTable: "sys_auto_flush", mutationSubcommands: ["update"], mutationReadOnlyFlags: { update: ["dry-run"] } },
+    module: "./commands/cleanup.js", exportName: "cleanupCmd",
+  },
   "slas": {
     definition: {
       command: "slas [subcommand]",
