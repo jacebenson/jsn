@@ -177,6 +177,9 @@ it('a write naming another in-progress scope and update set selects them, writes
   assert.equal(again.exit, 0, again.stdout + again.stderr);
   assert.deepEqual(mock.writes().slice(3).map(req => `${req.method} ${req.pathname}`), ['POST /api/now/table/sys_script']);
   assert.deepEqual(again.envelope.context.mutation.diagnostics, []);
+  const inDefault = await write(['--expect-scope', appId, '--expect-update-set', 'Default']);
+  assert.equal(inDefault.exit, 0, inDefault.stdout + inDefault.stderr);
+  assert.equal(inDefault.envelope.context.mutation.update_set.sys_id, appDefault);
 
   // --yes and --force confirm alike, and the first refusal carries the intent and the confirmation together.
   const rows = ['5', '4'].map(digit => ({ sys_id: digit.repeat(32), name: 'fixture', sys_scope: 'global' }));
@@ -221,7 +224,4 @@ it('a write naming another in-progress scope and update set selects them, writes
   const preview = await guarded.run([...many, ...named('Default'), '--force']);
   assert.equal(preview.envelope.data?.dry_run, true, preview.stdout + preview.stderr);
   assert.deepEqual(changed(guarded), []);
-  const inDefault = await write(['--expect-scope', appId, '--expect-update-set', 'Default']);
-  assert.equal(inDefault.exit, 0, inDefault.stdout + inDefault.stderr);
-  assert.equal(inDefault.envelope.context.mutation.update_set.sys_id, appDefault);
 });

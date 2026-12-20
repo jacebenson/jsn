@@ -1090,7 +1090,7 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   assert.equal(sources.exit, 0, sources.stdout + sources.stderr);
   assert.equal(sources.envelope.data.table, 'sys_update_set_source');
 
-  const created = await mock.run(['updatesets', 'create', '--name', RUN, '--description', `Acceptance promotion fixture ${RUN}`, '--scope', 'global']);
+  const created = await mock.run(['updatesets', 'create', '--name', RUN, '--description', `Acceptance promotion fixture ${RUN}`, '--scope', 'global'], { profile: 'confirming' });
   assert.equal(created.exit, 0, created.stdout + created.stderr);
   const setId = created.envelope.data.sys_id;
   assert.equal(created.envelope.data.name, RUN);
