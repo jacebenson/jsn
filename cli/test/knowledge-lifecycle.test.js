@@ -49,8 +49,10 @@ async function world(t) {
 
 test('knowledge create previews a draft, inserts it only with --yes, reads it back, and refuses bad input before any request', async t => {
   const { s, mock, run, rows } = await world(t);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-kb-create-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-kb-create-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const dir = path.join(scratch, 'with spaces');
+  fs.mkdirSync(dir);
   const body = path.join(dir, 'body.html'), empty = path.join(dir, 'empty.html');
   fs.writeFileSync(body, '<p>Reset it.</p>');
   fs.writeFileSync(empty, '  \n');
@@ -58,7 +60,7 @@ test('knowledge create previews a draft, inserts it only with --yes, reads it ba
   const preview = await run('create', '--kb', 'IT', '--category', 'IT / Email', '--title', 'Reset mail', '--text-file', body);
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
   assert.deepEqual([preview.data.dry_run, preview.data.category.sys_id, preview.data.write], [true, EMAIL, { kb_knowledge_base: KB, short_description: 'Reset mail', kb_category: EMAIL, text: '<p>Reset it.</p>' }]);
-  assert.match(preview.data.rerun, new RegExp(`knowledge create --kb ${KB} --title 'Reset mail' --category ${EMAIL} --text-file .*body\\.html --yes`));
+  assert.equal(preview.data.rerun, `jsn knowledge create --kb ${KB} --title 'Reset mail' --category ${EMAIL} --text-file '${body}' --yes --profile fixture`);
   assert.match(formatCreate(preview.data), /would create a draft article "Reset mail" in IT \/ IT \/ Email with 16 characters of HTML[\s\S]*Valid to \(2100-01-01, as the base's Article validity is blank\)/);
   assert.equal(rows().length, 0);
 
