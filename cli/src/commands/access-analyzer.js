@@ -67,7 +67,7 @@ export function accessAnalyzerCmd(wrap) {
             .option('user', userOption('user_name or sys_id to evaluate'))
             .option('table', tableOption('Table of the record, such as incident'))
             .option('record', recordOption('The record\'s 32-character sys_id'))
-            .option('operations', { type: 'string', default: 'read,write,delete', describe: 'Comma-separated: create, read, write, delete' })
+            .option('operations', { type: 'string', default: 'read,write,delete', describe: 'Comma-separated: read, write, delete' })
             .option('field', { type: 'string', describe: 'Field of the record to evaluate, such as state' })
             .option('save', { type: 'boolean', default: false, describe: 'Persist the analysis through the provider (a mutation; asks for confirmation)' }),
           handler: wrap(async (argv, app) => {

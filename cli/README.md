@@ -461,13 +461,16 @@ skipped or left undefined is shown as undecided, never as allowed. When ACLs all
 read but the read as the user returns nothing, it says a listed rule is the
 likely cause. It needs a basic or OAuth profile that can run background scripts
 and impersonate, and each run leaves an impersonation entry in the instance's logs.
-Without `--record` the answer is for the table, as for a create: the analyzer then
-checks roles and security attributes but not ACL conditions or scripts, the output
-says so, and no record is read as the user. `--with-role <role>` also evaluates that
-role on its own and prints it beside the user's answer. The analyzer does not
-evaluate a user with a role added, so the two are reported apart; when it cannot
-evaluate the role the output says what the role allows is not known, and
-the command exits 1.
+Without `--record` the answer is for the table, as for a create, and `--operations`
+defaults to `create,read,write,delete`; with `--record` it defaults to
+`read,write,delete`. For a table the analyzer checks roles and security attributes
+but not ACL conditions or scripts, the output says so, and no record is read as the
+user. An admin's table-level answer with an empty ACL log is reported as not known,
+and the command exits 1; give `--record` for an answer that evaluates the ACLs.
+`--with-role <role>` also evaluates that role on its own and prints it beside the
+user's answer. The analyzer does not evaluate a user with a role added, so the two
+are reported apart; when it cannot evaluate the role the output says what the role
+allows is not known, and the command exits 1.
 Raw reference values and display labels are retained in JSON; joins use raw IDs.
 Passed, Blocked, Skipped and Undefined remain distinct. A record-availability
 failure with Business Rule evidence is not automatically an ACL failure.

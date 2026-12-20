@@ -34,7 +34,7 @@ export function parseCheckOptions({ user, table, record, operations, withRole },
   const ops = [...new Set(String(operations ?? (whole ? 'create,read,write,delete' : 'read,write,delete')).split(',').map(op => op.trim().toLowerCase()))];
   if (ops.some(op => !OPERATIONS.includes(op))) throw errUsage('--operations takes create, read, write and delete, separated by commas.');
   const role = withRole === undefined ? '' : String(withRole).trim();
-  if (withRole !== undefined && (!isName(role) || role.includes(','))) throw errUsage('--with-role must be one role name or sys_id.');
+  if (withRole !== undefined && (!isName(role) || /[\\^=<>~!*,]/.test(role))) throw errUsage('--with-role must be one role name or sys_id.');
   return { user: name, table, record: whole ? '' : record.toLowerCase(), operations: ops, role };
 }
 

@@ -115,7 +115,7 @@ test('ACLs that allow a read the user cannot make point at the before-query rule
 
 test('every invalid input rejects before any request', async () => {
   const f = fixture();
-  for (const bad of [{ user: '' }, { user: '-x' }, { user: 'a^NQb' }, { user: 'a\nb' }, { table: 'Incident' }, { table: "incident'" }, { table: '' }, { record: 'bad' }, { record: `${id(9).slice(1)}'` }, { record: '' }, { operations: 'execute' }, { operations: 'read,' }, { withRole: '' }, { withRole: 'itil^ORsys_idISNOTEMPTY' }, { withRole: 'itil,admin' }]) {
+  for (const bad of [{ user: '' }, { user: '-x' }, { user: 'a^NQb' }, { user: 'a\nb' }, { table: 'Incident' }, { table: "incident'" }, { table: '' }, { record: 'bad' }, { record: `${id(9).slice(1)}'` }, { record: '' }, { operations: 'execute' }, { operations: 'read,' }, { withRole: '' }, { withRole: 'itil^ORsys_idISNOTEMPTY' }, { withRole: 'itil,admin' }, { withRole: 'a=b' }, { withRole: 'a<b>c~d!e' }, { withRole: 'a\\b' }, { withRole: 'a*' }]) {
     await assert.rejects(checkAccess(f.sdk, input(bad), f), { code: 'usage_error' }, JSON.stringify(bad));
   }
   assert.equal(f.calls.length + f.reads.length, 0);
@@ -298,6 +298,9 @@ test('real CLI checks on a read-only profile through the impersonated session, a
     assert.equal(unanswered.code, 1, 'a role the analyzer did not answer for exits 1');
     assert.equal(JSON.parse(unanswered.stdout).data.with_role.evaluated, false);
     const before = calls.length;
+    const badRole = await run([...check, '--with-role', 'a=b', '--json']).catch(error => error);
+    assert.equal(badRole.code, 2);
+    assert.equal(JSON.parse(badRole.stdout).code, 'usage_error');
     for (const args of [['--record', 'bad'], ['--table', 'Incident'], ['--record', ''], ['--operations', 'execute'], ['--with-role', ''], ['--impersonate', 'abel.tuter']]) {
       await assert.rejects(run([...check, ...args, '--json']), undefined, args.join(' '));
     }
