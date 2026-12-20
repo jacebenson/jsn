@@ -366,6 +366,37 @@ identity fields. Every OR branch keeps the exact class restriction. Stable
 name/sys_id ordering and one-row lookahead provide bounded pagination without
 claiming an unreadable count is zero. Failed strict reads remain errors.
 
+## CI reconciliation preview
+
+`cmdb reconcile` without `--yes` posts to the engine's query endpoint, then compares
+the first 50 matched records field by field with bounded reads. A failed read is
+reported as unknown, never as "no rule" or "no recorded source", and does not fail
+the preview. A column ServiceNow omits because the user cannot read it is treated as
+unknown too, never as an empty value, so a rule without its columns is not read as
+whole-class or unfiltered and a source row without `discovery_source` is not "none
+recorded". Values are compared as stored text.
+
+`held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
+for the IdentificationEngine script API but not for REST. On the Brazil release the
+write reply carries it and the query reply omits it, so previews there show null and
+the `--yes` result lists the fields. Nothing is inferred about blocked fields from the
+rules themselves.
+
+Rules are the active static ones (`cmdb_reconciliation_definition`). A rule that names
+the field beats a rule for the whole class, then the nearest class wins. Filter
+conditions are reported, not evaluated: a filtered rule never hides the next rule in
+line, and `unprotected` is null when a filter decides which sources rank. Dynamic rules
+are not read.
+
+ServiceNow records the source of a value (`cmdb_datasource_last_update`) only once a rule
+is enabled. With no recorded source, the engine still holds back every source without a
+rule at the level that applies, but accepts any source that has one, whatever its
+priority. So a value is `unprotected` only when that level ranks two or more sources; the
+gap closes once the highest-priority source writes it. The table's `class` is the base
+table, so rows are matched by record. Rows an ACL hides look the same as none recorded,
+so the state is `none_found`. An update that would change the record's class is not
+compared.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,
