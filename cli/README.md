@@ -601,8 +601,8 @@ creates no message. It classes the message as forward, reply or new, names the
 record a reply would match and whether that came from the watermark, the number
 in the subject or `--in-reply-to`, then walks the active flows with an inbound
 email trigger and the inbound actions. A condition script is not run. Where the
-answer rests on one, on a field the sample does not set, on upper or lower case,
-or on a table you cannot read, the result is `may_run` with the reason.
+answer rests on one, on a field the sample does not set or on a table you cannot
+read, the result is `may_run` with the reason.
 
 ## Outbound email notifications
 

@@ -84,7 +84,7 @@ export function withEmailExtras(command, wrap) {
         .option('in-reply-to', { type: 'string', describe: 'Message-ID from the In-Reply-To header, when there is one' })
         .epilogue([
           'Read-only: no message is created or sent. It follows ServiceNow\'s documented order: forward, reply or new; then active flows with an inbound email trigger; then inbound actions from the lowest order up.',
-          'A condition script is never run. Anything that rests on one, on a field the sample does not set, or on upper or lower case is reported as "may take it" with the reason.',
+          'A condition script is never run. Anything that rests on one or on a field the sample does not set is reported as "may take it" with the reason.',
           'Example: jsn email test --from ana@example.com --to support@example.com --subject "Re: INC0010001 Printer jams" --body "Still jams"',
         ].join('\n')),
       handler: wrap(async (argv, app) => {
