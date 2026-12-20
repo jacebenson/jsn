@@ -208,7 +208,7 @@ async function listConsumerRows(sdk, table, query, fields, limit = CONSUMER_LIMI
 
 /**
  * Is the record this event is about still there? An empty read is not proof of a delete (an ACL
- * answers the same way), so "deleted" needs a Deleted Records row naming this table and sys_id.
+ * answers the same way), so "deleted" needs a Deleted Records row naming this sys_id.
  */
 export async function readEventRecord(sdk, event) {
   const table = event.table;
@@ -221,24 +221,28 @@ export async function readEventRecord(sdk, event) {
   } catch (error) {
     return { status: 'unchecked', reason: `${table} could not be read: ${error.message.replace(/\.$/, '')}` };
   }
-  // Best effort: only admins read Deleted Records by default, and not every table audits deletes.
+  // Best effort: only admins read Deleted Records by default, and not every table audits deletes. A record is
+  // filed under its own table (incident), which an event that names the parent (task) does not say, so the sys_id alone is the second try.
   let entry;
   try {
-    [entry] = await sdk.listStrict('sys_audit_delete', {
-      sysparm_query: `tablename=${table}^documentkey=${id}^ORDERBYDESCsys_created_on`,
-      sysparm_fields: 'sys_id,tablename,documentkey,sys_created_on,sys_created_by', sysparm_limit: '1', sysparm_display_value: 'all',
-    });
+    for (const query of [`tablename=${table}^documentkey=${id}`, `documentkey=${id}`]) {
+      [entry] = await sdk.listStrict('sys_audit_delete', {
+        sysparm_query: `${query}^ORDERBYDESCsys_created_on`,
+        sysparm_fields: 'sys_id,tablename,documentkey,sys_created_on,sys_created_by', sysparm_limit: '1', sysparm_display_value: 'all',
+      });
+      if (entry) break;
+    }
   } catch (error) {
     return { status: 'not_found', reason: `Deleted Records could not be read: ${error.message.replace(/\.$/, '')}` };
   }
-  if (!entry || raw(entry.documentkey).toLowerCase() !== id || raw(entry.tablename) !== table) return { status: 'not_found', reason: `Deleted Records shows you no row for it under ${table}; it files a record under its own table (incident, not task)` };
-  return { status: 'deleted', deleted_on: display(entry.sys_created_on), deleted_by: raw(entry.sys_created_by) };
+  if (!entry || raw(entry.documentkey).toLowerCase() !== id) return { status: 'not_found', reason: 'Deleted Records shows you no row for it' };
+  return { status: 'deleted', deleted_on: display(entry.sys_created_on), deleted_by: raw(entry.sys_created_by), deleted_from: raw(entry.tablename) };
 }
 
 function eventRecordNote(event, record) {
   const what = `${event.table} ${event.record}`;
   const note = {
-    deleted: `The record this event is about no longer exists: ${what} was deleted ${record.deleted_on} by ${record.deleted_by || 'an unrecorded user'}.`,
+    deleted: `The record this event is about no longer exists: Deleted Records shows ${what} was deleted ${record.deleted_on} by ${record.deleted_by || 'an unrecorded user'}${record.deleted_from && record.deleted_from !== event.table ? ` (filed there under ${record.deleted_from})` : ''}.`,
     not_found: `The record this event is about was not found: you can read no ${what}. It was deleted, or it is hidden from you. ${record.reason}.`,
     unchecked: `jsn could not check whether the record this event is about still exists: ${record.reason}.`,
   }[record.status];

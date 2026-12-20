@@ -35,14 +35,20 @@ test('events show says when the record an event is about is gone, and never call
   const deleted = await run(['show', EVENT], { sysevent: [eventRow()], sys_audit_delete: [deletedRow] });
   assert.deepEqual(deleted.calls.filter(call => [TABLE, 'sys_audit_delete'].includes(call.table)),
     [{ table: TABLE, query: `sys_id=${RECORD}` }, { table: 'sys_audit_delete', query: `tablename=${TABLE}^documentkey=${RECORD}^ORDERBYDESCsys_created_on` }]);
-  assert.deepEqual(deleted.data.record_status, { status: 'deleted', deleted_on: '2026-12-01 12:00:00', deleted_by: 'abel.tuter' });
+  assert.deepEqual(deleted.data.record_status, { status: 'deleted', deleted_on: '2026-12-01 12:00:00', deleted_by: 'abel.tuter', deleted_from: TABLE });
   assert.match(deleted.human, new RegExp(`record: +${TABLE} / ${RECORD} \\(no longer exists\\)`));
   assert.match(deleted.human, /The record this event is about no longer exists: .* was deleted 2026-12-01 12:00:00 by abel\.tuter\. The platform does not record whether that is why the event ended in error\./);
   assert.match(deleted.summary, /; its record no longer exists$/);
 
+  // An event on a parent table: the exact lookup finds nothing, then the sys_id alone finds the record under its own table.
+  const child = await run(['show', EVENT], { sysevent: [eventRow()], sys_audit_delete: query => (query.startsWith('tablename=') ? [] : [{ ...deletedRow, tablename: display('x_acme_child') }]) });
+  assert.equal(child.calls.at(-1).query, `documentkey=${RECORD}^ORDERBYDESCsys_created_on`);
+  assert.equal(child.data.record_status.deleted_from, 'x_acme_child');
+  assert.match(child.human, /was deleted 2026-12-01 12:00:00 by abel\.tuter \(filed there under x_acme_child\)\./);
+
   const cases = [
     [{ [TABLE]: [{ sys_id: RECORD }] }, 'found', null],
-    [{}, 'not_found', /was not found: .* It was deleted, or it is hidden from you\. Deleted Records shows you no row for it under x_acme_order; .*\(incident, not task\)\./],
+    [{}, 'not_found', /was not found: .* It was deleted, or it is hidden from you\. Deleted Records shows you no row for it\./],
     [{ sys_audit_delete: new Error('Access forbidden (HTTP 403).') }, 'not_found', /was not found: .* Deleted Records could not be read: Access forbidden \(HTTP 403\)\.(?!\.)/],
     [{ sys_audit_delete: [{ ...deletedRow, documentkey: display(id(8)) }] }, 'not_found', /was not found/],
     [{ [TABLE]: new Error('Access forbidden (HTTP 403).') }, 'unchecked', /could not check .*HTTP 403\)\.(?!\.)/],
