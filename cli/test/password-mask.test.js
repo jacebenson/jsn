@@ -38,6 +38,7 @@ async function withInstance(fn, { dictionary = true, tables = dictionary, keeps 
       requests.push({ method: req.method, table, mode, body });
       const send = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json', 'X-Total-Count': String(value.result?.length ?? 0) }); res.end(JSON.stringify(value)); };
       if ((table === 'sys_dictionary' && !dictionary) || (table === 'sys_db_object' && !tables)) return send(403, { error: { message: 'denied' } });
+      if (table === 'sys_dictionary' && dictionary === 'empty') return send(200, { result: [] });
       const named = TABLES.find(name => new RegExp(`name(?:=|IN)${name}\\b`).test(query)) || TABLE;
       if (table === 'sys_db_object') return send(200, { result: [{ sys_id: 'd'.repeat(32), name: named, super_class: '' }] });
       if (table === 'sys_dictionary') return send(200, { result: Object.entries(TYPES).map(([element, type], i) => ({ sys_id: String(i).repeat(32), name: named, element, internal_type: type, reference: type === 'reference' ? 'sys_user' : '' })) });
@@ -155,13 +156,13 @@ test('no write prints a password it sent or got back, and printed mask text is r
     assert.equal(batch.code, 0, batch.stdout);
     assert.equal(requests.slice(before).filter(call => call.table === TABLE && call.method === 'GET').length, 2, 'a kept password is checked by the one batch read');
   });
-  // The dictionary cannot be read: the written record shows which values the platform masks.
-  await withInstance(async ({ run }) => {
+  // The dictionary cannot be read, or answers with no rows: the written record shows which values the platform masks.
+  for (const dictionary of [false, 'empty']) await withInstance(async ({ run }) => {
     for (const args of [['update', '--sys-id', ID], ['create']]) {
       const { code, data } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...set, '--json');
       assert.deepEqual([code, data.pass_phrase_text, data.door_code, data.name, data.stars], [0, '[hidden: password field]', '[hidden: password field]', 'Gate', '*****'], args[0]);
     }
-  }, { dictionary: false, tables: true });
+  }, { dictionary, tables: true });
   await withInstance(async ({ run }) => {
     const dropped = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set, '--json');
     assert.match(dropped.stderr, /field "pass_phrase_text" was not persisted/);
