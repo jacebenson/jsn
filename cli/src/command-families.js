@@ -883,6 +883,17 @@ const deferredFamilies = {
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },
+  "aiux": {
+    definition: {
+      command: "aiux [subcommand]",
+      describe: "Deploy built AIUX frontend artifacts (Vite output) to UI Pages or Service Portal widgets",
+    },
+    capabilities: {
+      mutationSubcommands: ["deploy"],
+      mutationReadOnlyFlags: { deploy: ["dry-run"] },
+    },
+    module: "./commands/aiux.js", exportName: "aiuxCmd",
+  },
   "workspaces": {
     definition: {
       command: "workspaces [subcommand]",
