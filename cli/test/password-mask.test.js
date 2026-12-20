@@ -109,7 +109,7 @@ async function withCli(fn) {
   }
 }
 
-test('no read prints a password: each display mode names the field type, other values are unchanged, and a comparison still reports a difference', async () => {
+test('no read or write prints a password: each display mode names the field type, a comparison still reports a difference, and printed mask text is refused before any write', async () => {
   const show = ['records', 'show', '--table', TABLE, '--sys-id', ID];
   {
     const { run, requests } = instance();
@@ -163,63 +163,64 @@ test('no read prints a password: each display mode names the field type, other v
   await yargs(['diff', 'record', '--table', TABLE, '--sys-id', ID, '--profile-a', 'a', '--profile-b', 'b']).command(diffCmd(fn => argv => fn(argv, app))).fail((message, error) => { throw error || new Error(message); }).parse();
   assert.deepEqual([data.status, data.differences], ['different', [{ field: 'pass_phrase_text', status: 'changed', a: { value: TWO_WAY, display_value: TWO_WAY }, b: { value: TWO_WAY, display_value: TWO_WAY } }]]);
   assert.doesNotMatch(JSON.stringify(data) + data._formatted, SECRETS);
-});
 
-test('no write prints a password it sent or got back, and printed mask text is refused before any write', async () => {
-  const set = ['-f', `pass_phrase_text=${TYPED}`];
-  const writes = requests => requests.filter(call => call.table === TABLE && call.method !== 'GET');
+  // Writes: nothing sent or got back is printed.
   {
-    const { run, requests, rows } = instance();
-    const many = value => ['records', 'update-many', '--table', TABLE, '--data', JSON.stringify([{ sys_id: ID, pass_phrase_text: value, owner: EMPTY }])];
-    const preview = await run(...many(TYPED));
-    assert.equal(preview.data.rerun, undefined);
-    assert.match(preview.data.note, /^This batch sets a password, so the command is not repeated here: run it again with --yes\.$/);
-    assert.deepEqual(preview.data.records, [{ sys_id: ID, current: { pass_phrase_text: TWO_WAY, owner: OWNER }, set: { pass_phrase_text: TWO_WAY, owner: EMPTY } }]);
-    const bulk = await run('records', 'bulk', '--table', TABLE, '--query', `sys_id=${ID}`, ...set, '-f', 'door_code=', '-f', 'name=Gate');
-    assert.deepEqual(bulk.data.set, { pass_phrase_text: TWO_WAY, door_code: '', name: 'Gate' });
-    for (const args of [['update', '--sys-id', ID], ['create']]) {
-      const refused = await run('records', args[0], '--table', TABLE, ...args.slice(1), '-f', `pass_phrase_text=${TWO_WAY}`);
-      assert.match(refused.error.message, /"pass_phrase_text" on x_acme_login holds the text jsn prints in place of a password, not a password\. Nothing was written\./);
+    const set = ['-f', `pass_phrase_text=${TYPED}`];
+    const writes = requests => requests.filter(call => call.table === TABLE && call.method !== 'GET');
+    {
+      const { run, requests, rows } = instance();
+      const many = value => ['records', 'update-many', '--table', TABLE, '--data', JSON.stringify([{ sys_id: ID, pass_phrase_text: value, owner: EMPTY }])];
+      const preview = await run(...many(TYPED));
+      assert.equal(preview.data.rerun, undefined);
+      assert.match(preview.data.note, /^This batch sets a password, so the command is not repeated here: run it again with --yes\.$/);
+      assert.deepEqual(preview.data.records, [{ sys_id: ID, current: { pass_phrase_text: TWO_WAY, owner: OWNER }, set: { pass_phrase_text: TWO_WAY, owner: EMPTY } }]);
+      const bulk = await run('records', 'bulk', '--table', TABLE, '--query', `sys_id=${ID}`, ...set, '-f', 'door_code=', '-f', 'name=Gate');
+      assert.deepEqual(bulk.data.set, { pass_phrase_text: TWO_WAY, door_code: '', name: 'Gate' });
+      for (const args of [['update', '--sys-id', ID], ['create']]) {
+        const refused = await run('records', args[0], '--table', TABLE, ...args.slice(1), '-f', `pass_phrase_text=${TWO_WAY}`);
+        assert.match(refused.error.message, /"pass_phrase_text" on x_acme_login holds the text jsn prints in place of a password, not a password\. Nothing was written\./);
+      }
+      for (const value of [ONE_WAY, { value: TWO_WAY, display_value: TWO_WAY }]) assert.equal((await run(...many(value), '--yes')).error?.code, 'usage_error');
+      assert.deepEqual(writes(requests), []);
+
+      const created = await run('records', 'create', '--table', TABLE, ...set);
+      assert.deepEqual([created.error, created.data.pass_phrase_text, created.data.door_code, created.data.owner, created.data.stars], [undefined, TWO_WAY, ONE_WAY, OWNER, '*****']);
+      const updated = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
+      assert.deepEqual([updated.error, updated.data.pass_phrase_text, updated.data.door_code], [undefined, TWO_WAY, ONE_WAY]);
+      assert.doesNotMatch(updated.stderr, /not persisted/, 'the write-back check still compares the stored value');
+      assert.deepEqual([rows[0].pass_phrase_text, writes(requests).length], [TYPED, 2]);
+
+      const before = requests.length;
+      const batch = await run(...many(TYPED), '--yes');
+      assert.equal(batch.error, undefined);
+      assert.equal(requests.slice(before).filter(call => call.table === TABLE && call.method === 'GET').length, 2, 'a kept password is checked by the one batch read');
     }
-    for (const value of [ONE_WAY, { value: TWO_WAY, display_value: TWO_WAY }]) assert.equal((await run(...many(value), '--yes')).error?.code, 'usage_error');
-    assert.deepEqual(writes(requests), []);
-
-    const created = await run('records', 'create', '--table', TABLE, ...set);
-    assert.deepEqual([created.error, created.data.pass_phrase_text, created.data.door_code, created.data.owner, created.data.stars], [undefined, TWO_WAY, ONE_WAY, OWNER, '*****']);
-    const updated = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
-    assert.deepEqual([updated.error, updated.data.pass_phrase_text, updated.data.door_code], [undefined, TWO_WAY, ONE_WAY]);
-    assert.doesNotMatch(updated.stderr, /not persisted/, 'the write-back check still compares the stored value');
-    assert.deepEqual([rows[0].pass_phrase_text, writes(requests).length], [TYPED, 2]);
-
-    const before = requests.length;
-    const batch = await run(...many(TYPED), '--yes');
-    assert.equal(batch.error, undefined);
-    assert.equal(requests.slice(before).filter(call => call.table === TABLE && call.method === 'GET').length, 2, 'a kept password is checked by the one batch read');
-  }
-  // The dictionary cannot be read: the written record shows which values the platform masks.
-  {
-    const { run } = instance({ dictionary: false, tables: true });
-    for (const args of [['update', '--sys-id', ID], ['create']]) {
-      const { error, data } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...set);
-      assert.deepEqual([error, data.pass_phrase_text, data.door_code, data.name, data.stars], [undefined, '[hidden: password field]', '[hidden: password field]', 'Gate', '*****'], args[0]);
+    // The dictionary cannot be read: the written record shows which values the platform masks.
+    {
+      const { run } = instance({ dictionary: false, tables: true });
+      for (const args of [['update', '--sys-id', ID], ['create']]) {
+        const { error, data } = await run('records', args[0], '--table', TABLE, ...args.slice(1), ...set);
+        assert.deepEqual([error, data.pass_phrase_text, data.door_code, data.name, data.stars], [undefined, '[hidden: password field]', '[hidden: password field]', 'Gate', '*****'], args[0]);
+      }
     }
+    {
+      const { run } = instance({ dictionary: false, tables: true, keeps: false });
+      const dropped = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
+      assert.match(dropped.stderr, /field "pass_phrase_text" was not persisted/);
+    }
+    {
+      const { run } = instance({ keeps: false });
+      const dropped = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
+      assert.match(dropped.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: "\*{8}"\)/);
+      const unset = await run('records', 'update', '--table', TABLE, '--sys-id', EMPTY, ...set);
+      assert.match(unset.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: ""\)/);
+    }
+    await withCli(async jsn => {
+      const { code, stdout } = await jsn('records', 'create', '--table', TABLE, ...set, '--json');
+      assert.deepEqual([code, JSON.parse(stdout).data.pass_phrase_text], [0, TWO_WAY]);
+      // The hidden copy is still the short reply: what was sent and the record's identity, not every field.
+      assert.deepEqual(Object.keys(JSON.parse(stdout).data).sort(), ['name', 'pass_phrase_text', 'sys_id']);
+    });
   }
-  {
-    const { run } = instance({ dictionary: false, tables: true, keeps: false });
-    const dropped = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
-    assert.match(dropped.stderr, /field "pass_phrase_text" was not persisted/);
-  }
-  {
-    const { run } = instance({ keeps: false });
-    const dropped = await run('records', 'update', '--table', TABLE, '--sys-id', ID, ...set);
-    assert.match(dropped.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: "\*{8}"\)/);
-    const unset = await run('records', 'update', '--table', TABLE, '--sys-id', EMPTY, ...set);
-    assert.match(unset.stderr, /field "pass_phrase_text" was not persisted \(sent: "\*{8}", got: ""\)/);
-  }
-  await withCli(async jsn => {
-    const { code, stdout } = await jsn('records', 'create', '--table', TABLE, ...set, '--json');
-    assert.deepEqual([code, JSON.parse(stdout).data.pass_phrase_text], [0, TWO_WAY]);
-    // The hidden copy is still the short reply: what was sent and the record's identity, not every field.
-    assert.deepEqual(Object.keys(JSON.parse(stdout).data).sort(), ['name', 'pass_phrase_text', 'sys_id']);
-  });
 });
