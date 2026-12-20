@@ -6,7 +6,9 @@ const id = c => c.repeat(32);
 const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
 const tables = () => ({
   sp_page: [{ sys_id: id('1'), id: 'acme-taken', title: 'Taken' }], sp_container: [], sp_row: [], sp_column: [], sp_instance: [],
-  sp_widget: [{ sys_id: id('2'), id: 'acme-hello', name: 'Acme hello' }, { sys_id: id('3'), id: '', name: 'No id' }],
+  sp_widget: [{ sys_id: id('2'), id: 'acme-hello', name: 'Acme hello' }, { sys_id: id('3'), id: '', name: 'No id', data_table: 'sp_instance_link' }], sp_instance_link: [],
+  // Reaching sys_metadata is what makes the capture guard apply to sp_page.
+  sys_db_object: [{ sys_id: id('8'), name: 'sys_metadata', super_class: '' }, { sys_id: id('9'), name: 'sp_page', super_class: id('8') }],
   sys_user_role: [{ sys_id: id('4'), name: 'itil' }, { sys_id: id('5'), name: 'x_acme.agent' }],
 });
 const PAGE = ['sppages', 'create', '--id', 'acme-home', '--widget', 'acme-hello'];
@@ -29,9 +31,11 @@ test('sppages create checks first, then writes the page, container, row, column 
   await refuse([...PAGE.slice(2), '--roles', 'itil,nobody'], /No role named nobody.*Nothing was written/);
   await refuse([...PAGE.slice(2), '--roles', ' , '], /--roles/);
 
-  const dry = await run(...PAGE, '--roles', 'itil', '--dry-run');
+  // The dry run is a read: no intended context, and the selected one is left alone.
+  const dry = await mock.run([...PAGE, '--roles', 'itil', '--dry-run']);
   assert.equal(dry.exit, 0, dry.stdout + dry.stderr);
   assert.equal(dry.data.dry_run, true);
+  assert.notEqual((await mock.run(PAGE)).exit, 0, 'the write itself still needs the context');
   assert.equal(mock.writes().length, 0);
 
   const made = await run(...PAGE, '--title', 'Acme home', '--roles', 'itil, x_acme.agent');
@@ -51,12 +55,14 @@ test('sppages create checks first, then writes the page, container, row, column 
   const plain = await run('sppages', 'create', '--id', 'acme-two', '--widget', id('3'));
   assert.equal(plain.exit, 0, plain.stdout + plain.stderr);
   assert.deepEqual(mock.writes()[5].json(), { id: 'acme-two', title: 'acme-two' });
+  assert.equal(table(mock.writes()[9]), 'sp_instance_link', 'the widget names its own instance table');
 });
 
 test('sppages create names every record a failed step leaves behind, and fails when a record reads back different', async t => {
   let broken = 'sp_column', reparent = false;
   const mock = await createYamlWorkflowMock(t, { tables: tables(), route: req => {
     if (req.method !== 'POST') return undefined;
+    if (broken === 'empty') return json({ result: { id: 'acme-blank' } }, { status: 201 });
     if (table(req) === broken) return failure(403, 'ACL says no');
     if (table(req) !== 'sp_row' || !reparent) return undefined;
     const row = { ...req.json(), sys_id: id('6'), sp_container: id('7') };
@@ -75,6 +81,11 @@ test('sppages create names every record a failed step leaves behind, and fails w
   assert.equal(none.exit, 1);
   assert.match(none.stdout, /ACL says no/);
   assert.doesNotMatch(none.stdout, /partly created/);
+
+  broken = 'empty';
+  const unnamed = await mock.run(['sppages', 'create', '--id', 'acme-blank', '--widget', 'acme-hello', ...INTENT]);
+  assert.equal(unnamed.exit, 1);
+  assert.match(unnamed.stdout, /no sys_id; check jsn sppages show acme-blank/);
 
   // The instance accepts every step but keeps the row on another container.
   broken = '';

@@ -849,7 +849,8 @@ page uses the id and finds the widget and every role; the platform itself
 accepts a role that does not exist. Without `--roles` any signed-in user can
 open the page. If a step fails, the error names each record already created and
 the command that deletes them. All five are read back, and a difference exits
-nonzero. `--dry-run` checks everything and writes nothing.
+nonzero. `--dry-run` checks everything and writes nothing, so it works on a
+read-only profile and needs no capture context.
 
 ## Deploy a built AIUX frontend
 

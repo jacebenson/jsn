@@ -13,12 +13,15 @@ async function findWidget(sdk, value) {
   const v = typeof value === 'string' ? value.trim() : '';
   if (!/^[\w.-]+$/.test(v)) throw errUsage(`--widget needs one widget id or sys_id. ${NOTHING}`);
   const field = isSysId(v) ? 'sys_id' : 'id';
-  const rows = await read(sdk, WIDGET, `${field}=${v}`, ['id', 'name'], 2);
+  const rows = await read(sdk, WIDGET, `${field}=${v}`, ['id', 'name', 'data_table'], 2);
   if (!rows.length) throw errUsageHint(`No Service Portal widget has the ${field} "${v}". ${NOTHING}`, 'Find it: jsn spwidgets list --columns id,name,sys_id');
   if (rows.length > 1) throw errUsageHint(`More than one widget has the id "${v}". ${NOTHING}`, 'Pass the sys_id of the one you mean.');
   const [row] = rows;
   if (!isSysId(unwrapSysId(row)) || raw(row[field]).toLowerCase() !== v.toLowerCase()) throw errAPI(200, `Malformed ${WIDGET} response for "${v}". ${NOTHING}`);
-  return { sys_id: unwrapSysId(row), id: raw(row.id), name: raw(row.name) };
+  // A widget names the table its instances live in: a link, menu or carousel has its own, extending sp_instance.
+  const instanceTable = raw(row.data_table) || 'sp_instance';
+  if (!/^[a-z0-9_]+$/.test(instanceTable)) throw errAPI(200, `Malformed ${WIDGET} response for "${v}": data_table "${instanceTable}". ${NOTHING}`);
+  return { sys_id: unwrapSysId(row), id: raw(row.id), name: raw(row.name), instance_table: instanceTable };
 }
 
 // sp_page.roles holds role names, and the platform does not refuse one that does not exist.
@@ -27,7 +30,7 @@ async function checkRoles(sdk, value) {
   if (!names.length || names.some(name => !/^[\w.: -]+$/.test(name))) throw errUsage(`--roles needs role names separated by commas. ${NOTHING}`);
   const rows = await read(sdk, ROLE, `nameIN${names.join(',')}`, ['name'], names.length + 1);
   const missing = names.filter(name => !rows.some(row => raw(row.name) === name));
-  if (missing.length) throw errUsageHint(`No role named ${missing.join(', ')}. ${NOTHING}`, 'List roles: jsn roles list --search <text>');
+  if (missing.length) throw errUsageHint(`No role named ${missing.join(', ')}. ${NOTHING}`, 'List roles: jsn roles list --query "nameLIKE<text>" --columns name');
   return names;
 }
 
@@ -50,7 +53,7 @@ export async function createPage(sdk, { page, widget }) {
     ['sp_container', 'container', parent => ({ sp_page: parent, order: '1', width: 'container' })],
     ['sp_row', 'row', parent => ({ sp_container: parent, order: '1' })],
     ['sp_column', 'column', parent => ({ sp_row: parent, order: '1', size: '12' })],
-    ['sp_instance', 'widget instance', parent => ({ sp_column: parent, sp_widget: widget.sys_id, order: '1' })],
+    [widget.instance_table, 'widget instance', parent => ({ sp_column: parent, sp_widget: widget.sys_id, order: '1' })],
   ];
   const created = [];
   const list = () => created.map(record => `${record.table} ${record.sys_id}`).join(', ');
@@ -59,7 +62,7 @@ export async function createPage(sdk, { page, widget }) {
     const body = build(created.at(-1)?.sys_id);
     try {
       const sysId = unwrapSysId(await sdk.create(table, body));
-      if (!isSysId(sysId)) throw errAPI(200, `creating ${table} returned no sys_id`);
+      if (!isSysId(sysId)) throw errAPI(200, `creating ${table} returned no sys_id${created.length ? '' : `; check jsn sppages show ${page.id} before trying again`}`);
       created.push({ table, name, sys_id: sysId, body });
     } catch (error) {
       if (!created.length) throw error;
@@ -90,10 +93,10 @@ export function withPageCreate(command, wrap) {
       .option('roles', { type: 'string', describe: 'Role names, comma-separated; a user needs one of them to open the page' })
       .option('dry-run', { type: 'boolean', default: false, describe: 'Read and check everything; write nothing' })
       .epilogue([
-        'Creates the page, one container, one row, one full-width column and the widget instance. The id is checked unused, and the widget and every role are found, before the first write.',
+        'Creates the page, one container, one row, one full-width column and the widget instance, in the instance table the widget names. The id is checked unused, and the widget and every role are found, before the first write.',
         'If a step fails, the error names every record already created. Afterwards all five are read back; a difference exits nonzero.',
         'Without --roles any signed-in user can open the page. Any portal shows it at /<portal>?id=<id>.',
-        'Needs a writable profile and a capture context, --dry-run included.',
+        'The write needs a writable profile and a capture context; --dry-run needs neither.',
         'Example: jsn sppages create --id acme-home --title "Acme home" --widget acme-hello --roles itil',
       ].join('\n')),
     handler: wrap(async (argv, app) => {
