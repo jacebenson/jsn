@@ -36,7 +36,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 5. For Fluent source: build with `now-sdk build`, convert with `jsn app convert`, build the artifact with `jsn app build`, then promote it with `jsn updatesets import`, `preview`, and `commit`. Worked example: https://jsn.jace.pro/docs/sdk-development/
 6. AIUX frontends: build with Vite (or your own bundler) outside jsn, then deploy the built `dist/` artifact with `jsn aiux deploy ./dist --target spwidget --dry-run` (or `--target uipage`). JSN has no bundler dependency; it inlines local CSS/JS and refuses unsupported/remote/escaping assets, ambiguous targets, and unverified scope before writing.
 7. Read the change back from the instance and verify the record's intended scope and the update set that captured it. Report where it landed.
-8. Complete an update set only when the human explicitly asks; completing the current set moves the selection, back to the set that was current before `jsn updatesets create` when that one is still open; its `note` says where you are. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
+8. Complete an update set only when the human explicitly asks; completing the current set moves the selection, back to the set that was current before `jsn updatesets create` when that one is still open; its `note` says where you are. For incoming update sets: import XML, preview, resolve preview errors with the human (`updatesets resolve` records one decision they made), then commit and verify.
 
 ## Encoded queries
 

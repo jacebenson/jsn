@@ -1647,8 +1647,10 @@ when reusing a previous instance-wide target.
 are the platform's own later steps, driven through the CICD Update Set API with
 its progress tracker; retrieval never converts the set to a local set or changes
 its state. Preview problems (`sys_update_preview_problem`, keyed by
-`remote_update_set`) are decisions for a human: jsn reports them read-only, never
-accepts or skips one, and refuses to commit while any is unresolved. Preview and
+`remote_update_set`) are decisions for a human: jsn reports them read-only, records
+one only through `resolve` with a named problem, an explicit `--skip` or `--accept`
+and `--yes` or `--force`, and refuses to commit while any is unresolved. Skip leaves
+the update out of the commit; accept commits it despite the problem. Preview and
 commit verify `previewed`/`committed` by readback and report an unverified result
 as an error. Neither selects an update set or changes scope, and the proposed
 `--name`/`--local`/`--state` import modifiers are refused rather than silently
