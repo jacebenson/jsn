@@ -43,7 +43,7 @@ function parseAttributes(value) {
   return attributes;
 }
 
-function parseOrder(value) {
+export function stepOrder(value) {
   if (Number.isInteger(value) && value > 0) return value;
   // Table reads use sysparm_display_value=all, so every field is a
   // {display_value, value} envelope. Read through it before parsing.
@@ -52,6 +52,15 @@ function parseOrder(value) {
   const tail = raw.includes('➛') ? raw.split('➛').pop() : raw;
   const parsed = Number.parseInt(tail, 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+// `{{<step identity>.record}}` only means something in the flow it came from; `{{step_2.record}}` replays anywhere.
+// A step whose order another nested step shares keeps its identity.
+export function pillsByOrder(value, steps) {
+  return String(value).replace(/\{\{([^}.]+)\./g, (match, ui) => {
+    const order = steps.find(step => step.ui === ui)?.order;
+    return order && steps.filter(step => step.order === order).length === 1 ? `{{step_${order}.` : match;
+  });
 }
 
 function extractInputsMap(rawInputs) {
@@ -77,9 +86,11 @@ function extractInputsMap(rawInputs) {
   return result;
 }
 
-function resolveLogicKey(instance) {
-  const def = instance?.logicDefinition && typeof instance.logicDefinition === 'object' ? instance.logicDefinition : {};
-  const id = String(def.id ?? def.sysId ?? def.sys_id ?? instance?.logicDefinitionId ?? instance?.logic_definition ?? '').toLowerCase().trim();
+const logicDefinitionOf = instance => [instance?.logicDefinition, instance?.flowLogicDefinition].find(def => def && typeof def === 'object') || {};
+
+export function logicKeyOf(instance) {
+  const def = logicDefinitionOf(instance);
+  const id = String(def.id ?? def.sysId ?? def.sys_id ?? instance?.definitionId ?? instance?.logicDefinitionId ?? instance?.logic_definition ?? '').toLowerCase().trim();
   if (id && LOGIC_BY_ID.has(id)) return LOGIC_BY_ID.get(id);
   const type = String(def.type ?? instance?.type ?? '').toUpperCase().trim();
   if (type && LOGIC_BY_TYPE.has(type)) return LOGIC_BY_TYPE.get(type);
@@ -117,9 +128,10 @@ function mapSubflowIO(items) {
  *
  * Any unsupported trigger types or flow logic blocks are labeled explicitly in
  * `unsupported` and `warnings` rather than silently dropped. Flow variables are
- * exported as a replayable `flowVariables` list.
+ * exported as a replayable `flowVariables` list. `origins` collects the manifest
+ * entry each saved step produced.
  */
-export function exportFlowToManifest(inspection) {
+export function exportFlowToManifest(inspection, { origins = new Map() } = {}) {
   const flow = inspection?.flow && typeof inspection.flow === 'object' ? inspection.flow : {};
   const payload = inspection?.payload && typeof inspection.payload === 'object' && !Array.isArray(inspection.payload) ? inspection.payload : {};
 
@@ -138,6 +150,7 @@ export function exportFlowToManifest(inspection) {
     ...(description ? { description } : {}),
     scope,
     type: flowType,
+    ...(['user', 'system'].includes(unwrapString(payload.runAs)) ? { runAs: unwrapString(payload.runAs) } : {}),
   };
 
   // Trigger (flows only) or inputs/outputs (subflows only)
@@ -209,24 +222,27 @@ export function exportFlowToManifest(inspection) {
     : (Array.isArray(payload.subFlowInstances) ? payload.subFlowInstances : []);
 
   const uiIdToOrder = new Map();
+  const orderedSteps = [];
   for (const step of [...rawActions, ...rawLogics, ...rawSubflows]) {
     if (!step || typeof step !== 'object') continue;
-    const order = parseOrder(step.order);
+    const order = stepOrder(step.order);
     const uiId = unwrapString(step.uiUniqueIdentifier || step.ui_unique_identifier || step.id || step.sysId).trim();
-    if (order !== null && uiId) uiIdToOrder.set(uiId, order);
+    if (order !== null && uiId) { uiIdToOrder.set(uiId, order); orderedSteps.push({ ui: uiId, order }); }
   }
 
   const resolveParentOrder = (step) => {
-    const parentUiId = unwrapString(step?.parentUiId || step?.parent_ui_id).trim();
+    const parentUiId = unwrapString(step?.parentUiId || step?.parent_ui_id || step?.parent).trim();
     if (parentUiId && uiIdToOrder.has(parentUiId)) return uiIdToOrder.get(parentUiId);
     return null;
   };
+  const stepInputs = rawInputs => Object.fromEntries(Object.entries(extractInputsMap(rawInputs))
+    .map(([key, value]) => [key, typeof value === 'string' ? pillsByOrder(value, orderedSteps) : value]));
 
   // Actions
   const actions = [];
   for (const action of rawActions) {
     if (!action || typeof action !== 'object') continue;
-    const order = parseOrder(action.order);
+    const order = stepOrder(action.order);
     const actionType = unwrapString(
       action.actionType?.name || action.actionTypeName || action.name || action.actionType?.internalName || action.actionType?.sysId || action.actionTypeSysId,
     ).trim();
@@ -249,8 +265,9 @@ export function exportFlowToManifest(inspection) {
     };
     const parentOrder = resolveParentOrder(action);
     if (parentOrder !== null) entry.parentOrder = parentOrder;
-    const inputs = extractInputsMap(action.inputs);
+    const inputs = stepInputs(action.inputs);
     if (Object.keys(inputs).length > 0) entry.inputs = inputs;
+    origins.set(action, entry);
     actions.push(entry);
   }
   actions.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -260,11 +277,11 @@ export function exportFlowToManifest(inspection) {
   const logic = [];
   for (const inst of rawLogics) {
     if (!inst || typeof inst !== 'object') continue;
-    const order = parseOrder(inst.order);
-    const logicKey = resolveLogicKey(inst);
+    const order = stepOrder(inst.order);
+    const logicKey = logicKeyOf(inst);
     const parentOrder = resolveParentOrder(inst);
     if (!logicKey) {
-      const def = inst.logicDefinition && typeof inst.logicDefinition === 'object' ? inst.logicDefinition : {};
+      const def = logicDefinitionOf(inst);
       const rawName = unwrapString(def.name || inst.name || inst.label).trim();
       const rawLogicType = unwrapString(def.type || inst.type).trim();
       const rawId = unwrapString(def.id || def.sysId || inst.logicDefinitionId).trim();
@@ -292,7 +309,7 @@ export function exportFlowToManifest(inspection) {
       entry.connectedToOrder = uiIdToOrder.get(connectedTo);
     }
 
-    const inputs = extractInputsMap(inst.inputs);
+    const inputs = stepInputs(inst.inputs);
     if (['if', 'else if', 'do the following until'].includes(logicKey)) {
       const label = inputs.condition_name ?? inputs.label ?? unwrapString(inst.condition_name || inst.label).trim();
       if (label) entry.label = String(label);
@@ -300,7 +317,7 @@ export function exportFlowToManifest(inspection) {
       if (condition) entry.condition = String(condition);
     } else if (['set flow variables', 'assign subflow outputs'].includes(logicKey)) {
       const values = {};
-      for (const [k, v] of Object.entries(inputs)) {
+      for (const [k, v] of Object.entries({ ...inputs, ...stepInputs(logicKey === 'set flow variables' ? inst.flowVariables : inst.outputsToAssign) })) {
         values[k] = String(v);
       }
       if (Object.keys(values).length > 0) entry.values = values;
@@ -313,6 +330,7 @@ export function exportFlowToManifest(inspection) {
       }
       if (Object.keys(scalarInputs).length > 0) entry.inputs = scalarInputs;
     }
+    origins.set(inst, entry);
     logic.push(entry);
   }
   logic.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -322,8 +340,8 @@ export function exportFlowToManifest(inspection) {
   const subflows = [];
   for (const sf of rawSubflows) {
     if (!sf || typeof sf !== 'object') continue;
-    const order = parseOrder(sf.order);
-    const target = unwrapString(sf.subflow?.name || sf.subflowName || sf.name || sf.subflow?.sysId || sf.subflowSysId).trim();
+    const order = stepOrder(sf.order);
+    const target = unwrapString(sf.subflow?.name || sf.subFlow?.name || sf.subflowName || sf.name || sf.subflow?.sysId || sf.subflowSysId).trim();
     if (!target) {
       const reason = `Subflow call at order ${order ?? 'unknown'} has no resolvable target subflow`;
       unsupported.push({
@@ -343,9 +361,10 @@ export function exportFlowToManifest(inspection) {
     };
     const parentOrder = resolveParentOrder(sf);
     if (parentOrder !== null) entry.parentOrder = parentOrder;
-    const inputs = extractInputsMap(sf.inputs);
+    const inputs = stepInputs(sf.inputs);
     if (Object.keys(inputs).length > 0) entry.inputs = inputs;
     if (typeof sf.waitForCompletion === 'boolean') entry.waitForCompletion = sf.waitForCompletion;
+    origins.set(sf, entry);
     subflows.push(entry);
   }
   subflows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -362,7 +381,7 @@ export function exportFlowToManifest(inspection) {
       const entry = { label };
       const val = unwrapString(stage.value).trim();
       if (val) entry.value = val;
-      const order = parseOrder(stage.order);
+      const order = stepOrder(stage.order);
       if (order !== null) entry.order = order;
       if (Array.isArray(stage.componentIndexes) && stage.componentIndexes.length > 0) {
         entry.componentIndexes = stage.componentIndexes.map(n => Number(n)).filter(Number.isInteger);
@@ -405,7 +424,7 @@ export function exportFlowToManifest(inspection) {
       if (type) entry.type = type;
       const typeLabel = unwrapString(variable.type_label || attributes.uiTypeLabel).trim();
       if (typeLabel && typeLabel !== type) entry.type_label = typeLabel;
-      const order = parseOrder(variable.order);
+      const order = stepOrder(variable.order);
       if (order !== null) entry.order = order;
       if (unwrapBoolean(variable.mandatory)) entry.mandatory = true;
       if (unwrapBoolean(variable.readonly ?? variable.read_only)) entry.readonly = true;

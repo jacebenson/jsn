@@ -131,34 +131,26 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['restmethods', 'create'] }, paths), false);
   });
 
-  it('should detect flows create as mutation', () => {
+  it('should detect flows create and scopes create, and not the removed dev flows list, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['flows', 'create'] }), true);
-  });
-
-  it('should not detect removed dev flows list as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['dev', 'flows', 'list'] }), false);
-  });
-
-  it('should detect scopes create as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['scopes', 'create'] }), true);
   });
 
   // Dev CRUD registry expansion (read_only enforcement coverage)
-  it('should detect root dev CRUD create as mutation', () => {
+  it('should detect root dev CRUD create and email reprocess as mutations, not removed or read-only paths', () => {
+    assert.strictEqual(isMutationCommand({ _: ['email', 'reprocess', 'abc123'] }), true);
+    assert.strictEqual(isMutationCommand({ _: ['email', 'reprocess', 'abc123'], yes: true }), true);
+    assert.strictEqual(isMutationCommand({ _: ['email', 'reprocess', 'abc123'], dryRun: true }), false);
+    assert.strictEqual(isMutationCommand({ _: ['email', 'test'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['includes', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['rules', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['acls', 'create'] }), true);
-  });
-
-  it('does not detect removed dev-prefixed CRUD paths', () => {
     assert.strictEqual(isMutationCommand({ _: ['dev', 'includes', 'update'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'rules', 'delete'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'clientscripts', 'update'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'uiactions', 'create'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'acls', 'delete'] }), false);
-  });
-
-  it('should not detect read-only dev commands as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['sppages', 'create'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['import', 'create'] }), false);
   });

@@ -35,14 +35,12 @@ function withTempConfig(fn) {
   }
 }
 
-test('credentialStorageStatus reports file storage available without OS keyring', () => {
+test('file storage is available without an OS keyring, and credentials and session records roundtrip and delete cleanly', () => {
   const status = credentialStorageStatus();
   assert.equal(status.available, true);
   assert.equal(status.mode, 'file');
   assert.equal(status.repair, null);
-});
 
-test('saveCredentials, loadCredentials, and deleteCredentials roundtrip via private files', () => {
   withTempConfig(() => {
     const instance = 'https://dev12345.service-now.com';
     const user = 'alice';
@@ -64,9 +62,7 @@ test('saveCredentials, loadCredentials, and deleteCredentials roundtrip via priv
     deleteCredentials(instance, user);
     assert.equal(loadCredentials(instance, user), null);
   });
-});
 
-test('session records roundtrip and delete cleanly via private files', () => {
   withTempConfig(() => {
     const instance = 'https://dev12345.service-now.com';
     assert.equal(loadSessionRecord(instance, 'alice', 'dev', 'oauth'), null);

@@ -279,6 +279,22 @@ inherited list). Choice rows have no update name of their own: a change is
 captured through the set, whose update name is `sys_choice_<table>_<element>`,
 and the result names that set, its update name and the update set.
 
+## Give one table its own field settings
+
+```sh
+jsn columns override incident.priority --default 5 \
+  --expect-scope global --expect-update-set "Incident defaults"
+```
+
+`columns override` changes an inherited column on one table, and on the tables
+that extend it, with a dictionary override (`sys_dictionary_override`). The
+parent's dictionary entry stays as it is. It works out the base table, which
+an override needs before it has any effect, and adds to the table's existing
+override instead of making a second. A column the table defines itself is
+refused: change that one with `jsn columns update`. Without `--yes` it shows what
+would change; like the write, the preview needs a writable profile and a capture
+context.
+
 ## Create a table with its columns
 
 ```sh
@@ -598,6 +614,26 @@ such as the admin role. Criteria scripts that read the session
 instead of `user_id` evaluate as you. Category and catalog criteria are not
 checked, and knowledge articles are not covered.
 
+## Who can see a catalog item
+
+```sh
+jsn catalogitems access "Request a laptop"
+jsn catalogitems access add "Request a laptop" "Service desk only" \
+  --expect-scope global --expect-update-set "Catalog access"
+jsn catalogitems access remove "Request a laptop" "Contractors" --not-available \
+  --expect-scope global --expect-update-set "Catalog access" --yes
+```
+
+`access <item>` shows the user criteria in the item's Available for and Not
+available for lists. `access add` and `access remove` change one entry, in
+Available for unless `--not-available` is given. Both preview without `--yes`,
+say what the change does to who can see the item, and read the lists back.
+
+Not available for wins over Available for, and an item with no active Available
+for criteria is open to everyone else. So `access remove` refuses to take off
+the last active one unless `--allow-everyone` is given. For one user's answer, with
+the criteria that matched, use `jsn usercriteria check`.
+
 ## Data policies
 
 ```sh
@@ -676,6 +712,35 @@ over the Table API, and server side if the row is still there. Each previews
 without `--yes`, reads back after writing, and exits 1 unless the read-back
 agrees.
 
+## Inbound email
+
+```sh
+jsn email queue
+jsn email why <sys_id>
+jsn email test --from ana@example.com --to support@example.com --subject "Re: INC0010001 Printer jams" --body "Still jams"
+jsn email reprocess <sys_id>
+```
+
+`email test` says which inbound email flow or inbound action would take a
+message, in order, and why each of the others would not. It reads only, and
+creates no message. It classes the message as forward, reply or new, names the
+record a reply would match and whether that came from the watermark, the number
+in the subject or `--in-reply-to`, then walks the active flows with an inbound
+email trigger and the inbound actions. A condition script is not run. Where the
+answer rests on one, on a field the sample does not set or on a table you cannot
+read, the result is `may_run` with the reason.
+
+`email reprocess` puts one received email through inbound processing again.
+Without `--yes` it writes nothing: it shows the record the email made or
+updated, its earlier runs still in the event log, what the email log says handled
+it, and what would take it this time. With `--yes` it runs the script of the
+instance's own **Reprocess Email** action, in a session with the admin role, and
+confirms the `email.read` event that queues. ServiceNow works through the queue
+in its own time, so check the result by previewing again. The inbound flows and
+actions run again, which can create a second record, add the same reply again and
+send mail. Mail that was not received, and an email already waiting in the queue,
+are refused. A read-only profile can preview with `--dry-run`.
+
 ## Outbound email notifications
 
 ```sh
@@ -737,6 +802,22 @@ can send email, so it is created inactive unless `--active` is given. The
 record is read back. Like other customization writes it needs an intended
 scope and update set (`--expect-scope` and `--expect-update-set` in scripts);
 `--dry-run` needs neither, prints the record and writes nothing.
+
+## Register an event
+
+```sh
+jsn events register x_acme.order.sent --table x_acme_order --fired-by "Order sent" \
+  --expect-scope x_acme --expect-update-set "Order events"
+jsn events fire x_acme.order.sent --table x_acme_order --record <sys_id> --dry-run
+```
+
+Notifications and script actions can use an event only once it is in the event
+registry (`sysevent_register`). `events register` previews without `--yes`,
+refuses a name already registered and one longer than the 40 characters the
+platform keeps, and reads the registration back. In a scoped app the name has to
+start with the scope, as here; the table can be in any scope. It raises nothing: a server script does that
+with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
+changes and deletes registrations.
 
 ## HTTP connections and their credentials
 

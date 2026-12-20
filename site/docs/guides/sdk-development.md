@@ -135,7 +135,7 @@ jsn updatesets complete "Probe App" --notes "LaptopUtils script include" --profi
 ```
 
 Complete the update set only when the human explicitly asks. Completing is not the
-automatic end of development and it returns selection to Default. Otherwise leave
+automatic end of development and it moves the selection to another set. Otherwise leave
 the set in progress and report its name and the records it captured.
 
 ## What this guide verifies

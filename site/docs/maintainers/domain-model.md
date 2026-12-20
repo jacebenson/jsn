@@ -1283,7 +1283,13 @@ Flow create and update allocate existing/new action and logic identities before
 resolving values. Step orders are manifest aliases, not provider parent or Catch
 connection identities. Parent targets must be child-capable logic; Catch targets
 must be Try blocks. Missing, ambiguous, conflicting or cyclic links are refused
-before writes. Forward references use the same allocation pass as earlier steps.
+before writes. Forward references use the same allocation pass as earlier steps,
+and a new step's outputs come from its action type or subflow definition.
+Flow Designer resolves a step only by its UI identity, so `{{step_2.record}}` and
+`{{Create Record_1.record}}` (when one step has that name) are translated to it; the
+trigger keeps its own `{{<name>_1.<output>}}` form. A pill with no producing step or
+field is refused with the pills that resolve, and an If, Else If or Do until
+condition is refused unless each part is a pill followed directly by an operator.
 The final surviving existing-plus-new plan is checked across both step sources,
 excluding deletions. Each Catch pairs uniquely with a compatible sibling Try;
 parent ancestry and connection contradictions reject before acquiring a lease.
@@ -1294,6 +1300,19 @@ arbitrary object coercion), resolve allocated identities and register their pill
 bindings. Insert readback verifies supplied schema, metadata, wrapper mode/payload
 and assignment content before Autosave; partial updates retain their narrow shape.
 
+## Flow export round trip
+
+`src/flow-round-trip.js` lets `flows update` take what `flows export` prints. It
+exports the saved definition with the same code, compares the manifest with that,
+and hands the planner only the differences, so a part the update dialect cannot
+express (a compound trigger condition, say) still passes when it is unchanged. The
+manifest is validated twice: for shape before any read, and strictly once reduced.
+Values compare in export form, where a step pill names the step's order. A saved
+step is found by order, or by exported name when one step has it. What a
+whole-flow manifest omits is kept and reported, never deleted. A value or parent that
+uses a step in `deleteSteps` never counts as unchanged, so it moves to the replacement
+or is refused. No difference means no lease, no patch and no Autosave.
+
 ## Flow safe-edit session
 
 `src/flow-safe-edit.js` owns the provider's `safeEdit` acquisition/read/release
@@ -1301,9 +1320,12 @@ contract around existing-flow patch, preservation verification and Autosave.
 The session is a user-level edit lock, not a published snapshot, execution or
 artifact deletion. Preview never changes it. Refuse pre-existing same-user and
 other-user sessions; release only a newly acknowledged acquisition and verify
-its absence. Stale or unreadable freshness stops content writes. Ambiguous
-acquisition is reported without guessing ownership; failed cleanup cannot
-return save success or hide an earlier partial-write error.
+its absence. Creation does not acquire a session, but its patch leaves the creator
+holding one on the new flow, so creation releases it at the end. It leaves a session
+that names another editor, and reports a release it could not confirm. Stale or
+unreadable freshness stops content writes. Ambiguous acquisition is
+reported without guessing ownership; failed cleanup cannot return save success or
+hide an earlier partial-write error.
 
 ## Table cleanup rules
 
