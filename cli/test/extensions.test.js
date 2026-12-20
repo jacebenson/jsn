@@ -128,10 +128,15 @@ describe('extensions — CLI dispatch', () => {
     assert.equal(jsonRes.status, 2);
     const parsed = JSON.parse(jsonRes.stdout);
     assert.equal(parsed.ok, false);
-    assert.match(String(parsed.error?.message || parsed.error || ''), /Unknown command: nonexistentext/);
+    assert.equal(parsed.error, 'Unknown command: nonexistentext');
+
+    // A near miss names the command and runs nothing, also when the caller only asked for its help.
+    const near = runJsn(['recrod', 'delete', 'INC0010001', '--table', 'incident', '--force', '--help', '--json'], { env: { PATH: emptyBin } });
+    assert.equal(near.status, 2);
+    assert.equal(JSON.parse(near.stdout).error, 'Unknown command: recrod. Did you mean records?');
   });
 
-  it('built-in command and alias are never shadowed by jsn-<name> on PATH', () => {
+  it('built-in command and alias are never shadowed by jsn-<name> on PATH, and a mistyped one is named but never run', async t => {
     const binDir = makeTempDir('jsn-ext-shadow-');
     writeNodeExtension(binDir, 'version', "console.log('SHADOWED_VERSION'); process.exit(99);\n");
     writeNodeExtension(binDir, 'inc', "console.log('SHADOWED_ALIAS'); process.exit(99);\n");
@@ -143,13 +148,41 @@ describe('extensions — CLI dispatch', () => {
     const aliasRes = runJsn(['inc', '--help'], { env: { PATH: prependPath(binDir) } });
     assert.equal(aliasRes.status, 0);
     assert.doesNotMatch(aliasRes.stdout, /SHADOWED_ALIAS/);
+
+    const { buildCLI } = await import('../src/cli.js');
+    const cli = buildCLI();
+    const failures = [];
+    let ran = 0, page = '';
+    cli.onUnknownCommand(() => false).fail(message => failures.push(message));
+    cli.middlewares = [() => { ran += 1; }];
+    t.mock.method(process.stdout, 'write', text => { page += text; return true; });
+    for (const [line, message] of [
+      ['updatset list', 'updatset. Did you mean updatesets?'],
+      ['update-sets --help', 'update-sets. Did you mean updatesets?'],
+      ['help incidnet', 'incidnet. Did you mean incidents?'],
+      ['records delet INC0010001 --table incident --force', 'delet. Did you mean records delete?'],
+      ['records updat --help', 'updat. Did you mean records update?'],
+      ['test run', 'test'], ['api --help', 'api'], ['towr', 'towr'], ['records zap', 'zap'],
+    ]) {
+      cli.args = line.split(' ');
+      await cli.parse();
+      assert.equal(failures.pop(), `Unknown command: ${message}`, line);
+    }
+    assert.deepEqual([ran, page, failures], [0, '', []]);
+    for (const line of ['record --help', 'records --help', 'help record', 'updateset list --help']) {
+      page = '';
+      cli.args = line.split(' ');
+      await cli.parse();
+      assert.match(page, /^Usage: jsn (records <command>|updatesets list)/, line);
+    }
+    assert.deepEqual(failures, []);
   });
 
   it('passes remaining args, stdout/stderr, env vars, and exact exit code', () => {
     const binDir = makeTempDir('jsn-ext-run-');
     writeNodeExtension(
       binDir,
-      'echoext',
+      'incidnt',
       `process.stdout.write(JSON.stringify({
   args: process.argv.slice(2),
   ext: process.env.JSN_EXTENSION || null,
@@ -160,7 +193,8 @@ process.exit(42);
 `,
     );
 
-    const res = runJsn(['--profile', 'prod', 'echoext', 'sub', '--flag', 'val'], {
+    // One letter from the built-in "incident": an installed extension still runs, so it is never answered with a suggestion.
+    const res = runJsn(['--profile', 'prod', 'incidnt', 'sub', '--flag', 'val'], {
       env: { PATH: prependPath(binDir) },
     });
     assert.equal(res.status, 42);
@@ -168,7 +202,7 @@ process.exit(42);
     const payload = JSON.parse(res.stdout.trim());
     assert.deepEqual(payload, {
       args: ['sub', '--flag', 'val'],
-      ext: 'echoext',
+      ext: 'incidnt',
       profile: 'prod',
     });
   });

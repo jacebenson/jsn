@@ -5,6 +5,7 @@ import { resolveDocLink } from './docs-links.js';
 import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
 import { MUTATION_CONTEXT_HELP } from './customization-guidance.js';
+import { levenshtein } from './query-parse.js';
 
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const names = (x) => typeof x === 'string' ? [x] : (x || []);
@@ -41,6 +42,26 @@ const isArrayOption = (spec) => spec?.type === 'array' || spec?.array === true;
 const UNDECLARED_OK = new Set(['yes', 'no-skill-check']);
 const commandName = (command) => command.trim().split(/\s+/)[0];
 const positionSpec = (command) => [...command.matchAll(/([<[])([^>\]]+)[>\]]/g)].map((m) => ({ name: m[2].replace(/\.\.$/, ''), array: m[2].endsWith('..'), required: m[1] === '<' }));
+
+// "update-set", "UpdateSet" and "updatesets" are one name; a plural or a separator is not a spelling mistake.
+const plainName = (name) => name.toLowerCase().replace(/[-_]/g, '').replace(/s$/, '');
+const letters = (name) => [...name].sort().join('');
+// Two swapped letters count as one edit.
+const nameDistance = (a, b) => {
+  const edits = levenshtein(a, b);
+  return edits === 2 && letters(a) === letters(b) ? 1 : edits;
+};
+/** The visible commands whose name or alias is closest to a mistyped word, [] when none is close: short names allow fewer edits, and the first letter must match ("test" is not "rest"). */
+function nearestCommands(nodes, word) {
+  const typed = plainName(word);
+  const near = nodes.filter((node) => !node.definition.hidden).map((node) => ({ name: node.name,
+    edits: Math.min(...[node.name, ...node.aliases].map(plainName).map((name) => {
+      const shorter = Math.min(name.length, typed.length), edits = nameDistance(typed, name);
+      return typed[0] === name[0] && edits <= (shorter < 4 ? 0 : shorter < 7 ? 1 : 2) ? edits : Infinity;
+    })) })).filter((match) => match.edits < Infinity);
+  const best = Math.min(...near.map((match) => match.edits));
+  return near.filter((match) => match.edits === best).map((match) => match.name).slice(0, 3);
+}
 
 class CommandNode {
   constructor(definition) {
@@ -335,6 +356,11 @@ export class LocalCLI {
     if (this.failHandler) return this.failHandler(message, error);
     throw error || new Error(message);
   }
+  /** Refuse a word that names no command, with the closest names when there are any. The guess is only ever printed, never run. */
+  _unknownCommand(word, path) {
+    const near = nearestCommands((path.at(-1) || this.root).children, word).map((name) => [...path.map((n) => n.name), name].join(' '));
+    return this._fail(`Unknown command: ${word}${near.length ? `. Did you mean ${near.join(' or ')}?` : ''}`);
+  }
   /**
    * Describe the registered command surface: root commands (canonical name,
    * aliases, describe, child names) and the global option declarations.
@@ -559,7 +585,12 @@ export class LocalCLI {
         if (handled) return;
       }
     }
-    if (commandArgs.includes('--help') || commandArgs.includes('-h')) { this._help(node, path.map((n) => n.name)); return; }
+    // Before help: the page of the command above a mistyped one reads as an answer about the word that was typed.
+    const unknown = this.strictCmd && firstWord && !this._lookup(node.children, firstWord)
+      && (!path.length || node.children.length && !node.definition.defaultPositionals);
+    const asksHelp = commandArgs.includes('--help') || commandArgs.includes('-h');
+    if (unknown && asksHelp) return this._unknownCommand(firstWord, path);
+    if (asksHelp) { this._help(node, path.map((n) => n.name)); return; }
     // The root `--version` flag is answered here, before any command dispatch
     // or demand-command failure, so `jsn --version` is a one-line answer.
     if (this.versionText !== undefined && !path.length
@@ -567,13 +598,7 @@ export class LocalCLI {
       process.stdout.write(`${this.versionText}\n`);
       return;
     }
-    if (this.strictCmd && !path.length && firstWord && !this._lookup(this.root.children, firstWord)) {
-      return this._fail(`Unknown command: ${firstWord}`);
-    }
-    if (this.strictCmd && path.length && node.children.length && firstWord
-      && !node.definition.defaultPositionals && !this._lookup(node.children, firstWord)) {
-      return this._fail(`Unknown command: ${firstWord}`);
-    }
+    if (unknown) return this._unknownCommand(this.args[0] === 'help' && !this.args[1].startsWith('-') ? this.args[1] : firstWord, path);
     if (!path.length && this.root.demand) return this._fail(this.root.demand.message);
     const parsed = this._parseOptions(commandArgs, path);
     if (!parsed) return;
