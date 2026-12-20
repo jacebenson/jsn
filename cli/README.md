@@ -710,9 +710,10 @@ The platform's table cleaner deletes old records by the rules in
 not 90 days; these commands show the age in plain units beside the stored
 number. `list --table` includes rules on the tables that table extends, because
 those delete its records too. `show` adds what else goes with each record and
-whether the rule will run: it does not while it is inactive or while its table's
-data management policy (`sys_dm_policy`) is off. A policy that is missing or
-unreadable is reported as unknown.
+whether the rule will run, and its last run from the cleaner's log
+(`sys_dm_run`). A rule does not run while it is inactive, while it has a match
+field but no age, or while its table's data management policy (`sys_dm_policy`)
+is off; a policy you cannot read is reported as unknown.
 
 `preview` counts the records the rule matches now, by class when the table has
 child tables, with the oldest as examples. `update` takes an age with its unit
@@ -722,8 +723,8 @@ until `--yes`. It then reads the rule back and exits 1 when a value did not hold
 Rules are captured in update sets, so `update` needs `--expect-scope` and
 `--expect-update-set`; only a `--dry-run` preview needs neither. Table rotation and the Disable Table Cleaner attribute
 also stop the cleaner, and jsn does not check for them. With Cascade delete on,
-`show` lists the reference fields to the table by their own delete rule; do not
-take one with no rule as safe.
+a record that refers to a deleted one is deleted too only where that reference
+field's own delete rule says so; `show` lists those fields.
 
 ## SLAs on a record
 

@@ -28,11 +28,11 @@ export function cleanupCmd(wrap) {
       }),
     }).command({ command: 'show <rule>', describe: 'Show one cleanup rule: age, conditions, what else it deletes, and whether it will run (read-only)',
       builder: sub => sub.positional('rule', { type: 'string', describe: RULE })
-        .epilogue('A rule runs only while it is active and its table\'s data management policy (sys_dm_policy) is on. With Cascade delete on, the reference fields to the table are listed by their own delete rule.'),
+        .epilogue('A rule does not run while it is inactive, has a match field but no age, or its table\'s data management policy (sys_dm_policy) is off. The last run comes from the cleaner\'s log (sys_dm_run). With Cascade delete on, a record that refers to a deleted one is deleted too only where that reference field\'s own delete rule says so.'),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
         const data = await showRule(app.sdk, argv.rule);
-        respond(app, data, formatRule, { summary: `${data.name || data.table}: ${data.age?.text ?? 'unreadable age'} after ${data.match_field}${runNote(data)}`,
+        respond(app, data, formatRule, { summary: `${data.name || data.table}: ${data.conditions_only ? 'no age, conditions alone' : `${data.age?.text ?? 'unreadable age'} after ${data.match_field}`}${runNote(data)}`,
           breadcrumbs: [{ action: 'preview', cmd: `jsn cleanup preview ${data.sys_id}`, description: 'Count the records it matches now' }] });
       }),
     }).command({ command: 'preview <rule>', describe: 'Count the records a cleanup rule matches now, by class, with the oldest as examples (read-only)',

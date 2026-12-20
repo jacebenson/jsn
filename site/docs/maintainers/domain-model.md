@@ -1254,12 +1254,15 @@ return save success or hide an earlier partial-write error.
 
 `src/cleanup.js` reads `sys_auto_flush`. The stored `age` is seconds, so every
 view gives it in plain units too, and `update` refuses an age with no unit.
-`will_run` is false for an inactive rule or a table whose `sys_dm_policy` is off,
-and null when the policy is missing or unreadable; it is never assumed true.
+`will_run` is false for an inactive rule, a rule with a match field but no age, or
+a table whose `sys_dm_policy` is off, and null when the policy is unreadable. A
+table with no policy still has its rules run. `show` adds the rule's newest
+`sys_dm_run` row, and tells no run apart from an unreadable log.
 
 The effect of a rule is its conditions plus `match field < now - age`, with now
-taken from the instance's response `Date`. The cutoff joins every `^NQ` branch;
-that the cleaner does the same is unconfirmed, so those rules carry a warning.
+taken from the instance's response `Date`. The cutoff joins every `^NQ` branch,
+as the cleaner's does. A rule with no age and no match field runs on its
+conditions alone, so it has no cutoff.
 An unreadable count is an error, not zero. `update` previews by default, writes
 only the fields that differ and reads them back. Creating, deleting and
 switching rules on are outside this command.
