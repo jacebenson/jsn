@@ -24,7 +24,7 @@ import path from 'node:path';
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList, parseDataArg,
-  resolveFieldsParam, assertSafeExactMatch, confirmAction, lookaheadLimit, cutList,
+  resolveFieldsParam, assertSafeExactMatch, confirmAction, CONFIRM_FLAG, lookaheadLimit, cutList,
 } from '../helpers.js';
 import { AppError, CodeForbidden, errUsage, errNotFound } from '../errors.js';
 import { assertResultId, readAtfResultDetail, formatAtfResult } from '../atf-results.js';
@@ -634,7 +634,7 @@ export function atfCmd(wrap) {
             .positional('test', { describe: 'Test sys_id or name', type: 'string' })
             .option('wait', { type: 'boolean', default: true, describe: 'Wait for completion (--no-wait to schedule and return immediately)' })
             .option('timeout', { type: 'number', describe: 'Poll timeout in seconds (default 120)' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             await confirmAction(app, argv, `Run ATF test "${argv.test}"?`, { destructive: false });
@@ -650,7 +650,7 @@ export function atfCmd(wrap) {
             .positional('suite', { describe: 'Suite sys_id or name', type: 'string' })
             .option('wait', { type: 'boolean', default: true, describe: 'Wait for completion (--no-wait to schedule and return immediately)' })
             .option('timeout', { type: 'number', describe: 'Poll timeout in seconds (default 300)' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             await confirmAction(app, argv, `Run ATF suite "${argv.suite}"?`, { destructive: false });
@@ -762,7 +762,7 @@ export function atfCmd(wrap) {
       console.log('  create             Create a test with its steps and inputs from JSON');
       console.log('\nRun "jsn atf <command> --help" for details.');
       console.log('\nRun is a mutation: it schedules tests that act on records.');
-      console.log('  Confirm when prompted, or pass --force / profile skip_confirmations.');
+      console.log('  Confirm when prompted, or pass --yes / profile skip_confirmations.');
     },
   };
 }

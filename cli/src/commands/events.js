@@ -1,5 +1,5 @@
 import { deferredFamilyDefinition } from '../command-families.js';
-import { confirmAction, getStringField, interactiveList, canUsePicker, quoteShellArg } from '../helpers.js';
+import { confirmAction, CONFIRM_FLAG, getStringField, interactiveList, canUsePicker, quoteShellArg } from '../helpers.js';
 import { errUsage } from '../errors.js';
 import { BACKGROUND_SCRIPT_TIMEOUT_SECONDS } from '../sdk.js';
 import {
@@ -129,16 +129,17 @@ export function eventsCmd(wrap) {
           .option('query', { type: 'string', describe: 'Encoded query selecting events; the batch is capped by --limit' })
           .option('limit', { alias: 'l', type: 'number', default: REPROCESS_LIMIT_DEFAULT, describe: `Maximum events per batch (1-${REPROCESS_LIMIT_MAX})` })
           .option('dry-run', { type: 'boolean', default: false, describe: 'Print the exact events and consumers; write nothing' })
+          .option('yes', CONFIRM_FLAG)
           .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
           .epilogue([
             'Runs the instance\'s own Reprocess Event UI action script per selected event through the background-script path.',
             'The original event is not modified: the action inserts a copy, and jsn reads every new copy back.',
             'Reprocessing re-runs the event\'s script actions and can re-send notification emails.',
             'A read-only profile is refused unless --dry-run is passed.',
-            'In a non-interactive session, --force is required to confirm the batch.',
+            'In a non-interactive session, --yes is required to confirm the batch.',
             'Examples:',
             '  jsn events reprocess --query "state=error^queue=text_index" --limit 2 --dry-run',
-            '  jsn events reprocess 018c4f4c93f81fd016c8fd18dd03d650 --force',
+            '  jsn events reprocess 018c4f4c93f81fd016c8fd18dd03d650 --yes',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
@@ -204,16 +205,17 @@ export function eventsCmd(wrap) {
           .option('parm2', { type: 'string', describe: 'event.parm2' })
           .option('queue', { type: 'string', describe: 'Event queue; leave out for the platform default' })
           .option('dry-run', { type: 'boolean', default: false, describe: 'Print the registry entry and consumers; write nothing' })
+          .option('yes', CONFIRM_FLAG)
           .option('wait', { type: 'boolean', default: false, describe: 'Follow the new event until it leaves ready, up to --timeout seconds' })
           .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait for the script, and for --wait' })
           .epilogue([
             'Calls gs.eventQueue(name, record, parm1, parm2[, queue]) in a background script, then finds the new sysevent row and prints it.',
             'Refuses, writing nothing, an unregistered name or a record that does not exist.',
             'The script actions and event notifications registered for the name run when the queue processes it, so this can send email.',
-            'A read-only profile is refused unless --dry-run is passed. In a non-interactive session, --force is required.',
+            'A read-only profile is refused unless --dry-run is passed. In a non-interactive session, --yes is required.',
             'Examples:',
             '  jsn events fire x_acme.order.dispatch --table x_acme_order --record 46f2c2a1b3c4d5e6f708192a3b4c5d6e --dry-run',
-            '  jsn events fire incident.commented --table incident --record 46f2c2a1b3c4d5e6f708192a3b4c5d6e --parm1 hello --force --wait',
+            '  jsn events fire incident.commented --table incident --record 46f2c2a1b3c4d5e6f708192a3b4c5d6e --parm1 hello --yes --wait',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();

@@ -1,6 +1,6 @@
 import { SaxesParser } from 'saxes';
 import { deliverySummary, describeNotification, listNotificationBodies, notificationTrigger } from '../notifications.js';
-import { confirmAction, quoteShellArg, verifyWriteBack } from '../helpers.js';
+import { confirmAction, CONFIRM_FLAG, quoteShellArg, verifyWriteBack } from '../helpers.js';
 import { errAPI, errUsage } from '../errors.js';
 import { createRecord, displayValue, recordListParams } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
@@ -718,7 +718,8 @@ function buildPreview(wrap) {
       .option('identifier-field', { type: 'string', default: 'number', describe: 'Record identifier field (number by default; use sys_id for tables without a number)' })
       .option('user', { type: 'string', describe: 'Optional user_name or sys_id for the simulation' })
       .option('event', { type: 'string', describe: 'Optional event sys_id' })
-      .option('changed-fields', { type: 'string', describe: 'Optional comma-separated changed field names' }),
+      .option('changed-fields', { type: 'string', describe: 'Optional comma-separated changed field names' })
+      .option('yes', CONFIRM_FLAG),
     handler: wrap(async (argv, app) => {
       const table = requireTable(argv.table);
       const notification = await resolveRecord(app.sdk, {

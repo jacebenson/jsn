@@ -1,7 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { confirmAction, getStringField } from '../helpers.js';
+import { confirmAction, CONFIRM_FLAG, getStringField } from '../helpers.js';
 import { errUsage } from '../errors.js';
 
 const identifier = value => {
@@ -70,7 +70,7 @@ export const attachmentsCmd = wrap => ({
         .option('sys-id', { alias: 's', type: 'string', demandOption: true, describe: 'Parent record sys_id' })
         .option('table', { type: 'string', demandOption: true, describe: 'Parent table, for example incident' })
         .option('name', { type: 'string', describe: 'Attachment filename (default: local basename)' })
-        .option('force', { type: 'boolean', default: false, describe: 'Skip upload confirmation after approval' }),
+        .option('yes', CONFIRM_FLAG),
       handler: wrap(async (argv, app) => {
         const id = identifier(argv['sys-id']);
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(argv.table)) throw errUsage('Supply a valid parent table name.');

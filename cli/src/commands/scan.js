@@ -1,5 +1,5 @@
 import { deferredFamilyDefinition } from '../command-families.js';
-import { buildRecordPayload, confirmAction, confirmDelete, getStringField, quoteShellArg, verifyWriteBack } from '../helpers.js';
+import { buildRecordPayload, confirmAction, confirmDelete, CONFIRM_FLAG, getStringField, quoteShellArg, verifyWriteBack } from '../helpers.js';
 import { createRecord, updateRecord, deleteRecord } from '../records-engine.js';
 import { unwrapSysId } from '../resolve-record.js';
 import { getCurrentApplication, getCurrentUser } from '../context.js';
@@ -138,7 +138,7 @@ function definitions(group, wrap) {
           emit(app, argv, updated, `Updated scan ${suite ? 'suite' : 'check'}`);
         }),
       });
-      y.command({ command: 'delete <identifier>', describe: `Delete a ${suite ? 'suite' : 'check'} definition after confirmation`, builder: lookupOptions,
+      y.command({ command: 'delete <identifier>', describe: `Delete a ${suite ? 'suite' : 'check'} definition after confirmation`, builder: p => lookupOptions(p).option('yes', CONFIRM_FLAG),
         handler: wrap(async (argv, app) => {
           const record = await resolveScanRecord(app.sdk, baseTable, argv.identifier, 'name', { partial: false });
           await guardScope(app, record);
@@ -148,7 +148,10 @@ function definitions(group, wrap) {
         }) });
       if (suite) for (const operation of ['add-check', 'remove-check']) y.command({
         command: `${operation} <identifier>`, describe: `${operation === 'add-check' ? 'Add a check to' : 'Remove a check from'} a suite`,
-        builder: p => lookupOptions(p).option('check', { type: 'string', demandOption: true, describe: 'Check name or sys_id' }),
+        builder: p => {
+          lookupOptions(p).option('check', { type: 'string', demandOption: true, describe: 'Check name or sys_id' });
+          return operation === 'remove-check' ? p.option('yes', CONFIRM_FLAG) : p;
+        },
         handler: wrap(async (argv, app) => {
           const suiteRecord = await resolveScanRecord(app.sdk, baseTable, argv.identifier, 'name', { partial: false });
           const check = await resolveScanRecord(app.sdk, 'scan_check', argv.check, 'name', { partial: false });
@@ -192,7 +195,8 @@ export function scanCmd(wrap) {
           .option('suite', { type: 'string', describe: 'Optional active suite name or sys_id' })
           .option('wait', { type: 'boolean', default: false, describe: 'Wait for completion; timeout does not cancel the scan' })
           .option('timeout', { type: 'number', default: 120, describe: 'Maximum wait in seconds (1–3600)' })
-          .epilogue('A noninteractive run also needs the intended selection and approval: --expect-scope, --expect-update-set and --force. A scan writes findings and its own execution records; it changes no business records.\nExample: jsn scan run --record <sys_id> --table incident --expect-scope global --expect-update-set "My set" --wait --force'),
+          .option('yes', CONFIRM_FLAG)
+          .epilogue('A noninteractive run also needs the intended selection and approval: --expect-scope, --expect-update-set and --yes. A scan writes findings and its own execution records; it changes no business records.\nExample: jsn scan run --record <sys_id> --table incident --expect-scope global --expect-update-set "My set" --wait --yes'),
         handler: wrap(async (argv, app) => {
           if (!Number.isFinite(argv.timeout) || argv.timeout < 1 || argv.timeout > 3600) throw errUsage('--timeout must be from 1 to 3600 seconds.');
           const plan = await prepareScan(app.sdk, argv);
@@ -255,7 +259,7 @@ export function scanCmd(wrap) {
                 : `${data.findings_count ?? 'unknown'} findings`;
           report(app, argv, data, { summary: `Scan ${data.status}; ${findings}; ${data.checks_executed ?? 'unknown'} recorded check executions${data.incomplete ? '; incomplete data' : ''}`, breadcrumbs: executionHints(data) });
         }) })
-      .command({ command: 'cancel <id>', describe: 'Request cancellation of this scan after confirmation',
+      .command({ command: 'cancel <id>', describe: 'Request cancellation of this scan after confirmation', builder: p => p.option('yes', CONFIRM_FLAG),
         handler: wrap(async (argv, app) => {
           const status = await scanStatus(app.sdk, argv.id);
           if (!status.terminal) await confirmDelete(app, argv, `Cancel scan ${argv.id}?`);

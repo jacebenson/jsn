@@ -1,5 +1,5 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, parseDataArg, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch, withDateTimeWriteHelp } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, parseDataArg, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, CONFIRM_FLAG, confirmFlag, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch, withDateTimeWriteHelp } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings, writeZoneMeta, writeZoneWarnings } from '../records-engine.js';
 import { isSysId, resolveRecord, unwrapSysId } from '../resolve-record.js';
@@ -744,7 +744,7 @@ export function recordsCmd(wrap) {
             .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .epilogue('Deletes one record. To delete several, run jsn records delete-many --table <table> --query "sys_idIN<sys_id>,<sys_id>": it previews them, then deletes them in one call with --yes and --expect-count. A comma list of sys_ids here is refused with that preview command.'),
           handler: wrap(async (argv, app) => {
             refuseSeveralDeletes(argv);
@@ -859,13 +859,11 @@ export function recordsCmd(wrap) {
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: "The deleted record's own table (incident, not task)" })
             .option('sys-id', { type: 'string', demandOption: true, describe: "The deleted record's sys_id" })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
             .option('with-related', { type: 'boolean', default: false, describe: 'Also restore what the delete cascaded to and the references it cleared, from its delete recovery; preview by default' })
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
-            .option('yes', { type: 'boolean', default: false, describe: 'With --with-related: run it' })
+            .option('yes', confirmFlag(argv => !argv['with-related']))
             .epilogue('Restores the newest deleted copy with its sys_id and created date, as the Undelete Record action does. Attachments and records its delete cascaded to stay deleted, and references other records held to it may stay cleared. The restore is an insert, so business rules run. Needs admin and background script access.\nWith --with-related, does what the Undelete With Related action does: without --yes, counts by table what the delete recovery would bring back, without writes; with --yes, starts the platform worker (AJAXRollbackWorker), waits up to two minutes, and succeeds only when the record reads back and no recorded operation is left unrecovered. A delete recovery exists only when server-side script deleted the record, as a background script or business rule does, and the docs give seven days to use it. Needs admin.'),
           handler: wrap(async (argv, app) => {
-            if (argv.yes && !argv['with-related']) throw errUsage('--yes goes with --with-related. To restore the record alone, confirm when asked or pass --force.');
             const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
             if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was restored.');
             const entry = await findDeletedRecord(app, argv.table, argv['sys-id']);
@@ -1010,7 +1008,7 @@ export function recordsCmd(wrap) {
             .option('dry-run', { type: 'boolean', describe: 'Preview the count + a sample without mutating (default), even with --execute' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation (with --execute)' })
+            .option('yes', confirmFlag(argv => !(argv['dry-run'] ?? !argv.execute)))
             .epilogue(withDateTimeWriteHelp('--execute lists every match in sys_id order before the first write, updates each one, then reads back up to 5 updated records (journal fields such as work_notes are not compared). Any failed write, or a field the read-back shows was not persisted, exits nonzero.')),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
@@ -1239,7 +1237,7 @@ export function recordsCmd(wrap) {
             .positional('identifier', { describe: 'Record sys_id, number or name, or the value of --identifier-field', type: 'string' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default: number or name as the table has them, then sys_id), e.g. name' })
             .option('version', { type: 'string', describe: 'Version to revert to: its number as jsn records versions lists it (1 is the newest) or its sys_id (default: the newest base system version)' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
             .epilogue('Runs the platform\'s Revert to this version (GlideappUpdateVersion.revert) in a background script; it adds a new current version and writes the record. Without --version it reverts to the newest base system version, the only base version the platform reverts to. A record created on the instance has no base version, so pass --version with one of its own versions from jsn records versions. Needs admin and background script access.\nExample: jsn records revert sys_script_include MyUtil --identifier-field name\nExample: jsn records revert contract_sla <sys_id> --version 2\nExample: jsn records revert contract_sla <sys_id> --version <sys_update_version sys_id>'),
           handler: wrap(async (argv, app) => {

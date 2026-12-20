@@ -72,7 +72,7 @@ test('undelete refuses when the record exists again, without running a script', 
   assert.deepEqual(f.scripts, []);
 });
 
-test('undelete without --force and no terminal asks for confirmation and writes nothing', async () => {
+test('undelete without --yes or --force and no terminal asks for confirmation and writes nothing', async () => {
   const previous = process.env.JSN_NO_PROMPTS;
   process.env.JSN_NO_PROMPTS = '1';
   try {
@@ -80,7 +80,7 @@ test('undelete without --force and no terminal asks for confirmation and writes 
     await assert.rejects(f.run({ force: false }), (error) => {
       assert.equal(error.code, 'confirmation_required');
       assert.match(error.message, /Restore incident INC0010315/);
-      assert.match(error.hint, /jsn records undelete --table incident --sys-id e59ae049c33c571068353eec0501318b --force/);
+      assert.match(error.hint, /jsn records undelete --table incident --sys-id e59ae049c33c571068353eec0501318b --yes/);
       return true;
     });
     assert.deepEqual(f.scripts, []);
@@ -90,6 +90,9 @@ test('undelete without --force and no terminal asks for confirmation and writes 
 });
 
 test('undelete runs one guarded global script and verifies the record is back', async () => {
+  const confirmed = fixture();
+  await confirmed.run({ force: false, yes: true });
+  assert.equal(confirmed.scripts.length, 1, '--yes confirms what --force confirms');
   const f = fixture();
   await f.run();
   assert.equal(f.scripts.length, 1);

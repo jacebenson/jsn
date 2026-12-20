@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, resolveFieldsParam, assertSafeExactMatch, confirmDelete, quoteShellArg, buildRerunCommand, lookaheadLimit, cutList } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, resolveFieldsParam, assertSafeExactMatch, confirmDelete, CONFIRM_FLAG, quoteShellArg, buildRerunCommand, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { addGroupRole, formatGroupRolePreview, groupRolePreviewSummary } from '../group-role-grants.js';
 
@@ -74,7 +74,7 @@ export function groupRolesCmd(wrap) {
           builder: (y) => y
             .option('group', { alias: 'g', type: 'string', demandOption: true, describe: 'Group name or sys_id (required)' })
             .option('role', { alias: 'r', type: 'string', demandOption: true, describe: 'Role name or sys_id (required)' })
-            .option('force', { type: 'boolean', describe: 'Skip the confirmation prompt (removal)' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             const groupName = argv.group;
             const roleName = argv.role;

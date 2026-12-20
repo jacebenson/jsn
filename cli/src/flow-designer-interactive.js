@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { input, select, confirm, editor } from './prompts.js';
-import { canPrompt, interactiveList, getStringField } from './helpers.js';
+import { buildRerunCommand, canPrompt, interactiveList, isConfirmed, getStringField } from './helpers.js';
 import { FormatAuto } from './output.js';
 import { errUsage, errConfirmationRequired } from './errors.js';
 import { getCurrentUser, getCurrentApplication } from './context.js';
@@ -72,10 +72,10 @@ export async function confirmDesignerSave(app, message) {
 }
 // Explicit JSON/data, pipes and disabled prompts never enter a TTY confirmation.
 export async function confirmDesignerMutation(argv, app, message) {
-  if (argv.force) return;
+  if (isConfirmed(argv)) return;
   if (interactiveDesigner(argv, app)) return confirmDesignerSave(app, message);
   if (getActiveProfile(app.config)?.skip_confirmations === true) return;
-  throw errConfirmationRequired(message, ['jsn', ...(argv._ || [])].join(' '));
+  throw errConfirmationRequired(message, buildRerunCommand(argv));
 }
 function required(value) { return String(value).trim() ? true : 'A value is required'; }
 function scalarDefault(value) { return value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value); }

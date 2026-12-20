@@ -2,7 +2,7 @@ import { flowsCmdDefinition } from '../command-families.js';
 import { searchFlows, formatFlowSearch, searchFlowNames, formatFlowNameSearch } from '../flow-search.js';
 import fs from 'node:fs';
 import { prepareFlowClone, cloneFlow } from '../flow-clone.js';
-import { canUsePicker } from '../helpers.js';
+import { canUsePicker, CONFIRM_FLAG, confirmFlag } from '../helpers.js';
 import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { showFlowExecution, formatFlowExecution } from '../flow-execution.js';
 import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
@@ -403,7 +403,7 @@ export function flowsCmd(wrap) {
           describe: 'Publish (activate) a flow so it can actually run',
           builder: (y) => y
             .option('action', { type: 'boolean', default: false, describe: 'Treat the identifier as a custom action rather than a flow' })
-            .option('force', { type: 'boolean', default: false, describe: 'Confirm publication and activation' })
+            .option('yes', CONFIRM_FLAG)
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
@@ -507,7 +507,7 @@ export function flowsCmd(wrap) {
             .option('record', { type: 'string', describe: 'Trigger record sys_id to test against (flows)' })
             .option('inputs', { type: 'string', describe: 'Subflow inputs as inline JSON object' })
             .option('inputs-file', { type: 'string', describe: 'Read subflow inputs JSON object from a file' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const inputsFile = argv.inputsFile ?? argv['inputs-file'];
@@ -584,7 +584,7 @@ export function flowsCmd(wrap) {
           describe: 'Duplicate a supported inactive Draft through native Designer copy',
           builder: y => y
             .option('name', { type: 'string', describe: 'New unique name; required in automation, defaults to source name + copy interactively' })
-            .option('force', { type: 'boolean', default: false, describe: 'Approve this clone without confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .epilogue('Same source scope and security/domain policy. Never publishes, activates or executes.\n'
               + 'Select an aligned named in-progress update set first. Unsupported graph categories fail before allocation.\n'
               + 'Live acceptance is pending. Partial failures retain the new identity; reconcile before retrying.'),
@@ -656,7 +656,7 @@ export function flowsCmd(wrap) {
             .option('data', { type: 'string', describe: 'Update manifest as inline JSON' })
             .option('data-file', { type: 'string', describe: 'Read the update manifest from a JSON file' })
             .option('preview', { type: 'boolean', default: false, describe: 'Validate and show exact before/after input values without saving or versioning' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('yes', confirmFlag(argv => !argv.preview))
             .epilogue('Editable: any supported trigger family\'s declared inputs (`trigger.inputs`), plus the\n'
               + 'record trigger table/condition shortcuts; changing the trigger family is refused because it\n'
               + 'would replace the trigger instance. Action inputs/inserts/deletes,\n'
@@ -721,7 +721,7 @@ export function flowsCmd(wrap) {
           command: 'unlock [identifier]',
           describe: 'Release this user\'s stale safe-edit lease after a failed update',
           builder: (y) => y
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .epilogue('Recovery for an orphaned lease left by a failed update: the provider only releases the calling\n'
               + 'user\'s own session, the before/after canUserEdit and currentEditor values are printed, and an\n'
               + 'unconfirmed release fails instead of reporting success. Does not edit content, publish, or touch\n'
@@ -777,6 +777,7 @@ export function flowsCmd(wrap) {
         .command({
           command: 'delete [identifier]',
           describe: 'Delete a flow and everything that belongs to it',
+          builder: y => y.option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const identifier = await pickFlow(argv, app);

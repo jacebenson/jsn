@@ -36,7 +36,7 @@ Use the default terminal view for people, `--csv` or `--tsv` for flat rows, and 
 
 Use `jsn auth modify <profile> --read-only` to block instance writes. ServiceNow roles and ACLs still decide what you can access. Help and discovery may show a compact command list for the connected account; this is not an access grant or an exhaustive capability check.
 
-Writes are not universally dry-run operations or confirmation prompts. Inspect each command's help, target profile, scope, and update set before changing anything. Use `--force` only for an approved operation. See [safety guidance](https://jsn.jace.pro/docs/safety/).
+Writes are not universally dry-run operations or confirmation prompts. Inspect each command's help, target profile, scope, and update set before changing anything. Use `--yes` or `--force` only for an approved operation; `--force` also approves a write into Global + Default. See [safety guidance](https://jsn.jace.pro/docs/safety/).
 
 ## AI agents
 

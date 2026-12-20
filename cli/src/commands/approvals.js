@@ -22,7 +22,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import {
   getStringField, interactiveList,
-  resolveFieldsParam, assertSafeExactMatch, confirmDelete, lookaheadLimit, cutList,
+  resolveFieldsParam, assertSafeExactMatch, confirmDelete, CONFIRM_FLAG, lookaheadLimit, cutList,
   buildRerunCommand,
 } from '../helpers.js';
 import { errUsage, errUsageHint, errNotFound } from '../errors.js';
@@ -661,7 +661,7 @@ export function approvalsCmd(wrap) {
           builder: (y) => y
             .positional('sys-id', { describe: 'Approval request sys_id (from approvals list)', type: 'string' })
             .option('comments', { type: 'string', describe: 'Approval comments' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => decideApproval(app, argv, 'approved', 'Approve', 'Approved')),
         })
         .command({
@@ -670,7 +670,7 @@ export function approvalsCmd(wrap) {
           builder: (y) => y
             .positional('sys-id', { describe: 'Approval request sys_id (from approvals list)', type: 'string' })
             .option('comments', { type: 'string', describe: 'Rejection comments' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => decideApproval(app, argv, 'rejected', 'Reject', 'Rejected')),
         })
         .command({
@@ -679,7 +679,7 @@ export function approvalsCmd(wrap) {
           builder: (y) => y
             .positional('table', { describe: 'Record table (e.g. change_request, incident)', type: 'string' })
             .positional('sys-id', { describe: 'Record sys_id', type: 'string' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             if (!TABLE_NAME.test(argv.table)) throw errUsage(`Record table must be a plain table name, not "${argv.table}".`);
@@ -752,7 +752,7 @@ export function approvalsCmd(wrap) {
       console.log('  submit <table> <id>  Request approval on a record (mutation)');
       console.log('  history <record>     Show approval progression (number or sys_id)');
       console.log('\nRun "jsn approvals <command> --help" for details.');
-      console.log('\napprove/reject/submit are mutations: confirm when prompted, or pass --force / profile skip_confirmations.');
+      console.log('\napprove/reject/submit are mutations: confirm when prompted, or pass --yes / profile skip_confirmations.');
     },
   };
 }

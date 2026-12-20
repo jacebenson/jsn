@@ -61,10 +61,10 @@ function fixture({ entries = [entry()], recoveries = [recoveryRow()], contexts =
 
 const pause = async () => {};
 
-test('--yes without --with-related, and a malformed table or sys_id, are refused before any request', async () => {
-  for (const args of [{ 'with-related': false, yes: true }, { table: 'incident^ORactive=true' }, { 'sys-id': 'INC0010166' }, { 'sys-id': `${ID}0` }]) {
+test('a malformed table or sys_id is refused before any request', async () => {
+  for (const args of [{ table: 'incident^ORactive=true' }, { 'sys-id': 'INC0010166' }, { 'sys-id': `${ID}0` }]) {
     const f = fixture();
-    await assert.rejects(f.run(args), /--yes goes with --with-related|--table|--sys-id/);
+    await assert.rejects(f.run(args), /--table|--sys-id/);
     assert.deepEqual(f.calls, [], JSON.stringify(args));
   }
 });

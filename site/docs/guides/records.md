@@ -66,9 +66,9 @@ jsn records update INC0010001 --table incident -f state=2
 jsn records get --table sys_script_include --sys-id 0123456789abcdef0123456789abcdef --field script --out script.js
 jsn records update --table sys_script_include --sys-id 0123456789abcdef0123456789abcdef -f script=@script.js --expect-scope global --expect-update-set "My Feature"
 
-# Delete a record (asks first; with no terminal, refuses until your user approves --force).
+# Delete a record (asks first; with no terminal, refuses until your user approves and you add --yes).
 # On a group membership or direct role row, the refusal names groupmembers remove or userroles remove, which preview first.
-jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --force
+jsn records delete --table incident --sys-id 0123456789abcdef0123456789abcdef --yes
 ```
 
 Use `--data '{"field":"value"}'` or `--data-file payload.json` for larger payloads. When a Table API write is blocked on metadata fields, `--write-mode metadata --yes` writes via XML import (note: XML import skips business rules). For an update-tracked table (`sys_metadata`), after the write jsn asks the platform's update manager, in a background script, to recapture the live complete record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, rather than reading a client snapshot and importing it back; a capture failure names the record and warns that its capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. That import needs a UI session from a Basic profile with a password or an OAuth profile, and tracked-table recapture needs background script access. A browser-session (gck) or token profile has no password, so jsn refuses before any sign-in and `--yes` does not bypass it; use the instance's Import XML manually instead. Only failed password logins count toward `glide.user.max_unlock_attempts` and can lock the account; this refusal spends no attempt.
@@ -91,7 +91,7 @@ jsn records delete-many --table cmn_department --query "sys_idIN<sys_id>,<sys_id
 jsn records delete-many --table cmn_department --query "sys_idIN<sys_id>,<sys_id>" --expect-count 2 --yes
 ```
 
-Without `--execute`, `bulk` previews the matching count and changes without writing. `--execute` asks first; with no terminal, add `--force` once the write is approved.
+Without `--execute`, `bulk` previews the matching count and changes without writing. `--execute` asks first; with no terminal, add `--yes` once the write is approved.
 
 `update-many` takes a JSON array with one object per record, its `sys_id` and the fields to set on it, inline with `--data` or from a file with `--data-file`. Without `--yes` it shows each record's current and new values and writes nothing. Before the first write it refuses the whole batch if any record is not on the table, or if any record's fields or customization scope would be refused by `records update`. It then updates each record through the Table API and reads every one back; a failed write, an empty reply or a field that did not persist exits nonzero. `--limit` (default 200) caps the batch.
 
