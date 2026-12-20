@@ -204,6 +204,7 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   mock.tables.set('sys_hub_flow', [{ sys_id: FLOW, name: 'All mail', active: 'true', status: 'published', master_snapshot: SNAP }]);
   mock.tables.set('sys_hub_trigger_instance_v2', [{ sys_id: LIVE_TRIGGER, flow: SNAP, trigger_type: 'email', trigger_inputs: gzip({ email_conditions: '' }) }]);
   assert.deepEqual(outcome((await asGuest()).data), { 'All mail': 'runs', New: 'not_reached' });
+  assert.equal(outcome((await mock.run(['email', 'test', '--from', 'x@elsewhere.test', '--subject', 'Hello'])).data)['All mail'], 'runs', 'a flow runs as guest for a sender nobody knows');
   mock.table('sys_user')[0].locked_out = 'true';
   const locked = await ask(mock, 'Printer jams');
   assert.deepEqual(outcome(locked.data), { 'All mail': 'no_match', New: 'no_match' });
