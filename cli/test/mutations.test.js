@@ -77,20 +77,10 @@ describe('mutations.js', () => {
   });
 
   // New commands from #97, #100, #102
-  it('should detect tickets create as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'create'] }), true);
-  });
-
-  it('should detect tickets update as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'update'] }), true);
-  });
-
-  it('should detect tickets delete as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'delete'] }), true);
-  });
-
-  it('should not detect tickets list as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['tickets', 'list'] }), false);
+  it('should detect tickets create, update and delete as mutations, and not list', () => {
+    for (const [verb, mutates] of [['create', true], ['update', true], ['delete', true], ['list', false]]) {
+      assert.strictEqual(isMutationCommand({ _: ['tickets', verb] }), mutates, verb);
+    }
   });
 
   it('should detect users create as mutation', () => {
@@ -108,11 +98,8 @@ describe('mutations.js', () => {
   // The real command is `catalogitems create` (src/commands/catalog.js).
   // The old hand-maintained registry listed ['catalog', 'create-item'],
   // a command that does not exist — the guard never fired on the real one.
-  it('should detect catalogitems create as mutation', () => {
+  it('should detect catalogitems create, and not catalogitems list, as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['catalogitems', 'create'] }), true);
-  });
-
-  it('should not detect catalogitems list as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['catalogitems', 'list'] }), false);
   });
 
@@ -173,26 +160,20 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['updatesets', 'create'] }), true);
   });
 
-  it('should detect atf run and run-suite as mutations', () => {
+  it('should detect atf run and run-suite, and not its reads, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run', 'abc123'] }), true); // trailing positional
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run-suite'] }), true);
-  });
-
-  it('should not detect read-only atf commands as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['atf', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'suites'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'results', 'abc123'] }), false);
   });
 
-  it('should detect approvals approve/reject/submit as mutations', () => {
+  it('should detect approvals approve/reject/submit, and not its reads, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'approve'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'approve', 'abc123'] }), true); // trailing positional
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'reject'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'submit'] }), true);
-  });
-
-  it('should not detect read-only approvals commands as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'history', 'CHG001'] }), false);
   });
