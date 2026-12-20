@@ -43,8 +43,8 @@ const UNDECLARED_OK = new Set(['yes', 'no-skill-check']);
 const commandName = (command) => command.trim().split(/\s+/)[0];
 const positionSpec = (command) => [...command.matchAll(/([<[])([^>\]]+)[>\]]/g)].map((m) => ({ name: m[2].replace(/\.\.$/, ''), array: m[2].endsWith('..'), required: m[1] === '<' }));
 
-// "update-set", "UpdateSet" and "updatesets" are one name; a plural or a separator is not a spelling mistake.
-const plainName = (name) => name.toLowerCase().replace(/[-_]/g, '').replace(/s$/, '');
+// A plural or a capital is not a spelling mistake: "Incident" and "incidents" are one name.
+const plainName = (name) => name.toLowerCase().replace(/s$/, '');
 const letters = (name) => [...name].sort().join('');
 // Two swapped letters count as one edit.
 const nameDistance = (a, b) => {
