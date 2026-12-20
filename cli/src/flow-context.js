@@ -28,7 +28,7 @@ function dateValue(input) {
 }
 
 // sys_flow_context.run_time is an Integer of milliseconds; its display value carries thousands separators.
-const secondsFromMillis = input => /^\d+$/.test(input) ? Number(input) / 1000 : null;
+export const secondsFromMillis = input => /^\d+$/.test(input) ? Number(input) / 1000 : null;
 
 function secondsFromDuration(input) {
   if (!input) return null;

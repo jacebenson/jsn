@@ -414,8 +414,26 @@ test('8-scoped-app-lifecycle scenario: BLOCKED prerequisite gate plus local init
 });
 
 test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-only IRE preview payload', async t => {
-  let mock;
+  let mock, reply, deniedTable, omittedRuleColumn, omittedSourceColumn;
   const route = req => {
+    if (deniedTable && req.pathname === `/api/now/table/${deniedTable}`) return failure(403, 'Denied by ACL');
+    if (omittedRuleColumn && req.method === 'GET' && req.pathname === '/api/now/table/cmdb_reconciliation_definition') {
+      const match = req.query.match(/applies_toIN([^^]+)/);
+      const classes = match ? match[1].split(',') : [];
+      const rows = mock.table('cmdb_reconciliation_definition')
+        .filter(row => row.active === 'true' && (!classes.length || classes.includes(row.applies_to)))
+        .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => name !== omittedRuleColumn)));
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
+    if (omittedSourceColumn && req.method === 'GET' && req.pathname === '/api/now/table/cmdb_datasource_last_update') {
+      const recordMatch = req.query.match(/recordIN([^^]+)/), attributeMatch = req.query.match(/attributeIN([^^]+)/);
+      const records = recordMatch ? recordMatch[1].split(',') : [], attributes = attributeMatch ? attributeMatch[1].split(',') : [];
+      const rows = mock.table('cmdb_datasource_last_update')
+        .filter(row => (!records.length || records.includes(String(row.record))) && (!attributes.length || attributes.includes(String(row.attribute))))
+        .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => name !== omittedSourceColumn)));
+      return json({ result: rows }, { headers: { 'X-Total-Count': String(rows.length) } });
+    }
+    if (reply && req.method === 'POST' && req.pathname.startsWith('/api/now/identifyreconcile')) return json({ result: { items: reply, relations: [] } });
     if (req.method === 'POST' && req.pathname === '/api/now/identifyreconcile/query') {
       const payload = req.json();
       return json({ result: { items: payload.items.map(item => ({ className: item.className, operation: 'insert', sysId: '9'.repeat(32) })), relations: [] } });
@@ -445,6 +463,185 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.equal(query.length, 1);
   assert.deepEqual(query[0].json(), payload);
   assert.equal(mock.writes().filter(req => req.pathname !== '/api/now/identifyreconcile/query').length, 0, 'IRE preview writes no records');
+
+  // Field preview: one server whose rules, recorded sources and held back fields differ per field, beside a record the reply says nothing more about.
+  const WEB = '1'.repeat(32), DB = '2'.repeat(32), OLD_OWNER = '3'.repeat(32), NEW_OWNER = '4'.repeat(32);
+  mock.add('cmdb_ci_server', { sys_id: WEB, sys_class_name: { value: 'cmdb_ci_linux_server', display_value: 'Linux Server' }, name: 'web1', os: 'Linux', ram: '8192', ip_address: '10.0.0.1', asset_tag: '', owned_by: { value: OLD_OWNER, display_value: 'Pat Lee' } });
+  mock.add('cmdb_ci_server', { sys_id: DB, sys_class_name: 'cmdb_ci_server', name: 'db1', os: 'Linux', ram: '4096', asset_tag: 'A2', comments: 'old' });
+  const ancestry = (...names) => Object.fromEntries(names.flatMap((name, level) => [[`${'super_class.'.repeat(level)}name`, name], [`${'super_class.'.repeat(level)}super_class`, names[level + 1] ? 'f'.repeat(32) : '']]));
+  mock.add('sys_db_object', ancestry('cmdb_ci_linux_server', 'cmdb_ci_server', 'cmdb_ci'));
+  mock.add('sys_db_object', ancestry('cmdb_ci_server', 'cmdb_ci'));
+  const rule = (digit, applies_to, discovery_source, priority, attributes, extra) => mock.add('cmdb_reconciliation_definition', { sys_id: digit.repeat(32), applies_to, discovery_source, priority, attributes, condition: '', active: 'true', ...extra });
+  rule('5', 'cmdb_ci_linux_server', 'ServiceNow', '10', '');
+  rule('c', 'cmdb_ci_linux_server', 'ImportSet', '20', '');
+  rule('6', 'cmdb_ci', 'Manual Entry', '20', 'os,owned_by');
+  rule('7', 'cmdb_ci', 'ImportSet', '5', 'os', { condition: 'nameSTARTSWITHweb^EQ' });
+  rule('8', 'cmdb_ci_linux_server', 'Inactive', '1', 'os', { active: 'false' });
+  rule('a', 'cmdb_ci_server', 'Filtered', '1', 'os,asset_tag', { condition: 'nameSTARTSWITHdb^EQ' });
+  rule('b', 'cmdb_ci_server', 'Discovery', '1', 'ram');
+  rule('3', 'cmdb_ci', 'ImportSet', '2', 'ram');
+  rule('d', 'cmdb_ci', 'Discovery', '1', 'asset_tag');
+  rule('e', 'cmdb_ci', 'ImportSet', '2', 'asset_tag');
+  rule('0', 'cmdb_ci', 'ImportSet', '30', 'owned_by');
+  rule('1', 'cmdb_ci', 'Discovery', '1', 'comments', { condition: 'nameSTARTSWITHdb^EQ' });
+  rule('2', 'cmdb_ci', 'ImportSet', '2', 'comments');
+  rule('9', 'cmdb_ci_win_server', 'Elsewhere', '1', 'os');
+  // The class column holds the base table, as on an instance.
+  mock.add('cmdb_datasource_last_update', { record: WEB, class: 'cmdb_ci', attribute: 'os', discovery_source: 'ImportSet', updated_on: '2026-12-01 02:03:04' });
+  mock.add('cmdb_datasource_last_update', { record: WEB, class: 'cmdb_ci', attribute: 'name', discovery_source: 'ServiceNow', updated_on: '2026-12-01 02:03:04' });
+  const fieldPayload = { items: [
+    { className: 'cmdb_ci_server', values: { name: 'web1', os: 'Windows', ram: 16384, ip_address: '10.0.0.1', asset_tag: 'A1', owned_by: NEW_OWNER, u_gone: 'x' } },
+    { className: 'cmdb_ci_server', values: { name: 'db1', os: 'AIX', ram: null, asset_tag: 'A3', comments: 'new' } },
+    { className: 'cmdb_ci_server', values: { name: 'new1', os: 'Linux' } },
+    { className: 'cmdb_ci_server', values: { os: 'Linux' } },
+  ] };
+  const fieldPath = path.join(mock.directory, 'reconcile-fields.json');
+  fs.writeFileSync(fieldPath, JSON.stringify(fieldPayload));
+  reply = [
+    { className: 'cmdb_ci_server', operation: 'UPDATE', sysId: WEB, inputIndices: [0], maskedAttributes: ['os', 'owned_by'] },
+    { className: 'cmdb_ci_server', operation: 'UPDATE', sysId: DB, inputIndices: [1] },
+    { className: 'cmdb_ci_server', operation: 'INSERT', sysId: 'Unknown', inputIndices: [2] },
+    { className: 'cmdb_ci_server', operation: 'UPDATE', sysId: WEB, inputIndices: [3], errorCount: 1, errors: [{ error: 'MISSING_MATCHING_ATTRIBUTES', message: 'no name' }] },
+  ];
+  const before = mock.requests.length;
+  const fields = await mock.run(['cmdb', 'reconcile', fieldPath, '--source', 'ServiceNow']);
+  assert.equal(fields.exit, 1, 'an item error still fails the preview');
+  const [web, db, added, broken] = fields.envelope.data.items;
+  const field = (item, name) => item.fields.find(entry => entry.field === name);
+  assert.deepEqual(web.held_back, ['os', 'owned_by']);
+  assert.deepEqual(web.fields.map(entry => entry.field), ['os', 'ram', 'ip_address', 'asset_tag', 'owned_by', 'u_gone']);
+  // Rules naming the field beat the nearer class's rule for every field; inactive and unrelated rules never match.
+  assert.deepEqual(field(web, 'os'), { field: 'os', current: 'Linux', current_display: 'Linux', sent: 'Windows', differs: true, held_back: true,
+    source: { state: 'recorded', name: 'ImportSet', updated_on: '2026-12-01 02:03:04' }, unprotected: false,
+    rules: [{ sys_id: 'a'.repeat(32), class: 'cmdb_ci_server', source: 'Filtered', priority: '1', condition: 'nameSTARTSWITHdb^EQ' }, { sys_id: '7'.repeat(32), class: 'cmdb_ci', source: 'ImportSet', priority: '5', condition: 'nameSTARTSWITHweb^EQ' }, { sys_id: '6'.repeat(32), class: 'cmdb_ci', source: 'Manual Entry', priority: '20', condition: null }] });
+  assert.deepEqual([field(web, 'owned_by').current_display, field(web, 'owned_by').differs, field(web, 'owned_by').source, field(web, 'owned_by').unprotected], ['Pat Lee', true, { state: 'none_found' }, false], 'a field the engine held back is protected');
+  assert.deepEqual([field(web, 'ip_address').differs, field(web, 'ip_address').unprotected, field(web, 'ip_address').rules[0].source], [false, true, 'ServiceNow'], 'a value that already matches can still be overwritten by the second source');
+  assert.deepEqual([field(web, 'ram').rules.map(entry => entry.source), field(web, 'ram').source, field(web, 'ram').unprotected, field(db, 'ram').unprotected], [['Discovery'], { state: 'none_found' }, false, false], 'one source with a rule shuts out the rest, even those with a broader rule');
+  assert.equal(field(web, 'asset_tag').unprotected, false, 'an empty value has nothing to protect');
+  assert.deepEqual([field(web, 'u_gone').current, field(web, 'u_gone').differs], [null, null], 'a field missing from the reply is unreadable, not changed');
+  assert.deepEqual([db.held_back, db.fields.map(entry => entry.field), field(db, 'os').held_back], [null, ['os', 'ram', 'asset_tag', 'comments'], null]);
+  // A filter is not evaluated: it never hides the rule behind it, and it leaves open which sources rank.
+  assert.deepEqual([field(db, 'os').rules.map(entry => entry.source), field(db, 'os').unprotected], [['Filtered', 'ImportSet', 'Manual Entry'], null]);
+  assert.deepEqual([field(db, 'asset_tag').rules.map(entry => entry.source), field(db, 'asset_tag').unprotected], [['Filtered', 'Discovery', 'ImportSet'], null]);
+  assert.equal(field(db, 'comments').unprotected, null);
+  assert.deepEqual([added.fields, added.fields_not_compared, broken.fields, broken.fields_not_compared], [null, 'new record', null, 'the engine reported an error']);
+  assert.match(fields.envelope.data.warnings.join('\n'), /More than one source has a reconciliation rule[^\n]*no recorded source was found[^\n]*lower-priority source can overwrite them: cmdb_ci_server "web1": ip_address\. /);
+  assert.match(fields.envelope.data.warnings.join('\n'), /did not report which fields a reconciliation rule would hold back.*--yes lists the ones/);
+  const previewReads = mock.requests.slice(before).filter(req => req.pathname.startsWith('/api/now/table/') && /cmdb|sys_db_object/.test(req.pathname));
+  assert.deepEqual(previewReads.map(req => req.pathname.split('/').pop()), ['cmdb_ci_server', 'sys_db_object', 'cmdb_reconciliation_definition', 'cmdb_datasource_last_update']);
+  assert.ok(previewReads.every(req => req.method === 'GET' && Number(req.searchParams.get('sysparm_limit')) > 0), 'every extra read is a bounded GET');
+  assert.equal(mock.requestsTo('POST', '/api/now/identifyreconcile').filter(req => !req.pathname.endsWith('/query')).length, 0);
+
+  reply = reply.slice(0, 2);
+  const human = (await mock.run(['cmdb', 'reconcile', fieldPath, '--styled'])).stdout;
+  assert.match(human, /os: Linux → Windows \| held back by a reconciliation rule \| source: ImportSet at 2026-12-01 02:03:04 UTC \| rules: Filtered \(priority 1, filter not checked\), ImportSet \(priority 5, filter not checked\), Manual Entry \(priority 20\)/);
+  assert.match(human, /ip_address: 10\.0\.0\.1 \(already matches\) \| source: none recorded \| rules: ServiceNow \(priority 10\), ImportSet \(priority 20\)/);
+
+  assert.match(human, /ram: 4096 → \(empty\) \(by default a rule's source cannot clear a value\)/);
+
+  // A denied read is unknown: never "none recorded", "no rule" or "no differences".
+  deniedTable = 'cmdb_datasource_last_update';
+  const noSources = await mock.run(['cmdb', 'reconcile', fieldPath]);
+  assert.equal(noSources.exit, 0, noSources.stdout + noSources.stderr);
+  assert.ok(noSources.envelope.data.items[0].fields.every(entry => entry.source.state === 'unknown' && entry.unprotected === null));
+  assert.match(noSources.envelope.data.warnings.join('\n'), /Recorded sources could not be read/);
+  deniedTable = 'cmdb_reconciliation_definition';
+  const noRules = await mock.run(['cmdb', 'reconcile', fieldPath]);
+  assert.ok(noRules.envelope.data.items[0].fields.every(entry => entry.rules === null && entry.unprotected === null));
+  assert.match(noRules.envelope.data.warnings.join('\n'), /rules could not be read/);
+  deniedTable = 'cmdb_ci_server';
+  const noValues = await mock.run(['cmdb', 'reconcile', fieldPath]);
+  assert.equal(noValues.envelope.data.items[0].fields, null);
+  assert.match(noValues.envelope.data.items[0].fields_not_compared, /could not be read/);
+  assert.match((await mock.run(['cmdb', 'reconcile', fieldPath, '--styled'])).stdout, /Fields not compared: current values could not be read/);
+  deniedTable = undefined;
+  // A parent class hidden from the user leaves the class's rules unknown, beside a class that reads in full.
+  const linux = mock.table('sys_db_object').find(row => row.name === 'cmdb_ci_linux_server'), parent = linux['super_class.name'];
+  linux['super_class.name'] = '';
+  const hiddenParent = (await mock.run(['cmdb', 'reconcile', fieldPath])).envelope.data;
+  assert.deepEqual([field(hiddenParent.items[0], 'os').rules, field(hiddenParent.items[1], 'os').rules.length], [null, 3]);
+  assert.match(hiddenParent.warnings.join('\n'), /rules are unknown for cmdb_ci_linux_server: the parent classes could not be read/);
+  linux['super_class.name'] = parent;
+
+  // ServiceNow omits a column the user cannot read. That is unknown, never empty: a rule without
+  // attributes is not whole-class, a rule without a condition is not unfiltered, and a source row
+  // without discovery_source is not "none recorded". Explicit empty columns still count as empty.
+  const omitColumn = async (table, column, run) => {
+    const rows = mock.table(table).filter(row => Object.hasOwn(row, column));
+    const saved = rows.map(row => row[column]);
+    for (const row of rows) delete row[column];
+    try {
+      return await run();
+    } finally {
+      rows.forEach((row, i) => { row[column] = saved[i]; });
+    }
+  };
+  for (const column of ['sys_id', 'attributes', 'discovery_source', 'priority', 'condition']) {
+    const result = await omitColumn('cmdb_reconciliation_definition', column, () => mock.run(['cmdb', 'reconcile', fieldPath]));
+    assert.equal(result.exit, 0, result.stdout + result.stderr);
+    const entries = result.envelope.data.items.slice(0, 2).flatMap(item => item.fields);
+    assert.ok(entries.length > 0 && entries.every(entry => entry.rules === null && entry.unprotected === null), `omitted rule ${column} is unknown, not no rule or a matching rule`);
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Reconciliation rules could not be read') && warning.includes(`omitted ${column}`)));
+  }
+  // The query still matches applies_to on the server even when the response omits that column.
+  omittedRuleColumn = 'applies_to';
+  try {
+    const result = await mock.run(['cmdb', 'reconcile', fieldPath]);
+    assert.equal(result.exit, 0, result.stdout + result.stderr);
+    const entries = result.envelope.data.items.slice(0, 2).flatMap(item => item.fields);
+    assert.ok(entries.length > 0 && entries.every(entry => entry.rules === null && entry.unprotected === null), 'omitted rule applies_to is unknown, not no rule or a matching rule');
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Reconciliation rules could not be read') && warning.includes('omitted applies_to')));
+  } finally {
+    omittedRuleColumn = undefined;
+  }
+  // Omitting the condition on just the nearer class's unfiltered-style rule must not stop at it and hide the parent rule.
+  const nearest = mock.table('cmdb_reconciliation_definition').find(row => row.sys_id === 'a'.repeat(32));
+  const nearestCondition = nearest.condition;
+  delete nearest.condition;
+  try {
+    const result = await mock.run(['cmdb', 'reconcile', fieldPath]);
+    assert.ok(result.envelope.data.items.slice(0, 2).flatMap(item => item.fields).every(entry => entry.rules === null && entry.unprotected === null));
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Reconciliation rules could not be read') && warning.includes('omitted condition')));
+  } finally {
+    nearest.condition = nearestCondition;
+  }
+  for (const column of ['record', 'attribute', 'discovery_source']) {
+    omittedSourceColumn = column;
+    let result;
+    try {
+      result = await mock.run(['cmdb', 'reconcile', fieldPath]);
+    } finally {
+      omittedSourceColumn = undefined;
+    }
+    assert.equal(result.exit, 0, result.stdout + result.stderr);
+    const entries = result.envelope.data.items.slice(0, 2).flatMap(item => item.fields);
+    assert.ok(entries.length > 0 && entries.every(entry => entry.source.state === 'unknown' && entry.unprotected === null), `omitted source ${column} is unknown, not none recorded`);
+    assert.ok(result.envelope.data.warnings.some(warning => warning.includes('Recorded sources could not be read') && warning.includes(`omitted ${column}`)));
+  }
+  const omittedClass = await omitColumn('cmdb_ci_server', 'sys_class_name', () => mock.run(['cmdb', 'reconcile', fieldPath]));
+  assert.equal(omittedClass.exit, 0, omittedClass.stdout + omittedClass.stderr);
+  assert.deepEqual([omittedClass.envelope.data.items[0].fields, omittedClass.envelope.data.items[0].fields_not_compared],
+    [null, "the record's class could not be read: cmdb_ci_server omitted sys_class_name"]);
+  const restored = await mock.run(['cmdb', 'reconcile', fieldPath]);
+  assert.ok(field(restored.envelope.data.items[0], 'ip_address').rules.some(rule => rule.source === 'ServiceNow'), 'an explicit empty attributes column is still whole-class');
+  assert.ok(field(restored.envelope.data.items[0], 'os').rules.some(rule => rule.source === 'Manual Entry'), 'an explicit empty condition column is still unfiltered');
+  assert.equal(field(restored.envelope.data.items[0], 'ip_address').source.state, 'none_found');
+  assert.equal(mock.requestsTo('POST', '/api/now/identifyreconcile').filter(req => !req.pathname.endsWith('/query')).length, 0, 'omitted-column previews write nothing');
+
+  reply = [{ ...reply[0], operation: 'UPDATE_WITH_UPGRADE' }];
+  assert.match((await mock.run(['cmdb', 'reconcile', fieldPath, '--styled'])).stdout, /Fields not compared: this update would change the record's class/);
+
+  // Past the cap the rest say so, and the write path adds no reads.
+  reply = Array.from({ length: 52 }, () => ({ className: 'cmdb_ci_server', operation: 'UPDATE', sysId: WEB, inputIndices: [0] }));
+  const many = await mock.run(['cmdb', 'reconcile', fieldPath]);
+  assert.equal(many.envelope.data.items.filter(item => item.fields).length, 50);
+  assert.match(many.envelope.data.warnings[0], /^2 matched record\(s\) were not compared/);
+  reply = [{ className: 'cmdb_ci_server', operation: 'UPDATE', sysId: WEB, inputIndices: [0], maskedAttributes: ['os'] }];
+  const beforeWrite = mock.requests.length;
+  const written = await mock.run(['cmdb', 'reconcile', fieldPath, '--yes']);
+  assert.equal(written.exit, 0, written.stdout + written.stderr);
+  assert.deepEqual([written.envelope.data.items[0].held_back, 'fields' in written.envelope.data.items[0]], [['os'], false]);
+  assert.equal(mock.requests.slice(beforeWrite).filter(req => /cmdb/.test(req.pathname)).length, 0);
 });
 
 

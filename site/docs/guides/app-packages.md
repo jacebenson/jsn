@@ -24,22 +24,25 @@ A project contains `app.js` (name, scope, sys_id) and a `records/` directory org
 
 Every project starts with an `app.js` manifest at its root. `app.version` is required when `backend: package`:
 
-```yaml
-version: 1
-app:
-  name: Demo App
-  scope: x_myco_demo
-  sys_id: dddddddddddddddddddddddddddddddd
-  version: 1.0.0
-backend: package # or: update-set
-description: Demo application
+```js
+export default {
+  version: 1,
+  app: {
+    name: 'Demo App',
+    scope: 'x_myco_demo',
+    sys_id: 'dddddddddddddddddddddddddddddddd',
+    version: '1.0.0',
+  },
+  backend: 'package', // or: 'update-set'
+  description: 'Demo application',
+};
 ```
 
 ### Record files (`records/<table>/`)
 
 Every record lives in a directory named after its ServiceNow table (`table` inside the file must match the directory name). Four file forms are supported:
 
-1. **Inline script record (`<slug>.js`)** — script body at the top, one blank line, then `export default` metadata. `script: LaptopUtils` binds the top-level symbol in the file (or use a relative path like `'./code/laptop-utils.js'`):
+1. **Inline script record (`<slug>.js`)** — script body at the top, one blank line, then `export default` metadata. `script: LaptopUtils` binds the top-level symbol in the file (or use a path from the project root like `'code/laptop-utils.js'`):
 
 ```js
 var LaptopUtils = Class.create();
@@ -62,9 +65,11 @@ export default {
   "sys_id": "11111111111111111111111111111111",
   "table": "sys_script",
   "fields": { "name": "Demo Rule", "collection": "incident", "active": "true" },
-  "code": { "script": "./code/demo-rule.js" }
+  "code": { "script": "code/demo-rule.js" }
 }
 ```
+
+A `script` or `code` path starts at the project root, except that a `code` path beginning `./` is read from the record file's own directory. Column values always go inside `fields`: a file with them at the top level is refused with one line that shows the shape it should have. `jsn app init` and `jsn app build --help` print a working example of both JSON shapes.
 
 Records may also include a one-level `children` array (`[{ sys_id, table, fields }]`) for child rows installed as a unit with the parent.
 
@@ -132,4 +137,4 @@ jsn app remove sys_script/my_rule --dir ./my-app
 1. **Scope prefix must match the target instance's company code** (`x_<company_code>_<app>`).
 2. **Do not pre-create the scope** on the target instance before installing the package.
 3. **Keep `sys_id` values stable and unique** across top-level records and child records.
-4. **Validate locally with `jsn app build`** before importing—build fails fast on invalid YAML, missing script paths, or duplicate `sys_id`s and writes no partial artifact.
+4. **Validate locally with `jsn app build`** before importing—build fails fast on a file with the wrong shape, missing script paths, or duplicate `sys_id`s and writes no partial artifact.
