@@ -56,7 +56,11 @@ function fakeApp({ acls = ACLS, links = LINKS, hidden = [], hiddenLinks = [], st
       return roleStats ?? { groups: [...new Set(ids)].map(value => ({ stats: { count: String(ids.filter(other => other === value).length) }, groupby_fields: [{ field: 'sys_security_acl', value }] })) };
     }
     if (stats instanceof Error) throw stats;
-    return stats ?? countGroups([...acls, ...hidden]);
+    const response = stats ?? countGroups([...acls, ...hidden]);
+    const operation = options.query.match(/operation\.nameIN([^,^]+)/)?.[1];
+    if (!operation || !Array.isArray(response?.groups)) return response;
+    const rawOps = new Set([...acls, ...hidden].filter(row => (row['operation.name']?.value ?? '') === operation).map(row => row.operation?.value ?? ''));
+    return { ...response, groups: response.groups.filter(group => rawOps.has(group.groupby_fields?.find(entry => entry.field === 'operation')?.value ?? '')) };
   }, listStrict: async (table, params) => {
     const query = params.get('sysparm_query');
     calls.push({ table, query, limit: params.get('sysparm_limit'), fields: params.get('sysparm_fields') });
@@ -103,7 +107,9 @@ test('acls for <table>.<field> lists each operation\'s rules, marks the ones the
     assert.equal(read1.query, 'type=record^operation.nameINread,write,create,delete^nameINx_app_request.notes,x_app_base.notes,*.notes,x_app_request.*,x_app_base.*,*.*,*.[string],x_app_request,x_app_base,*^ORDERBYname');
     assert.equal(read1.limit, '501');
     assert.match(calls.find(call => call.table === 'sys_security_acl_role').query, /^sys_security_aclIN0{31}1,/);
-    assert.equal(`${calls.find(call => call.table === 'stats sys_security_acl').query}^ORDERBYname`, read1.query, 'the count is of the same rules');
+    assert.deepEqual(calls.filter(call => call.table === 'stats sys_security_acl').map(call => call.query).sort(),
+      ['read', 'write', 'create', 'delete'].map(operation => read1.query.replace('operation.nameINread,write,create,delete', `operation.nameIN${operation}`).replace('^ORDERBYname', '')).sort(),
+      'each count is of the same rules for one operation');
     assert.equal(data.hidden_count, 0);
     assert.ok(calls.every(call => call.table.startsWith('stats ') || Number(call.limit) > 0));
     assert.equal(isMutationCommand({ _: ['acls', 'for'] }), false);
@@ -192,6 +198,16 @@ test('acls for <table>.<field> lists each operation\'s rules, marks the ones the
     assert.equal((await fakeApp({ links: [], acls: mixed, stats: countGroups(whole) }).run()).data.hidden_count, 0);
     const short = (await fakeApp({ links: [], acls: mixed, stats: countGroups([...whole, acl(3, 'x_app_request', 'read')]) }).run()).data;
     assert.deepEqual(short.operations[0].table_rules.filter(rule => rule.hidden).map(rule => [rule.use, rule.hidden, rule.decision_type, rule.active]), [['unclear', 1, null, null]]);
+    // An operation whose ACLs are all hidden has no visible row to map its raw operation id from, so its hidden rules must still be placed by operation.
+    const hiddenCreate = [acl(50, 'x_app_request', 'create'), acl(51, 'x_app_request.notes', 'create')];
+    const noVisibleCreate = (await fakeApp({ acls: ACLS.filter(row => row['operation.name'].value !== 'create'), hidden: hiddenCreate }).run()).data;
+    const createOp = noVisibleCreate.operations[2];
+    assert.deepEqual([noVisibleCreate.count, noVisibleCreate.hidden_count], [ACLS.length - 2, 2]);
+    assert.deepEqual(createOp.table_rules.filter(rule => rule.hidden).map(rule => [rule.name, rule.from, rule.use, rule.hidden, rule.decision_type]),
+      [['x_app_request', 'this table', 'any_is_enough', 1, 'allow']]);
+    assert.deepEqual(createOp.field_rules.filter(rule => rule.hidden).map(rule => [rule.name, rule.from, rule.use, rule.hidden, rule.decision_type]),
+      [['x_app_request.notes', 'this field', 'any_is_enough', 1, 'allow']]);
+    assert.equal(createOp.own_field_rule, true, 'a hidden create rule on the field is still its own rule');
     for (const stats of [new Error('Access forbidden (HTTP 403)'), { stats: { count: '0' } }, countGroups(ACLS.slice(1)), { groups: [{ stats: {}, groupby_fields: [] }] }]) {
       const reply = await fakeApp({ stats, format: 'styled' }).run(), unchecked = reply.data;
       assert.match(reply.opts.summary, /hidden rules or roles could not be checked/);

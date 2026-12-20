@@ -44,7 +44,7 @@ async function readColumn(sdk, tables, field, column) {
   return { field: raw(row.element), defined_on: raw(row.name), type: raw(row.internal_type) || null };
 }
 
-const ruleQuery = names => `type=record^operation.nameIN${OPERATIONS.join(',')}^nameIN${names.join(',')}`;
+const ruleQuery = (names, operations = OPERATIONS) => `type=record^operation.nameIN${operations.join(',')}^nameIN${names.join(',')}`;
 
 async function readRules(sdk, names) {
   const rows = await sdk.listStrict('sys_security_acl', new URLSearchParams({
@@ -61,23 +61,28 @@ async function readRules(sdk, names) {
 
 // The Table API drops rows its own ACLs hide, some even from admin, and says nothing. The Stats API still counts them,
 // so each name, operation, decision type and state with more rules counted than returned becomes one entry.
-async function readHidden(sdk, names, rows) {
-  const query = ruleQuery(names), fields = ['name', 'operation', 'decision_type', 'active'];
+async function readHidden(sdk, names, rows, operation) {
+  const query = ruleQuery(names, [operation]), fields = ['name', 'operation', 'decision_type', 'active'];
   const groups = (await sdk.aggregate('sys_security_acl', { query, groupBy: fields }))?.groups;
   const counted = (Array.isArray(groups) ? groups : []).map(group => {
     const value = Object.fromEntries((group?.groupby_fields || []).map(entry => [entry.field, raw(entry.value)]));
     return { ...value, active: value.active === 'true', count: Number(group?.stats?.count) };
   });
-  if (counted.some(group => !Number.isInteger(group.count) || !group.name || !group.operation) || counted.reduce((sum, group) => sum + group.count, 0) < rows.length) throw malformed('sys_security_acl', 'the count does not cover the rows returned');
+  // The query restricts the counts to this operation, so a group naming another operation's raw id is a wrong reply.
+  const known = new Map(rows.map(row => [raw(row.operation), raw(row['operation.name'])]));
+  const listedForOperation = rows.filter(row => raw(row['operation.name']) === operation).length;
+  if (counted.some(group => !Number.isInteger(group.count) || !group.name || !group.operation
+    || (known.has(group.operation) && !same(known.get(group.operation), operation)))
+    || counted.reduce((sum, group) => sum + group.count, 0) < listedForOperation) throw malformed('sys_security_acl', 'the count does not cover the rows returned');
   const together = (a, b) => same(a.name, b.name) && a.operation === b.operation;
   return counted.flatMap((group, index) => {
     const listed = rows.filter(row => together({ name: raw(row.name), operation: raw(row.operation) }, group)), counts = counted.filter(other => together(other, group));
     const missing = counts.reduce((sum, other) => sum + other.count, 0) - listed.length;
     // Without those columns on every row, which kind is missing cannot be told, so the rules get one entry.
-    const known = listed.every(row => row.decision_type !== undefined && row.active !== undefined);
-    if (!known) return counted.indexOf(counts[0]) === index && missing > 0 ? [{ name: group.name, operation: group.operation, decision_type: null, active: null, hidden: missing }] : [];
+    const knownKind = listed.every(row => row.decision_type !== undefined && row.active !== undefined);
+    if (!knownKind) return counted.indexOf(counts[0]) === index && missing > 0 ? [{ name: group.name, operation, decision_type: null, active: null, hidden: missing }] : [];
     const hidden = group.count - listed.filter(row => raw(row.decision_type) === group.decision_type && (raw(row.active) === 'true') === group.active).length;
-    return hidden > 0 ? [{ name: group.name, operation: group.operation, decision_type: group.decision_type || 'allow', active: group.active, hidden }] : [];
+    return hidden > 0 ? [{ name: group.name, operation, decision_type: group.decision_type || 'allow', active: group.active, hidden }] : [];
   });
 }
 
@@ -177,14 +182,16 @@ export async function aclsForField(sdk, input) {
   const rows = await readRules(sdk, every);
   const roles = await readRoles(sdk, rows.map(row => raw(row.sys_id)));
   // The counts are a check on the list, so the list stands without them, and the output says the check failed.
-  const [hidden, hiddenRoles] = await Promise.all([readHidden(sdk, every, rows).catch(error => error), readHiddenRoles(sdk, roles).catch(error => error)]);
+  // Counted per operation: the Table API keeps hidden ACLs out of visible rows, so their raw operation id may have no row to map from.
+  const [hidden, hiddenRoles] = await Promise.all([
+    boundedReads(OPERATIONS, operation => readHidden(sdk, every, rows, operation)).then(parts => parts.flat()).catch(error => error),
+    readHiddenRoles(sdk, roles).catch(error => error)]);
   const failed = [hidden, hiddenRoles].find(result => result instanceof Error);
   const hiddenRows = hidden instanceof Error ? [] : hidden;
-  const operationId = new Map(rows.map(row => [raw(row['operation.name']), raw(row.operation)]));
   const operations = OPERATIONS.map(operation => {
     const pick = list => markUse(list.flatMap(([name, from]) => [
       ...rows.filter(row => same(raw(row.name), name) && raw(row['operation.name']) === operation).map(row => describeRule(row, [name, from], roles.get(raw(row.sys_id)), hiddenRoles instanceof Error ? null : hiddenRoles.get(raw(row.sys_id)))),
-      ...hiddenRows.filter(group => same(group.name, name) && group.operation === (operationId.get(operation) ?? operation)).map(({ decision_type, active, hidden: count }) => ({ use: null, name, from, sys_id: null, hidden: count, active, decision_type })),
+      ...hiddenRows.filter(group => same(group.name, name) && group.operation === operation).map(({ decision_type, active, hidden: count }) => ({ use: null, name, from, sys_id: null, hidden: count, active, decision_type })),
     ]));
     const table_rules = pick(names.table_rules), field_rules = pick(names.field_rules);
     return { operation, ...fieldNote(operation, column, field_rules, !(hidden instanceof Error)), table_rules, field_rules };
