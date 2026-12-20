@@ -457,18 +457,16 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   assert.deepEqual(Object.keys(envelope.data.update_set).sort(), ['name', 'remote_sys_id', 'state', 'sys_id']);
   assert.equal(envelope.data.bytes, Buffer.byteLength(envelope.data.xml, 'utf8'));
   assert.equal(inspectUpdateSetXML(envelope.data.xml).count, 2);
-});
 
-test('jsn app build --out - prints raw XML and nothing else', (t) => {
-  const root = writeAppProject(t, happyProjectSpec());
-  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', '-'], {
+  // Without --json the XML is the whole of stdout.
+  const raw = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', '-'], {
     encoding: 'utf8', timeout: 30000, env: cliEnv(root),
   });
-  assert.equal(run.status, 0, run.stderr);
-  assert.ok(run.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), run.stdout.slice(0, 80));
-  assert.equal(run.stdout.includes('written to any instance'), false);
-  assert.equal(run.stderr, 'Warning: no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has\n', 'the warning reaches a pipe on stderr');
-  assert.equal(inspectUpdateSetXML(run.stdout).count, 2);
+  assert.equal(raw.status, 0, raw.stderr);
+  assert.ok(raw.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), raw.stdout.slice(0, 80));
+  assert.equal(raw.stdout.includes('written to any instance'), false);
+  assert.equal(raw.stderr, 'Warning: no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has\n', 'the warning reaches a pipe on stderr');
+  assert.equal(inspectUpdateSetXML(raw.stdout).count, 2);
 });
 
 test('jsn app build writes the artifact, names the promotion commands, and says nothing reached an instance', (t) => {
@@ -578,6 +576,7 @@ test('jsn app build is registered local-only and is not a mutation', async () =>
   // `remove` writes a local tombstone and deletes a local file; no instance is
   // contacted, so a read-only profile can run it and it is not a mutation path.
   assert.equal(isMutationCommand({ _: ['app', 'remove'], target: 'sys_script_include/x' }), false);
+  assert.equal(isMutationCommand({ _: ['app', 'add'], table: 'sys_script_include' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
 });
 

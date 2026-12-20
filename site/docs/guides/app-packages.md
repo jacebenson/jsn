@@ -117,15 +117,20 @@ When `backend: update-set`, `jsn app build` writes one retrieved update set for 
 
 An install whose app version is not higher than the installed one is not an upgrade. A plain `jsn app build` stays local and cannot know what the instance holds, so the commands that already read the instance compare the two: `jsn app build --check-schema`, `jsn app deploy` and `jsn app deploy --plan`. Each reads the installed version from `sys_app` by scope, or from `sys_store_app` when the scope has no `sys_app` row, and reports it under `app_version` in the JSON (`status` is `upgrade`, `not_higher`, `not_installed` or `unknown`). When the project's version is not higher it adds a warning that names both versions and where to raise the project's: `app.version` in `app.js`, plus the `records/sys_app/` record for an update-set project, or `version` in the Now SDK project's `package.json` for one made by `jsn app convert`. Versions compare as dotted numbers, so 1.10.0 is higher than 1.9.0. The warning never stops the build or the install.
 
-## Building and removing records
+## Adding, building and removing records
 
 ```bash
+# Write a record file with a new sys_id, with its script in a project file
+jsn app add sys_script -f name="Set priority" -f collection=incident -f when=before -f action_insert=true -f active=true --script-file code/set-priority.js --dir ./my-app
+
 # Validate and build an installable XML artifact
 jsn app build --dir ./my-app --out ./my-app.xml
 
 # Remove a record from the project (writes a tombstone)
 jsn app remove sys_script/my_rule --dir ./my-app
 ```
+
+`jsn app add <table>` writes `records/<table>/<slug>.json` and contacts no instance. The file name comes from the record's name, as `jsn app pull` names it, or from `--slug`. It reads the project back the way `jsn app build` does and keeps the file only when the record builds. It does not replace an existing file without `--force`, which rewrites the fields and script and keeps the sys_id; a file that also holds grouped children, an `install` policy or other code is left for you to edit. The script stays in its own file inside the project; `-f <field>=@<file>` stores a file's text in the record instead. Field names are not checked against the table until a build with `--schema` or `--check-schema`.
 
 ## Four rules for clean installs
 
