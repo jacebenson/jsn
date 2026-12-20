@@ -332,7 +332,7 @@ export async function buildEmailTest(sdk, input) {
         checks.push(match.ok ? unsure(`it runs only if the sender can open ${record.table} ${record.label || record.sys_id}, which jsn does not check`) : match);
       }
       // Without a record there, ServiceNow skips a flow that names a target table.
-      if (handler.table && (!record || types.length > 1)) checks.push((types.length > 1 ? unsure : fail)(`its target table is ${handler.table}, and this message ${types.length > 1 ? 'may not be' : 'is not'} matched to a record`));
+      if (handler.table && !record) checks.push((types.length > 1 ? unsure : fail)(`its target table is ${handler.table}, and this message ${types.length > 1 ? 'may not be' : 'is not'} matched to a record`));
     } else {
       const takes = `it takes ${handler.type || 'an unset type of'} mail; this is ${types.join(' or ')}`;
       checks.push(types.includes(handler.type) ? (types.length === 1 ? pass : unsure(takes)) : handler.type ? fail(takes) : unsure(takes));
