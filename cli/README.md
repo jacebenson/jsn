@@ -424,6 +424,28 @@ rate-limited counts stop the run. Tables over 100,000 rows are scanned only with
 output ends with what was not searched; a run with a gap is partial and exits
 1. Flows are not searched. Read-only.
 
+## What a CI's outage affects
+
+```sh
+jsn cmdb relationships --ci web01 --impact
+jsn cmdb relationships --ci web01 --impact --via associations
+```
+
+`--impact` walks `cmdb_rel_ci` upstream from the CI, up to `--depth` levels, and
+adds the services linked to each CI it walks in the service association table,
+`svc_ci_assoc`, which a service map fills: a service can be there with no
+relationship to the CI. `source` names the table each link came from, and
+`operational_status` shows which of those CIs and services are in use and which
+are retired. An associated service is listed once, under the first CI it is
+found on. When `svc_ci_assoc` cannot be read, or `--type` limits the walk to one
+relationship type, a warning says the associations are not included and the
+relationships are still listed. A CI whose relationships cannot be read is
+reported too.
+
+Both tables are read unless `--via` picks one: `--via relationships` walks
+`cmdb_rel_ci` alone, and `--via associations` reads `svc_ci_assoc` alone. When
+nothing can be read from the tables asked for, the command fails.
+
 ## Saved Access Analyzer evidence
 
 ```sh

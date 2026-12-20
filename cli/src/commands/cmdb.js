@@ -26,6 +26,9 @@ const SYS_ID_RE = /^[0-9a-f]{32}$/i;
 const MAX_DEPTH = 5;
 const MAX_HOP_LIMIT = 1000;
 const SHOW_GROUP_CAP = 4;
+const REL_TABLE = 'cmdb_rel_ci';
+const SERVICE_TABLE = 'svc_ci_assoc';
+const SERVICE_LINK = 'Service association';
 const DEFAULT_CI_COLUMNS = ['name', 'operational_status', 'ip_address'];
 
 // Curated field set for the cmdb show card — the facts that matter when
@@ -145,10 +148,10 @@ function relationshipsBreadcrumbs(sysId, ciClass) {
  * display-only and stays with the caller so traversal can recurse through
  * filtered nodes.
  */
-async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit = 100, classCache = new Map(), relCache = new Map() } = {}) {
+async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit = 100, classCache = new Map(), relCache = new Map(), impact } = {}) {
   // Cache only successful reads, before direction/type filtering. A failed hop
   // must still be retried if another direction requests it later in this call.
-  let records = relCache.get(currentId);
+  let records = impact?.via === 'associations' ? [] : relCache.get(currentId);
   if (!records) {
     try {
       const params = new URLSearchParams();
@@ -156,28 +159,16 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
       params.set('sysparm_fields', 'parent,child,type');
       params.set('sysparm_display_value', 'all');
       params.set('sysparm_limit', String(hopLimit));
-      records = await app.sdk.list('cmdb_rel_ci', params);
+      records = await app.sdk[impact ? 'listStrict' : 'list']('cmdb_rel_ci', params);
       relCache.set(currentId, records);
-    } catch {
-      return []; // hop fetch failed — report what we have
+      if (impact) impact.walked += 1;
+    } catch (error) {
+      if (!impact) return []; // hop fetch failed — report what we have
+      impact.unread.push(error.message || String(error));
+      impact.failure ??= error;
+      records = [];
     }
   }
-
-  const getClass = async (id) => {
-    if (classCache.has(id)) return classCache.get(id);
-    try {
-      const params = new URLSearchParams();
-      params.set('sysparm_fields', 'sys_class_name');
-      params.set('sysparm_display_value', 'true');
-      params.set('sysparm_query', `sys_id=${id}`);
-      params.set('sysparm_limit', '1');
-      const rows = await app.sdk.list('cmdb_ci', params);
-      classCache.set(id, rows[0] ? getStringField(rows[0], 'sys_class_name') : 'unknown');
-    } catch {
-      classCache.set(id, 'unknown');
-    }
-    return classCache.get(id);
-  };
 
   const rows = [];
   const seen = new Set();
@@ -220,16 +211,88 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
       parent: currentId,
     });
   }
-  // Hydrate each distinct, uncached CI once. Bound concurrency even for the
-  // maximum hop size, then assign classes in the original relationship order.
+  if (impact) {
+    for (const row of rows) row.source = REL_TABLE;
+    const links = impact.via === 'relationships' ? [] : await fetchServiceRows(app, currentId, impact, hopLimit);
+    const added = links.filter((link) => {
+      const same = rows.find((row) => row.sys_id === link.sys_id);
+      if (same) same.source = `${REL_TABLE}, ${SERVICE_TABLE}`;
+      return !same;
+    });
+    rows.push(...added);
+  }
+  await hydrateRows(app, rows, classCache, Boolean(impact));
+  return rows;
+}
+
+/**
+ * Services linked to a CI in svc_ci_assoc, the table a service's map fills. A
+ * service can be there with no cmdb_rel_ci path to the CI. `impact` is one
+ * walk's state: after the first failure it stops asking, and the reason is told.
+ */
+async function fetchServiceRows(app, currentId, impact, hopLimit) {
+  if (impact.reason) return [];
+  try {
+    const params = new URLSearchParams();
+    params.set('sysparm_query', `ci_id=${currentId}^ORDERBYsys_id`);
+    params.set('sysparm_fields', 'ci_id,service_id');
+    params.set('sysparm_display_value', 'all');
+    params.set('sysparm_limit', String(hopLimit + 1));
+    const records = await app.sdk.listStrict(SERVICE_TABLE, params);
+    if (records.some((rec) => extractValue(rec?.ci_id) !== currentId)) throw new Error(`${SERVICE_TABLE} returned associations of another CI.`);
+    if (records.some((rec) => rec.service_id === undefined)) throw new Error(`${SERVICE_TABLE} returned associations without service_id.`);
+    impact.read += 1;
+    if (records.length > hopLimit) impact.cut += 1;
+    const services = new Map(records.slice(0, hopLimit).map((rec) => [extractValue(rec.service_id), extractDisplay(rec.service_id)]));
+    return [...services].filter(([id]) => id && id !== currentId).map(([id, name]) => ({
+      name: name || id, class: '', type: SERVICE_LINK, direction: 'upstream', sys_id: id, parent: currentId, source: SERVICE_TABLE,
+    }));
+  } catch (error) {
+    impact.reason = error.message || String(error);
+    impact.failure ??= error;
+    return [];
+  }
+}
+
+/** What an --impact walk could not read. */
+function impactWarnings(impact, hopLimit) {
+  return [
+    ...(impact.unread.length ? [`Relationships (${REL_TABLE}) of ${impact.unread.length} CI(s) could not be read, so CIs and services above them may be missing: ${impact.unread[0]}`] : []),
+    ...(impact.reason ? [`Service associations (${SERVICE_TABLE}) are ${impact.read ? 'incomplete' : 'not included'}: ${impact.reason}`] : []),
+    ...(impact.cut ? [`${impact.cut} CI(s) have more than ${hopLimit} service association(s) (${SERVICE_TABLE}); only the first ${hopLimit} of each were read (--limit, at most ${MAX_HOP_LIMIT}).`] : []),
+  ];
+}
+
+/**
+ * Set each row's class, and its operational status when asked. Reads each
+ * distinct, uncached CI once, a few at a time, and keeps the row order.
+ */
+async function hydrateRows(app, rows, classCache, status) {
+  const read = async (id) => {
+    try {
+      const params = new URLSearchParams();
+      params.set('sysparm_fields', status ? 'sys_class_name,operational_status' : 'sys_class_name');
+      params.set('sysparm_display_value', 'true');
+      params.set('sysparm_query', `sys_id=${id}`);
+      params.set('sysparm_limit', '1');
+      const [record] = await app.sdk.list('cmdb_ci', params);
+      classCache.set(id, record ? { class: getStringField(record, 'sys_class_name'), status: record.operational_status === undefined ? 'unknown' : getStringField(record, 'operational_status') } : { class: 'unknown', status: 'unknown' });
+    } catch {
+      classCache.set(id, { class: 'unknown', status: 'unknown' });
+    }
+  };
   const ids = [...new Set(rows.map((row) => row.sys_id))].filter((id) => !classCache.has(id));
   const chunkSize = 4;
   for (let offset = 0; offset < ids.length; offset += chunkSize) {
-    await Promise.all(ids.slice(offset, offset + chunkSize).map(getClass));
+    await Promise.all(ids.slice(offset, offset + chunkSize).map(read));
   }
-  for (const row of rows) row.class = classCache.get(row.sys_id);
-  return rows;
+  for (const row of rows) {
+    row.class = classCache.get(row.sys_id).class;
+    if (status) row.operational_status = classCache.get(row.sys_id).status;
+  }
 }
+
+const linkSource = (row) => row.source === SERVICE_TABLE ? ` (${SERVICE_TABLE})` : row.source?.includes(SERVICE_TABLE) ? ` (also ${SERVICE_TABLE})` : '';
 
 /**
  * Hourglass layout for a relationship walk (styled "flow-like" UI):
@@ -242,7 +305,7 @@ async function fetchRelRows(app, currentId, { direction = 'both', type, hopLimit
  * from). Each CI renders once per section — repeats (cycles) collapse to a
  * ↺ marker instead of re-expanding.
  */
-export function formatCMDBGraph(root, rows) {
+export function formatCMDBGraph(root, rows, notes = []) {
   const lines = [];
   lines.push('');
   lines.push(`CMDB: ${root.name} (${root.class})`);
@@ -254,6 +317,7 @@ export function formatCMDBGraph(root, rows) {
     lines.push('─'.repeat(56));
     lines.push('  (no relationships found)');
     lines.push('');
+    lines.push(...notes.map((note) => `⚠ ${note}`));
     return lines.join('\n') + '\n';
   }
 
@@ -279,7 +343,7 @@ export function formatCMDBGraph(root, rows) {
       ancestorsOf(id).forEach((p, i) => {
         const last = i === ancestorsOf(id).length - 1;
         const dup = seen.has(p.sys_id);
-        lines.push(`${prefix}${last ? '└─ ' : '├─ '}↑ ${p.name} (${p.class}) — ${p.type}${dup ? '  ↺' : ''}`);
+        lines.push(`${prefix}${last ? '└─ ' : '├─ '}↑ ${p.name} (${p.class}${p.operational_status ? `, ${p.operational_status}` : ''}) — ${p.type}${linkSource(p)}${dup ? '  ↺' : ''}`);
         if (!dup) {
           seen.add(p.sys_id);
           renderAncestors(p.sys_id, prefix + (last ? '   ' : '│  '));
@@ -316,6 +380,7 @@ export function formatCMDBGraph(root, rows) {
   }
 
   lines.push('');
+  lines.push(...notes.map((note) => `⚠ ${note}`));
   return lines.join('\n') + '\n';
 }
 
@@ -572,7 +637,8 @@ export function cmdbCmd(wrap) {
             .option('depth', { type: 'number', default: 3, describe: 'How many levels deep to traverse (1-5)' })
             .option('type', { type: 'string', describe: 'Filter by relationship type name (substring match)' })
             .option('class', { type: 'string', describe: 'Filter CIs by class name (substring match)' })
-            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode — walks upstream only' })
+            .option('impact', { type: 'boolean', default: false, describe: 'Impact analysis mode: walks upstream only, adds services linked in svc_ci_assoc (see --via), and shows operational status' })
+            .option('via', { type: 'string', choices: ['relationships', 'associations', 'both'], describe: 'With --impact, how to find services: CI relationships (cmdb_rel_ci), service associations (svc_ci_assoc), or both, the default' })
             .option('limit', { type: 'number', default: 100, describe: 'Max relationships to fetch per hop' }),
           handler: wrap(async (argv, app) => {
             const ciParam = String(argv.ci || '').trim();
@@ -582,6 +648,8 @@ export function cmdbCmd(wrap) {
             if (depth < 1 || depth > MAX_DEPTH) {
               throw errUsage(`--depth must be between 1 and ${MAX_DEPTH} (got ${argv.depth})`);
             }
+            if (argv.via && !argv.impact) throw errUsage('--via needs --impact: it picks how an impact walk finds services.');
+            if (argv.via === 'associations' && argv.type) throw errUsage(`--type picks ${REL_TABLE} relationship types, which --via associations does not read. Leave one out.`);
             let direction = argv.direction;
             if (argv.impact) direction = 'upstream';
             const hopLimit = Math.max(1, Math.min(Math.floor(argv.limit) || 100, MAX_HOP_LIMIT));
@@ -594,29 +662,40 @@ export function cmdbCmd(wrap) {
 
             // ── Traverse ──
             const visited = new Set([rootId]);
-            const classCache = new Map([[rootId, rootClass]]);
+            const classCache = new Map(argv.impact ? [] : [[rootId, { class: rootClass }]]);
             const relationships = [];
+            const impact = argv.impact ? { via: argv.via || 'both', listed: new Set(), queue: [], unread: [], walked: 0, read: 0, cut: 0, failure: null,
+              reason: argv.type && argv.via !== 'relationships' ? `--type picks ${REL_TABLE} relationship types. Leave it out to include them.` : '' } : undefined;
 
             const traverse = async (currentId, currentDepth) => {
               if (currentDepth > depth) return;
 
-              const rows = await fetchRelRows(app, currentId, { direction, type: argv.type, hopLimit, classCache });
+              const rows = await fetchRelRows(app, currentId, { direction, type: argv.type, hopLimit, classCache, impact });
 
               for (const row of rows) {
+                // Every CI in a service's map is associated with it, so the
+                // association is listed once, on the first CI it is found on.
+                const repeat = row.source === SERVICE_TABLE && impact.listed.has(row.sys_id);
+                if (row.source === SERVICE_TABLE) impact.listed.add(row.sys_id);
                 // Class filter applies to the displayed rows; traversal still
                 // recurses through the CI (matches the reference behavior).
-                if (!argv.class || row.class.toLowerCase().includes(argv.class.toLowerCase())) {
+                if (!repeat && (!argv.class || row.class.toLowerCase().includes(argv.class.toLowerCase()))) {
                   relationships.push({ ...row, depth: currentDepth });
                 }
 
                 if (currentDepth < depth && !visited.has(row.sys_id)) {
                   visited.add(row.sys_id);
-                  await traverse(row.sys_id, currentDepth + 1);
+                  if (impact) impact.queue.push([row.sys_id, currentDepth + 1]);
+                  else await traverse(row.sys_id, currentDepth + 1);
                 }
               }
             };
 
             await traverse(rootId, 1);
+            // An impact walk goes level by level, so each CI is walked from where it is nearest.
+            for (let next; (next = impact?.queue.shift());) await traverse(...next);
+            // Nothing read from any source asked for is a failure, not an answer that nothing is affected.
+            if (impact?.failure && !impact.walked && !impact.read) throw impact.failure;
 
             const breadcrumbs = [
               {
@@ -641,17 +720,21 @@ export function cmdbCmd(wrap) {
               },
             ];
 
+            const services = relationships.filter((row) => row.source === SERVICE_TABLE).length;
+            const warnings = impact ? impactWarnings(impact, hopLimit) : [];
+
             app.ok({
               root: { name: rootName, class: rootClass, sys_id: rootId },
               records: relationships,
-              meta: { depth, direction, total: relationships.length },
+              meta: { depth, direction, total: relationships.length, ...(impact ? { via: impact.via, service_associations: { included: impact.via !== 'relationships' && !impact.reason, count: services } } : {}) },
               table: 'cmdb_rel_ci',
               count: relationships.length,
-              columns: ['name', 'class', 'type', 'direction', 'sys_id', 'depth'],
+              columns: impact ? ['name', 'class', 'operational_status', 'type', 'source', 'direction', 'sys_id', 'depth'] : ['name', 'class', 'type', 'direction', 'sys_id', 'depth'],
+              ...(warnings.length ? { warnings } : {}),
               context: { instance_url: app.getEffectiveInstance() },
-              _formatted: formatCMDBGraph({ name: rootName, class: rootClass, sys_id: rootId }, relationships),
+              _formatted: formatCMDBGraph({ name: rootName, class: rootClass, sys_id: rootId }, relationships, warnings),
             }, {
-              summary: `${relationships.length} relationship(s) for ${rootName} (${rootClass}) — depth ${depth}, ${direction}`,
+              summary: `${relationships.length - services} relationship(s)${services ? ` and ${services} service association(s)` : ''} for ${rootName} (${rootClass}) — depth ${depth}, ${direction}`,
               breadcrumbs,
             });
           }),
