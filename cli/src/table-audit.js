@@ -1,9 +1,10 @@
 // Audit status for one table: what the platform writes to sys_audit and
-// sys_audit_delete, from the dictionary, its attribute rows and properties,
-// and the switches that change it.
+// sys_audit_delete, from the dictionary, its overrides, its attribute rows
+// and properties, and the switches that change it.
 // The platform audits create, update and delete; reads are never audited.
 
 import { errUsage, errUsageHint } from './errors.js';
+import { quoteShellArg } from './helpers.js';
 import { loadHierarchy } from './table-behavior.js';
 
 const NAME = /^[a-zA-Z][a-zA-Z0-9_]*$/;
@@ -49,21 +50,22 @@ async function read(sdk, table, query, fields) {
   return rows;
 }
 
-function fieldVerdict(data, row) {
+function fieldVerdict(data, row, override) {
   const name = raw(row, 'element');
   const owner = raw(row, 'name');
-  const attributes = parseAttributes(raw(row, 'attributes'));
+  const attributes = parseAttributes(raw(override || row, 'attributes'));
   const where = owner === data.table ? name : `${owner}.${name}`;
+  const holder = override ? `the dictionary override of ${where} on ${raw(override, 'name')}` : where;
   if (!data.audited) return { audited: false, reason: `Table auditing is off for ${data.table}${data.parents_audited.length ? `; ${data.parents_audited.join(', ')} audits, but auditing does not inherit` : ''}.` };
   if (name.startsWith('sys_') && !AUDITED_SYS_FIELDS.includes(name)) return { audited: false, reason: 'System fields (sys_*) are never audited, except sys_class_name and sys_domain_id.' };
   if (ENCRYPTED_TYPES.includes(raw(row, 'internal_type'))) return { audited: false, reason: `${where} is an encrypted field (${raw(row, 'internal_type')}); encrypted fields are never audited.` };
   if (data.mode === 'whitelist') {
     return attributes.audit === 'true'
-      ? { audited: true, reason: `${data.table} is in whitelist mode and ${where} carries audit=true.` }
-      : { audited: false, reason: `${data.table} is in whitelist mode (audit_type=whitelist) and ${where} does not carry audit=true.` };
+      ? { audited: true, reason: `${data.table} is in whitelist mode and ${holder} carries audit=true.` }
+      : { audited: false, reason: `${data.table} is in whitelist mode (audit_type=whitelist) and ${holder} does not carry audit=true.${override ? " An override's attributes replace the whole list on the base table." : ''}` };
   }
-  if ('no_audit' in attributes) return { audited: false, reason: `${where} carries the no_audit attribute.` };
-  return { audited: true, reason: `${data.table} is audited and nothing excludes ${name}.` };
+  if ('no_audit' in attributes) return { audited: false, reason: `${override ? `T${holder.slice(1)}` : holder} carries the no_audit attribute.` };
+  return { audited: true, reason: override ? `${data.table} is audited and ${holder}, which replaces the base table's attributes, does not exclude it.` : `${data.table} is audited and nothing excludes ${name}.` };
 }
 
 // `fields` gives several verdicts as data.fields; `hierarchy` is the table and its parents when the caller has read them.
@@ -80,6 +82,9 @@ export async function readTableAudit(sdk, table, { field, fields = field === und
   const links = attributeName.size ? await read(sdk, 'sys_schema_attribute_m2m', `attributeIN${[...attributeName.keys()].join(',')}^schema.${chain}`, 'sys_id,schema,attribute,value') : [];
   // Every row in the chain: CMDB child tables carry their own rows for inherited columns.
   const rows = (dictionary ? wellFormed(dictionary, 'sys_dictionary') : await read(sdk, 'sys_dictionary', chain, 'sys_id,name,element,internal_type,audit,attributes')).filter(row => names.includes(raw(row, 'name')));
+  // Only a table that extends another can hold overrides of its columns. With the caller's own rows, read that caller's fields only.
+  const overrides = names.length > 1 ? (await read(sdk, 'sys_dictionary_override', `${chain}^attributes_override=true${dictionary ? `^elementIN${fields.join(',')}` : ''}`, 'sys_id,name,base_table,element,attributes'))
+    .filter(row => names.includes(raw(row, 'name'))) : [];
   const properties = new Map((await read(sdk, 'sys_properties', `nameIN${PROPERTIES.join(',')}`, 'name,value')).map(row => [raw(row, 'name'), raw(row, 'value')]));
   // A stock instance carries glide.sys.audit_inserts; none at all is an ACL-filtered read, not proof the defaults apply.
   if (!properties.size) throw errUsage('No audit properties were readable in sys_properties (reading them needs admin); audit status was not computed.');
@@ -102,7 +107,14 @@ export async function readTableAudit(sdk, table, { field, fields = field === und
   const columns = new Map();
   for (const name of [...names].reverse()) for (const row of rows) if (raw(row, 'name') === name && raw(row, 'element')) columns.set(raw(row, 'element'), row);
   const columnList = [...columns.values()].sort((a, b) => raw(a, 'element').localeCompare(raw(b, 'element')));
-  const entry = row => ({ field: raw(row, 'element'), table: raw(row, 'name') });
+  // Extending tables inherit an override, and its attributes replace the base table's whole list ("Define a dictionary override").
+  // One saved with no base table was seen on an instance to change nothing; the docs do not cover it.
+  const depth = row => names.indexOf(raw(row, 'name'));
+  const overriding = new Map(), unbased = new Map();
+  for (const item of [...overrides].sort((a, b) => depth(b) - depth(a))) (raw(item, 'base_table') ? overriding : unbased).set(raw(item, 'element'), item);
+  const governing = row => overriding.get(raw(row, 'element'));
+  const attributesOf = row => parseAttributes(raw(governing(row) || row, 'attributes'));
+  const entry = row => ({ field: raw(row, 'element'), table: raw(row, 'name'), ...(governing(row) ? { override: raw(governing(row), 'name') } : {}) });
 
   const audited = raw(own, 'audit') === 'true';
   const insertsValue = properties.get('glide.sys.audit_inserts');
@@ -130,8 +142,8 @@ export async function readTableAudit(sdk, table, { field, fields = field === und
       audit_deleted_tables: { value: properties.get('glide.ui.audit_deleted_tables') ?? null, default: !properties.has('glide.ui.audit_deleted_tables') },
     },
     reads: { audited: false },
-    excluded_fields: columnList.filter(row => 'no_audit' in parseAttributes(raw(row, 'attributes'))).map(entry),
-    included_fields: columnList.filter(row => parseAttributes(raw(row, 'attributes')).audit === 'true').map(entry),
+    excluded_fields: columnList.filter(row => 'no_audit' in attributesOf(row)).map(entry),
+    included_fields: columnList.filter(row => attributesOf(row).audit === 'true').map(entry),
     encrypted_fields: columnList.filter(row => ENCRYPTED_TYPES.includes(raw(row, 'internal_type'))).map(row => ({ ...entry(row), type: raw(row, 'internal_type') })),
     exempt: EXEMPT,
     attribute_rows: {
@@ -147,13 +159,15 @@ export async function readTableAudit(sdk, table, { field, fields = field === und
   const unknown = wanted.filter(name => !columns.has(name));
   if (unknown.length) throw errUsage(`Field${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')} ${unknown.length > 1 ? 'were' : 'was'} not found on ${table} or its parents.`);
   const verdicts = wanted.map(name => {
-    const row = columns.get(name);
-    const mismatch = disagreements.filter(item => item.field === name);
-    return { name, table: raw(row, 'name'), ...fieldVerdict(data, row), ...(mismatch.length ? { attribute_disagreements: mismatch } : {}) };
+    const row = columns.get(name), override = overriding.get(name), ignored = unbased.get(name);
+    const mismatch = override ? [] : disagreements.filter(item => item.field === name);
+    const verdict = fieldVerdict(data, row, override);
+    if (ignored) verdict.reason += ` The dictionary override ${raw(ignored, 'sys_id')} on ${raw(ignored, 'name')} has no base table, so it is not counted.`;
+    return { name, table: raw(row, 'name'), ...verdict, ...(override ? { override: { sys_id: raw(override, 'sys_id'), table: raw(override, 'name'), attributes: raw(override, 'attributes') } } : {}), ...(mismatch.length ? { attribute_disagreements: mismatch } : {}) };
   });
   if (verdicts.length) Object.assign(data, verdicts.length > 1 ? { fields: verdicts } : { field: verdicts[0] });
   // The rows a switch writes to, kept off the JSON output.
-  Object.defineProperty(data, 'source', { value: { own, columns, attributeIds: new Map([...attributeName].map(([sysId, name]) => [name, sysId])) } });
+  Object.defineProperty(data, 'source', { value: { own, columns, overriding, attributeIds: new Map([...attributeName].map(([sysId, name]) => [name, sysId])) } });
   return data;
 }
 
@@ -169,7 +183,7 @@ const editAttributes = (text, key, add) => [...String(text || '').split(',').map
 
 // What one switch writes: the dictionary row, its new value, and the attribute row to bring in line.
 export function planAuditChange(data, { name, value }) {
-  const { own, columns, attributeIds } = data.source;
+  const { own, columns, overriding, attributeIds } = data.source;
   const target = row => ({ table: 'sys_dictionary', sys_id: raw(row, 'sys_id'), name: raw(row, 'name'), element: raw(row, 'element') || null });
   if (name === 'on' || name === 'off') {
     return data.audited === (name === 'on') ? { target: target(own), already: `Table auditing is already ${name} for ${data.table}.` } : { target: target(own), set: { audit: String(name === 'on') } };
@@ -182,10 +196,15 @@ export function planAuditChange(data, { name, value }) {
   if (name === 'deletes') return attribute(own, 'no_audit_delete', value === 'off');
   const row = columns.get(value);
   if (!row) throw errUsage(`Field ${value} was not found on ${data.table} or its parents. No change was made.`);
+  const whitelist = data.mode === 'whitelist', key = whitelist ? 'audit' : 'no_audit', add = (name === 'include') === whitelist;
+  // Under an override the column's own attributes decide nothing on this table, so writing them would change nothing.
+  const override = overriding.get(value);
+  if (override && carries(override, key) === add) return { target: { ...target(override), table: 'sys_dictionary_override' }, already: `the dictionary override of ${value} on ${raw(override, 'name')} ${add ? 'already carries' : 'does not carry'} ${key}${key === 'audit' ? '=true' : ''}.` };
+  if (override) throw errUsageHint(`${value} on ${data.table} follows the dictionary override ${raw(override, 'sys_id')} on ${raw(override, 'name')}, whose attributes replace the column's own, so changing the column would not change its auditing on ${data.table}. No change was made.`,
+    `Change that override, which also reaches the tables that extend ${raw(override, 'name')}: jsn records update --table sys_dictionary_override --sys-id ${raw(override, 'sys_id')} -f ${quoteShellArg(`attributes=${editAttributes(raw(override, 'attributes'), key, add)}`)}`);
   const owner = raw(row, 'name');
-  if (owner !== data.table) throw errUsageHint(`${value} is defined on ${owner}; changing it there changes every table that extends ${owner}. No change was made.`, `To change it for all of them: jsn tables audit ${name} ${owner} ${value}`);
-  const whitelist = data.mode === 'whitelist';
-  return attribute(row, whitelist ? 'audit' : 'no_audit', (name === 'include') === whitelist);
+  if (owner !== data.table) throw errUsageHint(`${value} is defined on ${owner}; changing it there changes every table that extends ${owner}, except where a dictionary override applies. No change was made.`, `To change it for all of them: jsn tables audit ${name} ${owner} ${value}`);
+  return attribute(row, key, add);
 }
 
 // The string first, then the attribute row, unless the platform already brought it in line.
@@ -222,7 +241,7 @@ export function describeAuditChange(plan) {
   return `${plan.present ? 'add' : 'remove'} ${plan.attribute}${plan.attribute === 'audit' ? '=true' : ''} ${plan.present ? 'to' : 'from'} ${where}`;
 }
 
-const fieldsLine = (items, table) => items.length ? items.map(item => item.table === table ? item.field : `${item.field} (${item.table})`).join(', ') : 'none';
+const fieldsLine = (items, table) => items.length ? items.map(item => item.override ? `${item.field} (override on ${item.override})` : item.table === table ? item.field : `${item.field} (${item.table})`).join(', ') : 'none';
 
 export function formatTableAudit(data) {
   const lines = [
@@ -256,7 +275,7 @@ export function auditHint(table, query = '', columns = []) {
   }
   // On a collection row the audit column is the table's own tick, so it does answer the question.
   if (table === 'sys_dictionary' && !/(?:^|\^)(?:internal_type=collection|elementISEMPTY)(?=\^|$)/.test(query) && (columns?.includes('audit') || /(?:^|\^)audit[=!]/.test(query))) {
-    return [`The audit column alone does not say whether a field is audited: the table's own tick, its whitelist mode and the field's attributes decide. For the verdict: ${command(condition('name'), condition('element'))}`];
+    return [`The audit column alone does not say whether a field is audited: the table's own tick, its whitelist mode and the field's attributes or dictionary override decide. For the verdict: ${command(condition('name'), condition('element'))}`];
   }
   return [];
 }
