@@ -89,6 +89,7 @@ const DEFAULT_COLUMN_WIDTHS = {
 };
 
 const warningText = warning => warning?.message ?? (typeof warning === 'string' ? warning : JSON.stringify(warning));
+const notShown = opts => opts.meta?.omitted ? `Not shown: ${opts.meta.omitted.join('; ')}\n` : '';
 // cutList's warning, which the CSV/TSV pagination line already says.
 const isCutWarning = warning => /^Only the first \d+ records are listed;/.test(warning);
 
@@ -138,6 +139,11 @@ export class OutputWriter {
     this.outFile = path;
     if (this.format === FormatAuto && isTTY(this.writer)) this.format = FormatJSON;
     return this;
+  }
+
+  // --get names its path and --out saves a file to read later, so both take a write's whole result, as --full does.
+  wantsAll() {
+    return this.fullRequested || Boolean(this.jqFilter || this.outFile);
   }
 
   effectiveFormat() {
@@ -243,7 +249,7 @@ export class OutputWriter {
       case FormatMarkdown:
         return this.writeMarkdown(data, opts);
       case FormatQuiet:
-        return this.writeQuiet(data);
+        return this.writeQuiet(data, opts);
       case FormatCSV:
         return this.writeCSV(data, opts);
       case FormatTSV:
@@ -330,8 +336,9 @@ export class OutputWriter {
     this.writer.write(JSON.stringify(resp, null, this.verbose ? 2 : undefined) + '\n');
   }
 
-  writeQuiet(data) {
+  writeQuiet(data, opts = {}) {
     this.writer.write(JSON.stringify(data, null, 2) + '\n');
+    if (notShown(opts)) this.errorWriter.write(notShown(opts));
   }
 
   writeMarkdown(data, opts) {
@@ -356,6 +363,7 @@ export class OutputWriter {
     }
     // The JSON block already carries data.warnings.
     this.writeWarnings(block ? {} : data, opts);
+    if (notShown(opts)) this.writer.write(`\n${notShown(opts)}`);
 
     if (opts.breadcrumbs && opts.breadcrumbs.length > 0) {
       this.writer.write('\n### Hints\n');
@@ -434,6 +442,7 @@ export class OutputWriter {
     }
     this.cutShown = cut;
     this.writeWarnings(data, opts, warning => cut && isCutWarning(warning));
+    if (notShown(opts)) this.errorWriter.write(notShown(opts));
   }
 
   writeCSVTable(rows) {
@@ -505,6 +514,7 @@ export class OutputWriter {
         // _formatted (e.g. cmdb show card) replaces the raw field dump —
         // the visual is the curated view; JSON/quiet keep full data.
         this.writeFormattedRecord(data, tableName);
+        this.writer.write(notShown(opts));
       }
 
       if (Array.isArray(data.warnings) && data.warnings.length > 0 && !data._formatted) {

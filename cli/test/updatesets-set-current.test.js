@@ -117,7 +117,7 @@ it('names the set that was current before and how to switch back to it', async (
   assert.match(f.output().summary, /was "Default"/);
   assert.ok(f.output().summary.includes(SESSION_NOTE));
   // Agents read the note, not a bare key, so the step back leads it.
-  assert.ok(f.output().data.note.startsWith(`When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. ${SESSION_NOTE} An update set captures configuration`));
+  assert.equal(f.output().data.note, `When this work is done, put "Default" back as current: jsn updatesets set ${OTHER}. ${SESSION_NOTE}`);
   // Completing a set moves the session to a Default set, and selecting the next one must not send the work back there, nor to a closed set.
   for (const other of [{ is_default: 'true' }, { state: 'complete' }, { state: 'ignore' }]) {
     const g = fixture({ current: OTHER, other });

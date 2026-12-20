@@ -526,6 +526,8 @@ export function reportNotPersisted(mismatches, { action, strict, writeMode, tabl
       + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
       + `(the write goes through the instance's XML import; a tracked record is recaptured with a background script). That import needs a UI session from a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass it.${readOnlyNote}\n`);
   }
+  // App.ok repeats these in a JSON result's warnings.
+  if (mismatches.length && app) app.unconfirmed = [...(app.unconfirmed || []), ...mismatches];
   if (mismatches.length && strict) {
     throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);
   }

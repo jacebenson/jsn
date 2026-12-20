@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SDKClient } from '../src/sdk.js';
+import { App } from '../src/app.js';
 import { actionsCmd } from '../src/commands/actions.js';
 import { OutputWriter } from '../src/output.js';
 
@@ -127,7 +128,7 @@ function appFor(sdk) {
   const output = new OutputWriter({ format: 'json', writer: { write: text => writes.push(text) } });
   return {
     calls: [], writes, output, sdk,
-    ok: (data, opts) => output.ok(data, opts),
+    ok: App.prototype.ok,
     err: error => output.err(error),
     requireInstance() {},
     config: { activeProfile: 'test', profiles: { test: { skip_confirmations: false } } },
@@ -206,6 +207,8 @@ test('create accepts a JSON-wrapped reference alias and populated action status 
   assert.equal(result.ok, true);
   assert.equal(result.data.sys_id, ID);
   assert.equal(result.data.status, 'verified');
+  assert.equal(result.data.definition, undefined);
+  assert.match(result.meta.omitted.join(), /^definition \(\d+ characters\)$/);
   assert.equal(calls.filter(call => call.method === 'POST').length, 1);
   assert.equal(calls.filter(call => call.method === 'PUT').length, 1);
   assert.equal(calls.filter(call => call.method === 'DELETE').length, 0);

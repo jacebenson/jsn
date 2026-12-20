@@ -688,6 +688,7 @@ export function flowsCmd(wrap) {
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
             app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
+              omit: ['processflow', 'payload', 'inputs', 'outputs'],
               summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}${leaseNote(result)}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft flow' }],
             });
@@ -769,6 +770,7 @@ export function flowsCmd(wrap) {
             const keptNote = result.kept_steps?.length ? `. Kept ${result.kept_steps.length} step(s) the manifest leaves out (order ${result.kept_steps.map(step => step.order).join(', ')}); list them in deleteSteps to remove them` : '';
             const keptValues = result.kept_values?.length ? `. Kept values the manifest leaves out: ${result.kept_values.join(', ')}` : '';
             return app.ok({ ...result, _formatted: [diff || (result.unchanged ? 'No changes' : ''), `${keptNote}${keptValues}`.slice(2)].filter(Boolean).join('\n') }, {
+              omit: ['processflow', 'payload'],
               summary: result.unchanged
                 ? `Flow "${result.flow.name}" (${result.flow.id}) ${keptNote || keptValues ? 'holds every value in' : 'already matches'} the manifest; nothing written${keptNote}${keptValues}`
                 : `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation${captureNote}${keptNote}${keptValues}`,
@@ -1021,6 +1023,7 @@ export function flowsCmd(wrap) {
                   ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
                   : '';
                 app.ok({ ...result }, {
+                  omit: ['processflow', 'payload'],
                   summary: `Created draft subflow "${result.flow.name}" (${result.flow.id}) without activation${captureNote}${leaseNote(result)}`,
                   breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft subflow' }],
                 });

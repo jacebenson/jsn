@@ -357,7 +357,7 @@ test('7-incident-routing-sla scenario: group/incident routing, SLA polling and r
   const code = await mock.run(['records', 'list', '--table', 'sys_choice', '--query', 'name=incident^element=close_code^inactive=false^ORDERBYsequence', '--columns', 'value', '--limit', '1', '--display-values', 'raw']);
   assert.equal(code.exit, 0, code.stdout + code.stderr);
   assert.equal(code.envelope.data.records[0].value, 'Resolved by caller');
-  const resolved = await mock.run(['incidents', 'update', incidentNumber, '--field', 'state=6', '--field', `close_notes=Resolved by ${RUN}`, '--field', 'close_code=Resolved by caller']);
+  const resolved = await mock.run(['incidents', 'update', incidentNumber, '--field', 'state=6', '--field', `close_notes=Resolved by ${RUN}`, '--field', 'close_code=Resolved by caller', '--full']);
   assert.equal(resolved.exit, 0, resolved.stdout + resolved.stderr);
   assert.equal(resolved.envelope.data.state, '6');
   assert.equal(resolved.envelope.data.close_notes, `Resolved by ${RUN}`);
@@ -759,7 +759,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const article = await mock.run(['records', 'create', '--table', 'kb_knowledge', '--data', JSON.stringify({
     short_description: RUN, text: `<p>JSN knowledge fixture ${RUN}</p>`, kb_knowledge_base: baseId,
     author: authorId, workflow_state: 'draft',
-  })]);
+  }), '--full']);
   assert.equal(article.exit, 0, article.stdout + article.stderr);
   assert.equal(article.envelope.data.sys_id, ARTICLE_ID);
   assert.equal(article.envelope.data.number, 'KB0010001');
@@ -1151,6 +1151,7 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   assert.equal(completed.envelope.data.update_set, RUN);
   assert.equal(completed.envelope.data.sys_id, setId);
   assert.equal(completed.envelope.data.state, 'complete');
+  assert.deepEqual([completed.envelope.context.mutation.user, completed.envelope.context.mutation.source], [undefined, 'named_update_set']);
   const completeCall = mock.requests.find(req => req.method === 'PUT' && req.pathname === `/api/now/table/sys_update_set/${setId}`);
   assert.equal(completeCall.json().state, 'complete');
   assert.match(completeCall.json().description, new RegExp(`- Acceptance fixture ${RUN}`));

@@ -1,7 +1,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { updateSetsCmd } from '../src/commands/updatesets.js';
+import { DATA_RECORDS_NOTE, updateSetsCmd } from '../src/commands/updatesets.js';
 
 function fixture({ missing = false, denied = false, ineffective = false, selectionDenied = false, previous = { name: 'Earlier work' } } = {}) {
   const calls = [];
@@ -86,14 +86,14 @@ it('resolves and verifies scope before creating, then selects the new set', asyn
   assert.ok(f.output().breadcrumbs.some(b => b.cmd === 'jsn updatesets set previous-set'));
   assert.match(f.output().summary, /was "Earlier work"/);
   // No profile to remember the earlier set under, so the step back is the caller's.
-  assert.equal(f.output().data.note, `When this work is done, put "Earlier work" back as current: jsn updatesets set previous-set. ${SESSION_NOTE}`);
+  assert.equal(f.output().data.note, `When this work is done, put "Earlier work" back as current: jsn updatesets set previous-set. ${SESSION_NOTE} ${DATA_RECORDS_NOTE}`);
   assert.ok(f.output().summary.includes(SESSION_NOTE));
   // A Default set or a closed one is nothing to go back to: it is named, with no advice to select it.
   for (const previous of [{ name: 'Default', is_default: 'true' }, { name: 'Shipped', state: 'complete' }, { name: 'Dropped', state: 'ignore' }]) {
     const g = fixture({ previous });
     await g.command.handler({ name: 'Feature' }, g.app);
     assert.deepEqual(g.output().data.previous_update_set, { name: previous.name, sys_id: 'previous-set' });
-    assert.equal(g.output().data.note, SESSION_NOTE);
+    assert.equal(g.output().data.note, `${SESSION_NOTE} ${DATA_RECORDS_NOTE}`);
     assert.equal(Object.hasOwn(g.output().data, 'switch_back'), false);
     assert.deepEqual(g.output().breadcrumbs.map(b => b.action), ['set', 'complete']);
   }
@@ -130,5 +130,5 @@ it('reports successful creation separately from failed update-set selection', as
   assert.equal(f.output().data.sys_id, 'created-set');
   assert.match(f.output().summary, /not selected as current: set denied/);
   assert.equal(f.output().data.switch_back, undefined);
-  assert.equal(f.output().data.note, undefined);
+  assert.equal(f.output().data.note, DATA_RECORDS_NOTE);
 });

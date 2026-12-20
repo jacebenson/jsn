@@ -1331,6 +1331,8 @@ Writes are not universally dry-run operations or confirmation prompts. Inspect e
 
 A customization write (a script, business rule, table or other application file) names where it lands with `--expect-scope` and `--expect-update-set`. When another scope or update set is selected, the write selects the named pair first, the way `jsn updatesets set` does, verifies it again and leaves it selected; it says so on stderr and in `context.mutation.diagnostics`, with the command that selects the previous set again. The switch comes before the command's own checks, so a preview or a write the command then refuses can leave the pair selected. A pair whose update set belongs to another application, is not in progress, or is Global + Default is refused before anything is switched, and a selection jsn cannot read is refused as before.
 
+A create or update prints the record's id and name, the fields you set or that changed, the update set and any warnings. Add `--full` for the whole record; `--get` and `--out` always read all of it. See [what a write prints](https://jsn.jace.pro/docs/output/).
+
 To run a command as another user, add `--impersonate <user_name or sys_id>`: `jsn records list --table incident --impersonate abel.tuter` shows what that user sees. It needs the admin or impersonator role and runs on a private session that is switched back and logged out afterwards. A record write as that user asks first in a terminal; elsewhere it runs only with `--impersonate-writes`, once your user has approved it, and the usual write guards still apply. Customization writes, `eval` and `rest` writes are refused under `--impersonate`.
 
 ## Elevated roles

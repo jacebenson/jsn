@@ -844,7 +844,6 @@ export async function formatUpdateSetDetail(app, record) {
   lines.push('Payload / update XML:');
   lines.push(`  Updates:   ${total ?? 'not read'}`);
   for (const warning of warnings) lines.push(`  Warning:   ${warning}`);
-  lines.push(`  Note:      ${DATA_RECORDS_NOTE}`);
   const typeEntries = Object.entries(byType).sort((a, b) => b[1] - a[1]);
   if (typeEntries.length > 0) {
     lines.push(`  By type:  ${typeEntries.map(([t, n]) => `${t}×${n}`).join(', ')}`);
@@ -938,7 +937,6 @@ export async function formatUpdateSetDetail(app, record) {
     hierarchy: hierarchyData.hierarchy,
     hierarchy_cycles: hierarchyData.cycleIds,
     hierarchy_missing_parents: hierarchyData.missingParents,
-    note: DATA_RECORDS_NOTE,
     total,
     truncated: total !== null && total > children.length,
     children,
@@ -1566,7 +1564,7 @@ export function updateSetsCmd(wrap) {
             // previous set: that one is unknown here, and this set would hide the one create named.
             const effective = await readEffectiveUpdateSet(app.sdk);
             if (effective.sys_id === sysID) {
-              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: `${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, { summary: `Update set "${name}" is already current; nothing changed.\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}` });
+              app.ok({ update_set: name, sys_id: sysID, already_current: true, note: UPDATE_SET_SESSION_NOTE }, { summary: `Update set "${name}" is already current; nothing changed.\n${UPDATE_SET_SESSION_NOTE}` });
               return;
             }
             const { previous, goBack } = await previousUpdateSet(app, effective);
@@ -1579,8 +1577,8 @@ export function updateSetsCmd(wrap) {
             }
             await selectUpdateSet(app, scopeSysId, sysID);
 
-            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, ...(goBack ? { switch_back: switchBack(previous).cmd } : {}), note: `${goBack ? `${switchBackNote(previous)} ` : ''}${UPDATE_SET_SESSION_NOTE} ${DATA_RECORDS_NOTE}` }, {
-              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}\n${DATA_RECORDS_NOTE}`,
+            app.ok({ update_set: name, sys_id: sysID, already_current: false, ...(scope ? { scope } : {}), previous_update_set: previous, ...(goBack ? { switch_back: switchBack(previous).cmd } : {}), note: `${goBack ? `${switchBackNote(previous)} ` : ''}${UPDATE_SET_SESSION_NOTE}` }, {
+              summary: `Current update set: ${name}${scopeNote} (was "${previous.name}")\n${UPDATE_SET_SESSION_NOTE}`,
               breadcrumbs: goBack ? [switchBack(previous)] : [],
             });
           }),
@@ -1674,11 +1672,13 @@ export function updateSetsCmd(wrap) {
             // complete goes back to it, a Default set included; only another set is worth saying so for.
             const returns = previous && rememberPreviousSet(app, sysID, previous.sys_id);
             const back = previous && before.goBack;
+            const previousNote = selected && back ? `${(returns ? completeReturnsNote : switchBackNote)(previous)} ` : '';
+            const note = `${previousNote}${selected ? `${UPDATE_SET_SESSION_NOTE} ` : ''}${DATA_RECORDS_NOTE}`;
             app.ok(selected ? {
               ...record, ...(previous ? { previous_update_set: previous } : {}), ...(back ? { switch_back: switchBack(previous).cmd } : {}),
-              note: `${back ? `${(returns ? completeReturnsNote : switchBackNote)(previous)} ` : ''}${UPDATE_SET_SESSION_NOTE}`,
-            } : record, {
-              summary: `Created update set: ${name}${selectionNote}${previous ? ` (was "${previous.name}")` : ''}${selected ? `\n${UPDATE_SET_SESSION_NOTE}` : ''}`,
+              note,
+            } : { ...record, note }, {
+              summary: `Created update set: ${name}${selectionNote}${previous ? ` (was "${previous.name}")` : ''}${selected ? `\n${UPDATE_SET_SESSION_NOTE}` : ''}\n${DATA_RECORDS_NOTE}`,
               breadcrumbs: [
                 {
                   action: 'set',

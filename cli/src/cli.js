@@ -243,6 +243,7 @@ export function buildCLI() {
       },
       verbose: { type: 'boolean', description: 'Keep machine-output coaching and pretty-print JSON' },
       out: { type: 'string', description: 'Save the result to this new file and print a short summary; "-" prints it all' },
+      full: { type: 'boolean', description: 'On a create or update, print the whole record and every check instead of the id, the fields set or changed, the update set and any warnings' },
       raw: { type: 'boolean', description: 'Print extracted strings without JSON quotes' },
       'include-reference-links': { type: 'boolean', description: 'Include Table API reference links on reads' },
       impersonate: { type: 'string', description: 'Run this command as another user (user_name or sys_id) on a private session' },
@@ -269,6 +270,7 @@ export function buildCLI() {
       (argv) => {
         app.output.verbose = argv.verbose === true;
         app.output.raw = argv.raw === true;
+        app.output.fullRequested = argv.full === true;
         const requested = resolveRequestedFormat(argv);
         if (requested) {
           argv.format = requested;
