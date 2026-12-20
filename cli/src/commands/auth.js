@@ -3,7 +3,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { detectCommandAudience } from '../command-audience.js';
 import { getEffectiveInstance, normalizeInstanceURL, saveConfig, setActiveProfile } from '../config.js';
 import { AppError, CodeAPI, CodeAuth, errAuthHint, errUsage, errUsageHint, errConfirmationRequired, isTerminalAuthError } from '../errors.js';
-import { canUsePicker, formatCommandList, quoteShellArg } from '../helpers.js';
+import { canUsePicker, CONFIRM_FLAG, isConfirmed, formatCommandList, quoteShellArg } from '../helpers.js';
 import process from 'node:process';
 import { readFile } from 'node:fs/promises';
 import { refreshSession } from '../session.js';
@@ -108,7 +108,7 @@ export function renderAuthStatus(result, summary, { details = false } = {}) {
     lines.push('', 'Profile protections (ACCESS / DELETES):');
     if (profiles.some(profile => profile.read_only === true)) lines.push('  AI:R / Read-only: blocks mutation commands, including writes, deletes and raw REST even with GET.');
     if (profiles.some(profile => profile.read_only !== true)) lines.push('  AI:W / AI:X: permits profile operations, subject to each command\'s guards.');
-    if (profiles.some(profile => profile.skip_confirmations !== true)) lines.push('  Confirm: guarded deletes require confirmation; --force bypasses this prompt, not read-only.');
+    if (profiles.some(profile => profile.skip_confirmations !== true)) lines.push('  Confirm: guarded deletes require confirmation; --yes or --force bypasses this prompt, not read-only.');
     if (profiles.some(profile => profile.skip_confirmations === true)) lines.push('  No prompt: profile skips standard delete confirmation; command-specific safeguards still apply.');
     if (plaintextProfiles.length) {
       lines.push('', 'Credential storage:');
@@ -1014,7 +1014,7 @@ Examples:
   const selector = target.name ? `--profile ${quoteShellArg(target.name)}` : quoteShellArg(instanceURL);
   const rerun = `jsn auth logout ${selector}`;
   const warning = `Clear locally stored credentials for ${target.name ? `profile "${target.name}" at ` : ''}${instanceURL}${username ? ` (user ${username})` : ''}? You will need to authenticate again. The profile is retained; environment credentials and ServiceNow/Chrome sessions are unaffected.`;
-  if (!argv.force) {
+  if (!isConfirmed(argv)) {
     if (!canUsePicker(app, argv)) throw errConfirmationRequired(warning, rerun);
     const { confirm } = await import('../prompts.js');
     if (!await confirm({ message: warning, default: false })) {
@@ -1424,7 +1424,7 @@ export function authCmd(wrap) {
         .command({
           command: 'logout [instance]',
           describe: 'Clear local credentials after approval; retains the profile. Unnecessary after ordinary operations; does not sign out of ServiceNow/Chrome or clear environment credentials.',
-          builder: sub => sub.option('force', { type: 'boolean', describe: 'Clear credentials only after explicit approval for this exact logout' }),
+          builder: sub => sub.option('yes', CONFIRM_FLAG),
           handler: wrap(logoutProfile),
         })
         .command({

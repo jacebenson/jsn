@@ -163,7 +163,7 @@ describe('removal confirmation hints carry the exact target', () => {
         home,
       );
       const out = confirmationText({ stdout, stderr });
-      assert.match(out, /grouproles remove --group G --role R --instance https:\/\/rw\.example\.invalid --force/);
+      assert.match(out, /grouproles remove --group G --role R --instance https:\/\/rw\.example\.invalid --yes/);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -226,7 +226,7 @@ describe('confirmation hint factory', () => {
         'Delete incident INC0010001?', { rerun: ['incidents', 'delete', 'INC0010001'] }),
       (err) => {
         assert.equal(err.code, 'confirmation_required');
-        assert.match(err.hint, /jsn incidents delete INC0010001 --profile audit --force/);
+        assert.match(err.hint, /jsn incidents delete INC0010001 --profile audit --yes/);
         assert.doesNotMatch(err.message + err.hint, /skip_confirmations/);
         return true;
       }
@@ -236,7 +236,7 @@ describe('confirmation hint factory', () => {
   it('errConfirmationRequired degrades honestly when no rerun command is known', () => {
     const err = errConfirmationRequired('Delete thing X?', '');
     assert.equal(err.code, 'confirmation_required');
-    assert.match(err.message, /--force/);
+    assert.match(err.message, /--yes/);
     assert.doesNotMatch(err.hint, /skip_confirmations/);
   });
 });

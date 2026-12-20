@@ -1,6 +1,6 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { buildDevCmd } from './_generic.js';
-import { formatCommandList, parseDataArg } from '../helpers.js';
+import { CONFIRM_FLAG, formatCommandList, parseDataArg } from '../helpers.js';
 import { resolveRecord, unwrapSysId } from '../resolve-record.js';
 import { ACTION_TABLE, actionScope } from '../processflow-actions.js';
 import { errUsage } from '../errors.js';
@@ -165,7 +165,7 @@ export const actionsCmd = wrap => {
       .command({
         command: 'test [identifier]', describe: 'Execute saved or supplied definition; optionally wait for actual outputs',
         builder: yy => dataOptions(scopeOption(yy))
-          .option('force', { type: 'boolean', default: false, describe: 'Confirm execution of action scripts, which may have side effects' })
+          .option('yes', CONFIRM_FLAG)
           .option('output-map', { type: 'string', describe: 'JSON action input names to values; sent as outputMap' })
           .option('run-on-thread', { type: 'boolean', default: true, describe: 'Run test on a worker thread' })
           .option('tracing-enabled', { type: 'boolean', default: false, describe: 'Enable Flow Designer tracing' })
@@ -216,7 +216,7 @@ export const actionsCmd = wrap => {
       })
       .command({
         command: 'delete [identifier]', describe: 'Delete action parent explicitly',
-        builder: yy => scopeOption(yy).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+        builder: yy => scopeOption(yy).option('yes', CONFIRM_FLAG),
         handler: run(async (argv, app) => {
           const id = await actionID(argv, app, { partial: false });
           if (id === undefined) return;

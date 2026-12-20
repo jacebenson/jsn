@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, confirmDelete, lookaheadLimit, cutList, quoteShellArg, verifyWriteBack, reportNotPersisted } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, confirmDelete, CONFIRM_FLAG, lookaheadLimit, cutList, quoteShellArg, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { writeZoneMeta } from '../records-engine.js';
 import { detailCount } from './_detail-count.js';
@@ -188,7 +188,7 @@ export function groupsCmd(wrap) {
         .command({
           command: 'delete <name>',
           describe: 'Delete a group by name or sys_id',
-          builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+          builder: (y) => y.option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             const id = argv.name;
             // Names are unique on current instances, but older data can hold two; resolveRecord refuses that instead of deleting the first.

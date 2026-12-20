@@ -397,9 +397,9 @@ test('MCP runs a command that needs approval once, and only after the person acc
   const accept = { result: { action: 'accept', content: {} } };
   const elicitation = { elicitation: {} };
 
-  // Accept: the --force and the --yes kind each send their own request, once.
+  // Accept: a command that asks first and one written around --yes each send their own request, once.
   for (const [args, flag, write] of [
-    [remove, '--force', `DELETE /api/now/table/incident/${ROW}`],
+    [remove, '--yes', `DELETE /api/now/table/incident/${ROW}`],
     [preview, '--yes', `POST /api/sn_cicd/update_set/preview/${ROW}`],
   ]) {
     const { requests, instance } = await fixture(t);
@@ -429,7 +429,7 @@ test('MCP runs a command that needs approval once, and only after the person acc
   const refusal = refused(await call(serverFor('work', { instance }), 'jsn_execute', remove));
   assert.equal(refusal.code, 'confirmation_required');
   assert.deepEqual(Object.keys(refusal).sort(), ['code', 'error', 'hint', 'ok']);
-  assert.doesNotMatch(refusal.hint, /--force/);
+  assert.doesNotMatch(refusal.hint, /--force|--yes/);
   assert.match(refusal.hint, /operator/i);
   for (const [name, capabilities, asked, answer] of [
     ['decline', elicitation, 1, () => ({ result: { action: 'decline' } })],
@@ -507,8 +507,8 @@ test('MCP runs a command that needs approval once, and only after the person acc
     if (table === 'sys_user') return send([{ sys_id: ROW, user_name: 'fixture', name: 'Fixture' }]);
     if (table === 'sys_user_preference') return send([{ value: query.includes('apps.current_app') ? 'global' : selected, user: ROW }]);
     if (table === 'sys_scope') return send(query.includes('x_other') ? [{ sys_id: ROW, scope: 'x_other' }] : [{ sys_id: 'global', scope: 'global', name: 'Global' }]);
-    if (table === 'sys_update_set') return send([{ application: 'global', state: 'in progress',
-      ...(`${url.pathname}${query}`.includes(TASK) || query.includes('Task set') ? { sys_id: TASK, name: 'Task set' } : { sys_id: SET, name: 'Default' }) }]);
+    if (table === 'sys_update_set') return send([{ application: 'global', 'application.scope': 'global', state: 'in progress',
+      ...(`${url.pathname}${query}`.includes(TASK) || query.includes('Task set') || (query.includes('gs.getPreference') && selected === TASK) ? { sys_id: TASK, name: 'Task set' } : { sys_id: SET, name: 'Default' }) }]);
     if (table === 'sys_db_object') {
       const parent = { sys_id: SET, name: 'sys_metadata', super_class: '' };
       return send(byId ? parent : [query.includes('sys_script') ? { sys_id: ROW, name: 'sys_script', super_class: SET } : parent]);
@@ -545,6 +545,10 @@ test('MCP runs a command that needs approval once, and only after the person acc
   const switched = envelope(await switching.execute([...drop, '--expect-scope', 'global', '--expect-update-set', 'Task set']));
   assert.equal(switching.asked.length, 1);
   assert.deepEqual(switched.context.mutation.diagnostics.map(item => [item.code, item.previous_update_set.name]), [['selection_switched', 'Default']]);
+  // Missing intent never points an MCP client at the approval flag or a shell command: the person approves in the client.
+  const unnamed = refused(await switching.execute(drop)).hint;
+  assert.match(unnamed, /--expect-update-set 'Task set'/);
+  assert.doesNotMatch(unnamed, /--yes|The whole command/);
   assert.deepEqual(records().slice(1), [['DELETE', record]]);
 });
 

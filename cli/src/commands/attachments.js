@@ -2,7 +2,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { confirmAction, confirmDelete, getStringField, quoteShellArg } from '../helpers.js';
+import { confirmAction, confirmDelete, CONFIRM_FLAG, getStringField, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAmbiguous, errNotFoundHint, errUsage } from '../errors.js';
 import { contentTypeOf } from '../content-types.js';
 import { positionalMatch } from '../identifier-field.js';
@@ -211,7 +211,7 @@ export const attachmentsCmd = wrap => ({
         .positional('file', { type: 'string', describe: 'Local file to upload' })
         .option('sys-id', PARENT)
         .option('table', { type: 'string', demandOption: true, describe: 'Parent table, for example incident' }))
-        .option('force', { type: 'boolean', default: false, describe: 'Skip upload confirmation after approval' }),
+        .option('yes', CONFIRM_FLAG),
       handler: wrap(async (argv, app) => {
         const file = await localFile(argv), parent = await parentRecord(app, argv);
         app.requireInstance();
@@ -229,7 +229,7 @@ export const attachmentsCmd = wrap => ({
         .positional('file', { type: 'string', describe: 'Local file to upload' })
         .option('sys-id', PARENT)
         .option('table', { type: 'string', demandOption: true, describe: 'Parent table, for example incident' }))
-        .option('force', { type: 'boolean', default: false, describe: 'Skip replace confirmation after approval' })
+        .option('yes', CONFIRM_FLAG)
         .epilogue('The new file is uploaded and checked before the old one is deleted, so a failure keeps the original. The attachment sys_id changes.'),
       handler: wrap(async (argv, app) => {
         const file = await localFile(argv), parent = await parentRecord(app, argv);
@@ -254,7 +254,7 @@ export const attachmentsCmd = wrap => ({
       describe: 'Delete one attachment by its ID (requires confirmation)',
       builder: y => y
         .positional('attachment-id', { type: 'string', describe: 'Attachment sys_id' })
-        .option('force', { type: 'boolean', default: false, describe: 'Skip delete confirmation after approval' }),
+        .option('yes', CONFIRM_FLAG),
       handler: wrap(async (argv, app) => {
         const given = argv.attachmentId ?? argv['attachment-id'];
         if (!isSysId(given)) throw errUsage('Supply the 32-character attachment sys_id; list them with jsn attachments list.');

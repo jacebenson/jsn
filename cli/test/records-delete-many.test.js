@@ -135,7 +135,7 @@ test('records delete given a comma list of sys_ids names the delete-many preview
     const calls = [];
     const errors = [];
     const app = { sdk: { list: async () => { calls.push('list'); return []; }, delete: async () => calls.push('delete') }, ok() {} };
-    await yargs(['records', 'delete', ...args, '--table', 'cmn_department', '--force']).strictOptions()
+    await yargs(['records', 'delete', ...args, '--table', 'cmn_department', '--yes']).strictOptions()
       .command(recordsCmd(handler => argv => handler({ ...argv, profile: 'dev', expectScope: 'global' }, app))).fail(message => errors.push({ message })).parse().catch(error => errors.push(error));
     assert.equal(errors.length, 1, args.join(' '));
     assert.match(errors[0].message, /2 sys_ids were given\. Nothing was deleted/);

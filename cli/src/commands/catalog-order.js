@@ -1,4 +1,4 @@
-import { parseDataArg, confirmDelete, quoteShellArg, buildRerunCommand } from '../helpers.js';
+import { parseDataArg, confirmDelete, CONFIRM_FLAG, quoteShellArg, buildRerunCommand } from '../helpers.js';
 import { errAPI, errUsage, errUsageHint } from '../errors.js';
 import { CATALOG_API, readCatalogApiItem, shapeVariables } from './catalog/enrich.js';
 
@@ -97,7 +97,8 @@ export function catalogOrderCommands(wrap) {
         .option('quantity', { type: 'number', default: 1, describe: 'Positive integer quantity (max 1000)' })
         .option('requested-for', { type: 'string', describe: 'User sys_id; instance delegation rules still apply' })
         .option('dry-run', { type: 'boolean', default: false, describe: 'Read item details and preview variables; no order is submitted' })
-        .epilogue('Use describe to inspect variables and their types first. Requested for is supplied by the instance unless you pass --requested-for, so it is reported separately and never blocks an order. A preview only reads; submitting needs a write-enabled profile and an explicit confirmation (or --force). Server-side rules still validate the order, so a preview does not prove submission will succeed. Existing create (without --variables), list and show commands manage definitions. Orders need no application/update-set selection.'),
+        .option('yes', CONFIRM_FLAG)
+        .epilogue('Use describe to inspect variables and their types first. Requested for is supplied by the instance unless you pass --requested-for, so it is reported separately and never blocks an order. A preview only reads; submitting needs a write-enabled profile and an explicit confirmation (or --yes). Server-side rules still validate the order, so a preview does not prove submission will succeed. Existing create (without --variables), list and show commands manage definitions. Orders need no application/update-set selection.'),
       handler: wrap(async (argv, app) => {
         requireId(argv.id);
         if (!Number.isInteger(argv.quantity) || argv.quantity < 1 || argv.quantity > 1000) throw errUsage('--quantity must be an integer from 1 to 1000.');

@@ -50,7 +50,7 @@ function queryMatches(row, query, context) {
   const normalized = String(query || '')
     .replaceAll('user_name=javascript:gs.getUserName()', `user_name=${context.userName}`)
     .replaceAll('user=javascript:gs.getUserID()', `user=${context.user}`)
-    .replaceAll("sys_id=javascript:gs.getPreference('sys_update_set')", `sys_id=${context.updateSet.sys_id}`);
+    .replaceAll("sys_id=javascript:gs.getPreference('sys_update_set')", `sys_id=${context.updateSet}`);
   if (!normalized) return true;
   return normalized.split('^NQ').some(leg => leg.split('^').filter(Boolean).every(token => {
     if (/^ORDERBY/i.test(token) || token === 'EQ' || token === 'NQ') return true;
@@ -173,7 +173,9 @@ export async function createYamlWorkflowMock(t, options = {}) {
     const rows = tables.get(table) || [];
     if (method === 'GET' && id === undefined) {
       const filtered = rows.filter(row => queryMatches(row, query, context));
-      const paged = filtered.slice(offset, limit > 0 ? offset + limit : undefined);
+      const paged = filtered.slice(offset, limit > 0 ? offset + limit : undefined)
+        // The one dot-walked field the write guard reads: an update set's own scope.
+        .map(row => table === 'sys_update_set' ? { 'application.scope': tables.get('sys_scope').find(scope => scope.sys_id === row.application)?.scope, ...row } : row);
       return json({ result: paged }, { headers: { 'X-Total-Count': String(filtered.length) } });
     }
     if (method === 'GET') {

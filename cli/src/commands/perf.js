@@ -5,7 +5,7 @@ import { topTransactionsCmd } from './transactions.js';
 import { listSlowPatterns, showSlowPattern, formatSlowPatterns, SLOW_PATTERN_TYPES, SLOW_PATTERN_ORDERS } from '../slow-patterns.js';
 import { loadQueryPattern, explainTarget, explainLoadedQuery, formatExplainPlan, suggestIndexForLoadedQuery, formatIndexSuggestion } from '../slow-pattern-plans.js';
 import { paginatedSearch } from '../paginated-search.js';
-import { canUsePicker, confirmAction } from '../helpers.js';
+import { canUsePicker, confirmAction, CONFIRM_FLAG } from '../helpers.js';
 
 /**
  * A picker is only safe when a human is reachable AND the invocation did
@@ -161,10 +161,10 @@ export function perfCmd(wrap) {
       })
       .command({
         command: 'explain <sys_id>',
-        describe: 'Run Explain Plan for a slow query and read the plan rows back (writes plan rows; needs --force)',
+        describe: 'Run Explain Plan for a slow query and read the plan rows back (writes plan rows; needs --yes)',
         builder: (b) => b
           .positional('sys_id', { type: 'string', describe: 'Slow query pattern sys_id (32 hex characters)' })
-          .option('force', { type: 'boolean', default: false, describe: 'Confirm writing plan rows for this pattern' })
+          .option('yes', CONFIRM_FLAG)
           .epilogue([
             'Runs the platform\'s Explain Plan UI action (GlideAQueryExplanation.explainPlan) through a',
             'background script, then reads the plan rows back from plan_execution and its subclasses',
@@ -176,7 +176,7 @@ export function perfCmd(wrap) {
             'answer is never reported as an empty plan.',
             '',
             'Implemented from the platform UI action; not yet verified against a live instance.',
-            'Example: jsn perf explain <sys_id> --force',
+            'Example: jsn perf explain <sys_id> --yes',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
@@ -198,10 +198,10 @@ export function perfCmd(wrap) {
       })
       .command({
         command: 'suggest-index <sys_id>',
-        describe: 'Ask the platform for an index suggestion on a slow query and read it back (writes a suggestion; needs --force)',
+        describe: 'Ask the platform for an index suggestion on a slow query and read it back (writes a suggestion; needs --yes)',
         builder: (b) => b
           .positional('sys_id', { type: 'string', describe: 'Slow query pattern sys_id (32 hex characters)' })
-          .option('force', { type: 'boolean', default: false, describe: 'Confirm writing a suggestion record for this pattern' })
+          .option('yes', CONFIRM_FLAG)
           .epilogue([
             'Runs the platform\'s Suggest Index UI action (SNC.IndexSuggestionAPI.suggestIndex) through a',
             'background script, then reads the sys_index_suggestion record it created. It creates a',
@@ -213,7 +213,7 @@ export function perfCmd(wrap) {
             'read back is a failure too.',
             '',
             'Implemented from the platform UI action; not yet verified against a live instance.',
-            'Example: jsn perf suggest-index <sys_id> --force',
+            'Example: jsn perf suggest-index <sys_id> --yes',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();

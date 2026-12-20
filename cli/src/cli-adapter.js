@@ -38,7 +38,7 @@ const optionSpec = (name, config = {}) => ({ ...config, name,
  * silently kept the LAST value of `-f a=1 -f b=2` and dropped the rest.
  */
 const isArrayOption = (spec) => spec?.type === 'array' || spec?.array === true;
-// Accepted undeclared: the write guards answer --yes by asking for --force, and cli.js reads --no-skill-check.
+// Accepted undeclared: --yes on a command that asks for nothing has nothing to confirm, and cli.js reads --no-skill-check.
 const UNDECLARED_OK = new Set(['yes', 'no-skill-check']);
 const commandName = (command) => command.trim().split(/\s+/)[0];
 const positionSpec = (command) => [...command.matchAll(/([<[])([^>\]]+)[>\]]/g)].map((m) => ({ name: m[2].replace(/\.\.$/, ''), array: m[2].endsWith('..'), required: m[1] === '<' }));
@@ -507,9 +507,11 @@ export class LocalCLI {
    * command. The old line dropped all three and printed long aliases with a
    * single dash (`-fields`), which is not a flag.
    */
-  _optionRows(node) {
+  _optionRows(node, path = []) {
     const rows = [];
-    for (const spec of node.options.values()) {
+    // The intent flags are global, but a command whose write needs them lists them with its own.
+    const intent = requiresMutationContext(path) ? ['expect-scope', 'expect-update-set'].map(name => this.root.options.get(name)).filter(Boolean) : [];
+    for (const spec of [...node.options.values(), ...intent]) {
       const aliases = names(spec.alias).map((alias) => (alias.length === 1 ? `-${alias}` : `--${alias}`));
       const type = isArrayOption(spec) ? 'array' : spec.type;
       const meta = [];
@@ -535,7 +537,7 @@ export class LocalCLI {
       usage: this._usageLine(node, path, commands.length > 0),
       description: node.definition.describe,
       commands,
-      options: this._optionRows(node),
+      options: this._optionRows(node, path),
       epilogue: this._docsEpilogue(node, path),
     }));
   }
@@ -551,8 +553,7 @@ export class LocalCLI {
   _docsEpilogue(node, path) {
     let base = typeof node.epilogueText === 'function'
       ? node.epilogueText(this.parseGlobalOptions(this.args) || {}) : node.epilogueText;
-    // The intent flags are global, so they never appear in a command's own
-    // Options list. A command whose write needs them says so on its page.
+    // A command whose write needs the intent flags says how they behave on its page.
     if (requiresMutationContext(path)) {
       base = base ? `${base}\n\n${MUTATION_CONTEXT_HELP}` : MUTATION_CONTEXT_HELP;
     }
@@ -618,6 +619,8 @@ export class LocalCLI {
     // the exact invocation without losing flags or positional arguments.
     Object.defineProperty(argv, '_rawArgs', { value: [...this.args], enumerable: false, configurable: true });
     Object.defineProperty(argv, '_positionals', { value: parsed.positionals, enumerable: false, configurable: true });
+    // What an unattended run of this command needs, so a guard that refuses it first can report that as well.
+    Object.defineProperty(argv, '_asks', { value: { confirms: node.options.get('yes')?.confirms, unattendedFlags: node.definition.unattendedFlags }, enumerable: false, configurable: true });
     // A parent command's own children are registry-derived, so a default
     // handler can list exactly what is registered instead of repeating a
     // hand-written list that drifts (see the records parent, which advertised

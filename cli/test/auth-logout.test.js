@@ -26,7 +26,7 @@ it('noninteractive logout requires exact approval even when delete prompts are d
   const { app, records } = fixture();
   await assert.rejects(logoutProfile({ profile: 'first' }, app), error => {
     assert.equal(error.code, 'confirmation_required');
-    assert.match(error.hint, /jsn auth logout --profile first --force/);
+    assert.match(error.hint, /jsn auth logout --profile first --yes/);
     assert.match(error.message, /environment credentials.*unaffected/);
     return true;
   });

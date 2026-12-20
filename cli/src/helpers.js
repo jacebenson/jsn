@@ -127,7 +127,7 @@ function stripForceFlags(rawArgs) {
  *   array (quoted here) or a full command string (used verbatim)
  * @returns {string} command without `--force`, or '' when unknowable
  */
-export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
+export function buildRerunCommand(argv = {}, { rerun = null, keepForce = false } = {}) {
   let parts;
   let tokens = null;   // the argv tokens, when available
   let text = null;     // a complete command string, used verbatim
@@ -138,7 +138,7 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
     text = rerun.trim();
     parts = [text];
   } else if (Array.isArray(argv?._rawArgs) && argv._rawArgs.length > 0) {
-    tokens = stripForceFlags(argv._rawArgs);
+    tokens = keepForce ? [...argv._rawArgs] : stripForceFlags(argv._rawArgs);
     parts = ['jsn', ...tokens].map(quoteShellArg);
   } else {
     tokens = [...(argv?._ || [])];
@@ -170,6 +170,24 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
 }
 
 /**
+ * Whether the caller already confirmed. `--yes` and `--force` say the same
+ * thing here. `--force` can also approve a Global + Default write, replace
+ * local edits or send Force Kill; those read argv.force alone, never this.
+ */
+export const isConfirmed = argv => argv.yes === true || argv.force === true;
+
+/**
+ * The flag a command that asks first declares. `confirms` says whether this
+ * invocation will ask, so a write refused for another reason can say so too:
+ * true, a function of argv, or the words of a condition only the record settles.
+ */
+export const confirmFlag = confirms => ({ type: 'boolean', default: false, confirms, describe: 'Confirm without being asked, once your user approves (--force does the same)' });
+export const CONFIRM_FLAG = confirmFlag(true);
+
+/** A Description that is empty, or only the name updatesets create copied into it, holds no words of a person's. */
+export const isGeneratedDescription = (name, description) => ['', String(name).trim()].includes(String(description ?? '').trim());
+
+/**
  * Confirm a command that writes instance state and is keyed off `--yes`.
  *
  * This is the `--yes` family used by commands whose write target is only known
@@ -188,7 +206,7 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
  * @throws AppError(confirmation_required) when refused or unavailable
  */
 export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
-  if (argv.yes) return true;
+  if (isConfirmed(argv)) return true;
   if (!canPrompt() || argv.json || argv.get || (argv.format && argv.format !== FormatAuto)) {
     throw approvable(new AppError(CodeConfirmationRequired, `${question} — confirmation required. Pass --yes after approving this target.`,
       `Rerun: ${buildRerunCommand(argv, { rerun })}`), '--yes');
@@ -204,7 +222,7 @@ export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
  *
  * Default posture is ASK: interactive terminals get a y/N prompt;
  * non-interactive invocation (pipes, scripts, AI agents) is rejected
- * unless --force is passed. A profile can opt out entirely with the
+ * unless --yes or --force is passed. A profile can opt out entirely with the
  * per-instance `skip_confirmations` flag (set via `auth login
  * --skip-confirmations`).
  *
@@ -213,7 +231,7 @@ export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
  * change instance state without removing anything.
  *
  * @param {object} app — app instance (reads active profile from app.config)
- * @param {object} argv — parsed args (checks argv.force)
+ * @param {object} argv — parsed args (checks argv.yes and argv.force)
  * @param {string} question — e.g. `Delete incident INC0010001?`
  * @param {object} [options] — { rerun } complete rerun command or token
  *   array for the hint (see buildRerunCommand); { destructive }, { cancelMessage }
@@ -223,7 +241,7 @@ export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
 async function requestConfirmation(app, argv, question, { rerun = null, destructive = true, cancelMessage = 'Cancelled' } = {}) {
   const profile = getActiveProfile(app.config);
   if (profile?.skip_confirmations === true) return true;
-  if (argv.force) return true;
+  if (isConfirmed(argv)) return true;
   if (canPrompt()) {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const answer = await new Promise((resolve) => {
