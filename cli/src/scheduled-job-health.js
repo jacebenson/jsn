@@ -13,6 +13,8 @@ export const OVERDUE_MINUTES = 60;
 export const LONG_RUN_MS = 3600000;
 // syslog_transaction holds hundreds of thousands of rows a week, so its scan waits the wide-scan limit unless --timeout says otherwise.
 export const LONG_SCAN_TIMEOUT = 20000;
+// The platform's default quota rule ends a REST Table API request after 60s.
+const TABLE_READ_LIMIT = 60000;
 const STARTUP = '9';
 const DISABLED = '2';
 const PAUSED = '-1776';
@@ -90,6 +92,8 @@ async function readLongRuns(sdk, limit, timeout, query = LONG_QUERY) {
   try {
     return await bounded(sdk, 'syslog_transaction', query, LONG_FIELDS, limit, longRun, { timeout });
   } catch (error) {
+    // A long --timeout outlasts the instance's own limit on a Table API read, which then ends it with an API error.
+    if (/maximum execution time|transaction cancel/i.test(error.message || '') && !error.timedOut) return { items: null, truncated: false, not_read: 'The instance stopped the syslog_transaction read before it finished, so runs over an hour are unknown.' };
     if (!error.timedOut) throw error;
     // The instance keeps running a query jsn stops waiting for, so cancel it there, in jsn's UI session, as jsn eval does.
     // rawRequest's 10s covers the reply's body as well, and a failure at any point is reported here, never thrown past the finished checks.
@@ -98,7 +102,7 @@ async function readLongRuns(sdk, limit, timeout, query = LONG_QUERY) {
         const message = /<message text="([^"]*)"/.exec(xml)?.[1]?.trim();
         return message ? `sent (${message})` : 'sent';
       }, failure => (failure.status ? `failed (HTTP ${failure.status})` : `failed (${failure.message})`));
-    return { items: null, truncated: false, not_read: `Timed out: syslog_transaction gave no answer in ${formatTimeout(timeout)}, so runs over an hour are unknown. Cancel sent to the instance: ${cancel}. Pass --timeout <seconds> to wait longer.` };
+    return { items: null, truncated: false, not_read: `Timed out: syslog_transaction gave no answer in ${formatTimeout(timeout)}, so runs over an hour are unknown. Cancel sent to the instance: ${cancel}. ${timeout < TABLE_READ_LIMIT ? 'Pass --timeout <seconds> to wait longer.' : 'By default the instance ends a Table API read after 60s, so a longer --timeout may not help.'}` };
   }
 }
 
@@ -220,8 +224,10 @@ export async function explainScheduledJob(sdk, name, { now = Date.now() } = {}) 
   const history = classification ? await readHistory(sdk, classification) : null;
   const jobName = queryable(triggers[0]?.name || job.name, 'Job name');
   const long = await readLongRuns(sdk, LONG_RUNS, sdk.timeout, LONG_QUERY.replace('^response_time', `^url=JOB: ${jobName}^response_time`));
-  const data = { query: name, job, triggers, run_as: runAs, nodes, history, long_runs: long.items, long_runs_truncated: long.truncated, ...(long.items ? {} : { long_runs_not_read: long.not_read, partial: true }) };
-  return { ...data, findings: whyFindings(data, now) };
+  const data = { query: name, job, triggers, run_as: runAs, nodes, history, long_runs: long.items, long_runs_truncated: long.truncated };
+  const findings = whyFindings(data, now);
+  // A finding, so that no output, --get data.findings included, can read as "no cause found".
+  return long.items ? { ...data, findings } : { ...data, partial: true, findings: [...findings, { code: 'long_runs_not_read', message: long.not_read }] };
 }
 
 const pad = (rows) => {
@@ -263,9 +269,7 @@ export function formatScheduledJobWhy(data) {
     if (!data.history.available) lines.push('    sys_scheduler_job_history is not on this instance');
     else lines.push(...(data.history.windows.length ? data.history.windows.map(w => `    ${w.start} UTC  ${w.runs} run(s), average ${w.average_ms} ms, max ${w.max_ms} ms, average wait ${w.average_wait_ms} ms`) : ['    no runs in the last 7 days']));
   }
-  if (data.partial) lines.push('Runs over an hour, last 7 days (not read)', `    ${data.long_runs_not_read}`);
-  else if (data.long_runs.length) lines.push(`Runs over an hour, last 7 days (${data.long_runs.length}${data.long_runs_truncated ? ', more not shown' : ''})`, ...data.long_runs.map(run => `    ${run.logged} UTC  ${minutes(run.response_time_ms)} on ${run.system_id}`));
-  lines.push('Findings', ...(data.findings.length ? data.findings.map(f => `  - ${f.code}: ${f.message}`)
-    : [`  No cause found in the trigger, node, run-as user or history${data.partial ? '; runs over an hour were not read, so one may still be the cause' : ''}.`]));
+  if (data.long_runs?.length) lines.push(`Runs over an hour, last 7 days (${data.long_runs.length}${data.long_runs_truncated ? ', more not shown' : ''})`, ...data.long_runs.map(run => `    ${run.logged} UTC  ${minutes(run.response_time_ms)} on ${run.system_id}`));
+  lines.push('Findings', ...(data.findings.length ? data.findings.map(f => `  - ${f.code}: ${f.message}`) : ['  No cause found in the trigger, node, run-as user or history.']));
   return lines.join('\n');
 }

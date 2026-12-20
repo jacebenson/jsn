@@ -127,20 +127,22 @@ test('a reply cut short is a JSON error with its size, not a JavaScript parse er
       : req.pathname === '/cancel_my_transaction.do' ? text('<xml><message text="Transaction cancelled"/></xml>') : undefined,
   });
   const why = name => mock.run(['scheduledjobs', 'why', name, '--verbose']);
-  const notRead = 'Timed out: syslog_transaction gave no answer in 60s, so runs over an hour are unknown. Cancel sent to the instance: sent (Transaction cancelled). Pass --timeout <seconds> to wait longer.';
-  for (const [name, codes, summary, shown] of [
-    ['Late sync', ['overdue'], 'Late sync: overdue (runs over an hour not read: timed out)', /- overdue: Trigger Late sync/],
-    ['Clean sync', [], 'Clean sync: no cause found (runs over an hour not read: timed out)', /No cause found in the trigger, node, run-as user or history; runs over an hour were not read, so one may still be the cause\./],
+  const timedOut = 'Timed out: syslog_transaction gave no answer in 60s, so runs over an hour are unknown. Cancel sent to the instance: sent (Transaction cancelled). By default the instance ends a Table API read after 60s, so a longer --timeout may not help.';
+  const stopped = 'The instance stopped the syslog_transaction read before it finished, so runs over an hour are unknown.';
+  const abort = log, quota = () => failure(500, 'Transaction cancelled: maximum execution time exceeded');
+  for (const [name, reply, codes, reason, cancels] of [
+    ['Late sync', abort, ['overdue', 'long_runs_not_read'], timedOut, 1], ['Clean sync', abort, ['long_runs_not_read'], timedOut, 2],
+    ['Late sync', quota, ['overdue', 'long_runs_not_read'], stopped, 2],
   ]) {
+    log = reply;
     const { exit, envelope, stdout } = await why(name);
     assert.equal(exit, 1, stdout);
     assert.deepEqual(envelope.data.findings.map(finding => finding.code), codes);
-    assert.deepEqual([envelope.data.partial, envelope.data.long_runs, envelope.data.long_runs_not_read, envelope.summary], [true, null, notRead, summary]);
+    assert.deepEqual([envelope.data.partial, envelope.data.long_runs, envelope.data.findings.at(-1).message, envelope.summary], [true, null, reason, `${name}: ${codes.join(', ')}`]);
     const page = formatScheduledJobWhy(envelope.data);
-    assert.match(page, shown);
-    assert.ok(page.includes(`Runs over an hour, last 7 days (not read)\n    ${notRead}`), page);
+    assert.ok(page.endsWith(`  - long_runs_not_read: ${reason}`), page);
+    assert.equal(mock.requestsTo('GET', '/cancel_my_transaction.do').length, cancels, 'only a read jsn gave up on is cancelled');
   }
-  assert.equal(mock.requestsTo('GET', '/cancel_my_transaction.do').length, 2);
 
   log = () => json({ result: [{ sys_id: 'e'.repeat(32), url: 'JOB: Clean sync', response_time: '7200000', sys_created_on: '2026-01-01 00:00:00', system_id: 'node_a' }] });
   const read = await why('Clean sync');
