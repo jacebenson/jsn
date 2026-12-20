@@ -355,6 +355,39 @@ async function namesReferenced(app, val, sent) {
   }
 }
 
+const ENCRYPTED_TYPES = new Set(['password', 'password2', 'glide_encrypted']);
+
+// Each field's length and default from the nearest dictionary row, read only for fields that hold another value than the one sent.
+// After a create on an extended table, a dictionary override can set the default: `overridden` says one does, or might.
+async function columnLimits(app, metadata, fields, created) {
+  const owners = metadata?.hierarchy || [];
+  if (!owners.length || !fields.length) return new Map();
+  const read = (table, columns, filter = '') => app.sdk.list(table, new URLSearchParams({ sysparm_query: `nameIN${owners.join(',')}^elementIN${fields.join(',')}${filter}`,
+    sysparm_fields: columns, sysparm_limit: String(owners.length * fields.length), sysparm_display_value: 'false' }));
+  try {
+    const rows = await read('sys_dictionary', 'name,element,max_length,default_value,use_dynamic_default');
+    const overrides = created && owners.length > 1 ? await read('sys_dictionary_override', 'element', '^default_value_override=true').catch(() => null) : [];
+    const overridden = field => !overrides || overrides.some(row => row?.element === field);
+    const nearest = field => owners.map(owner => rows.find(row => row?.name === owner && row.element === field)).find(Boolean);
+    return new Map(fields.map(field => [field, nearest(field)]).filter(([, row]) => row).map(([field, row]) => [field, { ...row, overridden: overridden(field) }]));
+  } catch {
+    return new Map();
+  }
+}
+
+// Why a field holds a value other than the one sent, where that is certain. The column's default after a create, or the old
+// value after an update, means the write was dropped, and a scripted, dynamic or overridden default cannot be told from one: those get no reason.
+// Nor does an encrypted value, which is not stored as sent. The HTML sanitizer's changes keep their own report.
+function changeReason({ sent, got, type, column, created, before }) {
+  // A column can hold more than its dictionary length, as a string under 40 characters does.
+  const length = Number(column?.max_length), limit = Math.max(length, got.length);
+  if (length && sent.length > limit && sent.slice(0, limit).trimEnd() === got.trimEnd()) return { reason: 'too_long', limit };
+  if (HTML_PERSISTED_TYPES.has(type) || ENCRYPTED_TYPES.has(type)) return {};
+  const standing = created ? column && !column.overridden && column.use_dynamic_default !== 'true' && (column.default_value || (type === 'boolean' ? 'false' : '')) : before?.value;
+  if (standing == null || standing === false || /^\s*javascript:/.test(standing) || String(standing) === got) return {};
+  return { reason: 'replaced' };
+}
+
 /**
  * Write-back verification for records create/update.
  *
@@ -368,14 +401,16 @@ async function namesReferenced(app, val, sent) {
  * Given the write's own reply, re-reads only the fields the reply's raw values
  * do not confirm (a choice label or reference name is confirmed by display value, and a reference resolved
  * from another of the target's values by one read of the record it stored).
+ * A mismatch whose cause is known carries it: reason 'too_long' with the column's limit, or 'replaced' when the instance
+ * stored a value of its own. The second needs created: true, or before: the record as it was read ahead of an update.
  * Fields whose dictionary type is HTML are compared after the sanitizer's
  * representation changes are normalized; that result is reported separately
  * as a non-mismatch notice on the returned array's non-enumerable `sanitized`
  * property.
  *
- * @returns {Promise<Array<{field: string, sent: string, got: string}>>}
+ * @returns {Promise<Array<{field: string, sent: string, got: string, reason?: string, limit?: number}>>}
  */
-export async function verifyWriteBack(app, table, sysID, sentData, reply) {
+export async function verifyWriteBack(app, table, sysID, sentData, reply, { created = false, before } = {}) {
   const mismatches = [];
   if (!sysID || !sentData || typeof sentData !== 'object') return mismatches;
 
@@ -424,6 +459,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
     // An unreadable dictionary leaves the exact comparison in place.
   }
 
+  const limits = await columnLimits(app, metadata, candidates.filter(({ field, got }) => got && field !== 'user_password').map(({ field }) => field), created);
   const sanitized = [];
   for (const { field, sent, got } of candidates) {
     const type = metadata ? resolveField(metadata, table, field)?.type : '';
@@ -433,7 +469,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
     }
     // A password mismatch is reported without the value sent or the stored hash.
     const shown = value => field === 'user_password' && value ? '********' : value;
-    mismatches.push({ field, sent: shown(sent), got: shown(got) });
+    mismatches.push({ field, sent: shown(sent), got: shown(got), ...(got && field !== 'user_password' ? changeReason({ sent, got, type, column: limits.get(field), created, before: before?.[field] }) : {}) });
   }
   if (sanitized.length) Object.defineProperty(mismatches, 'sanitized', { value: sanitized, enumerable: false });
 
@@ -464,16 +500,18 @@ function metadataModeRefused(app) {
 // that passes writeMode 'table' offers the XML import, which skips business
 // rules: ticket, user and group writes are operational data. Fields that are
 // read-only by design, and profiles that refuse a UI session, get no repair
-// advice because the import cannot land them.
+// advice because the import cannot land them, and neither does a value that was
+// too long or that the instance replaced: the Table API wrote those fields.
 export function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId, app }) {
   for (const entry of mismatches?.sanitized || []) {
     process.stderr.write(`ℹ field "${entry.field}" was stored with sanitizer changes\n`);
   }
   for (const mismatch of mismatches) {
-    process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
+    process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")${mismatch.reason === 'too_long' ? `: it is too long, the column holds ${mismatch.limit} characters and ${String(mismatch.sent).length} were sent`
+      : mismatch.reason === 'replaced' ? ': the instance stored another value in its place' : ''}\n`);
   }
   const catalogScriptVariable = table === 'catalog_script_client' && mismatches.some(mismatch => mismatch.field === 'cat_variable');
-  const repairable = mismatches.filter(mismatch => !isKnownReadOnlyField(table, mismatch.field)
+  const repairable = mismatches.filter(mismatch => !mismatch.reason && !isKnownReadOnlyField(table, mismatch.field)
     && !(catalogScriptVariable && mismatch.field === 'cat_variable'));
   if (catalogScriptVariable) {
     const repair = `jsn catalogscripts update ${quoteShellArg(sysId)} --variable <name|sys_id>`;

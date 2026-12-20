@@ -16,7 +16,7 @@ async function changeAudit(app, argv, data, change) {
   const human = [FormatAuto, FormatStyled].includes(app.output.getFormat());
   const status = `jsn tables audit ${data.table}${plan.target.element ? ` --field ${plan.target.element}` : ''}`;
   const rerun = ['jsn', 'tables', 'audit', change.verb, data.table, ...(change.positional ? [change.value] : []), '--yes'].map(quoteShellArg).join(' ');
-  const record = `  Record   sys_dictionary ${plan.target.sys_id} (${plan.target.element ? `${plan.target.name}.${plan.target.element}` : plan.target.name})`;
+  const record = `  Record   ${plan.target.table} ${plan.target.sys_id} (${plan.target.element ? `${plan.target.name}.${plan.target.element}` : plan.target.name})`;
   const steps = plan.set ? [record, `  Write    ${Object.entries(plan.set).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join(' ')}`,
     ...(plan.attribute_id ? [`  Then     ${plan.present ? 'add' : 'remove'} its sys_schema_attribute_m2m ${plan.attribute} row, unless the platform already has`] : [])] : [record];
   const send = (out, summary, extra = [], breadcrumbs = [{ action: 'verify', cmd: status, description: 'Re-read the audit status' }]) =>
@@ -69,10 +69,11 @@ const SWITCHES = [
 ];
 
 const READ_EPILOGUE = [
-  'This reads only: sys_db_object, sys_dictionary, sys_schema_attribute, sys_schema_attribute_m2m and sys_properties, with GET requests.',
-  'Changing audit settings is a separate verb: tables audit enable|disable <table>, audit exclude|include <table> <field>, and audit deletes <table> on|off. Each previews unless --yes, writes the table\'s or field\'s own sys_dictionary row, then adds or removes the matching sys_schema_attribute_m2m row unless the platform already has, and re-reads the status. A field defined on a parent table is refused, since changing it there changes every table that extends it. They are refused on read-only profiles and need the capture context any customization write needs.',
+  'This reads only: sys_db_object, sys_dictionary, sys_dictionary_override, sys_schema_attribute, sys_schema_attribute_m2m and sys_properties, with GET requests.',
+  'Changing audit settings is a separate verb: tables audit enable|disable <table>, audit exclude|include <table> <field>, and audit deletes <table> on|off. Each previews unless --yes, writes the table\'s or field\'s own sys_dictionary row, then adds or removes the matching sys_schema_attribute_m2m row unless the platform already has, and re-reads the status. A field defined on a parent table is refused, since changing it there changes every table that extends it, and so is one a dictionary override governs on this table, since the column\'s own row decides nothing there. They are refused on read-only profiles and need the capture context any customization write needs.',
   'Reads are never audited: the platform audits create, update and delete only.',
   "Table auditing is the Audit tick on the table's own collection row; it does not inherit from parent tables.",
+  "A dictionary override's attributes replace the column's own on its table and on the tables that extend it, so verdicts follow the nearest override.",
   'Attributes are read from the dictionary attributes string and from sys_schema_attribute_m2m rows; verdicts follow the string, and any disagreement is listed.',
   'Deleted records go to sys_audit_delete whether or not the table is audited, unless no_audit_delete, glide.db.audit.ignore.delete or the sys_ table rule excludes them.',
 ].join('\n');

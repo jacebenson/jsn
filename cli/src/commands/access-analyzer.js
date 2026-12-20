@@ -1,7 +1,7 @@
 import { accessAnalyzerCmdDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
 import { listAccessAnalyses, showAccessAnalysis, formatAccessAnalysis } from '../access-analyzer.js';
-import { checkAccess, formatAccessCheck } from '../access-check.js';
+import { checkAccess, formatAccessCheck, unanswered } from '../access-check.js';
 import { formatAccessRun, parseRunOptions, runAccessAnalysis } from '../access-analyzer-run.js';
 import { confirmAction, confirmFlag } from '../helpers.js';
 import { runImpersonated } from '../impersonation.js';
@@ -39,18 +39,27 @@ export function accessAnalyzerCmd(wrap) {
           }),
         });
       }
-      return y.command({ command: 'check', describe: 'Check live whether a user can read, write or delete a record, and what stops them',
+      return y.command({ command: 'check', describe: 'Check live whether a user can create, read, write or delete on a table or record, what stops them, and what a role alone allows',
         builder: sub => sub
           .option('user', userOption('user_name or sys_id to check'))
-          .option('table', tableOption('Table of the record, such as incident'))
-          .option('record', recordOption('The record\'s 32-character sys_id'))
-          .option('operations', { type: 'string', default: 'read,write,delete', describe: 'Comma-separated: read, write, delete' }),
+          .option('table', tableOption('Table to check, such as incident'))
+          .option('record', { type: 'string', describe: 'A record\'s 32-character sys_id; leave out for a table-level answer, which skips ACL conditions and scripts' })
+          .option('operations', { type: 'string', describe: 'Comma-separated: create, read, write, delete (default: all four, or read,write,delete with --record)' })
+          .option('with-role', { type: 'string', describe: 'Also evaluate this role (name or sys_id) on its own, to compare with what the user can do now' })
+          .epilogue([
+            'The analyzer evaluates a user or a role, not a user with a role added, so --with-role reports the role alone. If it cannot evaluate the role, the output says so and the command exits 1.',
+            'Without --record, the analyzer evaluates no ACL for an admin or the admin role: the answer is "not known" and the command exits 1. Give --record for an answer.',
+            'Examples:',
+            '  jsn access-analyzer check --user abel.tuter --table incident --operations create',
+            '  jsn access-analyzer check --user abel.tuter --table incident --operations create,write --with-role itil',
+          ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
           const asUser = async (sysId, read) => { let rows; await runImpersonated(app, sysId, async () => { rows = await read(app.sdk); }); return rows; };
           const data = await checkAccess(app.sdk, argv, { asUser });
           Object.defineProperty(data, '_formatted', { value: formatAccessCheck(data), enumerable: false });
           app.ok(data, { summary: data.verdict });
+          if (unanswered(data)) process.exitCode = 1;
         }),
       })
         .command({ command: 'run', describe: 'Run a live access evaluation and print every ACL and business rule checked; --save keeps the analysis',
