@@ -58,8 +58,8 @@ async function addAudit(record, app, argv) {
   const hierarchy = argv.columnHierarchy;
   const table = hierarchy?.[0] || raw(record.name);
   try {
-    const { audited, reason, attribute_disagreements } = (await readTableAudit(app.sdk, table, { field, hierarchy, dictionary: argv.columnRows })).field;
-    record._audit = { table, field, audited, reason, ...(attribute_disagreements ? { attribute_disagreements } : {}) };
+    const { audited, reason, override, attribute_disagreements } = (await readTableAudit(app.sdk, table, { field, hierarchy, dictionary: argv.columnRows })).field;
+    record._audit = { table, field, audited, reason, ...(override ? { override } : {}), ...(attribute_disagreements ? { attribute_disagreements } : {}) };
   } catch (err) {
     record._audit = { table, field, error: err.message };
   }

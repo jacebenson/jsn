@@ -27,8 +27,9 @@ import {
 } from '../src/app-build-update-set.js';
 import { inspectUpdateSetXML } from '../src/update-set-xml.js';
 import { cleanupFile } from '../src/app-cleanup.js';
+import { appCmd } from '../src/commands/app.js';
 import {
-  writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
+  writeAppProject, happyProjectSpec, cliEnv, TRICKY_SCRIPT, SIMPLE_RULE, SYS_ID_A, SYS_ID_B, APP_SYS_ID, DEFAULT_APP_JS,
   singleFileRecord, singleFileMetadata, sym, tombstoneMetadata,
 } from './support/app-project-fixtures.js';
 
@@ -424,6 +425,32 @@ function guardedEnv(t, root) {
   };
 }
 
+/** One `jsn app` subcommand as registered: its help epilogue, and an in-process run. */
+function appSubcommand(name) {
+  const commands = new Map();
+  const y = { command(definition) { commands.set(definition.command, definition); return y; } };
+  appCmd(fn => fn).builder(y);
+  const definition = commands.get(name);
+  let help = '';
+  const options = { epilogue(text) { help = text; return options; } };
+  for (const method of ['option', 'positional']) options[method] = () => options;
+  definition.builder(options);
+  return {
+    help,
+    async run(argv) {
+      let result;
+      await definition.handler(argv, { ok: (data, extra = {}) => { result = { data, ...extra }; } });
+      return result;
+    },
+  };
+}
+
+/** The `records/<table>/<slug>.json` examples a help page or summary prints, parsed. */
+function printedRecords(text) {
+  return Object.fromEntries([...text.matchAll(/^ *(records\/\S+\.json).*\n( *\{[\s\S]*?\n? *\}) *$/gm)]
+    .map(([, file, json]) => [file, JSON.parse(json)]));
+}
+
 test('jsn app build --out - --json emits the envelope and never takes a network path', (t) => {
   const root = writeAppProject(t, happyProjectSpec());
   const { marker, env } = guardedEnv(t, root);
@@ -457,18 +484,16 @@ test('jsn app build --out - --json emits the envelope and never takes a network 
   assert.deepEqual(Object.keys(envelope.data.update_set).sort(), ['name', 'remote_sys_id', 'state', 'sys_id']);
   assert.equal(envelope.data.bytes, Buffer.byteLength(envelope.data.xml, 'utf8'));
   assert.equal(inspectUpdateSetXML(envelope.data.xml).count, 2);
-});
 
-test('jsn app build --out - prints raw XML and nothing else', (t) => {
-  const root = writeAppProject(t, happyProjectSpec());
-  const run = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', '-'], {
+  // Without --json the XML is the whole of stdout.
+  const raw = spawnSync(process.execPath, [CLI, 'app', 'build', '--dir', root, '--out', '-'], {
     encoding: 'utf8', timeout: 30000, env: cliEnv(root),
   });
-  assert.equal(run.status, 0, run.stderr);
-  assert.ok(run.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), run.stdout.slice(0, 80));
-  assert.equal(run.stdout.includes('written to any instance'), false);
-  assert.equal(run.stderr, 'Warning: no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has\n', 'the warning reaches a pipe on stderr');
-  assert.equal(inspectUpdateSetXML(run.stdout).count, 2);
+  assert.equal(raw.status, 0, raw.stderr);
+  assert.ok(raw.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), raw.stdout.slice(0, 80));
+  assert.equal(raw.stdout.includes('written to any instance'), false);
+  assert.equal(raw.stderr, 'Warning: no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has\n', 'the warning reaches a pipe on stderr');
+  assert.equal(inspectUpdateSetXML(raw.stdout).count, 2);
 });
 
 test('jsn app build writes the artifact, names the promotion commands, and says nothing reached an instance', (t) => {
@@ -494,7 +519,7 @@ test('jsn app build writes the artifact, names the promotion commands, and says 
   assert.equal(run.stdout.split('no app version ships, because the project has no sys_app record for the app: committing the set leaves the installed app at the version it has').length - 1, 1, `the warning prints once: ${run.stdout}`);
 });
 
-test('jsn app build honours --get and leaves no file behind on a rejected build', (t) => {
+test('jsn app build honours --get, and a rejected build names each misshapen file once and writes nothing', async (t) => {
   const root = writeAppProject(t, happyProjectSpec());
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-get-'));
   t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
@@ -505,9 +530,71 @@ test('jsn app build honours --get and leaves no file behind on a rejected build'
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout.trim(), '2');
   assert.ok(fs.existsSync(path.join(outDir, 'app.xml')));
+
+  // Columns written at the top level are one mistake per file, not one per
+  // column, and the line shows the shape that file should have.
+  const flat = writeAppProject(t, {
+    code: { 'code/rule.js': 'gs.info("x");\n' },
+    records: {
+      'sys_script/rule': { sys_id: SYS_ID_A, table: 'sys_script', name: 'Rule', collection: 'incident', when: 'before', order: 100, active: true, script: 'code/rule.js' },
+      'sys_script/points-at-rule': { sys_id: SYS_ID_B, table: 'sys_script', fields: { name: 'Two typos' }, feilds: {}, scirpt: 'x' },
+      'sys_ui_action/copied': {
+        sys_id: 'c'.repeat(32), table: 'sys_ui_action', fields: { name: { value: 'Loan', display_value: 'Loan' }, order: { value: '100', display_value: '100' } },
+      },
+      'sys_db_object/loan': {
+        sys_id: 'e'.repeat(32), table: 'sys_db_object', fields: { name: 'x_1_demo_loan' },
+        children: [{ sys_id: 'f'.repeat(32), table: 'sys_dictionary', element: 'due', column_label: 'Due' }],
+      },
+      'sys_user_role/user': { name: 'x_1_demo.user', description: 'Demo' },
+      'roles/admin': { table: 'sys_user_role', name: 'x_1_demo.admin' },
+      'sys_app/demo': { sys_id: APP_SYS_ID, table: 'sys_app', name: 'Demo App', scope: 'x_1_demo', version: '1.0.0' },
+    },
+    raw: { 'records/sys_properties/limit.js': "export default { table: 'sys_properties', name: 'x_1_demo.limit', value: '5' };\n" },
+  });
+  const out = path.join(outDir, 'rejected.xml');
+  await assert.rejects(appSubcommand('build').run({ dir: flat, out }), (error) => {
+    assert.equal(error.code, 'invalid_project');
+    assert.deepEqual(error.errors, [
+      'records/roles/admin.json: no "fields" object, and unknown key "name"; column values go inside "fields": '
+        + '{"sys_id":"<32 lowercase hex characters>","table":"sys_user_role","fields":{"name":"..."}}',
+      'records/roles/admin.json: table "sys_user_role" does not match its directory records/roles',
+      'records/sys_app/demo.json: no "fields" object, and unknown keys "name", "scope", "version"; column values go inside "fields": '
+        + `{"sys_id":"${APP_SYS_ID}","table":"sys_app","fields":{"name":"..."}}`,
+      'records/sys_db_object/loan.json: children[0]: unknown keys "element", "column_label"; column values go inside "fields"',
+      'records/sys_properties/limit.js: no "fields" object, and unknown keys "name", "value"; column values go inside "fields": '
+        + '{"sys_id":"<32 lowercase hex characters>","table":"sys_properties","fields":{"name":"..."}}',
+      'records/sys_script/points-at-rule.json: unknown keys "feilds", "scirpt"',
+      'records/sys_script/rule.json: no "fields" object, and unknown keys "name", "collection", "when" and 2 more; column values go inside "fields": '
+        + `{"sys_id":"${SYS_ID_A}","table":"sys_script","fields":{"name":"..."},"script":"..."}`,
+      'records/sys_ui_action/copied.json: fields "name", "order" must each be a string, number, or boolean',
+      'records/sys_user_role/user.json: no "fields" object, and unknown keys "name", "description"; column values go inside "fields": '
+        + '{"sys_id":"<32 lowercase hex characters>","table":"sys_user_role","fields":{"name":"..."}}',
+    ]);
+    return true;
+  });
+  assert.equal(fs.existsSync(out), false);
 });
 
-test('jsn app build accepts the single-file record form end to end', (t) => {
+test('jsn app build accepts the record files the help and app init show, and the single-file form', async (t) => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-app-shapes-'));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  const created = await appSubcommand('init').run({ dir: project, name: 'Loans', scope: 'x_1234_my_app', 'sys-id': APP_SYS_ID });
+  const shown = created.data.record_examples;
+  assert.equal(Object.keys(shown).length, 2);
+  for (const text of [created.summary, appSubcommand('init').help, appSubcommand('build').help]) {
+    assert.deepEqual(printedRecords(text), shown);
+  }
+  const rule = Object.values(shown).find(record => record.code);
+  for (const [file, record] of Object.entries(shown)) {
+    fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
+    fs.writeFileSync(path.join(project, file), JSON.stringify(record));
+  }
+  fs.writeFileSync(path.join(project, rule.code.script), SIMPLE_RULE);
+  const built = await appSubcommand('build').run({ dir: project, out: path.join(project, 'loans.xml') });
+  assert.equal(built.data.updates, 2);
+  const payloads = readEnvelope(fs.readFileSync(built.data.out, 'utf8')).members.map(member => payloadFields(member.fields.payload));
+  assert.ok(payloads.some(fields => fields.script === SIMPLE_RULE), 'the code file is the shipped script');
+
   const body = "var LaptopUtils = Class.create();\n"
     + 'LaptopUtils.prototype.isStandard = function (model) {\n'
     + "  return ['T14', 'X1'].indexOf(model) > -1;\n"
@@ -578,6 +665,7 @@ test('jsn app build is registered local-only and is not a mutation', async () =>
   // `remove` writes a local tombstone and deletes a local file; no instance is
   // contacted, so a read-only profile can run it and it is not a mutation path.
   assert.equal(isMutationCommand({ _: ['app', 'remove'], target: 'sys_script_include/x' }), false);
+  assert.equal(isMutationCommand({ _: ['app', 'add'], table: 'sys_script_include' }), false);
   assert.equal(isMutationCommand({ _: ['app', 'deploy'] }), true);
 });
 

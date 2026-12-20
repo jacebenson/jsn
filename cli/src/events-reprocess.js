@@ -25,27 +25,27 @@ function boundedLimit(value) {
 }
 
 /** Read the live UI action so the mutation is the platform's, not a copy of it. */
-export async function loadReprocessAction(sdk) {
+export async function loadReprocessAction(sdk, name = REPROCESS_ACTION_NAME, table = 'sysevent') {
   const rows = await sdk.list('sys_ui_action', {
-    sysparm_query: `name=${REPROCESS_ACTION_NAME}^table=sysevent^active=true`,
+    sysparm_query: `name=${name}^table=${table}^active=true`,
     sysparm_fields: 'sys_id,name,table,script,condition,active',
     sysparm_limit: '5',
     sysparm_display_value: 'false',
   });
   const actions = Array.isArray(rows) ? rows : [];
   if (actions.length === 0) {
-    throw errNotFound('Reprocess Event UI action', `sysevent/${REPROCESS_ACTION_NAME}`);
+    throw errNotFound(`${name} UI action`, `${table}/${name}`);
   }
   if (actions.length > 1) {
-    throw errUsage(`Found ${actions.length} active "${REPROCESS_ACTION_NAME}" UI actions on sysevent; refusing to guess which script to run.`);
+    throw errUsage(`Found ${actions.length} active "${name}" UI actions on ${table}; refusing to guess which script to run.`);
   }
   const script = raw(actions[0].script);
   if (!script.trim()) {
-    throw errUsage(`The "${REPROCESS_ACTION_NAME}" UI action on sysevent has no script; there is nothing safe to run.`);
+    throw errUsage(`The "${name}" UI action on ${table} has no script; there is nothing safe to run.`);
   }
   return {
     sys_id: raw(actions[0].sys_id),
-    name: raw(actions[0].name) || REPROCESS_ACTION_NAME,
+    name: raw(actions[0].name) || name,
     table: raw(actions[0].table),
     condition: raw(actions[0].condition),
     script,

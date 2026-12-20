@@ -19,6 +19,7 @@ test('non-JSON stderr preserves only closed exception, transport and runtime evi
     ['Error: connect ECONNREFUSED private-host:443 token=secret', {exceptionType:'Error',transportCode:'ECONNREFUSED'}],
     ['Error: Could not locate the bindings file. private/path', {reason:'runtime.native-binding-missing'}],
     ['Error: Flow abc creation incomplete and left orphan draft flow abc: secret', {failurePhase:'parent-allocated-content-incomplete'}],
+    ['Error: Flow creation failed and the draft it made (abc) was removed: secret', {failurePhase:'parent-allocated-then-removed'}],
   ]) {
     const diagnostic=flowCommandDiagnostic(['flows','create'],{exitCode:1,stdout:'',stderr});
     for(const [key,value] of Object.entries(expected)) assert.equal(diagnostic[key],value);
