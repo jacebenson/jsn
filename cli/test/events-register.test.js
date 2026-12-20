@@ -72,7 +72,8 @@ test('events register refuses a bad name, table or queue before any write, and f
   await refused(['x'.repeat(41), '--table', 'u_order'], /41 characters; an event name holds 40/);
   await refused(['order.sent', '--table', 'u_order^active=true'], /--table must be one table name/);
   await refused(['order.sent', '--table', 'nope'], /No table named nope/);
-  await refused(['order.sent', '--table', 'u_order', '--queue', 'My Queue'], /--queue holds lowercase/);
+  await refused(['order.sent', '--table', 'u_order', '--queue', 'My Queue'], /--queue holds up to 40 lowercase/);
+  await refused(['order.sent', '--table', 'u_order', '--queue', 'q'.repeat(41)], /--queue holds up to 40/);
   await refused(['order.sent', '--table', 'u_order', '--description', 'x'.repeat(101)], /--description must be 1 to 100/);
 
   const save = () => mock.run(['events', 'register', 'order.sent', '--table', 'u_order', '--yes', ...INTENT]);

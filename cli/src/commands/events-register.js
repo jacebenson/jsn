@@ -29,7 +29,7 @@ async function planRegistration(sdk, argv, context) {
   if (!/^[a-z0-9_]+$/.test(table)) throw errUsage(`--table must be one table name, such as incident. ${NOTHING}`);
   const payload = { event_name: name, ...(prefix ? { suffix: name.slice(prefix.length) } : {}), table };
   if (argv.queue !== undefined) {
-    if (!/^[a-z0-9_.]+$/.test(argv.queue)) throw errUsage(`--queue holds lowercase letters, digits, _ and . only. ${NOTHING}`);
+    if (!/^[a-z0-9_.]{1,40}$/.test(argv.queue)) throw errUsage(`--queue holds up to 40 lowercase letters, digits, _ and . only. ${NOTHING}`);
     payload.queue = argv.queue;
   }
   if (argv.description !== undefined) payload.description = text('description', argv.description);
