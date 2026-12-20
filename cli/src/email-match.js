@@ -330,6 +330,8 @@ export async function buildEmailTest(sdk, input) {
   for (const handler of [...(flows || []), ...(actions || [])]) {
     const flow = handler.kind === 'flow', checks = [handler.active === false ? fail('it is inactive') : handler.active === null ? unsure('whether it is active could not be read') : pass];
     if (flow) {
+      // A locked out sender stops a flow too. An unknown sender does not: the flow runs as guest.
+      if (sender.users?.length) checks.push(sender.gate);
       if (handler.unread) checks.push(unsure(handler.unread));
       if (handler.table) checks.push(record ? await tableCheck(ctx, handler, records) : unsure(`its target table is ${handler.table}, and this message is not matched to a record`));
     } else {
