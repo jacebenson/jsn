@@ -66,7 +66,7 @@ test('a create answered with no record is an error, not success with null', asyn
   });
 });
 
-test('an update or a table create answered 200 with an empty body is an error', async () => {
+test('an update, a table create or a ticket write answered with an empty body is an error', async () => {
   await withInstance(() => [200, ''], async run => {
     const updated = await run([...UPDATE, '--json']);
     assert.equal(updated.code, 1);
@@ -79,6 +79,16 @@ test('an update or a table create answered 200 with an empty body is an error', 
     assert.equal(created.code, 1);
     assert.equal(JSON.parse(created.stdout).code, 'empty_result');
   });
+  await withInstance(() => [202, ''], async run => {
+    for (const args of [['tickets', 'create', '-f', 'short_description=x'], ['tickets', 'update', 'INC0010001', '-f', 'short_description=y'],
+      ['incidents', 'update', 'INC0010001', '-f', 'short_description=y', '--force']]) {
+      const result = await run([...args, '--yes', '--force', '--json']);
+      assert.equal(result.code, 1, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
+      const out = JSON.parse(result.stdout);
+      assert.equal(out.code, 'empty_result', `${args.join(' ')}: ${result.stdout}`);
+      assert.equal(out.ok, false);
+    }
+  });
 });
 
 test('a 204 delete stays a success, and a create that returns its record is unchanged', async () => {
@@ -90,18 +100,5 @@ test('a 204 delete stays a success, and a create that returns its record is unch
     const created = await run([...CREATE, '--json']);
     assert.equal(created.code, 0, created.stderr);
     assert.equal(JSON.parse(created.stdout).data.sys_id, 'c'.repeat(32));
-  });
-});
-
-test('the ticket commands that print the record they wrote refuse an empty reply', async () => {
-  await withInstance(() => [202, ''], async run => {
-    for (const args of [['tickets', 'create', '-f', 'short_description=x'], ['tickets', 'update', 'INC0010001', '-f', 'short_description=y'],
-      ['incidents', 'update', 'INC0010001', '-f', 'short_description=y', '--force']]) {
-      const result = await run([...args, '--yes', '--force', '--json']);
-      assert.equal(result.code, 1, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
-      const out = JSON.parse(result.stdout);
-      assert.equal(out.code, 'empty_result', `${args.join(' ')}: ${result.stdout}`);
-      assert.equal(out.ok, false);
-    }
   });
 });

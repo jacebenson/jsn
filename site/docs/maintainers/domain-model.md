@@ -620,6 +620,9 @@ operations. Generic records, ticket and table factories call this engine while
 retaining their payload, confirmation, scope, picker and output policies. Read
 commands accept explicit `--display-values raw|display|both`; omitted preserves
 existing reference representation. No engine operation spawns another CLI.
+Password fields are hidden in what the engine returns (`src/password-mask.js`): the
+platform masks only the display value, so `--display-values raw` requests both values and
+returns the raw shape. Internal reads that need stored values pass `displayValue: 'false'`.
 List commands warn when date-time display values are not UTC (`zoneWarnings`);
 the offset comes from the raw value beside each display value, so it costs no
 request. Write commands say the matching rule in their epilogue

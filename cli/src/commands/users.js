@@ -1,12 +1,12 @@
 import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, quoteShellArg, buildRerunCommand, confirmDelete, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { writeZoneMeta } from '../records-engine.js';
-import { resolveRecord, resolveSysId } from '../resolve-record.js';
+import { getRecord, writeZoneMeta } from '../records-engine.js';
+import { resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
 import { setUserPassword, formatUserPassword, userPasswordSummary } from '../user-password.js';
 import { basicAuthReport, formatBasicAuthReport } from '../basic-auth-report.js';
-import { checkWriteFields } from '../field-check.js';
+import { checkWriteFields, hideWrittenPasswords } from '../field-check.js';
 import { errUsage } from '../errors.js';
 
 export function usersCmd(wrap) {
@@ -65,7 +65,7 @@ export function usersCmd(wrap) {
           describe: 'Show a user by user_name or sys_id',
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
-            const record = await resolveRecord(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', fieldOption: null, resource: 'User' });
+            const record = await getRecord(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', fieldOption: null, resource: 'User' });
             app.ok(record, { summary: `User ${id}` });
           }),
         })
@@ -185,7 +185,7 @@ export function usersCmd(wrap) {
             const record = await app.sdk.create('sys_user', recordData);
             const sysId = getStringField(record, 'sys_id');
             reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysId, recordData, record), { action: 'create', table: 'sys_user', sysId, app });
-            app.ok(record, {
+            app.ok(await hideWrittenPasswords(app, 'sys_user', record), {
               summary: `Created user ${getStringField(record, 'user_name')}`,
               breadcrumbs: [
                 { action: 'view', cmd: `jsn users show ${getStringField(record, 'user_name')}`, description: `View the new user` },
@@ -212,7 +212,7 @@ export function usersCmd(wrap) {
             await checkWriteFields(app, 'sys_user', recordData, { action: 'update' });
             const updated = await app.sdk.update('sys_user', sysID, recordData);
             reportNotPersisted(await verifyWriteBack(app, 'sys_user', sysID, recordData, updated), { action: 'update', table: 'sys_user', sysId: sysID, app });
-            app.ok(updated, {
+            app.ok(await hideWrittenPasswords(app, 'sys_user', updated), {
               summary: `Updated user ${id}`,
               breadcrumbs: [
                 { action: 'view', cmd: `jsn users show ${id}`, description: `View the updated user` },

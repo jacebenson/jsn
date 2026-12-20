@@ -10,7 +10,7 @@ import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
 import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
-import { checkWriteFields } from '../field-check.js';
+import { checkWriteFields, hideWrittenPasswords } from '../field-check.js';
 import { article, plural, listExample } from '../profile-command-definitions.js';
 
 const priorityHelp = 'Priority such as 1, from the instance\'s priority lookup; writes impact and urgency';
@@ -204,7 +204,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', table, sysId, app });
             const summary = `Created ${displayName} ${getStringField(record, 'number')}`;
             if (lookup) checkStoredPriority(record, lookup, summary);
-            app.ok(record, {
+            app.ok(await hideWrittenPasswords(app, table, record), {
               summary: lookup ? `${summary}. ${lookup.notice}` : summary,
               ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [
@@ -237,7 +237,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, updated), { action: 'update', table, sysId, app });
             const summary = `Updated ${displayName} ${number}`;
             if (lookup) checkStoredPriority(updated, lookup, summary);
-            app.ok(updated, {
+            app.ok(await hideWrittenPasswords(app, table, updated), {
               summary: lookup ? `${summary}. ${lookup.notice}` : summary,
               ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [
