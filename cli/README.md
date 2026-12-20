@@ -1094,7 +1094,9 @@ step config name, an input the config does not have and a mandatory input with
 no default left out; `--dry-run` stops there. The test, its steps (numbered in
 the order given) and their inputs are written in the selected scope and update
 set, as the step form saves them, and then read back; `--suite` also adds it to
-a suite. A failure part way reports the test and the steps it made, and exits 1.
+a suite. A step config can write its own step description in place of the one
+given; the summary says for which steps, and `replaced_descriptions` lists them.
+A failure part way reports the test and the steps it made, and exits 1.
 
 `atf suites create <name>` makes a `sys_atf_test_suite` and adds each `--test`
 (sys_id or exact name) to it in the order given, as member rows with order 100,
