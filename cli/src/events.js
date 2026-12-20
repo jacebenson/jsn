@@ -219,14 +219,19 @@ export async function readEventRecord(sdk, event) {
     const rows = await sdk.listStrict(table, { sysparm_query: `sys_id=${id}`, sysparm_fields: 'sys_id', sysparm_limit: '1', sysparm_display_value: 'false' });
     if (rows.length) return raw(rows[0]?.sys_id).toLowerCase() === id ? { status: 'found' } : { status: 'unchecked', reason: `the ${table} read returned a different record` };
   } catch (error) {
-    return { status: 'unchecked', reason: `${table} could not be read: ${error.message}` };
+    return { status: 'unchecked', reason: `${table} could not be read: ${error.message.replace(/\.$/, '')}` };
   }
   // Best effort: only admins read Deleted Records by default, and not every table audits deletes.
-  const [entry] = await sdk.listStrict('sys_audit_delete', {
-    sysparm_query: `tablename=${table}^documentkey=${id}^ORDERBYDESCsys_created_on`,
-    sysparm_fields: 'sys_id,tablename,documentkey,sys_created_on,sys_created_by', sysparm_limit: '1', sysparm_display_value: 'all',
-  }).catch(() => []);
-  if (!entry || raw(entry.documentkey).toLowerCase() !== id || raw(entry.tablename) !== table) return { status: 'not_found' };
+  let entry;
+  try {
+    [entry] = await sdk.listStrict('sys_audit_delete', {
+      sysparm_query: `tablename=${table}^documentkey=${id}^ORDERBYDESCsys_created_on`,
+      sysparm_fields: 'sys_id,tablename,documentkey,sys_created_on,sys_created_by', sysparm_limit: '1', sysparm_display_value: 'all',
+    });
+  } catch (error) {
+    return { status: 'not_found', reason: `Deleted Records could not be read: ${error.message.replace(/\.$/, '')}` };
+  }
+  if (!entry || raw(entry.documentkey).toLowerCase() !== id || raw(entry.tablename) !== table) return { status: 'not_found', reason: `Deleted Records shows you no row for it under ${table}; it files a record under its own table (incident, not task)` };
   return { status: 'deleted', deleted_on: display(entry.sys_created_on), deleted_by: raw(entry.sys_created_by) };
 }
 
@@ -234,7 +239,7 @@ function eventRecordNote(event, record) {
   const what = `${event.table} ${event.record}`;
   const note = {
     deleted: `The record this event is about no longer exists: ${what} was deleted ${record.deleted_on} by ${record.deleted_by || 'an unrecorded user'}.`,
-    not_found: `The record this event is about was not found: you can read no ${what}. It was deleted, or it is hidden from you.`,
+    not_found: `The record this event is about was not found: you can read no ${what}. It was deleted, or it is hidden from you. ${record.reason}.`,
     unchecked: `jsn could not check whether the record this event is about still exists: ${record.reason}.`,
   }[record.status];
   const gone = record.status === 'deleted' || record.status === 'not_found';

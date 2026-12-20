@@ -247,6 +247,7 @@ export function eventsCmd(wrap) {
               result.wait_error = error.message;
             }
           }
+          if (argv.wait === true && result.events.length > 1) result.wait_error = `${result.events.length} new ${plan.event.name} rows appeared, so jsn cannot tell which is this one and followed none`;
           const data = { ...plan, dry_run: false, ...result, context };
           attachFormatted(data, formatFireResult(data));
           const first = result.events[0];

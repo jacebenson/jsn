@@ -42,10 +42,10 @@ test('events show says when the record an event is about is gone, and never call
 
   const cases = [
     [{ [TABLE]: [{ sys_id: RECORD }] }, 'found', null],
-    [{}, 'not_found', /was not found: .* It was deleted, or it is hidden from you\./],
-    [{ sys_audit_delete: new Error('Access forbidden (HTTP 403).') }, 'not_found', /was not found/],
+    [{}, 'not_found', /was not found: .* It was deleted, or it is hidden from you\. Deleted Records shows you no row for it under x_acme_order; .*\(incident, not task\)\./],
+    [{ sys_audit_delete: new Error('Access forbidden (HTTP 403).') }, 'not_found', /was not found: .* Deleted Records could not be read: Access forbidden \(HTTP 403\)\.(?!\.)/],
     [{ sys_audit_delete: [{ ...deletedRow, documentkey: display(id(8)) }] }, 'not_found', /was not found/],
-    [{ [TABLE]: new Error('Access forbidden (HTTP 403).') }, 'unchecked', /could not check .*HTTP 403/],
+    [{ [TABLE]: new Error('Access forbidden (HTTP 403).') }, 'unchecked', /could not check .*HTTP 403\)\.(?!\.)/],
     [{ [TABLE]: [{ sys_id: id(8) }] }, 'unchecked', /different record/],
     [{ sysevent: [eventRow({ state: 'processed', table: '', instance: '' })] }, 'none', null],
     [{ sysevent: [eventRow({ state: 'processed', table: 'incident^ORactive=true' })] }, 'unchecked', /does not name a table/],
@@ -74,6 +74,10 @@ test('events fire --no-record queues a registered event with a null record, and 
 
   const unseen = await run(['fire', NAME, '--no-record', '--force'], registry);
   assert.deepEqual([unseen.data.verified, unseen.exited], [false, 1], 'a queued event with no new row is not reported as verified');
+
+  const crowded = await run(['fire', NAME, '--no-record', '--wait', '--force'], { ...registry, sysevent: (query, fired) => (fired ? [FIRED, id(7)].map(sysId => eventRow({ sys_id: sysId, state: 'ready', table: '', instance: '' })) : []) });
+  assert.match(crowded.data.wait_error, /^2 new x_acme\.order\.dispatch rows appeared, so jsn cannot tell which is this one and followed none$/);
+  assert.deepEqual([crowded.data.waited, crowded.exited], [undefined, 1]);
 
   for (const [args, message] of [
     [[NAME, '--force'], /--no-record for an event that has none/],
