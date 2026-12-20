@@ -463,6 +463,7 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   rule('8', 'cmdb_ci_linux_server', 'Inactive', '1', 'os', { active: 'false' });
   rule('a', 'cmdb_ci_server', 'Filtered', '1', 'os,asset_tag', { condition: 'nameSTARTSWITHdb^EQ' });
   rule('b', 'cmdb_ci_server', 'Discovery', '1', 'ram');
+  rule('3', 'cmdb_ci', 'ImportSet', '2', 'ram');
   rule('d', 'cmdb_ci', 'Discovery', '1', 'asset_tag');
   rule('e', 'cmdb_ci', 'ImportSet', '2', 'asset_tag');
   rule('0', 'cmdb_ci', 'ImportSet', '30', 'owned_by');
