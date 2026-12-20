@@ -30,6 +30,8 @@ test('sppages create checks first, then writes the page, container, row, column 
   await refuse(['--id', 'acme-home', '--widget', 'a^ORid=b'], /--widget/);
   await refuse([...PAGE.slice(2), '--roles', 'itil,nobody'], /No role named nobody.*Nothing was written/);
   await refuse([...PAGE.slice(2), '--roles', ' , '], /--roles/);
+  await refuse([...PAGE.slice(2), '--roles', `itil,${'x'.repeat(96)}`], /--roles is 101 characters; a page holds 100/);
+  await refuse([...PAGE.slice(2), '--title', 'x'.repeat(101)], /--title must be 1 to 100/);
 
   // The dry run is a read: no intended context, and the selected one is left alone.
   const dry = await mock.run([...PAGE, '--roles', 'itil', '--dry-run']);

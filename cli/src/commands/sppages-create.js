@@ -28,6 +28,7 @@ async function findWidget(sdk, value) {
 async function checkRoles(sdk, value) {
   const names = [...new Set(String(value).split(',').map(name => name.trim()).filter(Boolean))];
   if (!names.length || names.some(name => !/^[\w.: -]+$/.test(name))) throw errUsage(`--roles needs role names separated by commas. ${NOTHING}`);
+  if (names.join(',').length > 100) throw errUsage(`--roles is ${names.join(',').length} characters; a page holds 100. ${NOTHING}`);
   const rows = await read(sdk, ROLE, `nameIN${names.join(',')}`, ['name'], names.length + 1);
   const missing = names.filter(name => !rows.some(row => raw(row.name) === name));
   if (missing.length) throw errUsageHint(`No role named ${missing.join(', ')}. ${NOTHING}`, 'List roles: jsn roles list --query "nameLIKE<text>" --columns name');
@@ -38,7 +39,7 @@ export async function planPage(sdk, argv) {
   const id = typeof argv.id === 'string' ? argv.id.trim() : '';
   if (!/^[\w.-]{1,40}$/.test(id)) throw errUsage(`--id must be 1 to 40 characters of letters, digits, _ . or -. ${NOTHING}`);
   const title = argv.title === undefined ? id : String(argv.title).trim();
-  if (!title) throw errUsage(`--title must not be empty. ${NOTHING}`);
+  if (!title || title.length > 100) throw errUsage(`--title must be 1 to 100 characters. ${NOTHING}`);
   const [taken] = await read(sdk, PAGE, `id=${id}`, ['id'], 1);
   if (taken) throw errUsageHint(`Page ${unwrapSysId(taken)} already uses --id ${id}. ${NOTHING}`, `See it: jsn sppages show ${id}`);
   const widget = await findWidget(sdk, argv.widget);
