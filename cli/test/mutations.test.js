@@ -83,10 +83,16 @@ describe('mutations.js', () => {
     }
   });
 
-  it('should detect users create and groups delete as mutations, and not users list', () => {
-    for (const [path, mutates] of [[['users', 'create'], true], [['users', 'list'], false], [['groups', 'delete'], true]]) {
-      assert.strictEqual(isMutationCommand({ _: path }), mutates, path.join(' '));
-    }
+  it('should detect users create as mutation', () => {
+    assert.strictEqual(isMutationCommand({ _: ['users', 'create'] }), true);
+  });
+
+  it('should not detect users list as mutation', () => {
+    assert.strictEqual(isMutationCommand({ _: ['users', 'list'] }), false);
+  });
+
+  it('should detect groups delete as mutation', () => {
+    assert.strictEqual(isMutationCommand({ _: ['groups', 'delete'] }), true);
   });
 
   // The real command is `catalogitems create` (src/commands/catalog.js).
@@ -125,10 +131,12 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['restmethods', 'create'] }, paths), false);
   });
 
-  it('should detect flows create and scopes create, and not the removed dev flows list, as mutations', () => {
+  it('should detect flows create, scopes create and set, and updatesets create, and not the removed dev flows list, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['flows', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'flows', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['scopes', 'create'] }), true);
+    assert.strictEqual(isMutationCommand({ _: ['scopes', 'set'] }), true);
+    assert.strictEqual(isMutationCommand({ _: ['updatesets', 'create'] }), true);
   });
 
   // Dev CRUD registry expansion (read_only enforcement coverage)
@@ -150,21 +158,13 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['import', 'create'] }), false);
   });
 
-  it('should detect root scopes and updatesets set/create as mutations', () => {
-    assert.strictEqual(isMutationCommand({ _: ['scopes', 'set'] }), true);
-    assert.strictEqual(isMutationCommand({ _: ['updatesets', 'create'] }), true);
-  });
-
-  it('should detect atf run and run-suite, and not its reads, as mutations', () => {
+  it('should detect atf run and run-suite and approvals approve/reject/submit, and not their reads, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run', 'abc123'] }), true); // trailing positional
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run-suite'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'suites'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'results', 'abc123'] }), false);
-  });
-
-  it('should detect approvals approve/reject/submit, and not its reads, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'approve'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'approve', 'abc123'] }), true); // trailing positional
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'reject'] }), true);
