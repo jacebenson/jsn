@@ -55,6 +55,9 @@ function instance() {
       const named = /^name=(\w+)$/.exec(url.searchParams.get('sysparm_query') || '')?.[1];
       // records update checks that the table is an operational one before it writes.
       if (url.pathname === '/api/now/table/sys_db_object' && db[named]) return send([{ sys_id: 'd'.repeat(32), name: named, super_class: '', sys_scope: 'global', sys_package: 'global', sys_class_name: 'sys_db_object' }]);
+      // It answers the type read; the column lengths and defaults a mismatch reads stay unknown, as these tests expect.
+      const owner = url.pathname === '/api/now/table/sys_dictionary' && !/max_length/.test(url.searchParams.get('sysparm_fields')) && Object.keys(defaults).find(table => new RegExp(`name(?:=|IN)${table}\\b`).test(url.searchParams.get('sysparm_query')));
+      if (owner) return send(Object.keys(defaults[owner]).map((element, i) => ({ sys_id: String(i).repeat(32), name: owner, element, internal_type: 'string', reference: '' })));
       const m = /^\/api\/now\/table\/(incident|sys_user|sys_user_group)(?:\/(\w+))?$/.exec(url.pathname);
       if (!m) return send([]);
       const [, table, id] = m;
@@ -289,7 +292,7 @@ describe('generic factory writes check what the instance stored', () => {
       assert.equal(long1.err, tooLong + replaced('label', 'Mine', 'Gauge 1 of 2'));
       assert.deepEqual(long1.dictionaryReads, [['nameINx_writeback_widget^elementINname,label', 'name,element,max_length,default_value,use_dynamic_default', '2']]);
       // A default left in place, or one that might be, means the write was dropped, so it keeps the import advice; the count covers those fields only.
-      const dropped = { active: ['active', 'false', 'true'], shared: ['shared', 'true', 'false'], stamp: ['stamp', '2026-01-01', '2026-12-20'], owner: ['owner', 'Beth', ''], key: ['key', 'fixture', 'masked'], region: ['region', 'EU', 'US'] };
+      const dropped = { active: ['active', 'false', 'true'], shared: ['shared', 'true', 'false'], stamp: ['stamp', '2026-01-01', '2026-12-20'], owner: ['owner', 'Beth', ''], key: ['key', '********', '********'], region: ['region', 'EU', 'US'] };
       const mixed = await create(command, { name: long, active: 'false', shared: 'true', stamp: '2026-01-01', owner: 'Beth', key: 'fixture', region: 'EU' }, { name: cut, active: 'true', shared: 'false', stamp: '2026-12-20', owner: '', key: 'masked', region: 'US' });
       assert.equal(mixed.err, tooLong + notPersisted('x_writeback_widget', id, 'create', Object.values(dropped)));
       // A long value the instance replaced, and one whose trailing space was trimmed, were not cut. A password keeps its mask and gets no reason.

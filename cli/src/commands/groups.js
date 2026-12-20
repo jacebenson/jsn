@@ -1,6 +1,6 @@
 import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, assertSafeExactMatch, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, confirmDelete, CONFIRM_FLAG, lookaheadLimit, cutList, quoteShellArg, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
-import { writeZoneMeta } from '../records-engine.js';
+import { listRecords, writeZoneMeta } from '../records-engine.js';
 import { detailCount } from './_detail-count.js';
 import { enrichEssentialRecords } from '../essential-records.js';
 import { deferredFamilyDefinition } from '../command-families.js';
@@ -66,7 +66,7 @@ export function groupsCmd(wrap) {
             const fields = resolveFieldsParam(columns);
             if (fields) params.set('sysparm_fields', fields);
             if (argv.query) params.set('sysparm_query', argv.query);
-            const { records, cut, more } = cutList(await app.sdk.list('sys_user_group', params), argv.limit);
+            const { records, cut, more } = cutList(await listRecords(app.sdk, { table: 'sys_user_group', params }), argv.limit);
             app.ok({
               table: 'sys_user_group',
               count: records.length,
@@ -90,7 +90,7 @@ export function groupsCmd(wrap) {
             params.set('sysparm_query', isSysID ? `sys_id=${id}` : `name=${id}`);
             params.set('sysparm_limit', '1');
             params.set('sysparm_display_value', 'all');
-            const records = await app.sdk.list('sys_user_group', params);
+            const records = await listRecords(app.sdk, { table: 'sys_user_group', params });
             if (records.length === 0) {
               throw new Error(`Group not found: ${id}`);
             }

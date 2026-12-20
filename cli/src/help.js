@@ -13,7 +13,7 @@
 import { SITE_ORIGIN, ROOT_DOC_LINK } from './docs-links.js';
 
 const COMMON_COMMANDS = [
-  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'setup', 'find',
+  'incidents', 'requests', 'tasks', 'changes', 'approvals', 'knowledge', 'records', 'codesearch', 'setup', 'find',
 ];
 
 const CONCISE_FLAGS = ['instance', 'profile', 'json', 'csv', 'tsv'];

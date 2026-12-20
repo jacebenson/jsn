@@ -4,7 +4,7 @@ import { formatRecordForDisplay, findOmittedColumns, getStringField, buildQueryS
 import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneMeta } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 import { resolveSysId } from '../resolve-record.js';
-import { checkWriteFields } from '../field-check.js';
+import { checkWriteFields, hideWrittenPasswords } from '../field-check.js';
 
 export function ticketsCmd(wrap) {
   return {
@@ -90,7 +90,7 @@ export function ticketsCmd(wrap) {
             const recordData = buildRecordPayload(argv);
             await checkWriteFields(app, 'task', recordData, { action: 'create' });
             const record = await createRecord(app.sdk, { table: 'task', data: recordData });
-            app.ok(record, { summary: `Created ticket ${getStringField(record, 'number')}`, ...writeZoneMeta(recordData) });
+            app.ok(await hideWrittenPasswords(app, 'task', record), { summary: `Created ticket ${getStringField(record, 'number')}`, ...writeZoneMeta(recordData) });
           }),
         })
         .command({
@@ -112,7 +112,7 @@ export function ticketsCmd(wrap) {
             await checkWriteFields(app, 'task', recordData, { action: 'update' });
             const sysID = await resolveSysId(app.sdk, { table: 'task', identifier: argv.number, identifierField: argv.identifierField, displayValues: argv.displayValues, matchField: 'number', resource: 'Ticket', partial: false });
             const updated = await updateRecord(app.sdk, { table: 'task', record: { sys_id: sysID }, data: recordData });
-            app.ok(updated, { summary: `Updated ticket ${argv.number}`, ...writeZoneMeta(recordData) });
+            app.ok(await hideWrittenPasswords(app, 'task', updated), { summary: `Updated ticket ${argv.number}`, ...writeZoneMeta(recordData) });
           }),
         })
         .command({
