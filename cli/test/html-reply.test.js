@@ -64,7 +64,7 @@ test('a hibernating instance is a JSON error that says it is asleep and how to w
   });
 });
 
-test('a sign-in or proxy page is a JSON error that names the page, without its control characters, and what to do', async () => {
+test('a sign-in or proxy page is a JSON error that names the page and what to do', async () => {
   await withInstance(req => api(req) ? SIGN_IN : good(req), async run => {
     const result = await run(LIST);
     assert.equal(result.code, 1);
@@ -79,8 +79,9 @@ test('a sign-in or proxy page is a JSON error that names the page, without its c
     assert.match(human.stderr, /^Error: The instance answered with a web page, not JSON \(HTTP 200\): "Sign in"\./);
     assert.doesNotMatch(human.stderr, /Unexpected token/);
   });
+});
 
-  // Terminal control characters in the page title are not echoed.
+test('terminal control characters in the page title are not echoed', async () => {
   await withInstance(req => api(req) ? '<html><head><title>Sign\x1b[2J\x1b]0;owned\x07 in</title></head></html>' : good(req), async run => {
     const human = await run([...LIST.slice(0, -1), '--format', 'styled']);
     assert.equal(human.code, 1);
@@ -100,7 +101,7 @@ test('a web page after a write says to check whether the write applied', async (
   });
 });
 
-test('a reply cut short is a JSON error with its size, not a JavaScript parse error, and a good reply is unchanged', async () => {
+test('a reply cut short is a JSON error with its size, not a JavaScript parse error', async () => {
   await withInstance(req => api(req) ? ROWS.slice(0, -10) : good(req), async run => {
     const result = await run(LIST);
     assert.equal(result.code, 1);
@@ -109,7 +110,9 @@ test('a reply cut short is a JSON error with its size, not a JavaScript parse er
     assert.equal(out.error, `The instance reply is not valid JSON (HTTP 200, ${ROWS.length - 10} bytes).`);
     assert.doesNotMatch(result.stdout + result.stderr, /Unterminated string|Unexpected end/);
   });
+});
 
+test('a good JSON reply is unchanged', async () => {
   await withInstance(good, async run => {
     const result = await run(LIST);
     assert.equal(result.code, 0, result.stderr);
