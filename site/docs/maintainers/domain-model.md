@@ -939,8 +939,9 @@ table-scoped join for them; no text match over flow definitions is guessed.
 to `sys_audit` and `sys_audit_delete` for one table, from bounded GET reads: the
 `sys_db_object` chain, the `sys_schema_attribute` ids of `no_audit`, `audit`,
 `audit_type` and `no_audit_delete`, their `sys_schema_attribute_m2m` rows for the
-chain, every `sys_dictionary` row of the table and its ancestors, and three
-`sys_properties`. A read returning more than 2000 rows is refused, not half used.
+chain, every `sys_dictionary` row of the table and its ancestors, the
+`sys_dictionary_override` rows of the chain that override attributes (no read for a
+table that extends nothing), and three `sys_properties`. A read returning more than 2000 rows is refused, not half used.
 One field's verdict is `data.field`; several are `data.fields`. `jsn columns show`
 reuses the layer for its `_audit` block, which carries an `error` instead of a
 verdict when a read fails. It passes its own `sys_dictionary` read instead (the
@@ -957,6 +958,13 @@ does not apply.
   `password2`, `glide_encrypted`); whitelist; `no_audit` by presence, whatever
   its value. When a column has rows on the table and an ancestor, the nearest
   row wins.
+- **Dictionary overrides** with Override attributes ticked replace the column's
+  whole attribute list, on their own table and on the tables that extend it; the
+  nearest one wins, also over a row an extending table holds itself. Both rules are from ServiceNow's
+  [Define a dictionary override](https://www.servicenow.com/docs/r/platform-administration/table-administration-and-data-management/t_DefineADictionaryOverride.html).
+  The verdict names the override and carries it as `override`. An override with no
+  base table is not counted, and the verdict says so: an instance saved one without
+  an error and it changed nothing, which the page does not cover.
 - **Inserts** are audited only on an audited table with
   `glide.sys.audit_inserts=true`. **Updates** follow the table tick.
 - **Deletes** go to `sys_audit_delete` whether or not the table is audited,
@@ -973,9 +981,8 @@ does not apply.
   reported as string only). Rows join on the raw dictionary sys_id, and every
   disagreement between the two sources is listed.
 
-Not modelled: dictionary overrides, the undocumented
-`glide.db.audit.enable_audit_inserts`, and an ancestor's `no_audit_delete` or
-whitelist mode.
+Not modelled: the undocumented `glide.db.audit.enable_audit_inserts`, and an
+ancestor's `no_audit_delete` or whitelist mode.
 
 ### Audit switches
 
@@ -992,7 +999,8 @@ summary says so.
 
 - **Own rows only**: a column whose nearest row is on an ancestor is refused,
   naming the ancestor, because changing it there changes every table that
-  extends it.
+  extends it. So is a column a dictionary override governs on this table, naming
+  the override, because the column's own row decides nothing there.
 - **Order**: the attributes string is written first (other attributes are kept
   as they were), then the matching `sys_schema_attribute_m2m` row is re-read by
   the dictionary row's raw sys_id and attribute id, and created or deleted only
