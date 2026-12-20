@@ -143,7 +143,7 @@ test('create without a record is a table-level answer, and --with-role reports t
   assert.ok(!script.includes('gr.get('), 'no record is looked up');
   assert.doesNotThrow(() => new Function(script));
   assert.deepEqual([data.record, data.read_as_user, data.with_role.evaluated, data.with_role.role], ['', 'not_checked', true, { sys_id: ROLE, name: 'x_acme.user', held_by_user: false }]);
-  assert.match(data.verdict, /^Table-level check of abel\.tuter on incident: create blocked by ACL; .* The role x_acme\.user on its own: create allowed; .* abel\.tuter is refused create, read, write, delete now and the role alone is not\.$/);
+  assert.match(data.verdict, /^Table-level check \(roles and security attributes only\) of abel\.tuter on incident: create blocked by ACL; .* The role x_acme\.user on its own: create allowed; .* abel\.tuter is refused create, read, write, delete now and the role alone is not\.$/);
   const human = formatAccessCheck(data);
   assert.match(human, /on incident, table level \(no analysis saved\)\ncreate: blocked by ACL[\s\S]*Role x_acme\.user on its own:\n {2}create: allowed/);
   assert.match(human, /not ACL conditions or scripts[\s\S]*not the user with the role added/);
@@ -154,6 +154,10 @@ test('create without a record is a table-level answer, and --with-role reports t
   assert.doesNotMatch((await checkAccess(both.sdk, { user: 'abel.tuter', table: 'incident', withRole: 'x_acme.user' }, both)).verdict, /is refused/);
   const held = await run({ operations: 'create', held: [{ sys_id: id(51), user: USER, role: ROLE }], role: evaluation({ allowed: false, ops }) });
   assert.match(held.data.verdict, /on its own: create blocked by ACL\. abel\.tuter already holds x_acme\.user\.$/);
+  const typo = fixture();
+  typo.sdk.list = async () => [];
+  await assert.rejects(checkAccess(typo.sdk, { user: 'abel.tuter', table: 'incident', withRole: 'itli' }, typo), error => error.code === 'not_found' && !/--identifier-field/.test(`${error.message} ${error.hint}`));
+  assert.ok(!typo.calls.some(call => call.script), 'an unknown role evaluates nothing');
   // No answer, a refusal, a throw or an unreadable answer is never worded as what the role would change.
   for (const [role, reason] of [[undefined, /no answer/], [{ error: 1, errorMessage: 'Invalid entity' }, /Invalid entity/], [{ thrown: 'TypeError: x' }, /TypeError/], [{ error: 0, ops: {} }, /no readable result/]]) {
     const f = fixture({ output: printed({ ...evaluation({ ops }), ...(role ? { role } : {}) }) });
@@ -163,7 +167,7 @@ test('create without a record is a table-level answer, and --with-role reports t
     const unknown = await checkAccess(f.sdk, { user: 'abel.tuter', table: 'incident', withRole: 'x_acme.user' }, f);
     assert.equal(unknown.with_role.evaluated, false);
     assert.deepEqual(unknown.with_role.operations, []);
-    assert.match(unknown.verdict, /create allowed; .* could not evaluate the role x_acme\.user .*so what it would change is not known\.$/);
+    assert.match(unknown.verdict, /create allowed; .* could not evaluate the role x_acme\.user .*so what it allows is not known\.$/);
     assert.match(unknown.with_role.reason, reason);
   }
   const onRecord = fixture({ output: printed(evaluation({ ops: ['create', 'read'] })) });
@@ -236,6 +240,8 @@ test('real CLI checks on a read-only profile through the impersonated session, a
       return json(200, { result: users[name] ? [{ sys_id: users[name], user_name: name }] : [] });
     }
     if (url.pathname === '/api/now/table/sys_script') return json(200, { result: [{ sys_id: RULE, name: 'incident query', collection: 'incident', order: '100', condition: '' }] });
+    if (url.pathname === '/api/now/table/sys_user_role') return json(200, { result: [{ sys_id: id(50), name: 'x_acme.user' }] });
+    if (url.pathname === '/api/now/table/sys_user_has_role') return json(200, { result: [] });
     if (url.pathname === '/api/now/table/incident') return json(200, { result: state.current === 'abel.tuter' ? [] : [{ sys_id: RECORD }] });
     return json(404, { error: { message: 'not found' } });
   });
@@ -261,6 +267,9 @@ test('real CLI checks on a read-only profile through the impersonated session, a
     assert.ok(calls.filter(call => call.pathname.startsWith('/api/now/table/')).every(call => call.method === 'GET'));
     const human = await run([...check, '--format', 'styled']);
     assert.match(human.stdout, /read: blocked by ACL[\s\S]*incident query[\s\S]*Read as abel\.tuter: the record was not returned/);
+    const unanswered = await run([...check, '--with-role', 'x_acme.user', '--json']).catch(error => error);
+    assert.equal(unanswered.code, 1, 'a role the analyzer did not answer for exits 1');
+    assert.equal(JSON.parse(unanswered.stdout).data.with_role.evaluated, false);
     const before = calls.length;
     for (const args of [['--record', 'bad'], ['--table', 'Incident'], ['--record', ''], ['--operations', 'execute'], ['--with-role', ''], ['--impersonate', 'abel.tuter']]) {
       await assert.rejects(run([...check, ...args, '--json']), undefined, args.join(' '));

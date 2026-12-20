@@ -466,7 +466,7 @@ checks roles and security attributes but not ACL conditions or scripts, the outp
 says so, and no record is read as the user. `--with-role <role>` also evaluates that
 role on its own and prints it beside the user's answer. The analyzer does not
 evaluate a user with a role added, so the two are reported apart; when it cannot
-evaluate the role the output says what the role would change is not known, and
+evaluate the role the output says what the role allows is not known, and
 the command exits 1.
 Raw reference values and display labels are retained in JSON; joins use raw IDs.
 Passed, Blocked, Skipped and Undefined remain distinct. A record-availability

@@ -140,7 +140,7 @@ export function missingAnalyzerFallbackCommands(user, table) {
 
 async function findRoleToCheck(sdk, options, userSysId) {
   if (!options.role) return null;
-  const record = await resolveRecord(sdk, { table: 'sys_user_role', identifier: options.role, matchField: 'name', resource: 'Role', fields: ['name'], displayValue: 'false', partial: false });
+  const record = await resolveRecord(sdk, { table: 'sys_user_role', identifier: options.role, matchField: 'name', resource: 'Role', fields: ['name'], displayValue: 'false', partial: false, fieldOption: null });
   const role = { sys_id: unwrapSysId(record), name: record.name };
   if (!isSysId(role.sys_id) || typeof role.name !== 'string' || !role.name) throw new AppError(CodeAPI, `Looking up "${options.role}" in sys_user_role did not return a usable role.`);
   const held = await sdk.listStrict('sys_user_has_role', new URLSearchParams({ sysparm_query: `user=${userSysId}^role=${role.sys_id}^state=active`, sysparm_fields: 'sys_id,user,role', sysparm_limit: '1', sysparm_display_value: 'false' }));
@@ -159,7 +159,7 @@ function roleAnswer(role, answer, names) {
 
 function roleVerdict(user, operations, answer) {
   const { role } = answer;
-  if (!answer.evaluated) return `The analyzer could not evaluate the role ${role.name} (${answer.reason}), so what it would change is not known.`;
+  if (!answer.evaluated) return `The analyzer could not evaluate the role ${role.name} (${answer.reason}), so what it allows is not known.`;
   const opened = answer.operations.filter((op, i) => op.allowed && op.acl_result === 'passed' && !operations[i].allowed).map(op => op.operation);
   return `The role ${role.name} on its own: ${stateList(answer.operations)}.${opened.length ? ` ${user} is refused ${opened.join(', ')} now and the role alone is not.` : ''}${role.held_by_user ? ` ${user} already holds ${role.name}.` : ''}`;
 }
@@ -210,7 +210,7 @@ export async function checkAccess(sdk, input, { asUser }) {
   const create = operations.find(op => op.operation === 'create');
   const answer = record
     ? `${verdict(user.user_name, operations, read, rules)}${create ? ` Create: ${operationState(create)}.` : ''}`
-    : `Table-level check of ${user.user_name} on ${table}: ${stateList(operations)}.`;
+    : `Table-level check (roles and security attributes only) of ${user.user_name} on ${table}: ${stateList(operations)}.`;
   const withRole = role && roleAnswer(role, out.role, options.operations);
   const notes = [...(record ? [] : [TABLE_LEVEL_NOTE]), ...(withRole?.evaluated ? [ROLE_NOTE] : [])];
   return {
