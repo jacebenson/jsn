@@ -187,7 +187,8 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   for (const table of ['sys_hub_flow', 'sys_hub_trigger_instance_v2']) mock.tables.set(table, []);
 
   // The watermark and the header go before the number, so when either lookup fails the number does not settle which record it is.
-  mock.tables.set('sysevent_in_email_action', [action('a', 'New'), action('c', 'Update incident', { type: 'reply', order: '10' }), action('d', 'Update problem', { type: 'reply', order: '20', table: 'problem' }), action('b', 'Targeted', { type: 'reply', order: '30', table: '', filter_condition: 'target_table=problem' })]);
+  mock.tables.set('sysevent_in_email_action', [action('a', 'New'), action('c', 'Update incident', { type: 'reply', order: '10' }), action('d', 'Update problem', { type: 'reply', order: '20', table: 'problem' }), action('b', 'Targeted', { type: 'reply', order: '1', table: '', stop_processing: 'false', filter_condition: 'target_table=problem' })]);
+  assert.equal(outcome((await ask(mock, 'Re: PRB0040001')).data).Targeted, 'runs');
   const unsettled = { New: 'no_match', 'Update incident': 'may_run', 'Update problem': 'may_run', Targeted: 'may_run' }, REPLIED = ['--in-reply-to', '<sent=1@example.com>'];
   for (const [table, more] of [['sys_watermark', MARK], ['sys_watermark', REPLIED], ['sys_email', REPLIED]]) {
     denied.add(table);
