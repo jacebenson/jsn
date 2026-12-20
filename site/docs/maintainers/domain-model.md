@@ -1081,6 +1081,14 @@ lists that finished; the long-run list has `items: null` and a `not_read`
 reason, never an empty list, that says `--timeout` waits longer; the result is
 marked `partial` and exits 1.
 
+`why` reads the same table for one job, within the ordinary request budget. A
+timeout there is handled the same way: the trigger, node, Run as and history
+findings stay, `long_runs` is `null`, a `long_runs_not_read` finding gives the
+reason, and the result is `partial` and exits 1, so "no cause found" never
+stands for a check that did not finish. Both commands also report the read as
+not read when the instance ends it first, as its 60 s quota for Table API
+requests does by default; any other error still fails the command.
+
 An empty `sys_cluster_state` read is refused before any trigger is read: it is
 an ACL-filtered read, and judging nodes from it would call every pinned job dead.
 
