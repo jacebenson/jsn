@@ -110,7 +110,7 @@ test('a message with no endpoint to match reads no log rows and says why', async
   assert.ok(!sdk.calls.some(c => c.table === 'sys_outbound_http_log'));
 });
 
-test('credential headers and query values are redacted in every format the log may hold', () => {
+test('credential headers and query values are redacted in every format the log may hold, and on returned log rows', async () => {
   assert.equal(redactPairs('Content-Type: application/json\nAuthorization: Basic YWRtaW46cGFzcw==\nX-Api-Key: k1'),
     'Content-Type: application/json\nAuthorization: [redacted]\nX-Api-Key: [redacted]');
   assert.equal(redactPairs('{Authorization=Basic abc==, Accept=application/json, Set-Cookie=JSESSIONID=1; Path=/}'),
@@ -122,9 +122,8 @@ test('credential headers and query values are redacted in every format the log m
   assert.equal(redactPairs('Ocp-Apim-Subscription-Key: k2\nx-functions-key: k3\nX-Request-Id: 7'), 'Ocp-Apim-Subscription-Key: [redacted]\nx-functions-key: [redacted]\nX-Request-Id: 7');
   assert.equal(redactPairs('subscription-key=k4&access_key=k5&pwd=p&page=1'), 'subscription-key=[redacted]&access_key=[redacted]&pwd=[redacted]&page=1');
   assert.equal(redactPairs(''), '');
-});
 
-test('log rows come back redacted', async () => {
+  // The same redaction on the log rows the command returns.
   const sdk = fixtureSdk(world({ sys_outbound_http_log: [call(401, 'https://api.example.com/v1/a?token=abc&page=2', {
     request_headers: v('Authorization: Basic c2VjcmV0'), response_headers: v('Set-Cookie: glide_user=abc'), request_query: v('api_key=k&page=1'),
   })] }));
