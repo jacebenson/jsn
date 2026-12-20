@@ -15,7 +15,6 @@
 import { attempt, displayValue, isTrue, rawValue, readSourceRecord, tableParams } from './email-analysis.js';
 import { errUsage } from './errors.js';
 import { decodeGzipJson } from './sdk.js';
-import { loadHierarchy } from './table-behavior.js';
 
 const ACTION_LIMIT = 200, TRIGGER_LIMIT = 2000, CHUNK = 100;
 // Used only where the instance has no row for the property: ServiceNow's documented defaults.
@@ -234,21 +233,11 @@ async function readActions(ctx) {
   })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
 }
 
-async function tableCheck(ctx, { kind, table }, records) {
-  const checks = [];
-  for (const record of records) {
-    if (!table || table === record.table) { checks.push(pass); continue; }
-    const other = fail(`it works on ${table}; the reply belongs to ${record.table} ${record.label || record.sys_id}`);
-    // ServiceNow skips an action on a parent table. It does not say what a flow's target table does.
-    if (kind !== 'flow') { checks.push(other); continue; }
-    ctx.ancestors[record.table] ??= attempt('table hierarchy', 'sys_db_object', () => loadHierarchy(ctx.sdk, record.table));
-    const ancestors = await ctx.ancestors[record.table];
-    if (!ancestors.ok) checks.push(unsure(`it works on ${table}, and whether ${record.table} extends that could not be read`));
-    else if (ancestors.value.some(node => node.name === table)) checks.push(unsure(`it works on ${table}, a parent of ${record.table}, and ServiceNow does not say whether that counts`));
-    else checks.push(other);
-  }
-  if (checks.every(check => check.ok === false)) return checks[0];
-  return checks.every(check => check.ok) ? pass : checks.find(check => check.ok === null) || unsure(`it works on ${table}, and only one of the records in the subject is there`);
+/** ServiceNow wants the record's own table: an action or a flow on a parent of it is skipped. */
+function tableCheck(table, records) {
+  if (!table || records.every(record => record.table === table)) return pass;
+  if (records.some(record => record.table === table)) return unsure(`it works on ${table}, and only one of the records in the subject is there`);
+  return fail(`it works on ${table}; the reply belongs to ${records[0].table} ${records[0].label || records[0].sys_id}`);
 }
 
 async function rolesHeld(ctx, actions, sender) {
@@ -307,7 +296,7 @@ export async function buildEmailTest(sdk, input) {
   }
   const unavailable = [], truncated = [];
   const ctx = {
-    sdk, unavailable, ancestors: {},
+    sdk, unavailable,
     async read(source, table, fields, query, limit, { optional = false } = {}) {
       const result = await attempt(source, table, () => sdk.listStrict(table, tableParams(fields, { query, limit: limit + 1 })));
       if (!result.ok) { if (!(optional && [400, 404].includes(result.unavailable.status))) unavailable.push(result.unavailable); return null; }
@@ -327,17 +316,20 @@ export async function buildEmailTest(sdk, input) {
   Object.assign(fields, input.stored);
   if (classification.possible_types.length === 1) Object.assign(fields, { receive_type: classification.type, target_table: record?.table ?? '' });
 
+  const types = classification.possible_types;
   for (const handler of [...(flows || []), ...(actions || [])]) {
     const flow = handler.kind === 'flow', checks = [handler.active === false ? fail('it is inactive') : handler.active === null ? unsure('whether it is active could not be read') : pass];
     if (flow) {
       // A locked out sender stops a flow too. An unknown sender does not: the flow runs as guest.
       if (sender.users?.length) checks.push(sender.gate);
       if (handler.unread) checks.push(unsure(handler.unread));
-      if (handler.table) checks.push(record ? await tableCheck(ctx, handler, records) : unsure(`its target table is ${handler.table}, and this message is not matched to a record`));
+      if (handler.table && record) checks.push(tableCheck(handler.table, records));
+      // Without a record there, ServiceNow skips a flow that names a target table.
+      if (handler.table && (!record || types.length > 1)) checks.push((types.length > 1 ? unsure : fail)(`its target table is ${handler.table}, and this message ${types.length > 1 ? 'may not be' : 'is not'} matched to a record`));
     } else {
-      const types = classification.possible_types, takes = `it takes ${handler.type || 'an unset type of'} mail; this is ${types.join(' or ')}`;
+      const takes = `it takes ${handler.type || 'an unset type of'} mail; this is ${types.join(' or ')}`;
       checks.push(types.includes(handler.type) ? (types.length === 1 ? pass : unsure(takes)) : handler.type ? fail(takes) : unsure(takes));
-      if (handler.type === 'reply' && record) checks.push(await tableCheck(ctx, handler, records));
+      if (handler.type === 'reply' && record) checks.push(tableCheck(handler.table, records));
       checks.push(sender.gate, senderCheck(handler, sender), roleCheck(handler, sender, held));
       if (handler.scripted) checks.push(unsure('it has a condition script, which jsn does not run'));
     }

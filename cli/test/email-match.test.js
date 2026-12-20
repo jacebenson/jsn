@@ -172,13 +172,15 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual((await ask(mock, 'Printer', MARK)).data.classification.possible_types, ['new', 'reply']);
   mock.table('incident').push(...incidents);
 
-  // An action on a parent table does not take the reply; whether a flow's target table would is not documented.
-  mock.tables.set('sys_db_object', [{ sys_id: id(1), name: 'incident', super_class: id(2) }, { sys_id: id(2), name: 'task', super_class: '' }]);
+  // A handler on a parent table does not take the reply, and a flow with a target table takes only mail matched to a record there.
   mock.table('sysevent_in_email_action').push(action('b', 'Any task', { type: 'reply', table: 'task', order: '1' }));
   mock.tables.set('sys_hub_flow', [{ sys_id: FLOW, name: 'Task mail', active: 'true', status: 'published', master_snapshot: SNAP }]);
   mock.tables.set('sys_hub_trigger_instance_v2', [{ sys_id: LIVE_TRIGGER, flow: SNAP, trigger_type: 'email', trigger_inputs: gzip({ target_table: 'task' }) }]);
   const parent = outcome((await ask(mock, 'Re: INC0010001')).data);
-  assert.deepEqual([parent['Any task'], parent['Task mail']], ['no_match', 'may_run']);
+  assert.deepEqual([parent['Any task'], parent['Task mail']], ['no_match', 'no_match']);
+  mock.table('sys_hub_trigger_instance_v2')[0].trigger_inputs = gzip({ target_table: 'incident' });
+  const targeted = async subject => outcome((await ask(mock, subject)).data)['Task mail'];
+  assert.deepEqual([await targeted('Re: INC0010001'), await targeted('Printer'), await targeted('Re: INC0010001 and INC0099999'), await targeted('Re: INC0099999 and PRB0040001')], ['runs', 'no_match', 'may_run', 'no_match']);
   for (const table of ['sys_hub_flow', 'sys_hub_trigger_instance_v2']) mock.tables.set(table, []);
 
   // ServiceNow ships prefixes and inbound actions, so none at all means they are hidden.
@@ -204,6 +206,7 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   mock.tables.set('sys_hub_flow', [{ sys_id: FLOW, name: 'All mail', active: 'true', status: 'published', master_snapshot: SNAP }]);
   mock.tables.set('sys_hub_trigger_instance_v2', [{ sys_id: LIVE_TRIGGER, flow: SNAP, trigger_type: 'email', trigger_inputs: gzip({ email_conditions: '' }) }]);
   assert.deepEqual(outcome((await asGuest()).data), { 'All mail': 'runs', New: 'not_reached' });
+  assert.equal(outcome((await mock.run(['email', 'test', '--from', 'x@elsewhere.test', '--subject', 'Hello'])).data)['All mail'], 'runs', 'a flow runs as guest for a sender nobody knows');
   mock.table('sys_user')[0].locked_out = 'true';
   const locked = await ask(mock, 'Printer jams');
   assert.deepEqual(outcome(locked.data), { 'All mail': 'no_match', New: 'no_match' });
