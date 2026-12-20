@@ -66,9 +66,8 @@ test('every command on the shared window refuses an impossible date before any r
     await assert.rejects(() => parser.parse(), err => err.code === 'usage_error' && err.message === `${usage(option)} 2026-25-11 is not a real date or time.`, `${command.join(' ')} --${option}`);
   }
   assert.deepEqual(calls, []);
-});
 
-test('the calendar check refuses dates and times that do not exist and keeps every real one as typed', () => {
+  // The calendar check refuses dates and times that do not exist and keeps every real one as typed.
   for (const value of ['2026-02-29', '2026-02-30', '2026-04-31', '2026-00-10', '2026-12-00', '2026-13-01',
     '2026-12-06 24:00', '2026-12-06 10:60', '2026-12-06T10:30:60']) {
     for (const option of ['since', 'until']) {
