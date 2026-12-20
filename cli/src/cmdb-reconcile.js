@@ -1,12 +1,14 @@
 // CMDB Identification and Reconciliation Engine (IRE) support.
 //
-// Preview (default): POST /api/now/identifyreconcile/query  (nothing written)
+// Preview (default): POST /api/now/identifyreconcile/query  (nothing written),
+//                    then bounded reads that compare each matched CI field by field
 // Write (--yes):     POST /api/now/identifyreconcile        (writes CIs)
 //
 // Payload files are validated and size-bounded before any HTTP request is sent.
 // POST requests are never retried on timeout or error (enforced by sdk.request).
 
 import fs from 'node:fs';
+import { addFieldPreview, formatFieldPreview } from './cmdb-reconcile-preview.js';
 import { AppError, errUsage } from './errors.js';
 
 export const MAX_RECONCILE_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MiB
@@ -144,6 +146,8 @@ function normalizeEntry(entry, index, kind, payloadItems) {
     errorCount,
     errors,
     hasError: errorCount > 0,
+    // Documented for the IdentificationEngine script API, not for REST: null means the reply did not say, never "none".
+    ...(kind === 'item' ? { held_back: Array.isArray(entry.maskedAttributes) ? entry.maskedAttributes.map((name) => (typeof name === 'string' ? name : JSON.stringify(name))) : null } : {}),
   };
 }
 
@@ -186,6 +190,8 @@ export async function reconcileCMDB(sdk, payload, { source, yes = false } = {}) 
   const rawRelations = Array.isArray(result.relations) ? result.relations : [];
   const relations = rawRelations.map((rel, i) => normalizeEntry(isPlainObject(rel) ? rel : {}, i, 'relation', payload.items));
 
+  const warnings = yes ? [] : await addFieldPreview(sdk, items, result.items, payload.items);
+
   const erroredItems = items.filter((i) => i.hasError);
   const erroredRelations = relations.filter((r) => r.hasError);
   const hasError = Boolean(result.hasError) || erroredItems.length > 0 || erroredRelations.length > 0;
@@ -201,6 +207,7 @@ export async function reconcileCMDB(sdk, payload, { source, yes = false } = {}) 
     has_error: hasError,
     has_warning: Boolean(result.hasWarning),
     log_context_id: result.logContextId || null,
+    ...(warnings.length ? { warnings } : {}),
     items,
     relations,
     written_sys_ids: writtenSysIds,
@@ -235,6 +242,7 @@ export function formatReconcileResult(data) {
     for (const err of item.errors) {
       lines.push(`      ! ${err}`);
     }
+    lines.push(...formatFieldPreview(item));
   }
 
   if (data.relations.length > 0) {
@@ -254,6 +262,8 @@ export function formatReconcileResult(data) {
     lines.push('');
     lines.push(`Written sys_ids (${data.written_sys_ids.length}): ${data.written_sys_ids.join(', ')}`);
   }
+
+  for (const warning of data.warnings || []) lines.push('', `⚠ ${warning}`);
 
   if (data.dry_run && data.rerun) {
     lines.push('');

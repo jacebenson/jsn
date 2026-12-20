@@ -1,5 +1,6 @@
 import { assertSafeExactMatch } from './helpers.js';
 import { AppError, CodeAPI } from './errors.js';
+import { secondsFromMillis } from './flow-context.js';
 import { RECORD_TRIGGER_FAMILY, triggerFamily } from './flow-triggers.js';
 
 const FLOW_ENDPOINT = '/api/now/processflow/flow';
@@ -158,6 +159,7 @@ async function readExecutionContext(sdk, contextId) {
       state,
       error_message: errorMessage,
       run_time: runTime,
+      run_time_seconds: secondsFromMillis(runTime),
     },
     outputs,
     // A non-empty provider error_message is a failure even when the state says
