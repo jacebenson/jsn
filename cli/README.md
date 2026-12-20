@@ -629,7 +629,7 @@ criteria, and prints `glide.knowman.block_access_with_no_user_criteria`,
 `glide.knowman.search.apply_role_based_security`. The diagnostics do not check
 the article's roles or the read ACL, so the output names the roles the user
 lacks and the `jsn access-analyzer check` command that gives the ACL's answer.
-An article number means its latest version.
+An article number means its published version, or its latest when none is published.
 
 ## Who can see a catalog item
 

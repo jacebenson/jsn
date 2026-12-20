@@ -21,7 +21,7 @@ export function parseKnowledgeArgs({ user, item, article, kb }) {
   const who = clean(user), number = clean(article), base = clean(kb);
   if ([clean(item), number, base].filter(Boolean).length !== 1) throw errUsage('Give one of: a catalog item, --article <number or sys_id>, or --kb <title or sys_id>.');
   if (bad(who)) throw errUsage('<user> must be a user_name or sys_id.');
-  if (article !== undefined && !isSysId(number) && !/^KB\d+$/i.test(number)) throw errUsage('--article must be a knowledge article number, such as KB0010001, or its sys_id.');
+  if (article !== undefined && !isSysId(number) && !/^[A-Z]+\d+$/i.test(number)) throw errUsage('--article must be a knowledge article number, such as KB0010001, or its sys_id.');
   if (kb !== undefined && bad(base)) throw errUsage('--kb must be a knowledge base title or sys_id.');
   return { user: who, article: article === undefined ? null : isSysId(number) ? number : number.toUpperCase(), kb: kb === undefined ? null : base };
 }
@@ -37,6 +37,7 @@ function checkScript(userSysId, kbSysId, articleSysId) {
   out.scoped = !!new SNC.KnowledgeHelper().isKnowledgeBaseScoped(kb);
   out.owner = kb.getValue('owner') == U;
   out.manager = (',' + (kb.getValue('kb_managers') || '') + ',').indexOf(',' + U + ',') >= 0;
+  out.admin = !!user.hasRole('admin');
   out.knowledge_admin = !!user.hasRole('knowledge_admin');
   var lists = ${JSON.stringify(KB_LISTS)};
   for (var l = 0; l < lists.length; l++) {
@@ -87,13 +88,17 @@ async function readOne(sdk, table, query, fields, limit) {
 }
 
 async function resolveArticle(sdk, article) {
-  const rows = await readOne(sdk, 'kb_knowledge', `${isSysId(article) ? 'sys_id' : 'number'}=${article}`, 'sys_id,number,short_description,workflow_state,kb_knowledge_base,latest', 11);
+  // Versions of an article share its number. Readers see the published one; a checked-out draft is the latest, so it comes second.
+  const query = isSysId(article) ? `sys_id=${article}` : `number=${article}^workflow_state=published^NQnumber=${article}^latest=true`;
+  const rows = await readOne(sdk, 'kb_knowledge', query, 'sys_id,number,short_description,workflow_state,kb_knowledge_base,latest', 3);
   if (!rows.length) throw errNotFound('knowledge article', article);
-  // Versions of an article share its number; the latest one is the article people see.
-  const latest = rows.length > 1 ? rows.filter(row => row?.latest === 'true' || row?.latest === true) : rows;
-  if (latest.length !== 1) throw errUsage(`More than one version of ${article} could be meant; give the article's sys_id.`);
-  const [row] = latest;
-  if (!isSysId(row?.sys_id) || (isSysId(article) && row.sys_id !== article) || typeof row.number !== 'string' || !isSysId(row.kb_knowledge_base)) throw malformed();
+  const pick = test => rows.filter(row => row && test(row));
+  const published = pick(row => row.workflow_state === 'published'), latest = pick(row => row.latest === 'true' || row.latest === true);
+  const chosen = rows.length === 1 ? rows : published.length === 1 ? published : latest;
+  if (chosen.length !== 1) throw errUsage(`More than one version of ${article} could be meant; give the article's sys_id.`);
+  const [row] = chosen;
+  if (!isSysId(row?.sys_id) || typeof row.number !== 'string' || !isSysId(row.kb_knowledge_base)
+    || (isSysId(article) ? row.sys_id !== article : row.number.toUpperCase() !== article)) throw malformed();
   return { sys_id: row.sys_id, number: row.number, short_description: typeof row.short_description === 'string' ? row.short_description : '', kb: row.kb_knowledge_base };
 }
 
@@ -102,7 +107,7 @@ async function resolveBase(sdk, kb) {
   if (!rows.length) throw errNotFound('knowledge base', kb);
   if (rows.length > 1) throw errUsage(`More than one knowledge base is titled "${kb}"; give its sys_id.`);
   const [row] = rows;
-  if (!isSysId(row?.sys_id) || (isSysId(kb) && row.sys_id !== kb) || typeof row.title !== 'string') throw malformed();
+  if (!isSysId(row?.sys_id) || typeof row.title !== 'string' || (isSysId(kb) ? row.sys_id !== kb : row.title.toLowerCase() !== kb.toLowerCase())) throw malformed();
   return { sys_id: row.sys_id, title: row.title, active: row.active === 'true' || row.active === true };
 }
 
@@ -113,9 +118,9 @@ function verdict(user, data, out) {
   const lines = [`Knowledge's user criteria diagnostics say ${user} ${said}.`];
   if (out.summary === 5) lines.push(`Domain separation keeps ${user} out.`);
   const bypass = [out.owner && 'owns the knowledge base', out.manager && 'manages the knowledge base', out.ownership_group && 'is in the article\'s ownership group',
-    out.knowledge_admin && !out.scoped && 'has the knowledge_admin role'].filter(Boolean);
+    out.knowledge_admin && !out.scoped && `has the ${out.admin ? 'admin' : 'knowledge_admin'} role`].filter(Boolean);
   if (bypass.length) lines.push(`${user} ${bypass.join(' and ')}, which bypasses its user criteria.`);
-  if (out.knowledge_admin && out.scoped) lines.push(`${user} has the knowledge_admin role, which does not open a scoped knowledge base.`);
+  if (out.knowledge_admin && out.scoped) lines.push(`${user} has the ${out.admin ? 'admin' : 'knowledge_admin'} role, which ServiceNow documents as not opening a scoped knowledge base.`);
   const names = rows => rows.filter(row => row.matched).map(row => row.name).join(', ');
   const level = (can, cannot, label, empty) => {
     if (names(cannot)) return `${user} matches ${label.replace('Can', 'Cannot')}: ${names(cannot)}, which overrides ${label}.`;
@@ -152,7 +157,7 @@ export async function checkKnowledgeCriteria(sdk, input) {
   let out;
   try { out = JSON.parse(line[1]); } catch { throw malformed(); }
   const rowsOk = rows => Array.isArray(rows) && rows.every(r => r && isSysId(r.sys_id) && typeof r.name === 'string');
-  const flags = ['scoped', 'owner', 'manager', 'knowledge_admin', 'ownership_group', 'has_role'];
+  const flags = ['scoped', 'owner', 'manager', 'admin', 'knowledge_admin', 'ownership_group', 'has_role'];
   if (!flags.every(flag => typeof out[flag] === 'boolean') || ![...KB_LISTS, ...ARTICLE_LISTS].every(([name]) => rowsOk(out.lists?.[name]))
     || !Array.isArray(out.matched) || !out.matched.every(isSysId) || !Array.isArray(out.roles) || !out.roles.every(role => typeof role === 'string')
     || !PROPERTIES.every(name => out.properties?.[name] === null || typeof out.properties?.[name] === 'string')
@@ -169,7 +174,7 @@ export async function checkKnowledgeCriteria(sdk, input) {
     access: ACCESS[out.summary], can_read: ACCESS[out.summary] !== 'none', can_contribute: ACCESS[out.summary] === 'contribute',
     knowledge_base_criteria: Object.fromEntries(KB_LISTS.map(([name]) => [name, rows(name)])),
     ...(article ? { article_criteria: { can_read: rows('article_can_read'), cannot_read: rows('article_cannot_read') }, roles: out.roles, has_role: out.has_role } : {}),
-    bypass: { owner: out.owner, manager: out.manager, knowledge_admin: out.knowledge_admin, scoped: out.scoped, ...(article ? { ownership_group: out.ownership_group } : {}) },
+    bypass: { owner: out.owner, manager: out.manager, admin: out.admin, knowledge_admin: out.knowledge_admin, scoped: out.scoped, ...(article ? { ownership_group: out.ownership_group } : {}) },
     properties: out.properties,
     more: [...KB_LISTS, ...ARTICLE_LISTS].some(([name]) => out.lists[name].length > LIMIT),
     acl_check: `jsn access-analyzer check --user ${user.user_name} --table ${article ? 'kb_knowledge' : 'kb_knowledge_base'} --record ${article?.sys_id || kb.sys_id} --operations read`,

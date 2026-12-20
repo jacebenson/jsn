@@ -10,7 +10,7 @@ const FOR = 'sc_cat_item_user_criteria_mtom', NOT = 'sc_cat_item_user_criteria_n
 const link = (c, item, criteria, scope = 'global') => ({ sys_id: id(c), sc_cat_item: id(item), user_criteria: id(criteria), sys_scope: scope });
 // What the usercriteria check's background script prints; each test sets the payload it needs.
 const script = { reply: '' };
-const knowledge = (over = {}) => `JSN_UC_KB:${JSON.stringify({ scoped: false, owner: false, manager: false, knowledge_admin: false, ownership_group: false, roles: [], has_role: false, state: 'published',
+const knowledge = (over = {}) => `JSN_UC_KB:${JSON.stringify({ scoped: false, owner: false, manager: false, admin: false, knowledge_admin: false, ownership_group: false, roles: [], has_role: false, state: 'published',
   lists: { can_read: [{ sys_id: id('a'), name: 'Staff' }], cannot_read: [{ sys_id: id('b'), name: 'Contractors' }], can_contribute: [{ sys_id: id('c'), name: 'Writers' }], cannot_contribute: [], article_can_read: [], article_cannot_read: [] },
   matched: [id('a')], properties: { 'glide.knowman.block_access_with_no_user_criteria': 'true', 'glide.knowman.apply_article_read_criteria': 'false', 'glide.knowman.search.apply_role_based_security': null }, summary: 1, ...over })}`;
 
@@ -22,8 +22,9 @@ async function fixture(t, keep = (_table, body) => body) {
       user_criteria: [{ sys_id: id('a'), name: 'Staff', active: 'true' }, { sys_id: id('b'), name: 'Contractors', active: 'true' }, { sys_id: id('c'), name: 'Old team', active: 'false' }],
       [FOR]: [link('4', '1', 'a'), link('5', '1', 'c')], [NOT]: [link('6', '1', 'b')],
       kb_knowledge_base: [{ sys_id: id('d'), title: 'IT', active: 'true' }],
-      kb_knowledge: [{ sys_id: id('e'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'published', kb_knowledge_base: id('d'), latest: 'false' },
-        { sys_id: id('f'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'published', kb_knowledge_base: id('d'), latest: 'true' }],
+      kb_knowledge: [{ sys_id: id('e'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'outdated', kb_knowledge_base: id('d'), latest: 'false' },
+        { sys_id: id('f'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'published', kb_knowledge_base: id('d'), latest: 'false' },
+        { sys_id: id('0'), number: 'KB0010001', short_description: 'VPN', workflow_state: 'draft', kb_knowledge_base: id('d'), latest: 'true' }],
     },
     route: req => {
       if (req.pathname === '/sys.scripts.do') return { status: 200, headers: { 'content-type': 'text/html' },
@@ -104,9 +105,10 @@ test('catalogitems access shows both lists, and add and remove preview, then wri
   const seen = mock.requests.length;
   const article = await check('--article', 'kb0010001');
   assert.equal(article.exit, 0, article.stdout + article.stderr);
-  // The latest version of the number is the one checked, and its knowledge base is read by raw sys_id.
+  // The published version is checked, not the checked-out draft that is the latest, and its knowledge base is read by raw sys_id.
   assert.deepEqual(mock.requests.slice(seen).filter(r => r.pathname.startsWith('/api/now/table/')).map(r => [r.pathname, r.query]),
-    [['/api/now/table/sys_user', 'user_name=fixture'], ['/api/now/table/kb_knowledge', 'number=KB0010001'], ['/api/now/table/kb_knowledge_base', `sys_id=${id('d')}`]]);
+    [['/api/now/table/sys_user', 'user_name=fixture'], ['/api/now/table/kb_knowledge', 'number=KB0010001^workflow_state=published^NQnumber=KB0010001^latest=true'],
+      ['/api/now/table/kb_knowledge_base', `sys_id=${id('d')}`]]);
   const posted = decodeURIComponent(mock.requestsTo('POST', '/sys.scripts.do').at(-1).bodyText.replace(/\+/g, ' '));
   assert.match(posted, new RegExp(`new KBDiagnostics\\(true, '${IDS.user}', '${id('f')}'\\)`));
   assert.doesNotMatch(posted, /\.(insert|update|deleteRecord|deleteMultiple|updateMultiple)\(/);
@@ -125,6 +127,9 @@ test('catalogitems access shows both lists, and add and remove preview, then wri
   assert.match(blocked.data.verdict, /^Knowledge's user criteria diagnostics say fixture cannot read the knowledge base IT\. fixture matches Cannot Read: Contractors, which overrides Can Read\./);
   script.reply = knowledge({ owner: true, matched: [], summary: 0 });
   assert.match((await check('--kb', id('d'))).data.verdict, /can read and contribute to the knowledge base IT\. fixture owns the knowledge base, which bypasses its user criteria\./);
+  // An admin is named as one, not as a knowledge_admin, though the platform's role check says both.
+  script.reply = knowledge({ admin: true, knowledge_admin: true, matched: [], summary: 0 });
+  assert.match((await check('--kb', 'IT')).data.verdict, /fixture has the admin role, which bypasses/);
 });
 
 test('catalogitems access refuses a change that is wrong or opens the item, and fails when the list reads back different; usercriteria check refuses bad knowledge input', async t => {
