@@ -12,9 +12,27 @@ const raw = value => value?.value ?? value;
 // ServiceNow's load balancers drop a UI request at five minutes, and past that jsn has no request left to cancel through.
 const DROP_SECONDS = 300;
 // Four minutes: jsn's cancel and its 15 s wait for the answer finish inside the drop.
-const DEFAULT_TIMEOUT = 240;
+export const DEFAULT_TIMEOUT = 240;
 // The terminal view shows the script on a preview and what it printed on a run; --json keeps the data as it is.
 const withText = (data, summary, text) => Object.defineProperty(data, '_formatted', { value: `${summary}\n\n${text}`, enumerable: false });
+
+/** Run a script in a scope and cancel it on the instance on Ctrl-C too, as jsn eval does; timeout is in seconds. */
+export async function runInterruptible(sdk, script, scope, { timeout, ...options }, what) {
+  const controller = new AbortController();
+  const interrupt = () => {
+    process.stderr.write(`\nCancelling the ${what} on the instance...\n`);
+    controller.abort();
+  };
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', interrupt);
+  try {
+    return await sdk.runBackgroundScript(script, scope, { rollback: true, quotaManagedTransaction: true, sandbox: false, scriptlet: false, ...options, timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>', signal: controller.signal });
+  } finally {
+    process.removeListener('SIGINT', interrupt);
+    process.removeListener('SIGTERM', interrupt);
+  }
+}
+
 const EPILOGUE = [
   'Without --yes, reads the fix script and shows what would run, without running it. With --yes, runs its stored script unchanged as a background script, in the fix script\'s own scope, with a rollback context when the record has Record for rollback ticked.',
   'It is a customization write: it needs --expect-scope and --expect-update-set, and the fix script\'s scope must be that scope. Customizations the script writes are captured in that update set, as with jsn eval, whatever the record\'s Unloadable setting says.',
@@ -52,21 +70,7 @@ export function withFixScriptRun(command, wrap) {
           breadcrumbs: [{ action: 'run', cmd: rerun, description: 'Run this fix script' }],
         });
       }
-      // Ctrl-C stops the script on the instance too, as in jsn eval.
-      const controller = new AbortController();
-      const interrupt = () => {
-        process.stderr.write('\nCancelling the fix script on the instance...\n');
-        controller.abort();
-      };
-      process.once('SIGINT', interrupt);
-      process.once('SIGTERM', interrupt);
-      let result;
-      try {
-        result = await app.sdk.runBackgroundScript(script, scope, { rollback: plan.record_for_rollback, quotaManagedTransaction: true, sandbox: false, scriptlet: false, timeout: argv.timeout * 1000, timeoutFlag: '--timeout <seconds>', signal: controller.signal });
-      } finally {
-        process.removeListener('SIGINT', interrupt);
-        process.removeListener('SIGTERM', interrupt);
-      }
+      const result = await runInterruptible(app.sdk, script, scope, { rollback: plan.record_for_rollback, timeout: argv.timeout }, 'fix script');
       const execution = result.execution_id;
       const summary = `Ran fix script ${name}`;
       app.ok(withText({ ...plan, output: result.output, execution }, summary, result.output || 'The script printed nothing.'), {

@@ -8,6 +8,7 @@ import { withTableAudit } from './table-audit.js';
 import { tableCreateHooks } from '../table-create.js';
 import { withPrivilegeRequests } from './privilege-requests.js';
 import { withFixScriptRun } from './fixscript-run.js';
+import { withIncludeCall } from './includes-call.js';
 import { withScheduledJobHealth } from './scheduled-job-health.js';
 import { withScheduleEntries, validateScheduleFields } from './schedule-entries.js';
 import { withEmailExtras } from './email-extra.js';
@@ -64,7 +65,8 @@ function includeGuidance(argv, app) {
   return currentTestingGuidance({ argv, config: app?.config, context: 'includes' });
 }
 
-export const includesCmd = (wrap) => buildProfileCommand('includes', wrap, {
+export const includesCmd = (wrap) => withIncludeCall(buildProfileCommand('includes', wrap, {
+  extraSubcommands: [{ name: 'call', description: 'Call a method and print what it returned, previewed first' }],
   updateHelp: 'Example, the script from MyUtil.js byte for byte:\n  jsn includes update MyUtil --script-file MyUtil.js --expect-scope global --expect-update-set "My fix"',
   createBreadcrumbs: (argv, app) => includeGuidance(argv, app)?.hints || [],
   createHelp: argv => {
@@ -81,7 +83,7 @@ export const includesCmd = (wrap) => buildProfileCommand('includes', wrap, {
       'Creation adds no check or scan and does not verify capture; it only warns when a field sent was not stored.',
     ].join('\n\n');
   },
-});
+}), wrap);
 
 export const rulesCmd = (wrap) => buildProfileCommand('rules', wrap, {
   ...inheritedTableList('rules', 'sys_script', 'collection'),

@@ -865,6 +865,22 @@ if a later step fails. `--dry-run` makes no instance requests and works on a
 read-only profile; a real deploy still needs a writable profile and intended
 scope/update-set context.
 
+## Calling a Script Include
+
+```sh
+jsn includes call MyUtil getOwner --args '["INC0010001"]' \
+  --expect-scope global --expect-update-set "My fix"
+jsn includes call MyUtil getOwner --args '["INC0010001"]' \
+  --expect-scope global --expect-update-set "My fix" --yes --json --get data.returned.value
+```
+
+Without `--yes` it shows the script that would run. With it, jsn creates the class
+with no arguments in the Script Include's own scope, calls the method and prints
+what it returned and its type. jsn cannot tell whether a method writes, so every
+call is guarded as a customization write, and a throw, a missing method or an
+unreadable answer exits nonzero. A result that is not JSON, such as a GlideRecord,
+is shown as text with its table and sys_id.
+
 ## Fix scripts
 
 ```sh

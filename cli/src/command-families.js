@@ -115,7 +115,7 @@ const deferredFamilies = {
   changes: profileFamily("changes", "./commands/changes.js", "changesCmd"),
   requests: profileFamily("requests", "./commands/requests.js", "requestsCmd"),
   tasks: profileFamily("tasks", "./commands/tasks.js", "tasksCmd"),
-  includes: profileFamily("includes", "./commands/_simple.js", "includesCmd"),
+  includes: profileFamily("includes", "./commands/_simple.js", "includesCmd", { mutationSubcommands: ["call"], executionSubcommands: ["call"] }),
   rules: profileFamily("rules", "./commands/_simple.js", "rulesCmd"),
   clientscripts: profileFamily("clientscripts", "./commands/_simple.js", "clientScriptsCmd"),
   uiactions: profileFamily("uiactions", "./commands/_simple.js", "uiActionsCmd"),
