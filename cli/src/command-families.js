@@ -531,6 +531,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "aisearch": {
+    definition: {
+      command: "aisearch [subcommand]",
+      aliases: ["ais"],
+      describe: "AI Search configuration: whether it is on, indexed sources, search applications and profiles (read-only)",
+    },
+    capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
+    module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
   "cleanup": {
     definition: {
       command: "cleanup [subcommand]",

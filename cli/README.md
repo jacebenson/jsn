@@ -896,6 +896,27 @@ also stop the cleaner, and jsn does not check for them. With Cascade delete on,
 a record that refers to a deleted one is deleted too only where that reference
 field's own delete rule says so; `show` lists those fields.
 
+## AI Search configuration
+
+```sh
+jsn aisearch status
+jsn aisearch apps
+jsn aisearch profile "Service Portal Default Search Profile"
+```
+
+`status` says whether AI Search is on, as the AI Search Status page does, then
+gives each indexed source's last ingestion (state, records, errors, warnings),
+the tables in it with errors, its indexed record count from the daily stats job,
+and which sources were never indexed or changed since. `apps` lists each search
+application configuration with its engine (AI Search or Zing), profile, result
+and Genius Results limits, typo handling and exact match, and flags an
+application whose profile is Draft or New. `profile` shows a search profile's
+state, search sources and their conditions, dictionaries with term counts,
+result improvement rules and their actions, Genius Results and the applications
+that use it, and says plainly when it has unpublished changes:
+searches use only what was published. All three are read-only; indexing,
+publishing and running a search are not covered.
+
 ## SLAs on a record
 
 ```sh
