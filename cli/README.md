@@ -514,21 +514,6 @@ such as the admin role. Criteria scripts that read the session
 instead of `user_id` evaluate as you. Category and catalog criteria are not
 checked, and knowledge articles are not covered.
 
-## Register an event
-
-```sh
-jsn events register x_acme.order.sent --table x_acme_order --fired-by "Order sent" \
-  --expect-scope x_acme --expect-update-set "Order events"
-jsn events fire x_acme.order.sent --table x_acme_order --record <sys_id> --dry-run
-```
-
-Notifications and script actions can use an event only once it is in the event
-registry (`sysevent_register`). `events register` previews without `--yes`,
-refuses a name already registered and a table outside the scope you write in,
-and reads the registration back. It raises nothing: a server script does that
-with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
-changes and deletes registrations.
-
 ## Data policies
 
 ```sh
@@ -601,6 +586,21 @@ action on the policy is refused. It writes through a background script, as
 over the Table API, and server side if the row is still there. Each previews
 without `--yes`, reads back after writing, and exits 1 unless the read-back
 agrees.
+
+## Register an event
+
+```sh
+jsn events register x_acme.order.sent --table x_acme_order --fired-by "Order sent" \
+  --expect-scope x_acme --expect-update-set "Order events"
+jsn events fire x_acme.order.sent --table x_acme_order --record <sys_id> --dry-run
+```
+
+Notifications and script actions can use an event only once it is in the event
+registry (`sysevent_register`). `events register` previews without `--yes`,
+refuses a name already registered and a table outside the scope you write in,
+and reads the registration back. It raises nothing: a server script does that
+with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
+changes and deletes registrations.
 
 ## Outbound email notifications
 
