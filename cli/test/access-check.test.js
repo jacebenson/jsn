@@ -230,7 +230,8 @@ test('real CLI checks on a read-only profile through the impersonated session, a
     if (url.pathname === '/angular.do') return json(200, {}, { 'X-UserToken-Response': 'fixture-token' });
     if (url.pathname === '/logout.do') { state.loggedOut = true; res.writeHead(302, { Location: 'logout_success.do' }); return res.end(); }
     if (url.pathname === '/sys.scripts.do' && req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<input name="sysparm_ck" type="hidden" value="ck">'); }
-    if (url.pathname === '/sys.scripts.do') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(`<PRE>${printed(evaluation({ allowed: false })).replace(/"/g, '&quot;')}<BR></PRE>`); }
+    // The analyzer logs each evaluation into the reply: past 64 KB, sent in chunks, it outgrows the login-page check.
+    if (url.pathname === '/sys.scripts.do') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.write('<HTML><BODY><!--'); return res.end(`${'x'.repeat(200000)}--><PRE>${printed(evaluation({ allowed: false })).replace(/"/g, '&quot;')}<BR></PRE>`); }
     if (url.pathname.startsWith('/api/now/') && !onSession && !req.headers.authorization) return json(401, { error: { message: 'User Not Authenticated' } });
     if (url.pathname === '/api/now/sg/impersonation/session') return json(200, { OriginalUser: 'fixture', CurrentUser: state.current, SessionToken: 'fixture-token', CanImpersonate: true });
     if (url.pathname.startsWith('/api/now/ui/impersonate/')) { state.current = Object.keys(users).find(name => url.pathname.endsWith(users[name])) || state.current; return json(201, { result: {} }); }
