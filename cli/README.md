@@ -590,6 +590,8 @@ jsn usercriteria show "Any user for KB"
 jsn usercriteria create -f name="Service desk only" -f group=<group_sys_id> \
   --expect-scope global --expect-update-set "Catalog access"
 jsn usercriteria check abel.tuter "Request a laptop"
+jsn usercriteria check abel.tuter --article KB0010001
+jsn usercriteria check abel.tuter --kb IT
 ```
 
 Replace `<group_sys_id>` with the group's sys_id.
@@ -612,7 +614,22 @@ instance logs the run, as it does every background script. When the verdict
 differs from what the criteria alone predict, it says something else decided,
 such as the admin role. Criteria scripts that read the session
 instead of `user_id` evaluate as you. Category and catalog criteria are not
-checked, and knowledge articles are not covered.
+checked.
+
+`check <user> --article <number or sys_id>` and `check <user> --kb <title or
+sys_id>` answer the same question for knowledge: whether the user can read the
+article or knowledge base, or contribute to it. The script lists the knowledge
+base's active Can Read, Cannot Read, Can Contribute and Cannot Contribute
+criteria and the article's own Can Read and Cannot Read, marks which match, and
+takes the verdict from Knowledge's User Criteria Diagnostics (`KBDiagnostics`).
+Cannot overrides Can. It says when the owner, a manager, `knowledge_admin` (not
+on a scoped knowledge base) or the article's ownership group bypasses the
+criteria, and prints `glide.knowman.block_access_with_no_user_criteria`,
+`glide.knowman.apply_article_read_criteria` and
+`glide.knowman.search.apply_role_based_security`. The diagnostics do not check
+the article's roles or the read ACL, so the output names the roles the user
+lacks and the `jsn access-analyzer check` command that gives the ACL's answer.
+An article number means its latest version.
 
 ## Who can see a catalog item
 
