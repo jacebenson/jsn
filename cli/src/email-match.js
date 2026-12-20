@@ -103,7 +103,7 @@ async function recordByNumber(ctx, subject, doubts) {
   for (const [number, prefix] of known) {
     for (const table of tables(prefix)) {
       const found = await ctx.read('quoted record', table, ['sys_id', 'number', 'short_description'], `number=${number}`, 2);
-      if (!found) { doubts.push(`${number} could not be looked up in ${table}`); continue; }
+      if (!found) { ctx.lost = true; doubts.push(`${number} could not be looked up in ${table}`); continue; }
       if (found.length !== 1) continue;
       records.push({ table, sys_id: text(found[0].sys_id), label: number });
     }
@@ -114,9 +114,9 @@ async function recordByNumber(ctx, subject, doubts) {
 
 async function watermarkRecord(ctx, query, doubts) {
   const rows = await ctx.read('watermark', 'sys_watermark', ['number', 'source_table', 'source_id'], query, 1);
-  if (!rows) { doubts.push('watermarks could not be read'); return null; }
+  if (!rows) { ctx.lost = true; doubts.push('watermarks could not be read'); return null; }
   // Business mail is full of "Our Ref: PO12345", so only a mark with the random part raises a doubt when it leads nowhere.
-  const unseen = () => { if (!/^number=[^_]*$/.test(query)) doubts.push('the watermark or its record was not found, or you cannot see it'); return null; };
+  const unseen = () => { if (!/^number=[^_]*$/.test(query)) { ctx.lost = true; doubts.push('the watermark or its record was not found, or you cannot see it'); } return null; };
   if (!rows.length) return unseen();
   const source = await readSourceRecord(ctx.sdk, { source_table: text(rows[0].source_table), source_id: text(rows[0].source_id) });
   if (!source || source.found === false) return unseen();
@@ -141,9 +141,9 @@ async function classify(ctx, message, properties) {
   // The last watermark counts when a message has several. "Our Ref: PO12345" is one only in the old form, without the random part.
   const found = [...`${subject}\n${body}`.matchAll(WATERMARK)].map(match => match[1].replace(/\s/g, '')), random = found.filter(mark => mark.includes('_'));
   const marks = random.length ? random : found;
-  const replyTo = ({ unread, ...record }, reason, matched_by, { mayBeNew = unread, records = [record] } = {}) => {
+  const replyTo = ({ unread, ...record }, reason, matched_by, { mayBeNew = unread, records = [record], unsettled = false } = {}) => {
     if (mayBeNew) { possible.add('reply'); possible.add('new'); }
-    return settle('reply', reason, { matched_by, record, records });
+    return settle('reply', reason, { matched_by, record, records, unsettled });
   };
   let why = '';
   if (marks.length) {
@@ -152,20 +152,21 @@ async function classify(ctx, message, properties) {
     if (random.length) why = `the watermark ${marks.at(-1)} does not lead to a record here; `;
   }
   const reply = prefixed(subject, list(properties.get('glide.email.reply_subject_prefix')));
-  const quoted = reply ? await recordByNumber(ctx, subject.trimStart().slice(reply.length), doubts) : {};
+  // A lookup that fails could have named another record, and the watermark goes before the header, the header before the number.
+  const markLost = ctx.lost, quoted = reply ? await recordByNumber(ctx, subject.trimStart().slice(reply.length), doubts) : {};
   if (message.in_reply_to) {
     const mails = await ctx.read('message replied to', 'sys_email', ['sys_id'], `message_id=<${message.in_reply_to}>^NQmessage_id=${message.in_reply_to}`, 2);
-    if (!mails) doubts.push('the message replied to could not be looked up');
+    if (!mails) { ctx.lost = true; doubts.push('the message replied to could not be looked up'); }
     for (const mail of mails || []) {
       const record = await watermarkRecord(ctx, `email=${text(mail.sys_id)}`, doubts);
       if (!record) continue;
       // The documentation looks at the number first; an instance given both took the header.
       const others = (quoted.records || []).filter(other => other.sys_id !== record.sys_id);
       if (others.length) doubts.push(`the subject names ${others[0].label} and the message replied to is about ${record.label || record.sys_id}, and ServiceNow's documentation puts the subject first`);
-      return replyTo(record, 'it replies to a message this instance sent about that record', 'in_reply_to', { records: [record, ...others] });
+      return replyTo(record, 'it replies to a message this instance sent about that record', 'in_reply_to', { records: [record, ...others], unsettled: markLost });
     }
   }
-  if (quoted.records) return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', { mayBeNew: quoted.several, records: quoted.records });
+  if (quoted.records) return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', { mayBeNew: quoted.several, records: quoted.records, unsettled: ctx.lost });
   const unread = ctx.unavailable.some(entry => ['sys_watermark', 'sys_number', 'sys_email'].includes(entry.table)) || doubts.some(doubt => /could not be looked up|cannot see it/.test(doubt));
   const result = settle('new', `${why}${reply ? `the subject has a reply prefix, but ${quoted.why}` : 'the subject has no reply prefix'}`);
   return unread ? { ...result, certain: false, possible_types: [...new Set([...result.possible_types, 'reply'])] } : result;
@@ -173,16 +174,16 @@ async function classify(ctx, message, properties) {
 
 async function readSender(ctx, from, properties) {
   const rows = await ctx.read('sender', 'sys_user', ['sys_id', 'user_name', 'name', 'active', 'locked_out'], `email=${from}`, 20);
-  if (!rows) return { address: from, users: null, gate: unsure('the sender\'s user record could not be read') };
+  if (!rows) { const gate = unsure('the sender\'s user record could not be read'); return { address: from, users: null, gate, flowGate: gate }; }
   const users = rows.filter(row => isTrue(row.active) !== false).map(row => ({ sys_id: text(row.sys_id), user_name: text(row.user_name), name: text(row.name), locked_out: isTrue(row.locked_out) }));
-  const sender = { address: from, users, gate: pass };
-  const domain = from.split('@')[1].toLowerCase(), trusted = list(properties.get('glide.user.trusted_domain')).map(item => item.toLowerCase());
-  if (!users.length && properties.get('glide.pop3readerjob.create_caller') !== 'true' && (trusted.includes('*') || trusted.includes(domain))) {
+  const sender = { address: from, users, gate: pass, flowGate: pass };
+  const domain = from.split('@')[1].toLowerCase(), domains = list(properties.get('glide.user.trusted_domain')).map(item => item.toLowerCase()), trusted = domains.includes('*') || domains.includes(domain);
+  if (!users.length && !(trusted && properties.get('glide.pop3readerjob.create_caller') === 'true')) {
     const guest = await ctx.read('guest user', 'sys_user', ['locked_out'], 'user_name=guest', 1);
-    if (isTrue(guest?.[0]?.locked_out) !== false) sender.gate = unsure(`no active user has the address ${from}, so ServiceNow runs it as guest, who is locked out or cannot be read`);
+    if (isTrue(guest?.[0]?.locked_out) !== false) sender.gate = sender.flowGate = unsure(`no active user has the address ${from}, so ServiceNow runs it as guest, who is locked out or cannot be read`);
   }
-  if (!users.length && !trusted.includes('*') && !trusted.includes(domain)) sender.gate = unsure(`no active user has the address ${from} and ${domain} is not a trusted domain, so ServiceNow may run it as guest or ignore the message as untrusted`);
-  else if (users.length && users.every(user => user.locked_out) && properties.get('glide.pop3.process_locked_out') !== 'true') sender.gate = properties.known ? fail(`the sender ${users[0].user_name} is locked out`) : unsure(`the sender ${users[0].user_name} is locked out`);
+  if (!users.length && !trusted) sender.gate = unsure(`no active user has the address ${from} and ${domain} is not a trusted domain, so ServiceNow may run it as guest or ignore the message as untrusted`);
+  else if (users.length && users.every(user => user.locked_out) && properties.get('glide.pop3.process_locked_out') !== 'true') sender.gate = sender.flowGate = properties.known ? fail(`the sender ${users[0].user_name} is locked out`) : unsure(`the sender ${users[0].user_name} is locked out`);
   return sender;
 }
 
@@ -234,8 +235,10 @@ async function readActions(ctx) {
 }
 
 /** ServiceNow wants the record's own table: an action or a flow on a parent of it is skipped. */
-function tableCheck(table, records) {
-  if (!table || records.every(record => record.table === table)) return pass;
+function tableCheck(table, records, unsettled) {
+  if (!table) return pass;
+  if (unsettled) return unsure(`it works on ${table}, and which record this reply belongs to is not settled`);
+  if (records.every(record => record.table === table)) return pass;
   if (records.some(record => record.table === table)) return unsure(`it works on ${table}, and only one of the records in the subject is there`);
   return fail(`it works on ${table}; the reply belongs to ${records[0].table} ${records[0].label || records[0].sys_id}`);
 }
@@ -296,7 +299,7 @@ export async function buildEmailTest(sdk, input) {
   }
   const unavailable = [], truncated = [];
   const ctx = {
-    sdk, unavailable,
+    sdk, unavailable, lost: false,
     async read(source, table, fields, query, limit, { optional = false } = {}) {
       const result = await attempt(source, table, () => sdk.listStrict(table, tableParams(fields, { query, limit: limit + 1 })));
       if (!result.ok) { if (!(optional && [400, 404].includes(result.unavailable.status))) unavailable.push(result.unavailable); return null; }
@@ -308,27 +311,27 @@ export async function buildEmailTest(sdk, input) {
   const properties = await readProperties(ctx);
   const classification = await classify(ctx, message, properties);
   const [sender, flowRead, actions] = await Promise.all([readSender(ctx, message.from, properties), readFlows(ctx), readActions(ctx)]);
-  const flows = flowRead?.found, held = await rolesHeld(ctx, actions || [], sender), { records = [], ...classed } = classification, record = classed.record;
+  const flows = flowRead?.found, held = await rolesHeld(ctx, actions || [], sender), { records = [], unsettled = false, ...classed } = classification, record = classed.record;
 
   const fields = { type: 'received', user: message.from, subject: message.subject };
   if (message.to !== null) fields.recipients = fields.direct = message.to;
   if (message.body !== null) fields.body = fields.body_text = message.body;
-  if (classification.possible_types.length === 1) Object.assign(fields, { receive_type: classification.type, target_table: record?.table ?? '' });
+  if (classification.possible_types.length === 1) Object.assign(fields, { receive_type: classification.type, ...(unsettled || records.length > 1 ? {} : { target_table: record?.table ?? '' }) });
 
   const types = classification.possible_types;
   for (const handler of [...(flows || []), ...(actions || [])]) {
     const flow = handler.kind === 'flow', checks = [handler.active === false ? fail('it is inactive') : handler.active === null ? unsure('whether it is active could not be read') : pass];
     if (flow) {
-      // A locked out sender stops a flow too. An unknown sender does not: the flow runs as guest.
-      if (sender.users?.length) checks.push(sender.gate);
+      // A locked out sender stops a flow too. One nobody knows does not: the flow runs as guest.
+      checks.push(sender.flowGate);
       if (handler.unread) checks.push(unsure(handler.unread));
-      if (handler.table && record) checks.push(tableCheck(handler.table, records));
+      if (handler.table && record) checks.push(tableCheck(handler.table, records, unsettled));
       // Without a record there, ServiceNow skips a flow that names a target table.
       if (handler.table && (!record || types.length > 1)) checks.push((types.length > 1 ? unsure : fail)(`its target table is ${handler.table}, and this message ${types.length > 1 ? 'may not be' : 'is not'} matched to a record`));
     } else {
       const takes = `it takes ${handler.type || 'an unset type of'} mail; this is ${types.join(' or ')}`;
       checks.push(types.includes(handler.type) ? (types.length === 1 ? pass : unsure(takes)) : handler.type ? fail(takes) : unsure(takes));
-      if (handler.type === 'reply' && record) checks.push(tableCheck(handler.table, records));
+      if (handler.type === 'reply' && record) checks.push(tableCheck(handler.table, records, unsettled));
       checks.push(sender.gate, senderCheck(handler, sender), roleCheck(handler, sender, held));
       if (handler.scripted) checks.push(unsure('it has a condition script, which jsn does not run'));
     }
