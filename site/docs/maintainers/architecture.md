@@ -351,9 +351,12 @@ automation inventory.
 `POST /api/now/processflow/flow` returns a flow whose `triggerInstances` is
 empty — there is no default trigger to patch — so `jsn flows create` inserts the
 trigger through the `snFlowDesigner` `flowPatch` alongside the actions, then
-verifies it by reading the flow back. Creation is therefore two-stage: a failure
-after the parent POST names the orphan draft's sys_id in the error, because flow
-deletion is not implemented and the operator has to remove it in Flow Designer.
+verifies it by reading the flow back. Creation is therefore two-stage. Trigger
+inputs, stages, data pills and conditions are all resolved before the parent POST.
+When the instance rejects the content patch, the draft is deleted and its absence
+read back. When the patch was saved, or its outcome is unknown (a timeout or a
+gateway error), or the delete fails, the draft is kept and the error names it and
+the `jsn flows delete` command.
 
 ### Trigger inputs come from the instance, not a hand-written table
 

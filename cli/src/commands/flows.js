@@ -39,6 +39,26 @@ const FLOW_OWNED_TABLES = [
   { table: 'sys_hub_flow_variable', label: 'flow variable', query: id => `model=${id}` },
 ];
 
+const FLOW_MANIFEST_EXAMPLE = `{
+  "name": "Open a problem for a critical incident",
+  "scope": "global",
+  "trigger": { "type": "record_create", "table": "incident", "condition": "priority=1" },
+  "actions": [
+    { "order": 1, "type": "Create Record", "inputs": {
+      "table_name": "problem",
+      "values": { "short_description": "{{Created_1.current.short_description}}" } } },
+    { "order": 3, "type": "Update Record", "parentOrder": 2, "inputs": {
+      "table_name": "incident",
+      "record": "{{Created_1.current}}",
+      "values": { "parent": "{{step_1.record}}" } } }
+  ],
+  "logic": [
+    { "order": 2, "type": "If", "condition": "{{step_1.record}}ISNOTEMPTY" }
+  ]
+}`;
+
+const leaseNote = result => (result.safe_edit_lease?.warning ? `; WARNING: ${result.safe_edit_lease.warning}` : '');
+
 function describeOwned(counts) {
   const parts = Object.entries(counts)
     .filter(([, count]) => count)
@@ -616,6 +636,13 @@ export function flowsCmd(wrap) {
             .option('scope', { type: 'string', describe: 'Transaction scope sys_id or global for the guided picker' })
             .epilogue('Manifest structure is code-owned. Use `jsn flows schemas` for trigger and input schemas, and\n'
               + '`jsn actions action-type-schema --id <actionTypeId> --scope <scopeId>` for provider action inputs.\n'
+              + 'A complete manifest, with a later step using an earlier one:\n'
+              + `${FLOW_MANIFEST_EXAMPLE}\n`
+              + 'Orders are unique across `actions`, `logic` and `subflows`. Use a step\'s output with\n'
+              + '`{{step_<order>.<output>}}`, or `{{<Step Name>_1.<output>}}` when one step has that name. An If\n'
+              + 'condition is a pill followed directly by an encoded-query operator. A pill or condition that does\n'
+              + 'not resolve is refused before anything is written, and the pills that do are listed. If creation\n'
+              + 'fails part way, the draft is removed, or the command that deletes it is printed.\n'
               + 'For template_value inputs (e.g. Update Record `values` / "Fields"), supply either a ServiceNow\n'
               + 'encoded-query string ("work_notes=Note^description=Text") or a flat key-value object\n'
               + '({"work_notes": "Note", "description": "Text"}). Record-trigger data pills use\n'
@@ -644,7 +671,7 @@ export function flowsCmd(wrap) {
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
             app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
-              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}`,
+              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}${leaseNote(result)}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft flow' }],
             });
           }),
@@ -962,7 +989,7 @@ export function flowsCmd(wrap) {
                   ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
                   : '';
                 app.ok({ ...result }, {
-                  summary: `Created draft subflow "${result.flow.name}" (${result.flow.id}) without activation${captureNote}`,
+                  summary: `Created draft subflow "${result.flow.name}" (${result.flow.id}) without activation${captureNote}${leaseNote(result)}`,
                   breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft subflow' }],
                 });
               }),

@@ -1,0 +1,227 @@
+// A stateful Flow Designer for CLI tests: it stores what the create and update patches send and reads it back
+// in the ProcessFlow shape (plain values, `parent`, derived logic names), so a test can chain commands.
+import http from 'node:http';
+import { randomUUID, createHash } from 'node:crypto';
+import { contextResponse, contextSet } from './intended-context.js';
+
+export const sysId = name => createHash('md5').update(name).digest('hex');
+
+export function parseGraphQLObject(text) {
+  let at = 0;
+  const skip = () => { while (/[\s,]/.test(text[at] ?? '')) at += 1; };
+  const value = () => {
+    skip();
+    if (text[at] === '"') {
+      const start = at;
+      for (at += 1; text[at] !== '"'; at += 1) if (text[at] === '\\') at += 1;
+      at += 1;
+      return JSON.parse(text.slice(start, at));
+    }
+    if (text[at] === '[') {
+      const out = [];
+      for (at += 1, skip(); text[at] !== ']'; skip()) out.push(value());
+      at += 1;
+      return out;
+    }
+    if (text[at] === '{') {
+      const out = {};
+      for (at += 1, skip(); text[at] !== '}'; skip()) {
+        const key = /^\w+/.exec(text.slice(at))[0];
+        at += key.length; skip(); at += 1;
+        out[key] = value();
+      }
+      at += 1;
+      return out;
+    }
+    const token = /^[^\s,\]}]+/.exec(text.slice(at))[0];
+    at += token.length;
+    return JSON.parse(token);
+  };
+  return value();
+}
+
+const plain = value => (value && typeof value === 'object' && Object.hasOwn(value, 'value') ? value.value : value);
+const field = (name, type = 'string', label = name) => ({ id: sysId(`field ${name}`), name, label, type, type_label: type, order: 1, mandatory: false, defaultValue: '', attributes: {} });
+
+const ACTIONS = {
+  'Create Record': { inputs: [field('table_name', 'table_name'), field('values', 'template_value')], outputs: [field('record', 'document_id', 'Record'), field('table_name', 'table_name'), field('__action_status__', 'object')] },
+  'Look Up Record': { inputs: [field('table', 'table_name'), field('conditions', 'conditions'), field('dont_fail', 'boolean')], outputs: [field('Record', 'document_id'), field('status', 'choice')] },
+  'Look Up Records': { inputs: [field('table', 'table_name'), field('conditions', 'conditions')], outputs: [field('Records', 'records'), field('Count', 'integer')] },
+  'Update Record': { inputs: [field('table_name', 'table_name'), field('record', 'document_id'), field('values', 'template_value')], outputs: [field('record', 'document_id', 'Record')] },
+  'Send Email': { inputs: [field('ah_subject'), field('ah_body', 'html')], outputs: [field('email', 'document_id')] },
+};
+// Two tables deep is enough: `priority` is a choice list inherited from task, `caller_id` leads on to a user.
+const PARENTS = { incident: 'task', problem: 'task' };
+const COLUMNS = [['task', 'priority', 'Priority', 'integer', '1'], ['task', 'short_description', 'Short description', 'string'], ['incident', 'caller_id', 'Caller', 'reference', '0', 'sys_user'], ['sys_user', 'name', 'Name', 'string']]
+  .map(([name, element, column_label, internal_type, choice = '0', reference = '']) => ({ name, element, column_label, internal_type, choice, reference }));
+const TRIGGER_OUTPUTS = [field('current', 'document_id', 'Record'), field('table_name', 'table_name')];
+export const actionTypeId = name => sysId(`action ${name}`);
+const TRIGGER_ID = sysId('trigger record_create');
+
+const predicates = condition => {
+  const [, name, operator, term] = /^(\w+?)(!=|=)(.*)$/.exec(condition || '') || [];
+  return JSON.stringify({ query_parse: { predicates: name ? [{ compound_type: 'or', subpredicates: [{ field: name, operator, value: term, term: condition, type: 'comparison' }] }] : [] } });
+};
+
+/**
+ * `fail(request, state)` returns a response body to send instead, for a failure part way.
+ * `patchEditor` is who the patch leaves holding the edit lock: 'self' (what a create does), a name, or null.
+ */
+export function flowDesignerServer({ fail = () => null, patchEditor = 'self', extraActionTypes = [], subflows = [] } = {}) {
+  const requests = [];
+  const state = { flows: new Map(), deleted: [], lease: null, versions: [] };
+  const types = [...Object.keys(ACTIONS).map(name => ({ sys_id: actionTypeId(name), name, internal_name: name.toLowerCase().replaceAll(' ', '_'), sys_scope: { value: 'global', display_value: 'Global' }, active: 'true' })), ...extraActionTypes];
+  const typeById = id => types.find(type => type.sys_id === id);
+  const clock = () => `2026-12-20 10:00:${String(state.versions.length).padStart(2, '0')}`;
+
+  const saveInputs = (saved = [], sent = []) => {
+    const out = saved.map(input => ({ ...input }));
+    for (const input of sent) {
+      // A true or false input is stored as 1 or 0.
+      const boolean = input.name === 'enabled' || [input, saved.find(candidate => candidate.name === input.name)].some(candidate => candidate?.parameter?.type === 'boolean');
+      const value = boolean ? { true: '1', false: '0' }[plain(input.value)] ?? plain(input.value) : plain(input.value);
+      const index = out.findIndex(candidate => candidate.name === input.name);
+      if (index >= 0) {
+        // An update moves the changed input to the front, as the instance does.
+        const [existing] = out.splice(index, 1);
+        out.unshift({ ...existing, value, displayValue: value });
+      } else out.push({ ...input, value, displayValue: plain(input.displayValue) ?? value });
+    }
+    return out;
+  };
+  const logicName = (definition, inputs) => {
+    const label = inputs.find(input => input.name === 'condition_name')?.value;
+    return label ? `${definition.name}: ${label}` : definition.name;
+  };
+  const steps = {
+    actions: step => {
+      const type = typeById(step.actionTypeSysId);
+      return { ...step, name: type.name, internalName: type.internal_name, actionType: { id: type.sys_id, name: type.name, outputs: ACTIONS[type.name]?.outputs || [] } };
+    },
+    flowLogics: step => ({ ...step, name: logicName(step.flowLogicDefinition, step.inputs), metadata: {} }),
+    subflows: step => ({ ...step, name: '', subFlow: { name: [...state.flows.values()].find(flow => flow.id === step.subflowSysId)?.name } }),
+  };
+  const lists = { actions: 'actionInstances', flowLogics: 'flowLogicInstances', subflows: 'subFlowInstances', flowVariables: 'flowVariables', inputs: 'inputs', outputs: 'outputs' };
+
+  const applyPatch = patch => {
+    const flow = state.flows.get(patch.flowId);
+    const reply = {};
+    for (const [section, list] of Object.entries(lists)) {
+      const { insert = [], update = [], delete: remove = [] } = patch[section] || {};
+      reply[section] = { inserts: [], updates: [] };
+      for (const sent of insert) {
+        const { parentUiId: _parentUiId, type: _type, ...rest } = sent;
+        const identity = { id: sysId(randomUUID()), uiUniqueIdentifier: sent.uiUniqueIdentifier || randomUUID() };
+        const saved = steps[section] ? steps[section]({ ...rest, ...identity, inputs: saveInputs([], sent.inputs) }) : { ...sent, ...identity };
+        flow[list].push(saved);
+        reply[section].inserts.push({ sysId: identity.id, uiUniqueIdentifier: identity.uiUniqueIdentifier });
+      }
+      for (const { uiUniqueIdentifier, parentUiId: _parentUiId, type: _type, inputs, ...sent } of update) {
+        const index = flow[list].findIndex(step => step.uiUniqueIdentifier === uiUniqueIdentifier);
+        const saved = { ...flow[list][index], ...sent, ...(inputs ? { inputs: saveInputs(flow[list][index].inputs, inputs) } : {}) };
+        flow[list][index] = section === 'flowLogics' ? { ...saved, name: logicName(saved.flowLogicDefinition, saved.inputs) } : saved;
+        reply[section].updates.push(uiUniqueIdentifier);
+      }
+      flow[list] = flow[list].filter(step => !remove.includes(step.id));
+    }
+    for (const sent of patch.triggerInstances?.insert || []) {
+      const saved = { ...sent, id: sysId(randomUUID()), inputs: saveInputs([], sent.inputs), outputs: TRIGGER_OUTPUTS };
+      flow.triggerInstances = [{ ...saved, metadata: predicates(saved.inputs.find(input => input.name === 'condition')?.value) }];
+      reply.triggerInstances = { inserts: [{ sysId: saved.id }], updates: [] };
+    }
+    for (const { id: _id, inputs = [] } of patch.triggerInstances?.update || []) {
+      const [saved] = flow.triggerInstances;
+      for (const input of inputs) Object.assign(saved.inputs.find(candidate => candidate.name === input.name), { value: plain(input.value), displayValue: plain(input.displayValue) });
+      saved.metadata = predicates(saved.inputs.find(input => input.name === 'condition')?.value);
+    }
+    const cache = new Map(JSON.parse(flow.labelCacheAsJsonString).map(entry => [entry.name, entry]));
+    for (const entry of [...patch.labelCache?.insert || [], ...patch.labelCache?.update || []]) cache.set(entry.name, { ...cache.get(entry.name), ...entry });
+    flow.labelCacheAsJsonString = JSON.stringify([...cache.values()]);
+    flow.updated = clock();
+    return reply;
+  };
+
+  const blankFlow = properties => ({
+    flowId: '', description: '', runAs: 'user', security: { can_read: true, can_write: true }, updated: clock(),
+    triggerInstances: [], actionInstances: [], flowLogicInstances: [], subFlowInstances: [], flowVariables: [], inputs: [], outputs: [], stages: {}, labelCacheAsJsonString: '[]',
+    ...properties,
+  });
+  const addFlow = properties => {
+    const id = sysId(`flow ${properties.name}`);
+    state.flows.set(id, blankFlow({ ...properties, flowId: id, id }));
+    return id;
+  };
+  for (const subflow of subflows) addFlow({ type: 'subflow', scope: 'global', ...subflow });
+
+  const tables = {
+    sys_hub_trigger_definition: () => [{ sys_id: TRIGGER_ID, name: 'Created', type: 'record_create', active: 'true', category: { value: 'c', display_value: 'Record' } }],
+    sys_hub_trigger_input: () => ['table', 'condition'].map(name => ({ sys_id: sysId(`trigger ${name}`), element: name, label: name, internal_type: name === 'table' ? 'table_name' : 'conditions', mandatory: String(name === 'table') })),
+    sys_hub_trigger_output: () => TRIGGER_OUTPUTS.map(output => ({ sys_id: output.id, element: output.name, label: output.label, internal_type: output.type })),
+    sys_db_object: query => [query.get('sysparm_query').replace('name=', '')].map(name => ({ name, label: 'Fixture table', sys_id: sysId(name), ...(PARENTS[name] ? { super_class: sysId(PARENTS[name]), 'super_class.name': PARENTS[name], 'super_class.sys_id': sysId(PARENTS[name]) } : {}) })),
+    sys_dictionary: query => {
+      const [, names, element] = /^nameIN([\w,]+)\^element=(\w+)$/.exec(query.get('sysparm_query')) || [];
+      return names ? COLUMNS.filter(column => column.element === element && names.split(',').includes(column.name)) : [{ element: 'number' }];
+    },
+    sys_hub_action_type_definition: query => types.filter(type => query.get('sysparm_query').startsWith(`name=${type.name}^`)),
+    sys_hub_flow: query => {
+      const wanted = query.get('sysparm_query') || '';
+      return [...state.flows.values()].filter(flow => wanted.includes(flow.id) || wanted.includes(`name=${flow.name}`)).map(flow => ({ sys_id: flow.id, name: flow.name, type: flow.type, status: 'draft', active: 'false', sys_scope: flow.scope, sys_updated_on: flow.updated }));
+    },
+    sys_hub_flow_version: () => state.versions,
+    sys_update_xml: () => state.versions.slice(-1).map(version => ({ sys_id: sysId('update'), name: `sys_hub_flow_${version.flow}`, type: 'Flow', update_set: { value: contextSet, display_value: 'Fixture' }, payload: `<record_update><sys_hub_flow><sys_id>${version.flow}</sys_id><version_record>${version.sys_id}</version_record></sys_hub_flow></record_update>` })),
+  };
+
+  const answer = (method, url, body) => {
+    const [, table, id] = /^\/api\/now\/table\/(\w+)(?:\/(\w+))?$/.exec(url.pathname) || [];
+    if (method === 'DELETE' && table === 'sys_hub_flow') { state.flows.delete(id); state.deleted.push(id); return {}; }
+    const context = contextResponse(url);
+    if (context) return context;
+    if (table && tables[table]) return { result: tables[table](url.searchParams) };
+    const [, typeId] = /\/action\/action_types\/(\w+)$/.exec(url.pathname) || [];
+    if (typeId) return { result: { id: typeId, name: typeById(typeId).name, ...(ACTIONS[typeById(typeId).name] || ACTIONS['Send Email']) } };
+    if (url.pathname.endsWith('/versioning/create_version')) {
+      const { item_sys_id: flow, type } = JSON.parse(body);
+      state.versions.push({ sys_id: sysId(`version ${state.versions.length}`), flow, type });
+      state.flows.get(flow).updated = clock();
+      return { result: { sys_id: state.versions.at(-1).sys_id } };
+    }
+    const [, flowPath] = /^\/api\/now\/processflow\/flow(?:\/(\w+))?$/.exec(url.pathname) || [];
+    if (url.pathname === '/api/now/processflow/flow' && method === 'POST') return { result: { data: { sys_id: addFlow(JSON.parse(body)) } } };
+    if (flowPath) return { result: { data: state.flows.get(flowPath) } };
+    if (url.pathname === '/api/now/graphql') {
+      const { query } = JSON.parse(body);
+      const answerWith = value => ({ data: { global: { snFlowDesigner: value } } });
+      if (query.includes('safeEdit(')) {
+        const status = () => ({ canUserEdit: state.lease === 'self', currentEditor: state.lease && state.lease !== 'self' ? state.lease : null, clientFlowStale: false });
+        if (query.includes('upsert:')) { state.lease ??= 'self'; return answerWith({ safeEdit: { status: status() } }); }
+        if (query.includes('delete:')) {
+          if (state.lease === 'self') state.lease = null;
+          return answerWith({ safeEdit: { deleteResult: { deleteSuccess: true, id: /delete:"(\w+)"/.exec(query)[1] } } });
+        }
+        return answerWith({ safeEdit: { status: status() } });
+      }
+      if (/schemalessValue: "", value: [^"n]/.test(query)) return { errors: [{ message: "Validation error (WrongType): Expected an AST type of 'StringValue'" }] };
+      const patch = parseGraphQLObject(query.slice(query.indexOf('flowPatch: ') + 11));
+      const creating = !state.flows.get(patch.flowId).triggerInstances.length;
+      const reply = applyPatch(patch);
+      if (creating) state.lease = patchEditor;
+      return answerWith({ flow: reply });
+    }
+    return { result: [] };
+  };
+
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const url = new URL(req.url, 'http://localhost');
+    const request = { method: req.method, pathname: url.pathname, query: url.search, body };
+    requests.push(request);
+    const failure = fail(request, state);
+    res.writeHead(failure?.status || 200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(failure?.body ?? answer(req.method, url, body)));
+  });
+  return { server, requests, state };
+}
+
+// Everything that changes the instance: the content, version and delete calls, not the sign-in or lock reads.
+export const flowWrites = requests => requests.filter(({ method, pathname, body }) => method !== 'GET' && pathname !== '/angular.do' && !/query \{global/.test(body));
