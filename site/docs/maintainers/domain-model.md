@@ -1360,6 +1360,22 @@ An unreadable count is an error, not zero. `update` previews by default, writes
 only the fields that differ and reads them back. Creating, deleting and
 switching rules on are outside this command.
 
+## AI Search configuration
+
+`src/aisearch.js` reads AI Search's configuration tables and never indexes,
+publishes or searches. The state follows the AI Search Status page:
+`glide.ais.enabled`, `glide.ais.initialized`, and a `sys_service` row named
+`AISearch` for "requested"; an unreadable property makes it unknown, never off.
+Indexed sources are keyed by table: `ais_search_source.datasource` and
+`ais_ingest_datasource_stats.datasource` are references whose stored key is
+`ais_datasource.source`, so joins use that value. A source with no ingestion row
+in a history read that was not cut is never indexed; one whose last ingestion
+started before the source was last updated needs reindexing, as the admin
+console says. A profile in `DRAFT` has unpublished changes and one in `NEW` was
+never published. `ais_publish_history` is not read: its read ACL takes the
+`maint` role with admin overrides off, so the Table API refuses it to an admin.
+Linked rows that name another parent are an error, not data.
+
 ## Skipped update review and impact analysis
 
 `src/skipped-updates.js` owns instance-wide unresolved skipped-finding discovery,

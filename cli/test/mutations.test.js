@@ -125,10 +125,12 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['restmethods', 'create'] }, paths), false);
   });
 
-  it('should detect flows create and scopes create, and not the removed dev flows list, as mutations', () => {
+  it('should detect flows create, scopes create and set, and updatesets create, and not the removed dev flows list, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['flows', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'flows', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['scopes', 'create'] }), true);
+    assert.strictEqual(isMutationCommand({ _: ['scopes', 'set'] }), true);
+    assert.strictEqual(isMutationCommand({ _: ['updatesets', 'create'] }), true);
   });
 
   // Dev CRUD registry expansion (read_only enforcement coverage)
@@ -150,21 +152,13 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['import', 'create'] }), false);
   });
 
-  it('should detect root scopes and updatesets set/create as mutations', () => {
-    assert.strictEqual(isMutationCommand({ _: ['scopes', 'set'] }), true);
-    assert.strictEqual(isMutationCommand({ _: ['updatesets', 'create'] }), true);
-  });
-
-  it('should detect atf run and run-suite, and not its reads, as mutations', () => {
+  it('should detect atf run and run-suite and approvals approve/reject/submit, and not their reads, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run', 'abc123'] }), true); // trailing positional
     assert.strictEqual(isMutationCommand({ _: ['atf', 'run-suite'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'suites'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['atf', 'results', 'abc123'] }), false);
-  });
-
-  it('should detect approvals approve/reject/submit, and not its reads, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'approve'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'approve', 'abc123'] }), true); // trailing positional
     assert.strictEqual(isMutationCommand({ _: ['approvals', 'reject'] }), true);
