@@ -200,6 +200,17 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   assert.deepEqual([partial.data.complete, outcome(partial.data).New], [false, 'may_run']);
   denied.clear();
 
+  // A locked out sender reaches neither the flows nor the actions.
+  mock.tables.set('sys_hub_flow', [{ sys_id: FLOW, name: 'All mail', active: 'true', status: 'published', master_snapshot: SNAP }]);
+  mock.tables.set('sys_hub_trigger_instance_v2', [{ sys_id: LIVE_TRIGGER, flow: SNAP, trigger_type: 'email', trigger_inputs: gzip({ email_conditions: '' }) }]);
+  assert.deepEqual(outcome((await asGuest()).data), { 'All mail': 'runs', New: 'not_reached' });
+  mock.table('sys_user')[0].locked_out = 'true';
+  const locked = await ask(mock, 'Printer jams');
+  assert.deepEqual(outcome(locked.data), { 'All mail': 'no_match', New: 'no_match' });
+  assert.match(reason(locked.data, 'All mail'), /ana is locked out/);
+  mock.table('sys_user')[0].locked_out = 'false';
+  for (const table of ['sys_hub_flow', 'sys_hub_trigger_instance_v2']) mock.tables.set(table, []);
+
   // Flows run first, so flows that cannot be read leave every action unproved.
   denied.add('sys_hub_trigger_instance_v2');
   const blind = await ask(mock, 'Printer jams');
