@@ -29,9 +29,11 @@ async function fixture(t, state = {}) {
       const table = req.pathname.split('/').pop();
       if (s.fail[table]) return s.fail[table];
       if (req.pathname.startsWith('/api/now/stats/')) return json({ result: { stats: { count: String(s.counts[req.query] ?? 0) } } });
-      if (table === 'sys_properties') return json({ result: s.property === null ? [] : [{ name: PROPERTY, value: s.property }] });
-      if (table === 'sys_dictionary' && req.query.startsWith('name=kb_knowledge_base^')) return json({ result: Object.entries(s.dictionary).map(([element, active]) => ({ element, active })) });
-      if (table === 'sys_dictionary') return json({ result: s.parent ? [{ element: 'parent', reference: 'kb_knowledge' }] : [] });
+      // A row ACL that denies a read answers with no rows, which 'unreadable' and a null dictionary stand for.
+      if (table === 'sys_properties') return json({ result: s.property === 'unreadable' ? [] : [...(s.property === null ? [] : [{ name: PROPERTY, value: s.property }]), { name: 'glide.servlet.uri', value: 'https://fixture.invalid/' }] });
+      if (table === 'sys_dictionary' && req.query.startsWith('name=kb_knowledge_base^')) return json({ result: Object.entries(s.dictionary || {}).map(([element, active]) => ({ element, active })) });
+      if (table === 'sys_dictionary') return json({ result: s.dictionary === null ? [] : [{ element: 'number', reference: '' }, ...(s.parent ? [{ element: 'parent', reference: 'kb_knowledge' }] : [])] });
+      if (table === 'kb_knowledge_base' && s.wrongBase) return json({ result: [BASES[2]] });
       if (table === 'kb_knowledge_base') {
         const exact = /^(sys_id|title)=([^^]*)/.exec(req.query);
         return json({ result: BASES.filter(row => !exact || row[exact[1]].value === exact[2]) });
@@ -54,7 +56,7 @@ test('knowledge bases shows each base\'s owner, managers, process, validity and 
   const shown = await run('bases');
   assert.equal(shown.exit, 0, shown.stdout + shown.stderr);
   const [it, open, legacy] = shown.data.knowledge_bases;
-  assert.deepEqual(shown.data.block_access_with_no_user_criteria, true);
+  assert.deepEqual([shown.data.block_access_with_no_user_criteria, shown.data.block_access_source], [true, 'set']);
   assert.deepEqual([it.title, it.owner, it.managers, it.article_validity_days], ['IT', { sys_id: id('a'), name: 'Bernard Laboy' }, [id('b'), id('c')], 365]);
   // The workflow fields' dictionary entries are inactive, so the flows run, as KnowledgeUIActionSNC decides.
   assert.deepEqual([it.publish, it.retire], [{ type: 'flow', sys_id: id('f'), name: 'Knowledge - Approval Publish' }, { type: 'flow', sys_id: id('9'), name: 'Knowledge - Instant Retire' }]);
@@ -80,9 +82,17 @@ test('knowledge bases shows each base\'s owner, managers, process, validity and 
   assert.deepEqual(named.data.knowledge_bases.map(kb => [kb.title, kb.publish.type, kb.retire.name]), [['IT', 'workflow', 'Knowledge - Approval Retire']]);
   assert.equal(api().at(-4).query, `kb_knowledge_baseIN${id('1')}^user_criteriaISNOTEMPTY^ORDERBYuser_criteria`);
   const opened = await run('bases', id('2'));
-  assert.match(opened.data.knowledge_bases[0].warnings.join('\n'), /No Can Read criteria: everyone, including users who are not logged in, can read it\.\nNo Can Contribute criteria: every user with at least one role can contribute/);
+  assert.match(opened.data.knowledge_bases[0].warnings.join('\n'), /No Can Read criteria: glide\.knowman\.block_access_with_no_user_criteria is false, so everyone, including users who are not logged in, can read it\.\nNo Can Contribute criteria: .* is false, so every user with at least one role can contribute/);
+  // Not set, the documented fallback (false) applies; unreadable, nothing is claimed either way.
   s.property = null;
-  assert.match((await run('bases', 'Open')).data.knowledge_bases[0].warnings[0], /not set/);
+  const fallback = await run('bases', 'Open');
+  assert.deepEqual([fallback.data.block_access_with_no_user_criteria, fallback.data.block_access_source], [false, 'fallback']);
+  assert.match(fallback.data.knowledge_bases[0].warnings[0], /is not set, so its fallback, false, applies: everyone/);
+  Object.assign(s, { property: 'unreadable', dictionary: null });
+  const blind = await run('bases', 'Open');
+  assert.deepEqual([blind.data.block_access_with_no_user_criteria, blind.data.knowledge_bases[0].publish], [null, null]);
+  assert.match(blind.data.knowledge_bases[0].warnings[0], /depends on .*, which this profile cannot read/);
+  assert.match(formatKnowledgeBases(blind.data), /: unknown \(this profile cannot read sys_properties\)[\s\S]*Publish and retire: unknown \(this profile cannot read sys_dictionary\)/);
 
   // Refusals send nothing; a missing base, a denied or malformed read, or a link to another base is never shown as a result.
   const before = api().length;
@@ -99,6 +109,9 @@ test('knowledge bases shows each base\'s owner, managers, process, validity and 
   assert.equal((await run('bases', 'Nothing')).envelope.code, 'not_found');
   await failed(/403|denied/i, () => { s.fail.kb_uc_cannot_read_mtom = failure(403, 'denied'); });
   await failed(/Malformed/, () => { s.fail.kb_uc_cannot_read_mtom = json({ result: { rows: [] } }); });
+  s.wrongBase = true;
+  assert.match((await run('bases', 'IT')).stdout, /asked for knowledge base IT, got Legacy/);
+  s.wrongBase = false;
   await failed(/does not belong/, () => { delete s.fail.kb_uc_cannot_read_mtom; s.links.push({ ...link('kb_uc_can_read_mtom', '9', '4', 'Staff'), for: id('1') }); });
 });
 
@@ -130,6 +143,7 @@ test('knowledge audit counts published articles past or without Valid to, stale 
   assert.match(text, /Published, past Valid to \(showing 2 of 3\):\n {2}KB0004 {2}IT {2}valid to 2024-06-30 {2}Article 4/);
   assert.match(text, /do not appear in search/);
   assert.match(text, /--limit 1000 --out/);
+  assert.match(formatKnowledgeAudit({ ...audit.data, checks: [{ ...audit.data.checks[0], count: 1001 }] }), /Samples stop at 1000 rows/);
 
   // With the translation field present and one knowledge base named, every query is scoped to it.
   s.parent = true;
@@ -154,6 +168,8 @@ test('knowledge audit counts published articles past or without Valid to, stale 
   s.articles[`kb_knowledge_base=${id('1')}^${Q.orphaned_translations}`][0].kb_knowledge_base = both(id('2'), 'Open');
   assert.match((await run('audit', '--kb', 'IT')).stdout, /does not match/);
   s.parent = false;
+  s.dictionary = null;
+  assert.match((await run('audit')).data.checks[3].not_checked, /cannot read sys_dictionary/);
   s.articles = { [Q.expired]: [article('4', 'draft')] };
   s.counts = { [count(Q.expired)]: 1 };
   assert.match((await run('audit')).stdout, /does not match/);

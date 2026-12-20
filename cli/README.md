@@ -651,7 +651,9 @@ otherwise the flow does. A base with no Can Read or no Can Contribute criteria i
 flagged with what that means: with
 `glide.knowman.block_access_with_no_user_criteria` true, only knowledge admins,
 the owner and managers (and, for reading, contributors) get in; with it false,
-everyone can read and any user with a role can contribute.
+or not set (ServiceNow's fallback is false), everyone can read and any user with
+a role can contribute. When the profile cannot read the property or the
+dictionary, it says so instead of guessing.
 
 `audit` counts published articles past their Valid to date or with it blank,
 which ServiceNow leaves out of search and no job retires; drafts and reviews not
