@@ -9,7 +9,8 @@
 // turned into a yes or a no.
 //
 // Where the documentation is silent or differs, this follows what an instance did with real messages:
-// prefixes and filters ignore case, a forward needs no "From:" line, anything may follow a record number.
+// prefixes and filters ignore case, a forward needs no "From:" line, anything may follow a record number,
+// and the In-Reply-To header goes before the number in the subject.
 
 import { attempt, displayValue, isTrue, rawValue, readSourceRecord, tableParams } from './email-analysis.js';
 import { errUsage } from './errors.js';
@@ -109,7 +110,7 @@ async function recordByNumber(ctx, subject, doubts) {
     }
   }
   if (records.length && known.length > 1) doubts.push(`the subject has more than one record number (${known.map(found => found[0]).join(', ')}), and ServiceNow does not say which it uses`);
-  return records.length ? { records } : { why: `no record has the number ${names(numbers.map(found => found[0]))}${hint ? `, and ${hint}` : ''}` };
+  return records.length ? { records, several: known.length > 1 } : { why: `no record has the number ${names(numbers.map(found => found[0]))}${hint ? `, and ${hint}` : ''}` };
 }
 
 async function watermarkRecord(ctx, query, doubts) {
@@ -152,21 +153,20 @@ async function classify(ctx, message, properties) {
     if (random.length) why = `the watermark ${marks.at(-1)} does not lead to a record here; `;
   }
   const reply = prefixed(subject, list(properties.get('glide.email.reply_subject_prefix')));
-  let quoted = {};
-  if (reply) {
-    quoted = await recordByNumber(ctx, subject.trimStart().slice(reply.length), doubts);
-    if (quoted.records) {
-      return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', { mayBeNew: doubts.length > 0, records: quoted.records });
-    }
-  }
+  const quoted = reply ? await recordByNumber(ctx, subject.trimStart().slice(reply.length), doubts) : {};
   if (message.in_reply_to) {
     const mails = await ctx.read('message replied to', 'sys_email', ['sys_id'], `message_id=<${message.in_reply_to}>^NQmessage_id=${message.in_reply_to}`, 2);
     if (!mails) doubts.push('the message replied to could not be looked up');
     for (const mail of mails || []) {
       const record = await watermarkRecord(ctx, `email=${text(mail.sys_id)}`, doubts);
-      if (record) return replyTo(record, 'it replies to a message this instance sent about that record', 'in_reply_to');
+      if (!record) continue;
+      // The documentation looks at the number first; an instance given both took the header.
+      const others = (quoted.records || []).filter(other => other.sys_id !== record.sys_id);
+      if (others.length) doubts.push(`the subject names ${others[0].label} and the message replied to is about ${record.label || record.sys_id}, and ServiceNow's documentation puts the subject first`);
+      return replyTo(record, 'it replies to a message this instance sent about that record', 'in_reply_to', { records: [record, ...others] });
     }
   }
+  if (quoted.records) return replyTo(quoted.records[0], `the subject has a reply prefix and the number ${quoted.records[0].label}`, 'record_number', { mayBeNew: quoted.several, records: quoted.records });
   const unread = ctx.unavailable.some(entry => ['sys_watermark', 'sys_number', 'sys_email'].includes(entry.table)) || doubts.some(doubt => /could not be looked up|cannot see it/.test(doubt));
   const result = settle('new', `${why}${reply ? `the subject has a reply prefix, but ${quoted.why}` : 'the subject has no reply prefix'}`);
   return unread ? { ...result, certain: false, possible_types: [...new Set([...result.possible_types, 'reply'])] } : result;

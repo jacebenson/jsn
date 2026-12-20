@@ -86,6 +86,10 @@ test('email test names what takes a message, in order, and why each of the other
   assert.deepEqual([marked.data.classification.type, marked.data.classification.matched_by], ['reply', 'watermark']);
   const threaded = await ask(mock, 'Printer', ['--in-reply-to', '<sent=1@example.com>']);
   assert.deepEqual([threaded.data.classification.matched_by, threaded.data.classification.record.sys_id], ['in_reply_to', INC]);
+  const disagree = (await ask(mock, 'Re: PRB0040001', ['--in-reply-to', '<sent=1@example.com>'])).data;
+  assert.deepEqual([disagree.classification.matched_by, disagree.classification.certain, outcome(disagree)['Update incident'], outcome(disagree)['Update problem']], ['in_reply_to', false, 'may_run', 'may_run']);
+  assert.match(disagree.classification.doubts.join(), /PRB0040001/);
+  assert.equal((await ask(mock, 'Re: INC0010001', ['--in-reply-to', '<elsewhere@example.com>'])).data.taken_by[0]?.name, 'Update incident', 'a message nobody here sent leaves the number');
   const forwarded = await ask(mock, 'FW: INC0010001', ['--body', 'From: bo@example.com\nRef:MSG0000008_aLJc130zDhCV']);
   assert.deepEqual([forwarded.data.classification.type, forwarded.data.taken_by], ['forward', []]);
   assert.deepEqual((await ask(mock, 'Fwd: Printer')).data.classification.possible_types, ['forward'], 'needs no quoted From: line');
