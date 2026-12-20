@@ -11,7 +11,7 @@ import {
   REPROCESS_LIMIT_DEFAULT, REPROCESS_LIMIT_MAX,
   executeReprocess, formatReprocessPreview, formatReprocessResult, planReprocess,
 } from '../events-reprocess.js';
-import { executeFire, formatFirePreview, formatFireResult, planFire, waitForEvent } from '../events-fire.js';
+import { eventTarget, executeFire, formatFirePreview, formatFireResult, planFire, waitForEvent } from '../events-fire.js';
 
 function attachFormatted(data, formatted) {
   // Non-enumerable so JSON/CSV keep the full envelope without the visual.
@@ -65,6 +65,7 @@ export function eventsCmd(wrap) {
           .positional('sys-id', { type: 'string', describe: 'Event sys_id' })
           .epilogue([
             'Joins the event to its registry entry, the script actions and event notifications registered for its name, and any emails sys_email_log ties to it.',
+            'Checks whether the record the event is about still exists (record_status: found, deleted, not_found, unchecked or none) and says so when it does not.',
             'The platform records no failure reason for an error event: sysevent has no error column and syslog has no row at its processing time, so jsn says so instead of guessing.',
             'Timing and node come from the event row (sys_created_on, process_on, processed, claimed_by), in the user\'s time zone as the form shows them.',
           ].join('\n')),
@@ -90,7 +91,7 @@ export function eventsCmd(wrap) {
           attachFormatted(data, formatEventDetail(data));
           const name = data.event.name || '(no name)';
           app.ok(data, {
-            summary: `${name} [${data.event.state || 'unknown'}] ${data.event.sys_id}`,
+            summary: `${name} [${data.event.state || 'unknown'}] ${data.event.sys_id}${{ deleted: '; its record no longer exists', not_found: '; its record was not found' }[data.record_status.status] || ''}`,
             breadcrumbs: [
               { action: 'list by name', cmd: `jsn events list --name ${quoteShellArg(name)}`, description: 'Other events with this name' },
               { action: 'reprocess', cmd: `jsn events reprocess ${data.event.sys_id} --dry-run`, description: 'Preview queuing this event again (writes nothing)' },
@@ -195,12 +196,13 @@ export function eventsCmd(wrap) {
       })
       .command({
         command: 'fire <name>',
-        describe: 'Queue a registered event against one record, as gs.eventQueue does, so its script actions and notifications run',
+        describe: 'Queue a registered event against one record, or with none, as gs.eventQueue does, so its script actions and notifications run',
         builder: y => y
           .strict()
           .positional('name', { type: 'string', describe: 'Event name as registered in sysevent_register' })
-          .option('table', { type: 'string', demandOption: true, describe: 'Table of the record the event is about' })
-          .option('record', { type: 'string', demandOption: true, describe: 'sys_id of that record (becomes current in script actions)' })
+          .option('table', { type: 'string', describe: 'Table of the record the event is about' })
+          .option('record', { type: 'string', describe: 'sys_id of that record (becomes current in script actions)' })
+          .option('no-record', { type: 'boolean', default: false, describe: 'Fire the event with no record, in place of --table and --record' })
           .option('parm1', { type: 'string', describe: 'event.parm1' })
           .option('parm2', { type: 'string', describe: 'event.parm2' })
           .option('queue', { type: 'string', describe: 'Event queue; leave out for the platform default' })
@@ -208,13 +210,14 @@ export function eventsCmd(wrap) {
           .option('wait', { type: 'boolean', default: false, describe: 'Follow the new event until it leaves ready, up to --timeout seconds' })
           .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait for the script, and for --wait' })
           .epilogue([
-            'Calls gs.eventQueue(name, record, parm1, parm2[, queue]) in a background script, then finds the new sysevent row and prints it.',
+            'Needs --table and --record, or --no-record. Calls gs.eventQueue(name, record, parm1, parm2[, queue]) in a background script, then finds the new sysevent row and prints it.',
             'Refuses, writing nothing, an unregistered name or a record that does not exist.',
             'The script actions and event notifications registered for the name run when the queue processes it, so this can send email.',
             'A read-only profile is refused unless --dry-run is passed. In a non-interactive session, --force is required.',
             'Examples:',
             '  jsn events fire x_acme.order.dispatch --table x_acme_order --record 46f2c2a1b3c4d5e6f708192a3b4c5d6e --dry-run',
             '  jsn events fire incident.commented --table incident --record 46f2c2a1b3c4d5e6f708192a3b4c5d6e --parm1 hello --force --wait',
+            '  jsn events fire x_acme.nightly.refresh --no-record --parm1 full --dry-run',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
@@ -233,7 +236,7 @@ export function eventsCmd(wrap) {
 
           // No rerun list: the hint repeats the typed command, so --parm1, --queue and --wait survive approval.
           await confirmAction(app, argv,
-            `Fire ${plan.event.name} on ${plan.event.table} ${plan.event.record}? Its script actions run and its notifications can send email.`,
+            `Fire ${plan.event.name} ${eventTarget(plan.event)}? Its script actions run and its notifications can send email.`,
             { destructive: false });
 
           const result = await executeFire(app.sdk, plan, { timeout: timeout * 1000, timeoutFlag: '--timeout <seconds>' });
@@ -245,13 +248,14 @@ export function eventsCmd(wrap) {
               result.wait_error = error.message;
             }
           }
+          if (argv.wait === true && result.events.length > 1) result.wait_error = `${result.events.length} new ${plan.event.name} rows appeared, so jsn cannot tell which is this one and followed none`;
           const data = { ...plan, dry_run: false, ...result, context };
           attachFormatted(data, formatFireResult(data));
           const first = result.events[0];
           app.ok(data, {
             summary: result.verified
               ? `Queued ${plan.event.name} as ${first.sys_id} [${(result.waited || first).state}]`
-              : `The script reported ${plan.event.name} queued, but no new sysevent row was found for this record`,
+              : `The script reported ${plan.event.name} queued, but no new sysevent row was found for it`,
             ...(first ? { breadcrumbs: [{ action: 'show', cmd: `jsn events show ${first.sys_id}`, description: 'Timing, consumers and emails for this event' }] } : {}),
           });
           if (!result.verified || result.wait_error || (result.waited && result.waited.state !== 'processed')) process.exitCode = 1;

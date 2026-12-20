@@ -2,6 +2,7 @@
 // sys_choice row per choice. Everything the input can get wrong is refused before the first write.
 // --role does what the New Table form's Create access controls does: user_role plus create_access_controls,
 // and the platform's business rule then writes the table's create, read, write and delete ACLs for that role.
+// Access is always chosen: without --role, --no-acls or create_access_controls nothing is written.
 import process from 'node:process';
 import { errUsage, errUsageHint } from './errors.js';
 import { FormatAuto, FormatStyled } from './output.js';
@@ -11,7 +12,7 @@ const NAME = /^[a-z][a-z0-9_]{0,79}$/;
 const SYS_ID = /^[a-f0-9]{32}$/;
 const ROLE = /^[A-Za-z][A-Za-z0-9_.]{0,99}$/;
 const OPERATIONS = ['create', 'read', 'write', 'delete'];
-const ROLE_HINT = 'jsn tables create --role <name> has the platform make create, read, write and delete ACLs for a role, as the New Table form does.';
+const ACCESS_HINT = 'Add --role <name>, and the platform makes create, read, write and delete ACLs for that role, or --no-acls to make the table without any.';
 const RESERVED = ['element', 'internal_type', 'column_label'];
 // sys_glide_object lists these aliases, but the platform stores sys_dictionary.internal_type
 // under the canonical name, so sending the alias reads back as a mismatch.
@@ -49,14 +50,19 @@ function fromJson(column) {
 }
 
 // Shape only: no request is made until this returns.
-export function planTableCreate(payload, { column = [], extends: parent, role } = {}) {
+export function planTableCreate(payload, { column = [], extends: parent, role, acls } = {}) {
   const { columns = [], ...table } = payload;
   if (parent !== undefined) table.super_class = parent;
   checkName(table.name, 'Table name');
   if (role !== undefined) {
     if (typeof role !== 'string' || !(ROLE.test(role) || SYS_ID.test(role))) throw errUsage(`Role name "${role ?? ''}" must start with a letter and hold only letters, digits, underscores and dots, at most 100 characters.`);
     if ('user_role' in table || 'create_access_controls' in table) throw errUsage('Give --role or user_role and create_access_controls in -f/--data, not both. No change was made.');
+    if (acls === false) throw errUsage('Give --role or --no-acls, not both. No change was made.');
     table.create_access_controls = 'true';
+  } else if (acls === false) {
+    if ('user_role' in table || 'create_access_controls' in table) throw errUsage('Give --no-acls or user_role and create_access_controls in -f/--data, not both. No change was made.');
+  } else if (!('create_access_controls' in table)) {
+    throw errUsageHint(`No access chosen for ${table.name}: a table with no ACLs of its own can be used only by admin${table.super_class === undefined ? '' : `, beyond what the ACLs on ${table.super_class} allow`}. No change was made.`, ACCESS_HINT);
   }
   if (table.super_class !== undefined && !SYS_ID.test(table.super_class)) checkName(table.super_class, 'Parent table');
   if (!Array.isArray(columns)) throw errUsageHint('columns must be a JSON array; pass it in --data or --data-file.', COLUMNS_HINT);
@@ -161,7 +167,9 @@ export async function writeTableCreate(sdk, plan, context) {
     try { stored = await sdk.get(record.table, record.sys_id); } catch (failure) { stored = null; record.read_error = failure.message || String(failure); }
     if (!stored) { mismatches.push({ table: record.table, sys_id: record.sys_id, field: null, sent: null, stored: null }); continue; }
     for (const [field, sent] of Object.entries(expected)) {
-      if (String(raw(stored[field])) !== String(sent)) mismatches.push({ table: record.table, sys_id: record.sys_id, field, sent: String(sent), stored: String(raw(stored[field])) });
+      // A label that is the table's name in lower case is kept capitalised on the table row; sys_documentation, the label people see, has it as sent.
+      const compared = value => record.table === 'sys_db_object' && field === 'label' ? String(value).toLowerCase() : String(value);
+      if (compared(raw(stored[field])) !== compared(sent)) mismatches.push({ table: record.table, sys_id: record.sys_id, field, sent: String(sent), stored: String(raw(stored[field])) });
     }
   }
   let access = [];
@@ -187,12 +195,13 @@ export const tableCreateHooks = {
     .option('column', { type: 'string', array: true, describe: 'Column as name:type[:label]; repeatable. References and choices go in a columns array in --data' })
     .option('extends', { type: 'string', describe: 'Parent table name, written as super_class' })
     .option('role', { type: 'string', describe: 'Role (name or sys_id) users need to use the table; a new name makes the role. The platform writes create, read, write and delete ACLs for it' })
+    .option('acls', { type: 'boolean', describe: '--no-acls makes the table with no ACLs of its own, so only admin can use it; needed when --role is not given' })
     .option('dry-run', { type: 'boolean', default: false, describe: 'Check everything against the instance and write nothing' }),
   createHelp: [
     'Columns: repeat --column name:type[:label]; the label defaults to the name. For a reference, choices or other dictionary fields (max_length, mandatory, default_value), put a columns array in --data or --data-file:',
     '  {"name":"u_demo","label":"Demo","columns":[{"name":"u_status","type":"choice","label":"Status","choices":["new",{"value":"done","label":"Done"}]},{"name":"u_owner","type":"reference","label":"Owner","reference":"sys_user"}]}',
     'The table is created in the selected scope (--expect-scope, --expect-update-set); its name must start with u_ in global or with the scope prefix in a scoped app.',
-    'Access: without --role the table gets no ACLs of its own, so only admin can use it, beyond what any ACLs on its parent allow. --role does what the New Table form\'s Create access controls does: it sets user_role and create_access_controls, making the role first when no role has that name (in a scoped app a new role starts with the scope, as x_app.user), and the platform writes create, read, write and delete ACLs requiring it. jsn reads those ACLs back. Then grant the role with jsn grouproles add.',
+    'Access: choose --role <name> or --no-acls; with neither, nothing is written. --no-acls makes a table with no ACLs of its own, so only admin can use it, beyond what any ACLs on its parent allow. --role does what the New Table form\'s Create access controls does: it sets user_role and create_access_controls, making the role first when no role has that name (in a scoped app a new role starts with the scope, as x_app.user), and the platform writes create, read, write and delete ACLs requiring it. jsn reads those ACLs back. Then grant the role with jsn grouproles add. create_access_controls in -f or --data counts as the choice too.',
     'Before the first write jsn checks names and types, that the table is new, the parent extendable and each referenced table there. Inserts stop at the first failure; every record made is read back and listed, and a failure or a difference exits 1.',
     '--dry-run makes the same checks, except the scope prefix, and writes nothing, so it also runs on a read-only profile.',
     'Example: jsn tables create -f name=u_demo -f label=Demo --extends task --column u_size:integer:Size --role u_demo_user --dry-run',
@@ -206,13 +215,11 @@ export const tableCreateHooks = {
     const heading = `${plan.table.name}${parent ? ` extends ${parent}` : ''}${app.mutationContext?.scope ? ` in ${app.mutationContext.scope}` : ''}`;
     const data = { dry_run: argv.dryRun === true, table: plan.table, columns: plan.columns.map(describeColumn), ...(plan.role ? { role: plan.role } : {}) };
     const send = (out, summary, lines, breadcrumbs = [], warnings = []) => app.ok(human ? { ...out, _formatted: [summary, ...lines].join('\n') } : out, { summary, breadcrumbs, ...(warnings.length ? { meta: { warnings } } : {}) });
-    const beyond = parent ? `, beyond what the ACLs on ${parent} allow` : '';
     const manual = !plan.role && String(plan.table.create_access_controls) === 'true';
     const roleAcls = plan.role ? `create, read, write and delete ACLs for ${plan.role.created ? 'new' : 'existing'} role ${plan.role.name}`
       : manual ? 'create_access_controls is true, so the platform writes ACLs for user_role' : 'no ACLs of its own';
-    if (argv.dryRun === true) return send(data, `Dry run: would create table ${plan.table.name} with ${plan.columns.length} column(s) and ${choices} choice(s)${plan.role ? `, with ${roleAcls}` : ''}; nothing written`,
-      [`Table ${heading}`, ...formatColumns(plan.columns), `Access: ${roleAcls}`], [],
-      plan.role || manual ? [] : [`${plan.table.name} would have no ACLs of its own, so only admin could read or change its records${beyond}. ${ROLE_HINT}`]);
+    if (argv.dryRun === true) return send(data, `Dry run: would create table ${plan.table.name} with ${plan.columns.length} column(s) and ${choices} choice(s)${manual ? '' : `, with ${roleAcls}`}; nothing written`,
+      [`Table ${heading}`, ...formatColumns(plan.columns), `Access: ${roleAcls}`]);
     const result = await writeTableCreate(app.sdk, plan, app.mutationContext);
     invalidateAfterMutation(app, 'sys_db_object');
     const tableSysId = result.written.find(record => record.table === 'sys_db_object')?.sys_id ?? null;
@@ -222,11 +229,12 @@ export const tableCreateHooks = {
       ...(result.access_error && plan.role ? [`ACLs could not be read back: ${result.access_error}`]
         : missing.length ? [`no ${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} or ${missing.at(-1)}` : missing[0]} ACL for role ${plan.role.name} was found`] : [])];
     const made = !!tableSysId;
+    const bare = !result.access_error && !result.access_controls.length;
     const warnings = !made || plan.role ? [] : result.access_error ? [`Could not read back the ACLs on ${plan.table.name}: ${result.access_error}`]
-      : result.access_controls.length ? [] : [`${plan.table.name} has no ACLs of its own, so only admin can read or change its records${beyond}. ${ROLE_HINT}`];
+      : bare && manual ? [`${plan.table.name} has no ACLs of its own, so only admin can read or change its records${parent ? `, beyond what the ACLs on ${parent} allow` : ''}.`] : [];
     const access = !made ? [] : [`Access: ${plan.role ? `role ${plan.role.name}${plan.role.created ? ' (new)' : ''}; ` : ''}${result.access_error ? 'ACLs could not be read back' : result.access_controls.length ? `ACLs ${result.access_controls.map(acl => `${acl.operation}${acl.active === 'true' ? '' : ' (inactive)'}`).join(', ')}` : 'no ACLs of its own'}`];
     send(out, result.verified
-      ? `Created table ${plan.table.name} with ${plan.columns.length} column(s) and ${choices} choice(s)${!plan.role ? '' : plan.role.created ? `, and role ${plan.role.name} with create, read, write and delete ACLs` : `, with create, read, write and delete ACLs for role ${plan.role.name}`}; every record read back`
+      ? `Created table ${plan.table.name} with ${plan.columns.length} column(s) and ${choices} choice(s)${!plan.role ? bare ? ', with no ACLs of its own' : '' : plan.role.created ? `, and role ${plan.role.name} with create, read, write and delete ACLs` : `, with create, read, write and delete ACLs for role ${plan.role.name}`}; every record read back`
       : `Create incomplete or unverified: ${result.written.length} record(s) made; ${problems.join('; ')}`,
     [`Table ${heading}`, ...formatColumns(plan.columns), ...access, ...(result.verified ? [] : ['Records made:', ...result.written.map(record => `  ${record.table} ${record.sys_id} ${record.element ?? record.name}${record.value ? `=${record.value}` : ''}`),
       ...result.mismatches.map(m => `  ${m.table} ${m.sys_id}: ${m.field ? `${m.field} sent ${JSON.stringify(m.sent)}, stored ${JSON.stringify(m.stored)}` : 'could not be read back'}`)])],

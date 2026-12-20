@@ -6,6 +6,7 @@ import { loadHierarchy } from '../table-behavior.js';
 import { readTableAudit } from '../table-audit.js';
 import { buildDevCmd } from './_generic.js';
 import { columnWhy, formatColumnWhy } from '../column-why.js';
+import { overrideCommand } from './columns-override.js';
 import { FormatAuto, FormatStyled } from '../output.js';
 import { CHOICE_LIMIT, rawChoiceValue as raw, readChoiceSets, resolveChoiceColumn } from '../choices.js';
 import { displayValue } from '../records-engine.js';
@@ -57,8 +58,8 @@ async function addAudit(record, app, argv) {
   const hierarchy = argv.columnHierarchy;
   const table = hierarchy?.[0] || raw(record.name);
   try {
-    const { audited, reason, attribute_disagreements } = (await readTableAudit(app.sdk, table, { field, hierarchy, dictionary: argv.columnRows })).field;
-    record._audit = { table, field, audited, reason, ...(attribute_disagreements ? { attribute_disagreements } : {}) };
+    const { audited, reason, override, attribute_disagreements } = (await readTableAudit(app.sdk, table, { field, hierarchy, dictionary: argv.columnRows })).field;
+    record._audit = { table, field, audited, reason, ...(override ? { override } : {}), ...(attribute_disagreements ? { attribute_disagreements } : {}) };
   } catch (err) {
     record._audit = { table, field, error: err.message };
   }
@@ -142,8 +143,9 @@ export const columnsCmd = (wrap) => {
       },
       // A reference displays as the target's label; a query needs its table name.
       listRow: record => ({ ...record, reference: raw(record.reference) }),
-      extraSubcommands: [{ name: 'why <table>.<field>', description: 'Explain what makes a field read-only, mandatory or hidden on one record (read-only)' }] });
+      extraSubcommands: [{ name: 'why <table>.<field>', description: 'Explain what makes a field read-only, mandatory or hidden on one record (read-only)' },
+        { name: 'override <table>.<column>', description: 'Change an inherited column on one table only, previewed first' }] });
   const originalBuilder = base.builder;
-  base.builder = (yargs) => originalBuilder(yargs).command(whyCommand(wrap));
+  base.builder = (yargs) => originalBuilder(yargs).command(whyCommand(wrap)).command(overrideCommand(wrap));
   return base;
 };
