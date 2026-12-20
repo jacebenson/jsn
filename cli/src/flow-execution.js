@@ -1,5 +1,5 @@
 import { errNotFound, errUsage } from './errors.js';
-import { instanceClock, utcStamp } from './flow-context.js';
+import { instanceClock, secondsFromMillis, utcStamp } from './flow-context.js';
 
 const fields = {
   sys_flow_context: 'sys_id,name,flow,snapshot,state,error_state,error_message,reporting,run_time,sys_created_on,source_table,source_record,is_test_run,attributes',
@@ -67,7 +67,7 @@ export async function showFlowExecution(sdk, id) {
   const [actions, steps] = ids.length ? await Promise.all([byIds(sdk, 'sys_hub_action_instance_v2', ids), byIds(sdk, 'sys_hub_step_instance', ids)]) : [new Map(), new Map()];
   const level = String(attributes.reporting || raw(context.reporting)).toUpperCase() || null;
   return {
-    execution: { sys_id: id, name: text(context.name), type, state: raw(context.state), state_label: text(context.state), error_state: raw(context.error_state) || null, error_message: raw(context.error_message) || null, started: raw(context.sys_created_on), age_seconds: Number.isNaN(startedAt) ? null : Math.max(0, Math.round((now - startedAt) / 1000)), run_time: raw(context.run_time) || null, source_table: raw(context.source_table) || null, source_record: raw(context.source_record) || null, source_display: text(context.source_record) || null, is_test_run: raw(context.is_test_run) === 'true' },
+    execution: { sys_id: id, name: text(context.name), type, state: raw(context.state), state_label: text(context.state), error_state: raw(context.error_state) || null, error_message: raw(context.error_message) || null, started: raw(context.sys_created_on), age_seconds: Number.isNaN(startedAt) ? null : Math.max(0, Math.round((now - startedAt) / 1000)), run_time: raw(context.run_time) || null, run_time_seconds: secondsFromMillis(raw(context.run_time)), source_table: raw(context.source_table) || null, source_record: raw(context.source_record) || null, source_display: text(context.source_record) || null, is_test_run: raw(context.is_test_run) === 'true' },
     version: { definition_table: definitionTable, definition: definitionId || null, snapshot, latest_snapshot: latest, is_latest: definition && snapshot && latest ? snapshot === latest : null },
     step_data: { recorded: Boolean(level) && level !== 'OFF', values_recorded: VALUES_KEPT[level] ?? null, reporting: level },
     failed_steps: failing.map(({ record, ids: path }) => {
