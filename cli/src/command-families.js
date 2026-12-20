@@ -399,6 +399,8 @@ const deferredFamilies = {
       queryTable: "syslog_transaction",
       mutationContext: "operational",
       mutationSubcommands: ["kill"],
+      // --force picks Force Kill there, so it never stands in for --yes.
+      forceIsNotYesSubcommands: ["kill"],
     },
     module: "./commands/transactions.js", exportName: "transactionsCmd",
   },

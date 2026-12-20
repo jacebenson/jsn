@@ -1,7 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import fs from 'node:fs';
 import { assertMutationScope } from '../intended-context.js';
-import { getStringField, formatRecordForDisplay, interactiveList, assertSafeExactMatch, confirmDelete, lookaheadLimit, cutList } from '../helpers.js';
+import { getStringField, formatRecordForDisplay, interactiveList, assertSafeExactMatch, confirmDelete, CONFIRM_FLAG, lookaheadLimit, cutList } from '../helpers.js';
 import { resolveRecord, unwrapSysId, isSysId } from '../resolve-record.js';
 import { inspectDecisionTable } from '../decision-table-inspection.js';
 import { evaluateDecisionTable } from '../decision-table-evaluate.js';
@@ -134,7 +134,7 @@ export const decisiontablesCmd = (wrap) => {
       })
       .command({
         command: 'delete <identifier>', describe: 'Delete an empty decision table',
-        builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+        builder: (y) => y.option('yes', CONFIRM_FLAG),
         handler: wrap(async (argv, app) => {
           app.requireInstance();
           const scopeSysId = await resolveExecutionScope(app);

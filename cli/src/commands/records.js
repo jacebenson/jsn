@@ -1,5 +1,5 @@
 import { fieldOption, fieldToShow, showField } from '../show-field.js';
-import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, parseDataArg, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch, withDateTimeWriteHelp } from '../helpers.js';
+import { formatCommandList, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, buildRecordPayload, parseDataArg, FIELD_PAIR_HELP, getStringField, interactiveList, resolveFieldsParam, checkDerivedFields, confirmAction, confirmDelete, CONFIRM_FLAG, confirmFlag, verifyWriteBack, reportNotPersisted, JOURNAL_ELEMENTS, quoteShellArg, buildRerunCommand, assertSafeExactMatch, withDateTimeWriteHelp } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { noteWrite } from '../write-output.js';
 import { listRecords, recordListParams, sysIdTieBreak, getRecord, createRecord, updateRecord, deleteRecord, zoneWarnings, writeZoneMeta, writeZoneWarnings } from '../records-engine.js';
@@ -598,7 +598,7 @@ export function recordsCmd(wrap) {
             .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
-            .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
+            .option('yes', { ...confirmFlag(argv => argv['write-mode'] === 'metadata'), describe: 'With --write-mode metadata: confirm the system-context write' })
             .epilogue(withDateTimeWriteHelp('The Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the record through the same XML import the UI\'s Import XML uses (system context, business rules skipped), so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so a stale or incomplete entry cannot pass; a capture failure names the created record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
@@ -642,7 +642,7 @@ export function recordsCmd(wrap) {
             .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
             .option('strict', { type: 'boolean', default: false, describe: 'Exit non-zero if any supplied field was not persisted (write-back check)' })
             .option('write-mode', { type: 'string', choices: ['table', 'metadata'], default: 'table', describe: 'table: Table API (default). metadata: unload XML through the instance XML import, which writes fields the Table API silently drops (needs --yes)' })
-            .option('yes', { type: 'boolean', default: false, describe: 'With --write-mode metadata: confirm the system-context write' })
+            .option('yes', { ...confirmFlag(argv => argv['write-mode'] === 'metadata'), describe: 'With --write-mode metadata: confirm the system-context write' })
             .epilogue(withDateTimeWriteHelp('Updates one record. To update several, run jsn records update-many --table <table> --data <json> when each record gets its own values, or jsn records bulk --table <table> --query <query> -f <field>=<value> when every match gets the same values. Both preview first; then write with --yes (update-many) or --execute (bulk).\nThe Table API drops a field whose write ACL denies the caller, and any value a choice field rejects, without erroring. --write-mode metadata sends the supplied fields through the XML import, which merges them into the existing record, so those fields land. For an update-tracked table (sys_metadata), after the write it asks the platform\'s update manager, in a background script, to recapture the live complete record into the verified selected update set and verifies the stored update XML against the live record XML snapshot, so it includes untouched fields and concurrent changes instead of only the supplied fields and a stale or incomplete entry cannot pass; a capture failure names the record and warns that the capture may be partial. It refuses before writing when the capture path or session update set cannot be verified. It needs the admin role, a UI session, background script access on tracked tables, and --yes. The session requires a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass authentication. Only failed password logins count toward glide.user.max_unlock_attempts and can lock the account; this refusal spends no attempt, so run the instance\'s Import XML manually instead.\nTo undo a change to a record update sets track, such as a business rule or an SLA definition, revert it to the version before the change instead of writing the old values back: jsn records versions <table> <sys_id> lists them, and jsn records revert <table> <sys_id> --version <version> reverts to one. Revert restores that whole version, so it also undoes any later change, and it needs admin and background script access.')),
           handler: wrap(async (argv, app) => {
             const recordData = buildRecordPayload(argv);
@@ -745,7 +745,7 @@ export function recordsCmd(wrap) {
             .option('sys-id', { type: 'string', describe: 'Full record sys_id (including legacy IDs)' })
             .option('identifier', { type: 'string', describe: 'Identifier value; use --identifier-field number/name/etc for human identifiers' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default sys_id for flags); disambiguates names and legacy sys_ids' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .epilogue('Deletes one record. To delete several, run jsn records delete-many --table <table> --query "sys_idIN<sys_id>,<sys_id>": it previews them, then deletes them in one call with --yes and --expect-count. A comma list of sys_ids here is refused with that preview command.\nTo see what uses the record first, run jsn records references <table> <identifier>: it lists the data records that point at it, or configuration with --mode system, and ends with what was not searched.'),
           handler: wrap(async (argv, app) => {
             refuseSeveralDeletes(argv);
@@ -860,13 +860,11 @@ export function recordsCmd(wrap) {
           builder: (y) => y
             .option('table', { type: 'string', demandOption: true, describe: "The deleted record's own table (incident, not task)" })
             .option('sys-id', { type: 'string', demandOption: true, describe: "The deleted record's sys_id" })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
             .option('with-related', { type: 'boolean', default: false, describe: 'Also restore what the delete cascaded to and the references it cleared, from its delete recovery; preview by default' })
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
-            .option('yes', { type: 'boolean', default: false, describe: 'With --with-related: run it' })
+            .option('yes', confirmFlag(argv => !argv['with-related']))
             .epilogue('Restores the newest deleted copy with its sys_id and created date, as the Undelete Record action does. Attachments and records its delete cascaded to stay deleted, and references other records held to it may stay cleared. The restore is an insert, so business rules run. Needs admin and background script access.\nWith --with-related, does what the Undelete With Related action does: without --yes, counts by table what the delete recovery would bring back, without writes; with --yes, starts the platform worker (AJAXRollbackWorker), waits up to two minutes, and succeeds only when the record reads back and no recorded operation is left unrecovered. A delete recovery exists only when server-side script deleted the record, as a background script or business rule does, and the docs give seven days to use it. Needs admin.'),
           handler: wrap(async (argv, app) => {
-            if (argv.yes && !argv['with-related']) throw errUsage('--yes goes with --with-related. To restore the record alone, confirm when asked or pass --force.');
             const timeout = argv.timeout ?? BACKGROUND_SCRIPT_TIMEOUT_SECONDS;
             if (!Number.isInteger(timeout) || timeout < 1 || timeout > 14400) throw errUsage('--timeout must be a whole number of seconds from 1 to 14400. Nothing was restored.');
             const entry = await findDeletedRecord(app, argv.table, argv['sys-id']);
@@ -1011,7 +1009,7 @@ export function recordsCmd(wrap) {
             .option('dry-run', { type: 'boolean', describe: 'Preview the count + a sample without mutating (default), even with --execute' })
             .option('execute', { type: 'boolean', default: false, describe: 'Perform the update after confirmation' })
             .option('limit', { type: 'number', default: 200, describe: 'Safety cap: --execute refuses if matches exceed this count' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation (with --execute)' })
+            .option('yes', confirmFlag(argv => !(argv['dry-run'] ?? !argv.execute)))
             .epilogue(withDateTimeWriteHelp('--execute lists every match in sys_id order before the first write, updates each one, then reads back up to 5 updated records (journal fields such as work_notes are not compared). Any failed write, or a field the read-back shows was not persisted, exits nonzero.')),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
@@ -1240,7 +1238,7 @@ export function recordsCmd(wrap) {
             .positional('identifier', { describe: 'Record sys_id, number or name, or the value of --identifier-field', type: 'string' })
             .option('identifier-field', { type: 'string', describe: 'Exact identifier field (default: number or name as the table has them, then sys_id), e.g. name' })
             .option('version', { type: 'string', describe: 'Version to revert to: its number as jsn records versions lists it (1 is the newest) or its sys_id (default: the newest base system version)' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' })
             .epilogue('Runs the platform\'s Revert to this version (GlideappUpdateVersion.revert) in a background script; it adds a new current version and writes the record. Without --version it reverts to the newest base system version, the only base version the platform reverts to. A record created on the instance has no base version, so pass --version with one of its own versions from jsn records versions. Needs admin and background script access.\nExample: jsn records revert sys_script_include MyUtil --identifier-field name\nExample: jsn records revert contract_sla <sys_id> --version 2\nExample: jsn records revert contract_sla <sys_id> --version <sys_update_version sys_id>'),
           handler: wrap(async (argv, app) => {

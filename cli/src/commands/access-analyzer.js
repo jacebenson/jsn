@@ -3,7 +3,7 @@ import { errUsage } from '../errors.js';
 import { listAccessAnalyses, showAccessAnalysis, formatAccessAnalysis } from '../access-analyzer.js';
 import { checkAccess, formatAccessCheck, unanswered } from '../access-check.js';
 import { formatAccessRun, parseRunOptions, runAccessAnalysis } from '../access-analyzer-run.js';
-import { confirmAction } from '../helpers.js';
+import { confirmAction, confirmFlag } from '../helpers.js';
 import { runImpersonated } from '../impersonation.js';
 
 const userOption = describe => ({ type: 'string', demandOption: true, describe });
@@ -69,7 +69,8 @@ export function accessAnalyzerCmd(wrap) {
             .option('record', recordOption('The record\'s 32-character sys_id'))
             .option('operations', { type: 'string', default: 'read,write,delete', describe: 'Comma-separated: read, write, delete' })
             .option('field', { type: 'string', describe: 'Field of the record to evaluate, such as state' })
-            .option('save', { type: 'boolean', default: false, describe: 'Persist the analysis through the provider (a mutation; asks for confirmation)' }),
+            .option('save', { type: 'boolean', default: false, describe: 'Persist the analysis through the provider (a mutation; asks for confirmation)' })
+            .option('yes', confirmFlag(argv => argv.save === true)),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             if (argv.save) {

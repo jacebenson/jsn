@@ -52,7 +52,7 @@ test('only the declared import preview bypasses mutations; real imports and reop
   assert.equal(needsMutationContext({ _: ['updatesets', 'import'] }), false);
 });
 
-test('usage lines name the confirmation each write takes, and complete says when --notes and --force are needed', async t => {
+test('usage lines name the confirmation each write takes, and complete says when --notes and --yes are needed', async t => {
   const help = async (...words) => {
     let out = '';
     const write = t.mock.method(process.stdout, 'write', text => { out += text; return true; });
@@ -61,13 +61,13 @@ test('usage lines name the confirmation each write takes, and complete says when
   };
   assert.match(await help(), /noninteractive import, retrieve, preview or commit needs --yes/);
   for (const [command, usage] of [['import', 'import <file> --yes'], ['preview', 'preview <name> --yes'], ['retrieve', 'retrieve <set> --source <source> --yes'],
-    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] (--notes <text> | --notes-file <path>) [--force]']]) {
+    ['commit', 'commit <name..> --yes'], ['move', 'move --from <set> (--to <set> | --to-default) [--expect-count <n> --yes]'], ['complete', 'complete [name] (--notes <text> | --notes-file <path>) [--yes]']]) {
     assert.equal((await help(command)).split('\n')[0], `Usage: jsn updatesets ${usage} [options]`);
   }
   const complete = await help('complete');
   assert.match(complete, /a noninteractive run needs this or\s+--notes-file/);
   assert.match(complete, /--notes-file +Read the notes from a file, or - for stdin/);
-  assert.match(complete, /updatesets create always gives it one\).*--force/);
+  assert.match(complete, /When someone wrote that Description, a noninteractive run confirms adding to it with --yes .*copies from the name asks for nothing/);
 });
 
 test('dry-run works with no configured profile and does not contact an invalid instance', t => {

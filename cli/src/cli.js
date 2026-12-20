@@ -20,7 +20,7 @@ import { isLocalPreview, isExecutionCommand, isReadOnlyAllowedCommand, noInstanc
 import { resolveRuntimePreferences } from './preferences.js';
 import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, writeError, AppError, CodeUsage, errUsageHint } from './errors.js';
-import { writesCustomization } from './mutation-context.js';
+import { forceConfirms, writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
 import { resolveHttpTimeout } from './http-timeout.js';
 import { dispatchExtension, listExtensionsOnPath } from './extensions.js';
@@ -95,11 +95,13 @@ function wrap(handler) {
       }
       if (argv.impersonate === undefined) {
         await app.guardMutationContext(argv);
+        forceConfirms(argv, app.mutationContext);
         if (argv.elevate === undefined) await handler(argv, app);
         else await runElevated(app, argv, () => handler(argv, app));
       } else {
         // A record write to a sys_metadata table is customization; ancestry is read as the real user, since the target may not read sys_db_object.
         if (await writesCustomization(app.sdk, argv)) throw errUsageHint(`"jsn ${argv._.join(' ')}" cannot run with --impersonate: it writes customization, which would be captured in that user's update set.`, 'Make customization changes as yourself; --impersonate writes ordinary records.');
+        forceConfirms(argv);
         await runImpersonated(app, argv.impersonate.trim(), () => handler(argv, app));
       }
     } catch (err) {
@@ -200,7 +202,7 @@ export function buildCLI() {
       'expect-domain': { type: 'string', description: 'Intended domain; refuses writes when effective domain cannot be proven' },
       force: {
         type: 'boolean',
-        description: 'Approve Global + Default mutation context only after user approval; delete commands also use this for their separate confirmation',
+        description: 'Approve a Global + Default write, only after user approval; also confirms like --yes, so a command that previews without --yes writes',
       },
       instance: {
         type: 'string',

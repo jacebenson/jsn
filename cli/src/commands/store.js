@@ -1,6 +1,6 @@
 import { inventoryCompareCommand } from '../instance-inventory.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { confirmDelete, quoteShellArg, truncateString } from '../helpers.js';
+import { confirmDelete, CONFIRM_FLAG, quoteShellArg, truncateString } from '../helpers.js';
 import { AppError, errUsage } from '../errors.js';
 import {
   STORE_TABS, listApplications, showApplication, operationStatus, prepareInstall, prepareUpdate,
@@ -115,7 +115,8 @@ const appOption = p => p.positional('application', { type: 'string', describe: '
 const waitOptions = p => p.option('wait', { type: 'boolean', default: false, describe: 'Poll the tracker until it finishes' })
   .option('timeout', { type: 'number', default: 1800, describe: 'Maximum wait in seconds (1–14400); expiry does not cancel the operation' })
   .option('poll-interval', { type: 'number', default: 5, describe: 'Seconds between progress reads (0–300)' })
-  .option('dry-run', { type: 'boolean', default: false, describe: 'Resolve and report the intended operation; send nothing' });
+  .option('dry-run', { type: 'boolean', default: false, describe: 'Resolve and report the intended operation; send nothing' })
+  .option('yes', CONFIRM_FLAG);
 
 function appHints(app) {
   const name = app.scope || app.sys_id;

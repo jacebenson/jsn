@@ -18,11 +18,12 @@ Writes do not share one preview or confirmation flag. `records bulk` previews un
 # Preview only (writes nothing)
 jsn records bulk --table incident --query "active=true^priority=5" -f priority=4
 
-# Execute the write (asks first; with no terminal, add --force once approved)
+# Execute the write (asks first; with no terminal, add --yes once approved)
 jsn records bulk --table incident --query "active=true^priority=5" -f priority=4 --execute
 ```
 
-- `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--force`. On a profile with confirmations turned off (`jsn auth modify <profile> --no-confirm-deletes`), none of them, nor `records bulk --execute`, needs `--force`. `store install` and `store update` preview with `--dry-run`.
+- `records delete`, `flows publish`, `flows clone`, `store install` and `store update` ask first in a terminal; elsewhere they refuse until you pass `--yes`. On a profile with confirmations turned off (`jsn auth modify <profile> --no-confirm-deletes`), none of them, nor `records bulk --execute`, needs `--yes`. `store install` and `store update` preview with `--dry-run`.
+- `--yes` and `--force` both confirm: where a command asks first, either answers it, and where a command previews until `--yes`, either one writes. `--force` can do more: it also approves a write into Global + Default (where a command that previews still needs its own `--yes`), sends Force Kill in `transactions kill`, replaces local edits in `app pull`, removes leftover files in `app convert`, and reinstalls in `upgrade`. `--yes` does none of those.
 - `records update-many` and `records delete-many` preview until you pass `--yes`; `delete-many` also needs `--expect-count`.
 - `cleanup update` previews how many records a table cleanup rule would delete until you pass `--yes`; with `--dry-run` it needs no scope or update set.
 - `updatesets import`, `retrieve`, `preview` and `commit` take `--yes`. `updatesets move` previews until you pass `--expect-count` and `--yes`.

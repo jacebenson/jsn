@@ -4,7 +4,7 @@ import * as helpers from '../src/helpers.js';
 import { declareCapabilities } from '../src/capabilities.js';
 import { createYamlWorkflowMock, IDS } from './helpers/yaml-workflow-mock.js';
 mock.module('../src/helpers.js', { namedExports: { ...helpers, canUsePicker: app => !!app.interactive } });
-const { guardMutationContext, needsMutationContext } = await import('../src/mutation-context.js');
+const { forceConfirms, guardMutationContext, needsMutationContext } = await import('../src/mutation-context.js');
 declareCapabilities('fixture', { mutationSubcommands: ['create', 'delete'] });
 const scopeId = 'a'.repeat(32), setId = 'b'.repeat(32);
 function fixture({ scope = 'global', name = 'Default', application = scopeId, state = 'in progress', missingScope = false } = {}) {
@@ -58,6 +58,11 @@ for (const settings of [{ missingScope: true }, { application: 'other' }, { stat
   });
 }
 it('context management and runtime operation metadata exemptions are deliberate', async () => {
+  // Force Kill is its own decision: --force never sends a kill that --yes did not confirm.
+  await import('../src/command-families.js');
+  for (const [words, yes] of [[['transactions', 'kill'], undefined], [['choices', 'delete'], true]]) {
+    const argv = { _: words, force: true }; forceConfirms(argv); assert.equal(argv.yes, yes, words.join(' '));
+  }
   await import('../src/commands/updatesets.js'); await import('../src/commands/scopes.js'); await import('../src/commands/rest.js');
   for (const path of [['updatesets', 'create'], ['updatesets', 'set'], ['scopes', 'set']]) assert.equal(needsMutationContext({ _: path }), false);
   assert.equal(needsMutationContext({ _: ['scopes', 'create'] }), true);
@@ -175,4 +180,48 @@ it('a write naming another in-progress scope and update set selects them, writes
   const inDefault = await write(['--expect-scope', appId, '--expect-update-set', 'Default']);
   assert.equal(inDefault.exit, 0, inDefault.stdout + inDefault.stderr);
   assert.equal(inDefault.envelope.context.mutation.update_set.sys_id, appDefault);
+
+  // --yes and --force confirm alike, and the first refusal carries the intent and the confirmation together.
+  const rows = ['5', '4'].map(digit => ({ sys_id: digit.repeat(32), name: 'fixture', sys_scope: 'global' }));
+  const tables = { sys_script: rows, sys_hub_flow: [{ sys_id: '8'.repeat(32), name: 'Intake', sys_scope: 'global' }], sys_db_object: [{ sys_id: '6'.repeat(32), name: 'sys_script', super_class: meta }, { sys_id: meta, name: 'sys_metadata', super_class: '' }],
+    sys_dictionary: [{ sys_id: '3'.repeat(32), name: 'sys_script', element: 'name', internal_type: 'string', reference: '' }] };
+  const profiles = { fixture: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: false } };
+  const named = set => ['--expect-scope', 'global', '--expect-update-set', set];
+  const changed = fixtureMock => fixtureMock.writes().splice(0).map(req => req.method);
+  const asking = await createYamlWorkflowMock(t, { tables, profiles });
+  const remove = row => ['records', 'delete', '--table', 'sys_script', '--sys-id', row.sys_id];
+  const many = ['records', 'update-many', '--table', 'sys_script', '--data', JSON.stringify([{ sys_id: rows[1].sys_id, name: 'changed' }])];
+  const bare = await asking.run(remove(rows[0]));
+  assert.ok(bare.envelope.hint.includes(`for your user to approve:\n  jsn --profile fixture ${remove(rows[0]).join(' ')} `), bare.envelope.hint);
+  assert.ok(bare.envelope.hint.endsWith(" --expect-scope global --expect-update-set 'Fixture Set' --yes"), bare.envelope.hint);
+  // After `--` an added flag would be an argument, so no command is offered to paste.
+  assert.doesNotMatch((await asking.run([...remove(rows[0]), '--'])).envelope.hint, /The whole command/);
+  // A value that may be a secret is never repeated; the flags are still offered.
+  const change = ['records', 'update', '--table', 'sys_script', '--sys-id', rows[0].sys_id];
+  const secret = (await asking.run([...change, '-f', 'password=hunter2'])).envelope.hint;
+  assert.match(secret, /rerun with --expect-scope global --expect-update-set 'Fixture Set'/);
+  assert.doesNotMatch(secret, /hunter2|The whole command/);
+  // A confirmation only one mode of a command asks for is reported in that mode.
+  assert.match((await asking.run([...change, '-f', 'name=x', '--write-mode', 'metadata'])).envelope.hint, /add --yes once your user approves.* --yes$/s);
+  assert.match((await asking.run([...change, '-f', 'name=x'])).envelope.hint, / --expect-update-set 'Fixture Set'$/);
+  const unconfirmed = await asking.run([...remove(rows[0]), ...named('Fixture Set')]);
+  assert.equal(unconfirmed.envelope.code, 'confirmation_required');
+  // A Flow Designer command repeats the flow and data it was given.
+  const flow = await asking.run(['flows', 'update', 'Intake', '--data', '{"trigger":{}}', ...named('Fixture Set')]);
+  assert.match(flow.envelope.hint, /flows update Intake --data '\{"trigger":\{\}\}' .*--expect-update-set 'Fixture Set'.* --yes$/);
+  assert.deepEqual(changed(asking), []);
+  for (const [index, flag] of ['--yes', '--force'].entries()) {
+    const updated = await asking.run([...many, ...named('Fixture Set'), flag]);
+    assert.deepEqual([updated.exit, asking.writes().length], [0, index * 2 + 1], updated.stdout + updated.stderr);
+    const deleted = await asking.run([...remove(rows[index]), ...named('Fixture Set'), flag]);
+    assert.deepEqual([deleted.exit, asking.writes().length], [0, index * 2 + 2], deleted.stdout + deleted.stderr);
+  }
+  // In Global + Default --yes never approves the capture, and --force approves only that: a command that previews still previews.
+  const guarded = await createYamlWorkflowMock(t, { tables, profiles, context: { updateSetName: 'Default' } });
+  const yes = await guarded.run([...remove(rows[0]), ...named('Default'), '--yes']);
+  assert.equal(yes.envelope.code, 'confirmation_required');
+  assert.match(yes.envelope.hint, /--yes does not approve this.*\n {2}jsn --profile fixture records delete .* --yes.* --force$/s);
+  const preview = await guarded.run([...many, ...named('Default'), '--force']);
+  assert.equal(preview.envelope.data?.dry_run, true, preview.stdout + preview.stderr);
+  assert.deepEqual(changed(guarded), []);
 });

@@ -785,7 +785,7 @@ reported unavailable; neither is taken as Include members on.
 `preview <notification> <table> <number|sys_id>` calls the platform's
 NotificationSimulator over `xmlhttp.do` the same way `jsn scan` calls
 ScanAjaxProcessor. It is declared as a mutation because it runs mail scripts:
-read-only profiles refuse it and it asks for confirmation (`--force` for
+read-only profiles refuse it and it asks for confirmation (`--yes` for
 automation). It sends no email, and it reports `sys_email`, `sysevent` and
 `syslog_email` counts before and after the call so a write would be visible.
 Its answer contains no recipient rows and does not explain inclusion or
@@ -1232,15 +1232,15 @@ or ACL-filtered list does not prove nothing is slow. `--limit` (1–200) and
 `--offset` page the list; JSON has `pagination.has_more` from one-row lookahead.
 
 ```sh
-jsn perf explain <sys_id> --force
-jsn perf suggest-index <sys_id> --force
+jsn perf explain <sys_id> --yes
+jsn perf suggest-index <sys_id> --yes
 ```
 
 `perf explain` runs the platform's Explain Plan UI action
 (`GlideAQueryExplanation.explainPlan`) through a background script, then reads
 the plan rows back from `plan_execution` and its engine subclasses. It is a
 write — it creates plan rows — so a read-only profile refuses it and it asks for
-confirmation (or `--force`). `perf suggest-index` does the same through
+confirmation (or `--yes`). `perf suggest-index` does the same through
 `SNC.IndexSuggestionAPI` and reads the `sys_index_suggestion` record back; it
 creates a suggestion, never an index, and the API is MySQL-only. A status that
 asks for fresh statistics, an engine that is not enabled, and a run that wrote
@@ -1310,7 +1310,7 @@ the tests it added, and exits 1.
 
 Use `jsn auth modify <profile> --read-only` to block instance writes. ServiceNow roles and ACLs still decide what you can access. Help and discovery may show a compact command list for the connected account; this is not an access grant or an exhaustive capability check.
 
-Writes are not universally dry-run operations or confirmation prompts. Inspect each command's help, target profile, scope, and update set before changing anything. Use `--force` only for an approved operation. See [safety guidance](https://jsn.jace.pro/docs/safety/).
+Writes are not universally dry-run operations or confirmation prompts. Inspect each command's help, target profile, scope, and update set before changing anything. Use `--yes` or `--force` only for an approved operation; `--force` also approves a write into Global + Default. See [safety guidance](https://jsn.jace.pro/docs/safety/).
 
 A customization write (a script, business rule, table or other application file) names where it lands with `--expect-scope` and `--expect-update-set`. When another scope or update set is selected, the write selects the named pair first, the way `jsn updatesets set` does, verifies it again and leaves it selected; it says so on stderr and in `context.mutation.diagnostics`, with the command that selects the previous set again. The switch comes before the command's own checks, so a preview or a write the command then refuses can leave the pair selected. A pair whose update set belongs to another application, is not in progress, or is Global + Default is refused before anything is switched, and a selection jsn cannot read is refused as before.
 

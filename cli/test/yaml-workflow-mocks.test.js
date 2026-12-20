@@ -1090,7 +1090,7 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   assert.equal(sources.exit, 0, sources.stdout + sources.stderr);
   assert.equal(sources.envelope.data.table, 'sys_update_set_source');
 
-  const created = await mock.run(['updatesets', 'create', '--name', RUN, '--description', `Acceptance promotion fixture ${RUN}`, '--scope', 'global']);
+  const created = await mock.run(['updatesets', 'create', '--name', RUN, '--description', `Acceptance promotion fixture ${RUN}`, '--scope', 'global'], { profile: 'confirming' });
   assert.equal(created.exit, 0, created.stdout + created.stderr);
   const setId = created.envelope.data.sys_id;
   assert.equal(created.envelope.data.name, RUN);
@@ -1109,8 +1109,21 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   // --notes-file refusals write nothing; a profile that confirms shows the file's lines, then the YAML step's --notes completes.
   const notesFile = path.join(mock.directory, 'notes.txt');
   fs.writeFileSync(notesFile, `Acceptance fixture ${RUN}\nSecond line from a file\n`);
-  const completeWith = (notes, options) => mock.run(['updatesets', 'complete', RUN, ...notes, '--expect-scope', 'global', '--expect-update-set', RUN, ...(options ? [] : ['--force'])], options);
+  const completeWith = (notes, options) => mock.run(['updatesets', 'complete', RUN, ...notes, '--expect-scope', 'global', '--expect-update-set', RUN, ...(options ? [] : ['--yes'])], options);
   const writesBefore = mock.writes().length;
+  // One refusal names everything the run still needs, and the command holds it all.
+  const bare = await mock.run(['updatesets', 'complete', RUN], { profile: 'confirming' });
+  assert.notEqual(bare.exit, 0);
+  for (const part of ['This command also needs --notes <what changed>.', 'add --yes once your user approves', `updatesets complete ${quoteShellArg(RUN)} `, `--expect-scope global --expect-update-set ${quoteShellArg(RUN)} --notes '<what changed>' --yes`]) assert.ok(bare.envelope.hint.includes(part), bare.envelope.hint);
+  const noNotes = await completeWith([], { profile: 'confirming' });
+  assert.match(noNotes.envelope.hint, /--notes '<what changed>' --yes\nExisting Description:\nAcceptance promotion fixture/);
+  process.env.JSN_MCP_PIN = JSON.stringify({ profile: 'confirming', instance: profile.instance_url, readOnly: false });
+  try {
+    const client = await completeWith([], { profile: 'confirming' });
+    assert.match(client.envelope.hint, /^Rerun with the notes\nExisting Description:/);
+  } finally { delete process.env.JSN_MCP_PIN; }
+  const forced = await completeWith(['--force'], { profile: 'confirming' });
+  assert.match(forced.envelope.hint, / --force.* --notes '<what changed>'$/);
   const both = await completeWith(['--notes', 'inline', '--notes-file', notesFile]);
   assert.notEqual(both.exit, 0);
   assert.match(both.stdout + both.stderr, /Give --notes or --notes-file, not both\. Nothing was completed\./);
@@ -1122,8 +1135,18 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   assert.match(unconfirmed.envelope.error, new RegExp(`New notes:\n- Acceptance fixture ${RUN}\n- Second line from a file`));
   for (const part of [`--notes-file ${quoteShellArg(notesFile)}`, '--expect-scope global', `--expect-update-set ${quoteShellArg(RUN)}`]) assert.ok(unconfirmed.envelope.hint.includes(part), unconfirmed.envelope.hint);
   assert.doesNotMatch(unconfirmed.envelope.hint, /Second line/);
+  assert.ok(unconfirmed.envelope.hint.endsWith(' --yes'), unconfirmed.envelope.hint);
   assert.equal(mock.writes().length, writesBefore, 'a refused complete writes nothing');
-  const completed = await completeWith(['--notes', `Acceptance fixture ${RUN}`]);
+  // The Description updatesets create copied from the name is nobody's words, so completing over it asks nothing.
+  const plain = `${RUN}-plain`, named = ['--expect-scope', 'global', '--expect-update-set', plain];
+  assert.equal((await mock.run(['updatesets', 'create', '--name', plain, '--scope', 'global'], { profile: 'confirming' })).exit, 0);
+  const unneeded = await mock.run(['updatesets', 'complete', plain], { profile: 'confirming' });
+  assert.notEqual(unneeded.exit, 0);
+  assert.doesNotMatch(unneeded.envelope.hint, /--yes/);
+  const unasked = await mock.run(['updatesets', 'complete', plain, '--notes', 'Plain work', ...named], { profile: 'confirming' });
+  assert.equal(unasked.exit, 0, unasked.stdout + unasked.stderr);
+  assert.equal(unasked.envelope.data.description, `${plain}\n\n- Plain work`);
+  const completed = await completeWith(['--notes', `Acceptance fixture ${RUN}`, '--yes'], { profile: 'confirming' });
   assert.equal(completed.exit, 0, completed.stdout + completed.stderr);
   assert.equal(completed.envelope.data.update_set, RUN);
   assert.equal(completed.envelope.data.sys_id, setId);

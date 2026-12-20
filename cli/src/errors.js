@@ -358,7 +358,7 @@ export function errExtractionNotFound(path) {
  * one action is not consent to disarm the guard for every future action.
  *
  * @param {string} question — e.g. `Delete incident INC0010001?`
- * @param {string} [rerunCmd] — complete re-run command WITHOUT --force,
+ * @param {string} [rerunCmd] — complete re-run command WITHOUT --yes,
  *   already shell-quoted. Empty when the caller cannot reconstruct it.
  * @param {{destructive?: boolean}} [options] — `destructive: false` for a
  *   mutation that writes instance state without removing records, so the
@@ -368,13 +368,13 @@ export function errConfirmationRequired(question, rerunCmd = '', { destructive =
   const cmd = String(rerunCmd || '').trim();
   const lead = destructive ? 'This is a destructive action.' : 'This changes instance state.';
   const hint = cmd
-    ? `${lead} Ask your user to approve this exact command, then re-run:\n  ${cmd} --force`
-    : `${lead} Ask your user to approve it, then re-run the same command with --force.`;
+    ? `${lead} Ask your user to approve this exact command, then re-run:\n  ${cmd} --yes`
+    : `${lead} Ask your user to approve it, then re-run the same command with --yes.`;
   return approvable(new AppError(
     CodeConfirmationRequired,
-    `${question} — confirmation required. Pass --force only after your user approves this operation.`,
+    `${question} — confirmation required. Pass --yes only after your user approves this operation.`,
     hint
-  ), '--force');
+  ), '--yes');
 }
 
 /**
@@ -462,7 +462,7 @@ export function renderAppError(err, { app = null, argv = null, identifier = '' }
   if (code === CodeConfirmationRequired) {
     // Structured error for AI agents / piped consumers: the JSON envelope
     // goes to stdout (where tooling reads) so the agent can surface the
-    // decision to its user or re-run with --force.
+    // decision to its user or re-run with --yes.
     if (resolveJsonMode(app, argv) && app) {
       return { stream: 'stdout', text: null, exitCode: 1, appErr: true };
     }

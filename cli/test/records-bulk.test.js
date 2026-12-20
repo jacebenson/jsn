@@ -198,7 +198,7 @@ test('bulk takes the payload options its own error names, one at a time', async 
   for (const args of [['--set', '{"state":"2"}'], ['--data-file', good], ['--data-stdin']]) {
     const preview = await bulk(...args);
     assert.deepEqual([preview.failures, preview.data.set, preview.data.dry_run, preview.writes], [[], { state: '2' }, true, []], args.join(' '));
-    const write = await bulk(...args, '--execute', '--force');
+    const write = await bulk(...args, '--execute', '--yes');
     assert.deepEqual([write.failures, write.data.updated, write.writes.length], [[], 2, 2], args.join(' '));
   }
   const one = 'Supply only one of --set, --data-file or --data-stdin. No records updated.';
@@ -209,7 +209,7 @@ test('bulk takes the payload options its own error names, one at a time', async 
     [['--set', '{"priority":"1"}', '--data-stdin'], one],
     [['--data-file', good, '--data-stdin'], one],
   ]) {
-    const refused = await bulk(...args, '--execute', '--force');
+    const refused = await bulk(...args, '--execute', '--yes');
     assert.deepEqual([refused.failures.length, refused.writes, refused.reads], [1, [], []], args.join(' '));
     if (failure === one) assert.equal(refused.failures[0], one); else assert.match(refused.failures[0], failure);
   }
@@ -224,11 +224,11 @@ test('bulk --dry-run wins over --execute: the plain preview, zero writes', async
   };
   const preview = await bulk();
   assert.equal(preview.ok.data.dry_run, true);
-  for (const args of [['--execute', '--force', '--dry-run'], ['--dry-run', '--execute', '--force'], ['--execute', '--dry-run']]) {
+  for (const args of [['--execute', '--yes', '--dry-run'], ['--dry-run', '--execute', '--yes'], ['--execute', '--dry-run']]) {
     const run = await bulk(...args);
     assert.deepEqual([run.failures, run.writes, run.reads, run.ok], [[], [], preview.reads, preview.ok], args.join(' '));
   }
-  for (const args of [['--execute', '--force'], ['--no-dry-run', '--force']]) {
+  for (const args of [['--execute', '--yes'], ['--no-dry-run', '--yes']]) {
     const run = await bulk(...args);
     assert.deepEqual([run.failures, run.writes.length, run.ok.data.updated], [[], 2, 2], args.join(' '));
   }

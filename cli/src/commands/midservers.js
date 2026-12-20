@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { input, password as passwordPrompt, select, confirm } from '../prompts.js';
-import { confirmDelete, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch, lookaheadLimit, cutList, parseFieldPairs } from '../helpers.js';
-import { AppError, CodeConfirmationRequired } from '../errors.js';
+import { confirmDelete, CONFIRM_FLAG, isConfirmed, buildRerunCommand, formatRecordForDisplay, getStringField, interactiveList, canPrompt, assertSafeExactMatch, lookaheadLimit, cutList, parseFieldPairs } from '../helpers.js';
+import { AppError, errConfirmationRequired } from '../errors.js';
 import { prepareRemoteMidServer, installRemoteMidServer, startRemoteMidServer, stopRemoteMidServer, logsRemoteMidServer, followRemoteMidServer, removeRemoteMidServer } from '../midserver-remote.js';
 import { prepareWindowsRemoteMidServer, installWindowsRemoteMidServer, startWindowsRemoteMidServer, stopWindowsRemoteMidServer, logsWindowsRemoteMidServer, removeWindowsRemoteMidServer } from '../midserver-windows-remote.js';
 import { prepareLinuxRemoteMidServer, installLinuxRemoteMidServer, startLinuxRemoteMidServer, stopLinuxRemoteMidServer, logsLinuxRemoteMidServer, removeLinuxRemoteMidServer } from '../midserver-linux-remote.js';
@@ -995,7 +995,7 @@ export function midserversCmd(wrap) {
         command: 'remove [identifier]',
         aliases: ['delete'],
         describe: 'Remove a MID Server record (interactive when no identifier is given)',
-        builder: (b) => b.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+        builder: (b) => b.option('yes', CONFIRM_FLAG)
           .option('directory', { type: 'string', describe: 'Local installation metadata directory override' })
           .option('ssh', { type: 'string', describe: 'Configured SSH alias for the remote MID target' }),
         handler: wrap(async (argv, app) => {
@@ -1055,13 +1055,14 @@ export function midserversCmd(wrap) {
       .command({
         command: 'validate <identifier>',
         describe: 'Explicitly trust a MID through the platform Validate action; never writes the validated flag directly',
-        builder: b => b.option('timeout', { type: 'number', default: 300000, describe: 'Validation verification timeout in milliseconds' }),
+        builder: b => b.option('timeout', { type: 'number', default: 300000, describe: 'Validation verification timeout in milliseconds' }).option('yes', CONFIRM_FLAG),
         handler: wrap(async (argv, app) => {
           const record = await resolveMidServer(app.sdk, argv.identifier, { partial: false });
           assertMidServerUp(record);
-          if (!argv.force) {
-            if (!canPrompt() || app.output.getFormat() !== FormatAuto) throw new AppError(CodeConfirmationRequired, 'MID trust validation requires approval.', 'After approval, rerun with --force.');
-            if (!await confirm({ message: `Trust MID '${getStringField(record, 'name')}' using the platform Validate action?`, default: false })) return;
+          if (!isConfirmed(argv)) {
+            const question = `Trust MID '${getStringField(record, 'name')}' using the platform Validate action?`;
+            if (!canPrompt() || app.output.getFormat() !== FormatAuto) throw errConfirmationRequired(question, buildRerunCommand(argv), { destructive: false });
+            if (!await confirm({ message: question, default: false })) return;
           }
           const cookies = await app.sdk._warmSession(), csrf = await app.sdk._getScriptsPageCSRF(cookies);
           await app.sdk.rawRequest(`${app.sdk.baseURL}/xmlhttp.do`, { method: 'POST', headers: { Cookie: cookies, 'X-UserToken': csrf }, body: new URLSearchParams({ sysparm_processor: 'MIDServerAjax', sysparm_name: 'validateMID', sysparm_agent: unwrapSysId(record), sysparm_ck: csrf }).toString() });

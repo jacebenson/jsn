@@ -6,7 +6,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { globalConfigDir } from '../config.js';
-import { resolveFieldsParam, lookaheadLimit, cutList } from '../helpers.js';
+import { CONFIRM_FLAG, resolveFieldsParam, lookaheadLimit, cutList } from '../helpers.js';
 import { validateReadQuery } from '../query-validate.js';
 
 function snippetsPath() {
@@ -126,7 +126,7 @@ export function snippetsCmd(wrap) {
         .command({
           command: 'delete <name>',
           describe: 'Delete a saved snippet',
-          builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+          builder: (y) => y.option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             const { confirmDelete } = await import('../helpers.js');
             await confirmDelete(app, argv, `Delete snippet "${argv.name}"?`);
