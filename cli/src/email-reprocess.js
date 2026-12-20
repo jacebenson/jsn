@@ -48,6 +48,7 @@ export async function planEmailReprocess(sdk, identifier) {
   warnings.push('Reprocessing runs the inbound flows and actions again. It can create a second record, add the same reply again and send mail.');
   if (test) { unavailable.push(...test.unavailable); warnings.push(...test.warnings); notes.push(...test.notes.filter(note => !note.startsWith('No --'))); }
   if (!body) notes.push('The stored email has no plain text body, so conditions on the body could not be tested and it was searched for no watermark.');
+  notes.push('The email log here leaves out the flows and actions ServiceNow says it skipped.');
   notes.push('ServiceNow keeps one record for each email. Anything else a flow or a script made from it is not listed.');
   return {
     email: { sys_id: sysId, type, state: text(record.state), from: text(record.user), to: text(record.recipients), subject: text(record.subject), error: displayValue(record.error_string) || null, created: displayValue(record.sys_created_on) },

@@ -216,12 +216,13 @@ export function formatEmailReprocess(data, { instance } = {}) {
     ['classed as', produced.classed_as || '—'],
     ['record made or updated', !record ? 'none named on the email' : `${record.table} ${record.label || record.sys_id}${record.found === false ? ' (not found)' : record.found === null ? ` (unavailable: ${record.error})` : ''}`],
     ['earlier runs', produced.runs ? `${produced.runs.length} email.read event(s) still in the event log${produced.runs[0] ? `, last ${produced.runs[0].created} (${produced.runs[0].state})` : ''}` : 'unavailable'],
-    ['email log', produced.log ? produced.log.length ? 'newest first' : 'nothing recorded' : 'unavailable'],
+    ['email log', produced.log ? produced.log.length ? 'newest first, skips left out' : 'no line says a flow or action took it (skips are left out)' : 'unavailable'],
   ]), ...(produced.log || []).map(line => `  ${line.created}  ${line.message}`));
   lines.push(...section('This time'));
   if (!classification) lines.push('  could not be worked out');
   else {
     lines.push(...table([['classed as', classification.possible_types.join(', or ')], ['taken by', data.would_be_taken_by.map(handlerName).join(', then ') || (data.may_be_taken_by.length || !data.complete ? 'not certain' : 'nothing')]]));
+    lines.push(...classification.doubts.map(doubt => `  not certain: ${doubt}`));
     for (const handler of data.handlers.filter(item => item.result === 'may_run')) lines.push(`  may be taken by ${handlerName(handler)}: ${handler.reasons.join('; ')}`);
   }
   lines.push(...warningLines(data), ...unavailableLines(data), ...noteLines(data));

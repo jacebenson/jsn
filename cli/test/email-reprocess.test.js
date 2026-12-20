@@ -85,6 +85,11 @@ test('email reprocess shows what a second run would do, and queues it only with 
   assert.match(formatEmailReprocess(waiting.data), /--yes would be refused[\s\S]*already waiting/);
   assert.deepEqual([ran.length, events()], [1, 2]);
 
+  // The person reads this before --yes, so what is not certain shows here too.
+  Object.assign(mock.table('sys_email').find(row => row.sys_id === IGNORED), { body_text: 'Ref:MSG0000008_aLJc130zDhCV' });
+  const doubtful = formatEmailReprocess((await mock.run(['email', 'reprocess', IGNORED])).data);
+  assert.match(doubtful, /no line says a flow or action took it \(skips are left out\)[\s\S]*not certain: the watermark or its record was not found/);
+
   const ignored = await mock.run(['email', 'reprocess', IGNORED, '--yes']);
   assert.deepEqual([ignored.data.queued, mock.table('sys_email').find(row => row.sys_id === IGNORED).type], [true, 'received']);
 });
