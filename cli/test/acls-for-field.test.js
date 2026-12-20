@@ -12,7 +12,7 @@ const ITIL = id(900), MANAGER = id(901), GONE = id(902);
 const roleNames = { [ITIL]: 'itil', [MANAGER]: 'x_app.manager', [GONE]: '' };
 
 function acl(n, name, operation, rest = {}) {
-  return { sys_id: field(id(n)), name: field(name), 'operation.name': field(operation), type: field('record'), active: field('true'), decision_type: field('allow', 'Allow If'),
+  return { sys_id: field(id(n)), name: field(name), operation: field(operation), 'operation.name': field(operation), type: field('record'), active: field('true'), decision_type: field('allow', 'Allow If'),
     condition: field(''), applies_to: field(''), script: field(''), advanced: field('false'), security_attribute: field(''), admin_overrides: field('true'), sys_scope: field('global', 'Global'), ...rest };
 }
 const script = { script: field('answer = gs.hasRole("itil");'), advanced: field('true') };
@@ -36,9 +36,28 @@ const ACLS = [
 ];
 const LINKS = [[4, ITIL], [4, MANAGER], [5, ITIL], [6, ITIL], [7, GONE], [9, MANAGER], [13, '']];
 
-function fakeApp({ acls = ACLS, links = LINKS, dictionary, format = 'json' } = {}) {
+// What the Stats API answers: every rule counted, the ones the Table API hides included.
+function countGroups(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const values = ['name', 'operation', 'decision_type', 'active'].map(name => ({ field: name, value: row[name]?.value ?? '' })), key = JSON.stringify(values);
+    groups.set(key, { stats: { count: String(Number(groups.get(key)?.stats.count ?? 0) + 1) }, groupby_fields: values });
+  }
+  return { groups: [...groups.values()] };
+}
+
+function fakeApp({ acls = ACLS, links = LINKS, hidden = [], hiddenLinks = [], stats, roleStats, dictionary, format = 'json' } = {}) {
   const calls = [];
-  const app = makeApp({ format, sdk: { listStrict: async (table, params) => {
+  const app = makeApp({ format, sdk: { aggregate: async (table, options) => {
+    calls.push({ table: `stats ${table}`, query: options.query, limit: '1' });
+    if (table === 'sys_security_acl_role') {
+      if (roleStats instanceof Error) throw roleStats;
+      const ids = [...links, ...hiddenLinks].map(([n]) => id(n));
+      return roleStats ?? { groups: [...new Set(ids)].map(value => ({ stats: { count: String(ids.filter(other => other === value).length) }, groupby_fields: [{ field: 'sys_security_acl', value }] })) };
+    }
+    if (stats instanceof Error) throw stats;
+    return stats ?? countGroups([...acls, ...hidden]);
+  }, listStrict: async (table, params) => {
     const query = params.get('sysparm_query');
     calls.push({ table, query, limit: params.get('sysparm_limit'), fields: params.get('sysparm_fields') });
     if (table === 'sys_db_object') return [{ sys_id: field(id(500)), name: field(TABLES[0]), super_class: field(id(501)), 'super_class.sys_id': field(id(501)), 'super_class.name': field(TABLES[1]), 'super_class.super_class': field('') }];
@@ -53,10 +72,10 @@ function fakeApp({ acls = ACLS, links = LINKS, dictionary, format = 'json' } = {
   const run = async (column = 'x_app_request.notes') => { await findHandler(captureCommands(aclsCmd(wrapHandler)), 'for')({ app, _: ['acls', 'for'], column }); return app.lastOk; };
   return { app, calls, run };
 }
-const places = rules => rules.map(rule => [rule.step, rule.name, rule.decision_type]);
+const places = rules => rules.map(rule => [rule.use, rule.name, rule.decision_type]);
 
 // One registered test: the suite is at its 1,000-test ceiling.
-test('acls for <table>.<field> lists each operation\'s rules in order, says what stands in for a missing field rule, and refuses what it cannot trust', async () => {
+test('acls for <table>.<field> lists each operation\'s rules, marks the ones the platform uses, says what stands in for a missing field rule, and refuses what it cannot trust', async () => {
   // Every operation, wildcards and parents included, from bounded reads.
   {
     const { run, calls } = fakeApp();
@@ -64,19 +83,19 @@ test('acls for <table>.<field> lists each operation\'s rules in order, says what
     assert.deepEqual(data.tables, TABLES);
     assert.deepEqual(data.operations.map(op => op.operation), ['read', 'write', 'create', 'delete']);
     const [read, write, create, remove] = data.operations;
-    assert.deepEqual(places(read.table_rules), [[1, 'x_app_request', 'allow'], [2, 'x_app_base', 'allow'], [3, '*', 'allow']]);
+    assert.deepEqual(places(read.table_rules), [['any_is_enough', 'x_app_request', 'allow'], ['not_used', 'x_app_base', 'allow'], ['not_used', '*', 'allow']]);
     assert.deepEqual(places(write.field_rules), [
-      [1, 'x_app_base.*', 'deny'], [2, 'x_app_request.notes', 'allow'], [3, 'x_app_base.notes', 'allow'], [4, '*.notes', 'allow'],
-      [5, 'x_app_request.*', 'allow'], [6, '*.*', 'allow'], [null, '*.[string]', 'allow']]);
-    assert.deepEqual(write.field_rules.map(rule => rule.from), ['parent table, any field', 'this field', 'parent table field', 'any table, this field', 'this table, any field', 'any table, any field', 'data type']);
+      ['all_must_pass', 'x_app_base.*', 'deny'], ['any_is_enough', 'x_app_request.notes', 'allow'], ['unclear', '*.[string]', 'allow'],
+      ['not_used', 'x_app_base.notes', 'allow'], ['not_used', '*.notes', 'allow'], ['not_used', 'x_app_request.*', 'allow'], ['not_used', '*.*', 'allow']]);
+    assert.deepEqual(write.field_rules.map(rule => rule.from), ['parent table, any field', 'this field', 'data type', 'parent table field', 'any table, this field', 'this table, any field', 'any table, any field']);
     assert.deepEqual(read.table_rules[0].roles, [{ sys_id: ITIL, name: 'itil' }, { sys_id: MANAGER, name: 'x_app.manager' }]);
-    assert.deepEqual(write.field_rules[2].roles, [{ sys_id: GONE, name: null }], 'a role whose name does not come back is not given one');
+    assert.deepEqual(write.field_rules[3].roles, [{ sys_id: GONE, name: null }], 'a role whose name does not come back is not given one');
     const [deny] = write.field_rules;
     assert.equal(deny.has_condition, false, 'EQ alone is no condition');
     assert.equal(deny.applies_to, 'state=3');
-    assert.equal(write.field_rules[4].has_condition, true);
-    assert.equal(write.field_rules[5].has_script, true);
-    assert.deepEqual(places(remove.table_rules), [[1, '*', 'deny'], [2, '*', 'deny'], [3, 'x_app_request', 'allow'], [3, 'x_app_request', 'allow']], 'each Deny Unless rule is its own step; Allow If rules on one name share one');
+    assert.equal(write.field_rules[5].has_condition, true);
+    assert.equal(write.field_rules[6].has_script, true);
+    assert.deepEqual(places(remove.table_rules), [['all_must_pass', '*', 'deny'], ['all_must_pass', '*', 'deny'], ['any_is_enough', 'x_app_request', 'allow'], ['any_is_enough', 'x_app_request', 'allow']], 'Deny Unless and Allow If each take their own nearest name');
     assert.deepEqual(remove.table_rules[2].roles, [{ sys_id: null, name: null }], 'a required role the reply leaves blank is not dropped');
     assert.deepEqual([write.own_field_rule, create.own_field_rule, remove.own_field_rule], [true, false, false]);
 
@@ -84,6 +103,8 @@ test('acls for <table>.<field> lists each operation\'s rules in order, says what
     assert.equal(read1.query, 'type=record^operation.nameINread,write,create,delete^nameINx_app_request.notes,x_app_base.notes,*.notes,x_app_request.*,x_app_base.*,*.*,*.[string],x_app_request,x_app_base,*^ORDERBYname');
     assert.equal(read1.limit, '501');
     assert.match(calls.find(call => call.table === 'sys_security_acl_role').query, /^sys_security_aclIN0{31}1,/);
+    assert.equal(`${calls.find(call => call.table === 'stats sys_security_acl').query}^ORDERBYname`, read1.query, 'the count is of the same rules');
+    assert.equal(data.hidden_count, 0);
     assert.ok(calls.every(call => Number(call.limit) > 0));
     assert.equal(isMutationCommand({ _: ['acls', 'for'] }), false);
   }
@@ -94,9 +115,9 @@ test('acls for <table>.<field> lists each operation\'s rules in order, says what
     const { data } = await run();
     const [read, write, create, remove] = data.operations;
     assert.equal(write.applies_instead, null);
-    assert.equal(create.field_note, 'No active create rule on x_app_request.notes itself (1 inactive). The first field rule in its place is *.*. As shipped, that rule gives create the same conditions as write.');
+    assert.equal(create.field_note, 'No active create rule on x_app_request.notes itself (1 inactive). The field rule used in its place is *.*. As shipped, that rule gives create the same conditions as write.');
     assert.deepEqual(create.applies_instead, { name: '*.*', from: 'any table, any field' });
-    assert.deepEqual(create.field_rules.map(rule => [rule.step, rule.name, rule.active]), [[1, '*.*', true], [null, 'x_app_request.notes', false]]);
+    assert.deepEqual(create.field_rules.map(rule => [rule.use, rule.name, rule.active]), [['any_is_enough', '*.*', true], ['inactive', 'x_app_request.notes', false]]);
     assert.equal(read.field_note, 'No active read rule on x_app_request.notes itself, and no other field rule matches it: only the table rules apply.');
     assert.equal(remove.applies_instead, null);
     // A Deny Unless rule gates access without granting it, so it never stands in for the missing rule.
@@ -108,20 +129,69 @@ test('acls for <table>.<field> lists each operation\'s rules in order, says what
     assert.deepEqual(await writeNote(acl(1, '*.[string]', 'write'), acl(2, 'x_app_base.*', 'write', deny)), [false, undefined,
       'No active write rule on x_app_request.notes itself. The only other field rules that match are Deny Unless or data type rules: x_app_base.*, *.[string].']);
     assert.deepEqual(await writeNote(acl(1, 'x_app_request.notes', 'write', deny), acl(2, '*.*', 'write')), [true, '*.*',
-      'The active write rule on x_app_request.notes itself is Deny Unless, which restricts access and does not grant it. The first Allow If field rule is *.*.']);
+      'The active write rule on x_app_request.notes itself is Deny Unless, which restricts access and does not grant it. The Allow If field rule used is *.*.']);
     assert.deepEqual(await writeNote(acl(1, 'x_app_request.notes', 'write', deny)), [true, undefined,
       'The active write rule on x_app_request.notes itself is Deny Unless, which restricts access and does not grant it, and no other field rule matches it: only it and the table rules apply.']);
     const human = data._formatted;
     assert.match(human, /^ACLs for x_app_request\.notes \(string, defined on x_app_base\)/);
     assert.match(human, /\ncreate\n {2}No active create rule on x_app_request\.notes itself \(1 inactive\)\./);
-    assert.match(human, /2\. x_app_request\.notes \(this field\): Allow If, empty \(no role returned, .* which ServiceNow documents as denying access/);
+    assert.match(human, /any one is enough\n {6}x_app_request\.notes \(this field\): Allow If, empty \(no role returned, .* which ServiceNow documents as denying access/);
     assert.match(human, /x_app_request \(this table\): Allow If, roles \(a required role not returned\)/);
-    assert.match(human, /1\. x_app_base\.\* \(parent table, any field\): Deny Unless, roles x_app\.manager, applies to state=3/);
-    assert.match(human, /3\. x_app_base\.notes \(parent table field\): Allow If, roles 0{29}386 \(no name returned\)/);
-    assert.match(human, /-\. x_app_request\.notes \(this field\): inactive, Allow If/);
+    assert.match(human, /every one must pass\n {6}x_app_base\.\* \(parent table, any field\): Deny Unless, roles x_app\.manager, applies to state=3/);
+    assert.match(human, /not used, .*\n {6}x_app_base\.notes \(parent table field\): Allow If, roles 0{29}386 \(no name returned\)/);
+    assert.match(human, / {4}inactive\n {6}x_app_request\.notes \(this field\): Allow If/);
     assert.match(human, /rules, not a verdict/);
-    assert.match(data.interpretation, /Data type rules have no step/);
+    assert.match(data.interpretation, /nearest name.*does not go on to a further name/);
     assert.match(human, /jsn access-analyzer check --user <user> --table x_app_request --record <sys_id>/);
+  }
+
+  // Which rules are used: the nearest name of each decision type, and unclear where a nearer rule may not cover every record.
+  {
+    const deny = { decision_type: field('deny', 'Deny Unless') }, some = { applies_to: field('state=3') };
+    const readRules = async (acls, options) => places((await fakeApp({ acls, links: [], ...options }).run()).data.operations[0].table_rules);
+    assert.deepEqual(await readRules([acl(1, 'x_app_request', 'read', deny), acl(2, 'x_app_base', 'read', deny), acl(3, 'x_app_base', 'read'), acl(4, '*', 'read')]),
+      [['all_must_pass', 'x_app_request', 'deny'], ['any_is_enough', 'x_app_base', 'allow'], ['not_used', 'x_app_base', 'deny'], ['not_used', '*', 'allow']]);
+    assert.deepEqual(await readRules([acl(1, 'x_app_request', 'read', some), acl(2, 'x_app_base', 'read'), acl(3, '*', 'read')]),
+      [['any_is_enough', 'x_app_request', 'allow'], ['unclear', 'x_app_base', 'allow'], ['not_used', '*', 'allow']]);
+    assert.deepEqual(await readRules([acl(1, 'x_app_request', 'read', some), acl(2, 'x_app_request', 'read'), acl(3, '*', 'read')]),
+      [['any_is_enough', 'x_app_request', 'allow'], ['any_is_enough', 'x_app_request', 'allow'], ['not_used', '*', 'allow']]);
+    const { active: _active, ...noState } = acl(1, 'x_app_request', 'read');
+    assert.deepEqual(await readRules([noState, acl(2, '*', 'read')], { stats: new Error('no stats') }), [['unclear', 'x_app_request', 'allow'], ['unclear', '*', 'allow']]);
+    const typed = (await fakeApp({ links: [], acls: [acl(1, '*.[string]', 'write', deny), acl(2, 'x_app_request.notes', 'write', deny)] }).run()).data.operations[1].field_rules;
+    assert.deepEqual(typed.map(rule => rule.use), ['all_must_pass', 'all_must_pass'], 'a data type Deny Unless rule applies beside the nearest name');
+  }
+
+  // A rule the Table API leaves out is counted and placed, and a count that fails or falls short says so.
+  {
+    const secret = [acl(40, 'x_app_request', 'read'), acl(41, 'x_app_request.notes', 'create')];
+    const { run } = fakeApp({ hidden: secret, format: 'styled' });
+    const { data, opts } = await run();
+    const [read, , create] = data.operations;
+    assert.deepEqual([data.count, data.hidden_count], [ACLS.length, 2]);
+    assert.deepEqual(read.table_rules.filter(rule => rule.hidden), [{ use: 'any_is_enough', name: 'x_app_request', from: 'this table', sys_id: null, hidden: 1, active: true, decision_type: 'allow' }]);
+    assert.equal(create.own_field_rule, true, 'a hidden rule on the field is still its own rule');
+    assert.deepEqual(places(create.field_rules), [['any_is_enough', 'x_app_request.notes', 'allow'], ['unclear', '*.*', 'allow'], ['inactive', 'x_app_request.notes', 'allow']]);
+    assert.match(data._formatted, /x_app_request \(this table\): Allow If, 1 rule\(s\) this account cannot read\n/);
+    assert.match(data._formatted, /This account cannot read 2 of these rules/);
+    assert.match(opts.summary, /16 ACL\(s\) apply to x_app_request\.notes, and 2 more this account cannot read/);
+    for (const stats of [new Error('Access forbidden (HTTP 403)'), { stats: { count: '0' } }, countGroups(ACLS.slice(1)), { groups: [{ stats: {}, groupby_fields: [] }] }]) {
+      const unchecked = (await fakeApp({ stats, format: 'styled' }).run()).data;
+      assert.equal(unchecked.hidden_count, null);
+      assert.equal(unchecked.count, ACLS.length);
+      assert.match(unchecked._formatted, /Could not check whether rules or required roles are hidden from this account: /);
+    }
+  }
+
+  // A required role the Table API leaves out is counted on its rule, so the rule is not called empty.
+  {
+    const { data } = await fakeApp({ hiddenLinks: [[3, ITIL], [4, GONE]], format: 'styled' }).run();
+    assert.deepEqual(data.operations[0].table_rules.map(rule => [rule.name, rule.roles.length, rule.hidden_roles]), [['x_app_request', 2, 1], ['x_app_base', 0, 1], ['*', 0, 0]]);
+    assert.match(data._formatted, /x_app_base \(parent table\): Allow If, 1 required role\(s\) this account cannot read \[/);
+    for (const roleStats of [new Error('Access forbidden (HTTP 403)'), {}, { groups: [{ stats: { count: '9' }, groupby_fields: [{ value: id(99) }] }] }]) {
+      const unchecked = (await fakeApp({ roleStats, format: 'styled' }).run()).data;
+      assert.deepEqual([unchecked.hidden_count, unchecked.operations[0].table_rules[0].hidden_roles], [0, null]);
+      assert.match(unchecked._formatted, /Could not check whether rules or required roles are hidden from this account: /);
+    }
   }
 
   // A bad column is refused before any request; an unknown field, unreadable rules or a reply it cannot trust after one.
@@ -143,6 +213,6 @@ test('acls for <table>.<field> lists each operation\'s rules in order, says what
     // A column the reply leaves out is unknown, not false.
     const { data } = await fakeApp({ acls: ACLS.map(({ script: _script, decision_type: _type, ...row }) => row) }).run();
     const [rule] = data.operations[0].table_rules;
-    assert.deepEqual([rule.has_script, rule.decision_type, rule.not_returned], [null, null, ['decision_type', 'script']]);
+    assert.deepEqual([rule.has_script, rule.decision_type, rule.use, rule.not_returned], [null, null, 'unclear', ['decision_type', 'script']]);
   }
 });

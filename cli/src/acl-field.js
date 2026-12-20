@@ -1,6 +1,7 @@
-// acls for <table>.<field>: every record ACL that applies to one field, for read, write, create and delete, in the
-// order ServiceNow documents (Explore ACLs, "ACL types"): table rules first, then field rules, each from the most
-// specific name to the wildcards, with Deny Unless rules ahead of Allow If ones. It lists configuration and never
+// acls for <table>.<field>: every record ACL that applies to one field, for read, write, create and delete, and which of
+// them the platform uses. A user must pass the table rules and the field rules. Within each, Deny Unless and Allow If are
+// looked up separately, each on the nearest name that has rules; a further name is not tried when the nearer one fails
+// (seen in Access Analyzer results and a real read on a live instance, 20 Dec 2026). It lists configuration and never
 // evaluates a role, condition or script; access-analyzer gives a verdict for one user.
 import { boundedReads } from './bounded-reads.js';
 import { AppError, CodeAPI, errNotFoundHint, errUsageHint } from './errors.js';
@@ -22,7 +23,7 @@ function parseColumn(column) {
   return { table: assertTableName(table), field: assertFieldName(field) };
 }
 
-// Names in documented order. The docs give data type rules (*.[string]) no place in that order, so they have none here.
+// Nearest name first, as ServiceNow documents (Explore ACLs, "ACL types"). Data type rules (*.[string]) stand apart.
 function matchingNames([table, ...parents], field, type) {
   return {
     field_rules: [
@@ -43,10 +44,12 @@ async function readColumn(sdk, tables, field, column) {
   return { field: raw(row.element), defined_on: raw(row.name), type: raw(row.internal_type) || null };
 }
 
+const ruleQuery = names => `type=record^operation.nameIN${OPERATIONS.join(',')}^nameIN${names.join(',')}`;
+
 async function readRules(sdk, names) {
   const rows = await sdk.listStrict('sys_security_acl', new URLSearchParams({
-    sysparm_query: `type=record^operation.nameIN${OPERATIONS.join(',')}^nameIN${names.join(',')}^ORDERBYname`,
-    sysparm_fields: ['sys_id', 'name', 'operation.name', 'sys_scope', 'controlled_by_refs', ...COLUMNS].join(','), sysparm_limit: String(RULE_LIMIT + 1), sysparm_display_value: 'all' }));
+    sysparm_query: `${ruleQuery(names)}^ORDERBYname`,
+    sysparm_fields: ['sys_id', 'name', 'operation', 'operation.name', 'sys_scope', 'controlled_by_refs', ...COLUMNS].join(','), sysparm_limit: String(RULE_LIMIT + 1), sysparm_display_value: 'all' }));
   if (rows.length > RULE_LIMIT) throw new AppError(CodeAPI, `More than ${RULE_LIMIT} ACLs match this field, so the list would be incomplete. Narrow it with jsn acls list --query.`);
   // The base system ships * rules for every operation, so nothing at all means the rows are hidden.
   if (!rows.length) throw new AppError(CodeAPI, 'No ACL was returned, not even the any-table rules (*) every instance ships, so this account cannot read sys_security_acl. Use a profile with the admin role.');
@@ -56,9 +59,38 @@ async function readRules(sdk, names) {
   return rows;
 }
 
+// The Table API drops rows its own ACLs hide, some even from admin, and says nothing. The Stats API still counts them,
+// so each name, operation, decision type and state with more rules counted than returned becomes one entry.
+async function readHidden(sdk, names, rows) {
+  const query = ruleQuery(names), fields = ['name', 'operation', 'decision_type', 'active'];
+  const isTrue = value => ['true', '1'].includes(raw(value).toLowerCase());
+  const groups = (await sdk.aggregate('sys_security_acl', { query, groupBy: fields }))?.groups;
+  const counted = (Array.isArray(groups) ? groups : []).map(group => {
+    const value = Object.fromEntries((group?.groupby_fields || []).map(entry => [entry.field, raw(entry.value)]));
+    return { ...value, active: isTrue(value.active), count: Number(group?.stats?.count) };
+  });
+  if (counted.some(group => !Number.isInteger(group.count) || !group.name || !group.operation) || counted.reduce((sum, group) => sum + group.count, 0) < rows.length) throw malformed('sys_security_acl', 'the count does not cover the rows returned');
+  const on = group => rows.filter(row => same(raw(row.name), group.name) && raw(row.operation) === group.operation);
+  return counted.map(group => {
+    const total = counted.filter(other => same(other.name, group.name) && other.operation === group.operation).reduce((sum, other) => sum + other.count, 0);
+    const missing = total - on(group).length, here = group.count - on(group).filter(row => raw(row.decision_type) === group.decision_type && isTrue(row.active) === group.active).length;
+    return { name: group.name, operation: group.operation, decision_type: group.decision_type || 'allow', active: group.active, hidden: Math.min(missing, here) };
+  }).filter(group => group.hidden > 0);
+}
+
+const inChunks = ids => Array.from({ length: Math.ceil(ids.length / ROLE_CHUNK) }, (_, i) => ids.slice(i * ROLE_CHUNK, (i + 1) * ROLE_CHUNK));
+
+// Required roles go missing the same way, and a rule without them reads as easier to pass than it is.
+async function readHiddenRoles(sdk, roles) {
+  const counts = new Map([...roles.keys()].map(id => [id, 0]));
+  const pages = await boundedReads(inChunks([...roles.keys()]), chunk => sdk.aggregate('sys_security_acl_role', { query: `sys_security_aclIN${chunk.join(',')}`, groupBy: ['sys_security_acl'] }));
+  for (const group of pages.flatMap(page => page?.groups || [])) counts.set(raw(group?.groupby_fields?.[0]?.value), Number(group?.stats?.count));
+  if (counts.size !== roles.size || [...roles].some(([id, list]) => !(counts.get(id) >= list.length))) throw malformed('sys_security_acl_role', 'the count does not cover the rows returned');
+  return new Map([...roles].map(([id, list]) => [id, counts.get(id) - list.length]));
+}
+
 async function readRoles(sdk, ids) {
-  const chunks = [];
-  for (let i = 0; i < ids.length; i += ROLE_CHUNK) chunks.push(ids.slice(i, i + ROLE_CHUNK));
+  const chunks = inChunks(ids);
   const roles = new Map(ids.map(id => [id, []]));
   const pages = await boundedReads(chunks, chunk => sdk.listStrict('sys_security_acl_role', new URLSearchParams({ sysparm_query: `sys_security_aclIN${chunk.join(',')}`,
     sysparm_fields: 'sys_id,sys_security_acl,sys_user_role', sysparm_limit: String(ROLE_LIMIT + 1), sysparm_display_value: 'all' })));
@@ -73,15 +105,15 @@ async function readRoles(sdk, ids) {
   return roles;
 }
 
-function describeRule(row, [name, from], roles) {
+function describeRule(row, [name, from], roles, hidden_roles) {
   // A column the account may not read, or its release lacks, is left out of the reply; that is unknown, not false.
   const not_returned = COLUMNS.filter(column => row[column] === undefined);
   const read = (column, use) => not_returned.includes(column) ? null : use(raw(row[column]));
   const query = column => read(column, value => analyzeCondition(value).empty ? '' : value);
   const condition = query('condition');
   const rule = {
-    step: null, name, from, sys_id: raw(row.sys_id), active: read('active', value => value === 'true'),
-    decision_type: read('decision_type', value => value || 'allow'), roles,
+    use: null, name, from, sys_id: raw(row.sys_id), active: read('active', value => value === 'true'),
+    decision_type: read('decision_type', value => value || 'allow'), roles, hidden_roles,
     has_condition: condition === null ? null : Boolean(condition), condition, applies_to: query('applies_to'),
     has_script: read('script', value => Boolean(value.trim())), advanced: read('advanced', value => value === 'true'),
     security_attribute: read('security_attribute', value => value ? shown(row.security_attribute) : ''), controlled_by_refs: shown(row.controlled_by_refs),
@@ -90,39 +122,44 @@ function describeRule(row, [name, from], roles) {
   return not_returned.length ? { ...rule, not_returned } : rule;
 }
 
-// Allow If rules on one name share a step, as ServiceNow documents them as alternatives. Each Deny Unless rule has to
-// pass, so each has its own.
-function inOrder(rules) {
-  const place = rule => rule.active === false ? 3 : rule.from === 'data type' ? 2 : rule.decision_type === 'deny' ? 0 : 1;
-  const sorted = rules.map((rule, index) => ({ rule, index })).sort((a, b) => place(a.rule) - place(b.rule) || a.index - b.index).map(entry => entry.rule);
-  let step = 0, last;
-  for (const rule of sorted) {
-    if (place(rule) > 1) continue;
-    if (rule.name !== last) step += 1;
-    last = rule.decision_type === 'deny' ? undefined : rule.name;
-    rule.step = step;
+const USES = ['all_must_pass', 'any_is_enough', 'unclear', 'not_used', 'inactive'];
+// A further name is ruled out only by a nearer rule known to be active and to cover every record. One with an Applies To,
+// or one this account cannot read in full, may leave records to the next name, so that name is unclear.
+function markUse(rules) {
+  for (const deny of [true, false]) {
+    let nearest = null, covered = false, inUse = true;
+    for (const rule of rules.filter(entry => entry.active !== false && (entry.decision_type === 'deny') === deny)) {
+      if (rule.decision_type === null) { rule.use = 'unclear'; continue; }
+      if (rule.from === 'data type') { rule.use = deny ? 'all_must_pass' : 'unclear'; continue; }
+      if (nearest !== null && rule.name !== nearest.name) { inUse = false; if (nearest.covers) covered = true; nearest = null; }
+      nearest = { name: rule.name, covers: Boolean(nearest?.covers) || (rule.active === true && rule.applies_to === '') };
+      rule.use = covered ? 'not_used' : !inUse || rule.active === null ? 'unclear' : deny ? 'all_must_pass' : 'any_is_enough';
+    }
   }
-  return sorted;
+  for (const rule of rules) if (rule.active === false) rule.use = 'inactive';
+  return USES.flatMap(use => rules.filter(rule => rule.use === use));
 }
 
-// What stands in for a missing field rule is the first one that can grant access and has a documented place. A Deny
-// Unless rule only gates access, so a field whose own rule is one still takes its access from a rule further down.
+// What stands in for a missing field rule is the nearest Allow If one. Deny Unless is looked up separately and only
+// restricts access, so a field whose own rule is one still takes its access from a rule on a further name.
 function fieldNote(operation, column, rules) {
   const own = rules.filter(rule => rule.from === 'this field'), activeOwn = own.filter(rule => rule.active !== false);
   if (activeOwn.some(rule => rule.decision_type !== 'deny')) return { own_field_rule: true, applies_instead: null };
   const others = rules.filter(rule => rule.active !== false && rule.from !== 'this field');
   const next = others.find(rule => rule.decision_type !== 'deny' && rule.from !== 'data type');
   const none = activeOwn.length ? `The active ${operation} rule on ${column} itself is Deny Unless, which restricts access and does not grant it`
-    : `No active ${operation} rule on ${column} itself${own.length ? ` (${own.length} inactive)` : ''}`;
+    : `No active ${operation} rule on ${column} itself${own.length ? ` (${own.reduce((sum, rule) => sum + (rule.hidden || 1), 0)} inactive)` : ''}`;
   const result = { own_field_rule: activeOwn.length > 0, applies_instead: next ? { name: next.name, from: next.from } : null };
-  if (next) return { ...result, field_note: `${none}. The first ${activeOwn.length ? 'Allow If field rule' : 'field rule in its place'} is ${next.name}.${operation === 'create' && next.name === '*.*' ? ' As shipped, that rule gives create the same conditions as write.' : ''}` };
+  if (next) return { ...result, field_note: `${none}. The ${activeOwn.length ? 'Allow If field rule used' : 'field rule used in its place'} is ${next.name}.${operation === 'create' && next.name === '*.*' ? ' As shipped, that rule gives create the same conditions as write.' : ''}` };
   if (!others.length) return { ...result, field_note: `${none}, and no other field rule matches it: only ${activeOwn.length ? 'it and ' : ''}the table rules apply.` };
   return { ...result, field_note: `${none}. The only other field rules that match are Deny Unless or data type rules: ${[...new Set(others.map(rule => rule.name))].join(', ')}.` };
 }
 
-const interpretation = operations => ['These are the rules, not a verdict for a user, and only rules and roles this account can read are listed.',
-  'ServiceNow documents that a user must pass both the table rules and the field rules: every Deny Unless rule that applies to the record, then the Allow If rules in step order until one passes. Allow If rules with the same step are alternatives.',
-  ...(operations.some(op => op.field_rules.some(rule => rule.from === 'data type')) ? ['Data type rules have no step: ServiceNow does not document their place in the order.'] : [])].join(' ');
+const INTERPRETATION = ['These are the rules, not a verdict for a user.',
+  'A user must pass both the table rules and the field rules.',
+  'For each, the platform uses the nearest name that has active Deny Unless rules, where every one must pass, and separately the nearest name that has active Allow If rules, where any one is enough.',
+  'When those fail it does not go on to a further name, so rules marked not used change nothing while the nearer ones are there.',
+  'A rule with Applies To covers only the records that match it.'].join(' ');
 
 export async function aclsForField(sdk, input) {
   const asked = parseColumn(input);
@@ -130,34 +167,47 @@ export async function aclsForField(sdk, input) {
   const { field, defined_on, type } = await readColumn(sdk, tables, asked.field, `${asked.table}.${asked.field}`);
   const [table] = tables, column = `${table}.${field}`;
   const names = matchingNames(tables, field, type);
-  const rows = await readRules(sdk, [...names.field_rules, ...names.table_rules].map(([name]) => name));
+  const every = [...names.field_rules, ...names.table_rules].map(([name]) => name);
+  const rows = await readRules(sdk, every);
   const roles = await readRoles(sdk, rows.map(row => raw(row.sys_id)));
+  // The counts are a check on the list, so the list stands without them, and the output says the check failed.
+  const [hidden, hiddenRoles] = await Promise.all([readHidden(sdk, every, rows).catch(error => error), readHiddenRoles(sdk, roles).catch(error => error)]);
+  const failed = [hidden, hiddenRoles].find(result => result instanceof Error);
+  const hiddenRows = hidden instanceof Error ? [] : hidden;
+  const operationId = new Map(rows.map(row => [raw(row['operation.name']), raw(row.operation)]));
   const operations = OPERATIONS.map(operation => {
-    const pick = list => inOrder(list.flatMap(entry => rows.filter(row => same(raw(row.name), entry[0]) && raw(row['operation.name']) === operation)
-      .map(row => describeRule(row, entry, roles.get(raw(row.sys_id))))));
+    const pick = list => markUse(list.flatMap(([name, from]) => [
+      ...rows.filter(row => same(raw(row.name), name) && raw(row['operation.name']) === operation).map(row => describeRule(row, [name, from], roles.get(raw(row.sys_id)), hiddenRoles instanceof Error ? null : hiddenRoles.get(raw(row.sys_id)))),
+      ...hiddenRows.filter(group => same(group.name, name) && group.operation === (operationId.get(operation) ?? operation)).map(({ decision_type, active, hidden: count }) => ({ use: null, name, from, sys_id: null, hidden: count, active, decision_type })),
+    ]));
     const table_rules = pick(names.table_rules), field_rules = pick(names.field_rules);
     return { operation, ...fieldNote(operation, column, field_rules), table_rules, field_rules };
   });
-  return { table, field, defined_on, type, tables, count: rows.length, operations, interpretation: interpretation(operations),
+  return { table, field, defined_on, type, tables, count: rows.length, hidden_count: hidden instanceof Error ? null : hiddenRows.reduce((sum, group) => sum + group.hidden, 0),
+    ...(failed ? { hidden_check_error: failed.message } : {}), operations, interpretation: INTERPRETATION,
     verdict_commands: { record: `jsn access-analyzer check --user <user> --table ${table} --record <sys_id>`, field: `jsn access-analyzer run --user <user> --table ${table} --record <sys_id> --field ${field}` } };
 }
 
 function ruleLine(rule) {
   const parts = [];
-  if (rule.active === false) parts.push('inactive');
   if (rule.active === null) parts.push('active state not returned');
   parts.push({ allow: 'Allow If', deny: 'Deny Unless' }[rule.decision_type] ?? (rule.decision_type || 'decision type not returned'));
+  if (rule.hidden) return `      ${rule.name} (${rule.from}): ${parts.join(', ')}, ${rule.hidden} rule(s) this account cannot read`;
   if (rule.roles.length) parts.push(`roles ${rule.roles.map(role => role.name || (role.sys_id ? `${role.sys_id} (no name returned)` : '(a required role not returned)')).join(', ')}`);
+  if (rule.hidden_roles) parts.push(`${rule.hidden_roles} required role(s) this account cannot read`);
   if (rule.security_attribute) parts.push(`security attribute ${rule.security_attribute}`);
   if (rule.condition) parts.push(`condition ${rule.condition}`);
   if (rule.has_script) parts.push(`script${rule.advanced === false ? ' (Advanced is off)' : ''}`);
   const unread = (rule.not_returned || []).filter(name => !['active', 'decision_type', 'advanced', 'admin_overrides'].includes(name));
   if (rule.controlled_by_refs) parts.push(`controlled by references ${rule.controlled_by_refs}`);
   if (unread.length) parts.push(`not returned: ${unread.join(', ')}`);
-  else if (!rule.roles.length && !rule.security_attribute && !rule.condition && !rule.has_script && !rule.controlled_by_refs) parts.push('empty (no role returned, and no security attribute, condition or script), which ServiceNow documents as denying access');
+  else if (!rule.roles.length && !rule.hidden_roles && !rule.security_attribute && !rule.condition && !rule.has_script && !rule.controlled_by_refs) parts.push('empty (no role returned, and no security attribute, condition or script), which ServiceNow documents as denying access');
   if (rule.applies_to) parts.push(`applies to ${rule.applies_to}`);
-  return `    ${rule.step ?? '-'}. ${rule.name} (${rule.from}): ${parts.join(', ')} [${rule.sys_id}]`;
+  return `      ${rule.name} (${rule.from}): ${parts.join(', ')} [${rule.sys_id}]`;
 }
+
+const USE_LABELS = { all_must_pass: 'every one must pass', any_is_enough: 'any one is enough', unclear: 'may be used, as a nearer name may not cover every record, a column was not returned, or the rule is a data type Allow If',
+  not_used: 'not used, as a nearer name has rules of the same type', inactive: 'inactive' };
 
 export function formatAclsForField(data) {
   const column = `${data.table}.${data.field}`;
@@ -166,9 +216,16 @@ export function formatAclsForField(data) {
     lines.push('', op.operation);
     if (op.field_note) lines.push(`  ${op.field_note}`);
     for (const [label, rules] of [['Table rules', op.table_rules], ['Field rules', op.field_rules]]) {
-      lines.push(`  ${label}:${rules.length ? '' : ' none returned'}`, ...rules.map(ruleLine));
+      lines.push(`  ${label}:${rules.length ? '' : ' none returned'}`);
+      for (const use of USES) {
+        const marked = rules.filter(rule => rule.use === use);
+        if (marked.length) lines.push(`    ${USE_LABELS[use]}`, ...marked.map(ruleLine));
+      }
     }
   }
-  lines.push('', data.interpretation, `Whether one user passes them on one record, for the operations access-analyzer takes: ${data.verdict_commands.record}`, `The same for this field: ${data.verdict_commands.field}`);
+  lines.push('');
+  if (data.hidden_count) lines.push(`This account cannot read ${data.hidden_count} of these rules, so their roles, conditions and scripts are not shown.`);
+  if (data.hidden_check_error) lines.push(`Could not check whether rules or required roles are hidden from this account: ${data.hidden_check_error}`);
+  lines.push(data.interpretation, `Whether one user passes them on one record, for the operations access-analyzer takes: ${data.verdict_commands.record}`, `The same for this field, on a profile that is not read-only: ${data.verdict_commands.field}`);
   return lines.join('\n');
 }

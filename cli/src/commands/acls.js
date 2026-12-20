@@ -37,19 +37,19 @@ const roleCommand = (wrap, action) => ({
 
 const forCommand = wrap => ({
   command: 'for <column>',
-  describe: 'Show every ACL that applies to a field: read, write, create and delete, in the documented order (read-only)',
+  describe: 'Show every ACL that applies to a field, for read, write, create and delete, and which ones the platform uses (read-only)',
   builder: y => y.strict()
     .positional('column', { type: 'string', describe: 'The field as <table>.<field>, such as incident.short_description' })
     .epilogue(['Lists the table and field rules on the table, those inherited from parent tables and the * wildcards, with each rule\'s roles, condition, script, decision type and active state.',
-      'It says when an operation has no rule on the field itself and which rule comes first instead. Other operations, such as report_on and query_range: jsn acls list.',
-      'The list is the rules, not a verdict: nothing is evaluated. Whether one user passes them on one record, for the operations access-analyzer takes: jsn access-analyzer check, or jsn access-analyzer run --field for the field.',
+      'It marks which rules the platform uses (the nearest name that has rules of that decision type), says when an operation has no rule on the field itself and what is used instead, and counts rules this account cannot read. Other operations, such as report_on and query_range: jsn acls list.',
+      'The list is the rules, not a verdict: nothing is evaluated. Whether one user passes them on one record, for the operations access-analyzer takes: jsn access-analyzer check, or, on a profile that is not read-only, jsn access-analyzer run --field for the field.',
       'Example: jsn acls for incident.short_description'].join('\n')),
   handler: wrap(async (argv, app) => {
     app.requireInstance();
     const data = await aclsForField(app.sdk, argv.column);
     Object.defineProperty(data, '_formatted', { value: formatAclsForField(data), enumerable: false });
     const missing = data.operations.filter(op => !op.own_field_rule).map(op => op.operation);
-    app.ok(data, { summary: `${data.count} ACL(s) apply to ${data.table}.${data.field}${missing.length ? `; no active rule of its own for ${missing.join(', ')}` : ''}` });
+    app.ok(data, { summary: `${data.count} ACL(s) apply to ${data.table}.${data.field}${data.hidden_count ? `, and ${data.hidden_count} more this account cannot read` : ''}${missing.length ? `; no active rule of its own for ${missing.join(', ')}` : ''}` });
   }),
 });
 
@@ -81,7 +81,7 @@ export const aclsCmd = wrap => {
   const command = buildProfileCommand('acls', wrap, {
     ...createHooks,
     listHelp: 'Every ACL that applies to one field, inherited and wildcard names included: jsn acls for incident.caller_id',
-    extraSubcommands: [{ name: 'for', description: 'Every ACL that applies to a field, per operation, in the documented order' },
+    extraSubcommands: [{ name: 'for', description: 'Every ACL that applies to a field, per operation, and which ones the platform uses' },
       { name: 'add-role', description: 'Add a role to an ACL, previewed first' },
       { name: 'remove-role', description: 'Remove a role from an ACL, previewed first' }],
   });

@@ -115,17 +115,26 @@ jsn acls for incident.short_description --json
 ```
 
 `acls for <table>.<field>` lists every record ACL that applies to one field, for
-read, write, create and delete, in the order ServiceNow documents: the table
-rules, then the field rules, each from the exact name through parent tables to
-the `*` wildcards, with Deny Unless rules first. Each rule shows where it comes
-from, its roles, security attribute, condition, script, Applies To, decision type
-and whether it is active; inactive rules come last with no step number. When an
-operation has no active rule on the field itself, it says so and names the rule
-that comes first instead, so a create rule that differs from the write rule is in
-plain sight. A Deny Unless rule restricts access and never counts as that rule. Data type rules (`*.[string]`) are listed without a step, since their
-place in the order is not documented. These are the rules, not a verdict for a
-user: for the operations it takes, `access-analyzer check` gives one for a record,
-and `access-analyzer run --field` for the field.
+read, write, create and delete: the table rules and the field rules, from the
+exact name through parent tables to the `*` wildcards and data type rules
+(`*.[string]`). Each shows where it comes from, its roles, security attribute,
+condition, script, Applies To, decision type and whether it is active.
+
+It marks which rules the platform uses. A user must pass the table rules and the
+field rules. Within each, the platform takes the nearest name that has Deny Unless
+rules, where every one must pass, and separately the nearest name that has Allow If
+rules, where any one is enough. When those fail it does not go on to a further
+name, so a rule on `incident.*` changes nothing while `incident.priority` has its
+own. When an operation has no active rule on the field itself, the output says so
+and names the rule used instead, so a create rule that differs from the write rule
+is in plain sight.
+
+Some ACLs and required roles are hidden from the Table API, even for an admin.
+The command compares the rows with the instance's own counts and says where any
+are missing.
+The list is the rules, not a verdict for a user: for the operations it takes,
+`access-analyzer check` gives one for a record, and `access-analyzer run --field`
+for the field on a profile that is not read-only.
 
 ```sh
 jsn acls create -f name=x_acme_case.cost -f operation=write --role x_acme.manager --role x_acme.finance
