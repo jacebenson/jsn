@@ -23,6 +23,9 @@ code-search completeness smoke, and full cleanup + context verification.
 The deterministic attachment asset is 78 bytes with sha256
 `57d90936e0f2d88f6a0aab3e526072ef4ad668e20e05d8c0c4b641fa585c6295`.
 
+The `attachments replace` step, the lookup by article number, the upload checks and
+the `attachments delete` cleanup were added after that run and have not run live.
+
 ## Blocked prerequisite: Knowledge API (`sn_km_api`)
 
 `jsn knowledge search` and `jsn knowledge show` were live-probed on

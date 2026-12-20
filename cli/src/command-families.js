@@ -257,12 +257,13 @@ const deferredFamilies = {
     definition: {
       command: "attachments [subcommand]",
       aliases: ["attachment"],
-      describe: "List, download and upload files attached to any record",
+      describe: "List, download, upload, replace and delete files attached to any record",
     },
     capabilities: {
       mutationContext: "operational",
-      mutationSubcommands: ["upload", "add"],
-      mcpUnavailableSubcommands: ["download", "upload"],
+      mutationSubcommands: ["upload", "add", "replace", "delete"],
+      operations: { replace: "delete" },
+      mcpUnavailableSubcommands: ["download", "download-all", "upload", "replace"],
     },
     module: "./commands/attachments.js", exportName: "attachmentsCmd",
   },

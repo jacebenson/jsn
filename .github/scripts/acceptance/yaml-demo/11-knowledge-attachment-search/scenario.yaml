@@ -87,8 +87,22 @@ steps:
         data.file_name: "jsn-${run.name}.txt"
         data.table: kb_knowledge
         data.recordsys_id: "${article_id}"
+        data.content_type: text/plain
+        data.size_bytes: 78
+        data.verified: sha256
+  - name: replace the attachment with the same file, found by article number
+    file: assets/attachment.txt
+    argv: [attachments, replace, "${file}", --table, kb_knowledge, --record, "${article_number}", --name, "jsn-${run.name}.txt", --force]
+    save:
+      attachment_id: data.sys_id
+    expect:
+      exit: 0
+      json:
+        data.replaced: "${attachment_id}"
+        data.recordsys_id: "${article_id}"
+        data.verified: sha256
   - name: list attachment metadata and verify byte count and platform-reported sha256
-    argv: [attachments, list, --sys-id, "${article_id}", --table, kb_knowledge]
+    argv: [attachments, list, --record, "${article_number}", --table, kb_knowledge]
     expect:
       exit: 0
       json:
@@ -152,14 +166,14 @@ cleanup:
       json:
         data.sys_id: "${context_set_id}"
         data.update_set: "${context_set_name}"
-  - name: delete owned sys_attachment row
-    argv: [records, delete, --table, sys_attachment, --sys-id, "${attachment_id}", --force]
+  - name: delete owned attachment
+    argv: [attachments, delete, "${attachment_id}", --force]
     expect:
       exit: 0
       json:
         data.sys_id: "${attachment_id}"
-        data.table: sys_attachment
-        data.message: Record deleted
+        data.table: kb_knowledge
+        data.recordsys_id: "${article_id}"
   - name: verify attachment list removal for article
     argv: [attachments, list, --sys-id, "${article_id}", --table, kb_knowledge]
     expect:
