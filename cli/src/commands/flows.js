@@ -250,7 +250,8 @@ export function flowsCmd(wrap) {
               + "or paused, and execution_age_seconds while it runs. Each is measured to the instance's clock, read\n"
               + 'from the same response and given as context.as_of (UTC) with context.clock instance, so no script\n'
               + "is needed to read the time. executions show <context> gives one run's age the same way, and\n"
-              + 'jsn platform time prints the clock itself.')
+              + 'jsn platform time prints the clock itself. In a single run, run_time is in milliseconds\n'
+              + 'and run_time_seconds is the same time in seconds.')
             .command({
               command: 'show <context>',
               describe: 'Show one execution: its age on the instance clock, its version, reporting level and the failed step from sys_flow_log',
