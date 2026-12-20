@@ -18,6 +18,9 @@
 // an update set stays a manual, deliberate step on the target instance
 // (import → preview → commit).
 //
+// `add` writes one record file with a generated sys_id into that project, and
+// keeps it only when the project still reads: also local-only.
+//
 // `remove` is the local half of shipping a deletion (issue #763): it writes a
 // committed tombstone (`records/<table>/<slug>.deleted.json`) and removes the
 // record file it replaces. It contacts no instance and deletes no row — the
@@ -53,6 +56,7 @@ import {
 import { appVersionLine, appVersionWarning, checkInstalledAppVersion } from '../app-version.js';
 import { planAppPackage, planSummary } from '../app-plan.js';
 import { initAppProject, DEFAULT_APP_VERSION } from '../app-init.js';
+import { addProjectRecord } from '../app-add.js';
 import { planFluentConversion } from '../app-convert.js';
 import {
   applyProjectPlan, planProjectFiles, pullApplication, readProjectGrouping,
@@ -60,7 +64,7 @@ import {
 import { readAppYamlGrouping } from '../app-project.js';
 import { updateSetFilename } from '../update-set-xml.js';
 import { errUsage, errUsageHint, AppError, CodeAPI } from '../errors.js';
-import { buildRerunCommand, canPrompt, confirmWrite, quoteShellArg } from '../helpers.js';
+import { FIELD_PAIR_HELP, buildRerunCommand, canPrompt, confirmWrite, parseFieldPairs, quoteShellArg } from '../helpers.js';
 import { FormatAuto } from '../output.js';
 
 const SUPPORTED_BACKENDS = ['update-set', 'package'];
@@ -493,6 +497,7 @@ export function appCmd(wrap) {
             ? `jsn app pull global --dir ${quoteShellArg(result.root)}`
             : `jsn app pull ${result.app.scope} --dir ${quoteShellArg(result.root)}`;
           const buildCommand = `jsn app build --dir ${quoteShellArg(result.root)}`;
+          const addCommand = `jsn app add <table> -f name=<value> --dir ${quoteShellArg(result.root)}`;
           app.ok({
             dir: result.root,
             app: result.app.name,
@@ -504,16 +509,18 @@ export function appCmd(wrap) {
             created: result.created,
             written_to_instance: false,
             app_js: result.text,
-            next_commands: [pullCommand, buildCommand],
+            next_commands: [pullCommand, addCommand, buildCommand],
           }, {
             summary: `Created app project for "${result.app.name}" (${result.app.scope}) in ${result.root}\n`
               + `  app.js, records/, code/\n`
               + formatRecordExamples(result.app.scope)
               + 'Nothing was written to any instance. Next:\n'
               + `  ${pullCommand}   # bring an existing application down\n`
+              + `  ${addCommand}   # write a new record file\n`
               + `  ${buildCommand}  # build what is here`,
             breadcrumbs: [
               { action: 'pull', cmd: pullCommand, description: 'Download an existing application into this project' },
+              { action: 'add', cmd: addCommand, description: 'Write one new record file into this project' },
               { action: 'build', cmd: buildCommand, description: 'Build the local project into a deployable artifact' },
             ],
           });
@@ -1089,6 +1096,54 @@ export function appCmd(wrap) {
               + `  ${next}`,
             breadcrumbs: [
               { action: 'build', cmd: next, description: 'Validate record fields against this cache with no instance' },
+            ],
+          });
+        }),
+      })
+      .command({
+        command: 'add <table>',
+        describe: 'Write one record file with a new sys_id into a local app project (never contacts an instance)',
+        builder: b => b
+          .positional('table', { type: 'string', describe: 'Table of the record, e.g. sys_script_include' })
+          .option('field', { alias: 'f', type: 'string', array: true, describe: FIELD_PAIR_HELP })
+          .option('script-file', { type: 'string', describe: 'JavaScript file in the project that holds the record\'s script field, e.g. code/x.js' })
+          .option('slug', { type: 'string', describe: 'File name without .json (default: from the record\'s name, as app pull names it)' })
+          .option('force', { type: 'boolean', describe: 'Replace the fields and script of a file that exists, keeping its sys_id' })
+          .option('dir', { type: 'string', default: '.', describe: 'Project directory containing app.js' })
+          .epilogue('Local only: writes records/<table>/<slug>.json and never contacts an instance.\n'
+            + 'The project is read back as jsn app build reads it; a record that would not build is not kept.\n'
+            + 'Field names are not checked against the table: use jsn app build --schema or --check-schema.\n'
+            + '-f sys_id=<32 hex> uses that id instead of a new one.\n'
+            + 'Example: jsn app add sys_user_role -f name=x_1234_my_app.user\n'
+            + 'Example: jsn app add sys_script -f name="Set priority" -f collection=incident -f when=before '
+            + '-f action_insert=true -f active=true --script-file code/set-priority.js'),
+        handler: wrap(async (argv, app) => {
+          const result = addProjectRecord(argv.dir, {
+            table: String(argv.table ?? '').trim(),
+            fields: parseFieldPairs(argv),
+            scriptFile: argv['script-file'],
+            slug: argv.slug,
+            force: argv.force === true,
+          });
+          const buildCommand = `jsn app build --dir ${quoteShellArg(result.root)}`;
+          const script = result.record.code?.script;
+          app.ok({
+            dir: result.root,
+            file: result.file,
+            table: result.record.table,
+            slug: result.slug,
+            sys_id: result.record.sys_id,
+            ...(script ? { script_file: script } : {}),
+            replaced: result.replaced,
+            record: result.record,
+            written_to_instance: false,
+          }, {
+            summary: `${result.replaced ? 'Replaced' : 'Added'} ${result.file}\n`
+              + `  sys_id  ${result.record.sys_id}\n`
+              + (script ? `  script  ${script}\n` : '')
+              + 'Nothing was sent to any instance.',
+            breadcrumbs: [
+              { action: 'build', cmd: buildCommand, description: 'Build the local project into a deployable artifact' },
             ],
           });
         }),
