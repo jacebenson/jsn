@@ -216,8 +216,8 @@ export function formatEmailReprocess(data, { instance } = {}) {
     ['classed as', produced.classed_as || '—'],
     ['record made or updated', !record ? 'none named on the email' : `${record.table} ${record.label || record.sys_id}${record.found === false ? ' (not found)' : record.found === null ? ` (unavailable: ${record.error})` : ''}`],
     ['earlier runs', produced.runs ? `${produced.runs.length} email.read event(s) still in the event log${produced.runs[0] ? `, last ${produced.runs[0].created} (${produced.runs[0].state})` : ''}` : 'unavailable'],
-    ['flow runs', produced.flows ? produced.flows.map(flow => `${flow.name} (${flow.state})`).join(', ') || 'none recorded' : 'unavailable'],
-  ]));
+    ['email log', produced.log ? produced.log.length ? 'newest first' : 'nothing recorded' : 'unavailable'],
+  ]), ...(produced.log || []).map(line => `  ${line.created}  ${line.message}`));
   lines.push(...section('This time'));
   if (!classification) lines.push('  could not be worked out');
   else {

@@ -22,6 +22,7 @@ async function world(t, { action = [ACTION], script = {}, ...options } = {}) {
       sys_email: [mail(MAIL, 'received'), mail(IGNORED, 'received-ignored', { target_table: '', instance: '', receive_type: '' }), mail(SENT, 'sent')],
       incident: [{ sys_id: INC, number: 'INC0010001', short_description: 'Printer jams' }],
       sysevent: [{ sys_id: OLD_EVENT, name: 'email.read', parm1: MAIL, state: 'processed', sys_created_on: '2026-01-02 03:04:05' }],
+      syslog_email: [[MAIL, "Processed 'Create incident', created incident :INC0010001"], [MAIL, "Skipping script 'Reply', email is type 'new'"], [MAIL, 'Trigger x email conditions not satisfied, skipping'], [SENT, 'Sent']].map(([email, message], index) => ({ sys_id: id('cdef'[index]), email, message, sys_created_on: '2026-01-02 03:04:06' })),
       sys_ui_action: action.map((source, index) => ({ sys_id: id('abc'[index]), name: 'Reprocess Email', table: 'sys_email', active: 'true', script: source })),
       sys_user: [{ sys_id: id(7), user_name: 'ana', name: 'Ana Silva', email: 'ana@example.com', active: 'true', locked_out: 'false' }],
       sysevent_in_email_action: [{ sys_id: id(8), name: 'Create incident', active: 'true', type: 'new', table: 'incident', order: '100', stop_processing: 'true', event_name: 'email.read', filter_condition: 'headersLIKESubject', script: 'current.insert();' }],
@@ -60,8 +61,9 @@ test('email reprocess shows what a second run would do, and queues it only with 
   assert.equal(preview.data.queued, false);
   assert.deepEqual(preview.data.would_be_taken_by.map(h => h.name), ['Create incident']);
   assert.deepEqual([preview.data.already_produced.record.label, preview.data.already_produced.runs.length], ['INC0010001', 1]);
+  assert.deepEqual(preview.data.already_produced.log.map(line => line.message), ["Processed 'Create incident', created incident :INC0010001"], 'what handled it, without the skips');
   assert.match(preview.data.rerun, new RegExp(`jsn email reprocess ${MAIL} --yes`));
-  assert.match(formatEmailReprocess(preview.data), /Nothing was queued[\s\S]*INC0010001[\s\S]*Create incident/);
+  assert.match(formatEmailReprocess(preview.data), /Nothing was queued[\s\S]*INC0010001[\s\S]*Processed 'Create incident'[\s\S]*taken by/);
   assert.deepEqual([mock.writes().length, ran.length, events()], [0, 0, 1]);
 
   const done = await mock.run(['email', 'reprocess', '<1@example.com>', '--yes']);

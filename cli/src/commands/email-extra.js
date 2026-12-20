@@ -128,7 +128,7 @@ export function withEmailExtras(command, wrap) {
         if (!go && !data.refusal) data.rerun = buildRerunCommand(argv, { rerun: ['email', 'reprocess', id, '--yes'] });
         app.ok(attachView(data, formatEmailReprocess(data, { instance: app.getEffectiveInstance() })), {
           summary: !go && data.refusal ? `Preview: --yes would be refused. ${data.refusal}` : !go ? `Preview: would queue email ${id} for inbound processing again; nothing was queued` : `Queued email ${id} for inbound processing again${data.script_error ? ', but the run reported a problem' : ''}`,
-          breadcrumbs: go ? [{ action: 'why', cmd: `jsn email why ${id}`, description: 'See what came of it, once the queue has run' }]
+          breadcrumbs: go ? [{ action: 'check', cmd: `jsn email reprocess ${id} --dry-run`, description: 'See what came of it, once the queue has run' }]
             : data.rerun ? [{ action: 'reprocess', cmd: data.rerun, description: 'Queue it, once your user approves' }] : [],
         });
         if (data.script_error) process.exitCode = 1;

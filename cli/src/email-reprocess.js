@@ -32,9 +32,10 @@ export async function planEmailReprocess(sdk, identifier) {
   const keep = read => { if (!read.ok) unavailable.push(read.unavailable); return read.ok ? read.value : null; };
   const stored = Object.fromEntries(['recipients', 'direct', 'copied', 'blind_copied', 'reply_to', 'importance', 'headers'].map(field => [field, text(record[field])]));
   const inReplyTo = /^In-Reply-To:\s*(<[^\s<>^,:()]+@[^\s<>^,:()]+>)/im.exec(stored.headers)?.[1];
-  const [runs, flows, produced, expected] = await Promise.all([
+  const [runs, log, produced, expected] = await Promise.all([
     readRuns(sdk, sysId),
-    attempt('flow runs', 'sys_flow_context', () => sdk.listStrict('sys_flow_context', tableParams(['sys_id', 'name', 'state', 'sys_created_on'], { query: `source_record=${sysId}^ORDERBYDESCsys_created_on`, limit: LIMIT }))),
+    // A flow run names its trigger and not the email, so the email's own log is what says which flow or action handled it.
+    attempt('email log', 'syslog_email', () => sdk.listStrict('syslog_email', tableParams(['sys_id', 'message', 'sys_created_on'], { query: `email=${sysId}^messageNOT LIKESkipping script^messageNOT LIKEnot satisfied^ORDERBYDESCsys_created_on`, limit: LIMIT }))),
     readSourceRecord(sdk, { source_table: text(record.target_table), source_id: text(record.instance) }),
     attempt('what would take it', 'sys_email', () => buildEmailTest(sdk, { from: text(record.user), subject: text(record.subject), body: body || undefined, inReplyTo, stored })),
   ]);
@@ -53,7 +54,7 @@ export async function planEmailReprocess(sdk, identifier) {
     queued: false,
     already_produced: {
       classed_as: text(record.receive_type) || null, record: produced, runs: past,
-      flows: keep(flows)?.map(row => ({ sys_id: text(row.sys_id), name: displayValue(row.name), state: text(row.state), created: displayValue(row.sys_created_on) })) ?? null,
+      log: keep(log)?.map(row => ({ message: text(row.message), created: displayValue(row.sys_created_on) })) ?? null,
     },
     classification: test?.classification ?? null, would_be_taken_by: test?.taken_by ?? null, may_be_taken_by: test?.may_be_taken_by ?? null, handlers: test?.handlers ?? null, complete: test?.complete ?? false,
     refusal, action, unavailable, warnings, notes,
