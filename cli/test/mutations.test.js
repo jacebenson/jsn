@@ -172,7 +172,8 @@ describe('mutations.js', () => {
   });
 
   it('should not detect read-only dev commands as mutations', () => {
-    assert.strictEqual(isMutationCommand({ _: ['sppages', 'create'] }), false);
+    assert.strictEqual(isMutationCommand({ _: ['sppages', 'list'] }), false);
+    assert.strictEqual(isMutationCommand({ _: ['sppages', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['import', 'create'] }), false);
   });
 
