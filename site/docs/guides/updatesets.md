@@ -59,6 +59,8 @@ jsn -p test updatesets commit "My Feature" --yes
 
 `export` changes no state. When the set is still In progress it reports `state` and a `complete_command`, and its `note` says the set is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after the export are not in the file. The note also says when the set is still your current update set; on plain stdout it goes to stderr so the XML stays clean. When `complete` closes the selected set it adds one saying where the selection is now (an instance can move it to the scope's Default, where later changes are captured) and to run the `switch_back` command `create` or `set` gave.
 
+`preview` lists each problem it finds with the update it is about and its sys_id; `jsn updatesets problems "My Feature"` lists them again. `commit` refuses while any is unresolved. Accepted, skipped and skipped-collision problems count as resolved. Previewing the set again makes the problems anew and discards those decisions.
+
 You can also retrieve from a configured remote update source (`jsn updatesets retrieve`) or move individual `sys_update_xml` entries between sets (`jsn updatesets move`).
 
 ## Cross-instance update-set diff

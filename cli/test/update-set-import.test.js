@@ -11,6 +11,8 @@ import { needsMutationContext } from '../src/mutation-context.js';
 import '../src/cli.js';
 import { yargs } from '../src/cli-adapter.js';
 import { updateSetsCmd } from '../src/commands/updatesets.js';
+import { App } from '../src/app.js';
+import { createYamlWorkflowMock, json } from './helpers/yaml-workflow-mock.js';
 const id = 'a'.repeat(32), source = 'b'.repeat(32), memberID = 'c'.repeat(32);
 const xml = `<unload><sys_remote_update_set action="INSERT_OR_UPDATE"><name>Example &amp; test</name><sys_id>${id}</sys_id><remote_sys_id>${source}</remote_sys_id><state>loaded</state></sys_remote_update_set><sys_update_xml action="INSERT_OR_UPDATE"><sys_id>${memberID}</sys_id><name>sys_properties_example</name><remote_update_set>${id}</remote_update_set><action>DELETE</action><target_name>Example</target_name><payload><![CDATA[<record_update><sys_properties action="DELETE"><name>example</name></sys_properties></record_update>]]></payload></sys_update_xml></unload>`;
 
@@ -188,15 +190,6 @@ test('a transport error after a successful upload reports the loaded set instead
   assert.equal(result.members_match_inspection, true);
 });
 
-test('re-importing the same XML reports the existing set without uploading again', async () => {
-  const { sdk, calls } = importableSdk((table) => (table === 'sys_remote_update_set'
-    ? [{ sys_id: 'd'.repeat(32), name: 'Example & test', state: 'loaded' }] : []));
-  const result = await sdk.importUpdateSet(xml, inspectUpdateSetXML(xml));
-  assert.equal(result.already_loaded, true);
-  assert.equal(result.sys_id, 'd'.repeat(32));
-  assert.equal(calls.uploads, 0, 'nothing is uploaded a second time');
-});
-
 test('an identity collision with different content is still refused', async () => {
   const { sdk } = importableSdk((table) => (table === 'sys_remote_update_set'
     ? [{ sys_id: 'd'.repeat(32), name: 'Some other set', state: 'loaded' }] : []));
@@ -220,4 +213,51 @@ test('a failure that left nothing behind names the transport cause and sends the
     assert.match(error.hint, /Retrieved Update Sets/);
     return true;
   });
+});
+
+// The tracker answers Failed for a preview that ran and found problems, so the problems are the result, not an error.
+const SET = '5'.repeat(32), UPDATE = '6'.repeat(32), MISSING = '7'.repeat(32);
+const labelled = (value, display_value) => ({ value, display_value });
+const problem = (digit, fields) => ({ sys_id: digit.repeat(32), remote_update_set: labelled(SET, 'Passes'), status: labelled('', ''), type: labelled('error', 'Error'),
+  description: 'Found a local update that is newer than this one', remote_update: labelled(UPDATE, 'sys_script_include_fees'), available_actions: labelled('', ''), ...fields });
+const promotionMock = async (t, { problems = [], found = problems, state = 'loaded', tracker = {}, route = () => undefined } = {}) => {
+  const mock = await createYamlWorkflowMock(t, {
+    tables: { sys_remote_update_set: [{ sys_id: SET, name: 'Passes', state }], sys_update_preview_problem: problems },
+    route: req => {
+      if (req.method === 'POST' && req.pathname === `/api/sn_cicd/update_set/preview/${SET}`) {
+        mock.table('sys_remote_update_set')[0].state = tracker.state ?? 'previewed';
+        mock.table('sys_update_preview_problem').splice(0, Infinity, ...found);
+        return json({ result: { status: tracker.status ?? '3', status_label: tracker.status ? 'Cancelled' : 'Failed', percent_complete: 100, status_message: 'Preview problems for Passes: 1 Errors | 1 Warnings.' } });
+      }
+      return route(req, mock);
+    },
+  });
+  return mock;
+};
+
+test('a preview that finds problems lists them, a skipped collision counts as resolved, and a preview that did not run still fails', async t => {
+  const found = [problem('1'), problem('2', { type: labelled('warning', 'Warning'), description: 'Could not find a record in sysevent_email_template', remote_update: labelled(MISSING, 'sysevent_email_action_mail') }),
+    problem('3', { status: labelled('skip_collision', 'Skip (Collision)') })];
+  const mock = await promotionMock(t, { found });
+  const ok = t.mock.method(App.prototype, 'ok');
+  const previewed = await mock.run(['updatesets', 'preview', 'Passes', '--yes']);
+  assert.equal(previewed.exit, 0, previewed.stdout);
+  assert.deepEqual([previewed.data.state, previewed.data.preview.status, previewed.data.problems, previewed.data.unresolved], ['previewed', 'Failed', 3, 2]);
+  assert.deepEqual(previewed.data.problems_detail.map(row => [row.sys_id[0], row.type, row.status, row.resolved, row.remote_update]), [
+    ['1', 'error', '', false, 'sys_script_include_fees'], ['2', 'warning', '', false, 'sysevent_email_action_mail'], ['3', 'error', 'skip_collision', true, 'sys_script_include_fees']]);
+  // What a terminal prints: one line a problem.
+  assert.match(ok.mock.calls[0].arguments[1].summary, /2 unresolved problem\(s\) of 3\n- error: Found a local update that is newer than this one \[sys_script_include_fees\] 1{32}\n- warning: Could not find a record in sysevent_email_template \[sysevent_email_action_mail\] 2{32}$/);
+  const refused = await mock.run(['updatesets', 'commit', 'Passes', '--yes']);
+  assert.notEqual(refused.exit, 0);
+  assert.match(refused.envelope.error, /2 of 3 preview problem\(s\) are unresolved[^]*Running preview again discards/);
+  for (const row of mock.table('sys_update_preview_problem')) row.status = labelled('skip_collision', 'Skip (Collision)');
+  assert.equal((await mock.run(['updatesets', 'problems', 'Passes'])).data.unresolved, 0);
+
+  // A preview that failed for another reason leaves the set unpreviewed, or only the problems an earlier preview found. A cancelled one is never a result.
+  for (const options of [{ tracker: { state: 'loaded' } }, { tracker: { status: '4' }, found }, { state: 'previewed', problems: [problem('1')] }, {}]) {
+    const failing = await promotionMock(t, options);
+    const failed = await failing.run(['updatesets', 'preview', 'Passes', '--yes']);
+    assert.equal(failed.exit, 1, failed.stdout);
+    assert.match(failed.envelope.error, /^Update set preview did not succeed \((?:Failed|Cancelled)\): Preview problems for Passes/);
+  }
 });

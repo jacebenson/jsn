@@ -12,7 +12,7 @@ import { getCurrentApplication, getCurrentUpdateSet, readEffectiveUpdateSet, req
 import { errAPI, errUsage, errConfirmationRequired } from '../errors.js';
 import { resolveScope } from './scopes.js';
 import { unwrapSysId } from '../resolve-record.js';
-import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS } from '../update-set-apply.js';
+import { assertNoUnresolvedProblems, DEFAULT_OPERATION_TIMEOUT_MS, problemLines } from '../update-set-apply.js';
 import { currentSelectionCommand } from '../current-selection.js';
 import { boundedReads, createReadDeduper } from '../bounded-reads.js';
 
@@ -1108,12 +1108,22 @@ export function updateSetsCmd(wrap) {
             }
             const question = `Preview retrieved update set "${getStringField(target, 'name')}" (state: ${state}) on ${app.getEffectiveInstance()}? Preview does not commit changes.`;
             if (!await confirmUpdateSetMutation(argv, app, question, ['updatesets', 'preview', sysID, '--yes'])) return;
-            const progress = await app.sdk.previewUpdateSet(sysID, { timeoutMs: timeoutFrom(argv) });
+            // The tracker ends Failed when the preview finds problems, as when it does not run. Each preview makes its problem rows anew,
+            // so a row that was not there before, on a set now previewed, is what says it ran.
+            const earlier = new Set(state === 'previewed' ? (await app.sdk.listUpdateSetPreviewProblems(sysID)).problems.map(problem => problem.sys_id) : []);
+            let failure;
+            const progress = await app.sdk.previewUpdateSet(sysID, { timeoutMs: timeoutFrom(argv) }).catch(error => {
+              if (!error.progress) throw error;
+              failure = error;
+              return error.progress;
+            });
             const verified = await fetchRetrievedUpdateSet(app, sysID);
             if (!verified || remoteState(verified) !== 'previewed') {
+              if (failure) throw failure;
               throw errAPI(200, `Preview reported "${progress.label}" but the retrieved update set is in state "${verified ? remoteState(verified) || 'unknown' : 'unreadable'}".\nInspect it in ServiceNow before committing; jsn will not commit a set the platform has not previewed.`);
             }
             const { problems, count, unresolved, truncated } = await app.sdk.listUpdateSetPreviewProblems(sysID);
+            if (failure && !problems.some(problem => !earlier.has(problem.sys_id))) throw failure;
             app.ok({
               update_set: getStringField(target, 'name'),
               sys_id: sysID,
@@ -1124,7 +1134,7 @@ export function updateSetsCmd(wrap) {
               truncated,
               problems_detail: problems,
             }, {
-              summary: `Previewed retrieved update set "${getStringField(target, 'name')}": ${unresolved.length} unresolved problem(s) of ${count}`,
+              summary: `Previewed retrieved update set "${getStringField(target, 'name')}": ${unresolved.length} unresolved problem(s) of ${count}${unresolved.length ? `\n${problemLines(unresolved)}` : ''}`,
               breadcrumbs: unresolved.length
                 ? [{ action: 'problems', cmd: `jsn updatesets problems ${quoteShellArg(sysID)}`, description: 'Review the problems a human must resolve' }]
                 : [{ action: 'commit', cmd: `jsn updatesets commit ${quoteShellArg(sysID)} --yes`, description: 'Commit after reviewing the preview' }],
@@ -1153,7 +1163,7 @@ export function updateSetsCmd(wrap) {
               truncated,
               problems: shown,
             }, {
-              summary: `${unresolved.length} unresolved preview problem(s) for "${getStringField(target, 'name')}" (${count} total)`,
+              summary: `${unresolved.length} unresolved preview problem(s) for "${getStringField(target, 'name')}" (${count} total)${shown.length ? `\n${problemLines(shown)}` : ''}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn records get sys_remote_update_set ${quoteShellArg(sysID)}`, description: 'Open the retrieved update set record' }],
             });
           }),
