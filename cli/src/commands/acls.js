@@ -80,6 +80,7 @@ const createHooks = {
 export const aclsCmd = wrap => {
   const command = buildProfileCommand('acls', wrap, {
     ...createHooks,
+    listHelp: 'Every ACL that applies to one field, inherited and wildcard names included: jsn acls for incident.caller_id',
     extraSubcommands: [{ name: 'for', description: 'Every ACL that applies to a field, per operation, in the documented order' },
       { name: 'add-role', description: 'Add a role to an ACL, previewed first' },
       { name: 'remove-role', description: 'Remove a role from an ACL, previewed first' }],
