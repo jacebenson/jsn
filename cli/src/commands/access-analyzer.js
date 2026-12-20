@@ -1,7 +1,7 @@
 import { accessAnalyzerCmdDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
 import { listAccessAnalyses, showAccessAnalysis, formatAccessAnalysis } from '../access-analyzer.js';
-import { checkAccess, formatAccessCheck } from '../access-check.js';
+import { checkAccess, formatAccessCheck, unanswered } from '../access-check.js';
 import { formatAccessRun, parseRunOptions, runAccessAnalysis } from '../access-analyzer-run.js';
 import { confirmAction } from '../helpers.js';
 import { runImpersonated } from '../impersonation.js';
@@ -48,6 +48,7 @@ export function accessAnalyzerCmd(wrap) {
           .option('with-role', { type: 'string', describe: 'Also evaluate this role (name or sys_id) on its own, to compare with what the user can do now' })
           .epilogue([
             'The analyzer evaluates a user or a role, not a user with a role added, so --with-role reports the role alone. If it cannot evaluate the role, the output says so and the command exits 1.',
+            'Without --record, the analyzer evaluates no ACL for an admin or the admin role: the answer is "not known" and the command exits 1. Give --record for an answer.',
             'Examples:',
             '  jsn access-analyzer check --user abel.tuter --table incident --operations create',
             '  jsn access-analyzer check --user abel.tuter --table incident --operations create,write --with-role itil',
@@ -58,7 +59,7 @@ export function accessAnalyzerCmd(wrap) {
           const data = await checkAccess(app.sdk, argv, { asUser });
           Object.defineProperty(data, '_formatted', { value: formatAccessCheck(data), enumerable: false });
           app.ok(data, { summary: data.verdict });
-          if (data.with_role && !data.with_role.evaluated) process.exitCode = 1;
+          if (unanswered(data)) process.exitCode = 1;
         }),
       })
         .command({ command: 'run', describe: 'Run a live access evaluation and print every ACL and business rule checked; --save keeps the analysis',

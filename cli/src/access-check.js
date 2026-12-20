@@ -18,6 +18,7 @@ const RULE_LIMIT = 50;
 const ANALYZER_APP_ID = '21d5e77677171110638cfe21fe5a993c';
 const malformed = () => new AppError(CodeAPI, 'The access evaluation returned no readable result.');
 const TABLE_LEVEL_NOTE = 'No --record was given, so this is a table-level answer: the analyzer checks roles and security attributes, not ACL conditions or scripts, so a user can be allowed here and still be refused a record. Give --record to check those too.';
+const NOT_EVALUATED_NOTE = 'For an admin the analyzer evaluates no ACL at table level and answers "allowed", even where an ACL with the admin override off refuses them. jsn reports that as not known; give --record for an answer that evaluates the ACLs.';
 const ROLE_NOTE = 'The analyzer evaluated the role on its own, not the user with the role added; an ACL condition or script that looks at the user can answer differently.';
 
 const isName = value => Boolean(value) && !/^-|[\^\p{Cc}]/u.test(value);
@@ -82,12 +83,12 @@ function aclResult(checks) {
 }
 
 // One evaluation's answer per operation; anything missing or unreadable throws.
-// For a table, the analyzer answers an admin with a decision and an empty log: that is its answer, with no ACL behind it.
+// For a table, the analyzer answers an admin "allowed" with an empty log, even where an ACL with the admin override off refuses them (seen live on 6.2.1), so that answer is not repeated.
 function readOperations(answer, names, record) {
   return names.map(op => {
     const d = answer.ops?.[op];
     if (!d || typeof d.status !== 'boolean' || !Array.isArray(d.acls) || !Array.isArray(d.rules)) throw malformed();
-    if (!record && d.empty_log === true) return { operation: op, allowed: d.status, acl_result: 'none_listed', acls: [] };
+    if (!record && d.empty_log === true) return { operation: op, allowed: null, acl_result: 'not_evaluated', acls: [] };
     const results = Array.isArray(d.results) ? d.results.map(result => String(result).toLowerCase()) : [];
     if (!results.length || results.some(result => !ACL_RESULTS.includes(result))) throw malformed();
     if (d.acls.some(acl => !acl || !isSysId(acl.sys_id) || !acl.checks || typeof acl.checks !== 'object')) throw malformed();
@@ -97,8 +98,11 @@ function readOperations(answer, names, record) {
   });
 }
 
-const operationState = op => ({ blocked: 'blocked by ACL', passed: op.allowed ? 'allowed' : 'denied by the analyzer, though no ACL blocks it', none_listed: `${op.allowed ? 'allowed' : 'denied'} (the analyzer listed no ACL)` }[op.acl_result]
+const operationState = op => ({ blocked: 'blocked by ACL', passed: op.allowed ? 'allowed' : 'denied by the analyzer, though no ACL blocks it', not_evaluated: 'not known (the analyzer evaluated no ACL)' }[op.acl_result]
   ?? `${op.allowed ? 'allowed' : 'denied'} by the analyzer, ACL check ${op.acl_result}`);
+const notKnown = operations => Boolean(operations?.some(op => op.allowed === null));
+// Some of what was asked has no answer, for the user or the role: the command exits 1.
+export const unanswered = data => notKnown(data.operations) || Boolean(data.with_role) && (!data.with_role.evaluated || notKnown(data.with_role.operations));
 const stateList = operations => operations.map(op => `${op.operation} ${operationState(op)}`).join('; ');
 
 // The analyzer's overall status also counts query rules, so ACL claims rest on its ACL result alone.
@@ -163,7 +167,7 @@ function roleAnswer(role, answer, names, record) {
 function roleVerdict(user, operations, answer) {
   const { role } = answer;
   if (!answer.evaluated) return `The analyzer could not evaluate the role ${role.name} (${answer.reason}), so what it allows is not known.`;
-  const opened = answer.operations.filter((op, i) => op.allowed && ['passed', 'none_listed'].includes(op.acl_result) && !operations[i].allowed).map(op => op.operation);
+  const opened = answer.operations.filter((op, i) => op.allowed && op.acl_result === 'passed' && operations[i].allowed === false).map(op => op.operation);
   return `The role ${role.name} on its own: ${stateList(answer.operations)}.${opened.length ? ` ${user} is refused ${opened.join(', ')} now and the role alone is not.` : ''}${role.held_by_user ? ` ${user} already holds ${role.name}.` : ''}`;
 }
 
@@ -215,7 +219,7 @@ export async function checkAccess(sdk, input, { asUser }) {
     ? `${verdict(user.user_name, operations, read, rules)}${create ? ` Create: ${operationState(create)}.` : ''}`
     : `Table-level check (roles and security attributes only) of ${user.user_name} on ${table}: ${stateList(operations)}.`;
   const withRole = role && roleAnswer(role, out.role, options.operations, record);
-  const notes = [...(record ? [] : [TABLE_LEVEL_NOTE]), ...(withRole?.evaluated ? [ROLE_NOTE] : [])];
+  const notes = [...(record ? [] : [TABLE_LEVEL_NOTE]), ...(notKnown(operations) || notKnown(withRole?.operations) ? [NOT_EVALUATED_NOTE] : []), ...(withRole?.evaluated ? [ROLE_NOTE] : [])];
   return {
     user, table, record, tables: out.tables, operations,
     before_query_rules: rules, before_query_rules_more: ruleRows.length > RULE_LIMIT,

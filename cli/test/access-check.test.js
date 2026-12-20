@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkAccess, formatAccessCheck } from '../src/access-check.js';
+import { checkAccess, formatAccessCheck, unanswered } from '../src/access-check.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 const id = n => n.toString(16).padStart(32, '0');
@@ -170,7 +170,7 @@ test('create without a record is a table-level answer, and --with-role reports t
     assert.match(unknown.verdict, /create allowed; .* could not evaluate the role x_acme\.user .*so what it allows is not known\.$/);
     assert.match(unknown.with_role.reason, reason);
   }
-  // An admin's table-level reply is a decision with an empty log (seen live). The real script tells that apart from a log that is missing.
+  // An admin's table-level reply is "allowed" with an empty log, even where an ACL refuses them (seen live). The real script tells that apart from a log that is missing.
   const reply = (body, options) => {
     const g = fixture();
     g.sdk.list = f.sdk.list;
@@ -185,10 +185,15 @@ test('create without a record is a table-level answer, and --with-role reports t
     };
     return checkAccess(g.sdk, { user: 'abel.tuter', table: 'incident', operations: 'delete', ...options }, g);
   };
-  const blocked = { status: false, debugLogs: [{ logType: 'SecurityRulesInfo', returnCodeDisplayValue: 'Blocked', acls: [] }] };
-  const unlisted = await reply({ user: blocked, role: { status: true, debugLogs: [] } }, { withRole: 'x_acme.user' });
-  assert.match(unlisted.verdict, /delete blocked by ACL\. The role x_acme\.user on its own: delete allowed \(the analyzer listed no ACL\)\. abel\.tuter is refused delete now and the role alone is not\.$/);
-  assert.match((await reply({ user: { status: false, debugLogs: [] } })).verdict, /: delete denied \(the analyzer listed no ACL\)\.$/);
+  const log = value => ({ status: value === 'Passed', debugLogs: [{ logType: 'SecurityRulesInfo', returnCodeDisplayValue: value, acls: [] }] }), empty = { status: true, debugLogs: [] };
+  const adminRole = await reply({ user: log('Blocked'), role: empty }, { withRole: 'x_acme.user' });
+  assert.match(adminRole.verdict, /delete blocked by ACL\. The role x_acme\.user on its own: delete not known \(the analyzer evaluated no ACL\)\.$/);
+  assert.equal(adminRole.with_role.operations[0].allowed, null);
+  const admin = await reply({ user: empty, role: log('Passed') }, { withRole: 'x_acme.user' });
+  assert.match(admin.verdict, /: delete not known .* on its own: delete allowed\.$/, 'an unknown answer is not called a refusal');
+  assert.match(admin.notes.join('\n'), /admin override off refuses them/);
+  assert.doesNotMatch(data.notes.join('\n'), /admin override/);
+  assert.deepEqual([adminRole, admin, data].map(unanswered), [true, true, false], 'a not known answer exits 1');
   await assert.rejects(reply({ user: { status: true } }), /no readable result/);
   await assert.rejects(reply({ user: { status: true, debugLogs: [] } }, { record: RECORD }), /no readable result/);
   const onRecord = fixture({ output: printed(evaluation({ ops: ['create', 'read'] })) });
