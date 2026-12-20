@@ -829,18 +829,42 @@ export class SDKClient {
   // ─── Attachments ───
 
   /**
-   * List attachments on a record.
+   * List every attachment on a record, oldest first. The endpoint returns at most 1,000 rows a request.
    * @param {string} sysID - record sys_id
    * @returns {Promise<Array>} attachment metadata rows
    */
   async listAttachments(sysID) {
-    const params = new URLSearchParams();
-    params.set('sysparm_query', `table_sys_id=${sysID}`);
-    params.set('sysparm_display_value', 'all');
-    params.set('sysparm_fields', 'sys_id,file_name,size_bytes,content_type,sys_created_by,sys_created_on');
-    const endpoint = `${this.baseURL}/api/now/attachment?${params.toString()}`;
-    const result = await this.request(endpoint, { method: 'GET' });
-    return result?.result || [];
+    const rows = [];
+    for (let offset = 0; offset < 10000; offset += 1000) {
+      const params = new URLSearchParams({
+        sysparm_query: `table_sys_id=${sysID}^ORDERBYsys_created_on^ORDERBYsys_id`,
+        sysparm_display_value: 'all',
+        sysparm_fields: 'sys_id,file_name,size_bytes,content_type,hash,table_name,table_sys_id,sys_created_by,sys_created_on',
+        sysparm_limit: '1000', sysparm_offset: String(offset),
+      });
+      const page = (await this.request(`${this.baseURL}/api/now/attachment?${params}`, { method: 'GET' }))?.result;
+      if (!Array.isArray(page)) throw new AppError('malformed_response', `ServiceNow returned no attachment list for record ${sysID}.`);
+      rows.push(...page);
+      if (page.length < 1000) return rows;
+    }
+    throw new AppError('too_many_attachments', `Record ${sysID} has more than 10,000 attachments.`, 'Query them in parts: jsn records list --table sys_attachment --query table_sys_id=<record-id>');
+  }
+
+  /**
+   * Read one attachment's metadata. A missing or unreadable attachment is a 404.
+   * @param {string} sysID - attachment sys_id
+   * @returns {Promise<object>} attachment metadata row
+   */
+  async getAttachmentInfo(sysID) {
+    const row = (await this.request(`${this.baseURL}/api/now/attachment/${encodeURIComponent(sysID)}`, { method: 'GET' }))?.result;
+    const id = row?.sys_id?.value ?? row?.sys_id;
+    if (id !== sysID) throw new AppError('malformed_response', `ServiceNow did not return attachment ${sysID}.`);
+    return row;
+  }
+
+  /** Delete one attachment. @param {string} sysID - attachment sys_id */
+  async deleteAttachment(sysID) {
+    await this.request(`${this.baseURL}/api/now/attachment/${encodeURIComponent(sysID)}`, { method: 'DELETE' });
   }
 
   /**
@@ -876,9 +900,10 @@ export class SDKClient {
    * @param {string} sysID - parent record sys_id
    * @param {Buffer|string} content - file bytes or path
    * @param {string} fileName - display file name
+   * @param {string} [contentType] - the type stored with the file
    * @returns {Promise<object>} created attachment row
    */
-  async addAttachment(table, sysID, content, fileName) {
+  async addAttachment(table, sysID, content, fileName, contentType = 'application/octet-stream') {
     const contentBuffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content));
     const params = new URLSearchParams({
       table_name: String(table),
@@ -890,7 +915,7 @@ export class SDKClient {
     try {
       const response = await this.request(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
+        headers: { 'Content-Type': contentType },
         body: contentBuffer,
       });
       const result = response?.result;

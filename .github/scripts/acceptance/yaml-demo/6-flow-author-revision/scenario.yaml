@@ -39,6 +39,7 @@ steps:
         data.definition_readback.status: read_back
         data.lifecycle.published: false
         data.version.type.value: Autosave
+        data.safe_edit_lease.status: released
   - name: independently read created flow by exact id
     argv: [flows, list, --query, "sys_id=${flow_id}", --limit, "1", --columns, "sys_id,name"]
     expect:
@@ -68,12 +69,12 @@ steps:
         data.records.0.flow: "${flow_id}"
         data.records.0.type: Autosave
         data.records.0.sys_id: "${create_autosave_id}"
-  - name: release created flow edit session before revision
+  - name: confirm creation left no edit session before revision
     argv: [flows, unlock, "${flow_id}", --force]
     expect:
       exit: 0
       json:
-        data.released: true
+        data.released: false
         data.after.canUserEdit: false
   - name: update trigger condition as a second revision
     data_file: assets/update.yaml

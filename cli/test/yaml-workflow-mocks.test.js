@@ -654,7 +654,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   const attachmentBytes = fs.readFileSync(attachmentAsset);
   const attachmentHash = createHash('sha256').update(attachmentBytes).digest('hex');
   const storedBytes = new Map();
-  let mock;
+  let mock, uploads = 0, broken = null;
   // This table has no number or name, and ServiceNow leaves a field a table lacks out of the row without an error.
   const BASE_ROW = { sys_id: BASE_ID, title: 'IT', active: 'true', sys_updated_on: '2026-11-02 03:04:05' };
   const route = req => {
@@ -671,13 +671,17 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
       return json({ result: row }, { status: 201 });
     }
     if (req.pathname === '/api/now/attachment/file' && req.method === 'POST') {
+      const reused = broken === 'same id' && mock.table('sys_attachment').findIndex(item => item.file_name === req.searchParams.get('file_name'));
+      const sys_id = broken === 'same id' ? mock.table('sys_attachment').splice(reused, 1)[0].sys_id : uploads++ ? createHash('md5').update(`upload-${uploads}`).digest('hex') : ATTACHMENT_ID;
+      const bytes = broken === 'truncate' ? req.bodyBuffer.subarray(1) : req.bodyBuffer;
       const row = {
-        sys_id: ATTACHMENT_ID, table_name: req.searchParams.get('table_name'),
+        sys_id, table_name: broken === 'other table' ? 'task' : req.searchParams.get('table_name'),
         table_sys_id: req.searchParams.get('table_sys_id'), file_name: req.searchParams.get('file_name'),
-        content_type: 'text/plain', size_bytes: String(req.bodyBuffer.length), hash: attachmentHash,
+        content_type: broken === 'own type' ? 'text/plain' : req.headers['content-type'], size_bytes: String(bytes.length),
+        ...(broken === 'no hash' ? {} : { hash: createHash('sha256').update(bytes).digest('hex') }),
         sys_created_by: 'fixture', sys_created_on: '2026-12-16 00:00:00',
       };
-      storedBytes.set(ATTACHMENT_ID, req.bodyBuffer);
+      storedBytes.set(sys_id, bytes);
       mock.add('sys_attachment', row);
       return json({ result: row }, { status: 201 });
     }
@@ -685,10 +689,23 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
       const query = req.searchParams.get('sysparm_query') || '';
       const match = query.match(/table_sys_id=([0-9a-f]{32})/);
       const rows = mock.table('sys_attachment').filter(row => !match || row.table_sys_id === match[1]);
-      return json({ result: rows });
+      const offset = Number(req.searchParams.get('sysparm_offset') || 0);
+      return json({ result: rows.slice(offset, offset + Number(req.searchParams.get('sysparm_limit') || 1000)) });
+    }
+    const one = req.pathname.match(/^\/api\/now\/attachment\/([0-9a-f]{32})$/);
+    if (one && broken === 'delete' && req.method === 'DELETE') return failure(403, 'delete refused');
+    if (one && broken === 'delete ignored' && req.method === 'DELETE') return { status: 204, body: null };
+    if (one) {
+      const index = mock.table('sys_attachment').findIndex(row => row.sys_id === one[1]);
+      if (index < 0) return failure(404, 'No Record found');
+      if (req.method === 'GET') return json({ result: mock.table('sys_attachment')[index] });
+      mock.table('sys_attachment').splice(index, 1);
+      return { status: 204, body: null };
     }
     if (req.method === 'GET' && req.pathname.startsWith('/api/now/attachment/') && req.pathname.endsWith('/file')) {
       const id = req.pathname.split('/')[4];
+      if (broken === id) return failure(403, 'file refused');
+      if (broken === `cut ${id}`) return { status: 200, body: 'not the file', headers: {} };
       return storedBytes.has(id) ? { status: 200, body: storedBytes.get(id), headers: { 'content-type': 'application/octet-stream' } } : failure(404, 'missing attachment');
     }
     if (req.method === 'GET' && req.pathname === '/api/now/table/sn_codesearch_table') {
@@ -710,9 +727,8 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
     }
     return undefined;
   };
-  mock = await createYamlWorkflowMock(t, {
-    route,
-  });
+  const profile = { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: false };
+  mock = await createYamlWorkflowMock(t, { route, profiles: { fixture: { ...profile, skip_confirmations: true }, confirming: { ...profile, skip_confirmations: false } } });
   // YAML: .github/scripts/acceptance/yaml-demo/11-knowledge-attachment-search/scenario.yaml
   const context = await mock.run(['scopes', 'current']);
   assert.equal(context.exit, 0, context.stderr);
@@ -756,6 +772,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   assert.equal(upload.envelope.data.sys_id, ATTACHMENT_ID);
   assert.equal(upload.envelope.data.file_name, `jsn-${RUN}.txt`);
   assert.equal(upload.envelope.data.recordsys_id, ARTICLE_ID);
+  assert.deepEqual([upload.envelope.data.content_type, upload.envelope.data.size_bytes, upload.envelope.data.verified], ['text/plain', attachmentBytes.length, 'sha256']);
   const list = await mock.run(['attachments', 'list', '--sys-id', ARTICLE_ID, '--table', 'kb_knowledge']);
   assert.equal(list.envelope.data.count, 1);
   assert.equal(list.envelope.data.attachments[0].file_name, `jsn-${RUN}.txt`);
@@ -766,6 +783,137 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
   assert.equal(download.exit, 0, download.stdout + download.stderr);
   assert.equal(download.envelope.data.bytes, attachmentBytes.length);
   assert.deepEqual(fs.readFileSync(downloadPath), attachmentBytes);
+
+  // The record by its number, or by another name for the same option; a number alone is not enough to find it.
+  const on = ['--table', 'kb_knowledge', '--record', 'KB0010001'];
+  const attachments = (...args) => mock.run(['attachments', ...args]);
+  const kept = () => mock.table('sys_attachment').map(row => row.sys_id);
+  const sent = async (args, options) => { const before = mock.writes().length; const result = await mock.run(['attachments', ...args], options); return [result, mock.writes().slice(before).map(req => `${req.method} ${req.pathname}`)]; };
+  const byNumber = await attachments('list', ...on);
+  assert.deepEqual([byNumber.envelope.data.sys_id, byNumber.envelope.data.table, byNumber.envelope.data.count], [ARTICLE_ID, 'kb_knowledge', 1]);
+  assert.match((await attachments('list', '--sys-id', 'KB0010001')).envelope.error, /Add --table/);
+  // --table filters, and says where the files it left out are; an image field's file counts as the table's own.
+  mock.add('sys_attachment', { sys_id: '1'.repeat(32), table_name: 'ZZ_YYkb_knowledge', table_sys_id: ARTICLE_ID, file_name: 'image', size_bytes: '1' });
+  mock.add('sys_attachment', { sys_id: '2'.repeat(32), table_name: 'incident', table_sys_id: ARTICLE_ID, file_name: 'other.txt', size_bytes: '1' });
+  const filtered = await attachments('list', ...on);
+  assert.deepEqual([filtered.envelope.data.count, filtered.envelope.data.other_tables], [2, ['incident']]);
+  assert.equal((await attachments('list', '--sys-id', ARTICLE_ID)).envelope.data.count, 3);
+  for (const name of ['image', 'other.txt']) {
+    const [elsewhere, writes] = await sent(['replace', attachmentAsset, ...on, '--name', name]);
+    assert.deepEqual([elsewhere.envelope.code, writes], ['not_found', []], name);
+  }
+  // Rejected input sends nothing at all, not even a read.
+  for (const args of [['upload', attachmentAsset, ...on, '--content-type', 'text'], ['upload', path.join(mock.directory, 'missing.txt'), ...on], ['replace', attachmentAsset, '--table', 'kb knowledge', '--sys-id', ARTICLE_ID], ['delete', 'KB0010001'], ['download-all', '--record', 'KB0010001', '--out', mock.directory]]) {
+    const before = mock.requests.length, result = await attachments(...args);
+    assert.notEqual(result.exit, 0, args.join(' '));
+    assert.equal(mock.requests.length, before, args.join(' '));
+  }
+  mock.table('sys_attachment').splice(1, 2);
+  // Found through a parent table, the record's own class is the table its files are under; a second page is read too.
+  mock.add('task', { sys_id: '3'.repeat(32), number: 'INC0010009', sys_class_name: 'incident' });
+  for (let i = 0; i < 1001; i++) mock.add('sys_attachment', { sys_id: String(i).padStart(32, '0'), table_name: 'incident', table_sys_id: '3'.repeat(32), file_name: 'many.txt' });
+  for (const record of ['INC0010009', '3'.repeat(32)]) {
+    const many = await attachments('list', '--table', 'task', '--record', record);
+    assert.deepEqual([many.envelope.data.table, many.envelope.data.count, many.envelope.data.other_tables], ['incident', 1001, undefined]);
+  }
+  mock.table('sys_attachment').splice(1, 1001);
+
+  // Every byte value and an accented name survive; a type the name does not give stays generic unless it is set.
+  const binary = path.join(mock.directory, 'Résumé été.bin2');
+  fs.writeFileSync(binary, Buffer.from(Array.from({ length: 256 }, (_, i) => 255 - i)));
+  for (const [args, type] of [[[], 'application/octet-stream'], [['--content-type', 'image/x-fixture'], 'image/x-fixture'], [['--name', 'Plan.PDF'], 'application/pdf']]) {
+    const [result] = await sent(['upload', binary, ...on, ...args]);
+    assert.equal(result.exit, 0, result.stdout);
+    assert.equal(result.envelope.data.content_type, type);
+    assert.deepEqual(storedBytes.get(result.envelope.data.sys_id), fs.readFileSync(binary));
+  }
+  const accented = kept().slice(1, 3);
+  assert.deepEqual(mock.table('sys_attachment').slice(1, 3).map(row => row.file_name), ['Résumé été.bin2', 'Résumé été.bin2']);
+
+  // Two files with one name: replace refuses and lists both, an upload says so, and a whole-record download keeps every one.
+  const [several, severalWrites] = await sent(['replace', binary, ...on]);
+  assert.deepEqual([several.exit, several.envelope.code, severalWrites], [1, 'ambiguous', []]);
+  for (const id of accented) assert.ok(several.envelope.error.includes(id), several.envelope.error);
+  const [prompted, promptedWrites] = await sent(['upload', binary, ...on], { profile: 'confirming' });
+  assert.deepEqual([prompted.envelope.code, promptedWrites], ['confirmation_required', []]);
+  assert.match(prompted.envelope.error, /already has 2 files named/);
+  const folder = path.join(mock.directory, 'all');
+  broken = accented[1];
+  const partial = await attachments('download-all', ...on, '--out', folder);
+  assert.deepEqual([partial.exit, partial.envelope.data.downloaded, partial.envelope.data.failed.map(row => row.sys_id)], [1, 3, [accented[1]]]);
+  broken = `cut ${accented[1]}`;
+  const cut = await attachments('download-all', ...on, '--out', path.join(mock.directory, 'cut'));
+  assert.deepEqual([cut.exit, cut.envelope.data.downloaded, cut.envelope.data.failed.map(row => row.sys_id)], [1, 3, [accented[1]]]);
+  broken = null;
+  const clash = await attachments('download-all', ...on, '--out', folder);
+  assert.notEqual(clash.exit, 0);
+  assert.match(clash.envelope.error, /already there.*Nothing was downloaded/s);
+  fs.writeFileSync(path.join(folder, 'Plan.PDF'), 'local edit');
+  const all = await attachments('download-all', ...on, '--out', folder, '--overwrite');
+  assert.deepEqual([all.exit, all.envelope.data.count, all.envelope.data.downloaded, all.envelope.data.failed], [0, 4, 4, []]);
+  assert.deepEqual(fs.readdirSync(folder).map(name => name.normalize('NFC')).sort(), ['Plan.PDF', 'Résumé été (2).bin2', 'Résumé été.bin2', `jsn-${RUN}.txt`].sort());
+  for (const file of all.envelope.data.files) assert.deepEqual(fs.readFileSync(file.out), storedBytes.get(file.sys_id));
+
+  // Delete asks, removes one attachment by its id, and an unknown id writes nothing.
+  const [refused, refusedWrites] = await sent(['delete', accented[1]], { profile: 'confirming' });
+  assert.deepEqual([refused.envelope.code, refusedWrites], ['confirmation_required', []]);
+  broken = 'delete ignored';
+  const [ignored] = await sent(['delete', accented[1]]);
+  assert.deepEqual([ignored.exit, ignored.envelope.code], [1, 'write_error']);
+  broken = null;
+  const [removed, removedWrites] = await sent(['delete', accented[1], '--force'], { profile: 'confirming' });
+  assert.deepEqual([removed.envelope.data.sys_id, removed.envelope.data.file_name, removedWrites], [accented[1], 'Résumé été.bin2', [`DELETE /api/now/attachment/${accented[1]}`]]);
+  const [unknown, unknownWrites] = await sent(['delete', accented[1], '--force']);
+  assert.deepEqual([unknown.exit, unknown.envelope.code, unknownWrites], [1, 'not_found', []]);
+
+  // Replace checks the new copy before it removes the old one, so every failure leaves the original.
+  fs.writeFileSync(binary, Buffer.from([0, 255, 13, 10, 0]));
+  const original = accented[0];
+  const [unapproved, unapprovedWrites] = await sent(['replace', binary, ...on], { profile: 'confirming' });
+  assert.deepEqual([unapproved.envelope.code, unapprovedWrites], ['confirmation_required', []]);
+  const [absent, absentWrites] = await sent(['replace', binary, ...on, '--name', 'absent.txt']);
+  assert.deepEqual([absent.envelope.code, absentWrites], ['not_found', []]);
+  broken = 'truncate';
+  const [damaged, damagedWrites] = await sent(['replace', binary, ...on]);
+  assert.deepEqual([damaged.exit, damaged.envelope.code, damagedWrites], [1, 'attachment_unverified', ['POST /api/now/attachment/file']]);
+  assert.match(damaged.envelope.error, new RegExp(`\\. The original ${original} was not removed`));
+  assert.ok(kept().includes(original));
+  broken = 'other table';
+  const [misplaced] = await sent(['upload', binary, ...on, '--name', 'misplaced.bin']);
+  assert.deepEqual([misplaced.exit, misplaced.envelope.code], [1, 'attachment_unverified']);
+  broken = 'truncate';
+  const [plain] = await sent(['upload', binary, ...on, '--name', 'damaged.bin']);
+  assert.deepEqual([plain.exit, plain.envelope.code], [1, 'attachment_unverified']);
+  // Some instances store the type they work out, so a type that was asked for and not kept is said.
+  broken = 'own type';
+  const [typed] = await sent(['upload', binary, ...on, '--name', 'typed.txt', '--content-type', 'text/csv; charset=UTF-8']);
+  assert.deepEqual([typed.exit, typed.envelope.data.content_type, typed.envelope.data.content_type_sent], [0, 'text/plain', 'text/csv; charset=UTF-8']);
+  const [untyped] = await sent(['upload', binary, ...on, '--name', 'untyped.csv']);
+  assert.deepEqual([untyped.envelope.data.content_type, untyped.envelope.data.content_type_sent], ['text/plain', undefined]);
+  broken = null;
+  for (const id of kept().slice(-5)) assert.equal((await attachments('delete', id)).exit, 0);
+  broken = 'delete';
+  const [leftover] = await sent(['replace', binary, ...on]);
+  assert.deepEqual([leftover.exit, leftover.envelope.code], [1, 'attachment_not_removed']);
+  assert.match(leftover.envelope.hint, new RegExp(`attachments delete ${original}`));
+  assert.ok(kept().includes(original));
+  broken = null;
+  assert.equal((await attachments('delete', kept().at(-1))).exit, 0);
+  // An instance that overwrote the file under its old id leaves nothing to delete.
+  broken = 'same id';
+  const [inPlace, inPlaceWrites] = await sent(['replace', binary, ...on]);
+  assert.deepEqual([inPlace.envelope.data.sys_id, inPlaceWrites], [original, ['POST /api/now/attachment/file']]);
+  assert.ok(kept().includes(original));
+  // With no hash to compare, the stored file is downloaded and compared instead.
+  broken = 'no hash';
+  const [replaced, replacedWrites] = await sent(['replace', binary, ...on]);
+  broken = null;
+  assert.equal(replaced.exit, 0, replaced.stdout);
+  assert.deepEqual([replaced.envelope.data.replaced, replaced.envelope.data.verified], [original, 'bytes']);
+  assert.deepEqual(replacedWrites, ['POST /api/now/attachment/file', `DELETE /api/now/attachment/${original}`]);
+  assert.deepEqual(storedBytes.get(replaced.envelope.data.sys_id), Buffer.from([0, 255, 13, 10, 0]));
+  assert.ok(!kept().includes(original));
+  for (const id of kept().slice(1)) assert.equal((await attachments('delete', id)).exit, 0);
 
   const graphql = await mock.run(['graphql', '--query', `query { GlideRecord_Query { kb_knowledge(queryConditions: "sys_id=${ARTICLE_ID}", pagination: {limit: 1, offset: 0}) { _results { sys_id { value } number { value } short_description { value } workflow_state { value } text { value } kb_knowledge_base { value } } } } }`, '--expect-scope', 'global', '--expect-update-set', 'Fixture Set', '--force']);
   assert.equal(graphql.exit, 0, graphql.stdout + graphql.stderr);
@@ -779,7 +927,7 @@ test('11-knowledge-attachment-search scenario: article, attachment bytes, GraphQ
 
   assert.equal((await mock.run(['scopes', 'set', 'global'])).exit, 0);
   assert.equal((await mock.run(['updatesets', 'set', IDS.updateSet])).exit, 0);
-  const deleteAttachment = await mock.run(['records', 'delete', '--table', 'sys_attachment', '--sys-id', ATTACHMENT_ID, '--force']);
+  const deleteAttachment = await mock.run(['attachments', 'delete', ATTACHMENT_ID, '--force']);
   assert.equal(deleteAttachment.exit, 0, deleteAttachment.stdout + deleteAttachment.stderr);
   assert.equal((await mock.run(['attachments', 'list', '--sys-id', ARTICLE_ID, '--table', 'kb_knowledge'])).envelope.data.count, 0);
   for (const args of [
@@ -912,8 +1060,13 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   const REMOTE_SET_ID = '1'.repeat(32);
   const REMOTE_SYS_ID = '2'.repeat(32);
   let exportedName = '';
+  let refusePicker = false;
+  let movesTo = '';
   let mock;
   const route = req => {
+    if (refusePicker && req.method === 'PUT' && req.pathname.endsWith('/concoursepicker/updateset')) return failure(403, 'Picker refused');
+    // Completing the selected set can move the session to a Default set.
+    if (movesTo && req.method === 'PUT' && req.json()?.state === 'complete') mock.context.updateSet = movesTo;
     if (req.method === 'GET' && req.pathname === '/sys.scripts.do') {
       return { status: 200, body: '<html><input name="sysparm_ck" type="hidden" value="csrf-token"></html>', headers: { 'content-type': 'text/html' } };
     }
@@ -942,6 +1095,7 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   const setId = created.envelope.data.sys_id;
   assert.equal(created.envelope.data.name, RUN);
   assert.equal(created.envelope.data.state, 'in progress');
+  assert.match(created.envelope.data.note, new RegExp(`^Completing this set puts "${context.update_set.name}" back as current; to go back sooner: jsn updatesets set ${context.update_set.sys_id}\\. `));
   const selected = await mock.run(['updatesets', 'current']);
   assert.equal(selected.envelope.data.scope, 'global');
   assert.equal(selected.envelope.data.update_set.sys_id, setId);
@@ -978,6 +1132,10 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   const completeCall = mock.requests.find(req => req.method === 'PUT' && req.pathname === `/api/now/table/sys_update_set/${setId}`);
   assert.equal(completeCall.json().state, 'complete');
   assert.match(completeCall.json().description, new RegExp(`- Acceptance fixture ${RUN}`));
+  // Completing goes back to the set that was current before create, in a separate command and without a second write to that set.
+  assert.deepEqual(completed.envelope.data.current_update_set, { name: context.update_set.name, sys_id: context.update_set.sys_id });
+  assert.equal(completed.envelope.data.note, `"${context.update_set.name}" in global is current again, as it was before "${RUN}" was created.`);
+  assert.equal((await mock.run(['updatesets', 'current'])).envelope.data.session.update_set_sys_id, context.update_set.sys_id);
   assert.equal((await mock.run(['records', 'get', '--table', 'sys_update_set', '--sys-id', setId, '--display-values', 'raw'])).envelope.data.state, 'complete');
 
   const outFile = path.join(mock.directory, `${RUN}.xml`);
@@ -1008,6 +1166,44 @@ test('9-update-set-promotion scenario: create, complete, export XML, offline ins
   assert.equal(restored.envelope.data.update_set.name, context.update_set.name);
   assert.equal(restored.envelope.data.session.update_set_sys_id, context.session.update_set_sys_id);
   assert.equal(restored.envelope.data.user, 'fixture');
+
+  // Going back crosses applications: its application is selected too, even when completing already moved the session to that set.
+  const APP = '3'.repeat(32), globalDefault = '4'.repeat(32);
+  mock.add('sys_scope', { sys_id: APP, scope: 'x_promo', name: 'Promo' });
+  mock.add('sys_update_set', { sys_id: globalDefault, name: 'Default', state: 'in progress', is_default: 'true', application: 'global' });
+  for (const moves of [false, true]) {
+    assert.equal((await mock.run(['updatesets', 'set', globalDefault])).exit, 0);
+    const name = `${RUN} app ${moves}`;
+    const inApp = await mock.run(['updatesets', 'create', '--name', name, '--scope', APP]);
+    assert.equal(inApp.exit, 0, inApp.stdout + inApp.stderr);
+    assert.deepEqual([mock.context.scope, Object.hasOwn(inApp.data, 'switch_back')], [APP, false]);
+    movesTo = moves && globalDefault;
+    const closed = await mock.run(['updatesets', 'complete', name, '--notes', 'Done', '--force', '--expect-scope', APP, '--expect-update-set', name]);
+    movesTo = '';
+    assert.equal(closed.exit, 0, closed.stdout + closed.stderr);
+    assert.deepEqual([closed.data.current_update_set, closed.data.scope], [{ name: 'Default', sys_id: globalDefault }, { name: 'global', sys_id: 'global' }]);
+    assert.match(closed.data.note, /^"Default" in global is current again.*It is a Default set, and changes made now are captured there\.$/);
+    assert.deepEqual([mock.context.scope, mock.context.updateSet], ['global', globalDefault]);
+  }
+  assert.equal((await mock.run(['updatesets', 'set', context.update_set.sys_id])).exit, 0);
+
+  // An earlier set that was closed since, or that the picker refuses, is not put back: the set still completes and says where the selection is.
+  const fixtureSet = mock.table('sys_update_set').find(row => row.sys_id === context.update_set.sys_id);
+  for (const [name, spoil, note] of [
+    ['closed', () => { fixtureSet.state = 'complete'; }, new RegExp(`^"${RUN} closed" is complete but still your current update set, .*"${context.update_set.name}", current before it was created, is complete, so it was not put back\\.`)],
+    ['refused', () => { refusePicker = true; }, new RegExp(`^"${RUN} refused" is complete but still your current update set, .*"${context.update_set.name}" was current before it was created but could not be selected again \\(.+\\): jsn updatesets set ${context.update_set.sys_id}\\. The selected scope may have changed`)],
+  ]) {
+    const next = (await mock.run(['updatesets', 'create', '--name', `${RUN} ${name}`, '--scope', 'global'])).envelope.data;
+    spoil();
+    const closing = await mock.run(['updatesets', 'complete', '--notes', 'Done', '--force', '--expect-scope', 'global', '--expect-update-set', `${RUN} ${name}`]);
+    assert.equal(closing.exit, 0, closing.stdout + closing.stderr);
+    assert.equal(closing.envelope.data.state, 'complete');
+    assert.match(closing.envelope.data.note, note);
+    assert.equal(Object.hasOwn(closing.envelope.data, 'current_update_set'), false);
+    assert.equal(mock.context.updateSet, next.sys_id);
+    fixtureSet.state = 'in progress'; refusePicker = false;
+    assert.equal((await mock.run(['updatesets', 'set', context.update_set.sys_id])).exit, 0);
+  }
 
   const deleted = await mock.run(['records', 'delete', '--table', 'sys_update_set', '--sys-id', setId, '--force', '--expect-scope', context.scope_sys_id, '--expect-update-set', context.update_set.name]);
   assert.equal(deleted.exit, 0, deleted.stdout + deleted.stderr);

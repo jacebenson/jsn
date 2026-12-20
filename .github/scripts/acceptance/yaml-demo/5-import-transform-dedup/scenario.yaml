@@ -19,7 +19,7 @@ steps:
         data.user: "${runtime.user}"
         data.writes_ready: true
   - name: create owned staging table extending sys_import_set_row with two columns
-    argv: [tables, create, -f, "name=u_jsn_stage_${run.slug}", -f, "label=JSN Import Stage", --extends, sys_import_set_row, --column, "u_key:string:Key", --column, "u_value:string:Value", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    argv: [tables, create, -f, "name=u_jsn_stage_${run.slug}", -f, "label=JSN Import Stage", --extends, sys_import_set_row, --column, "u_key:string:Key", --column, "u_value:string:Value", --no-acls, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
     save:
       stage_table_id: data.sys_id
       stage_key_col_id: data.written.1.sys_id
@@ -38,7 +38,7 @@ steps:
         data.written.1.element: u_key
         data.written.2.element: u_value
   - name: create owned target table with two columns
-    argv: [tables, create, -f, "name=u_jsn_item_${run.slug}", -f, "label=JSN Import Item", --column, "u_key:string:Key", --column, "u_value:string:Value", --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
+    argv: [tables, create, -f, "name=u_jsn_item_${run.slug}", -f, "label=JSN Import Item", --column, "u_key:string:Key", --column, "u_value:string:Value", --no-acls, --expect-scope, "${context_scope_sys_id}", --expect-update-set, "${context_set_id}"]
     save:
       target_table_id: data.sys_id
       target_key_col_id: data.written.1.sys_id

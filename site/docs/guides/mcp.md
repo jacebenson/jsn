@@ -87,7 +87,7 @@ preview. `--elevate`, `--impersonate` and the preview token of
 `skipped-updates process` are not offered for approval either.
 
 Host-file and unbounded operations stay in the CLI and are refused by MCP.
-That includes attachment download/upload, record and update-set import/export,
+That includes attachment download/upload/replace, record and update-set import/export,
 flow export, `logs follow`, `records watch`, `elevate enable`/`disable` and `--elevate`,
 `document`, and MID Server commands. Configuration, authentication, local-index
 and server commands are also outside the MCP surface. Ordinary bounded reads and

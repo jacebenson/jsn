@@ -482,13 +482,21 @@ architecture invariant, alongside parser and eager-policy behavior checks.
 
 ## Attachment transfer
 
-`attachments` is the standalone owner of file listing, download and upload.
+`attachments` is the standalone owner of file listing, download, upload,
+replacement and deletion.
 `download`/`get` identifies the attachment itself, without requiring its parent;
 `upload`/`add` identifies the destination table and parent record and declares a
 mutation capability. The former `records attachments` subtree is removed.
 `records get --attachments` remains an optional record-view enrichment. Download
 metadata cannot choose directories or device filenames, and existing local
 files require explicit `--overwrite`. Results use the normal output envelope.
+
+An upload succeeds only when the stored file matches the local one: by the
+SHA-256 the Attachment API reports, or by downloading it when that is absent or
+differs. `replace` deletes the original after that check and never before, and
+counts as a delete for `operations.delete`. A record's own class is
+the attachment table, not the parent table it was named through. Files of image fields are stored under `ZZ_YY<table>`; they are listed
+and downloaded with the record, and never replaced.
 
 ## Command discovery
 
@@ -1287,7 +1295,13 @@ Flow create and update allocate existing/new action and logic identities before
 resolving values. Step orders are manifest aliases, not provider parent or Catch
 connection identities. Parent targets must be child-capable logic; Catch targets
 must be Try blocks. Missing, ambiguous, conflicting or cyclic links are refused
-before writes. Forward references use the same allocation pass as earlier steps.
+before writes. Forward references use the same allocation pass as earlier steps,
+and a new step's outputs come from its action type or subflow definition.
+Flow Designer resolves a step only by its UI identity, so `{{step_2.record}}` and
+`{{Create Record_1.record}}` (when one step has that name) are translated to it; the
+trigger keeps its own `{{<name>_1.<output>}}` form. A pill with no producing step or
+field is refused with the pills that resolve, and an If, Else If or Do until
+condition is refused unless each part is a pill followed directly by an operator.
 The final surviving existing-plus-new plan is checked across both step sources,
 excluding deletions. Each Catch pairs uniquely with a compatible sibling Try;
 parent ancestry and connection contradictions reject before acquiring a lease.
@@ -1298,6 +1312,19 @@ arbitrary object coercion), resolve allocated identities and register their pill
 bindings. Insert readback verifies supplied schema, metadata, wrapper mode/payload
 and assignment content before Autosave; partial updates retain their narrow shape.
 
+## Flow export round trip
+
+`src/flow-round-trip.js` lets `flows update` take what `flows export` prints. It
+exports the saved definition with the same code, compares the manifest with that,
+and hands the planner only the differences, so a part the update dialect cannot
+express (a compound trigger condition, say) still passes when it is unchanged. The
+manifest is validated twice: for shape before any read, and strictly once reduced.
+Values compare in export form, where a step pill names the step's order. A saved
+step is found by order, or by exported name when one step has it. What a
+whole-flow manifest omits is kept and reported, never deleted. A value or parent that
+uses a step in `deleteSteps` never counts as unchanged, so it moves to the replacement
+or is refused. No difference means no lease, no patch and no Autosave.
+
 ## Flow safe-edit session
 
 `src/flow-safe-edit.js` owns the provider's `safeEdit` acquisition/read/release
@@ -1305,9 +1332,30 @@ contract around existing-flow patch, preservation verification and Autosave.
 The session is a user-level edit lock, not a published snapshot, execution or
 artifact deletion. Preview never changes it. Refuse pre-existing same-user and
 other-user sessions; release only a newly acknowledged acquisition and verify
-its absence. Stale or unreadable freshness stops content writes. Ambiguous
-acquisition is reported without guessing ownership; failed cleanup cannot
-return save success or hide an earlier partial-write error.
+its absence. Creation does not acquire a session, but its patch leaves the creator
+holding one on the new flow, so creation releases it at the end. It leaves a session
+that names another editor, and reports a release it could not confirm. Stale or
+unreadable freshness stops content writes. Ambiguous acquisition is
+reported without guessing ownership; failed cleanup cannot return save success or
+hide an earlier partial-write error.
+
+## Table cleanup rules
+
+`src/cleanup.js` reads `sys_auto_flush`. The stored `age` is seconds, so every
+view gives it in plain units too, and `update` refuses an age with no unit.
+`will_run` is false for an inactive rule, a rule with a match field but no age, or
+a table whose `sys_dm_policy` is off, and null when the policy is unreadable. A
+table with no policy row the caller can read is taken as having none, and its
+rules still run. A rule row missing a field is refused, or listed as unknown. `show` adds the rule's newest
+`sys_dm_run` row, and tells no run apart from an unreadable log.
+
+The effect of a rule is its conditions plus `match field < now - age`, with now
+taken from the instance's response `Date`. The cutoff joins every `^NQ` branch,
+as the cleaner's does. A rule with no age and no match field runs on its
+conditions alone, so it has no cutoff.
+An unreadable count is an error, not zero. `update` previews by default, writes
+only the fields that differ and reads them back. Creating, deleting and
+switching rules on are outside this command.
 
 ## Skipped update review and impact analysis
 
