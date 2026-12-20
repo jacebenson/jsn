@@ -177,12 +177,14 @@ const deferredFamilies = {
   "events": {
     definition: {
       command: "events [subcommand]",
-      describe: "Inspect the event log, its backlog, reprocess a recorded event and fire a registered one",
+      describe: "Inspect the event log, its backlog, reprocess a recorded event, register an event and fire a registered one",
     },
     capabilities: {
       queryTable: "sysevent",
-      mutationContext: "operational",
-      mutationSubcommands: ["reprocess", "fire"],
+      // Raising an event is operational; registering one writes metadata the update set captures.
+      mutationContextExemptSubcommands: ["reprocess", "fire"],
+      mutationSubcommands: ["reprocess", "fire", "register"],
+      operations: { register: "create" },
       localPreviewSubcommands: ["reprocess", "fire"],
     },
     module: "./commands/events.js", exportName: "eventsCmd",
@@ -258,12 +260,13 @@ const deferredFamilies = {
     definition: {
       command: "attachments [subcommand]",
       aliases: ["attachment"],
-      describe: "List, download and upload files attached to any record",
+      describe: "List, download, upload, replace and delete files attached to any record",
     },
     capabilities: {
       mutationContext: "operational",
-      mutationSubcommands: ["upload", "add"],
-      mcpUnavailableSubcommands: ["download", "upload"],
+      mutationSubcommands: ["upload", "add", "replace", "delete"],
+      operations: { replace: "delete" },
+      mcpUnavailableSubcommands: ["download", "download-all", "upload", "replace"],
     },
     module: "./commands/attachments.js", exportName: "attachmentsCmd",
   },
@@ -860,7 +863,7 @@ const deferredFamilies = {
     },
     capabilities: {
       queryTable: "sc_cat_item",
-      mutationSubcommands: ["create", "order", "variables add"],
+      mutationSubcommands: ["create", "order", "variables add", "access add", "access remove"],
       mutationContextExemptSubcommands: ["order"],
       localPreviewSubcommands: ["order"],
     },
