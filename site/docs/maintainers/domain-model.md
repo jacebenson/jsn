@@ -366,6 +366,27 @@ identity fields. Every OR branch keeps the exact class restriction. Stable
 name/sys_id ordering and one-row lookahead provide bounded pagination without
 claiming an unreadable count is zero. Failed strict reads remain errors.
 
+## CI reconciliation preview
+
+`cmdb reconcile` without `--yes` posts to the engine's query endpoint, then compares
+the first 50 matched records field by field with bounded reads. A failed read is
+reported as unknown, never as "no rule" or "no recorded source", and does not fail
+the preview. Values are compared as stored text.
+
+`held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
+for the IdentificationEngine script API but not for REST. It is null when the reply
+omits it. Nothing is inferred about blocked fields from the rules themselves.
+
+Rules are the active static ones (`cmdb_reconciliation_definition`). A rule that names
+the field beats a rule for the whole class, then the nearest class wins. Filter
+conditions are reported, not evaluated: a filtered rule never hides the next rule in
+line, and a field covered only by filtered rules has a null `unprotected`. Dynamic rules
+are not read. ServiceNow records the source of a value (`cmdb_datasource_last_update`) only once a rule is
+enabled, which is why a matching rule over a value with no recorded source is
+`unprotected`. That table's `class` is the base table, so it is matched by record. Rows an ACL hides
+look the same as none recorded, so the state is `none_found`. An update that would change
+the record's class is not compared.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,

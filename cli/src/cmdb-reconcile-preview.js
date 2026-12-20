@@ -1,0 +1,202 @@
+// What an IRE preview would do to each matched CI, field by field. Reads only, and bounded: at most MAX_PREVIEW_CIS CIs, one
+// request per payload class, then one each for class ancestry, static reconciliation rules and recorded sources. A read that
+// fails is reported as unknown; it is never shown as "no rule" or "no recorded source".
+
+export const MAX_PREVIEW_CIS = 50;
+const MAX_RULES = 500;
+const MAX_SOURCES = 2000;
+const CHAIN = Array.from({ length: 12 }, (_, level) => 'super_class.'.repeat(level));
+const SYS_ID = /^[0-9a-f]{32}$/i;
+const NAME = /^[a-z][a-z0-9_]*$/i;
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const raw = value => String((isObject(value) && Object.hasOwn(value, 'value') ? value.value : value) ?? '');
+const shown = value => (isObject(value) && value.display_value != null ? String(value.display_value) : raw(value));
+const sentText = value => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
+const unique = values => [...new Set(values)];
+// Rules cannot be created for system fields or for the engine's own discovery_source.
+const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
+
+async function read(sdk, table, query, fields, limit, display = 'false') {
+  const rows = await sdk.listStrict(table, new URLSearchParams({
+    sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: String(limit + 1), sysparm_display_value: display, sysparm_exclude_reference_link: 'true',
+  }));
+  if (rows.some(row => !isObject(row))) throw new Error(`Malformed table response for ${table}`);
+  if (rows.length > limit) throw new Error(`${table} returned more than ${limit} rows`);
+  return rows;
+}
+
+async function attempt(work) {
+  try {
+    return { value: await work() };
+  } catch (error) {
+    return { error: error?.message || String(error) };
+  }
+}
+
+function sentValues(item, index, payloadItems) {
+  const indices = (Array.isArray(item.inputIndices) ? item.inputIndices : []).filter(Number.isInteger);
+  return Object.assign({}, ...(indices.length ? indices : [index]).map(i => payloadItems[i]?.values));
+}
+
+// Class to its ancestors, itself first. A class whose ancestry could not be read to the top is left out.
+async function readChains(sdk, classes) {
+  const chains = new Map();
+  for (const row of await read(sdk, 'sys_db_object', `nameIN${classes.join(',')}`, CHAIN.flatMap(prefix => [`${prefix}name`, `${prefix}super_class`]), classes.length)) {
+    const names = [];
+    let parent = 'unread';
+    for (const prefix of CHAIN) {
+      const name = raw(row[`${prefix}name`]);
+      if (!name || !Object.hasOwn(row, `${prefix}super_class`)) break;
+      names.push(name);
+      parent = raw(row[`${prefix}super_class`]);
+      if (!parent) break;
+    }
+    if (!parent) chains.set(names[0], names);
+  }
+  return chains;
+}
+
+async function readRules(sdk, classes) {
+  const rows = await read(sdk, 'cmdb_reconciliation_definition', `active=true^applies_toIN${classes.join(',')}`, ['sys_id', 'applies_to', 'attributes', 'discovery_source', 'priority', 'condition'], MAX_RULES);
+  return rows.map(row => ({
+    sys_id: raw(row.sys_id), class: raw(row.applies_to), source: raw(row.discovery_source), priority: raw(row.priority), condition: raw(row.condition) || null,
+    attributes: raw(row.attributes).split(',').map(name => name.trim()).filter(Boolean),
+  }));
+}
+
+// ServiceNow's precedence: rules that name the attribute beat rules for the whole class, then the nearest class wins. A filter
+// is not evaluated, so where every rule at one level has a filter, the next level is listed too.
+function rulesFor(field, chain, rules) {
+  const found = [];
+  if (!canHaveRule(field)) return found;
+  for (const matches of [rule => rule.attributes.includes(field), rule => !rule.attributes.length]) {
+    for (const table of chain) {
+      const level = rules.filter(rule => rule.class === table && matches(rule)).sort((x, y) => Number(x.priority) - Number(y.priority));
+      found.push(...level.map(({ attributes: _attributes, ...rule }) => rule));
+      if (level.some(rule => !rule.condition)) return found;
+    }
+  }
+  return found;
+}
+
+/**
+ * Add `fields` (or the reason in `fields_not_compared`) to each preview item, and return the preview's warnings.
+ * `responseItems` are the IRE reply's items, in the same order as `items`.
+ */
+export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
+  const warnings = [];
+  const targets = [];
+  items.forEach((item, i) => {
+    item.fields = null;
+    item.fields_not_compared = null;
+    const sent = sentValues(isObject(responseItems[i]) ? responseItems[i] : {}, i, payloadItems);
+    if (item.hasError) item.fields_not_compared = 'the engine reported an error';
+    else if (/^INSERT/i.test(item.operation)) item.fields_not_compared = 'new record';
+    else if (/^UPDATE_WITH_/i.test(item.operation)) item.fields_not_compared = "this update would change the record's class";
+    else if (!SYS_ID.test(item.sys_id || '') || !NAME.test(item.className)) item.fields_not_compared = 'the engine named no existing record';
+    else if (targets.length >= MAX_PREVIEW_CIS) item.fields_not_compared = `only the first ${MAX_PREVIEW_CIS} matched records are compared`;
+    else targets.push({ item, sent, names: unique([...Object.keys(sent), ...(item.held_back || [])]).filter(name => name !== 'sys_id') });
+  });
+  const skipped = items.filter(item => item.fields_not_compared?.startsWith('only the first')).length;
+  if (skipped) warnings.push(`${skipped} matched record(s) were not compared: the preview compares the first ${MAX_PREVIEW_CIS}. Split the payload to see the rest.`);
+
+  for (const table of unique(targets.map(target => target.item.className))) {
+    const group = targets.filter(target => target.item.className === table);
+    const fields = unique(['sys_id', 'sys_class_name', ...group.flatMap(target => target.names.filter(name => NAME.test(name)))]);
+    const ids = unique(group.map(target => target.item.sys_id));
+    const current = await attempt(() => read(sdk, table, `sys_idIN${ids.join(',')}`, fields, ids.length, 'all'));
+    for (const target of group) {
+      target.row = current.value?.find(row => raw(row.sys_id) === target.item.sys_id);
+      if (!target.row) target.item.fields_not_compared = current.error ? `current values could not be read: ${current.error}` : `the record is not visible in ${table}; it may be in another class or hidden from this user`;
+    }
+  }
+  const compared = targets.filter(target => target.row);
+  if (!compared.length) return warnings;
+
+  for (const target of compared) target.class = raw(target.row.sys_class_name) || target.item.className;
+  const classes = unique(compared.map(target => target.class)).filter(name => NAME.test(name));
+  const chains = await attempt(() => readChains(sdk, classes));
+  const tables = unique([...(chains.value?.values() || [])].flat());
+  const rules = chains.error ? chains : tables.length ? await attempt(() => readRules(sdk, tables)) : { value: [] };
+  if (rules.error) warnings.push(`Reconciliation rules could not be read, so this preview does not say which fields a rule covers: ${rules.error}`);
+  else {
+    const unread = classes.filter(name => !chains.value.has(name));
+    if (unread.length) warnings.push(`Reconciliation rules are unknown for ${unread.join(', ')}: the parent classes could not be read.`);
+  }
+
+  for (const target of compared) {
+    const chain = rules.error ? undefined : chains.value.get(target.class);
+    target.item.fields = target.names.map(field => {
+      const readable = Object.hasOwn(target.row, field);
+      const wasSent = Object.hasOwn(target.sent, field);
+      const current = readable ? raw(target.row[field]) : null;
+      const sent = wasSent ? sentText(target.sent[field]) : null;
+      return {
+        field, current, current_display: readable ? shown(target.row[field]) : null, sent,
+        differs: readable && wasSent ? current !== sent : null,
+        held_back: target.item.held_back ? target.item.held_back.includes(field) : null,
+        source: null, rules: chain ? rulesFor(field, chain, rules.value) : null, unprotected: null,
+      };
+    }).filter(entry => entry.differs !== false || entry.held_back || entry.rules?.length);
+  }
+
+  const attributes = unique(compared.flatMap(target => target.item.fields.map(entry => entry.field))).filter(name => NAME.test(name));
+  const ids = unique(compared.map(target => target.item.sys_id));
+  // The table's class column holds the base table, not the CI's class, so rows are matched on the record alone.
+  const sources = attributes.length
+    ? await attempt(() => read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}^attributeIN${attributes.join(',')}^ORDERBYDESCupdated_on`, ['record', 'attribute', 'discovery_source', 'updated_on'], MAX_SOURCES))
+    : { value: [] };
+  if (sources.error) warnings.push(`Recorded sources could not be read, so this preview does not say who last wrote each field: ${sources.error}`);
+  const unprotected = [];
+  for (const { item } of compared) {
+    for (const entry of item.fields) {
+      if (sources.error) entry.source = { state: 'unknown' };
+      else {
+        const row = sources.value.find(candidate => raw(candidate.record) === item.sys_id && raw(candidate.attribute) === entry.field && raw(candidate.discovery_source));
+        entry.source = row ? { state: 'recorded', name: raw(row.discovery_source), updated_on: raw(row.updated_on) || null } : { state: 'none_found' };
+      }
+      if (!entry.rules || sources.error) continue;
+      const exposed = Boolean(entry.rules.length && entry.current && !entry.held_back && entry.source.state === 'none_found');
+      // Only rules with a filter: whether one applies to this record is not known.
+      entry.unprotected = exposed && entry.rules.every(rule => rule.condition) ? null : exposed;
+    }
+    // A field that already matches matters only when a rule covers it and has nothing to go on yet.
+    item.fields = item.fields.filter(entry => entry.differs !== false || entry.held_back || entry.unprotected);
+    const names = item.fields.filter(entry => entry.unprotected).map(entry => entry.field);
+    if (names.length) unprotected.push(`${item.label}: ${names.join(', ')}`);
+  }
+  if (unprotected.length) {
+    warnings.push(`A reconciliation rule matches these fields, but no recorded source was found for their current values, so the rule may not protect them yet: ${unprotected.slice(0, 5).join('; ')}${unprotected.length > 5 ? `; and ${unprotected.length - 5} more record(s)` : ''}. `
+      + 'ServiceNow records sources only once a rule is enabled, so another source may still overwrite these values until an authorised source writes them through IRE. Rows hidden from this user look the same as none recorded, and dynamic rules are not checked.');
+  }
+  if (compared.some(({ item }) => !item.held_back && item.fields.some(entry => entry.differs))) {
+    warnings.push('ServiceNow did not report which fields a reconciliation rule would hold back, so a field shown as different may still be left unchanged.');
+  }
+  return warnings;
+}
+
+const clip = value => {
+  const text = value.replace(/\s+/g, ' ');
+  return text === '' ? '(empty)' : text.length > 80 ? `${text.slice(0, 79)}…` : text;
+};
+
+/** The lines under one preview item. */
+export function formatFieldPreview(item) {
+  if (!item.fields) {
+    const reason = item.fields_not_compared;
+    const held = item.held_back?.length ? [`      Held back by a reconciliation rule: ${item.held_back.join(', ')}`] : [];
+    return reason && !item.hasError && reason !== 'new record' ? [...held, `      Fields not compared: ${reason}`] : held;
+  }
+  const lines = item.fields.map(entry => {
+    const now = entry.current === null ? '(not readable)' : clip(entry.current) + (entry.current_display && entry.current_display !== entry.current ? ` (${clip(entry.current_display)})` : '');
+    const change = entry.differs === false ? `${now} (already matches)` : entry.sent === null ? `${now} (not in the payload)` : `${now} → ${clip(entry.sent)}${entry.sent === '' && entry.rules?.length ? " (by default a rule's source cannot clear a value)" : ''}`;
+    const state = entry.held_back ? ['held back by a reconciliation rule'] : [];
+    const source = entry.source.state === 'recorded' ? `source: ${entry.source.name}${entry.source.updated_on ? ` at ${entry.source.updated_on} UTC` : ''}`
+      : entry.source.state === 'unknown' ? 'source: unknown' : 'source: none recorded';
+    const rules = entry.rules === null ? 'rules: unknown' : entry.rules.length
+      ? `rules: ${entry.rules.map(rule => `${rule.source} (priority ${rule.priority}${rule.condition ? ', filter not checked' : ''})`).join(', ')}` : 'no static rule found';
+    return `      ${entry.field}: ${change} | ${[...state, source, rules].join(' | ')}`;
+  });
+  return lines.length ? lines : ['      No sent field differs from the current value'];
+}
