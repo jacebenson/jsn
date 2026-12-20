@@ -85,7 +85,7 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
         // An update moves the changed input to the front, as the instance does.
         const [existing] = out.splice(index, 1);
         out.unshift({ ...existing, value, displayValue: value });
-      } else out.push({ ...input, value, displayValue: plain(input.displayValue) ?? value });
+      } else out.push({ ...input, ...(input.name === 'enabled' ? { parameter: { type: 'boolean' } } : {}), value, displayValue: plain(input.displayValue) ?? value });
     }
     return out;
   };

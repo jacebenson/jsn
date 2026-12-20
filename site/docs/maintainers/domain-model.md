@@ -1292,6 +1292,19 @@ arbitrary object coercion), resolve allocated identities and register their pill
 bindings. Insert readback verifies supplied schema, metadata, wrapper mode/payload
 and assignment content before Autosave; partial updates retain their narrow shape.
 
+## Flow export round trip
+
+`src/flow-round-trip.js` lets `flows update` take what `flows export` prints. It
+exports the saved definition with the same code, compares the manifest with that,
+and hands the planner only the differences, so a part the update dialect cannot
+express (a compound trigger condition, say) still passes when it is unchanged. The
+manifest is validated twice: for shape before any read, and strictly once reduced.
+Values compare in export form, where a step pill names the step's order. A saved
+step is found by order, or by exported name when one step has it. What a
+whole-flow manifest omits is kept and reported, never deleted. A value or parent that
+uses a step in `deleteSteps` never counts as unchanged, so it moves to the replacement
+or is refused. No difference means no lease, no patch and no Autosave.
+
 ## Flow safe-edit session
 
 `src/flow-safe-edit.js` owns the provider's `safeEdit` acquisition/read/release

@@ -261,7 +261,7 @@ const runFlowsCreate = (manifest, { published = true, readOnly = false, withActi
 
 const pills = step => Object.fromEntries(step.inputs.map(input => [input.name, input.value]));
 
-test('flows create accepts runAs system and rejects an unsupported runAs', async () => {
+test('flows create accepts runAs system, and refuses an unsupported runAs or a read-only profile with zero writes', async () => {
   const ok = await runFlowsCreate({
     name: 'System Context Flow',
     scope: 'global',
@@ -285,14 +285,20 @@ test('flows create accepts runAs system and rejects an unsupported runAs', async
   assert.match(bad.result.stdout + bad.result.stderr, /Unsupported flow runAs/);
   const writes = bad.requests.filter(r => r.method !== 'GET' && r.pathname !== '/angular.do');
   assert.equal(writes.length, 0, 'expected zero write requests');
+
+  const readOnly = await runFlowsCreate({ name: 'Read Only Template Flow', scope: 'global', trigger: { template: 'Active Incident Created' }, actions: [] }, { readOnly: true });
+  assert.notEqual(readOnly.result.code, 0);
+  assert.match(readOnly.result.stdout + readOnly.result.stderr, /read-only|read_only/i);
+  assert.equal(readOnly.requests.filter(r => r.method !== 'GET').length, 0, 'expected zero write requests');
 });
 
-test('flows create resolves a published reusable trigger template and attaches publishedVersion', async () => {
+test('flows create resolves a published reusable trigger template and writes flow variables in the same patch', async () => {
   const { result, requests } = await runFlowsCreate({
     name: 'Template Triggered Flow',
     scope: 'global',
     trigger: { template: 'Active Incident Created' },
     actions: [],
+    flowVariables: [{ name: 'counter', label: 'Counter', type: 'integer', order: 1 }],
   });
   assert.equal(result.code, 0, result.stdout + result.stderr);
   const envelope = JSON.parse(result.stdout);
@@ -308,22 +314,10 @@ test('flows create resolves a published reusable trigger template and attaches p
   assert.match(gqlBody.query, /type: "record_create"/);
   assert.match(gqlBody.query, /name: "table"/);
   assert.match(gqlBody.query, /value: "incident"/);
-});
-
-test('flows create with trigger template is refused on a read-only profile with zero writes', async () => {
-  const { result, requests } = await runFlowsCreate(
-    {
-      name: 'Read Only Template Flow',
-      scope: 'global',
-      trigger: { template: 'Active Incident Created' },
-      actions: [],
-    },
-    { readOnly: true },
-  );
-  assert.notEqual(result.code, 0);
-  assert.match(result.stdout + result.stderr, /read-only|read_only/i);
-  const writes = requests.filter(r => r.method !== 'GET');
-  assert.equal(writes.length, 0, 'expected zero write requests');
+  assert.match(gqlBody.query, /flowVariables: \{insert: \[/);
+  assert.match(gqlBody.query, /name: "counter"/);
+  assert.match(gqlBody.query, /type: "integer"/);
+  assert.match(gqlBody.query, /flowVariables \{ inserts \{ sysId uiUniqueIdentifier \} \}/);
 });
 
 test('flows create accepts provider action parameter attributes read back in a different map order', async () => {
@@ -338,30 +332,6 @@ test('flows create accepts provider action parameter attributes read back in a d
   assert.equal(envelope.ok, true);
   assert.equal(envelope.data.flow.id, CREATED_FLOW_ID);
   assert.equal(envelope.data.actions.length, 1);
-});
-
-test('flows create writes flow variables in the creation patch and verifies read-back', async () => {
-  const { result, requests } = await runFlowsCreate({
-    name: 'Variable Flow',
-    scope: 'global',
-    trigger: { template: 'Active Incident Created' },
-    actions: [],
-    flowVariables: [
-      { name: 'counter', label: 'Counter', type: 'integer', order: 1 },
-    ],
-  });
-  assert.equal(result.code, 0, result.stdout + result.stderr);
-  const envelope = JSON.parse(result.stdout);
-  assert.equal(envelope.ok, true);
-  assert.equal(envelope.data.flow.id, CREATED_FLOW_ID);
-
-  const gqlCall = requests.find(r => r.pathname === '/api/now/graphql' && r.method === 'POST');
-  assert.ok(gqlCall, 'expected GraphQL flow patch request');
-  const gqlBody = JSON.parse(gqlCall.body);
-  assert.match(gqlBody.query, /flowVariables: \{insert: \[/);
-  assert.match(gqlBody.query, /name: "counter"/);
-  assert.match(gqlBody.query, /type: "integer"/);
-  assert.match(gqlBody.query, /flowVariables \{ inserts \{ sysId uiUniqueIdentifier \} \}/);
 });
 
 test('flows create runs the manifest its help prints, links the steps by identity and releases its edit lock', () => withCli(flowDesignerServer({
@@ -383,6 +353,13 @@ test('flows create runs the manifest its help prints, links the steps by identit
   assert.equal(incident.parent, condition.uiUniqueIdentifier);
   const cache = JSON.parse(flow.labelCacheAsJsonString);
   assert.deepEqual(cache.find(entry => entry.name === `${problem.uiUniqueIdentifier}.record`).label, '1 - Create Record➛Record');
+
+  const updateHelp = (await run('update', '--help')).stdout;
+  const changes = updateHelp.slice(updateHelp.indexOf('{\n'), updateHelp.indexOf('\n}\n') + 2);
+  const updated = await run('update', flow.id, '--force', '--json', '--data', changes);
+  assert.equal(updated.code, 0, updated.stdout + updated.stderr);
+  assert.equal(pills(flow.actionInstances[0]).values, 'short_description=Review {{Created_1.current.number}}');
+  assert.deepEqual([flow.actionInstances.length, flow.triggerInstances[0].inputs[1].value, state.lease], [3, 'priority=2', null]);
 
   // A step is also known by its name, in either spelling, and a subflow's outputs are there for the step after it.
   const named = await run('create', '--json', '--data', JSON.stringify({
@@ -514,3 +491,249 @@ test('flows create that fails part way removes its draft, or keeps a saved one a
     assert.equal(state.lease, 'Another Editor');
   });
 });
+
+const roundTripFlow = {
+  name: 'Round trip', description: 'Keeps its shape', scope: 'global', runAs: 'system',
+  trigger: { type: 'record_create', table: 'incident', condition: 'priority=1' },
+  flowVariables: [{ name: 'counter', label: 'Counter', type: 'integer' }],
+  actions: [
+    { order: 1, type: 'Look Up Record', inputs: { table: 'incident', conditions: 'active=true' } },
+    { order: 3, type: 'Create Record', parentOrder: 2, inputs: { table_name: 'problem', values: { short_description: 'From {{step_1.Record.number}}' } } },
+    { order: 6, type: 'Send Email', inputs: { ah_subject: 'Done' } },
+    { order: 7, type: 'Send Email', inputs: { ah_subject: 'Owner {{step_4.owner}}', ah_body: '{{step_3.record}}' } },
+  ],
+  logic: [
+    { order: 2, type: 'If', label: 'Found', condition: '{{step_1.Record}}ISNOTEMPTY' },
+    { order: 5, type: 'Set Flow Variables', values: { counter: '1' } },
+  ],
+  subflows: [{ order: 4, subflow: 'Find owner' }],
+};
+const withRoundTrip = operation => withCli(flowDesignerServer({ subflows: ['Find owner', 'Other owner'].map(name => ({ name, outputs: [{ name: 'owner', label: 'Owner', type: 'reference' }] })) }), async (run, { requests, state }) => {
+  const created = await run('create', '--json', '--data', JSON.stringify(roundTripFlow));
+  assert.equal(created.code, 0, created.stdout + created.stderr);
+  const exported = await run('export', 'Round trip', '--json');
+  assert.equal(exported.code, 0, exported.stdout + exported.stderr);
+  const flow = state.flows.get(JSON.parse(created.stdout).data.flow.id);
+  const update = async (manifest, ...flags) => {
+    requests.length = 0;
+    const result = await run('update', 'Round trip', '--json', ...(flags.includes('--preview') ? flags : ['--force', ...flags]), '--data', typeof manifest === 'string' ? manifest : JSON.stringify(manifest));
+    return { ...result, text: result.stdout + result.stderr, data: result.code === 0 ? JSON.parse(result.stdout).data : null, writes: flowWrites(requests) };
+  };
+  return operation({ run, update, flow, exported: exported.stdout, manifest: JSON.parse(exported.stdout).data.manifest, state });
+});
+
+test('flows update accepts what flows export prints, writes nothing when it is unchanged and only the differences when it is not', () => withRoundTrip(async ({ run, update, flow, exported, manifest, state }) => {
+  const { name, description, runAs, trigger, subflows } = roundTripFlow;
+  assert.deepEqual([manifest.name, manifest.description, manifest.runAs, manifest.trigger, manifest.subflows], [name, description, runAs, trigger, subflows]);
+  assert.deepEqual([manifest.actions[1].parentOrder, manifest.logic[0].condition, manifest.logic[1].values, manifest.actions[3].inputs.ah_subject], [2, '{{step_1.Record}}ISNOTEMPTY', { counter: '1' }, 'Owner {{step_4.owner}}']);
+  const before = structuredClone(flow);
+  for (const unchanged of [exported, manifest, JSON.parse(exported).data, { ...manifest, deleteSteps: [] }]) {
+    for (const flags of [[], ['--preview']]) {
+      const same = await update(unchanged, ...flags);
+      assert.equal(same.code, 0, same.text);
+      assert.equal(same.data.unchanged, true);
+      assert.deepEqual([same.data.changes, same.writes], [[], []]);
+    }
+  }
+  assert.deepEqual(flow, before);
+
+  const step = order => [...flow.actionInstances, ...flow.flowLogicInstances].find(candidate => candidate.order === String(order));
+  const edited = structuredClone(manifest);
+  edited.actions[0].inputs.conditions = 'active=false';
+  edited.actions[3].inputs.ah_subject = 'Number {{step_1.Record.number}}';
+  edited.logic[0].condition = '{{step_1.status}}=found';
+  edited.logic[0].label = 'Was found';
+  edited.trigger.condition = 'priority=2';
+  const preview = await update(edited, '--preview');
+  assert.equal(preview.code, 0, preview.text);
+  assert.deepEqual(preview.writes, []);
+  const lookup = step(1).uiUniqueIdentifier;
+  const sorted = list => list.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  const expected = sorted([
+    [1, 'conditions', 'active=true', 'active=false'],
+    [2, 'condition', `{{${lookup}.Record}}ISNOTEMPTY`, `{{${lookup}.status}}=found`],
+    [2, 'condition_name', 'Found', 'Was found'],
+    [7, 'ah_subject', pills(step(7)).ah_subject, `Number {{${lookup}.Record.number}}`],
+    [undefined, 'condition', 'priority=1', 'priority=2'],
+  ]);
+  const ordered = list => sorted(list.map(({ order, input, before: was, after }) => [order, input, was, after]));
+  assert.deepEqual(ordered(preview.data.changes), expected);
+  const applied = await update(edited);
+  assert.equal(applied.code, 0, applied.text);
+  assert.deepEqual(ordered(applied.data.changes), expected);
+  assert.equal(state.lease, null);
+  assert.deepEqual([pills(step(1)).conditions, step(2).name, pills(step(2)).condition, flow.actionInstances.length], ['active=false', 'If: Was found', `{{${lookup}.status}}=found`, 4]);
+  assert.ok(JSON.parse(flow.labelCacheAsJsonString).some(entry => entry.name === `${lookup}.status`));
+  // The edited manifest is now what the flow holds, so sending it again writes nothing.
+  const again = await update(edited);
+  assert.deepEqual([again.data?.unchanged, again.writes], [true, []], again.text);
+
+  // Parts the update dialect is stricter about still pass unchanged: a compound trigger condition, stages and nested steps that share an order.
+  const [, nested] = flow.actionInstances;
+  flow.triggerInstances[0].inputs.find(input => input.name === 'condition').value = 'priority=1^active=true';
+  flow.actionInstances.push({ ...structuredClone(nested), id: sysId('twin'), uiUniqueIdentifier: 'f0000000-0000-4000-8000-000000000001', parent: '' });
+  flow.stages = { one: { stageId: 'f0000000-0000-4000-8000-000000000002', label: 'Open', value: 'open', order: 0, componentIndexes: [0, 1] }, blank: { stageId: 'f0000000-0000-4000-8000-000000000004', label: '', value: '1', order: 2, componentIndexes: [] }, two: { stageId: 'f0000000-0000-4000-8000-000000000003', label: 'Closed', value: 'closed', order: 1, componentIndexes: [] } };
+  // An export cannot print a step it does not support, so leaving it out is nobody's choice.
+  flow.flowLogicInstances.push({ id: sysId('go back'), uiUniqueIdentifier: 'f0000000-0000-4000-8000-000000000005', order: '30', name: 'Go back to', flowLogicDefinition: { name: 'Go back to' }, inputs: [] });
+  const whole = JSON.parse((await run('export', flow.id, '--json')).stdout).data.manifest;
+  const kept = await update(whole);
+  assert.deepEqual([kept.data?.unchanged, kept.data?.kept_steps, kept.data?.kept_values, kept.writes], [true, undefined, undefined, []], kept.text);
+  assert.equal(whole.actions.find(entry => entry.order === 7).inputs.ah_body, `{{${nested.uiUniqueIdentifier}.record}}`);
+  whole.actions[2].inputs.table_name = 'incident';
+  assert.match((await update(whole)).text, /Order 3 names 2 nested steps/);
+  whole.actions[2].inputs.table_name = 'problem';
+  flow.actionInstances.pop();
+  whole.actions = whole.actions.filter((entry, index, all) => all.findIndex(other => other.order === entry.order) === index);
+  whole.stages[0].componentIndexes = [1, 2];
+  const staged = await update(whole, '--preview');
+  assert.deepEqual(staged.data?.changes.map(({ component, input, after }) => [component, input, after]), [['stage', 'componentIndexes', [1, 2]]], staged.text);
+  whole.stages[1].duration = '60';
+  assert.match((await update(whole)).text, /does not change the duration of stage "Closed"/);
+  delete whole.stages[1].duration;
+  whole.stages.push({ label: 'Third', order: 3 });
+  assert.match((await update(whole)).text, /Name every existing stage/);
+  delete flow.stages.blank;
+  const third = await update(whole, '--preview');
+  assert.equal(third.data?.changes.length, 2, third.text);
+}));
+
+test('flows update finds a step by its order or exported name, keeps what is left out, and refuses the rest before any write', () => withRoundTrip(async ({ run, update, state, flow, exported, manifest }) => {
+  const step = order => [...flow.actionInstances, ...flow.flowLogicInstances].find(candidate => candidate.order === String(order));
+  const applies = async (changes, check) => {
+    const result = await update(changes);
+    assert.equal(result.code, 0, `${JSON.stringify(changes)} ${result.text}`);
+    check(result);
+  };
+  await applies({ actions: [{ order: 7, inputs: { ah_subject: 'By order' } }] }, ({ data }) => assert.deepEqual([pills(step(7)).ah_subject, data.kept_steps], ['By order', undefined]));
+  await applies({ actions: [{ type: 'look up record', inputs: { table: 'problem' } }] }, () => assert.equal(pills(step(1)).table, 'problem'));
+  await applies({ logic: [{ order: 2, condition: '{{Look Up Record_1.status}}=x' }] }, () => assert.equal(pills(step(2)).condition, `{{${step(1).uiUniqueIdentifier}.status}}=x`));
+  // A field pill takes the field's own type here too, also where an earlier save gave it the record's.
+  const priorityType = () => JSON.parse(flow.labelCacheAsJsonString).find(entry => entry.name === 'Created_1.current.priority').type;
+  await applies({ logic: [{ order: 2, condition: '{{Created_1.current.priority}}=4' }] }, () => assert.equal(priorityType(), 'choice'));
+  flow.labelCacheAsJsonString = flow.labelCacheAsJsonString.replaceAll('"choice"', '"document_id"');
+  assert.equal(priorityType(), 'document_id');
+  await applies({ logic: [{ order: 2, condition: '{{Created_1.current.priority}}=3' }] }, () => assert.equal(priorityType(), 'choice'));
+  await applies({ logic: [{ type: 'If', label: 'By name' }] }, () => assert.equal(step(2).name, 'If: By name'));
+
+  const { actions, logic, ...rest } = JSON.parse((await run('export', 'Round trip', '--json')).stdout).data.manifest;
+  // A whole-flow manifest that leaves steps out keeps them and says so; a new step or variable is added.
+  await applies({ ...rest, actions: [actions[0], { order: 8, type: 'Update Record', inputs: { record: '{{step_3.record}}' } }], logic, flowVariables: [...rest.flowVariables, { name: 'total', type: 'integer' }] }, ({ text, data }) => {
+    assert.deepEqual(data.kept_steps, [{ order: 3, kind: 'action', name: 'Create Record' }, { order: 6, kind: 'action', name: 'Send Email' }, { order: 7, kind: 'action', name: 'Send Email' }]);
+    assert.doesNotMatch(text, /error/i);
+    assert.equal(pills(step(8)).record, `{{${step(3).uiUniqueIdentifier}.record}}`);
+    assert.deepEqual([flow.actionInstances.length, flow.flowVariables.map(variable => variable.name)], [5, ['counter', 'total']]);
+  });
+  // Deleting an exported step needs only deleteSteps; its unchanged entry does not bring it back.
+  const exportedNow = async () => JSON.parse((await run('export', 'Round trip', '--json')).stdout).data.manifest;
+  await applies({ ...await exportedNow(), logic: [], deleteSteps: [8] }, ({ data }) => assert.deepEqual([step(8), data.kept_steps.map(kept => kept.order)], [undefined, [2, 5]]));
+
+  // What an update cannot change in place, it replaces on request.
+  await applies({ ...manifest, actions: [], logic: [{ order: 5, type: 'Set Flow Variables', values: { counter: '9' } }], deleteSteps: [5] }, () => assert.match(JSON.stringify(step(5)), /"value":"9"/));
+
+  const body = pills(step(7)).ah_body;
+  await applies({ actions: [{ order: 7, type: 'Send Email', inputs: { ah_subject: 'Replaced', ah_body: '{{step_3.record}}' } }], deleteSteps: [7] }, () => assert.deepEqual(pills(step(7)), { ah_subject: 'Replaced', ah_body: body }));
+
+  // Steps that use a replaced step follow it, as a parent and through pills.
+  const replacing = await exportedNow();
+  replacing.actions[0].inputs.table = 'sc_task';
+  replacing.logic[0] = { order: 2, type: 'For Each', inputs: { items: '{{step_1.Record}}' } };
+  await applies({ ...replacing, deleteSteps: [1, 2] }, () => {
+    assert.deepEqual([pills(step(1)).table, step(2).name, step(3).parent], ['sc_task', 'For Each', step(2).uiUniqueIdentifier]);
+    assert.match(pills(step(3)).values, new RegExp(`{{${step(1).uiUniqueIdentifier}\\.Record`));
+    assert.equal(flow.actionInstances.length + flow.flowLogicInstances.length, 6);
+  });
+  await applies(replacing, ({ data, writes }) => assert.deepEqual([data.unchanged, data.kept_values, writes], [true, undefined, []]));
+  // A step that uses a replaced one and cannot be changed in place is made again from its untouched entry; one that is only deleted goes.
+  await applies({ ...await exportedNow(), logic: [replacing.logic[0], { order: 5, type: 'Set Flow Variables', values: { counter: '{{step_1.status}}' } }], deleteSteps: [2, 5] }, () => {});
+  const chained = await exportedNow();
+  chained.actions[0].inputs.table = 'task';
+  assert.match((await update({ ...chained, deleteSteps: [1] })).text, /changes the values of 5 .*adding 5 to deleteSteps/);
+  await applies({ ...chained, deleteSteps: [1, 5] }, () => assert.match(JSON.stringify(step(5)), new RegExp(`{{${step(1).uiUniqueIdentifier}.status`)));
+  await applies({ ...await exportedNow(), logic: [{ order: 2, type: 'If', label: 'By name', condition: '{{step_1.status}}=x' }, { order: 5, type: 'Set Flow Variables', values: { counter: '9' } }], deleteSteps: [2, 5] }, () => assert.equal(step(2).name, 'If: By name'));
+  // A true or false input is stored as 1 or 0, so either spelling is the same value.
+  await applies({ actions: [{ order: 1, inputs: { dont_fail: true } }] }, () => assert.equal(pills(step(1)).dont_fail, '1'));
+  await applies({ actions: [{ order: 1, inputs: { dont_fail: 'true' } }] }, ({ data }) => assert.equal(data.unchanged, true));
+  // Moves show in the preview and pass the read back.
+  await applies({ actions: [{ order: 6, parentOrder: 2 }], subflows: [{ order: 4, parentOrder: 2 }] }, ({ data }) => {
+    assert.deepEqual([step(6).parent, data.changes.map(change => [change.order, change.input])], [step(2).uiUniqueIdentifier, [[6, 'parent'], [4, 'parent']]]);
+  });
+
+  // A part removed from an export is kept, and the result says so.
+  const trimmed = await exportedNow();
+  delete trimmed.actions[3].inputs.ah_body;
+  delete trimmed.actions[1].parentOrder;
+  delete trimmed.logic[0].condition;
+  delete trimmed.trigger.condition;
+  trimmed.flowVariables.pop();
+  assert.match((await run('update', 'Round trip', '--force', '--styled', '--data', JSON.stringify(trimmed))).stdout, /No changes\nKept values the manifest leaves out: step 3 parentOrder/);
+  await applies(trimmed, ({ data, writes }) => {
+    assert.deepEqual([data.kept_values, writes], [['step 3 parentOrder', 'step 7 ah_body', 'step 2 condition', 'trigger condition', 'flow variable total'], []]);
+  });
+
+  const saved = structuredClone(flow);
+  const current = await exportedNow();
+  const refused = [
+    [{ ...current, actions: current.actions.slice(1), deleteSteps: [1] }, /\{\{step_1\.\w+}} does not resolve in flow \w+: no step has order 1\. Pills that do: (?!.*step_1)/],
+    [{ deleteSteps: [1] }, /Step 2 If uses step 1 Look Up Record, which deleteSteps removes/],
+    [{ ...current, subflows: [{ order: 2, subflow: 'Other owner', insert: true }], logic: [{ ...current.logic[0], label: 'x' }] }, /cannot be combined with logic changes/],
+    [{ subflows: [{ order: 4, subflow: sysId('flow Other owner') }] }, /order 4 calls Find owner, not Other owner/],
+    [{ logic: [{ order: 5, values: {} }] }, /changes the values of 5 Set Flow Variables/],
+    [{ actions: [{ order: 1, inputs: { tabel: '' } }] }, /tabel/],
+    [{ actions: [{ type: 'Send Email', inputs: { ah_subject: 'x' } }] }, /"Send Email" is at orders 6, 7; give the order/],
+    [{ actions: [{ type: 'Delete Record', inputs: { record: 'x' } }] }, /"Delete Record" is not in this flow, and a new step needs an order\. The flow's steps are 1 Look Up Record, 2 If, 3 Create Record, 4 Find owner/],
+    [{ actions: [{ order: 2, inputs: { record: 'x' } }] }, /Action 1 is at order 2, which is 2 If/],
+    [{ actions: [{ order: 1, inputs: { table: 'task' } }, { type: 'Look Up Record', inputs: { conditions: 'x=1' } }] }, /Order 1 is given twice/],
+    [{ actions: [{ order: 9, inputs: { record: 'x' } }] }, /at order 9, which no step has/],
+    [{ actions: [{ order: 1, type: 'Send Email', inputs: { ah_subject: 'x' } }] }, /says order 1 is Send Email, but it is Look Up Record/],
+    [{ actions: [{ order: 1, inputs: { tabel: 'x' } }] }, /tabel/],
+    [{ actions: [{ order: 7, inputs: { ah_body: '{{step_1.nothing}}' } }] }, /\{\{step_1\.nothing}} does not resolve.*It has: \{\{step_1\.Record}}/],
+    [{ logic: [{ order: 2, condition: '{{step_1.status}} is x' }] }, /will not resolve/],
+    [{ logic: [{ order: 2, type: 'Else If', label: 'x' }] }, /says order 2 is "Else If", but it is 2 If/],
+    [{ logic: [{ order: 2, inputs: { nope: 'x' } }] }, /has no input "nope"; it has condition/],
+    [{ logic: [{ order: 5, values: { counter: '2' } }] }, /changes the values of 5 Set Flow Variables.*deleteSteps/],
+    [{ ...manifest, name: 'Renamed' }, /does not change a flow's name \("Round trip" to "Renamed"\)/],
+    [{ flowVariables: [{ name: 'counter', type: 'string' }] }, /"counter" already exists.*type/],
+    [{ ...manifest, scope: 'x_other' }, /scope is unknown or differs from verified intended scope/],
+    [{ deleteSteps: [40], actions: [{ order: 6, inputs: { ah_subject: 'q' } }] }, /no step 40 to delete/],
+    [{ deleteSteps: [2] }, /Step 3 Create Record uses step 2 If.*cannot move a step out to the top level/],
+    [{ subflows: [{ order: 4, inputs: { whoo: 'x' } }] }, /order 4 has no input whoo/],
+    [{ trigger: { inputs: { condtion: '' } } }, /condtion/],
+    ['{}', /must specify trigger/],
+  ];
+  for (const [changes, expected] of refused) {
+    const result = await update(changes);
+    assert.notEqual(result.code, 0, JSON.stringify(changes));
+    assert.match(result.text, expected);
+    assert.deepEqual(result.writes, [], JSON.stringify(changes));
+  }
+  assert.match((await update({ ...manifest, scope: 'x_other' }, '--preview')).text, /scope does not match the update manifest/);
+  assert.deepEqual(flow, saved);
+
+  // The same export also makes a second flow, since its pills name steps by order.
+  const copy = await run('create', '--json', '--data', exported.replaceAll('"Round trip"', '"Copied"'));
+  assert.equal(copy.code, 0, copy.stdout + copy.stderr);
+  // Error handling added later takes in the top-level steps that stay, beside an edit, a move or a delete of the same steps.
+  const handling = { errorHandling: { actions: [{ type: 'Send Email', inputs: { ah_subject: '{{Error Handler_1.__status__.message}}' } }] } };
+  const guard = async (name, changes) => {
+    const made = await run('create', '--json', '--data', exported.replaceAll('"Round trip"', `"${name}"`));
+    const result = await run('update', name, '--force', '--json', '--data', JSON.stringify({ ...handling, ...changes }));
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    const copied = state.flows.get(JSON.parse(made.stdout).data.flow.id);
+    const at = key => [...copied.actionInstances, ...copied.flowLogicInstances, ...copied.subFlowInstances].find(entry => entry.order === String(key) || entry.name === key);
+    return { at, outer: at('Top Level Try').uiUniqueIdentifier, handler: at('Top Level Catch') };
+  };
+  const moved = await guard('Moved', { logic: [{ order: 2, condition: '{{step_1.status}}=found' }], subflows: [{ order: 4, parentOrder: 2 }], deleteSteps: [6] });
+  assert.deepEqual([1, 2, 4, 6].map(order => moved.at(order)?.parent), [moved.outer, moved.outer, moved.at(2).uiUniqueIdentifier, undefined]);
+  const handled = await guard('Handled', { deleteSteps: [5] });
+  assert.deepEqual([handled.at(4).parent, handled.at(5), pills(handled.at(String(Number(handled.handler.order) + 1))).ah_subject], [handled.outer, undefined, `{{${handled.handler.uiUniqueIdentifier}.__status__.message}}`]);
+  // Its export is unchanged too, makes a copy with the handler, and switches the handler off.
+  const withHandler = JSON.parse((await run('export', 'Handled', '--json')).stdout).data.manifest;
+  const again = async changes => JSON.parse((await run('update', 'Handled', '--force', '--json', '--data', JSON.stringify(changes))).stdout).data;
+  assert.equal((await again(withHandler)).unchanged, true);
+  const handledCopy = await run('create', '--json', '--data', JSON.stringify({ ...withHandler, name: 'Handled copy' }));
+  assert.equal(handledCopy.code, 0, handledCopy.stdout + handledCopy.stderr);
+  const switched = enabled => again({ logic: [{ order: Number(handled.handler.order), inputs: { enabled } }] });
+  assert.equal((await switched(true)).unchanged, true);
+  assert.equal((await switched(false)).changes.length, 1);
+  assert.equal(pills(handled.at('Top Level Catch')).enabled, '0');
+}));
