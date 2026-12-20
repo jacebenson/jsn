@@ -155,7 +155,9 @@ test('email test says what it cannot tell, and asks nothing when the input is wr
   mock.tables.set('sysevent_in_email_action', [action('a', 'New'), action('c', 'Update incident', { type: 'reply', order: '10' }), action('d', 'Update problem', { type: 'reply', order: '20', table: 'problem' })]);
   const mixed = { New: 'may_run', 'Update incident': 'may_run', 'Update problem': 'may_run' }, incidentOnly = { ...mixed, 'Update problem': 'no_match' };
   assert.deepEqual(outcome((await ask(mock, 'Re: INC0010001 and PRB0040001')).data), mixed);
-  assert.deepEqual(outcome((await ask(mock, 'Re: INC0010001 and PRB0049999')).data), incidentOnly);
+  const missing = (await ask(mock, 'Re: INC0010001 and PRB0049999')).data;
+  assert.deepEqual([outcome(missing), missing.classification.certain], [incidentOnly, false]);
+  assert.match(missing.classification.doubts.join(), /more than one record number \(INC0010001, PRB0049999\)/);
   const MARK = ['--body', 'Ref:MSG0000008_aLJc130zDhCV\nOur Ref: PO12345'];
   assert.deepEqual(outcome((await ask(mock, 'Printer', MARK)).data), { New: 'no_match', 'Update incident': 'runs', 'Update problem': 'no_match' });
   // An everyday reference is no watermark, and one number written twice is one number.
