@@ -17,8 +17,8 @@
 // bypasses the platform's own validation and is not a public contract.
 //
 // Nothing here resolves, ignores, or skips a preview problem. A human decides
-// those in ServiceNow; jsn reports them and refuses to commit while unresolved
-// problems remain.
+// those, in ServiceNow or one at a time through update-set-resolve.js; jsn
+// reports them and refuses to commit while unresolved problems remain.
 import { AppError, CodeAPI, CodeUsage, errUsage } from './errors.js';
 
 // sn_cicd progress statuses (same vocabulary as commands/atf.js).
@@ -29,7 +29,7 @@ const PROGRESS_ERROR = '3';
 const PROGRESS_CANCELED = '4';
 const TERMINAL_STATUSES = new Set([PROGRESS_SUCCESSFUL, PROGRESS_ERROR, PROGRESS_CANCELED]);
 
-// sys_update_preview_problem.status values that mean a human already decided.
+// sys_update_preview_problem.status values (stored, not labels: skip_collision reads "Skip (Collision)") that mean a human already decided.
 const RESOLVED_PROBLEM_STATUSES = new Set(['ignored', 'skipped', 'skip_collision', 'accepted', 'resolved']);
 
 export const PREVIEW_PROBLEM_TABLE = 'sys_update_preview_problem';
@@ -47,6 +47,8 @@ function text(value) {
   }
   return String(value);
 }
+
+const stored = value => String(value?.value ?? value ?? '').toLowerCase();
 
 function statusWord(status) {
   switch (status) {
@@ -255,12 +257,15 @@ export async function dispatchCicdOperation(sdk, operation, endpoint, request = 
     );
   }
   const detail = final.message ? `: ${final.message}` : '';
-  throw new AppError(
+  const error = new AppError(
     CodeAPI,
     `Update set ${operation} did not succeed (${final.label})${detail}`,
     `Inspect Retrieved Update Sets on ${sdk.baseURL} before retrying; jsn does not retry the operation.`,
     0,
   );
+  // A preview that ran and found problems ends Failed too; the caller reads the problems to tell the two apart.
+  if (final.status === PROGRESS_ERROR) error.progress = final;
+  throw error;
 }
 
 /**
@@ -328,16 +333,17 @@ export async function commitUpdateSet(sdk, sysID, options = {}) {
 
 /** Normalize a sys_update_preview_problem row without assuming optional fields. */
 export function normalizePreviewProblem(record) {
-  const status = text(record?.status).toLowerCase();
+  const status = stored(record?.status);
   return {
     sys_id: text(record?.sys_id),
-    type: text(record?.type).toLowerCase(),
+    type: stored(record?.type),
     description: text(record?.description) || text(record?.problem) || text(record?.message),
     status,
     resolved: RESOLVED_PROBLEM_STATUSES.has(status),
     missing_item: text(record?.missing_item),
     missing_item_table: text(record?.missing_item_table),
-    remote_update: text(record?.remote_update_set),
+    remote_update: text(record?.remote_update),
+    remote_update_id: stored(record?.remote_update),
     available_actions: text(record?.available_actions),
     sys_created_on: text(record?.sys_created_on),
   };
@@ -358,6 +364,10 @@ export async function listPreviewProblems(sdk, sysID, { limit = 500 } = {}) {
   return { problems, count: problems.length, unresolved, truncated: problems.length >= limit };
 }
 
+/** One line a problem: what is wrong, the update it is about, the problem's sys_id, and the decision if it has one. */
+export const problemLine = problem => `- ${problem.type ? `${problem.type}: ` : ''}${problem.description || '(no description)'} [${problem.remote_update || [problem.missing_item_table, problem.missing_item].filter(Boolean).join('/') || 'no update named'}] ${problem.sys_id}${problem.status ? ` (${problem.status})` : ''}`;
+export const problemLines = (problems, limit = 20) => [...problems.slice(0, limit).map(problemLine), ...(problems.length > limit ? [`… and ${problems.length - limit} more`] : [])].join('\n');
+
 /**
  * Refuse to continue while the platform still considers preview problems
  * unresolved. jsn never accepts, skips, or ignores one on the operator's behalf.
@@ -367,16 +377,9 @@ export function assertNoUnresolvedProblems({ problems, unresolved, truncated }) 
     throw errUsage('Refusing to commit: the preview problem list is truncated. Unread problems may remain unresolved. Review and commit this set in ServiceNow; jsn cannot establish that every problem is resolved.');
   }
   if (!unresolved.length) return;
-  const lines = unresolved.slice(0, 10).map((problem) => {
-    const target = problem.missing_item_table
-      ? `${problem.missing_item_table}${problem.missing_item ? `/${problem.missing_item}` : ''}`
-      : (problem.remote_update || problem.sys_id);
-    return `- ${problem.description || '(no description)'} [${target}]`;
-  });
-  const more = unresolved.length > lines.length ? `\n… and ${unresolved.length - lines.length} more` : '';
   throw errUsage(
     `Refusing to commit: ${unresolved.length} of ${problems.length} preview problem(s) are unresolved.\n` +
-    `${lines.join('\n')}${more}\n` +
-    'Resolve each problem in ServiceNow (Accept or Skip remote update), then rerun preview. jsn does not resolve problems automatically.',
+    `${problemLines(unresolved, 10)}\n` +
+    'Ask your user to decide each one, in ServiceNow or with jsn updatesets resolve <set> <problem sys_id> --skip (or --accept), then commit. Running preview again discards those decisions. jsn does not resolve problems automatically.',
   );
 }

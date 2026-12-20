@@ -20,7 +20,7 @@ import { isLocalPreview, isExecutionCommand, isReadOnlyAllowedCommand, noInstanc
 import { resolveRuntimePreferences } from './preferences.js';
 import { outFileRefusal } from './out-file.js';
 import { guardExit, exitWithError, writeError, AppError, CodeUsage, errUsageHint } from './errors.js';
-import { writesCustomization } from './mutation-context.js';
+import { forceConfirms, writesCustomization } from './mutation-context.js';
 import { formatCommandList } from './helpers.js';
 import { resolveHttpTimeout } from './http-timeout.js';
 import { dispatchExtension, listExtensionsOnPath } from './extensions.js';
@@ -95,11 +95,13 @@ function wrap(handler) {
       }
       if (argv.impersonate === undefined) {
         await app.guardMutationContext(argv);
+        forceConfirms(argv, app.mutationContext);
         if (argv.elevate === undefined) await handler(argv, app);
         else await runElevated(app, argv, () => handler(argv, app));
       } else {
         // A record write to a sys_metadata table is customization; ancestry is read as the real user, since the target may not read sys_db_object.
         if (await writesCustomization(app.sdk, argv)) throw errUsageHint(`"jsn ${argv._.join(' ')}" cannot run with --impersonate: it writes customization, which would be captured in that user's update set.`, 'Make customization changes as yourself; --impersonate writes ordinary records.');
+        forceConfirms(argv);
         await runImpersonated(app, argv.impersonate.trim(), () => handler(argv, app));
       }
     } catch (err) {
@@ -200,7 +202,7 @@ export function buildCLI() {
       'expect-domain': { type: 'string', description: 'Intended domain; refuses writes when effective domain cannot be proven' },
       force: {
         type: 'boolean',
-        description: 'Approve Global + Default mutation context only after user approval; delete commands also use this for their separate confirmation',
+        description: 'Approve a Global + Default write, only after user approval; also confirms like --yes, so a command that previews without --yes writes',
       },
       instance: {
         type: 'string',
@@ -241,6 +243,7 @@ export function buildCLI() {
       },
       verbose: { type: 'boolean', description: 'Keep machine-output coaching and pretty-print JSON' },
       out: { type: 'string', description: 'Save the result to this new file and print a short summary; "-" prints it all' },
+      full: { type: 'boolean', description: 'On a create or update, print the whole record and every check instead of the id, the fields set or changed, the update set and any warnings' },
       raw: { type: 'boolean', description: 'Print extracted strings without JSON quotes' },
       'include-reference-links': { type: 'boolean', description: 'Include Table API reference links on reads' },
       impersonate: { type: 'string', description: 'Run this command as another user (user_name or sys_id) on a private session' },
@@ -267,6 +270,7 @@ export function buildCLI() {
       (argv) => {
         app.output.verbose = argv.verbose === true;
         app.output.raw = argv.raw === true;
+        app.output.fullRequested = argv.full === true;
         const requested = resolveRequestedFormat(argv);
         if (requested) {
           argv.format = requested;
@@ -552,6 +556,7 @@ export function buildCLI() {
     .command(deferredFamily('properties', wrap))
     // DATA
     .command(deferredFamily('cmdb', wrap))
+    .command(deferredFamily('cleanup', wrap))
     .command(deferredFamily('knowledge', wrap))
     .command(deferredFamily('records', wrap))
     .command(deferredFamily('reports', wrap))

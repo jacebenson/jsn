@@ -78,7 +78,7 @@ const AUTOMATION_COMMANDS = [
   { name: 'scheduledjobs', desc: 'Scheduled jobs' },
   { name: 'schedules', alias: 'schedule', desc: 'Schedules and their entries, in the schedule\'s time zone' },
   { name: 'triggers', desc: 'Event triggers' },
-  { name: 'events', desc: 'Event log, backlog, reprocess and fire' },
+  { name: 'events', desc: 'Event log, backlog, reprocess, register and fire' },
   { name: 'asyncrules', desc: 'Asynchronous business rules' },
 
   { divider: '── In Memory ──' },
@@ -154,6 +154,7 @@ const DATA_COMMANDS = [
   { name: 'choices', desc: "A field's choices (sys_choice) and their update names" },
   { name: 'relationships', alias: 'rel', desc: 'Table relationships' },
   { name: 'cmdb', desc: 'CMDB: CI lookup and relationship traversal (read-only)' },
+  { name: 'cleanup', desc: 'Table cleaner rules: what each deletes, preview, update' },
 
   { divider: '── Shared Code, Transforms, Logs ──' },
   { name: 'includes', alias: 'si', desc: 'Script includes' },

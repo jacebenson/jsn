@@ -1,6 +1,5 @@
 import { formatRecordForDisplay, resolveFieldsParam, buildRerunCommand, lookaheadLimit, cutList } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { errUsage } from '../errors.js';
 import { addGroupMembers, removeGroupMembers, formatGroupMembers, groupMembersSummary } from '../group-memberships.js';
 
 // add/remove write sys_user_grmember; the mutation guard (instance +
@@ -13,8 +12,6 @@ const targetOptions = (y) => y.strict()
 
 function writeHandler(wrap, op, run) {
   return wrap(async (argv, app) => {
-    // remove used to delete with --force; refuse it so such a script fails instead of only previewing.
-    if (op === 'remove' && argv.force) throw errUsage('remove does not take --force: run it without --yes to preview, then rerun with the --yes --expect-count it prints. Nothing removed.');
     app.requireInstance();
     const data = await run(app.sdk, { group: argv.group, user: argv.user, yes: argv.yes, expectCount: argv.expectCount });
     if (data.rerun) data.rerun = buildRerunCommand(argv, { rerun: data.rerun });

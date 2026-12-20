@@ -22,9 +22,9 @@ jsn updatesets set "My Feature"
 jsn updatesets complete "My Feature" --notes "Adds the VPN request form"
 ```
 
-`complete` with a name does not need the set to be current. Its `--expect-scope` and `--expect-update-set` name the set being completed and its application, since completing captures nothing into the current set; without a name it completes the current set, and they must match the current selection. When the set already has a Description, `complete` asks before adding the notes below it (`--force` once approved); the existing text is kept. Notes of several lines can come from a file instead, one bullet per line: `--notes-file notes.txt`, or `--notes-file -` to read stdin.
+`complete` with a name does not need the set to be current. Its `--expect-scope` and `--expect-update-set` name the set being completed and its application, since completing captures nothing into the current set; without a name it completes the current set, and they must match the current selection. Every application has its own `Default` set, so `--expect-update-set Default` means the one in the `--expect-scope` application; any other name several applications use is narrowed the same way in that flag (the `complete` name itself is not). When someone wrote the set's Description, `complete` asks before adding the notes below it (`--yes` once approved); the existing text is kept. An empty Description, or one that only repeats the set's name as `create` leaves it, is filled in without asking. Notes of several lines can come from a file instead, one bullet per line: `--notes-file notes.txt`, or `--notes-file -` to read stdin.
 
-`create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id; their `note` says to run it when the work is done. The selection is current for jsn's session and saved as the user preference; other open signed-in sessions for the same user (such as a separate browser) keep their own selection until they reselect it or sign in again. When the set is already current, `set` changes nothing and reports neither, so keep the ones `create` gave. Selecting a set also selects its application, and `set` names that scope (`scope`); `jsn scopes set` names the update set selected with the scope (`update_set`), and adds `previous_update_set` when the platform moved it, often to the application's Default.
+`create` and `set` report the update set that was current before (`previous_update_set`) and a `switch_back` command that selects it again by sys_id. A Default set, or one that is complete or ignored, is named with no `switch_back`. When `complete` closes the selected set and `jsn updatesets create` made it on this machine with this profile, it goes back to the set that was current before `create`, with that set's application, and reports both (`current_update_set`, `scope`). When that set has been closed since or cannot be selected, the set still completes and the `note` says why the selection stayed. After `set`, the `note` says to run `switch_back` when the work is done. The selection is current for jsn's session and saved as the user preference; other open signed-in sessions for the same user (such as a separate browser) keep their own selection until they reselect it or sign in again. When the set is already current, `set` changes nothing and reports neither, so keep the ones `create` gave. Selecting a set also selects its application, and `set` names that scope (`scope`); `jsn scopes set` names the update set selected with the scope (`update_set`), and adds `previous_update_set` when the platform moved it, often to the application's Default.
 
 Before writing developer artifacts, `jsn` checks your active scope and update set so changes land in the intended set instead of `Default`.
 
@@ -57,7 +57,19 @@ jsn -p test updatesets preview "My Feature" --yes
 jsn -p test updatesets commit "My Feature" --yes
 ```
 
-`export` changes no state. When the set is still In progress it reports `state` and a `complete_command`, and its `note` says the set is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after the export are not in the file. The note also says when the set is still your current update set; on plain stdout it goes to stderr so the XML stays clean. When `complete` closes the selected set it adds one saying where the selection is now (an instance can move it to the scope's Default, where later changes are captured) and to run the `switch_back` command `create` or `set` gave.
+`export` changes no state. When the set is still In progress it reports `state` and a `complete_command`, and its `note` says the set is not ready to transfer: ServiceNow marks a set Complete before it goes to another instance, and changes captured after the export are not in the file. The note also says when the set is still your current update set; on plain stdout it goes to stderr so the XML stays clean. When `complete` closes the selected set and has no earlier set to go back to, its `note` says where the selection is now (an instance can move it to the scope's Default, where later changes are captured).
+
+`preview` lists each problem it finds with the update it is about and its sys_id; `jsn updatesets problems "My Feature"` lists them again. `commit` refuses while any is unresolved. Accepted, skipped and skipped-collision problems count as resolved. Previewing the set again makes the problems anew and discards those decisions.
+
+Decide the problems in ServiceNow, or record one decision at a time here:
+
+```bash
+jsn updatesets resolve "My Feature"                           # list the unresolved problems
+jsn updatesets resolve "My Feature" <problem_sys_id> --skip   # show what skipping would do
+jsn updatesets resolve "My Feature" <problem_sys_id> --skip --yes
+```
+
+`--skip` leaves the update out of the commit, so the instance keeps what it has; `--accept` commits the update set's version despite the problem. Commit acts on the whole update: when an update has several problems, skipping any one leaves it out, and accepting another is then refused. Nothing changes without `--yes` (or `--force`). jsn runs ServiceNow's own "Skip remote update" or "Accept remote update" action and reads the result back. The account needs background script access.
 
 You can also retrieve from a configured remote update source (`jsn updatesets retrieve`) or move individual `sys_update_xml` entries between sets (`jsn updatesets move`).
 

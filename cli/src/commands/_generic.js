@@ -4,8 +4,9 @@ import { constrainQuery, constrainedQueryHelp } from '../constrained-query.js';
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic table-based CRUD command builder
 
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg, verifyWriteBack, reportNotPersisted, withDateTimeWriteHelp } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildRecordPayload, confirmDelete, CONFIRM_FLAG, interactiveList, canPrompt, cutList, FIELD_PAIR_HELP, quoteShellArg, verifyWriteBack, reportNotPersisted, withDateTimeWriteHelp } from '../helpers.js';
 import { checkWriteFields, hideWrittenPasswords } from '../field-check.js';
+import { noteWrite } from '../write-output.js';
 import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneWarnings } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { unwrapSysId, resolveSysId } from '../resolve-record.js';
@@ -141,7 +142,7 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
     const record = await createRecord(app.sdk, { table, data: recordData });
     invalidateAfterMutation(app, table);
     const sysId = getStringField(record, 'sys_id');
-    reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', writeMode: 'table', table, sysId, app });
+    reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record, { created: true }), { action: 'create', writeMode: 'table', table, sysId, app });
     app.ok(await hideWrittenPasswords(app, table, record), {
       summary: `Created ${singular}`,
       breadcrumbs: [
@@ -341,14 +342,14 @@ export function buildDevCmd(name, table, aliases, defaultColumns, wrap, opts = {
             if (opts.update) return opts.update(argv, app, recordData, record);
             const updated = await updateRecord(app.sdk, { table, record: { sys_id: sysID }, data: recordData });
             invalidateAfterMutation(app, table);
-            reportNotPersisted(await verifyWriteBack(app, table, sysID, recordData, updated), { action: 'update', writeMode: 'table', table, sysId: sysID, app });
-            app.ok(await hideWrittenPasswords(app, table, updated), { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated, recordData) });
+            reportNotPersisted(await verifyWriteBack(app, table, sysID, recordData, updated, { before: record }), { action: 'update', writeMode: 'table', table, sysId: sysID, app });
+            app.ok(await hideWrittenPasswords(app, table, noteWrite(updated, recordData, record)), { summary: `Updated ${singular} ${id}`, ...writeWarnings(updated, recordData) });
           }),
         })
         .command({
           command: 'delete <identifier>',
           describe: `Delete ${article(singular)} ${singular}`,
-          builder: (y) => recordOptions(y, false).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+          builder: (y) => recordOptions(y, false).option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const record = await getRecord(app.sdk, { table, identifier: id, identifierField: argv.identifierField, displayValues: argv.displayValues ?? opts.referenceMode, matchField: opts.identifierField || 'name', resource: singular, partial: false });

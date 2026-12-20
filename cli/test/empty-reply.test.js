@@ -49,7 +49,7 @@ async function withInstance(write, fn) {
 const CREATE = ['records', 'create', '--table', 'incident', '-f', 'short_description=x', '--force'];
 const UPDATE = ['records', 'update', '--table', 'incident', '--sys-id', ID, '-f', 'short_description=y', '--force'];
 
-test('a create answered with no record is an error, not success with null', async () => {
+test('a create or update answered with no record is an error, not success with null', async () => {
   await withInstance(() => [202, ''], async (run, calls) => {
     const result = await run([...CREATE, '--json']);
     assert.equal(result.code, 1);
@@ -64,9 +64,7 @@ test('a create answered with no record is an error, not success with null', asyn
     assert.equal(human.code, 1);
     assert.match(human.stderr, /^Error: The instance sent back no record for the create on incident\.\n\nHint: /);
   });
-});
 
-test('an update, a table create or a ticket write answered with an empty body is an error', async () => {
   await withInstance(() => [200, ''], async run => {
     const updated = await run([...UPDATE, '--json']);
     assert.equal(updated.code, 1);
@@ -79,6 +77,8 @@ test('an update, a table create or a ticket write answered with an empty body is
     assert.equal(created.code, 1);
     assert.equal(JSON.parse(created.stdout).code, 'empty_result');
   });
+
+  // The ticket commands that print the record they wrote refuse one too.
   await withInstance(() => [202, ''], async run => {
     for (const args of [['tickets', 'create', '-f', 'short_description=x'], ['tickets', 'update', 'INC0010001', '-f', 'short_description=y'],
       ['incidents', 'update', 'INC0010001', '-f', 'short_description=y', '--force']]) {

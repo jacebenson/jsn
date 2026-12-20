@@ -128,7 +128,7 @@ function stripForceFlags(rawArgs) {
  *   array (quoted here) or a full command string (used verbatim)
  * @returns {string} command without `--force`, or '' when unknowable
  */
-export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
+export function buildRerunCommand(argv = {}, { rerun = null, keepForce = false } = {}) {
   let parts;
   let tokens = null;   // the argv tokens, when available
   let text = null;     // a complete command string, used verbatim
@@ -139,7 +139,7 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
     text = rerun.trim();
     parts = [text];
   } else if (Array.isArray(argv?._rawArgs) && argv._rawArgs.length > 0) {
-    tokens = stripForceFlags(argv._rawArgs);
+    tokens = keepForce ? [...argv._rawArgs] : stripForceFlags(argv._rawArgs);
     parts = ['jsn', ...tokens].map(quoteShellArg);
   } else {
     tokens = [...(argv?._ || [])];
@@ -171,6 +171,24 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
 }
 
 /**
+ * Whether the caller already confirmed. `--yes` and `--force` say the same
+ * thing here. `--force` can also approve a Global + Default write, replace
+ * local edits or send Force Kill; those read argv.force alone, never this.
+ */
+export const isConfirmed = argv => argv.yes === true || argv.force === true;
+
+/**
+ * The flag a command that asks first declares. `confirms` says whether this
+ * invocation will ask, so a write refused for another reason can say so too:
+ * true, a function of argv, or the words of a condition only the record settles.
+ */
+export const confirmFlag = confirms => ({ type: 'boolean', default: false, confirms, describe: 'Confirm without being asked, once your user approves (--force does the same)' });
+export const CONFIRM_FLAG = confirmFlag(true);
+
+/** A Description that is empty, or only the name updatesets create copied into it, holds no words of a person's. */
+export const isGeneratedDescription = (name, description) => ['', String(name).trim()].includes(String(description ?? '').trim());
+
+/**
  * Confirm a command that writes instance state and is keyed off `--yes`.
  *
  * This is the `--yes` family used by commands whose write target is only known
@@ -189,7 +207,7 @@ export function buildRerunCommand(argv = {}, { rerun = null } = {}) {
  * @throws AppError(confirmation_required) when refused or unavailable
  */
 export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
-  if (argv.yes) return true;
+  if (isConfirmed(argv)) return true;
   if (!canPrompt() || argv.json || argv.get || (argv.format && argv.format !== FormatAuto)) {
     throw approvable(new AppError(CodeConfirmationRequired, `${question} — confirmation required. Pass --yes after approving this target.`,
       `Rerun: ${buildRerunCommand(argv, { rerun })}`), '--yes');
@@ -205,7 +223,7 @@ export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
  *
  * Default posture is ASK: interactive terminals get a y/N prompt;
  * non-interactive invocation (pipes, scripts, AI agents) is rejected
- * unless --force is passed. A profile can opt out entirely with the
+ * unless --yes or --force is passed. A profile can opt out entirely with the
  * per-instance `skip_confirmations` flag (set via `auth login
  * --skip-confirmations`).
  *
@@ -214,7 +232,7 @@ export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
  * change instance state without removing anything.
  *
  * @param {object} app — app instance (reads active profile from app.config)
- * @param {object} argv — parsed args (checks argv.force)
+ * @param {object} argv — parsed args (checks argv.yes and argv.force)
  * @param {string} question — e.g. `Delete incident INC0010001?`
  * @param {object} [options] — { rerun } complete rerun command or token
  *   array for the hint (see buildRerunCommand); { destructive }, { cancelMessage }
@@ -224,7 +242,7 @@ export async function confirmWrite(argv, app, question, { rerun = null } = {}) {
 async function requestConfirmation(app, argv, question, { rerun = null, destructive = true, cancelMessage = 'Cancelled' } = {}) {
   const profile = getActiveProfile(app.config);
   if (profile?.skip_confirmations === true) return true;
-  if (argv.force) return true;
+  if (isConfirmed(argv)) return true;
   if (canPrompt()) {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const answer = await new Promise((resolve) => {
@@ -338,6 +356,39 @@ async function namesReferenced(app, val, sent) {
   }
 }
 
+const ENCRYPTED_TYPES = new Set(['password', 'password2', 'glide_encrypted']);
+
+// Each field's length and default from the nearest dictionary row, read only for fields that hold another value than the one sent.
+// After a create on an extended table, a dictionary override can set the default: `overridden` says one does, or might.
+async function columnLimits(app, metadata, fields, created) {
+  const owners = metadata?.hierarchy || [];
+  if (!owners.length || !fields.length) return new Map();
+  const read = (table, columns, filter = '') => app.sdk.list(table, new URLSearchParams({ sysparm_query: `nameIN${owners.join(',')}^elementIN${fields.join(',')}${filter}`,
+    sysparm_fields: columns, sysparm_limit: String(owners.length * fields.length), sysparm_display_value: 'false' }));
+  try {
+    const rows = await read('sys_dictionary', 'name,element,max_length,default_value,use_dynamic_default');
+    const overrides = created && owners.length > 1 ? await read('sys_dictionary_override', 'element', '^default_value_override=true').catch(() => null) : [];
+    const overridden = field => !overrides || overrides.some(row => row?.element === field);
+    const nearest = field => owners.map(owner => rows.find(row => row?.name === owner && row.element === field)).find(Boolean);
+    return new Map(fields.map(field => [field, nearest(field)]).filter(([, row]) => row).map(([field, row]) => [field, { ...row, overridden: overridden(field) }]));
+  } catch {
+    return new Map();
+  }
+}
+
+// Why a field holds a value other than the one sent, where that is certain. The column's default after a create, or the old
+// value after an update, means the write was dropped, and a scripted, dynamic or overridden default cannot be told from one: those get no reason.
+// Nor does an encrypted value, which is not stored as sent. The HTML sanitizer's changes keep their own report.
+function changeReason({ sent, got, type, column, created, before }) {
+  // A column can hold more than its dictionary length, as a string under 40 characters does.
+  const length = Number(column?.max_length), limit = Math.max(length, got.length);
+  if (length && sent.length > limit && sent.slice(0, limit).trimEnd() === got.trimEnd()) return { reason: 'too_long', limit };
+  if (HTML_PERSISTED_TYPES.has(type) || ENCRYPTED_TYPES.has(type)) return {};
+  const standing = created ? column && !column.overridden && column.use_dynamic_default !== 'true' && (column.default_value || (type === 'boolean' ? 'false' : '')) : before?.value;
+  if (standing == null || standing === false || /^\s*javascript:/.test(standing) || String(standing) === got) return {};
+  return { reason: 'replaced' };
+}
+
 /**
  * Write-back verification for records create/update.
  *
@@ -351,14 +402,16 @@ async function namesReferenced(app, val, sent) {
  * Given the write's own reply, re-reads only the fields the reply's raw values
  * do not confirm (a choice label or reference name is confirmed by display value, and a reference resolved
  * from another of the target's values by one read of the record it stored).
+ * A mismatch whose cause is known carries it: reason 'too_long' with the column's limit, or 'replaced' when the instance
+ * stored a value of its own. The second needs created: true, or before: the record as it was read ahead of an update.
  * Fields whose dictionary type is HTML are compared after the sanitizer's
  * representation changes are normalized; that result is reported separately
  * as a non-mismatch notice on the returned array's non-enumerable `sanitized`
  * property.
  *
- * @returns {Promise<Array<{field: string, sent: string, got: string}>>}
+ * @returns {Promise<Array<{field: string, sent: string, got: string, reason?: string, limit?: number}>>}
  */
-export async function verifyWriteBack(app, table, sysID, sentData, reply) {
+export async function verifyWriteBack(app, table, sysID, sentData, reply, { created = false, before } = {}) {
   const mismatches = [];
   if (!sysID || !sentData || typeof sentData !== 'object') return mismatches;
 
@@ -407,6 +460,7 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
     // An unreadable dictionary leaves the exact comparison in place.
   }
 
+  const limits = await columnLimits(app, metadata, candidates.filter(({ field, got }) => got && field !== 'user_password').map(({ field }) => field), created);
   const sanitized = [];
   for (const { field, sent, got } of candidates) {
     const type = metadata ? resolveField(metadata, table, field)?.type : '';
@@ -415,8 +469,9 @@ export async function verifyWriteBack(app, table, sysID, sentData, reply) {
       continue;
     }
     // A password mismatch is reported without the value sent or the stored value.
-    const shown = value => (isPasswordField(type, field) || isMaskedCell(persisted[field])) && value ? '********' : value;
-    mismatches.push({ field, sent: shown(sent), got: shown(got) });
+    const password = field === 'user_password' || isPasswordField(type, field) || isMaskedCell(persisted[field]);
+    const shown = value => password && value ? '********' : value;
+    mismatches.push({ field, sent: shown(sent), got: shown(got), ...(got && !password ? changeReason({ sent, got, type, column: limits.get(field), created, before: before?.[field] }) : {}) });
   }
   if (sanitized.length) Object.defineProperty(mismatches, 'sanitized', { value: sanitized, enumerable: false });
 
@@ -447,16 +502,18 @@ function metadataModeRefused(app) {
 // that passes writeMode 'table' offers the XML import, which skips business
 // rules: ticket, user and group writes are operational data. Fields that are
 // read-only by design, and profiles that refuse a UI session, get no repair
-// advice because the import cannot land them.
+// advice because the import cannot land them, and neither does a value that was
+// too long or that the instance replaced: the Table API wrote those fields.
 export function reportNotPersisted(mismatches, { action, strict, writeMode, table, sysId, app }) {
   for (const entry of mismatches?.sanitized || []) {
     process.stderr.write(`ℹ field "${entry.field}" was stored with sanitizer changes\n`);
   }
   for (const mismatch of mismatches) {
-    process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")\n`);
+    process.stderr.write(`⚠ field "${mismatch.field}" was not persisted (sent: "${mismatch.sent}", got: "${mismatch.got}")${mismatch.reason === 'too_long' ? `: it is too long, the column holds ${mismatch.limit} characters and ${String(mismatch.sent).length} were sent`
+      : mismatch.reason === 'replaced' ? ': the instance stored another value in its place' : ''}\n`);
   }
   const catalogScriptVariable = table === 'catalog_script_client' && mismatches.some(mismatch => mismatch.field === 'cat_variable');
-  const repairable = mismatches.filter(mismatch => !isKnownReadOnlyField(table, mismatch.field)
+  const repairable = mismatches.filter(mismatch => !mismatch.reason && !isKnownReadOnlyField(table, mismatch.field)
     && !(catalogScriptVariable && mismatch.field === 'cat_variable'));
   if (catalogScriptVariable) {
     const repair = `jsn catalogscripts update ${quoteShellArg(sysId)} --variable <name|sys_id>`;
@@ -471,6 +528,8 @@ export function reportNotPersisted(mismatches, { action, strict, writeMode, tabl
       + `${action === 'create' ? `Repair this record with: ${repair}` : `Retry with: ${repair}`} `
       + `(the write goes through the instance's XML import; a tracked record is recaptured with a background script). That import needs a UI session from a Basic profile with a password or an OAuth profile; a browser-session (gck) or token profile is refused before any sign-in, and --yes does not bypass it.${readOnlyNote}\n`);
   }
+  // App.ok repeats these in a JSON result's warnings.
+  if (mismatches.length && app) app.unconfirmed = [...(app.unconfirmed || []), ...mismatches];
   if (mismatches.length && strict) {
     throw new Error(`Strict mode: ${mismatches.length} field(s) not persisted after ${action}`);
   }

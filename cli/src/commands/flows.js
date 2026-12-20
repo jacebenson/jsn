@@ -2,7 +2,7 @@ import { flowsCmdDefinition } from '../command-families.js';
 import { searchFlows, formatFlowSearch, searchFlowNames, formatFlowNameSearch } from '../flow-search.js';
 import fs from 'node:fs';
 import { prepareFlowClone, cloneFlow } from '../flow-clone.js';
-import { canUsePicker } from '../helpers.js';
+import { canUsePicker, CONFIRM_FLAG, confirmFlag } from '../helpers.js';
 import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { showFlowExecution, formatFlowExecution } from '../flow-execution.js';
 import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
@@ -10,6 +10,7 @@ import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts,
 import { docLink } from '../docs-links.js';
 import { inspectFlow } from '../flow-inspection.js';
 import { exportFlowToManifest, formatFlowExport } from '../flow-export.js';
+import { exportForCreate, unwrapFlowExport } from '../flow-round-trip.js';
 import { publishFlows, publishFlowLifecycle, publishDoctor, flowStatus } from '../flow-publish.js';
 import { flowWhy, formatFlowWhy } from '../flow-why.js';
 import { parseRecordArgument } from '../why-checks.js';
@@ -38,6 +39,42 @@ const FLOW_OWNED_TABLES = [
   // Flow variables hang off `model`, not `flow`.
   { table: 'sys_hub_flow_variable', label: 'flow variable', query: id => `model=${id}` },
 ];
+
+const FLOW_MANIFEST_EXAMPLE = `{
+  "name": "Open a problem for a critical incident",
+  "scope": "global",
+  "trigger": { "type": "record_create", "table": "incident", "condition": "priority=1" },
+  "actions": [
+    { "order": 1, "type": "Create Record", "inputs": {
+      "table_name": "problem",
+      "values": { "short_description": "{{Created_1.current.short_description}}" } } },
+    { "order": 3, "type": "Update Record", "parentOrder": 2, "inputs": {
+      "table_name": "incident",
+      "record": "{{Created_1.current}}",
+      "values": { "parent": "{{step_1.record}}" } } }
+  ],
+  "logic": [
+    { "order": 2, "type": "If", "condition": "{{step_1.record}}ISNOTEMPTY" }
+  ]
+}`;
+
+// Edits the flow that manifest makes; the flows update help prints it.
+const FLOW_UPDATE_EXAMPLE = `{
+  "trigger": { "condition": "priority=2" },
+  "actions": [
+    { "order": 1, "inputs": {
+      "values": { "short_description": "Review {{Created_1.current.number}}" } } },
+    { "order": 4, "type": "Update Record", "inputs": {
+      "table_name": "problem",
+      "record": "{{step_1.record}}",
+      "values": { "urgency": "1" } } }
+  ],
+  "logic": [
+    { "order": 2, "condition": "{{step_1.record}}ISNOTEMPTY^{{Created_1.current.active}}=true" }
+  ]
+}`;
+
+const leaseNote = result => (result.safe_edit_lease?.warning ? `; WARNING: ${result.safe_edit_lease.warning}` : '');
 
 function describeOwned(counts) {
   const parts = Object.entries(counts)
@@ -250,7 +287,8 @@ export function flowsCmd(wrap) {
               + "or paused, and execution_age_seconds while it runs. Each is measured to the instance's clock, read\n"
               + 'from the same response and given as context.as_of (UTC) with context.clock instance, so no script\n'
               + "is needed to read the time. executions show <context> gives one run's age the same way, and\n"
-              + 'jsn platform time prints the clock itself.')
+              + 'jsn platform time prints the clock itself. In a single run, run_time is in milliseconds\n'
+              + 'and run_time_seconds is the same time in seconds.')
             .command({
               command: 'show <context>',
               describe: 'Show one execution: its age on the instance clock, its version, reporting level and the failed step from sys_flow_log',
@@ -403,7 +441,7 @@ export function flowsCmd(wrap) {
           describe: 'Publish (activate) a flow so it can actually run',
           builder: (y) => y
             .option('action', { type: 'boolean', default: false, describe: 'Treat the identifier as a custom action rather than a flow' })
-            .option('force', { type: 'boolean', default: false, describe: 'Confirm publication and activation' })
+            .option('yes', CONFIRM_FLAG)
             .option('timeout', { type: 'number', default: BACKGROUND_SCRIPT_TIMEOUT_SECONDS, describe: 'Seconds to wait; when the wait ends jsn cancels the script on the instance (Ctrl-C cancels it too)' }),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
@@ -507,7 +545,7 @@ export function flowsCmd(wrap) {
             .option('record', { type: 'string', describe: 'Trigger record sys_id to test against (flows)' })
             .option('inputs', { type: 'string', describe: 'Subflow inputs as inline JSON object' })
             .option('inputs-file', { type: 'string', describe: 'Read subflow inputs JSON object from a file' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+            .option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const inputsFile = argv.inputsFile ?? argv['inputs-file'];
@@ -531,7 +569,7 @@ export function flowsCmd(wrap) {
             }
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
-            argv = { ...argv, identifier };
+            argv.identifier = identifier;
             let result;
             if (inputs !== undefined) {
               await confirmDesignerMutation(argv, app, `Execute subflow test for ${identifier}; actions may cause side effects`);
@@ -584,7 +622,7 @@ export function flowsCmd(wrap) {
           describe: 'Duplicate a supported inactive Draft through native Designer copy',
           builder: y => y
             .option('name', { type: 'string', describe: 'New unique name; required in automation, defaults to source name + copy interactively' })
-            .option('force', { type: 'boolean', default: false, describe: 'Approve this clone without confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .epilogue('Same source scope and security/domain policy. Never publishes, activates or executes.\n'
               + 'Select an aligned named in-progress update set first. Unsupported graph categories fail before allocation.\n'
               + 'Live acceptance is pending. Partial failures retain the new identity; reconcile before retrying.'),
@@ -615,6 +653,13 @@ export function flowsCmd(wrap) {
             .option('scope', { type: 'string', describe: 'Transaction scope sys_id or global for the guided picker' })
             .epilogue('Manifest structure is code-owned. Use `jsn flows schemas` for trigger and input schemas, and\n'
               + '`jsn actions action-type-schema --id <actionTypeId> --scope <scopeId>` for provider action inputs.\n'
+              + 'A complete manifest, with a later step using an earlier one:\n'
+              + `${FLOW_MANIFEST_EXAMPLE}\n`
+              + 'Orders are unique across `actions`, `logic` and `subflows`. Use a step\'s output with\n'
+              + '`{{step_<order>.<output>}}`, or `{{<Step Name>_1.<output>}}` when one step has that name. An If\n'
+              + 'condition is a pill followed directly by an encoded-query operator. A pill or condition that does\n'
+              + 'not resolve is refused before anything is written, and the pills that do are listed. If creation\n'
+              + 'fails part way, the draft is removed, or the command that deletes it is printed.\n'
               + 'For template_value inputs (e.g. Update Record `values` / "Fields"), supply either a ServiceNow\n'
               + 'encoded-query string ("work_notes=Note^description=Text") or a flat key-value object\n'
               + '({"work_notes": "Note", "description": "Text"}). Record-trigger data pills use\n'
@@ -629,7 +674,7 @@ export function flowsCmd(wrap) {
             if (!hasDefinitionData(argv)) manifest = await guidedFlowCreate(argv, app);
             else try {
               const raw = dataFile ? fs.readFileSync(dataFile, 'utf8') : argv.data;
-              manifest = JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw);
+              manifest = exportForCreate(JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw));
             } catch (error) {
               throw new Error(`Invalid flow manifest JSON: ${error.message}`, { cause: error });
             }
@@ -643,7 +688,8 @@ export function flowsCmd(wrap) {
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
             app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
-              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}`,
+              omit: ['processflow', 'payload', 'inputs', 'outputs'],
+              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}${leaseNote(result)}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft flow' }],
             });
           }),
@@ -656,8 +702,18 @@ export function flowsCmd(wrap) {
             .option('data', { type: 'string', describe: 'Update manifest as inline JSON' })
             .option('data-file', { type: 'string', describe: 'Read the update manifest from a JSON file' })
             .option('preview', { type: 'boolean', default: false, describe: 'Validate and show exact before/after input values without saving or versioning' })
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
-            .epilogue('Editable: any supported trigger family\'s declared inputs (`trigger.inputs`), plus the\n'
+            .option('yes', confirmFlag(argv => !argv.preview))
+            .epilogue('Takes the manifest `jsn flows export` prints and writes only what differs from the saved flow:\n\n'
+              + '  jsn flows export <flow> --out flow.json\n'
+              + '  jsn flows update <flow> --data-file flow.json --preview\n'
+              + '  jsn flows update <flow> --data-file flow.json\n\n'
+              + 'An unchanged export writes nothing. A manifest may also hold just the changes. A saved step is\n'
+              + 'found by its order, or by its exported type when only one step has it; an order no step has\n'
+              + 'adds a step. Steps left out are kept: remove one with "deleteSteps": [3]. This edits the flow\n'
+              + 'from the `jsn flows create --help` example, changing three parts and adding step 4:\n\n'
+              + `${FLOW_UPDATE_EXAMPLE}\n\n`
+              + 'The flow\'s name, description, type and runAs are not editable here.\n'
+              + 'Editable: any supported trigger family\'s declared inputs (`trigger.inputs`), plus the\n'
               + 'record trigger table/condition shortcuts; changing the trigger family is refused because it\n'
               + 'would replace the trigger instance. Action inputs/inserts/deletes,\n'
               + 'subflow steps (`subflows`: append a new one after the last step, update an existing one by\n'
@@ -682,12 +738,12 @@ export function flowsCmd(wrap) {
             // refused with a permission message rather than a lifecycle label.
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
-            argv = { ...argv, identifier };
+            argv.identifier = identifier;
             let manifest;
             if (!hasDefinitionData(argv)) manifest = await guidedFlowEdit(argv, app);
             else try {
               const raw = dataFile ? fs.readFileSync(dataFile, 'utf8') : argv.data;
-              manifest = JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw);
+              manifest = unwrapFlowExport(JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw));
             } catch (error) {
               throw new Error(`Invalid flow update manifest JSON: ${error.message}`, { cause: error });
             }
@@ -711,8 +767,13 @@ export function flowsCmd(wrap) {
               && (result.update_set_capture.available || result.update_set_capture.verification_failed)
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
-            return app.ok({ ...result, _formatted: diff }, {
-              summary: `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation${captureNote}`,
+            const keptNote = result.kept_steps?.length ? `. Kept ${result.kept_steps.length} step(s) the manifest leaves out (order ${result.kept_steps.map(step => step.order).join(', ')}); list them in deleteSteps to remove them` : '';
+            const keptValues = result.kept_values?.length ? `. Kept values the manifest leaves out: ${result.kept_values.join(', ')}` : '';
+            return app.ok({ ...result, _formatted: [diff || (result.unchanged ? 'No changes' : ''), `${keptNote}${keptValues}`.slice(2)].filter(Boolean).join('\n') }, {
+              omit: ['processflow', 'payload'],
+              summary: result.unchanged
+                ? `Flow "${result.flow.name}" (${result.flow.id}) ${keptNote || keptValues ? 'holds every value in' : 'already matches'} the manifest; nothing written${keptNote}${keptValues}`
+                : `${result.preview ? 'Preview for' : 'Updated'} flow "${result.flow.name}" (${result.flow.id}) in state ${state}${preservation} without activation${captureNote}${keptNote}${keptValues}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the updated flow' }],
             });
           }),
@@ -721,7 +782,7 @@ export function flowsCmd(wrap) {
           command: 'unlock [identifier]',
           describe: 'Release this user\'s stale safe-edit lease after a failed update',
           builder: (y) => y
-            .option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' })
+            .option('yes', CONFIRM_FLAG)
             .epilogue('Recovery for an orphaned lease left by a failed update: the provider only releases the calling\n'
               + 'user\'s own session, the before/after canUserEdit and currentEditor values are printed, and an\n'
               + 'unconfirmed release fails instead of reporting success. Does not edit content, publish, or touch\n'
@@ -777,6 +838,7 @@ export function flowsCmd(wrap) {
         .command({
           command: 'delete [identifier]',
           describe: 'Delete a flow and everything that belongs to it',
+          builder: y => y.option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const identifier = await pickFlow(argv, app);
@@ -939,7 +1001,7 @@ export function flowsCmd(wrap) {
                 let manifest;
                 try {
                   const raw = dataFile ? fs.readFileSync(dataFile, 'utf8') : argv.data;
-                  manifest = JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw);
+                  manifest = exportForCreate(JSON.parse(raw.charCodeAt?.(0) === 0xFEFF ? raw.slice(1) : raw));
                 } catch (error) {
                   throw new Error(`Invalid subflow manifest JSON: ${error.message}`, { cause: error });
                 }
@@ -961,7 +1023,8 @@ export function flowsCmd(wrap) {
                   ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
                   : '';
                 app.ok({ ...result }, {
-                  summary: `Created draft subflow "${result.flow.name}" (${result.flow.id}) without activation${captureNote}`,
+                  omit: ['processflow', 'payload'],
+                  summary: `Created draft subflow "${result.flow.name}" (${result.flow.id}) without activation${captureNote}${leaseNote(result)}`,
                   breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft subflow' }],
                 });
               }),

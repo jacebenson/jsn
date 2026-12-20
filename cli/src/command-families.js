@@ -123,7 +123,7 @@ const deferredFamilies = {
     mutationSubcommands: AUDIT_MUTATION_PATHS,
     mutationReadOnlyFlags: { create: ["dry-run"] },
   }),
-  sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd"),
+  sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd", { mutationSubcommands: ["create"], mutationReadOnlyFlags: { create: ["dry-run"] } }),
   spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create"], mcpUnavailableSubcommands: ["create"] }),
   uipages: profileFamily("uipages", "./commands/_simple.js", "uiPagesCmd"),
   appmenu: profileFamily("appmenu", "./commands/_simple.js", "appMenuCmd"),
@@ -150,7 +150,7 @@ const deferredFamilies = {
   asyncrules: profileFamily("asyncrules", "./commands/_simple.js", "asyncrulesCmd"),
   triggers: profileFamily("triggers", "./commands/_simple.js", "triggersCmd"),
   assignments: profileFamily("assignments", "./commands/_simple.js", "assignmentsCmd"),
-  email: profileFamily("email", "./commands/_simple.js", "emailCmd"),
+  email: profileFamily("email", "./commands/_simple.js", "emailCmd", { mutationSubcommands: ["reprocess"], operations: { reprocess: "update" }, mutationContextExemptSubcommands: ["reprocess"], localPreviewSubcommands: ["reprocess"] }),
   notifications: {
     definition: {
       command: "notifications [subcommand]",
@@ -177,12 +177,14 @@ const deferredFamilies = {
   "events": {
     definition: {
       command: "events [subcommand]",
-      describe: "Inspect the event log, its backlog, reprocess a recorded event and fire a registered one",
+      describe: "Inspect the event log, its backlog, reprocess a recorded event, register an event and fire a registered one",
     },
     capabilities: {
       queryTable: "sysevent",
-      mutationContext: "operational",
-      mutationSubcommands: ["reprocess", "fire"],
+      // Raising an event is operational; registering one writes metadata the update set captures.
+      mutationContextExemptSubcommands: ["reprocess", "fire"],
+      mutationSubcommands: ["reprocess", "fire", "register"],
+      operations: { register: "create" },
       localPreviewSubcommands: ["reprocess", "fire"],
     },
     module: "./commands/events.js", exportName: "eventsCmd",
@@ -237,6 +239,7 @@ const deferredFamilies = {
   "records": {
     definition: {
       command: "records [subcommand]",
+      aliases: ["record"],
       describe: "Query and manage records in any table (e.g. \"records list --table incident --query priority=1\")",
       summary: "Query any table when no specialized command fits",
     },
@@ -257,12 +260,13 @@ const deferredFamilies = {
     definition: {
       command: "attachments [subcommand]",
       aliases: ["attachment"],
-      describe: "List, download and upload files attached to any record",
+      describe: "List, download, upload, replace and delete files attached to any record",
     },
     capabilities: {
       mutationContext: "operational",
-      mutationSubcommands: ["upload", "add"],
-      mcpUnavailableSubcommands: ["download", "upload"],
+      mutationSubcommands: ["upload", "add", "replace", "delete"],
+      operations: { replace: "delete" },
+      mcpUnavailableSubcommands: ["download", "download-all", "upload", "replace"],
     },
     module: "./commands/attachments.js", exportName: "attachmentsCmd",
   },
@@ -395,6 +399,8 @@ const deferredFamilies = {
       queryTable: "syslog_transaction",
       mutationContext: "operational",
       mutationSubcommands: ["kill"],
+      // --force picks Force Kill there, so it never stands in for --yes.
+      forceIsNotYesSubcommands: ["kill"],
     },
     module: "./commands/transactions.js", exportName: "transactionsCmd",
   },
@@ -464,7 +470,8 @@ const deferredFamilies = {
     capabilities: {
       mutationContext: "table",
       table: "sys_dictionary",
-      mutationSubcommands: ["create", "update", "delete"],
+      mutationSubcommands: ["create", "update", "delete", "override"],
+      operations: { override: "update" },
     },
     module: "./commands/_simple.js", exportName: "columnsCmd",
   },
@@ -523,6 +530,14 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
+  },
+  "cleanup": {
+    definition: {
+      command: "cleanup [subcommand]",
+      describe: "Table cleaner rules (sys_auto_flush, data retention): what each deletes and when, preview and update",
+    },
+    capabilities: { queryTable: "sys_auto_flush", mutationSubcommands: ["update"], mutationReadOnlyFlags: { update: ["dry-run"] } },
+    module: "./commands/cleanup.js", exportName: "cleanupCmd",
   },
   "slas": {
     definition: {
@@ -611,8 +626,8 @@ const deferredFamilies = {
     capabilities: {
       queryTable: argv => argv._?.[1] === "move" ? "sys_update_xml" : argv._?.[1] === "sources" ? "sys_update_set_source"
         : argv._?.[1] === "retrieve" ? "sys_remote_update_set" : "sys_update_set",
-      mutationSubcommands: ["create", "set", "complete", "ignore", "parent", "import", "reopen", "preview", "commit", "move", "retrieve"],
-      mutationContextExemptSubcommands: ["create", "set", "import", "reopen", "preview", "commit", "move", "retrieve"],
+      mutationSubcommands: ["create", "set", "complete", "ignore", "parent", "import", "reopen", "preview", "resolve", "commit", "move", "retrieve"],
+      mutationContextExemptSubcommands: ["create", "set", "import", "reopen", "preview", "resolve", "commit", "move", "retrieve"],
       // Completing a named set captures nothing, so intent names that set, not the current selection.
       mutationContextNamedSetSubcommands: ["complete"],
       skipContextHeaderSubcommands: ["diff"],
@@ -850,7 +865,7 @@ const deferredFamilies = {
     },
     capabilities: {
       queryTable: "sc_cat_item",
-      mutationSubcommands: ["create", "order", "variables add"],
+      mutationSubcommands: ["create", "order", "variables add", "access add", "access remove"],
       mutationContextExemptSubcommands: ["order"],
       localPreviewSubcommands: ["order"],
     },

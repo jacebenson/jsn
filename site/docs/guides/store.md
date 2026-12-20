@@ -14,7 +14,7 @@ jsn store list --tab installed
 # Inspect one application and its available versions
 jsn store show "Flow Designer"
 
-# Preview, then install or update (asks first; with no terminal, add --force once approved)
+# Preview, then install or update (asks first; with no terminal, add --yes once approved)
 jsn store install <app_id> --version <version> --dry-run
 jsn store install <app_id> --version <version>
 jsn store update <app_id> --version <version>

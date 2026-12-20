@@ -23,7 +23,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 
 - Verify the target instance and pass `--profile <name>` explicitly.
 - Treat `eval` and `fixscripts run` as last resort: explain why, get approval, and never bypass ServiceNow protections.
-- Honor delete confirmations and previews; get approval before destructive, impersonated, or Global + Default mutations. `--force` applies only to the approved operation.
+- Honor delete confirmations and previews; get approval before destructive, impersonated, or Global + Default mutations. `--yes` confirms an approved operation; use `--force` only when the user approved a Global + Default write or the command's help gives it another job.
 - Change or delete many records in one previewed command, not a shell loop: `jsn records update-many --table <table> --data '[{"sys_id":"<id>","<field>":"<value>"}]'` gives each record its own fields (or `--data-file <file>`); `jsn records delete-many --table <table> --query "sys_idIN<id>,<id>"` deletes a set.
 - Check effective rules with `jsn preferences show --profile <p> --json` (denials cannot be forced past; never auto-create or auto-run tests).
 
@@ -36,7 +36,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 5. For Fluent source: build with `now-sdk build`, convert with `jsn app convert`, build the artifact with `jsn app build`, then promote it with `jsn updatesets import`, `preview`, and `commit`. Worked example: https://jsn.jace.pro/docs/sdk-development/
 6. AIUX frontends: build with Vite (or your own bundler) outside jsn, then deploy the built `dist/` artifact with `jsn aiux deploy ./dist --target spwidget --dry-run` (or `--target uipage`). JSN has no bundler dependency; it inlines local CSS/JS and refuses unsupported/remote/escaping assets, ambiguous targets, and unverified scope before writing.
 7. Read the change back from the instance and verify the record's intended scope and the update set that captured it. Report where it landed.
-8. Complete an update set only when the human explicitly asks; completing returns selection to Default. For incoming update sets: import XML, preview, resolve preview errors with the human, then commit and verify.
+8. Complete an update set only when the human explicitly asks; completing the current set moves the selection, back to the set that was current before `jsn updatesets create` when that one is still open; its `note` says where you are. For incoming update sets: import XML, preview, resolve preview errors with the human (`updatesets resolve` records one decision they made), then commit and verify.
 
 ## Encoded queries
 
@@ -53,5 +53,6 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 
 ## Large results
 
+- A create or update returns the id, the fields set or changed, the update set and any warnings; `meta.omitted` says what was left out. Add `--full` for the whole record. To see more after a write, read the record; do not repeat the write.
 - Save a large list with `--out <file>`; jsn prints a summary and a sample.
 - For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `jsn records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.

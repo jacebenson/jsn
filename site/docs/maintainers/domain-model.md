@@ -366,6 +366,37 @@ identity fields. Every OR branch keeps the exact class restriction. Stable
 name/sys_id ordering and one-row lookahead provide bounded pagination without
 claiming an unreadable count is zero. Failed strict reads remain errors.
 
+## CI reconciliation preview
+
+`cmdb reconcile` without `--yes` posts to the engine's query endpoint, then compares
+the first 50 matched records field by field with bounded reads. A failed read is
+reported as unknown, never as "no rule" or "no recorded source", and does not fail
+the preview. A column ServiceNow omits because the user cannot read it is treated as
+unknown too, never as an empty value, so a rule without its columns is not read as
+whole-class or unfiltered and a source row without `discovery_source` is not "none
+recorded". Values are compared as stored text.
+
+`held_back` comes only from the reply's `maskedAttributes`, which ServiceNow documents
+for the IdentificationEngine script API but not for REST. On the Brazil release the
+write reply carries it and the query reply omits it, so previews there show null and
+the `--yes` result lists the fields. Nothing is inferred about blocked fields from the
+rules themselves.
+
+Rules are the active static ones (`cmdb_reconciliation_definition`). A rule that names
+the field beats a rule for the whole class, then the nearest class wins. Filter
+conditions are reported, not evaluated: a filtered rule never hides the next rule in
+line, and `unprotected` is null when a filter decides which sources rank. Dynamic rules
+are not read.
+
+ServiceNow records the source of a value (`cmdb_datasource_last_update`) only once a rule
+is enabled. With no recorded source, the engine still holds back every source without a
+rule at the level that applies, but accepts any source that has one, whatever its
+priority. So a value is `unprotected` only when that level ranks two or more sources; the
+gap closes once the highest-priority source writes it. The table's `class` is the base
+table, so rows are matched by record. Rows an ACL hides look the same as none recorded,
+so the state is `none_found`. An update that would change the record's class is not
+compared.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,
@@ -451,13 +482,21 @@ architecture invariant, alongside parser and eager-policy behavior checks.
 
 ## Attachment transfer
 
-`attachments` is the standalone owner of file listing, download and upload.
+`attachments` is the standalone owner of file listing, download, upload,
+replacement and deletion.
 `download`/`get` identifies the attachment itself, without requiring its parent;
 `upload`/`add` identifies the destination table and parent record and declares a
 mutation capability. The former `records attachments` subtree is removed.
 `records get --attachments` remains an optional record-view enrichment. Download
 metadata cannot choose directories or device filenames, and existing local
 files require explicit `--overwrite`. Results use the normal output envelope.
+
+An upload succeeds only when the stored file matches the local one: by the
+SHA-256 the Attachment API reports, or by downloading it when that is absent or
+differs. `replace` deletes the original after that check and never before, and
+counts as a delete for `operations.delete`. A record's own class is
+the attachment table, not the parent table it was named through. Files of image fields are stored under `ZZ_YY<table>`; they are listed
+and downloaded with the record, and never replaced.
 
 ## Command discovery
 
@@ -744,7 +783,8 @@ Formats: `auto`, `json`, `markdown`, `styled`, `quiet`, `csv`, `tsv`, plus `--ge
 
 Machine JSON is compact and omits top-level `summary` and `breadcrumbs`.
 `--verbose` restores those coaching fields and two-space JSON indentation.
-Record data, pagination, context, notices, errors and metadata are retained.
+Record data, pagination, context, notices, errors and metadata are retained,
+except that a create or update prints its short form by default (below).
 Extraction uses the same resolver for dotted and bracket array indexes;
 `--raw` prints selected strings without quotes and other selected values as
 compact JSON. Extraction bypasses interactive selection. Human formats and
@@ -788,6 +828,17 @@ cells to empty strings; use JSON for retained structure and metadata.
   never a re-scan of raw tokens. Precedence: the shortcut flags
   (`--json`/`--quiet`/`--styled`/`--markdown`/`--csv`/`--tsv`) beat `--format`, and the
   last shortcut applied wins (`tsv` > `csv` > `markdown` > `styled` > `quiet` > `json`).
+
+A create or update prints the record, the fields it set or changed and what went
+wrong. `sdk.create` and `sdk.update` register each Table API reply with
+`noteWrite` (`src/write-output.js`), and `App.ok` shortens registered replies for
+every command; keys a command adds itself, such as a note or a verdict, always
+print. A handler that read the record first passes it as `before`, so a field the
+platform moved also prints. `meta.omitted` names what was left out, `meta.warnings`
+repeats a failed write-back check in JSON, and `context.instance_url` names the
+instance. `--full`, `--get` and `--out` read the whole result. A handler that
+spreads a reply into a new object loses the registration and prints it whole, so
+add keys with `Object.assign(reply, ...)`.
 
 ## Catalog ordering
 
@@ -942,8 +993,9 @@ table-scoped join for them; no text match over flow definitions is guessed.
 to `sys_audit` and `sys_audit_delete` for one table, from bounded GET reads: the
 `sys_db_object` chain, the `sys_schema_attribute` ids of `no_audit`, `audit`,
 `audit_type` and `no_audit_delete`, their `sys_schema_attribute_m2m` rows for the
-chain, every `sys_dictionary` row of the table and its ancestors, and three
-`sys_properties`. A read returning more than 2000 rows is refused, not half used.
+chain, every `sys_dictionary` row of the table and its ancestors, the
+`sys_dictionary_override` rows of the chain that override attributes (no read for a
+table that extends nothing), and three `sys_properties`. A read returning more than 2000 rows is refused, not half used.
 One field's verdict is `data.field`; several are `data.fields`. `jsn columns show`
 reuses the layer for its `_audit` block, which carries an `error` instead of a
 verdict when a read fails. It passes its own `sys_dictionary` read instead (the
@@ -960,6 +1012,13 @@ does not apply.
   `password2`, `glide_encrypted`); whitelist; `no_audit` by presence, whatever
   its value. When a column has rows on the table and an ancestor, the nearest
   row wins.
+- **Dictionary overrides** with Override attributes ticked replace the column's
+  whole attribute list, on their own table and on the tables that extend it; the
+  nearest one wins, also over a row an extending table holds itself. Both rules are from ServiceNow's
+  [Define a dictionary override](https://www.servicenow.com/docs/r/platform-administration/table-administration-and-data-management/t_DefineADictionaryOverride.html).
+  The verdict names the override and carries it as `override`. An override with no
+  base table is not counted, and the verdict says so: an instance saved one without
+  an error and it changed nothing, which the page does not cover.
 - **Inserts** are audited only on an audited table with
   `glide.sys.audit_inserts=true`. **Updates** follow the table tick.
 - **Deletes** go to `sys_audit_delete` whether or not the table is audited,
@@ -976,9 +1035,8 @@ does not apply.
   reported as string only). Rows join on the raw dictionary sys_id, and every
   disagreement between the two sources is listed.
 
-Not modelled: dictionary overrides, the undocumented
-`glide.db.audit.enable_audit_inserts`, and an ancestor's `no_audit_delete` or
-whitelist mode.
+Not modelled: the undocumented `glide.db.audit.enable_audit_inserts`, and an
+ancestor's `no_audit_delete` or whitelist mode.
 
 ### Audit switches
 
@@ -995,7 +1053,8 @@ summary says so.
 
 - **Own rows only**: a column whose nearest row is on an ancestor is refused,
   naming the ancestor, because changing it there changes every table that
-  extends it.
+  extends it. So is a column a dictionary override governs on this table, naming
+  the override, because the column's own row decides nothing there.
 - **Order**: the attributes string is written first (other attributes are kept
   as they were), then the matching `sys_schema_attribute_m2m` row is re-read by
   the dictionary row's raw sys_id and attribute id, and created or deleted only
@@ -1083,6 +1142,14 @@ the `--timeout` budget when one is given. When it passes, jsn sends
 lists that finished; the long-run list has `items: null` and a `not_read`
 reason, never an empty list, that says `--timeout` waits longer; the result is
 marked `partial` and exits 1.
+
+`why` reads the same table for one job, within the ordinary request budget. A
+timeout there is handled the same way: the trigger, node, Run as and history
+findings stay, `long_runs` is `null`, a `long_runs_not_read` finding gives the
+reason, and the result is `partial` and exits 1, so "no cause found" never
+stands for a check that did not finish. Both commands also report the read as
+not read when the instance ends it first, as its 60 s quota for Table API
+requests does by default; any other error still fails the command.
 
 An empty `sys_cluster_state` read is refused before any trigger is read: it is
 an ACL-filtered read, and judging nodes from it would call every pinned job dead.
@@ -1231,7 +1298,13 @@ Flow create and update allocate existing/new action and logic identities before
 resolving values. Step orders are manifest aliases, not provider parent or Catch
 connection identities. Parent targets must be child-capable logic; Catch targets
 must be Try blocks. Missing, ambiguous, conflicting or cyclic links are refused
-before writes. Forward references use the same allocation pass as earlier steps.
+before writes. Forward references use the same allocation pass as earlier steps,
+and a new step's outputs come from its action type or subflow definition.
+Flow Designer resolves a step only by its UI identity, so `{{step_2.record}}` and
+`{{Create Record_1.record}}` (when one step has that name) are translated to it; the
+trigger keeps its own `{{<name>_1.<output>}}` form. A pill with no producing step or
+field is refused with the pills that resolve, and an If, Else If or Do until
+condition is refused unless each part is a pill followed directly by an operator.
 The final surviving existing-plus-new plan is checked across both step sources,
 excluding deletions. Each Catch pairs uniquely with a compatible sibling Try;
 parent ancestry and connection contradictions reject before acquiring a lease.
@@ -1242,6 +1315,19 @@ arbitrary object coercion), resolve allocated identities and register their pill
 bindings. Insert readback verifies supplied schema, metadata, wrapper mode/payload
 and assignment content before Autosave; partial updates retain their narrow shape.
 
+## Flow export round trip
+
+`src/flow-round-trip.js` lets `flows update` take what `flows export` prints. It
+exports the saved definition with the same code, compares the manifest with that,
+and hands the planner only the differences, so a part the update dialect cannot
+express (a compound trigger condition, say) still passes when it is unchanged. The
+manifest is validated twice: for shape before any read, and strictly once reduced.
+Values compare in export form, where a step pill names the step's order. A saved
+step is found by order, or by exported name when one step has it. What a
+whole-flow manifest omits is kept and reported, never deleted. A value or parent that
+uses a step in `deleteSteps` never counts as unchanged, so it moves to the replacement
+or is refused. No difference means no lease, no patch and no Autosave.
+
 ## Flow safe-edit session
 
 `src/flow-safe-edit.js` owns the provider's `safeEdit` acquisition/read/release
@@ -1249,9 +1335,30 @@ contract around existing-flow patch, preservation verification and Autosave.
 The session is a user-level edit lock, not a published snapshot, execution or
 artifact deletion. Preview never changes it. Refuse pre-existing same-user and
 other-user sessions; release only a newly acknowledged acquisition and verify
-its absence. Stale or unreadable freshness stops content writes. Ambiguous
-acquisition is reported without guessing ownership; failed cleanup cannot
-return save success or hide an earlier partial-write error.
+its absence. Creation does not acquire a session, but its patch leaves the creator
+holding one on the new flow, so creation releases it at the end. It leaves a session
+that names another editor, and reports a release it could not confirm. Stale or
+unreadable freshness stops content writes. Ambiguous acquisition is
+reported without guessing ownership; failed cleanup cannot return save success or
+hide an earlier partial-write error.
+
+## Table cleanup rules
+
+`src/cleanup.js` reads `sys_auto_flush`. The stored `age` is seconds, so every
+view gives it in plain units too, and `update` refuses an age with no unit.
+`will_run` is false for an inactive rule, a rule with a match field but no age, or
+a table whose `sys_dm_policy` is off, and null when the policy is unreadable. A
+table with no policy row the caller can read is taken as having none, and its
+rules still run. A rule row missing a field is refused, or listed as unknown. `show` adds the rule's newest
+`sys_dm_run` row, and tells no run apart from an unreadable log.
+
+The effect of a rule is its conditions plus `match field < now - age`, with now
+taken from the instance's response `Date`. The cutoff joins every `^NQ` branch,
+as the cleaner's does. A rule with no age and no match field runs on its
+conditions alone, so it has no cutoff.
+An unreadable count is an error, not zero. `update` previews by default, writes
+only the fields that differ and reads them back. Creating, deleting and
+switching rules on are outside this command.
 
 ## Skipped update review and impact analysis
 
@@ -1270,7 +1377,7 @@ Dispatch is not success; log and artifact readback are required.
 
 ## Flow execution
 
-`src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts. Dates and ages come from the raw UTC values, never the display values, which are in the user's zone; `run_time` is an Integer of milliseconds (its display value carries thousands separators), so `duration_seconds` keeps millisecond precision. `age_seconds` is the context's age from its start (`sys_created_on` when no start field is set) in every state. `flows executions` measures ages to the instance's clock, read from the `Date` header of the same Table API response (`responseClock` on `sdk.list`), so it costs no request and no script; `context.as_of` reports that time in UTC, and `context.clock` is `local` when the instance sent no `Date` header and this machine's clock stood in.
+`src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts. Dates and ages come from the raw UTC values, never the display values, which are in the user's zone; `run_time` is an Integer of milliseconds (its display value carries thousands separators), so `duration_seconds` keeps millisecond precision. `flows test`, `flows why` and `flows executions show` print the stored `run_time` and, beside it, `run_time_seconds`. `age_seconds` is the context's age from its start (`sys_created_on` when no start field is set) in every state. `flows executions` measures ages to the instance's clock, read from the `Date` header of the same Table API response (`responseClock` on `sdk.list`), so it costs no request and no script; `context.as_of` reports that time in UTC, and `context.clock` is `local` when the instance sent no `Date` header and this machine's clock stood in.
 
 `src/flow-execution.js` owns one run's detail for `flows executions show`. It reads the context, its definition, the context's Error rows in `sys_flow_log` and the action and step instances named in each row's `action` path, all by raw sys_id. `step_data.recorded` is false when the run's reporting level was Off, and `step_data.values_recorded` is true only for Full and Trace (null when the run does not say which level), because the flow log survives at any level and step inputs and outputs do not.
 
@@ -1284,7 +1391,7 @@ Dispatch is not success; log and artifact readback are required.
 
 `src/atf-steps.js` owns `atf steps`. It resolves the test by sys_id, or by name (compared without case, as `atf run` matches it) with a two-row read that refuses a shared name, then reads its `sys_atf_step` rows by raw `test` ordered by `order`, and the `sys_variable_value` rows whose `document` is `sys_atf_step` and whose raw `document_key` is one of those steps. Each value is named by `variable.element`, the name a step configuration gives its input. Only values stored on the step appear; an input left at its configuration's default has no row, so steps with no values at all print a note that ACLs may be hiding them. A script input keeps its first 20 lines unless `--full` is given; any other value is cut at 16 KB.
 
-`src/atf-create.js` owns `atf create`, the inverse of `atf steps`. It plans with reads only: no `sys_atf_test` of the name (compared without case), one `sys_atf_step_config` per step config ref, and the active `atf_input_variable` rows of those configs, against which every input name and every mandatory input with no default is checked; a suite resolves to one `sys_atf_test_suite`. The write is one background script in the verified mutation scope. It builds each step as the platform's `AddTestTemplateAjax` does, setting `step.inputs[name]` before `insert()`, so the step's before-insert rules (description generation, dependent-field checks) see its inputs as they do when the form saves it; the platform then stores them as `sys_variable_value` rows. Steps are ordered 1 to n. A step that came from `atf steps` keeps its old sys_id, and each later input value has that id replaced by the new step's, since scripts (`steps('<sys_id>')`) and data pills reach earlier steps by sys_id; the readback expects the rewritten values. The script catches an exception so it always prints what it made, and stops at the first insert that returns no sys_id and prints what it made. The command reads the test back with `readAtfSteps` (`full`) and compares each step's raw `step_config` and each given input value, line endings aside, and the `sys_atf_test_suite_test` row; any difference, or a partial failure, exits 1 with the test sys_id. `create` is a customization captured in the update set; `run` and `run-suite` stay exempt from capture context.
+`src/atf-create.js` owns `atf create`, the inverse of `atf steps`. It plans with reads only: no `sys_atf_test` of the name (compared without case), one `sys_atf_step_config` per step config ref, and the active `atf_input_variable` rows of those configs, against which every input name and every mandatory input with no default is checked; a suite resolves to one `sys_atf_test_suite`. The write is one background script in the verified mutation scope. It builds each step as the platform's `AddTestTemplateAjax` does, setting `step.inputs[name]` before `insert()`, so the step's before-insert rules (description generation, dependent-field checks) see its inputs as they do when the form saves it; the platform then stores them as `sys_variable_value` rows. Steps are ordered 1 to n. A step that came from `atf steps` keeps its old sys_id, and each later input value has that id replaced by the new step's, since scripts (`steps('<sys_id>')`) and data pills reach earlier steps by sys_id; the readback expects the rewritten values. The script catches an exception so it always prints what it made, and stops at the first insert that returns no sys_id and prints what it made. The command reads the test back with `readAtfSteps` (`full`) and compares each step's raw `step_config`, notes and each given input value, line endings aside, and the `sys_atf_test_suite_test` row; any difference, or a partial failure, exits 1 with the test sys_id. A step config's description generation script can replace the description given, so a description that reads back different is listed in `replaced_descriptions` and named in the summary, and fails nothing. `create` is a customization captured in the update set; `run` and `run-suite` stay exempt from capture context.
 
 `atf suites create` lives in the same module. It plans with reads only: no `sys_atf_test_suite` of the name (compared without case), and each `--test` resolved to one `sys_atf_test`, refusing one given twice. It writes through the Table API, unlike `atf create`, since a suite and its `sys_atf_test_suite_test` rows have no before-insert rule that needs anything set first: the suite, then one member row per test with `order` 100, 200 and so on, stopping at the first insert that fails or returns no sys_id. It reads the suite back by sys_id, expecting its name and `active` true, and its members by `test_suite` in `order`, comparing each member's raw `test` and `order` with the plan; any difference, or a partial failure, exits 1 with the suite sys_id. A suite insert that answers without a sys_id reports `writes_performed: null`, since the suite may exist. `suites create` is a nested path, so `isLocalPreview` matches `localPreviewSubcommands` entries word by word, as the capture-context exemptions already do. The list options of `atf suites` are `global: false`, so `create` refuses them.
 
@@ -1476,7 +1583,7 @@ progress, is Global + Default, or differs from the command's transaction scope r
 before anything is switched. The switch runs before the command's own checks, so a
 preview or a later refusal can leave the pair selected. Global + Default retains
 separate exact-operation approval. `--force` cannot override failed verification.
-Machine writes carry `context.mutation`; human writes reuse it for one compact line.
+Machine writes carry `context.mutation` (its checks' sources and constants only with `--full`); human writes reuse it for one compact line.
 Ordinary data writes do not require capture context. Capability metadata declares
 operational exemptions; table-backed commands use provider table ancestry.
 `updatesets complete <name>` writes the named set's own record, which no set captures,
@@ -1555,8 +1662,10 @@ when reusing a previous instance-wide target.
 are the platform's own later steps, driven through the CICD Update Set API with
 its progress tracker; retrieval never converts the set to a local set or changes
 its state. Preview problems (`sys_update_preview_problem`, keyed by
-`remote_update_set`) are decisions for a human: jsn reports them read-only, never
-accepts or skips one, and refuses to commit while any is unresolved. Preview and
+`remote_update_set`) are decisions for a human: jsn reports them read-only, records
+one only through `resolve` with a named problem, an explicit `--skip` or `--accept`
+and `--yes` or `--force`, and refuses to commit while any is unresolved. Skip leaves
+the update out of the commit; accept commits it despite the problem. Preview and
 commit verify `previewed`/`committed` by readback and report an unverified result
 as an error. Neither selects an update set or changes scope, and the proposed
 `--name`/`--local`/`--state` import modifiers are refused rather than silently

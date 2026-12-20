@@ -1,6 +1,6 @@
 import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 import { deferredFamilyDefinition } from '../command-families.js';
-import { formatRecordForDisplay, findOmittedColumns, getStringField, buildQuerySuffix, resolveFieldsParam, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, confirmDelete } from '../helpers.js';
+import { formatRecordForDisplay, findOmittedColumns, getStringField, buildQuerySuffix, resolveFieldsParam, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, confirmDelete, CONFIRM_FLAG } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneMeta } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics } from '../query-validate.js';
 import { resolveSysId } from '../resolve-record.js';
@@ -118,7 +118,7 @@ export function ticketsCmd(wrap) {
         .command({
           command: 'delete <number>',
           describe: 'Delete a ticket',
-          builder: y => recordOptions(y, false).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation after approval' }),
+          builder: y => recordOptions(y, false).option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             await confirmDelete(app, argv, `Delete ticket ${argv.number}`);
             const sysID = await resolveSysId(app.sdk, { table: 'task', identifier: argv.number, identifierField: argv.identifierField, displayValues: argv.displayValues, matchField: 'number', resource: 'Ticket', partial: false });

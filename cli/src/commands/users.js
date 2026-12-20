@@ -1,4 +1,4 @@
-import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, quoteShellArg, buildRerunCommand, confirmDelete, verifyWriteBack, reportNotPersisted } from '../helpers.js';
+import { formatRecordForDisplay, getStringField, interactiveList, resolveFieldsParam, lookaheadLimit, cutList, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, quoteShellArg, buildRerunCommand, confirmDelete, CONFIRM_FLAG, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { deferredFamilyDefinition } from '../command-families.js';
 import { getRecord, listRecords, writeZoneMeta } from '../records-engine.js';
 import { resolveSysId } from '../resolve-record.js';
@@ -224,7 +224,7 @@ export function usersCmd(wrap) {
         .command({
           command: 'delete <identifier>',
           describe: 'Delete a user by user_name or sys_id',
-          builder: (y) => y.option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+          builder: (y) => y.option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             const id = argv.identifier;
             const sysID = await resolveSysId(app.sdk, { table: 'sys_user', identifier: id, matchField: 'user_name', fieldOption: null, resource: 'User', partial: false });

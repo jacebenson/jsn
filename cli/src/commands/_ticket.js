@@ -3,10 +3,11 @@ import { enrichRelatedLists, relatedListOptions } from '../related-lists.js';
 // Generic command builder for CRUD operations on a ServiceNow table
 // Used by incidents, changes, requests, tasks, and most dev subcommands
 
-import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, verifyWriteBack, reportNotPersisted } from '../helpers.js';
+import { getStringField, formatRecordForDisplay, findOmittedColumns, buildQuerySuffix, resolveFieldsParam, confirmDelete, CONFIRM_FLAG, interactiveList, canPrompt, buildRecordPayload, FIELD_PAIR_HELP, DATE_TIME_WRITE_HELP, verifyWriteBack, reportNotPersisted } from '../helpers.js';
 import { getRecord, listRecords, recordListParams, sysIdTieBreak, createRecord, updateRecord, deleteRecord, recordOptions, zoneWarnings, writeZoneMeta } from '../records-engine.js';
 import { validateReadQuery, queryDiagnostics, invalidateAfterMutation } from '../query-validate.js';
 import { resolveRecord, resolveSysId, unwrapSysId } from '../resolve-record.js';
+import { noteWrite } from '../write-output.js';
 import { FormatAuto } from '../output.js';
 import { declareCapabilities } from '../capabilities.js';
 import { checkPriorityInput, applyPriority, checkStoredPriority } from '../priority-lookup.js';
@@ -204,7 +205,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, record), { action: 'create', table, sysId, app });
             const summary = `Created ${displayName} ${getStringField(record, 'number')}`;
             if (lookup) checkStoredPriority(record, lookup, summary);
-            app.ok(await hideWrittenPasswords(app, table, record), {
+            app.ok(await hideWrittenPasswords(app, table, noteWrite(record, { ...recordData, ...(lookup ? { priority: lookup.priority } : {}) })), {
               summary: lookup ? `${summary}. ${lookup.notice}` : summary,
               ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [
@@ -237,7 +238,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
             reportNotPersisted(await verifyWriteBack(app, table, sysId, recordData, updated), { action: 'update', table, sysId, app });
             const summary = `Updated ${displayName} ${number}`;
             if (lookup) checkStoredPriority(updated, lookup, summary);
-            app.ok(await hideWrittenPasswords(app, table, updated), {
+            app.ok(await hideWrittenPasswords(app, table, noteWrite(updated, { ...recordData, ...(lookup ? { priority: lookup.priority } : {}) })), {
               summary: lookup ? `${summary}. ${lookup.notice}` : summary,
               ...(lookup ? { notice: lookup.notice } : {}),
               breadcrumbs: [
@@ -250,7 +251,7 @@ export function buildTicketCommands(table, displayName, alias, defaultColumns, s
         .command({
           command: 'delete <number>',
           describe: `Delete ${article(singular)} ${singular}`,
-          builder: (y) => recordOptions(y, false).option('force', { type: 'boolean', default: false, describe: 'Skip confirmation' }),
+          builder: (y) => recordOptions(y, false).option('yes', CONFIRM_FLAG),
           handler: wrap(async (argv, app) => {
             const number = argv.number;
             await confirmDelete(app, argv, `Delete ${displayName} ${number}`);

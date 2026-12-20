@@ -2,7 +2,8 @@
 import process from 'node:process';
 import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
-import { assertSafeExactMatch, canUsePicker, getStringField, quoteShellArg } from './helpers.js';
+import { getActiveProfile } from './config.js';
+import { assertSafeExactMatch, buildRerunCommand, canUsePicker, getStringField, isConfirmed, isGeneratedDescription, quoteShellArg } from './helpers.js';
 import { confirm } from './prompts.js';
 import { AppError, CodeConfirmationRequired, approvable, errUsage, errUsageHint, unknownTableHint } from './errors.js';
 import { CONTEXT_HINT, contextFailure, exactContextRecord, intendedContext, readWriteContext, sendRead } from './intended-context.js';
@@ -31,7 +32,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function classifyTable(sdk, table) {
   const seen = new Set();
-  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table, () => errUsageHint(`No table named ${table} is readable on this instance.`, unknownTableHint(table)));
+  let row = await exactContextRecord(sdk, 'sys_db_object', 'name', table, { onMissing: () => errUsageHint(`No table named ${table} is readable on this instance.`, unknownTableHint(table)) });
   for (let depth = 0; depth < 32; depth++) {
     const name = row.name?.value ?? row.name;
     if (!name || seen.has(name)) throw contextFailure('Table ancestry is incomplete or cyclic.');
@@ -69,23 +70,63 @@ export async function writesCustomization(sdk, argv) {
   return caps.mutationContext !== 'table' || isCustomizationTable(sdk, caps.table || argv.table);
 }
 
+/**
+ * --force confirms whatever --yes confirms, so a command that previews until
+ * --yes writes with either. Two exceptions keep it apart: in Global + Default
+ * it approves the capture, so a command that previews still previews until its
+ * own --yes (one that asks first takes it for both, as it always has), and a
+ * command that gives --force another job (Force Kill) declares so.
+ */
+export function forceConfirms(argv, context) {
+  if (argv.force !== true || context?.approval_required) return;
+  const separate = collectCapabilities().get(argv._?.[0])?.forceIsNotYesSubcommands;
+  if (!separate?.includes(argv._?.[1])) argv.yes = true;
+}
+
+// The command as given with flags added, or '' when adding them would not give a command to paste: after `--` a flag is
+// an argument, a long payload would bury the refusal, and a secret given as a value would reach logs. Through MCP the
+// person approves in the client instead.
+export function commandWith(argv, tokens, options) {
+  if (!argv._rawArgs || argv._rawArgs.includes('--') || process.env.JSN_MCP_PIN) return '';
+  if (argv._rawArgs.some(token => /passw|pwd|passphrase|secret|token|credential|private.?key|api.?key/i.test(token))) return '';
+  const command = [buildRerunCommand(argv, options), ...tokens.map(quoteShellArg)].join(' ');
+  return command.length <= 600 ? command : '';
+}
+
+/**
+ * What else an unattended run of this command lacks, so one refusal reports it
+ * all: flags the command needs when nobody can answer, its own confirmation,
+ * and the whole command with the intent it was offered.
+ */
+function alsoMissing(app, argv, { intent, asks = argv._asks?.confirms } = {}) {
+  const flags = argv._asks?.unattendedFlags?.(argv) || [];
+  if (typeof asks === 'function') asks = asks(argv);
+  if (isConfirmed(argv) || argv.dryRun === true || process.env.JSN_MCP_PIN || getActiveProfile(app.config)?.skip_confirmations === true) asks = false;
+  const needs = flags.length ? ` This command also needs ${flags.map(tokens => tokens.join(' ')).join(' and ')}.` : '';
+  const confirmation = !asks ? '' : asks === true ? ' It also asks for confirmation: add --yes once your user approves.' : ` It also asks for confirmation ${asks}: add --yes once your user approves.`;
+  const command = intent ? commandWith(argv, [...intent, ...flags.flat(), ...(asks === true ? ['--yes'] : [])], { keepForce: true }) : '';
+  return `${needs}${confirmation}${command ? `\nThe whole command${asks === true ? ', for your user to approve' : ''}:\n  ${command}` : ''}`;
+}
+
 // Refusal aid only: names the selection a retry would have to match, never adopts it.
 // One bounded read; anything but one complete row keeps the generic hint. Flags are
 // offered only when no intent was given and the set could take the write unapproved.
-async function missingIntentHint(sdk, expected) {
+async function missingIntentHint(app, argv, expected) {
+  const { sdk } = app, rest = alsoMissing(app, argv);
   try {
     const rows = await sdk.listStrict('sys_update_set', new URLSearchParams({
       sysparm_query: "sys_id=javascript:gs.getPreference('sys_update_set')", sysparm_limit: '2',
       sysparm_fields: 'name,state,application.scope', sysparm_display_value: 'false',
     }), { readOnly: true, timeout: 10000 });
     const [name, state, scope] = rows.length === 1 ? ['name', 'state', 'application.scope'].map(field => getStringField(rows[0], field)) : [];
-    if (!name || !scope) return CONTEXT_HINT;
+    if (!name || !scope) return CONTEXT_HINT + rest;
     const selection = `Current selection: scope ${scope}, update set "${name}"`;
-    if (!['in progress', 'in_progress'].includes(state?.toLowerCase())) return `${selection} (${state || 'unknown state'}), which cannot capture a write. ${CONTEXT_HINT}`;
-    if (scope.toLowerCase() === 'global' && name.toLowerCase() === 'default') return `${selection}, which needs approval for each write. ${CONTEXT_HINT}`;
-    if (expected.scope || expected.update_set) return `${selection}. ${CONTEXT_HINT}`;
-    return `${selection}. If the task intends that selection, rerun with --expect-scope ${quoteShellArg(scope)} --expect-update-set ${quoteShellArg(name)}. ${CONTEXT_HINT}`;
-  } catch { return CONTEXT_HINT; }
+    if (!['in progress', 'in_progress'].includes(state?.toLowerCase())) return `${selection} (${state || 'unknown state'}), which cannot capture a write. ${CONTEXT_HINT}${rest}`;
+    if (scope.toLowerCase() === 'global' && name.toLowerCase() === 'default') return `${selection}, which needs approval for each write. ${CONTEXT_HINT}${rest}`;
+    if (expected.scope || expected.update_set) return `${selection}. ${CONTEXT_HINT}${rest}`;
+    const intent = ['--expect-scope', scope, '--expect-update-set', name];
+    return `${selection}. If the task intends that selection, rerun with ${intent.map(quoteShellArg).join(' ')}. ${CONTEXT_HINT}${alsoMissing(app, argv, { intent })}`;
+  } catch { return CONTEXT_HINT + rest; }
 }
 
 // The selection checks every customization write runs; updatesets current reports them without writing.
@@ -106,6 +147,21 @@ function refuseDomain(app, expected) {
 
 const NAMED_SET_HINT = 'For this command --expect-scope and --expect-update-set name the update set it acts on and that set\'s application, from the task; the current selection does not need to match. --force never overrides missing or mismatched intent.';
 
+// Refusal aid only, like missingIntentHint: the command already names its set, so one bounded read gives that set's
+// scope, and whether adding to its Description will ask. Intent the caller did give is never replaced.
+async function missingNamedIntentHint(app, argv, expected) {
+  try {
+    assertSafeExactMatch(argv.name);
+    const rows = await app.sdk.listStrict('sys_update_set', new URLSearchParams({
+      sysparm_query: `name=${argv.name}`, sysparm_limit: '2', sysparm_fields: 'name,description,application.scope', sysparm_display_value: 'false',
+    }), { readOnly: true, timeout: 10000 });
+    const [name, description, scope] = rows.length === 1 ? ['name', 'description', 'application.scope'].map(field => getStringField(rows[0], field)) : [];
+    if (!name || !scope || expected.scope || expected.update_set) return NAMED_SET_HINT + alsoMissing(app, argv);
+    const intent = ['--expect-scope', scope, '--expect-update-set', name];
+    return `"${name}" belongs to scope ${scope}. If that is the set the task means, rerun with ${intent.map(quoteShellArg).join(' ')}. ${NAMED_SET_HINT}${alsoMissing(app, argv, { intent, asks: !isGeneratedDescription(name, description) })}`;
+  } catch { return NAMED_SET_HINT + alsoMissing(app, argv); }
+}
+
 /**
  * A write to the update set record a command names (completing it) is not
  * captured in any set, so the current selection is not where it lands. The
@@ -114,13 +170,13 @@ const NAMED_SET_HINT = 'For this command --expect-scope and --expect-update-set 
  */
 async function guardNamedUpdateSet(app, argv, expected, interactive, ask) {
   const name = String(argv.name);
-  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', NAMED_SET_HINT);
+  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', await missingNamedIntentHint(app, argv, expected));
   refuseDomain(app, expected);
   if (!name.trim()) throw errUsage('Update set name must not be empty');
   assertSafeExactMatch(name);
   const fail = message => contextFailure(message, NAMED_SET_HINT);
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
-  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
+  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set, { scope: sentScope }));
   const rows = await app.sdk.list('sys_update_set', new URLSearchParams({
     sysparm_query: `name=${name}`, sysparm_limit: '2', sysparm_display_value: 'all', sysparm_fields: 'sys_id,name,state,application',
   }));
@@ -146,12 +202,12 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   const interactive = canUsePicker(app, argv);
   if (argv.name !== undefined && caps.mutationContextNamedSetSubcommands?.includes(argv._?.[1])) return guardNamedUpdateSet(app, argv, expected, interactive, ask);
   // A command often run only to read (a script) says where the reads are before the hint says how to go ahead as a write.
-  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', [caps.mutationContextReadsHint, await missingIntentHint(app.sdk, expected)].filter(Boolean).join(' '));
+  if (!interactive && (!expected.scope || !expected.update_set)) throw contextFailure('Noninteractive customization writes require intended scope and update set.', [caps.mutationContextReadsHint, await missingIntentHint(app, argv, expected)].filter(Boolean).join(' '));
   refuseDomain(app, expected);
   const transactionScope = caps.transactionScopeOption ? argv[caps.transactionScopeOption] : undefined;
   const sentScope = expected.scope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', expected.scope));
   const sentTransactionScope = transactionScope !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_scope', 'scope', transactionScope));
-  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set));
+  const sentSet = expected.update_set !== undefined && sendRead(() => exactContextRecord(app.sdk, 'sys_update_set', 'name', expected.update_set, { scope: sentScope }));
   const sent = { sentScope, sentTransactionScope, sentSet };
   let context, selected;
   try { context = await verifySelection(app, sent); }
@@ -180,7 +236,8 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
     if (argv.force || mcpContextApproved()) context.approved = true;
     else if (interactive) context.approved = await ask({ message: `Scope: Global; update set: Default. Approve this exact mutation: ${['jsn', ...rawArgs].map(quoteShellArg).join(' ')}?`, default: false });
     if (!context.approved) {
-      const error = approvable(new AppError(CodeConfirmationRequired, 'Mutation in Global scope + Default update set requires explicit approval.', 'Select a dedicated set or obtain user approval for this exact operation, then rerun with --force and explicit expectations.'), 'context');
+      const rerun = commandWith(argv, ['--force']);
+      const error = approvable(new AppError(CodeConfirmationRequired, 'Mutation in Global scope + Default update set requires explicit approval.', `Select a dedicated set or obtain user approval for this exact operation, then rerun with --force and explicit expectations (--yes does not approve this).${rerun ? `\n  ${rerun}` : ''}`), 'context');
       error.context = context; throw error;
     }
   }

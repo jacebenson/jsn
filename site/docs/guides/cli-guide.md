@@ -49,17 +49,17 @@ jsn cataloguipolicies show "When Is email active is True"
 ### Command families
 
 - **Work & ITSM** — `incidents`, `changes`, `tasks`, `requests`, `knowledge`, `cmdb`, `slas`
-- **Data** — `records` (`list`, `get`, `create`, `update`, `delete`, `aggregate`, `bulk`, `watch`), `attachments` (`list`, `download`, `upload`), `diff record`, `tables`, `columns`, `includes`, `import` (`list`, `show`, `load`, `transform`, `runs`, `maps`), `logs` (`list`, `show`, `follow`), `snippets` (`save`, `run`), `users`, `groups`
+- **Data** — `records` (`list`, `get`, `create`, `update`, `delete`, `aggregate`, `bulk`, `watch`), `attachments` (`list`, `download`, `download-all`, `upload`, `replace`, `delete`), `diff record`, `tables`, `columns`, `cleanup` (`list`, `show`, `preview`, `update`), `includes`, `import` (`list`, `show`, `load`, `transform`, `runs`, `maps`), `logs` (`list`, `show`, `follow`), `snippets` (`save`, `run`), `users`, `groups`
 - **Development** — `updatesets`, `rules`, `scriptactions`, `scheduledjobs`, `restmessage`, `scrapi`, `eval`, `graphql`, `atf`, `app`
 - **User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `datapolicies`, `catalogscripts`, `cataloguipolicies`, `uiactions`, `workspaces`
 - **Catalog & Automation** — `catalogitems` (`list`, `show`, `variables`), `flows`, `actions`, `notifications`, `events`
-- **Access & Platform** — `acls` (`create --role`, `add-role` and `remove-role` set an ACL's required roles), `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `auth`
+- **Access & Platform** — `acls` (`for <table>.<field>` lists every ACL on a field, per operation; `create --role`, `add-role` and `remove-role` set an ACL's required roles), `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `auth`
 
 ### Output, profiles & safety
 
 - **Output:** `--json` for machine-readable output, `--fields a,b,c` to limit columns, `--get data.sys_id` to extract a single value. See [Output formats](/docs/output/).
 - **Profiles:** `-p <profile>` targets a specific instance profile.
-- **Safety:** Destructive or high-impact mutations preview by default and require `--yes` to execute; other commands confirm differently (`--execute`, `--force` or a `--confirm` token). Read-only profiles block all writes. A word beyond the arguments a command takes stops it before anything is sent to the instance, so quote a name that has spaces: `jsn groups show "Network CAB Managers"`. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
+- **Safety:** Destructive or high-impact mutations preview by default and require `--yes` to execute; other commands ask first (`--yes` answers) or need `--execute` or a `--confirm` token. Read-only profiles block all writes. A word beyond the arguments a command takes stops it before anything is sent to the instance, so quote a name that has spaces: `jsn groups show "Network CAB Managers"`. See [Safety](/docs/safety/) and [Preferences](/docs/preferences/).
 
 ### Guides
 

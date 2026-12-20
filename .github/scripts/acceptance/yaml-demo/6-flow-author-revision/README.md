@@ -24,6 +24,8 @@ blocked on the provider prerequisites below. No mocked pass is claimed.
   `record_create_or_update` trigger on `incident` (`condition: active=true`) and
   no invented action ids (`actions: []`; no provider action type IDs are
   hardcoded). The manifest `scope` is the runtime-captured scope sys_id.
+- Verifies creation released its own edit session, so the revision needs no
+  unlock first.
 - Reads the flow back by exact sys_id and verifies it has exactly one Autosave
   row in `sys_hub_flow_version`.
 - Updates the trigger condition through `assets/update.yaml` to `priority=1`

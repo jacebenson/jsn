@@ -4,7 +4,7 @@ import * as helpers from '../src/helpers.js';
 import { declareCapabilities } from '../src/capabilities.js';
 import { createYamlWorkflowMock, IDS } from './helpers/yaml-workflow-mock.js';
 mock.module('../src/helpers.js', { namedExports: { ...helpers, canUsePicker: app => !!app.interactive } });
-const { guardMutationContext, needsMutationContext } = await import('../src/mutation-context.js');
+const { forceConfirms, guardMutationContext, needsMutationContext } = await import('../src/mutation-context.js');
 declareCapabilities('fixture', { mutationSubcommands: ['create', 'delete'] });
 const scopeId = 'a'.repeat(32), setId = 'b'.repeat(32);
 function fixture({ scope = 'global', name = 'Default', application = scopeId, state = 'in progress', missingScope = false } = {}) {
@@ -58,6 +58,11 @@ for (const settings of [{ missingScope: true }, { application: 'other' }, { stat
   });
 }
 it('context management and runtime operation metadata exemptions are deliberate', async () => {
+  // Force Kill is its own decision: --force never sends a kill that --yes did not confirm.
+  await import('../src/command-families.js');
+  for (const [words, yes] of [[['transactions', 'kill'], undefined], [['choices', 'delete'], true]]) {
+    const argv = { _: words, force: true }; forceConfirms(argv); assert.equal(argv.yes, yes, words.join(' '));
+  }
   await import('../src/commands/updatesets.js'); await import('../src/commands/scopes.js'); await import('../src/commands/rest.js');
   for (const path of [['updatesets', 'create'], ['updatesets', 'set'], ['scopes', 'set']]) assert.equal(needsMutationContext({ _: path }), false);
   assert.equal(needsMutationContext({ _: ['scopes', 'create'] }), true);
@@ -130,23 +135,29 @@ it('when the selection cannot be read the refusal stays as before', async () => 
 // A write that names a readable in-progress pair other than the current selection selects it first, says so and leaves it selected;
 // a pair that would be refused once selected is refused before anything is switched.
 it('a write naming another in-progress scope and update set selects them, writes once and keeps them selected; an unfit pair switches nothing', async t => {
-  const appId = 'd'.repeat(32), laneId = 'c'.repeat(32), meta = '7'.repeat(32);
+  const appId = 'd'.repeat(32), laneId = 'c'.repeat(32), appDefault = '5'.repeat(32), meta = '7'.repeat(32);
   const mock = await createYamlWorkflowMock(t, { tables: {
     sys_db_object: [{ sys_id: '6'.repeat(32), name: 'sys_script', super_class: meta }, { sys_id: meta, name: 'sys_metadata', super_class: '' }],
     sys_scope: [{ sys_id: appId, scope: 'x_snb_app', name: 'Snb App' }],
     sys_update_set: [{ sys_id: laneId, name: 'snbench lane 2', state: 'in progress', application: appId },
       { sys_id: '9'.repeat(32), name: 'Old lane', state: 'complete', application: appId },
-      { sys_id: '8'.repeat(32), name: 'Default', state: 'in progress', application: 'global' }],
+      { sys_id: '8'.repeat(32), name: 'Default', state: 'in progress', application: 'global' },
+      { sys_id: appDefault, name: 'Default', state: 'in progress', application: appId },
+      ...['3', '4'].map(id => ({ sys_id: id.repeat(32), name: 'Twice', state: 'in progress', application: appId })),
+      ...['1', '2'].map(id => ({ sys_id: id.repeat(32), name: 'Elsewhere', state: 'in progress', application: `x_other_${id}` }))],
   } });
   const lane = ['--expect-scope', appId, '--expect-update-set', 'snbench lane 2'];
   const write = (intent, command = ['records', 'create', '--table', 'sys_script', '--data', '{"name":"fixture"}']) => mock.run([...command, ...intent]);
   for (const [intent, error, command, hint = /./] of [
     // An app scope with a Global set: the refusal says where the set belongs and names the scope's own in-progress sets.
-    [['--expect-scope', appId, '--expect-update-set', 'Fixture Set'], /^Intended scope x_snb_app and update set "Fixture Set" belong to different applications: "Fixture Set" belongs to Global\. A write in x_snb_app is captured in an update set of that application, such as "snbench lane 2" \(c{32}\)\.$/, undefined, /^Rerun with --expect-scope global to keep "Fixture Set", or with --expect-update-set/],
+    [['--expect-scope', appId, '--expect-update-set', 'Fixture Set'], /^Intended scope x_snb_app and update set "Fixture Set" belong to different applications: "Fixture Set" belongs to Global\. A write in x_snb_app is captured in an update set of that application, such as "snbench lane 2" \(c{32}\), "Default" \(5{32}\), "Twice" \(3{32}\)\.$/, undefined, /^Rerun with --expect-scope global to keep "Fixture Set", or with --expect-update-set/],
     // Global with the app's set: the hint offers the set's own scope first and lists no Global set.
     [['--expect-scope', 'global', '--expect-update-set', 'snbench lane 2'], /^Intended scope global and update set "snbench lane 2" belong to different applications: "snbench lane 2" belongs to Snb App\.$/, undefined, /^Rerun with --expect-scope x_snb_app to keep "snbench lane 2", or with --expect-update-set naming an in-progress update set of global/],
     [['--expect-scope', appId, '--expect-update-set', 'Old lane'], /not in progress/],
+    // Every application has its own Default: the name is looked up in the scope the intent gives.
     [['--expect-scope', 'global', '--expect-update-set', 'Default', '--force'], /Global \+ Default/],
+    [['--expect-scope', appId, '--expect-update-set', 'Twice'], /^"Twice" matches more than one sys_update_set in x_snb_app: 3{32} \(Twice\), 4{32} \(Twice\)\. Pass the sys_id instead\.$/],
+    [['--expect-scope', appId, '--expect-update-set', 'Elsewhere'], /^"Elsewhere" names update sets of other applications, and none of x_snb_app\.$/],
     [lane, /transaction scope differs/, ['flows', 'create', '--data', '{}', '--scope', 'global']],
   ]) {
     const refused = await write(intent, command);
@@ -166,4 +177,51 @@ it('a write naming another in-progress scope and update set selects them, writes
   assert.equal(again.exit, 0, again.stdout + again.stderr);
   assert.deepEqual(mock.writes().slice(3).map(req => `${req.method} ${req.pathname}`), ['POST /api/now/table/sys_script']);
   assert.deepEqual(again.envelope.context.mutation.diagnostics, []);
+  const inDefault = await write(['--expect-scope', appId, '--expect-update-set', 'Default']);
+  assert.equal(inDefault.exit, 0, inDefault.stdout + inDefault.stderr);
+  assert.equal(inDefault.envelope.context.mutation.update_set.sys_id, appDefault);
+
+  // --yes and --force confirm alike, and the first refusal carries the intent and the confirmation together.
+  const rows = ['5', '4'].map(digit => ({ sys_id: digit.repeat(32), name: 'fixture', sys_scope: 'global' }));
+  const tables = { sys_script: rows, sys_hub_flow: [{ sys_id: '8'.repeat(32), name: 'Intake', sys_scope: 'global' }], sys_db_object: [{ sys_id: '6'.repeat(32), name: 'sys_script', super_class: meta }, { sys_id: meta, name: 'sys_metadata', super_class: '' }],
+    sys_dictionary: [{ sys_id: '3'.repeat(32), name: 'sys_script', element: 'name', internal_type: 'string', reference: '' }] };
+  const profiles = { fixture: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: false } };
+  const named = set => ['--expect-scope', 'global', '--expect-update-set', set];
+  const changed = fixtureMock => fixtureMock.writes().splice(0).map(req => req.method);
+  const asking = await createYamlWorkflowMock(t, { tables, profiles });
+  const remove = row => ['records', 'delete', '--table', 'sys_script', '--sys-id', row.sys_id];
+  const many = ['records', 'update-many', '--table', 'sys_script', '--data', JSON.stringify([{ sys_id: rows[1].sys_id, name: 'changed' }])];
+  const bare = await asking.run(remove(rows[0]));
+  assert.ok(bare.envelope.hint.includes(`for your user to approve:\n  jsn --profile fixture ${remove(rows[0]).join(' ')} `), bare.envelope.hint);
+  assert.ok(bare.envelope.hint.endsWith(" --expect-scope global --expect-update-set 'Fixture Set' --yes"), bare.envelope.hint);
+  // After `--` an added flag would be an argument, so no command is offered to paste.
+  assert.doesNotMatch((await asking.run([...remove(rows[0]), '--'])).envelope.hint, /The whole command/);
+  // A value that may be a secret is never repeated; the flags are still offered.
+  const change = ['records', 'update', '--table', 'sys_script', '--sys-id', rows[0].sys_id];
+  const secret = (await asking.run([...change, '-f', 'password=hunter2'])).envelope.hint;
+  assert.match(secret, /rerun with --expect-scope global --expect-update-set 'Fixture Set'/);
+  assert.doesNotMatch(secret, /hunter2|The whole command/);
+  // A confirmation only one mode of a command asks for is reported in that mode.
+  assert.match((await asking.run([...change, '-f', 'name=x', '--write-mode', 'metadata'])).envelope.hint, /add --yes once your user approves.* --yes$/s);
+  assert.match((await asking.run([...change, '-f', 'name=x'])).envelope.hint, / --expect-update-set 'Fixture Set'$/);
+  const unconfirmed = await asking.run([...remove(rows[0]), ...named('Fixture Set')]);
+  assert.equal(unconfirmed.envelope.code, 'confirmation_required');
+  // A Flow Designer command repeats the flow and data it was given.
+  const flow = await asking.run(['flows', 'update', 'Intake', '--data', '{"trigger":{}}', ...named('Fixture Set')]);
+  assert.match(flow.envelope.hint, /flows update Intake --data '\{"trigger":\{\}\}' .*--expect-update-set 'Fixture Set'.* --yes$/);
+  assert.deepEqual(changed(asking), []);
+  for (const [index, flag] of ['--yes', '--force'].entries()) {
+    const updated = await asking.run([...many, ...named('Fixture Set'), flag]);
+    assert.deepEqual([updated.exit, asking.writes().length], [0, index * 2 + 1], updated.stdout + updated.stderr);
+    const deleted = await asking.run([...remove(rows[index]), ...named('Fixture Set'), flag]);
+    assert.deepEqual([deleted.exit, asking.writes().length], [0, index * 2 + 2], deleted.stdout + deleted.stderr);
+  }
+  // In Global + Default --yes never approves the capture, and --force approves only that: a command that previews still previews.
+  const guarded = await createYamlWorkflowMock(t, { tables, profiles, context: { updateSetName: 'Default' } });
+  const yes = await guarded.run([...remove(rows[0]), ...named('Default'), '--yes']);
+  assert.equal(yes.envelope.code, 'confirmation_required');
+  assert.match(yes.envelope.hint, /--yes does not approve this.*\n {2}jsn --profile fixture records delete .* --yes.* --force$/s);
+  const preview = await guarded.run([...many, ...named('Default'), '--force']);
+  assert.equal(preview.envelope.data?.dry_run, true, preview.stdout + preview.stderr);
+  assert.deepEqual(changed(guarded), []);
 });

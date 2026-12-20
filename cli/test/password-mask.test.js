@@ -219,5 +219,7 @@ test('no write prints a password it sent or got back, and printed mask text is r
   await withCli(async jsn => {
     const { code, stdout } = await jsn('records', 'create', '--table', TABLE, ...set, '--json');
     assert.deepEqual([code, JSON.parse(stdout).data.pass_phrase_text], [0, TWO_WAY]);
+    // The hidden copy is still the short reply: what was sent and the record's identity, not every field.
+    assert.deepEqual(Object.keys(JSON.parse(stdout).data).sort(), ['name', 'pass_phrase_text', 'sys_id']);
   });
 });

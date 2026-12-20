@@ -325,6 +325,12 @@ test('two CLI invocations: create/select set in process 1, edit flow in process 
     assert.equal(out.data.update_set_capture.status, 'captured');
     assert.equal(out.data.update_set_capture.verified_version, true);
     assert.equal(out.data.update_set_capture.attempts, 3);
+    // The definition can run to hundreds of thousands of characters; the default names its size instead.
+    assert.equal(out.data.processflow, undefined);
+    assert.match(out.meta.omitted.join(), /^processflow \(\d+ characters\),payload \(\d+ characters\)$/);
+    // Each capture check carries the flow's XML; the default keeps the row's id and version, not the XML.
+    assert.doesNotMatch(editRes.stdout, /record_update/);
+    assert.equal(out.data.update_set_capture.records[0].sys_id.value, 'xml-fresh');
     assert.equal(out.data.update_set_capture.diagnosis, undefined);
 
     const leaseDeleteIdx = requests.findIndex(r => r.path === '/api/now/graphql' && String(r.body?.query).includes('delete:'));
@@ -373,7 +379,7 @@ test('two CLI invocations: capture verification failure after save preserves sav
       '--data', JSON.stringify({ trigger: { condition: 'short_descriptionSTARTSWITHjsn295base_READERR' } }),
       '--expect-scope', 'global',
       '--expect-update-set', CREATED_SET_ID,
-      '--force', '--json',
+      '--force', '--json', '--full',
     ]);
     assert.equal(editRes.code, 0, editRes.stdout + editRes.stderr);
     const out = JSON.parse(editRes.stdout);
@@ -382,6 +388,8 @@ test('two CLI invocations: capture verification failure after save preserves sav
     assert.equal(out.data.version.sys_id, NEW_VERSION_ID);
     assert.equal(out.data.update_set_capture.status, 'unavailable');
     assert.equal(out.data.update_set_capture.verification_failed, true);
+    assert.equal(out.data.processflow.flowId, FLOW_ID);
+    assert.equal(out.meta?.omitted, undefined);
     assert.match(out.data.update_set_capture.diagnosis, /transient xml table failure/);
     assert.match(out.data.update_set_capture.diagnosis, /kept intact/);
     assert.equal(requests.filter(r => r.path === '/api/now/processflow/versioning/create_version').length, 1);

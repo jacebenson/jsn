@@ -153,7 +153,7 @@ test('revert refuses with no script when there is no single current version', as
   assert.deepEqual([...none.scripts, ...two.scripts, ...other.scripts], []);
 });
 
-test('revert without --force and no terminal asks for confirmation, names the change and writes nothing', async () => {
+test('revert without --yes or --force and no terminal asks for confirmation, names the change and writes nothing', async () => {
   const previous = process.env.JSN_NO_PROMPTS;
   process.env.JSN_NO_PROMPTS = '1';
   try {
@@ -161,7 +161,7 @@ test('revert without --force and no terminal asks for confirmation, names the ch
     await assert.rejects(f.run({ force: false }), (error) => {
       assert.equal(error.code, 'confirmation_required');
       assert.match(error.message, /Revert sys_script_include .* to its base system version .*active, script/);
-      assert.match(error.hint, new RegExp(`jsn records revert sys_script_include ${ID} --version ${id(11)} --force`));
+      assert.match(error.hint, new RegExp(`jsn records revert sys_script_include ${ID} --version ${id(11)} --yes`));
       return true;
     });
     assert.deepEqual(f.scripts, []);
@@ -244,7 +244,7 @@ test('revert --version by number names the version in the confirmation and rerun
     const f = fixture();
     await assert.rejects(f.run({ force: false, version: '2' }), (error) => {
       assert.match(error.message, new RegExp(`to version 2 \\[${id(12)}\\]`));
-      assert.match(error.hint, new RegExp(`--version ${id(12)} --force`));
+      assert.match(error.hint, new RegExp(`--version ${id(12)} --yes`));
       return true;
     });
     const base = fixture();
@@ -391,7 +391,9 @@ test('revert is registered as a mutation and its help lists its flags', () => {
     env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
   });
   assert.equal(result.status, 0, result.stderr);
-  for (const flag of ['--version', '--identifier-field', '--force']) assert.ok(result.stdout.includes(flag));
+  for (const flag of ['--version', '--identifier-field', '--yes']) assert.ok(result.stdout.includes(flag));
+  // The write needs the intent flags, so they sit in Options with the command's own.
+  for (const flag of ['expect-scope', 'expect-update-set']) assert.match(result.stdout, new RegExp(`^ +--${flag} .*\\[string\\]$`, 'm'));
   assert.match(result.stdout, /base system version/);
   // A record created on the instance has no base version, and --version still reverts it to one of its own.
   assert.match(result.stdout.replace(/\s+/g, ' '), /A record created on the instance has no base version, so pass --version with one of its own versions from jsn records versions/);

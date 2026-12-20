@@ -77,7 +77,7 @@ steps:
       json:
         data.count: 1
   - name: update incident to resolved with close notes
-    argv: [incidents, update, "${incident_number}", --field, state=6, --field, "close_notes=Resolved by ${run.name}", --field, "close_code=${close_code}"]
+    argv: [incidents, update, "${incident_number}", --field, state=6, --field, "close_notes=Resolved by ${run.name}", --field, "close_code=${close_code}", --full]
     expect:
       exit: 0
       json:

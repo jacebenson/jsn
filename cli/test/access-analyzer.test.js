@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listAccessAnalyses, showAccessAnalysis, formatAccessAnalysis } from '../src/access-analyzer.js';
+import { runAccessAnalysis } from '../src/access-analyzer-run.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
 
 const id = n => n.toString(16).padStart(32, '0');
@@ -76,6 +77,12 @@ test('all invalid IDs and bounds reject before transport', async () => {
     await assert.rejects(showAccessAnalysis(sdk, id(1), options), /--limit|--offset/);
   }
   assert.equal(sdk.calls.length, 0);
+  const runCalls = [];
+  const runSdk = { listStrict: async (...args) => { runCalls.push(args); return []; } };
+  for (const operations of ['create', 'read,create', 'CREATE']) {
+    await assert.rejects(runAccessAnalysis(runSdk, { user: 'abel.tuter', table: 'incident', record: id(1), operations }), { code: 'usage_error' }, operations);
+  }
+  assert.equal(runCalls.length, 0, 'run rejects create before any request');
 });
 
 test('missing, empty, denied, unavailable and malformed evidence is never reported as successful access', async () => {
@@ -159,6 +166,8 @@ test('real CLI supports read-only profile, JSON, --get, human rendering, strict 
     for (const name of ['list', 'show', 'check', 'run']) assert.ok(help.stdout.includes(name));
     const runHelp = await run(['access-analyzer', 'run', '--help']);
     for (const flag of ['--user', '--table', '--record', '--operations', '--field', '--save']) assert.ok(runHelp.stdout.includes(flag), flag);
+    assert.ok(runHelp.stdout.includes('Comma-separated: read, write, delete'));
+    assert.ok(!runHelp.stdout.includes('create, read, write, delete'));
     // `run` can persist with --save, so it is a write-class path: a read-only
     // profile is refused before any request, exactly as for other mutations.
     const beforeRun = calls.length;

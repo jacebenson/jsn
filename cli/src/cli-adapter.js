@@ -5,6 +5,7 @@ import { resolveDocLink } from './docs-links.js';
 import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
 import { MUTATION_CONTEXT_HELP } from './customization-guidance.js';
+import { levenshtein } from './query-parse.js';
 
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const names = (x) => typeof x === 'string' ? [x] : (x || []);
@@ -25,6 +26,8 @@ function requiresMutationContext(path) {
   const exempt = caps.mutationContextExemptSubcommands || [];
   return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
 }
+// --full is global, so the pages of creates and updates name it.
+const printsShortWrite = (node, path) => ['create', 'update'].includes(path.at(-1)) && !node.options.has('full') && isMutationCommand({ _: path });
 // Query shorthand belongs only to commands that declare the query option.
 const optionSpec = (name, config = {}) => ({ ...config, name,
   ...(name === 'query' ? { alias: [...new Set([...names(config.alias), 'q'])] } : {}),
@@ -37,10 +40,33 @@ const optionSpec = (name, config = {}) => ({ ...config, name,
  * silently kept the LAST value of `-f a=1 -f b=2` and dropped the rest.
  */
 const isArrayOption = (spec) => spec?.type === 'array' || spec?.array === true;
-// Accepted undeclared: the write guards answer --yes by asking for --force, and cli.js reads --no-skill-check.
+// Accepted undeclared: --yes on a command that asks for nothing has nothing to confirm, and cli.js reads --no-skill-check.
 const UNDECLARED_OK = new Set(['yes', 'no-skill-check']);
 const commandName = (command) => command.trim().split(/\s+/)[0];
 const positionSpec = (command) => [...command.matchAll(/([<[])([^>\]]+)[>\]]/g)].map((m) => ({ name: m[2].replace(/\.\.$/, ''), array: m[2].endsWith('..'), required: m[1] === '<' }));
+
+// A plural or a capital is not a spelling mistake: "Incident" and "incidents" are one name.
+const plainName = (name) => name.toLowerCase().replace(/s$/, '');
+const letters = (name) => [...name].sort().join('');
+// Two swapped letters count as one edit.
+const nameDistance = (a, b) => {
+  const edits = levenshtein(a, b);
+  return edits === 2 && letters(a) === letters(b) ? 1 : edits;
+};
+/**
+ * The visible commands closest to a mistyped word, each by the name or alias that matched; [] when none is close.
+ * Short names allow fewer edits, and the first letter must match ("test" is not "rest").
+ */
+function nearestCommands(nodes, word) {
+  const typed = plainName(word);
+  const near = nodes.filter((node) => !node.definition.hidden).map((node) => [node.name, ...node.aliases].map((name) => {
+    const plain = plainName(name), shorter = Math.min(plain.length, typed.length), edits = nameDistance(typed, plain);
+    const close = name.length > 2 && typed[0] === plain[0] && edits <= (shorter < 4 ? 0 : shorter < 7 ? 1 : 2);
+    return { name, edits: close ? edits : Infinity };
+  }).reduce((best, match) => match.edits < best.edits ? match : best)).filter((match) => match.edits < Infinity);
+  const best = Math.min(...near.map((match) => match.edits));
+  return near.filter((match) => match.edits === best).map((match) => match.name).slice(0, 3);
+}
 
 class CommandNode {
   constructor(definition) {
@@ -335,6 +361,18 @@ export class LocalCLI {
     if (this.failHandler) return this.failHandler(message, error);
     throw error || new Error(message);
   }
+  /** The word after a resolved path that should name a command there and does not; undefined when there is none. */
+  _unregisteredWord(args, { path, discoveryConsumed }) {
+    const node = path.at(-1) || this.root;
+    const word = args.find((arg, index) => !discoveryConsumed.has(index) && !arg.startsWith('-'));
+    return this.strictCmd && word && !this._lookup(node.children, word)
+      && (!path.length || node.children.length && !node.definition.defaultPositionals) ? word : undefined;
+  }
+  /** Refuse a word that names no command, with the closest names when there are any. The guess is only ever printed, never run. */
+  _unknownCommand(word, path) {
+    const near = nearestCommands((path.at(-1) || this.root).children, word).map((name) => [...path.map((n) => n.name), name].join(' '));
+    return this._fail(`Unknown command: ${word}${near.length ? `. Did you mean ${near.join(' or ')}?` : ''}`);
+  }
   /**
    * Describe the registered command surface: root commands (canonical name,
    * aliases, describe, child names) and the global option declarations.
@@ -471,9 +509,11 @@ export class LocalCLI {
    * command. The old line dropped all three and printed long aliases with a
    * single dash (`-fields`), which is not a flag.
    */
-  _optionRows(node) {
+  _optionRows(node, path = []) {
     const rows = [];
-    for (const spec of node.options.values()) {
+    // The intent flags are global, but a command whose write needs them lists them with its own.
+    const intent = requiresMutationContext(path) ? ['expect-scope', 'expect-update-set'].map(name => this.root.options.get(name)).filter(Boolean) : [];
+    for (const spec of [...node.options.values(), ...intent]) {
       const aliases = names(spec.alias).map((alias) => (alias.length === 1 ? `-${alias}` : `--${alias}`));
       const type = isArrayOption(spec) ? 'array' : spec.type;
       const meta = [];
@@ -499,7 +539,7 @@ export class LocalCLI {
       usage: this._usageLine(node, path, commands.length > 0),
       description: node.definition.describe,
       commands,
-      options: this._optionRows(node),
+      options: [...this._optionRows(node, path), ...(printsShortWrite(node, path) ? [{ label: '--full', description: 'Print the whole result; what the default leaves out is named in meta.omitted' }] : [])],
       epilogue: this._docsEpilogue(node, path),
     }));
   }
@@ -515,8 +555,7 @@ export class LocalCLI {
   _docsEpilogue(node, path) {
     let base = typeof node.epilogueText === 'function'
       ? node.epilogueText(this.parseGlobalOptions(this.args) || {}) : node.epilogueText;
-    // The intent flags are global, so they never appear in a command's own
-    // Options list. A command whose write needs them says so on its page.
+    // A command whose write needs the intent flags says how they behave on its page.
     if (requiresMutationContext(path)) {
       base = base ? `${base}\n\n${MUTATION_CONTEXT_HELP}` : MUTATION_CONTEXT_HELP;
     }
@@ -532,7 +571,9 @@ export class LocalCLI {
       return this._fail('Unknown option: --get-yargs-completions');
     }
     if (this.args[0] === 'help') {
-      const target = this._findPath(this.args.slice(1));
+      const words = this.args.slice(1), target = this._findPath(words), unknown = this._unregisteredWord(words, target);
+      // A root word that is close to nothing may be an installed extension, so it is not called unknown here.
+      if (unknown && (target.path.length || nearestCommands(this.root.children, unknown).length)) return this._unknownCommand(unknown, target.path);
       if (this.args.length === 1 || target.path.length) {
         const node = target.path.at(-1) || this.root;
         node.build();
@@ -559,7 +600,11 @@ export class LocalCLI {
         if (handled) return;
       }
     }
-    if (commandArgs.includes('--help') || commandArgs.includes('-h')) { this._help(node, path.map((n) => n.name)); return; }
+    // Before help: the page of the command above a mistyped one reads as an answer about the word that was typed.
+    const unknown = this._unregisteredWord(this.args, { path, discoveryConsumed });
+    const asksHelp = commandArgs.includes('--help') || commandArgs.includes('-h');
+    if (unknown && asksHelp) return this._unknownCommand(unknown, path);
+    if (asksHelp) { this._help(node, path.map((n) => n.name)); return; }
     // The root `--version` flag is answered here, before any command dispatch
     // or demand-command failure, so `jsn --version` is a one-line answer.
     if (this.versionText !== undefined && !path.length
@@ -567,13 +612,7 @@ export class LocalCLI {
       process.stdout.write(`${this.versionText}\n`);
       return;
     }
-    if (this.strictCmd && !path.length && firstWord && !this._lookup(this.root.children, firstWord)) {
-      return this._fail(`Unknown command: ${firstWord}`);
-    }
-    if (this.strictCmd && path.length && node.children.length && firstWord
-      && !node.definition.defaultPositionals && !this._lookup(node.children, firstWord)) {
-      return this._fail(`Unknown command: ${firstWord}`);
-    }
+    if (unknown) return this._unknownCommand(unknown, path);
     if (!path.length && this.root.demand) return this._fail(this.root.demand.message);
     const parsed = this._parseOptions(commandArgs, path);
     if (!parsed) return;
@@ -582,6 +621,8 @@ export class LocalCLI {
     // the exact invocation without losing flags or positional arguments.
     Object.defineProperty(argv, '_rawArgs', { value: [...this.args], enumerable: false, configurable: true });
     Object.defineProperty(argv, '_positionals', { value: parsed.positionals, enumerable: false, configurable: true });
+    // What an unattended run of this command needs, so a guard that refuses it first can report that as well.
+    Object.defineProperty(argv, '_asks', { value: { confirms: node.options.get('yes')?.confirms, unattendedFlags: node.definition.unattendedFlags }, enumerable: false, configurable: true });
     // A parent command's own children are registry-derived, so a default
     // handler can list exactly what is registered instead of repeating a
     // hand-written list that drifts (see the records parent, which advertised

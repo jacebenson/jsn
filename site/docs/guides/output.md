@@ -33,6 +33,21 @@ The same default can sit in a config file as `"format": "csv"`: the user config 
 - A value that is not a format prints one warning on stderr naming the variable or the file, and the command carries on with `auto`; stdout is unchanged.
 - The default sets how results are printed; it is not a flag. A check that refuses a flag combination, such as `records show --field` with `--csv`, does not count it.
 
+### What a write prints
+
+A create or update prints the record's id and name, the fields you sent, the fields the command saw change, and, for a customization, the scope and update set it landed in. Add `--full` for the whole record and every check.
+
+```bash
+jsn incidents update INC0010001 -f state=2 --json
+jsn incidents update INC0010001 -f state=2 --json --full
+```
+
+- `meta.omitted` says what was left out (with `--quiet`, `--csv` and `--tsv`, a line on stderr). It counts the other fields, and names a value over 500 characters that the instance stored as you sent it, such as a script.
+- A field the instance did not store as sent still prints its stored value, with a warning on stderr and, in JSON, in `meta.warnings`.
+- `context.instance_url` names the instance that was written to.
+- `flows create` and `flows update` leave out `processflow`, the whole flow definition, and `payload`, the update set's XML copy of it; `actions create` and `actions update` leave out `definition`.
+- `--get` and `--out` work on the whole result, so a script that extracts a field reads it as before. A script that parses the JSON of a write and needs a field it did not send adds `--full`.
+
 [Browse the full feature catalog](/features/).
 
 ## Dynamic record metadata
