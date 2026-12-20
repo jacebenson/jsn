@@ -108,11 +108,8 @@ describe('mutations.js', () => {
   // The real command is `catalogitems create` (src/commands/catalog.js).
   // The old hand-maintained registry listed ['catalog', 'create-item'],
   // a command that does not exist — the guard never fired on the real one.
-  it('should detect catalogitems create as mutation', () => {
+  it('should detect catalogitems create, and not catalogitems list, as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['catalogitems', 'create'] }), true);
-  });
-
-  it('should not detect catalogitems list as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['catalogitems', 'list'] }), false);
   });
 

@@ -718,6 +718,7 @@ export function atfCmd(wrap) {
               'The output of "jsn atf steps <test> --full --json" is accepted as it is, so a test can be copied: pass --name for the new one.',
               'Step configs, input names and mandatory inputs are checked against the instance first; a test name already in use is refused. Nothing is written then.',
               'Steps are numbered 1, 2, 3 in the order given. The test is written in your selected scope and update set, then read back.',
+              'A step config can write its own step description as the step is saved, in place of the one given; replaced_descriptions lists each. Any other difference exits 1.',
               'Examples:',
               '  jsn atf create --data-file login-test.json --dry-run',
               '  jsn atf steps "Login works" --full --json > login.json && jsn atf create --data-file login.json --name "Login works (copy)" --suite "Smoke"',
@@ -736,9 +737,9 @@ export function atfCmd(wrap) {
             const result = await executeAtfCreate(app.sdk, plan, { scope: app.mutationContext?.application_id });
             const data = { dry_run: false, ...result, context };
             Object.defineProperty(data, '_formatted', { value: formatCreateResult(data), enumerable: false });
-            const id = result.test.sys_id;
+            const id = result.test.sys_id, replaced = result.replaced_descriptions.map(item => item.step);
             app.ok(data, {
-              summary: result.verified ? `Created and read back ${plan.test.name} (${id}) with ${result.steps.count} step(s)`
+              summary: result.verified ? `Created and read back ${plan.test.name} (${id}) with ${result.steps.count} step(s)${replaced.length ? `; the instance replaced the description given for step ${replaced.join(', ')}` : ''}`
                 : result.failure && id ? `Created ${id} with ${result.steps.count} of ${plan.steps.length} step(s), then failed at ${result.failure.stage}: ${result.failure.error || 'no sys_id returned'}`
                   : result.failure ? `Nothing was created: the test insert failed: ${result.failure.error || 'no sys_id returned'}`
                     : `Created ${id}, but the readback differs: ${result.mismatches.join('; ')}`,
