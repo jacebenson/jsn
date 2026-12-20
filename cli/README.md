@@ -696,6 +696,33 @@ saved entry back and compare it; `update` takes the entry's sys_id and rewrites 
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
 
+## Table cleanup rules
+
+```sh
+jsn cleanup list --table sys_email
+jsn cleanup show "Old emails" --format styled
+jsn cleanup preview "Old emails"
+jsn cleanup update "Old emails" --age 90d --conditions "mailboxISNOTEMPTY"
+```
+
+The platform's table cleaner deletes old records by the rules in
+`sys_auto_flush`. A rule stores its age in seconds, so 90 is a minute and a half,
+not 90 days; these commands show the age in plain units beside the stored
+number. `list --table` includes rules on the tables that table extends, because
+those delete its records too. `show` adds what else goes with each record and
+whether the rule will run: it does not while it is inactive or while its table's
+data management policy (`sys_dm_policy`) is off. A policy that is missing or
+unreadable is reported as unknown.
+
+`preview` counts the records the rule matches now, by class when the table has
+child tables, with the oldest as examples. `update` takes an age with its unit
+(`90d`, `12h`, `30m`, `45s`; a bare number is refused), a Date/Time match field
+and conditions, shows the count now and with the change, and writes nothing
+until `--yes`. It then reads the rule back and exits 1 when a value did not hold.
+Rules are captured in update sets, so a write needs `--expect-scope` and
+`--expect-update-set`. Table rotation and the Disable Table Cleaner attribute
+also stop the cleaner, and jsn does not check for them.
+
 ## SLAs on a record
 
 ```sh

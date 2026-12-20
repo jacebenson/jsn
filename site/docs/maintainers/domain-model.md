@@ -1250,6 +1250,19 @@ its absence. Stale or unreadable freshness stops content writes. Ambiguous
 acquisition is reported without guessing ownership; failed cleanup cannot
 return save success or hide an earlier partial-write error.
 
+## Table cleanup rules
+
+`src/cleanup.js` reads `sys_auto_flush`. The stored `age` is seconds, so every
+view gives it in plain units too, and `update` refuses an age with no unit.
+`will_run` is false for an inactive rule or a table whose `sys_dm_policy` is off,
+and null when the policy is missing or unreadable; it is never assumed true.
+
+The effect of a rule is its conditions plus `match field < now - age`, with now
+taken from the instance's response `Date`. The cutoff joins every `^NQ` branch.
+An unreadable count is an error, not zero. `update` previews by default, writes
+only the fields that differ and reads them back. Creating, deleting and
+switching rules on are outside this command.
+
 ## Skipped update review and impact analysis
 
 `src/skipped-updates.js` owns instance-wide unresolved skipped-finding discovery,
