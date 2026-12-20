@@ -130,23 +130,29 @@ it('when the selection cannot be read the refusal stays as before', async () => 
 // A write that names a readable in-progress pair other than the current selection selects it first, says so and leaves it selected;
 // a pair that would be refused once selected is refused before anything is switched.
 it('a write naming another in-progress scope and update set selects them, writes once and keeps them selected; an unfit pair switches nothing', async t => {
-  const appId = 'd'.repeat(32), laneId = 'c'.repeat(32), meta = '7'.repeat(32);
+  const appId = 'd'.repeat(32), laneId = 'c'.repeat(32), appDefault = '5'.repeat(32), meta = '7'.repeat(32);
   const mock = await createYamlWorkflowMock(t, { tables: {
     sys_db_object: [{ sys_id: '6'.repeat(32), name: 'sys_script', super_class: meta }, { sys_id: meta, name: 'sys_metadata', super_class: '' }],
     sys_scope: [{ sys_id: appId, scope: 'x_snb_app', name: 'Snb App' }],
     sys_update_set: [{ sys_id: laneId, name: 'snbench lane 2', state: 'in progress', application: appId },
       { sys_id: '9'.repeat(32), name: 'Old lane', state: 'complete', application: appId },
-      { sys_id: '8'.repeat(32), name: 'Default', state: 'in progress', application: 'global' }],
+      { sys_id: '8'.repeat(32), name: 'Default', state: 'in progress', application: 'global' },
+      { sys_id: appDefault, name: 'Default', state: 'in progress', application: appId },
+      ...['3', '4'].map(id => ({ sys_id: id.repeat(32), name: 'Twice', state: 'in progress', application: appId })),
+      ...['1', '2'].map(id => ({ sys_id: id.repeat(32), name: 'Elsewhere', state: 'in progress', application: `x_other_${id}` }))],
   } });
   const lane = ['--expect-scope', appId, '--expect-update-set', 'snbench lane 2'];
   const write = (intent, command = ['records', 'create', '--table', 'sys_script', '--data', '{"name":"fixture"}']) => mock.run([...command, ...intent]);
   for (const [intent, error, command, hint = /./] of [
     // An app scope with a Global set: the refusal says where the set belongs and names the scope's own in-progress sets.
-    [['--expect-scope', appId, '--expect-update-set', 'Fixture Set'], /^Intended scope x_snb_app and update set "Fixture Set" belong to different applications: "Fixture Set" belongs to Global\. A write in x_snb_app is captured in an update set of that application, such as "snbench lane 2" \(c{32}\)\.$/, undefined, /^Rerun with --expect-scope global to keep "Fixture Set", or with --expect-update-set/],
+    [['--expect-scope', appId, '--expect-update-set', 'Fixture Set'], /^Intended scope x_snb_app and update set "Fixture Set" belong to different applications: "Fixture Set" belongs to Global\. A write in x_snb_app is captured in an update set of that application, such as "snbench lane 2" \(c{32}\), "Default" \(5{32}\), "Twice" \(3{32}\)\.$/, undefined, /^Rerun with --expect-scope global to keep "Fixture Set", or with --expect-update-set/],
     // Global with the app's set: the hint offers the set's own scope first and lists no Global set.
     [['--expect-scope', 'global', '--expect-update-set', 'snbench lane 2'], /^Intended scope global and update set "snbench lane 2" belong to different applications: "snbench lane 2" belongs to Snb App\.$/, undefined, /^Rerun with --expect-scope x_snb_app to keep "snbench lane 2", or with --expect-update-set naming an in-progress update set of global/],
     [['--expect-scope', appId, '--expect-update-set', 'Old lane'], /not in progress/],
+    // Every application has its own Default: the name is looked up in the scope the intent gives.
     [['--expect-scope', 'global', '--expect-update-set', 'Default', '--force'], /Global \+ Default/],
+    [['--expect-scope', appId, '--expect-update-set', 'Twice'], /^"Twice" matches more than one sys_update_set in x_snb_app: 3{32} \(Twice\), 4{32} \(Twice\)\. Pass the sys_id instead\.$/],
+    [['--expect-scope', appId, '--expect-update-set', 'Elsewhere'], /^"Elsewhere" names update sets of other applications, and none of x_snb_app\.$/],
     [lane, /transaction scope differs/, ['flows', 'create', '--data', '{}', '--scope', 'global']],
   ]) {
     const refused = await write(intent, command);
@@ -166,4 +172,7 @@ it('a write naming another in-progress scope and update set selects them, writes
   assert.equal(again.exit, 0, again.stdout + again.stderr);
   assert.deepEqual(mock.writes().slice(3).map(req => `${req.method} ${req.pathname}`), ['POST /api/now/table/sys_script']);
   assert.deepEqual(again.envelope.context.mutation.diagnostics, []);
+  const inDefault = await write(['--expect-scope', appId, '--expect-update-set', 'Default']);
+  assert.equal(inDefault.exit, 0, inDefault.stdout + inDefault.stderr);
+  assert.equal(inDefault.envelope.context.mutation.update_set.sys_id, appDefault);
 });
