@@ -105,7 +105,7 @@ test('delete-many refuses incomplete enumeration before any delete request', asy
   assert.deepEqual(f.deletes, []);
 });
 
-test('delete-many is registered as a mutation and CLI help exposes noninteractive guards', () => {
+test('delete-many is registered as a mutation and CLI help exposes noninteractive guards, and single-record help names the bulk commands', async t => {
   assert.equal(isMutationCommand({ _: ['records', 'delete-many'] }), true);
   const result = spawnSync(process.execPath, ['cli/bin/jsn.js', 'records', 'delete-many', '--help'], {
     cwd: new URL('../../', import.meta.url), encoding: 'utf8',
@@ -113,6 +113,20 @@ test('delete-many is registered as a mutation and CLI help exposes noninteractiv
   });
   assert.equal(result.status, 0, result.stderr);
   for (const flag of ['--query', '--expect-count', '--yes', '--dry-run', '--limit', '--preview-cascade', '--keep-job']) assert.ok(result.stdout.includes(flag));
+
+  let page = '';
+  t.mock.method(process.stdout, 'write', text => { page += text; return true; });
+  for (const [verb, others] of [['update', ['update-many', 'bulk']], ['delete', ['delete-many', 'references']]]) {
+    page = '';
+    await yargs(['records', verb, '--help']).command(recordsCmd(fn => fn)).parse();
+    const text = page;
+    for (const other of others) {
+      assert.match(text, new RegExp(`jsn records ${other} `), `${verb} names ${other}`);
+      page = '';
+      await yargs(['records', other, '--help']).command(recordsCmd(fn => fn)).parse();
+      assert.match(page, new RegExp(`^Usage: jsn records ${other} `), `${other} is a command`);
+    }
+  }
 });
 
 test('records delete given a comma list of sys_ids names the delete-many preview, with zero requests', async () => {
