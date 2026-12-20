@@ -177,12 +177,14 @@ const deferredFamilies = {
   "events": {
     definition: {
       command: "events [subcommand]",
-      describe: "Inspect the event log, its backlog, reprocess a recorded event and fire a registered one",
+      describe: "Inspect the event log, its backlog, reprocess a recorded event, register an event and fire a registered one",
     },
     capabilities: {
       queryTable: "sysevent",
-      mutationContext: "operational",
-      mutationSubcommands: ["reprocess", "fire"],
+      // Raising an event is operational; registering one writes metadata the update set captures.
+      mutationContextExemptSubcommands: ["reprocess", "fire"],
+      mutationSubcommands: ["reprocess", "fire", "register"],
+      operations: { register: "create" },
       localPreviewSubcommands: ["reprocess", "fire"],
     },
     module: "./commands/events.js", exportName: "eventsCmd",

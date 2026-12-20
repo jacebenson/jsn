@@ -6,6 +6,7 @@ import {
   BACKLOG_DEFAULT_SINCE, EVENT_TABLE,
   describeEvent, formatBacklog, formatEventDetail, formatEventList, getBacklog, listEvents,
 } from '../events.js';
+import { registerCommand } from './events-register.js';
 import {
   REPROCESS_LIMIT_DEFAULT, REPROCESS_LIMIT_MAX,
   executeReprocess, formatReprocessPreview, formatReprocessResult, planReprocess,
@@ -256,6 +257,7 @@ export function eventsCmd(wrap) {
           if (!result.verified || result.wait_error || (result.waited && result.waited.state !== 'processed')) process.exitCode = 1;
         }),
       })
-      .demandCommand(1, 'Choose list, show, backlog, reprocess or fire'),
+      .command(registerCommand(wrap))
+      .demandCommand(1, 'Choose list, show, backlog, reprocess, fire or register'),
   };
 }
