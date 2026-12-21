@@ -3,6 +3,7 @@ import { formatCommandList, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
 import { AUDIT_LIMIT, auditKnowledge, formatKnowledgeAudit, formatKnowledgeBases, knowledgeAuditSummary, knowledgeBasesSummary, readKnowledgeBases } from '../knowledge-admin.js';
 import { knowledgeCreateCommand, knowledgeLifecycleCommand } from './knowledge-write.js';
+import { blockAddCommand, blockAuditCommand, blockCreateCommand, blockEnableCommand, blockRemoveCommand, blockUpdateCommand, blocksReadCommand } from './knowledge-blocks.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
 const KM_API_APP_ID = '19d067c3b7160010dc250bedce11a9f0';
@@ -106,9 +107,9 @@ export function knowledgeCmd(wrap) {
     ...deferredFamilyDefinition('knowledge'),
     handler: wrap(async (argv, app) => emit(app, argv,
       { subcommands: argv.subcommands || [], _formatted: formatCommandList({ title: 'Knowledge articles', commands: argv.subcommands || [] }) },
-      'Knowledge articles, bases and stale articles', [{ action: 'search', cmd: 'jsn knowledge search <text>', description: 'Find accessible articles' }])),
+      'Knowledge articles, bases, blocks and stale articles', [{ action: 'search', cmd: 'jsn knowledge search <text>', description: 'Find accessible articles' }])),
     builder: y => y
-      .epilogue('search and show require the Knowledge API (sn_km_api) and use its access checks; no fallback to direct knowledge-table reads. Reading does not request view-count updates. bases and audit are Table API reads for knowledge administrators.')
+      .epilogue('search and show require the Knowledge API (sn_km_api) and use its access checks; no fallback to direct knowledge-table reads. Reading does not request view-count updates. bases and audit are Table API reads for knowledge administrators. blocks and the block- commands need the Knowledge Blocks plugin; publish, checkout, recall and retire act on blocks too.')
       .command({ command: 'search <text>', describe: 'Search accessible knowledge articles',
         builder: p => p.positional('text', { type: 'string', describe: 'Search text; quote multiple words' })
           .option('limit', { type: 'number', default: 20, describe: 'Maximum articles (1–100)' })
@@ -175,6 +176,13 @@ export function knowledgeCmd(wrap) {
       .command(knowledgeLifecycleCommand('publish', wrap))
       .command(knowledgeLifecycleCommand('retire', wrap))
       .command(knowledgeLifecycleCommand('republish', wrap))
-      .command(knowledgeLifecycleCommand('recall', wrap)),
+      .command(knowledgeLifecycleCommand('recall', wrap))
+      .command(blocksReadCommand(wrap))
+      .command(blockCreateCommand(wrap))
+      .command(blockUpdateCommand(wrap))
+      .command(blockAddCommand(wrap))
+      .command(blockRemoveCommand(wrap))
+      .command(blockEnableCommand(wrap))
+      .command(blockAuditCommand(wrap)),
   };
 }

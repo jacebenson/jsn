@@ -32,10 +32,10 @@ export const LIFECYCLE = {
     describe: 'Publish a draft article through its knowledge base\'s publish flow',
     detail: 'Publish runs the knowledge base\'s publish flow or workflow, as the Publish button does; an approval flow leaves the article in review' },
   retire: { from: ['published', 'draft'], process: ['retire_workflow', 'kb_retire_flow'], method: 'KBKnowledge.canRetire',
-    check: 'new KBKnowledge().canRetire(gr) && gr.getValue(\'sys_class_name\') != \'kb_knowledge_block\'',
+    check: 'new KBKnowledge().canRetire(gr) && (!out.block || out.allow_retire_block || !out.embedded)',
     act: 'new global.KnowledgeUIAction().retireKnowledgeRecord(gr); out.returned = true;', done: { retired: 'retired', pending_retirement: 'pending_retirement' },
     describe: 'Retire an article through its knowledge base\'s retire flow',
-    detail: 'Retire runs the knowledge base\'s retire flow or workflow, as the Retire button does; an approval flow leaves the article pending retirement' },
+    detail: 'Retire runs the knowledge base\'s retire flow or workflow, as the Retire button does; an approval flow leaves the article pending retirement. A knowledge block retires as its own form\'s Retire does: while an article holds it, only when glide.knowman.allow_retire_block is true, and with no replacement' },
   republish: { from: ['retired'], method: 'KBKnowledge.canRepublish', check: 'new KBKnowledge().canRepublish(gr)',
     act: 'out.returned = !!new KBKnowledge().republish(gr);', done: { published: 'published' },
     describe: 'Republish a retired article',
@@ -54,7 +54,7 @@ export function articleId(value, flag = '<article>') {
 }
 
 // Versions of an article share its number; the latest is the one its buttons act on.
-async function findArticle(sdk, id) {
+export async function findArticle(sdk, id) {
   const bySysId = SYS_ID.test(id);
   const rows = await read(sdk, 'kb_knowledge', bySysId ? `sys_id=${id}` : `number=${id}^ORDERBYDESCsys_created_on`,
     'sys_id,number,short_description,workflow_state,version,latest,kb_knowledge_base,sys_class_name', 21);
@@ -82,7 +82,8 @@ function lifecycleScript(verb, sysId, { act, replacement }) {
     out.found = true;
     out.before = snap(gr);
     out.versioning = !!new KBCommon().isVersioningEnabled();
-    out.block = gr.getValue('sys_class_name') == 'kb_knowledge_block';${verb === 'checkout' ? `
+    out.block = gr.getValue('sys_class_name') == 'kb_knowledge_block';${verb === 'retire' ? `
+    if (out.block) { out.allow_retire_block = gs.getProperty('glide.knowman.allow_retire_block', 'false') == 'true'; out.embedded = !!new KBBlock().hasArticlesById(gr.getUniqueValue()); }` : ''}${verb === 'checkout' ? `
     var co = new GlideRecord('kb_knowledge');
     if (gr.isValidField('article_id')) { co.addQuery('article_id', gr.getValue('article_id')); co.addQuery('sys_id', '!=', gr.getUniqueValue()); co.addQuery('workflow_state', 'NOT IN', 'published,outdated'); co.setLimit(1); co.query(); }
     out.checked_out = gr.isValidField('article_id') && co.next() ? snap(co) : null;` : ''}${verb === 'publish' ? `
@@ -99,7 +100,7 @@ function lifecycleScript(verb, sysId, { act, replacement }) {
     var rep = load('${replacement}');
     out.replacement = rep ? snap(rep) : null;
     if (rep) out.replacement.readable = !!new KBKnowledge().canRead(rep);` : ''}
-    out.allowed = !!(${spec.check}${replacement ? ' && out.replacement_enabled && out.replacement && out.replacement.state == \'published\' && out.replacement.readable' : ''});
+    out.allowed = !!(${spec.check}${replacement ? ' && !out.block && out.replacement_enabled && out.replacement && out.replacement.state == \'published\' && out.replacement.readable' : ''});
     // A version 3 base with no flow or workflow: the platform's method would change nothing, so it is not called.
     if (out.allowed && ${act ? 'true' : 'false'} && !(out.process && out.process.type == 'none')) {
       try { ${replacement ? `out.returned = new KBKnowledge().retireKnowledgeWithReplacementByIds(gr.getUniqueValue(), '${replacement}') === true;` : spec.act} }
@@ -125,6 +126,7 @@ function parse(output, verb, article, { act, replacement }) {
   const ok = out?.found === true && typeof out.user === 'string' && snapOk(out.before) && out.before.sys_id === article.sys_id && typeof out.allowed === 'boolean' && typeof out.versioning === 'boolean'
     && (!spec.process || ['direct', 'none', 'workflow', 'flow'].includes(out.process?.type))
     && (!replacement || (typeof out.replacement_enabled === 'boolean' && (out.replacement === null || snapOk(out.replacement))))
+    && (verb !== 'retire' || !out.block || (typeof out.embedded === 'boolean' && typeof out.allow_retire_block === 'boolean'))
     && (!act || !out.allowed || ((out.after === null || snapOk(out.after)) && (verb !== 'checkout' || out.made === undefined || snapOk(out.made))));
   if (!ok) throw unknown(verb, 'printed a result that does not match the article sent');
   return out;
@@ -140,7 +142,8 @@ function refusal(verb, article, out, replacement) {
   if (!spec.from.includes(state)) return `${name} is ${state.replace('_', ' ')}; ${verb} needs it ${list(spec.from)}.`;
   if (!out) return null;
   if (spec.versioning && !out.versioning) return `${verb} needs article versioning, which is off on this instance (glide.knowman.versioning.enabled).`;
-  if (verb === 'retire' && out.block) return `${name} is a knowledge block; blocks are not retired from the article form.`;
+  if (verb === 'retire' && out.block && replacement) return `${name} is a knowledge block; the block form's Retire takes no replacement article.`;
+  if (verb === 'retire' && out.block && out.embedded && !out.allow_retire_block) return `${name} is a knowledge block that articles hold, and glide.knowman.allow_retire_block is not true, so its form refuses to retire it. jsn knowledge blocks ${article.number} lists the articles.`;
   if (out.checked_out) return `${name} is already checked out: version ${out.checked_out.version || '?'} [${out.checked_out.sys_id}] is ${out.checked_out.state.replace('_', ' ')}.`;
   if (out.duplicates) return `${name} has duplicate articles waiting to be merged (kb_merge_article_source), so the form offers Manage duplicates instead of Publish.`;
   if (out.before.latest === false) return `${name} is not the latest version of the article.`;
@@ -218,13 +221,14 @@ export function formatLifecycle(data) {
 
 // create: a draft article through the Table API. The platform sets the rest on insert: workflow_state draft, the first
 // version, and valid_to from the base's Article validity (its dictionary default reads the base given in the insert).
-async function findBase(sdk, kb) {
-  const rows = await read(sdk, 'kb_knowledge_base', `${SYS_ID.test(kb) ? 'sys_id' : 'title'}=${kb}`, 'sys_id,title,active,kb_version,article_validity', 2);
+export async function findBase(sdk, kb, { any = false } = {}) {
+  const rows = await read(sdk, 'kb_knowledge_base', `${SYS_ID.test(kb) ? 'sys_id' : 'title'}=${kb}`, 'sys_id,title,active,kb_version,article_validity,enable_blocks', 2);
   if (!rows.length) throw errNotFound('Knowledge base', kb);
   if (rows.length > 1) throw new AppError(CodeAmbiguous, `More than one knowledge base is titled ${kb}. ${NOTHING}`, 'Use its sys_id: jsn knowledge bases');
   const [row] = rows;
   if (!row || !SYS_ID.test(raw(row.sys_id)) || (SYS_ID.test(kb) ? raw(row.sys_id) !== kb : shown(row.title).toLowerCase() !== kb.toLowerCase())) throw malformed(`asked for knowledge base ${kb}, got ${shown(row?.title)}`);
-  const base = { sys_id: raw(row.sys_id), title: shown(row.title), active: raw(row.active) === 'true', kb_version: raw(row.kb_version), article_validity_days: /^\d+$/.test(raw(row.article_validity)) ? Number(raw(row.article_validity)) : null };
+  const base = { sys_id: raw(row.sys_id), title: shown(row.title), active: raw(row.active) === 'true', kb_version: raw(row.kb_version), article_validity_days: /^\d+$/.test(raw(row.article_validity)) ? Number(raw(row.article_validity)) : null, blocks: raw(row.enable_blocks) === 'true' };
+  if (any) return base;
   if (!base.active) throw errUsage(`${base.title} is inactive. ${NOTHING}`);
   if (base.kb_version !== '3') throw errUsage(`${base.title} is a version ${base.kb_version || '?'} knowledge base; create writes to version 3 bases only. ${NOTHING}`);
   return base;
@@ -233,7 +237,7 @@ async function findBase(sdk, kb) {
 const CATEGORY_FIELDS = 'sys_id,label,full_category,parent_table,parent_id,active';
 const DEPTH = 10;
 // A category hangs under its base through parent_id, so each candidate is walked up to the base it belongs to.
-async function findCategory(sdk, category, base) {
+export async function findCategory(sdk, category, base) {
   const rows = await read(sdk, 'kb_category', `${SYS_ID.test(category) ? 'sys_id' : category.includes(' / ') ? 'full_category' : 'label'}=${category}^active=true`, CATEGORY_FIELDS, 21);
   if (rows.some(row => !row || !SYS_ID.test(raw(row.sys_id)))) throw malformed('a category row has no sys_id');
   const under = [];
