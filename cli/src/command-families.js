@@ -546,18 +546,22 @@ const deferredFamilies = {
     definition: {
       command: "aiagents [subcommand]",
       aliases: ["aia"],
-      describe: "AI Agent Studio: agents, their tools, workflows and triggers, recent runs and where they failed, and an audit (read-only)",
+      describe: "AI Agent Studio: agents, their tools, workflows and triggers, recent runs and where they failed, and an audit; create and update agents, tools, tool links, workflows and triggers",
     },
-    capabilities: { queryTable: "sn_aia_agent", mutationSubcommands: [] },
+    // AI Agent Studio records are application files, so writes take the scope and update set guard.
+    capabilities: { queryTable: "sn_aia_agent", mutationSubcommands: ["create", "update", "create-tool", "update-tool", "add-tool", "update-tool-link", "create-workflow", "update-workflow", "create-trigger", "update-trigger"],
+      operations: { "create-tool": "create", "update-tool": "update", "add-tool": "create", "update-tool-link": "update", "create-workflow": "create", "update-workflow": "update", "create-trigger": "create", "update-trigger": "update" } },
     module: "./commands/aiagents.js", exportName: "aiagentsCmd",
   },
   "mcpservers": {
     definition: {
       command: "mcpservers [subcommand]",
       aliases: ["mcps"],
-      describe: "MCP servers the instance serves and calls, their tools, connections, auth scopes and known clients (read-only)",
+      describe: "MCP servers the instance serves and calls, their tools, connections, auth scopes and known clients; create and update auth scopes and known clients",
     },
-    capabilities: { queryTable: "sn_mcp_server_registry", mutationSubcommands: [] },
+    // Auth scopes are application files and take the scope and update set guard; known-client patterns are not.
+    capabilities: { queryTable: "sn_mcp_server_registry", mutationContext: "table", table: "mcp_auth_scopes", mutationContextExemptSubcommands: ["add-client", "update-client"],
+      mutationSubcommands: ["add-scope", "update-scope", "add-client", "update-client"], operations: { "add-scope": "create", "update-scope": "update", "add-client": "create", "update-client": "update" } },
     module: "./commands/mcpservers.js", exportName: "mcpserversCmd",
   },
   "cleanup": {
