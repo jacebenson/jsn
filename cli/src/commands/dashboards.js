@@ -155,12 +155,13 @@ export function dashboardsCmd(wrap) {
       })
       .command({
         command: 'add-widget <dashboard>',
-        describe: 'Add a score, bar, donut or list widget over a table to a dashboard tab; previews unless --yes, then reads it back',
+        describe: 'Add a score, bar, donut or list widget over a table, or a library visualisation, to a dashboard tab; previews unless --yes, then reads it back',
         builder: y => y
           .positional('dashboard', { type: 'string', describe: 'Dashboard sys_id or name' })
-          .option('type', { type: 'string', choices: WIDGET_KINDS, demandOption: true, describe: 'score (one number), bar or donut (grouped), list (records)' })
-          .option('table', { type: 'string', demandOption: true, describe: 'Table the widget reads, such as incident' })
-          .option('title', { type: 'string', demandOption: true, describe: 'Widget title' })
+          .option('type', { type: 'string', choices: WIDGET_KINDS, describe: 'score (one number), bar or donut (grouped), list (records)' })
+          .option('table', { type: 'string', describe: 'Table the widget reads, such as incident' })
+          .option('title', { type: 'string', describe: 'Widget title' })
+          .option('visualization', { type: 'string', describe: 'Place this library visualisation (sys_id or exact name) instead of --type and --table' })
           .option('filter', { type: 'string', describe: 'Encoded query the widget applies, such as active=true^priority=1' })
           .option('tab', { type: 'string', describe: 'Tab name; needed when the dashboard has more than one' })
           .option('metric', { type: 'string', describe: 'score, bar, donut: COUNT (default), SUM, AVG, MIN or MAX' })
@@ -174,6 +175,7 @@ export function dashboardsCmd(wrap) {
             'The widget goes below the lowest widget on the tab, at the left edge. It writes one par_dashboard_widget and adds it to the tab canvas\'s layout copy.',
             'The tab, table, fields and filter are checked before anything is written. Without --yes nothing is written.',
             'Example: jsn dashboards add-widget "Service desk" --type bar --table incident --filter active=true --group-by priority --title "Open by priority" --yes',
+            'Example: jsn dashboards add-widget "Service desk" --visualization "Open incidents" --tab Overview --yes',
           ].join('\n')),
         handler: wrap(async (argv, app) => {
           app.requireInstance();

@@ -1,5 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { paCoreNouns } from './pa/core.js';
+import { paConfigNouns, paLinkNouns } from './pa/config.js';
+import { paWriteNouns } from './pa/write.js';
 import { paOperationsNouns } from './pa/operations.js';
 import { paSignalsNouns } from './pa/signals.js';
 
@@ -7,7 +9,7 @@ import { paSignalsNouns } from './pa/signals.js';
 // yargs commands; add the module here and its write verbs to the "pa" capabilities in command-families.js.
 // An area returns yargs commands, or { noun, describe, subcommands } entries; entries for one noun are joined, so an
 // area can add verbs to a noun another area defines.
-const AREAS = [paCoreNouns, paOperationsNouns, paSignalsNouns];
+const AREAS = [paCoreNouns, paConfigNouns, paLinkNouns, paWriteNouns, paOperationsNouns, paSignalsNouns];
 
 function nounCommand(name, describe, subcommands, wrap) {
   return { command: `${name} <subcommand>`, describe,
@@ -33,7 +35,7 @@ export function paCmd(wrap) {
         }
       }
       for (const [name, noun] of nouns) yargs.command(nounCommand(name, noun.describe, noun.subcommands, wrap));
-      return yargs.demandCommand(1, 'Specify a pa noun, such as indicators, scores, jobs or audit.');
+      return yargs.demandCommand(1, 'Specify a pa noun, such as indicators, scores, jobs, groups, buckets or audit.');
     },
   };
 }

@@ -1422,6 +1422,31 @@ A `pa_job_indicators` row whose indicator has no `id` points at a deleted or
 unreadable indicator. Rows that name another job or run than the one asked
 for are an error, not data.
 
+`src/pa-diagnostics.js` reads `pa_diagnostic`, `pa_diagnostic_result` (the
+current findings), `pa_diagnostic_execution` (runs) and `pa_diagnostic_log`
+(each run's messages). `run` calls `sn_pa_diagnostics.PADiagnosticsAjax.start`
+through `xmlhttp.do` with the parameters the Execute Diagnostics, Execute All and
+Run Diagnostics actions pass, then follows the execution tracker. The tracker's
+result names the execution, which is read back with its messages. The processor
+checks `sn_pa_diagnostics.pa_diagnostic` itself and answers with a sentence
+instead of a progress id when the role is missing; that answer is a refusal.
+With a table, `PADiagnostics` runs only the diagnostics on that table
+(`_getDiagnostic` filters on it whether or not a record is given); with a record
+it also evaluates and drops stale findings for that record alone. `pa_diagnostic_result` rows cannot
+be deleted by an admin through the Table API (its delete ACL has admin overrides
+off), so a run is the only way a finding goes away. `mark` writes only
+`pa_diagnostic_log.state`, the field with its own write ACL.
+
+`src/pa-usage.js` reads `pa_indicator_aggregated_metrics` whole (up to 5,000
+rows) and ranks it in JavaScript: a filter on `views` or
+`average_load_time_in_seconds` is refused by those fields' read ACLs, and an
+unreadable load time comes back empty, which jsn reports instead of ranking as
+zero. Collection is on when `is_data_collection_enabled` is `1`. The cache
+reader splits `pa_cached_scores.uuid` on `:` into indicator, breakdown and
+element (and a second level when present); `from` and `to` are integer dates.
+An entry is older than its indicator's scores when its `scores_modified_at`
+is before `pa_indicators.scores_modified_at`.
+
 ## KPI Signals
 
 `src/pa-signals.js` reads KPI Signals through the Table API and changes it only
@@ -1495,6 +1520,26 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## AI logs
+
+`src/ai-logs.js` reads Virtual Agent and generative AI logs and changes nothing.
+A conversation's messages (`sys_cs_message`) and topic runs
+(`sys_cs_conversation_task`, `topic_type` to `sys_cs_topic`) point at it; a
+message's `task` names the topic it ran under. NLU predictions are
+`open_nlu_predict_intent_feedback` rows whose `app_document` is the
+conversation's sys_id; `open_nlu_predict_log` extends `syslog` and rotates, so
+it is not read. A generative AI call points at its usage row
+(`gen_ai_usage_log`, which carries assists), its skill and any conversation,
+and `sys_gen_ai_log_detail` and `sys_gen_ai_log_metadata` point back at it. A
+usage row has no model of its own and takes the model of the call that points
+at it. Message text, utterances, prompts and responses are personal data: lists
+and summaries never ask for them, and one call's content is read only with
+`--content`. Several read ACLs turn admin overrides off: the generative AI log
+has a deny-unless ACL for admin and maint, and the entitlement tables ask for
+`sn_sub_man.admin`, so a refused read names the role. Child rows that name
+another parent are an error, not data. Model configs with logging off or a
+sampling percentage under 100 are named as a gap in the log; they are not
+changed here.
 ## Virtual Agent assistants
 
 `src/va-assistants.js` treats a Custom Greetings and Setup record

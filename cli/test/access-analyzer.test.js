@@ -98,7 +98,7 @@ test('missing, empty, denied, unavailable and malformed evidence is never report
   await assert.rejects(listAccessAnalyses({ listStrict: async () => ({ result: [] }) }), /Malformed/);
 });
 
-test('verified No record availability and blank Business Rule paths retain actionable rule evidence', async () => {
+test('verified No record availability and blank Business Rule paths retain actionable rule evidence, and mismatched raw associations fail even when display labels look correct', async () => {
   const result = { ...results[0], record_available: field('no', 'No'), overall_access: field('Passed') };
   const log = { ...logs[0], path: field(''), record_ref: field(id(80), 'Synthetic incident query'), log_table_name: field('sys_script'), status: field('Passed'), roles_result: field('Blocked') };
   const data = await showAccessAnalysis(fixtureSdk({ sn_access_analyzer_access_result: [result], sn_access_analyzer_debug_log: [log] }), id(2));
@@ -113,9 +113,7 @@ test('verified No record availability and blank Business Rule paths retain actio
   const listed = await listAccessAnalyses(fixtureSdk({ sn_access_analyzer_request: [{ ...request, target_ui_page: field('undefined'), target_rest_endpoint: 'undefined' }] }));
   assert.doesNotMatch(formatAccessAnalysis(listed, 'list'), /undefined/);
   assert.equal(listed.records[0].target_ui_page.value, 'undefined');
-});
-
-test('mismatched raw associations fail even when display labels look correct', async () => {
+  // Mismatched raw associations fail even when display labels look correct.
   await assert.rejects(showAccessAnalysis(fixtureSdk({ sn_access_analyzer_access_result: [{ ...results[0], access_analyzer_request: field(id(99), id(1)) }] }), id(1)), /mismatched/);
   await assert.rejects(showAccessAnalysis(fixtureSdk({ sn_access_analyzer_debug_log: [{ ...logs[0], access_result: field(id(99), id(2)) }] }), id(2)), /mismatched/);
 });
