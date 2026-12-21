@@ -33,7 +33,10 @@ function write(command, describe, options, plan, example, extra = '') {
       if (p.value) {
         const target = p.sys_id || done[0]?.sys_id;
         try { done.push({ table: p.value.table, ...await applyRecord(app.sdk, { ...p.value, body: p.value.sys_id ? p.value.body : { target, ...p.value.body } }) }); }
-        catch (error) { throw new AppError(CodeAPI, `The ${p.label} [${target}] was written, but its value was not: ${error.message}. Add it with jsn pa targets update ${target} --value <value> --from <date>.`); }
+        catch (error) {
+          if (!done.length) throw error;
+          throw new AppError(CodeAPI, `The ${p.label} [${target}] was written, but its value was not: ${error.message}. Add it with jsn pa targets update ${target} --value <value> --from <date>.`);
+        }
       }
       const verified = done.every(r => r.verified);
       const id = p.sys_id || done[0].sys_id;
@@ -112,11 +115,11 @@ export function paWriteNouns() {
     { noun: 'targets', subcommands: [
       write('create', 'Create a target on an indicator, or on one breakdown element, with its first value', y => scopeOptions(y.option('indicator', { type: 'string', demandOption: true, describe: 'Indicator name or sys_id' })
         .option('value', { type: 'number', demandOption: true, describe: 'Target value' }).option('from', { type: 'string', demandOption: true, describe: 'Date it applies from, YYYY-MM-DD' })
-        .option('review', { type: 'string', describe: 'Review date, YYYY-MM-DD' }).option('label', { type: 'string', describe: 'Target name' })), planTarget,
-        'jsn pa targets create --indicator "Open P1 incidents" --value 5 --from 2027-01-01 --yes', 'Writes pa_targets, then its first pa_target_values row. One target per indicator and element, as the platform allows.'),
-      write('update <target>', 'Add or change a target\'s value from a date, or change its name or active', y => y.positional('target', { type: 'string', describe: 'Target sys_id' })
+        .option('review', { type: 'string', describe: 'Review date, YYYY-MM-DD' })), planTarget,
+        'jsn pa targets create --indicator "Open P1 incidents" --value 5 --from 2027-01-01 --yes', 'Writes pa_targets, then its first pa_target_values row. One target per indicator and element, as the platform allows. The platform names a target after its indicator and element.'),
+      write('update <target>', 'Add or change a target\'s value from a date, or change whether it is active', y => y.positional('target', { type: 'string', describe: 'Target sys_id' })
         .option('value', { type: 'number', describe: 'Value (with --from)' }).option('from', { type: 'string', describe: 'Date it applies from, YYYY-MM-DD; an existing value for that date is changed' })
-        .option('review', { type: 'string', describe: 'Review date, YYYY-MM-DD' }).option('label', { type: 'string', describe: 'Target name' }).option('active', { type: 'boolean', describe: 'Active' }), planTargetUpdate,
+        .option('review', { type: 'string', describe: 'Review date, YYYY-MM-DD' }).option('active', { type: 'boolean', describe: 'Active' }), planTargetUpdate,
         'jsn pa targets update <sys_id> --value 4 --from 2027-04-01 --yes'),
     ] },
     { noun: 'thresholds', subcommands: [

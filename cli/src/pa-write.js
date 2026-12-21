@@ -336,12 +336,11 @@ export async function planTarget(app, argv) {
   if (!from) throw refuse('--from is required: the date the target applies from, YYYY-MM-DD.');
   const review = yyyymmdd(argv.review, '--review');
   if (review && review <= from) throw refuse('--review must be after --from.');
-  const label = argv.label === undefined ? undefined : text(argv.label, '--label');
   const ind = await resolve(app.sdk, 'indicators', argv.indicator, 'type');
   const scope = await element(app.sdk, argv, ind);
   const existing = await read(app.sdk, 'pa_targets', `indicator=${raw(ind.sys_id)}^${scope.breakdown ? `breakdown=${scope.breakdown}^element=${scope.element}` : 'breakdownISEMPTY'}`, 'sys_id', 1);
   if (existing.length) throw refuse(`"${shown(ind.name)}" already has a target ${scope.breakdown ? 'for that element ' : ''}[${raw(existing[0].sys_id)}].`, `Add a value to it: jsn pa targets update ${raw(existing[0].sys_id)} --value ${value} --from ${argv.from}`);
-  return { table: 'pa_targets', label: `target on "${shown(ind.name)}"`, body: { indicator: raw(ind.sys_id), active: 'true', ...(label ? { display_name: label } : {}), ...scope },
+  return { table: 'pa_targets', label: `target on "${shown(ind.name)}"`, body: { indicator: raw(ind.sys_id), active: 'true', ...scope },
     value: { table: 'pa_target_values', label: 'target value', body: { value: String(value), target_at: from, ...(review ? { target_review: review } : {}) } } };
 }
 
@@ -353,14 +352,18 @@ export async function planTargetUpdate(app, argv) {
   if ((value === undefined) !== (from === undefined)) throw refuse('--value and --from go together: the value and the date it applies from.');
   const review = yyyymmdd(argv.review, '--review');
   if (review && value === undefined) throw refuse('--review goes with --value and --from.');
-  const label = argv.label === undefined ? undefined : text(argv.label, '--label');
-  const [row] = await read(app.sdk, 'pa_targets', `sys_id=${id}`, 'sys_id,indicator,display_name,active,sys_scope', 1);
+  const [row] = await read(app.sdk, 'pa_targets', `sys_id=${id}`, 'sys_id,indicator,active,sys_scope', 1);
   if (!row) throw refuse(`No target ${id}.`);
-  const body = { ...(label ? { display_name: label } : {}), ...(argv.active !== undefined ? { active: argv.active ? 'true' : 'false' } : {}) };
-  if (!Object.keys(body).length && value === undefined) throw refuse('Give something to change: --value with --from, --label, or --active.');
+  const body = { ...(argv.active !== undefined ? { active: argv.active ? 'true' : 'false' } : {}) };
+  if (!Object.keys(body).length && value === undefined) throw refuse('Give something to change: --value with --from, or --active.');
   const plan = { table: 'pa_targets', sys_id: id, label: `target on "${shown(row.indicator)}"`, scope: raw(row.sys_scope), body: unchanged(row, body) };
   if (value !== undefined) {
-    const [at] = await read(app.sdk, 'pa_target_values', `target=${id}^target_at=${from}`, 'sys_id,target,value,target_at,target_review', 1);
+    const values = await read(app.sdk, 'pa_target_values', `target=${id}^ORDERBYtarget_at`, 'sys_id,target,value,target_at,target_review', 200);
+    const at = values.find(v => raw(v.target_at) === from);
+    // The platform's "Check valid start and review target date" rule refuses a value whose dates overlap another's range,
+    // start to review date inclusive (checked live: a value may start the day after another's review date, not on it).
+    const clash = values.find(v => v !== at && ((raw(v.target_review) && from >= raw(v.target_at) && from <= raw(v.target_review)) || (review && raw(v.target_at) >= from && raw(v.target_at) <= review)));
+    if (clash) throw refuse(`A value from ${raw(clash.target_at)}${raw(clash.target_review) ? ` with review ${raw(clash.target_review)}` : ''} overlaps ${from}${review ? ` to ${review}` : ''}; the platform refuses overlapping target values.`, "Start the new value after the other value's review date.");
     const valueBody = { value: String(value), target_at: from, ...(review ? { target_review: review } : {}) };
     const changed = at ? unchanged(at, valueBody) : valueBody;
     if (Object.keys(changed).length) plan.value = { table: 'pa_target_values', ...(at ? { sys_id: raw(at.sys_id) } : {}), label: 'target value', body: changed };

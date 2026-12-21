@@ -184,6 +184,13 @@ test('pa writes preview without writing, refuse what the platform would refuse b
   const target = await run('targets', 'create', '--indicator', 'P1', '--value', '5', '--from', '2027-01-01', '--yes', ...INTENT);
   assert.equal(target.exit, 0, target.stdout + target.stderr);
   assert.deepEqual(mock.table('pa_target_values').map(v => [v.target, v.value, v.target_at]), [[target.data.sys_id, '5', '20270101']]);
+  Object.assign(mock.table('pa_target_values')[0], { target: target.data.sys_id, target_review: '20270401' });
+  mock.table('pa_targets').at(-1).sys_scope = 'global';
+  // A value's range runs to its review date inclusive, as the platform's date rule checks it.
+  const overlap = await run('targets', 'update', target.data.sys_id, '--value', '4', '--from', '2027-04-01', '--yes', ...INTENT);
+  assert.match(overlap.stdout + overlap.stderr, /overlaps 20270401/);
+  const next = await run('targets', 'update', target.data.sys_id, '--value', '4', '--from', '2027-04-02', '--yes', ...INTENT);
+  assert.deepEqual([next.exit, next.data?.sys_id, mock.table('pa_target_values').length], [0, target.data.sys_id, 2]);
   // A business rule that keeps its own value is caught on readback: exit 1, naming the field.
   s.keep = { table: 'pa_cubes', field: 'conditions' };
   const drift = await run('sources', 'update', 'Open incidents', '--conditions', 'active=false', '--yes', ...INTENT);
