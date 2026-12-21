@@ -715,6 +715,20 @@ PATCH on its own table. Both refuse an inactive template, one the base does not
 offer, a column the template lacks, a value of the wrong type and an empty
 mandatory field, and both read the article back.
 
+```sh
+jsn knowledge template-create troubleshooting --description "Symptom, cause, fix" --inactive --expect-scope global --expect-update-set "KB templates" --yes
+jsn knowledge template-field troubleshooting Symptom --type html --mandatory --order 100 --expect-scope global --expect-update-set "KB templates" --yes
+jsn knowledge template-update troubleshooting --active --expect-scope global --expect-update-set "KB templates" --yes
+```
+
+`template-create`, `template-field` and `template-update` write the rows the
+Article Template form saves (`kb_article_template` and
+`kb_article_template_definition`), and the platform's business rules make the
+template's table (`u_kb_template_<name>`, extending `kb_knowledge`) and each
+field's column (`u_kb_<label>`). These are application files, so the writes need
+an intended scope and update set. A template or field cannot be deleted
+afterwards; `--no-active` retires it, and a field's type is fixed once it exists.
+
 ## Data policies
 
 ```sh

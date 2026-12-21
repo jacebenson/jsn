@@ -14,7 +14,7 @@ const raw = value => String((value && typeof value === 'object' ? value.value : 
 const shown = value => String((value && typeof value === 'object' ? value.display_value ?? value.value : value) ?? '');
 const malformed = detail => new AppError('malformed_response', `Malformed knowledge template response: ${detail}.`);
 const params = (query, fields, limit) => new URLSearchParams({ sysparm_query: query, sysparm_fields: fields.join(','), sysparm_limit: String(limit), sysparm_display_value: 'all' });
-const NO_PLUGIN = () => errUsageHint('This instance has no article templates: kb_article_template is not a table here.', 'Templates come with the Knowledge Management Advanced plugin (com.snc.knowledge_advanced).');
+export const NO_PLUGIN = () => errUsageHint('This instance has no article templates: kb_article_template is not a table here.', 'Templates come with the Knowledge Management Advanced plugin (com.snc.knowledge_advanced).');
 // What the form accepts for each field type; HTML and string take any text.
 const TYPES = { integer: [/^-?\d+$/, 'a whole number'], glide_date: [/^\d{4}-\d{2}-\d{2}$/, 'a date as YYYY-MM-DD'],
   glide_date_time: [/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, 'a date and time as YYYY-MM-DD HH:MM:SS, stored as UTC'] };
@@ -43,12 +43,12 @@ async function readTemplates(sdk, template, { byTable = false } = {}) {
     description: shown(row.description) || null, seo_field: shown(row.meta_description_field) || null, fields: [] }));
   const byId = new Map(templates.map(t => [t.sys_id, t]));
   const defs = templates.length ? await sdk.listStrict('kb_article_template_definition', params(`article_templateIN${[...byId.keys()].join(',')}^ORDERBYorder`,
-    ['sys_id', 'article_template', 'column_label', 'table_column', 'column_type', 'mandatory', 'active', 'order'], FIELD_LIMIT + 1)) : [];
+    ['sys_id', 'article_template', 'column_label', 'table_column', 'column_type', 'mandatory', 'active', 'order', 'collapsible'], FIELD_LIMIT + 1)) : [];
   if (defs.length > FIELD_LIMIT) throw errUsageHint(`These templates have more than ${FIELD_LIMIT} fields, so they cannot all be read.`, 'Name one template: jsn knowledge templates <name>');
   for (const def of defs) {
     const owner = byId.get(raw(def?.article_template));
     if (!owner || !TABLE.test(raw(def.table_column))) throw malformed('a template field does not belong to these templates or names no column');
-    owner.fields.push({ column: raw(def.table_column), label: shown(def.column_label), type: raw(def.column_type), mandatory: raw(def.mandatory) === 'true', active: raw(def.active) === 'true', order: Number(raw(def.order)) || 0 });
+    owner.fields.push({ sys_id: raw(def.sys_id), column: raw(def.table_column), label: shown(def.column_label), type: raw(def.column_type), mandatory: raw(def.mandatory) === 'true', active: raw(def.active) === 'true', order: Number(raw(def.order)) || 0, collapsible: raw(def.collapsible) || null });
   }
   return { templates, has_more: rows.length > TEMPLATE_LIMIT };
 }
@@ -116,6 +116,10 @@ export async function resolveTemplate(sdk, template, base) {
   const links = await readLinks(sdk, [base.sys_id]);
   if (!offered(found, base.sys_id, links)) throw errUsageHint(`${base.title} lists its templates and ${found.name} is not one of them, so the instance would refuse the article. ${NOTHING}`, `See what it offers: jsn knowledge templates --kb ${base.sys_id}`);
   return found;
+}
+
+export async function findTemplate(sdk, template, what = '<template>') {
+  return (await readTemplates(sdk, plain(template, what))).templates[0];
 }
 
 // The template an article was made from is its class. A template made inactive later still edits its own articles.
