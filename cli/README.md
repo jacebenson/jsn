@@ -1342,6 +1342,8 @@ in Virtual Agent plugin and are not covered.
 jsn vatopics list --model llm
 jsn vatopics show "Order a laptop" --scripts
 jsn vatopics audit --min-words 25
+jsn vatopics update "Order a laptop" --discoverable false --dry-run
+jsn vatopics update "Order a laptop" --discoverable false --expect-scope global --expect-update-set "VA tidy" --yes
 ```
 
 `list` gives each topic how it is discovered (LLM on its description, NLU on its
@@ -1354,8 +1356,16 @@ branch conditions, its variables and the topics that call it. `audit` reads
 every topic and flags active, discoverable LLM topics with a missing or short
 description, unpublished changes, designs never published, and calls to missing
 or inactive blocks, subflows, actions and script includes. An ACL hides system
-topics' designs, so their flow is read from the published design. All three are
-read-only; creating, editing, publishing and testing topics are not covered.
+topics' designs, so their flow is read from the published design.
+
+`update` turns a topic on or off and changes whether it is discoverable or
+visible, the compiled topic's flags that the Asset library's toggles set. It
+previews the old and new values and writes nothing until `--yes`, then writes only
+what differs, reads the topic back, and exits 1 when a value did not hold. The
+description, name and LLM settings are the design's, which only the `maint` role
+may write, so they stay with Assistant Designer; so do creating, copying and
+publishing a topic and editing its flow, which have no documented API.
+
 
 ## Now Assist skills
 
