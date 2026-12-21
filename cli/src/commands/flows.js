@@ -2,7 +2,7 @@ import { flowsCmdDefinition } from '../command-families.js';
 import { searchFlows, formatFlowSearch, searchFlowNames, formatFlowNameSearch } from '../flow-search.js';
 import fs from 'node:fs';
 import { prepareFlowClone, cloneFlow } from '../flow-clone.js';
-import { canUsePicker, CONFIRM_FLAG, confirmFlag } from '../helpers.js';
+import { canUsePicker, CONFIRM_FLAG, confirmFlag, quoteShellArg } from '../helpers.js';
 import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { showFlowExecution, formatFlowExecution } from '../flow-execution.js';
 import { requestedLevels, requestedRunAs, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
@@ -829,8 +829,9 @@ export function flowsCmd(wrap) {
               + '--run-as sets the flow record\'s run_as, Flow Designer\'s Run As property: user (the default) runs\n'
               + 'it as the user who started it, within that user\'s access; system runs it as the system user. That\n'
               + 'write is captured in an update set, so it needs the intended scope and update set, as flows update\n'
-              + 'does. A published flow runs its published snapshot, so the output says when it must be published\n'
-              + 'again for the change to take effect. Inbound email flows always run as the user who started them.'),
+              + 'does. A published flow runs its published snapshot, which takes the new value only when the flow\'s\n'
+              + 'steps are next saved and it is published; the output says so. Inbound email flows always run as\n'
+              + 'the user who started them.'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const requested = requestedLevels(argv);
@@ -842,7 +843,7 @@ export function flowsCmd(wrap) {
             const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type', 'sys_scope'], partial: !Object.keys(requested).length && !runAs });
             if (runAs && argv.yes && app.mutationContext?.verified) assertMutationScope(app.mutationContext, record.sys_scope, 'Flow run-as target');
             const flow = { sys_id: unwrapSysId(record), name: getStringField(record, 'name'), type: argv.action ? 'action' : (getStringField(record, 'type').toLowerCase() || 'flow'), table };
-            const data = await setFlowSettings(app.sdk, { flow, requested, runAs, write: argv.yes, rerunFlags: argv.action ? ['--action'] : [] });
+            const data = await setFlowSettings(app.sdk, { flow, requested, runAs, write: argv.yes, rerunFlags: [...(argv.action ? ['--action'] : []), ...(runAs ? ['expect-scope', 'expect-update-set'].filter(flag => argv[flag]).flatMap(flag => [`--${flag}`, quoteShellArg(String(argv[flag]))]) : [])] });
             Object.defineProperty(data, '_formatted', { value: formatFlowSettings(data), enumerable: false });
             app.ok(data, { summary: flowSettingsSummary(data),
               breadcrumbs: data.rerun ? [{ action: 'write', cmd: data.rerun, description: 'Write this change' }] : [] });

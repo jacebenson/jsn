@@ -614,7 +614,7 @@ test('flows update accepts what flows export prints, writes nothing when it is u
     return { code: result.code, text: result.stdout + result.stderr, data: result.code === 0 ? JSON.parse(result.stdout).data : null, writes: flowWrites(requests) };
   };
   const asked = await settings('--run-as', 'user');
-  assert.deepEqual([asked.data?.run_as, asked.data?.written, asked.data?.rerun, asked.writes], [{ before: 'system', requested: 'user', published: null, snapshot: null }, false, `jsn flows settings ${flow.id} --run-as user --yes`, []], asked.text);
+  assert.deepEqual([asked.data?.run_as, asked.data?.written, asked.data?.rerun, asked.writes], [{ before: 'system', requested: 'user', published: null, snapshot: null }, false, `jsn flows settings ${flow.id} --expect-scope global --expect-update-set ${'b'.repeat(32)} --run-as user --yes`, []], asked.text);
   for (const refused of [await settings('--run-as', 'someone', '--yes'), await settings('--run-as', 'user', '--action', '--yes')]) {
     assert.match(refused.text, /--run-as must be user or system|--run-as applies to flows and subflows/);
     assert.deepEqual([refused.code !== 0, refused.writes], [true, []]);
@@ -626,8 +626,8 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   // A published flow runs its snapshot, which keeps the old value until the flow is published again.
   flow.snapshot = { sys_id: sysId('snapshot'), run_as: 'user' };
   const republish = await run('settings', flow.id, '--run-as', 'system', '--yes', '--styled');
-  assert.equal(flow.runAs, 'system', republish.stderr);
-  assert.ok(republish.stdout.includes(`Run as: the user who started it -> the system user\nThe published flow still runs as the user who started it; publish it again for this to take effect: jsn flows publish ${flow.id}`), republish.stdout);
+  assert.deepEqual([flow.runAs, republish.stdout.includes('not read back')], ['system', false], republish.stderr);
+  assert.ok(republish.stdout.includes(`Run as: the user who started it -> the system user\nThe published flow still runs as the user who started it. Publishing again with no other change keeps that`), republish.stdout);
   const runsAs = JSON.parse((await run('export', flow.id, '--json')).stdout).data;
   assert.deepEqual([runsAs.manifest.runAs, runsAs.flow.run_as], ['system', 'system']);
   const back = await update(runsAs.manifest);
@@ -730,6 +730,7 @@ test('flows update finds a step by its order or exported name, keeps what is lef
     [{ logic: [{ order: 2, inputs: { nope: 'x' } }] }, /has no input "nope"; it has condition/],
     [{ logic: [{ order: 5, values: { counter: '2' } }] }, /changes the values of 5 Set Flow Variables.*deleteSteps/],
     [{ ...manifest, name: 'Renamed' }, /does not change a flow's name \("Round trip" to "Renamed"\)/],
+    [{ ...manifest, runAs: 'user' }, /does not change a flow's runAs \("system" to "user"\); change it with jsn flows settings \w{32} --run-as user/],
     [{ flowVariables: [{ name: 'counter', type: 'string' }] }, /"counter" already exists.*type/],
     [{ ...manifest, scope: 'x_other' }, /scope is unknown or differs from verified intended scope/],
     [{ deleteSteps: [40], actions: [{ order: 6, inputs: { ah_subject: 'q' } }] }, /no step 40 to delete/],

@@ -41,7 +41,7 @@ async function readRunAs(sdk, id) {
 }
 const runAsNote = ({ value, published }, flow) => (!published ? `The ${flow.type} is not published, so this takes effect when it is.`
   : published === value ? `The published ${flow.type} runs as ${RUN_AS[value]}.`
-    : `The published ${flow.type} still runs as ${RUN_AS[published]}; publish it again for this to take effect: jsn flows publish ${flow.sys_id}`);
+    : `The published ${flow.type} still runs as ${RUN_AS[published]}. Publishing again with no other change keeps that: the platform applies this the next time the ${flow.type}'s steps are saved (flows update or Flow Designer) and it is published.`);
 
 async function readSetting(sdk, source, sourceType) {
   const rows = await sdk.listStrict(TABLE, new URLSearchParams({ sysparm_query: `source=${source}^source_type=${sourceType}`, sysparm_fields: 'sys_id,source,source_type,reporting,logging', sysparm_limit: '2', sysparm_display_value: 'false' }));
@@ -100,7 +100,7 @@ export function formatFlowSettings(data) {
   const { flow, setting, changes, written, verified, after, note, rerun, run_as: who } = data;
   // After a write the row as read back is the truth; before one, the change is what would be written.
   const current = written ? after : setting;
-  const lines = [`${flow.name} (${flow.type} ${flow.sys_id}): ${current ? `${TABLE} ${current.sys_id}` : written ? `${TABLE} row not read back` : `no readable ${TABLE} row, so the instance-wide levels apply`}`];
+  const lines = [`${flow.name} (${flow.type} ${flow.sys_id}): ${current ? `${TABLE} ${current.sys_id}` : written && Object.keys(changes).length ? `${TABLE} row not read back` : `no readable ${TABLE} row, so the instance-wide levels apply`}`];
   for (const field of Object.keys(LEVELS)) {
     const from = shown(setting?.[field]), to = written ? after && shown(after[field]) : changes[field];
     lines.push(`  ${field[0].toUpperCase()}${field.slice(1)}: ${from}${to && to !== from ? ` -> ${to}` : ''}`);

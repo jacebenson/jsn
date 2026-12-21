@@ -74,7 +74,7 @@ jsn flows settings "Escalate stale incidents" --run-as system
 jsn flows settings "Escalate stale incidents" --run-as system --yes
 ```
 
-The write goes to the flow record and is captured in an update set, so it needs `--expect-scope` and `--expect-update-set` as `update` does. A published flow runs its published snapshot, so the result says when the flow must be published again for the change to take effect. Inbound email flows always run as the user who started them.
+The write goes to the flow record and is captured in an update set, so it needs `--expect-scope` and `--expect-update-set` as `update` does. A published flow runs its published snapshot, which keeps the old value until the flow's steps are next saved (with `update` or in Flow Designer) and it is published; publishing with no other change does not apply it. The result says when this applies. Inbound email flows always run as the user who started them.
 
 A record trigger fires only for records in its own table unless its `run_on_extended` input is on. When it is off and other tables extend the trigger's table, `create`, `update` and `show` say how many, and give the `update` that includes them.
 
