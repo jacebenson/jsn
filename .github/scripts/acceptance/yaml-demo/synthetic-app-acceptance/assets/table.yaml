@@ -1,4 +1,4 @@
-name: x_${run.slug}_record
+name: x_${run.short}_record
 label: JSN Synthetic Record
 columns:
   - name: state

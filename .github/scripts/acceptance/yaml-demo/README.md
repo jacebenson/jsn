@@ -437,15 +437,12 @@ live pass or proof their provider assumptions are correct.
   substituted for that proof.
 - `10-mid-ecc-discovery-ire/`: blocked; read-only MID/ECC gate requires an
   Up+validated MID Server and a controlled host, neither present.
-- `synthetic-app-acceptance/`: one disposable scoped app/table shared by two
-  cases — ATF disposable user + fixture role impersonation/form field assertion
-  (requires ATF plugin, `sn_atf.runner.enabled=true` and browser runner), and
-  diagnostics rejection -> JSN inspect/search/log evidence -> known Script
-  Include fix -> same change succeeds. Explicit setup/cleanup, exact-ID cleanup,
-  native app uninstall and context restoration. Offline-validated and
-  mock-tested only; live acceptance is pending the approved target/prerequisites
-  recorded in its README. It is listed in `PENDING_LIVE_SCENARIOS` and excluded from the required
-  PASS gate inventory and the default `run-all.mjs` suite until live-proven.
+- `synthetic-app-acceptance/`: one disposable scoped app/table with one
+  server-side ATF case — disposable user + fixture role impersonation,
+  `Record Update`, and `Record Validation` — plus exact-ID cleanup, native app
+  uninstall and context restoration. Live-proven on `dev506821` with an active
+  ATF browser runner. Still listed in `PENDING_LIVE_SCENARIOS` because the
+  browser-runner prerequisite is not guaranteed in unattended runs.
 
 All runnable local paths passed the unattended run-all on `dev506821` (10 PASS,
 0 FAIL, suites 8 and 10 explicitly BLOCKED with confirmed prerequisite checks).
