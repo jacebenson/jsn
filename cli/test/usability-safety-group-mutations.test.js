@@ -213,9 +213,7 @@ describe('confirmation hint factory', () => {
         { rerun: ['records', 'delete', '--table', 'incident', '--sys-id', 'abc123'] }),
       'jsn records delete --table incident --sys-id abc123 --instance https://dev.example'
     );
-  });
-
-  it('returns no command when the path is unknowable instead of a bare "jsn"', () => {
+    // No path known: no command, rather than a bare "jsn"
     assert.equal(buildRerunCommand({}, {}), '');
   });
 
