@@ -57,7 +57,17 @@ and not followed. `inactive` lists the required plugins that are not active.
 would pull in, required plugins first, and any refusal (already active, install
 blocked or unreadable, an incomplete tree). With `--yes` and one id it activates that plugin
 through the CI/CD API, waits on the tracker, and reads every plugin it listed
-back from `v_plugin`. Activation cannot be undone from jsn.
+back from `v_plugin`.
+
+`jsn plugins rollback <id>` previews undoing a plugin's activation or upgrade
+from its rollback context: whether the plugin supports rollback, the context,
+the plugins activated with it, which come down too, the active plugins that
+require it, whether it ships demo data, and the rows the context recorded. With
+`--yes` it rolls back through the CI/CD API, waits on the tracker, and reads the
+plugin and the context back. It refuses before sending when the plugin is
+inactive, has no rollback support or no recorded context, when a newer plugin
+context exists (the platform rolls back only the newest), or when an active
+plugin that requires it would stay active.
 
 `jsn plugins plans` lists the batch install plans recorded in
 `sys_batch_install_plan`, newest first. `jsn plugins plans <name or sys_id>`

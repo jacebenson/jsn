@@ -811,14 +811,16 @@ const deferredFamilies = {
   "plugins": {
     definition: {
       command: "plugins",
-      describe: "Show a plugin with its nested dependencies, compare plugins across instances, activate one, and read batch install plans",
+      describe: "Show a plugin with its nested dependencies, compare plugins across instances, activate one or roll it back, and read batch install plans",
     },
     capabilities: {
       skipContextHeader: true,
       noImpersonateSubcommands: ["compare"],
-      // Activation writes plugin state, not metadata an update set captures, as store install does.
-      mutationSubcommands: ["install"],
-      mutationContextExemptSubcommands: ["install"],
+      // Activation and rollback write plugin state, not metadata an update set captures, as store install does.
+      mutationSubcommands: ["install", "rollback"],
+      mutationContextExemptSubcommands: ["install", "rollback"],
+      // A rollback deletes what the activation created.
+      operations: { rollback: "delete" },
     },
     module: "./commands/plugins.js", exportName: "pluginsCmd",
   },

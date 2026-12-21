@@ -1,6 +1,7 @@
 import { AppError, CodeNetwork, errAPI, errNotFoundHint, errUsage } from './errors.js';
 import { isSysId } from './resolve-record.js';
 import { boundedLimit, waitForOperation } from './store.js';
+import { recordedOperations } from './eval-rollback.js';
 
 // v_plugin's sys_id is not the plugin id on every row, so every read and every join uses id.
 const TABLE = 'v_plugin';
@@ -126,38 +127,45 @@ export async function planActivation(sdk, ids) {
   return { requested, plugins: plugins.map(({ id, name, version, depth }) => ({ id, name, version, required_by_request: !requested.includes(id), depth })), unlisted, cycles, refusals };
 }
 
-// One plugin through the CI/CD API, then the tracker, then v_plugin. A tracker alone is never success.
-export async function activatePlugin(sdk, plan, { pollIntervalMs, timeoutMs, rerun = tokens => ['jsn', ...tokens].join(' ') } = {}) {
-  const [id] = plan.requested, show = rerun(['plugins', 'show', id]);
+// POST one CI/CD plugin operation and wait on its tracker. A tracker alone is never success.
+async function trackedPluginRequest(sdk, id, verb, { pollIntervalMs, timeoutMs, rerun }) {
+  const show = rerun(['plugins', 'show', id]), [noun, Noun, one] = verb === 'activate' ? ['activation', 'Activation', 'an activation'] : ['rollback', 'Rollback', 'a rollback'];
   let response;
   try {
-    response = await sdk.request(`${sdk.baseURL}/api/sn_cicd/plugin/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+    response = await sdk.request(`${sdk.baseURL}/api/sn_cicd/plugin/${encodeURIComponent(id)}/${verb}`, { method: 'POST' });
   } catch (error) {
     // A 4xx is the instance's answer; a timeout, dropped connection, 5xx or unreadable 2xx may follow a request it accepted.
     if (error instanceof AppError && error.code !== CodeNetwork && !(error.status >= 500) && !(error.status >= 200 && error.status < 300)) throw error;
-    throw new AppError('plugin_activation_unknown', `Activation of ${id} may have started, but the request failed (${error.message}), so its state is unknown.`,
-      `Read ${show} before any retry; jsn never resends an activation.`);
+    throw new AppError(`plugin_${noun}_unknown`, `${Noun} of ${id} may have started, but the request failed (${error.message}), so its state is unknown.`,
+      `Read ${show} before any retry; jsn never resends ${one}.`);
   }
   const result = response?.result;
-  if (!result || typeof result !== 'object') throw errAPI(200, `The activation request for ${id} returned no result, so its state is unknown. Read ${show} before retrying.`);
+  if (!result || typeof result !== 'object') throw errAPI(200, `The ${noun} request for ${id} returned no result, so its state is unknown. Read ${show} before retrying.`);
   const tracker = result.links?.progress?.id;
-  // A tracker means the activation was queued, even beside error text (a license warning on a PDI).
+  // A tracker means the operation was queued, even beside error text (a license warning on a PDI).
   if (!isSysId(String(tracker ?? '')) && result.error) {
-    throw new AppError('plugin_activation_rejected', `Activation of ${id} was not started: ${raw(result.error)}.`,
-      `Read ${show} before retrying; jsn never resends an activation.`);
+    throw new AppError(`plugin_${noun}_rejected`, `${Noun} of ${id} was not started: ${raw(result.error)}.`,
+      `Read ${show} before retrying; jsn never resends ${one}.`);
   }
-  // No tracker does not prove a rejection: the activation may be running.
+  // No tracker does not prove a rejection: the operation may be running.
   if (!isSysId(String(tracker ?? ''))) {
-    throw new AppError('plugin_activation_unknown', `Activation of ${id} may have started, but no progress tracker came back, so its state is unknown.`,
-      `Read ${show} before any retry; jsn never resends an activation.`);
+    throw new AppError(`plugin_${noun}_unknown`, `${Noun} of ${id} may have started, but no progress tracker came back, so its state is unknown.`,
+      `Read ${show} before any retry; jsn never resends ${one}.`);
   }
   let progress;
   try { progress = await waitForOperation(sdk, tracker, { pollIntervalMs, timeoutMs }); }
   catch (error) {
-    throw new AppError('plugin_progress_unavailable', `Activation of ${id} was started (tracker ${tracker}) but its progress could not be read: ${error.message}. It may still be running.`,
+    throw new AppError('plugin_progress_unavailable', `${Noun} of ${id} was started (tracker ${tracker}) but its progress could not be read: ${error.message}. It may still be running.`,
       `Read ${rerun(['store', 'status', tracker])} and ${show}; do not resend.`);
   }
-  const data = { ...plan, tracker_id: tracker, activation_warning: result.error ? raw(result.error) : null, ...progress, still_inactive: null, verified: false };
+  return { tracker, warning: result.error ? raw(result.error) : null, progress };
+}
+
+// One plugin through the CI/CD API, then the tracker, then v_plugin.
+export async function activatePlugin(sdk, plan, { pollIntervalMs, timeoutMs, rerun = tokens => ['jsn', ...tokens].join(' ') } = {}) {
+  const [id] = plan.requested, show = rerun(['plugins', 'show', id]);
+  const { tracker, warning, progress } = await trackedPluginRequest(sdk, id, 'activate', { pollIntervalMs, timeoutMs, rerun });
+  const data = { ...plan, tracker_id: tracker, activation_warning: warning, ...progress, still_inactive: null, verified: false };
   if (progress.wait_timed_out || !progress.succeeded) return data;
   const ids = plan.plugins.map(plugin => plugin.id);
   let found;
@@ -232,5 +240,101 @@ export function formatPlan(data) {
   const p = data.plan;
   const lines = [`${p.name ?? p.sys_id} [${p.sys_id}] ${p.state ?? 'state unknown'}, updated ${p.updated ?? 'unknown'}`, `Rollback context ${p.rollback_context_name ?? 'none'}${p.notes ? `; ${p.notes}` : ''}`, `${data.count ? `${data.count} item(s)` : 'No items this profile can read (ACLs can hide rows)'}, ${data.failed.length} failed or invalid${data.complete ? '' : `; INCOMPLETE, only the first ${ITEM_LIMIT} were read`}`];
   for (const item of data.items) lines.push(`  ${item.state ?? 'state unknown'}  ${item.type ?? 'type unknown'}  ${item.name ?? 'unnamed'} [${item.id ?? 'no id'}] ${item.version ?? ''}${item.reason ? `  ${item.reason}` : ''}${item.status_message ? `: ${item.status_message}` : ''}`.trimEnd());
+  return lines.join('\n');
+}
+
+// A plugin activation or upgrade records a rollback context (type plugin, to_version the plugin id), as the plugin form's Roll back action reads it.
+const CONTEXT_FIELDS = 'sys_id,number,state,type,to_version,sys_created_on';
+const DEPENDENT_LIMIT = 500, ACTIVATED_LIMIT = 1000;
+const malformedContext = message => Object.assign(new Error(`Malformed rollback context response: ${message}`), { code: 'malformed_response' });
+const contextRow = row => {
+  if (!SYS_ID.test(raw(row?.sys_id)) || raw(row.type) !== 'plugin') throw malformedContext('a row has no sys_id or is not a plugin context');
+  return { sys_id: raw(row.sys_id), number: label(row.number) || null, state: raw(row.state) || null, state_label: label(row.state) || null, plugin: raw(row.to_version) || null, created: raw(row.sys_created_on) || null };
+};
+const readContexts = async (sdk, query) => (await read(sdk, 'sys_rollback_context', query, CONTEXT_FIELDS, 1)).map(contextRow);
+
+// The plugins a context activated: the sys_plugins rows it inserted, which its rollback deletes.
+async function readActivated(sdk, context) {
+  const rows = await read(sdk, 'sys_rollback_sequence', `context=${context.sys_id}^target_class_name=sys_plugins^operation=insert`, 'document_id,context', ACTIVATED_LIMIT + 1);
+  if (rows.some(row => raw(row?.context) !== context.sys_id || !SYS_ID.test(raw(row.document_id)))) throw malformedContext(`a sequence row of ${context.number} belongs to another context or names no record`);
+  const docs = [...new Set(rows.slice(0, ACTIVATED_LIMIT).map(row => raw(row.document_id)))], ids = [];
+  for (let i = 0; i < docs.length; i += CHUNK) {
+    const chunk = docs.slice(i, i + CHUNK);
+    const found = await read(sdk, 'sys_plugins', `sys_idIN${chunk.join(',')}`, 'sys_id,source', chunk.length);
+    if (found.some(row => !chunk.includes(raw(row?.sys_id)) || !ID.test(raw(row.source)))) throw malformedContext('a sys_plugins row was not asked for or has no plugin id');
+    ids.push(...found.map(row => raw(row.source)));
+  }
+  return { ids: [...new Set(ids)], complete: rows.length <= ACTIVATED_LIMIT && ids.length === docs.length };
+}
+
+// Preview of rolling back one plugin from its context. Reads only; nothing is sent.
+export async function planRollback(sdk, id) {
+  validatePluginId(id);
+  const target = (await readPlugins(sdk, [id])).get(id);
+  if (!target) throw errNotFoundHint('Plugin', id, 'v_plugin does not list this id; check the id and that this profile can read v_plugin.');
+  const [own] = await readContexts(sdk, `type=plugin^to_version=${id}^ORDERBYDESCsys_created_on`);
+  if (own && own.plugin !== id) throw malformedContext(`asked for ${id}'s context, got ${own.plugin}'s`);
+  const [newest] = await readContexts(sdk, 'type=plugin^state=recorded^ORDERBYDESCsys_created_on');
+  const recorded = own?.state === 'recorded';
+  const activated = recorded ? await readActivated(sdk, own) : { ids: [], complete: true };
+  const operations = recorded ? await recordedOperations(sdk, `context=${own.sys_id}`, own.number, 'Nothing was sent.') : [];
+  const rows = await sdk.listStrict(TABLE, new URLSearchParams({ sysparm_query: `active=active^requiresLIKE${id}`, sysparm_fields: FIELDS, sysparm_limit: String(DEPENDENT_LIMIT + 1), sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true' }));
+  // LIKE also matches longer ids, so only an exact entry in requires counts.
+  const dependents = rows.slice(0, DEPENDENT_LIMIT).map(plugin).filter(row => row.active && row.requires.includes(id)).map(row => ({ id: row.id, name: row.name, comes_down: activated.ids.includes(row.id) }));
+  const refusals = [];
+  if (!target.active) refusals.push('it is not active');
+  if (target.supports_rollback !== true) refusals.push(target.supports_rollback === false ? 'it does not support rollback' : 'its rollback support could not be read');
+  if (!own) refusals.push('no plugin rollback context records its activation or upgrade; plugin contexts expire after 15 days by default (glide.rollback.expiration_days_plugin)');
+  else if (!recorded) refusals.push(`its rollback context ${own.number} is ${own.state_label ?? own.state ?? 'in an unknown state'}, not Finished recording`);
+  else if (newest?.sys_id !== own.sys_id) refusals.push(`only the newest plugin rollback context can be rolled back, and ${newest ? `${newest.number} (${newest.plugin}) is newer than ${own.number}` : `no recorded plugin context could be read`}`);
+  if (!activated.complete) refusals.push(`the plugins ${own.number} activated could not all be read`);
+  if (rows.length > DEPENDENT_LIMIT) refusals.push(`more than ${DEPENDENT_LIMIT} active plugins name it in requires, so not every dependent was read`);
+  const staying = dependents.filter(dep => !dep.comes_down).map(dep => dep.id);
+  if (staying.length) refusals.push(`active plugins that require it would stay active: ${staying.join(', ')}`);
+  const { name, version, active, supports_rollback, has_demo_data } = target;
+  return { plugin: { id, name, version, active, supports_rollback, has_demo_data }, rollback_context: own ?? null, newest_context: newest ?? null, comes_down: activated.ids.filter(dep => dep !== id), dependents, operations, total: operations.reduce((sum, op) => sum + op.count, 0), refusals };
+}
+
+// One plugin through the CI/CD rollback API, then the tracker, then the plugin and its context read back.
+export async function rollbackPlugin(sdk, plan, { pollIntervalMs, timeoutMs, rerun = tokens => ['jsn', ...tokens].join(' ') } = {}) {
+  const { id, version } = plan.plugin, show = rerun(['plugins', 'show', id]);
+  const { tracker, warning, progress } = await trackedPluginRequest(sdk, id, 'rollback', { pollIntervalMs, timeoutMs, rerun });
+  const data = { ...plan, tracker_id: tracker, rollback_warning: warning, ...progress, after: null, context_state: null, not_rolled_back: null, verified: false };
+  if (progress.wait_timed_out || !progress.succeeded) return data;
+  const ids = [id, ...plan.comes_down];
+  let found, context;
+  try {
+    found = await readPlugins(sdk, ids);
+    [context] = await readContexts(sdk, `sys_id=${plan.rollback_context.sys_id}`);
+  } catch (error) {
+    throw new AppError('plugin_readback_unavailable', `Tracker ${tracker} reported success, but the plugin or its rollback context could not be read back: ${error.message}.`,
+      `Read ${show}; a reported success is not a completed rollback.`);
+  }
+  // An activation's rollback leaves the plugin inactive; an upgrade's leaves it active at the version before.
+  data.not_rolled_back = ids.filter(dep => { const row = found.get(dep); return !row || row.active && (dep !== id || row.version === version); });
+  data.after = found.has(id) ? { active: found.get(id).active, version: found.get(id).version } : null;
+  data.context_state = context?.sys_id === plan.rollback_context.sys_id ? context.state : null;
+  data.verified = data.context_state === 'rolled_back' && !data.not_rolled_back.length;
+  return data;
+}
+
+export function formatRollback(data) {
+  const p = data.plugin, ctx = data.rollback_context, ops = new Map();
+  for (const op of data.operations) ops.set(op.operation, (ops.get(op.operation) ?? 0) + op.count);
+  const lines = [data.tracker_id ? `Rollback of ${p.id}: tracker ${data.tracker_id}, ${data.status_label ?? data.status ?? 'status unknown'}${data.wait_timed_out ? ' (still running when the wait ended)' : ''}` : `Rollback of ${p.id}: preview, nothing sent`,
+    `${data.tracker_id ? 'Before: ' : ''}${p.name ?? p.id} ${p.version ?? 'version unknown'}, ${p.active ? 'active' : 'inactive'}; ${p.supports_rollback === true ? 'supports rollback' : p.supports_rollback === false ? 'does not support rollback' : 'rollback support unknown'}; ${p.has_demo_data === true ? 'ships demo data' : p.has_demo_data === false ? 'no demo data' : 'demo data unknown'}`,
+    ctx ? `Rollback context ${ctx.number} [${ctx.sys_id}], ${ctx.state_label ?? ctx.state ?? 'state unknown'}, recorded ${ctx.created ?? 'at an unknown time'}` : 'No plugin rollback context records it.',
+    `Comes down with it (activated in the same context): ${data.comes_down.length ? data.comes_down.join(', ') : 'nothing else'}`,
+    `Active plugins that require it: ${data.dependents.length ? data.dependents.map(dep => `${dep.id} (${dep.comes_down ? 'comes down with it' : 'stays active'})`).join(', ') : 'none'}`];
+  if (data.operations.length) {
+    lines.push(`Recorded in the context and undone: ${data.total} row operation(s) across ${new Set(data.operations.map(op => op.table)).size} table(s): ${ops.get('insert') ?? 0} insert(s) deleted, ${ops.get('update') ?? 0} update(s) and ${ops.get('delete') ?? 0} delete(s) restored. Rows changed since by anything else are left alone.`);
+    [...data.operations].sort((a, b) => b.count - a.count).slice(0, 10).forEach(op => lines.push(`  ${op.count}  ${op.operation}  ${op.table}`));
+  }
+  for (const refusal of data.refusals) lines.push(`Refused: ${refusal}`);
+  if (data.rollback_warning) lines.push(`Instance warning: ${data.rollback_warning}`);
+  if (data.status_message || data.error) lines.push(`Tracker says: ${data.status_message || data.error}`);
+  if (data.not_rolled_back?.length) lines.push(`Not rolled back on v_plugin: ${data.not_rolled_back.join(', ')}`);
+  if (data.tracker_id && !data.wait_timed_out && data.succeeded) lines.push(`Now: ${p.id} ${data.after ? `${data.after.active ? 'active' : 'inactive'} at ${data.after.version ?? 'an unknown version'}` : 'not listed in v_plugin'}; rollback context ${ctx.number} reads ${data.context_state ?? 'nothing'}.`);
+  if (data.verified) lines.push(`Verified: v_plugin shows ${p.id} rolled back${data.comes_down.length ? ` with ${data.comes_down.length} plugin(s)` : ''}, and ${ctx.number} is rolled_back.`);
   return lines.join('\n');
 }

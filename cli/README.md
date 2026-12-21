@@ -1264,6 +1264,8 @@ jsn plugins show com.snc.pa.premium --json
 jsn plugins compare com.snc.pa.premium --source pdi --target vendor
 jsn plugins install com.snc.pa.premium
 jsn plugins install com.glide.web_service_aggregate --yes
+jsn plugins rollback com.glide.web_service_aggregate
+jsn plugins rollback com.glide.web_service_aggregate --yes
 jsn plugins plans
 jsn plugins plans auto-upgrade-1795233217607 --get data.failed
 ```
@@ -1285,6 +1287,19 @@ and reads every plugin it listed back from `v_plugin`; only all of them active i
 active plugin, a blocked or unreadable install block, an incomplete tree, or more than one id is refused before
 anything is sent. A wait that ends first keeps the tracker and exits 1; nothing is resent. A
 request that times out, drops or gets a 5xx is reported as possibly started, never as rejected.
+
+`rollback` is a mutation that deletes what an activation created. Without `--yes` it reads the
+plugin from `v_plugin`, its newest rollback context (`sys_rollback_context`, type `plugin`,
+`to_version` the plugin id), the plugins that context activated (its `sys_plugins` inserts), the
+active plugins whose `requires` names it, and the row operations the context recorded, counted by
+table, and sends nothing. `--yes` sends `POST /api/sn_cicd/plugin/<id>/rollback`, waits on its
+tracker, and reads the plugin and the context back: success is the context reading `rolled_back`
+and every plugin it activated inactive (after an upgrade's rollback, the plugin active at its
+earlier version). Refused before anything is sent: an inactive plugin, one without rollback
+support, no recorded context (plugin contexts expire after 15 days by default), a context that is
+not the newest recorded plugin context (the platform rolls back only that one), or an active plugin
+that requires it and was not activated in the same context. Undoing a rollback means activating
+the plugin again.
 
 `plans` lists the batch install plans the platform records in `sys_batch_install_plan`, newest
 first (`--limit`, default 20). `plans <name or sys_id>` shows one plan with its items from
