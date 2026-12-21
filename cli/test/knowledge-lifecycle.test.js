@@ -174,5 +174,5 @@ test('knowledge lifecycle verbs check first, act only with --yes, report the sta
     assert.match(out.stdout, /outcome is unknown/);
   }
   assert.equal(sends(), 0, 'no Table API write from any lifecycle verb');
-  assert.deepEqual(['create', 'checkout', 'publish', 'retire', 'republish', 'recall', 'search', 'bases'].map(verb => isMutationCommand({ _: ['knowledge', verb] })), [true, true, true, true, true, true, false, false]);
+  assert.deepEqual(['create', 'update', 'checkout', 'publish', 'retire', 'republish', 'recall', 'search', 'bases', 'templates'].map(verb => isMutationCommand({ _: ['knowledge', verb] })), [true, true, true, true, true, true, true, false, false, false]);
 });

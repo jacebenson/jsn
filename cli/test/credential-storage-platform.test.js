@@ -6,13 +6,13 @@ import path from 'node:path';
 import { privateStateDirectories } from '../src/auth/credential-store.js';
 import { savePKCEState, loadPKCEState, removePKCEState } from '../src/auth/oauth.js';
 
-test('storage traversal excludes the parsed root on Windows, and on POSIX without losing a component', () => {
+test('Windows storage traversal excludes the parsed root, and POSIX traversal excludes root without losing a component', () => {
+  assert.deepEqual(privateStateDirectories('/home/fixture/pkce', path.posix), ['/home', '/home/fixture', '/home/fixture/pkce']);
   for (const [dir, expected] of [
     ['C:\\Users\\fixture\\config\\pkce', ['C:\\Users', 'C:\\Users\\fixture', 'C:\\Users\\fixture\\config', 'C:\\Users\\fixture\\config\\pkce']],
     ['\\\\server\\share\\config\\pkce', ['\\\\server\\share\\config', '\\\\server\\share\\config\\pkce']],
     ['\\\\?\\C:\\config\\pkce', ['\\\\?\\C:\\config', '\\\\?\\C:\\config\\pkce']],
   ]) assert.deepEqual(privateStateDirectories(dir, path.win32), expected, dir);
-  assert.deepEqual(privateStateDirectories('/home/fixture/pkce', path.posix), ['/home', '/home/fixture', '/home/fixture/pkce']);
 });
 
 test('Windows policy preserves PKCE IO without pretending mode bits validate ACLs', () => {
