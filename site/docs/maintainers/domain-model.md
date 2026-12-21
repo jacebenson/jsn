@@ -1571,6 +1571,18 @@ would migrate a widget follows `MigrateDashboardAjax.paWidgetMigrationCondition`
 A read cut at its bound marks the widgets it covers as incomplete, and the
 audit claims nothing about them.
 
+`src/pa-widgets-write.js` creates and changes score, time series and breakdown
+widgets, checking the visualization against the form's `sys_choice` rows for
+the type, resolving the indicator, and finding the breakdown through the
+indicator's `pa_indicator_breakdowns` rows (breakdown names repeat), all before
+the first write.
+
+`src/pa-widgets-migrate.js` runs the platform's own widget migration in a
+background script and trusts it only when the `par_visualization` it reports
+and a `par_coreui_migration_bridge_component` row naming it both read back. A
+platform failure is reported as not migrated; any other error after the script
+ran is reported as an unknown outcome or a partial one, never as nothing done.
+
 ## Release channel
 
 The installed package version determines the npm update channel: versions with

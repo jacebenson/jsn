@@ -1005,6 +1005,29 @@ and tokens are never requested; `oauth_entity` and `oauth_credential` are never
 read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
 
+## Moving off Basic Auth
+
+```sh
+jsn basicauth status
+jsn basicauth users --blocked
+jsn basicauth audit --days 14
+```
+
+ServiceNow's Basic Auth restriction (Brazil) refuses a Basic Auth API call
+once enforcement starts, unless the account is web service access only, has
+MFA set up and sends a one-time password, is an allowed user, or holds an
+allowed role such as `snc_basic_auth_api_access`. `status` says which mode the
+instance is in (off, tracking or enforcing), when enforcement starts and
+whether its job is scheduled, and compares each setting with ServiceNow's
+recommended value. `users` lists the accounts the platform recorded using Basic
+Auth, with usage, last seen, decision, roles, MFA and UI sign-in, and whether
+enforcement blocks each one (`jsn users basic-auth` gives the same list).
+`audit` names what still uses Basic Auth and what replaces each: accounts that
+can sign in to the UI, integration accounts with admin, MID Server users,
+refused calls in the system log, API access policies that accept a Basic Auth
+profile, and the REST and SOAP messages, HTTP connections, credentials and
+profiles that send it. Every read names its fields, so no password is read.
+
 ## Schedules and their entries
 
 ```sh
@@ -1522,6 +1545,37 @@ breakdowns that are not on the instance, widgets with nothing to show, widgets
 on no page, and widgets the platform's Migrate PA Widget action will not
 migrate (Workbench and text widgets, treemap, funnel, pyramid, spider and
 relative compare, previous period charts).
+
+```sh
+jsn pawidgets create --name "Open incidents by priority" --type breakdown \
+  --indicator "Number of open incidents" --breakdown Priority \
+  --expect-scope global --expect-update-set "PA widgets" --yes
+jsn pawidgets update "Open incidents by priority" --visualization donut \
+  --expect-scope global --expect-update-set "PA widgets" --yes
+```
+
+`create` and `update` write score, time series and breakdown widgets that show
+one indicator. Without `--yes` they preview. The name must be unused, the
+indicator must be on the instance, the breakdown must be one applied to that
+indicator (so a name several breakdowns share still resolves), and the
+visualization must be one the widget form offers for the type; any failure
+writes nothing. A widget is an application file, so the write needs the scope
+and update set it is captured in. `update` writes only the fields that change
+and never the type, and refuses to change the indicator or breakdown of a widget
+whose elements or extra indicators were chosen for them. Both read the row back.
+
+```sh
+jsn pawidgets migrate "Open incidents by priority" \
+  --expect-scope global --expect-update-set "PA migration" --yes
+```
+
+`migrate` does what the platform's Migrate PA Widget list action does for one
+widget: its condition, `SNC.MigrationServiceScriptable.migratePAWidget`, and
+the re-save that puts the new visualization in the update set, in a background
+script. The preview only reads, and refuses a widget the platform will not
+migrate or one a migration bridge row already names a visualization for. The
+platform has no undo for a widget migration; the legacy widget is left as it
+is. The new `par_visualization` and its bridge row are read back.
 
 ## Outbound REST calls
 
