@@ -29,19 +29,24 @@ export async function readUsage(sdk, { unused = false, sort = 'views', limit = 2
   // Filters on the number fields are refused by their field ACLs, so the table is read whole and ranked here.
   const rows = await read(sdk, 'pa_indicator_aggregated_metrics', 'ORDERBYsys_id', METRIC_FIELDS, MAX_METRICS + 1);
   if (rows.length > MAX_METRICS) throw errUsage(`More than ${MAX_METRICS} indicator usage rows; usage was not ranked.`);
-  const all = rows.map(metric);
-  if (all.some(item => !SYS_ID.test(item.indicator.sys_id))) throw malformed('a pa_indicator_aggregated_metrics row has no indicator');
-  // average_load_time_in_seconds has its own read ACL; when it hides the value, ranking by it would be a lie.
-  const loadReadable = all.some(item => item.load_seconds !== null);
-  if (sort === 'load' && all.length && !loadReadable) throw errUsage('Average load time is not readable by this user (the field has its own read ACL), so usage cannot be ranked by it.');
+  // A row whose indicator was deleted since the last refresh has an empty reference until the next refresh drops it.
+  const orphaned = rows.filter(row => !raw(row.indicator)).length;
+  const all = rows.filter(row => raw(row.indicator)).map(metric);
+  if (all.some(item => !SYS_ID.test(item.indicator.sys_id))) throw malformed('a pa_indicator_aggregated_metrics row has an indicator that is not a sys_id');
+  // The number fields can have their own read ACLs (average load time does, with admin overrides off). A hidden value
+  // comes back empty; ranking or judging by it would report every indicator as zero.
+  const readable = { views: all.some(item => item.views !== null), unique_users: all.some(item => item.unique_users !== null), load_seconds: all.some(item => item.load_seconds !== null) };
+  const hidden = { views: 'Views', unique_users: 'Unique users', load_seconds: 'Average load time' };
+  const need = [SORTS[sort], ...unused ? ['views'] : []];
+  for (const field of need) if (all.length && !readable[field]) throw errUsage(`${hidden[field]} is not readable by this user (the field has its own read ACL), so usage cannot be ${field === SORTS[sort] ? 'ranked by it' : 'judged unused'}.`);
   const collecting = all.filter(item => item.collecting);
-  const unviewed = collecting.filter(item => !item.views);
+  const unviewed = collecting.filter(item => item.views === 0);
   const pool = unused ? unviewed : all;
   const key = SORTS[sort];
   const ranked = [...pool].sort((a, b) => (b[key] ?? -1) - (a[key] ?? -1) || a.indicator.name.localeCompare(b.indicator.name));
   const page = ranked.slice(offset, offset + limit);
   const refreshed = all.reduce((latest, item) => item.refreshed && item.refreshed > latest ? item.refreshed : latest, '');
-  return { unused, sort, load_readable: loadReadable, indicators: all.length, collecting: collecting.length, collected_unviewed: unviewed.length, refreshed: refreshed || null,
+  return { unused, sort, load_readable: readable.load_seconds, indicators: all.length, orphaned, collecting: collecting.length, collected_unviewed: readable.views ? unviewed.length : null, refreshed: refreshed || null,
     items: page, count: page.length, pagination: { limit, offset, has_more: ranked.length > offset + limit, next_offset: ranked.length > offset + limit ? offset + limit : null },
     ...(all.length ? {} : { visibility: 'No readable indicator usage rows. The refresh job may not have run, or ACLs hide them.' }) };
 }
@@ -70,26 +75,27 @@ export async function readCache(sdk, { indicator } = {}) {
   for (const entry of entries) {
     const ind = indicators.get(entry.indicator);
     entry.indicator_name = ind?.name || null;
-    entry.older_than_scores = Boolean(ind?.scores_modified_at && entry.scores_changed && entry.scores_changed < ind.scores_modified_at);
+    // Unknown (null) when either side has no time: a deleted indicator, or a scores_modified_at that is empty or hidden.
+    entry.older_than_scores = ind?.scores_modified_at && entry.scores_changed ? entry.scores_changed < ind.scores_modified_at : null;
   }
   let single = null;
   try { single = await sdk.aggregateCount('pa_dm_single_score_cache', '', { strict: true }); } catch (error) { if (![400, 403, 404].includes(error.status)) throw error; }
   return { ...(target ? { indicator: { sys_id: raw(target.sys_id), name: shown(target.name) } } : {}), entries, count: entries.length, more: rows.length > MAX_CACHE,
-    older_than_scores: entries.filter(entry => entry.older_than_scores).length, single_score_rows: single };
+    older_than_scores: entries.filter(entry => entry.older_than_scores === true).length, age_unknown: entries.filter(entry => entry.older_than_scores === null).length, single_score_rows: single };
 }
 
 // --- human output ---
 
 export function formatUsage(data) {
   if (data.visibility) return data.visibility;
-  const head = `${data.indicators} indicator(s) with usage, ${data.collecting} collecting, ${data.collected_unviewed} collecting but never viewed; refreshed ${data.refreshed || 'never'} UTC.`;
+  const head = `${data.indicators} indicator(s) with usage, ${data.collecting} collecting, ${data.collected_unviewed ?? 'unknown (views hidden)'} collecting but never viewed; refreshed ${data.refreshed || 'never'} UTC.${data.orphaned ? ` ${data.orphaned} row(s) name a deleted indicator and wait for the next refresh.` : ''}`;
   const title = data.unused ? 'Collecting but never viewed:' : `By ${data.sort}:`;
   return [head, ...data.load_readable || !data.indicators ? [] : ['Average load time is not readable by this user.'], '', title, ...data.items.map(i => `  ${i.indicator.name}: ${i.views ?? '?'} view(s), ${i.unique_users ?? '?'} user(s)${i.load_seconds === null ? '' : `, ${i.load_seconds}s load`}${i.last_viewed ? `, last viewed ${i.last_viewed}` : ''}${i.collecting ? '' : ' [collection off]'}${i.above_row_limit ? ' [above row limit]' : ''}`),
     ...data.pagination.has_more ? [`  ... more: --offset ${data.pagination.next_offset}`] : []].join('\n');
 }
 
 export function formatCache(data) {
-  const lines = [`${data.count}${data.more ? '+' : ''} cached score set(s)${data.indicator ? ` for ${data.indicator.name}` : ''}, ${data.older_than_scores} older than their indicator's latest scores; ${data.single_score_rows ?? '?'} single-score row(s).`];
-  for (const e of data.entries) lines.push(`  ${e.indicator_name || e.indicator}${e.breakdown ? ` by ${e.breakdown}:${e.element}` : ''}: ${e.from} to ${e.to}, limit ${e.limit ?? '?'}, scores changed ${e.scores_changed || '?'} UTC${e.older_than_scores ? ' [older than the indicator\'s scores]' : ''}`);
+  const lines = [`${data.count}${data.more ? '+' : ''} cached score set(s)${data.indicator ? ` for ${data.indicator.name}` : ''}, ${data.older_than_scores} older than their indicator's latest scores${data.age_unknown ? `, ${data.age_unknown} of unknown age (no score change time to compare)` : ''}; ${data.single_score_rows ?? '?'} single-score row(s).`];
+  for (const e of data.entries) lines.push(`  ${e.indicator_name || e.indicator}${e.breakdown ? ` by ${e.breakdown}:${e.element}` : ''}: ${e.from} to ${e.to}, limit ${e.limit ?? '?'}, scores changed ${e.scores_changed || '?'} UTC${e.older_than_scores ? ' [older than the indicator\'s scores]' : e.older_than_scores === null ? ' [age unknown]' : ''}`);
   return lines.join('\n');
 }

@@ -5,7 +5,7 @@ import { listDiagnostics, showDiagnostic, listFindings, listExecutions, showExec
 import { readUsage, readCache, formatUsage, formatCache } from '../../pa-usage.js';
 import { readHealth, listRuns, showRun, rankSourceRuns, formatHealth, formatRuns, formatRun, formatSourceRuns } from '../../pa-health.js';
 
-// Performance Analytics operations: collection health, job runs and diagnostics.
+// Performance Analytics operations: collection health, job runs, diagnostics, indicator usage and the score cache.
 
 // Sends data with its human text on a non-enumerable _formatted, as every read family does.
 export const paRespond = (app, data, format, summary, breadcrumbs) => {
@@ -142,7 +142,7 @@ const usageCommand = wrap => ({ command: 'usage', describe: 'Indicator usage fro
   handler: wrap(async (argv, app) => {
     app.requireInstance();
     const data = await readUsage(app.sdk, { unused: argv.unused === true, sort: argv.sort, limit: argv.limit, offset: argv.offset });
-    paRespond(app, data, formatUsage, data.visibility || `${data.indicators} indicator(s), ${data.collected_unviewed} collecting but never viewed`);
+    paRespond(app, data, formatUsage, data.visibility || `${data.indicators} indicator(s), ${data.collected_unviewed ?? 'unknown'} collecting but never viewed`);
   }),
 });
 
@@ -152,7 +152,7 @@ const cacheCommand = wrap => ({ command: 'cache', describe: 'The score cache: ca
   handler: wrap(async (argv, app) => {
     app.requireInstance();
     const data = await readCache(app.sdk, { indicator: argv.indicator });
-    paRespond(app, data, formatCache, `${data.count} cached score set(s), ${data.older_than_scores} older than their indicator's scores`);
+    paRespond(app, data, formatCache, `${data.count} cached score set(s), ${data.older_than_scores} older than their indicator's scores${data.age_unknown ? `, ${data.age_unknown} of unknown age` : ''}${data.more ? ', more not read' : ''}`);
   }),
 });
 
