@@ -910,6 +910,19 @@ const deferredFamilies = {
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },
+  "visualizations": {
+    definition: {
+      command: "visualizations [subcommand]",
+      aliases: ["visualization", "viz"],
+      describe: "Platform Analytics library visualisations: what each reads, who has it, where it is used; create, update, share, delete",
+    },
+    capabilities: {
+      queryTable: "par_visualization",
+      mutationSubcommands: ["create", "update", "share", "unshare", "delete"],
+      operations: { share: "update", unshare: "delete" },
+    },
+    module: "./commands/visualizations.js", exportName: "visualizationsCmd",
+  },
   "aiux": {
     definition: {
       command: "aiux [subcommand]",

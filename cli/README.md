@@ -1311,6 +1311,39 @@ part way names what it left behind.
   table.field (default the field itself), several values at a time unless
   `--single`. `jsn dashboards filters` then shows the widgets it narrows.
 
+## Platform Analytics visualisations
+
+```sh
+jsn visualizations list --query "nameLIKEincident"
+jsn visualizations show "Incidents by channel" --user abel.tuter
+jsn visualizations create --name "Open P1 incidents" --type score --table incident \
+  --filter "active=true^priority=1" --expect-scope global --expect-update-set "Dashboards" --yes
+jsn visualizations update "Open P1 incidents" --filter "active=true^priority<=2" ...
+jsn visualizations share "Open P1 incidents" --group "Service Desk" --write ...
+jsn visualizations unshare "Open P1 incidents" --group "Service Desk" ...
+jsn dashboards add-widget "Service desk" --visualization "Open P1 incidents" --tab Overview ...
+jsn visualizations delete "Open P1 incidents" ...
+```
+
+`show` (aliases `usage`, `access`) gives what a library visualisation
+(`par_visualization`) reads, its `par_visualization_permission` rows (one user,
+group or role each; a row grants read, `write` and `can_share` add the rest; the
+owner row grants all three), and where it is used: the dashboard widgets that
+place it and the scheduled exports (`par_export_visualization` in a
+`sysauto_par` schedule) that send it. `--user` gives that user's rights and the
+row or role (`admin`, `viz_admin`) that grants each; a visualisation with no
+row the user matches is not shown to them.
+
+`create` writes a score, bar, donut or list over a table, as `dashboards
+add-widget` would, and an owner row for the profile's user. `update` changes the
+name, description, active flag, or the filter of a visualisation with one table
+source. `share` and `unshare` write or delete one row for a `--user`, `--group`
+or `--role`; owner rows are never changed. `delete` refuses a visualisation that
+any dashboard widget or scheduled export uses. Each previews unless `--yes`,
+checks the visualisation's scope against the capture context, and reads the
+result back. `dashboards add-widget --visualization` places a library
+visualisation on a tab with its component and properties, linked to it.
+
 ## Outbound REST calls
 
 ```sh
