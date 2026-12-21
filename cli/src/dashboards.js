@@ -160,7 +160,9 @@ export async function showDashboard(sdk, identifier, { widgets: widgetLimit = 10
     const out = { sys_id: canvasId, tab: tabOf(canvas) ? { sys_id: tabOf(canvas).sys_id, name: tabOf(canvas).name } : null, widget_count: own.length };
     if (raw(canvas.dashboard_tab) && !tabOf(canvas)) out.tab_missing = raw(canvas.dashboard_tab);
     // The layout copy can only be compared when every widget was read.
-    if (!truncated) {
+    // An empty layout (as a Fluent dashboard leaves it) means the platform lays the canvas out from its rows.
+    if (!raw(canvas.layout).trim()) out.laid_out_from_rows = true;
+    else if (!truncated) {
       let layout;
       try { layout = JSON.parse(raw(canvas.layout) || '[]'); } catch { /* reported below */ }
       if (!Array.isArray(layout)) out.layout_error = 'layout is not a JSON list';
@@ -250,6 +252,7 @@ export function formatDashboard(data) {
   if (d.experience) lines.push(`Experience: ${d.experience.name || d.experience.sys_id}`);
   for (const canvas of data.canvases) {
     lines.push('', `${canvas.tab ? `Tab: ${canvas.tab.name}` : canvas.tab_missing ? `Canvas ${canvas.sys_id} (tab ${canvas.tab_missing} was not returned for this dashboard)` : 'Above the tabs'} - ${canvas.widget_count} widget(s)`);
+    if (canvas.laid_out_from_rows && canvas.widget_count) lines.push('  Laid out from the widget rows (the canvas keeps no layout copy)');
     if (canvas.layout_error) lines.push(`  Canvas ${canvas.layout_error}`);
     if (canvas.layout_mismatch) lines.push(`  Layout and widget rows disagree: layout only ${canvas.layout_mismatch.layout_only.join(', ') || '-'}; rows only ${canvas.layout_mismatch.rows_only.join(', ') || '-'}`);
     for (const widget of data.widgets.filter(item => item.canvas_id === canvas.sys_id)) {

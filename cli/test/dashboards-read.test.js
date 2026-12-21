@@ -79,6 +79,9 @@ test('dashboards filters and audit match targets to the widgets that read them, 
   const shown = await mock.run(['dashboards', 'show', BOARD]);
   const lib = shown.data.widgets.find(item => item.sys_id === W.library);
   assert.deepEqual([lib.reads_from, lib.reads[0].indicator, lib.follows_filters, shown.data.widgets.find(item => item.sys_id === W.change).follows_filters], ['library', INDICATOR, true, false]);
+  // An empty layout is laid out from the rows, never compared; the tab's stale copy is.
+  const canvas = sysId => shown.data.canvases.find(item => item.sys_id === sysId);
+  assert.deepEqual([canvas(TOP).laid_out_from_rows, Boolean(canvas(TOP).layout_mismatch), canvas(CANVAS).laid_out_from_rows, canvas(CANVAS).layout_mismatch.layout_only], [true, false, undefined, [W.gone]]);
 
   const filters = await mock.run(['dashboards', 'filters', BOARD]);
   assert.equal(filters.exit, 0, filters.stdout + filters.stderr);
