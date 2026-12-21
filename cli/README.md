@@ -1203,6 +1203,31 @@ not start the platform's Run Fix Script worker, so no progress worker or fix
 script log is written, and it ignores the record's Unloadable setting:
 customizations the script writes are captured in the intended update set.
 
+## Legacy Core UI dashboards
+
+```sh
+jsn coreuidashboards list --group "Service desk"
+jsn coreuidashboards show "Incident Overview"
+jsn coreuidashboards tabs --name incident
+jsn coreuidashboards audit
+```
+
+These are the responsive dashboards of Core UI (`pa_dashboards`), apart from
+the Platform Analytics dashboards (`par_dashboard`) of `jsn dashboards` below.
+`show` gives a dashboard's tabs in order with each tab's page and canvas, its
+permissions, breakdown sources and group, the Platform Analytics dashboard it
+was migrated to, and any migration bridge row
+(`par_coreui_migration_bridge_dashboard`). `tabs` lists each `pa_tabs` row with
+its page and canvas and the dashboards that hold it, marking a link to a
+dashboard that is not on the instance. An instance with no Core UI dashboards
+lists none and exits 0.
+
+`audit` reads the dashboards, tabs, tab links, breakdown sources and
+permissions, then names link rows whose dashboard, tab or homepage is not on
+the instance, tabs whose page or canvas is not, dashboards naming a Platform
+Analytics dashboard that is not, and tabs that no dashboard on the instance
+holds.
+
 ## Platform Analytics dashboards
 
 ```sh

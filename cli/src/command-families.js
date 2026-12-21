@@ -897,6 +897,14 @@ const deferredFamilies = {
     },
     module: "./commands/atf.js", exportName: "atfCmd",
   },
+  "coreuidashboards": {
+    definition: {
+      command: "coreuidashboards [subcommand]",
+      describe: "Legacy Core UI dashboards (pa_dashboards): tabs and their pages, permissions, breakdown sources, what the Platform Analytics migration made of each, and an audit of the rows that link them",
+    },
+    capabilities: { queryTable: "pa_dashboards", mutationSubcommands: [] },
+    module: "./commands/coreuidashboards.js", exportName: "coreuidashboardsCmd",
+  },
   "dashboards": {
     definition: {
       command: "dashboards [subcommand]",

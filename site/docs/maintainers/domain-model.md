@@ -1399,6 +1399,19 @@ Dispatch is not success; log and artifact readback are required.
 
 `src/flow-settings.js` owns `flows settings`. It reads the definition's `sys_flow_execution_setting` row by raw `source` and `source_type` with a two-row lookahead, refuses duplicates and foreign rows, and writes only the fields whose value changes. A failed read-back after a write is reported as unverified, never thrown away, because the write already happened.
 
+## Legacy Core UI dashboards
+
+`src/coreui-dashboards.js` reads Core UI dashboards (`pa_dashboards`) and never
+changes them. A dashboard's tabs are `pa_m2m_dashboard_tabs` rows naming
+`pa_tabs`, whose `page` is a `sys_portal_page` and `canvas_page` a
+`sys_grid_canvas`; permissions, breakdown sources and the migration bridge row
+are read by the dashboard's raw sys_id, and a row naming another dashboard is a
+malformed response. A link to a dashboard, tab, page or canvas that is not on
+the instance is kept and marked missing, never dropped; the audit looks up by
+sys_id anything its own bounded reads did not return before calling it
+missing. A tab is held only when a link row names a dashboard on the instance,
+and when the tab link read is cut no tab is called unheld.
+
 ---
 
 ## ATF results

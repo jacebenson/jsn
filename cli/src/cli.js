@@ -532,6 +532,7 @@ export function buildCLI() {
     .command(deferredFamily('uipages', wrap))
     .command(deferredFamily('uimacros', wrap))
     .command(deferredFamily('listcontrols', wrap))
+    .command(deferredFamily('coreuidashboards', wrap))
     // USER EXPERIENCE — Service Portal
     .command(deferredFamily('sppages', wrap))
     .command(deferredFamily('spwidgets', wrap))
