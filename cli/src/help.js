@@ -181,6 +181,7 @@ const CONFIG_COMMANDS = [
   { name: 'aiagents', alias: 'aia', desc: 'AI agents: tools, workflows, triggers, runs, audit (read-only)' },
   { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers, tools, auth scopes and known clients (read-only)' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
 ];
 
 const DEVELOPER_COMMANDS = [

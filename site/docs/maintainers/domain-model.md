@@ -1394,6 +1394,45 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## Now Assist skills
+
+`src/nowassist.js` reads Now Assist's skill tables and never runs a skill or
+calls an LLM. A skill is a `sn_nowassist_skill_config` row whose `state` is
+the choice 0 Draft, 1 Published, 2 Archive, 3 Deprecated, 4 Draft archive.
+Whether it is on is its one `sn_nowassist_skill_config_status` row's `active`,
+or the skill's own `active` when it has no status row, as AI Admin Hub's
+`NAASkilConfigActivateToggler` reads and writes it. The status row also holds
+`in_product_active`, `in_mobile_active` and their roles; ServiceNow's docs say a
+skill that is on but not In Product Active does not appear. A
+`sn_ns_skill_config_ui` row overrides how AI Admin Hub shows a skill by a
+script, often to hide it, so the audit leaves those skills out unless `--all`. Families nest workflow > product >
+feature through `parent`. `skill_table` and `skill_id` name what runs, normally
+a `sys_one_extend_capability`; its providers are
+`sys_one_extend_capability_definition` rows, made active and default by
+`sys_one_extend_definition_config`, and its prompts are
+`sys_generative_ai_config` rows on a definition, with `version`, `parent` for
+the previous version and `state` (draft, finalized, published, archived).
+Inputs and outputs are `sys_one_extend_definition_attribute` rows. Settings
+are var sets whose variables come from the set's config type and whose values
+are `sys_variable_value` rows keyed by the set's sys_id. Children are joined on
+raw sys_ids, and a row naming another parent is an error. A side table that
+cannot be read is unknown, never empty, and the audit draws no finding from it.
+
+The writes (`src/nowassist-write.js`) go through AI Admin Hub's scripted REST
+operation `now_assist_admin_console_api/util` (ACTIVATE_SKILL_CONFIG,
+DEACTIVATE_SKILL_CONFIG, UPDATE_SKILL_CONFIG_VAR_SET), the call its pages make.
+The script includes behind it are private to `sn_nowassist_admin`, and a
+background script is refused in that scope, so there is no other way to run
+them. Deactivating records a guided setup step in `sn_nowassist_gs_status`, as
+the platform's own Deactivate does; that row is data and no update set captures
+it. A skill with no status row gets one in global, so its write needs a global
+selection. `set` reads every stored value of the var set before and after, and
+a variable it did not name that changed fails the write. In Product Active is a Table API update of
+the status row. The status row is a global application file and a var set is
+one in its app's scope, so every write needs the verified scope and update set,
+and is refused when the selection is another scope. A boolean variable is
+stored as 1 or 0 and compared as a boolean.
+
 ## Skipped update review and impact analysis
 
 `src/skipped-updates.js` owns instance-wide unresolved skipped-finding discovery,

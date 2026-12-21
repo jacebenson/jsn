@@ -54,7 +54,7 @@ jsn cataloguipolicies show "When Is email active is True"
 - **AI**: `aiagents` (`list`, `show`, `workflows`, `runs`, `audit`), `mcpservers` (`list`)
 - **User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `datapolicies`, `catalogscripts`, `cataloguipolicies`, `uiactions`, `workspaces`
 - **Catalog & Automation** — `catalogitems` (`list`, `show`, `variables`), `flows`, `actions`, `notifications`, `events`
-- **Access & Platform** — `acls` (`for <table>.<field>` lists every ACL on a field, per operation; `create --role`, `add-role` and `remove-role` set an ACL's required roles), `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `aisearch` (`status`, `apps`, `profile`), `auth`
+- **Access & Platform** — `acls` (`for <table>.<field>` lists every ACL on a field, per operation; `create --role`, `add-role` and `remove-role` set an ACL's required roles), `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `aisearch` (`status`, `apps`, `profile`), `nowassist` (`list`, `show`, `audit`; `activate`, `deactivate`, `in-product` and `set` preview until `--yes`), `auth`
 
 ### Output, profiles & safety
 

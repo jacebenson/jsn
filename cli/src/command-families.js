@@ -286,11 +286,11 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases and stale articles; create, check out, publish, retire, republish and recall articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases, article templates and stale articles; create, update, check out, publish, retire, republish and recall articles",
       summary: "Knowledge articles, bases and stale articles",
     },
     // Articles are operational data, so their writes need no update set.
-    capabilities: { mutationContext: "operational", mutationSubcommands: ["create", "checkout", "publish", "retire", "republish", "recall"], operations: { checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
+    capabilities: { mutationContext: "operational", mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall"], operations: { update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
   "snippets": {
@@ -532,6 +532,15 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
+  },
+  "nowassist": {
+    definition: {
+      command: "nowassist [subcommand]",
+      aliases: ["na"],
+      describe: "Now Assist skills: where each is on, what it runs, its prompts and providers, an audit, and turning them on, off, in product and their settings",
+    },
+    capabilities: { queryTable: "sn_nowassist_skill_config", mutationSubcommands: ["activate", "deactivate", "in-product", "set"], operations: { activate: "update", deactivate: "update", "in-product": "update", set: "update" } },
+    module: "./commands/nowassist.js", exportName: "nowassistCmd",
   },
   "aisearch": {
     definition: {
