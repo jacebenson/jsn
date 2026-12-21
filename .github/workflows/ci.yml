@@ -72,6 +72,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cli == 'true'
     uses: ./.github/workflows/cli.yml
+    with:
+      # PRs and ordinary main pushes run the full suite on Ubuntu and explicit
+      # focused platform tests on macOS/Windows. Manual dispatch and release
+      # callers request full_suite for all three.
+      full_suite: false
 
   workflows:
     name: GitHub tooling tests

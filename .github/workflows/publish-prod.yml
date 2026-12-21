@@ -47,9 +47,17 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: node .github/scripts/verify-production-release.mjs
 
+  validation:
+    name: Full CLI validation (all platforms)
+    needs: verify
+    uses: ./.github/workflows/cli.yml
+    with:
+      full_suite: true
+      ref: ${{ needs.verify.outputs.sha }}
+
   publish:
     name: Publish production package
-    needs: verify
+    needs: [verify, validation]
     runs-on: ubuntu-latest
     environment: prod
     permissions:

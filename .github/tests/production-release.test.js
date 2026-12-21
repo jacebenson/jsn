@@ -63,7 +63,11 @@ test('production workflow gates publish on trusted-main verification and checks 
   const gate = verify.steps.find(step => step.id === 'release');
   assert.equal(gate.env.RELEASE_TAG, '${{ inputs.tag || github.ref_name }}');
   assert.equal(gate.run, 'node .github/scripts/verify-production-release.mjs');
-  assert.equal(workflow.jobs.publish.needs, 'verify');
+  assert.deepEqual([...workflow.jobs.publish.needs].sort(), ['validation', 'verify']);
+  assert.equal(workflow.jobs.validation.needs, 'verify');
+  assert.equal(workflow.jobs.validation.uses, './.github/workflows/cli.yml');
+  assert.equal(workflow.jobs.validation.with.full_suite, true);
+  assert.equal(workflow.jobs.validation.with.ref, '${{ needs.verify.outputs.sha }}');
   assert.equal(workflow.jobs.publish.environment, 'prod');
   assert.equal(workflow.jobs.publish.permissions['id-token'], 'write');
   const steps = workflow.jobs.publish.steps;

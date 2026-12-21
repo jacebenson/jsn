@@ -28,9 +28,16 @@ jobs:
       sha: ${{ github.sha }}
     secrets: inherit
 
+  cli-validation:
+    name: Full CLI validation (all platforms)
+    uses: ./.github/workflows/cli.yml
+    with:
+      full_suite: true
+      ref: ${{ github.sha }}
+
   release:
     name: Bump, tag, and release production package
-    needs: live-acceptance
+    needs: [live-acceptance, cli-validation]
     runs-on: ubuntu-latest
     defaults:
       run:

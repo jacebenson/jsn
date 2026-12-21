@@ -29,6 +29,12 @@ and GitHub release. See `.github/scripts/acceptance/yaml-demo/README.md` for the
 workflow inputs, secrets, BLOCKED allowlist, fork limitation and evidence
 requirements.
 
+`release-prod.yml` also calls `.github/workflows/cli.yml` with `full_suite: true`
+for that same exact candidate SHA and waits for the Ubuntu, macOS and Windows
+full-suite validation before cutting the release. `publish-prod.yml` runs the
+same full all-platform validation for the verified immutable tag SHA and its
+publish job waits for both verification and validation.
+
 ## Trust boundary
 
 This is repository workflow hardening, not an independent authorization rule
