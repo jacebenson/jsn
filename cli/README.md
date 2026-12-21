@@ -1015,6 +1015,27 @@ as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
 checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
 issuer. The token is never sent anywhere or printed.
 
+```sh
+jsn oidc create --name Entra --metadata-url https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration \
+  --user-claim preferred_username --user-field user_name --expect-scope global --expect-update-set "OIDC" --yes
+jsn jwt key-update "Box key" --kid box-2 --x5t --dry-run
+jsn jwt create --name Box --key "Box key" --expiry 300 --dry-run
+jsn jwt claim-add --provider Box --name aud --value https://api.box.com/oauth2/token --dry-run
+jsn jwt claim-update <claim sys_id> --value <new value> --dry-run
+```
+
+`oidc create` and `update`, `jwt create` and `update`, `jwt key-update`, and
+`jwt claim-add` and `claim-update` write the fields each form sets with the
+Table API. Each previews until `--yes` (`--dry-run` previews on a
+read-only profile), checks every input before a request, sends only the fields
+that differ, reads the record back and exits 1 when a field did not hold. They
+are application files captured in the selected update set, so a write needs
+`--expect-scope` and `--expect-update-set`. A JWT key is created on the JWT Keys
+form, because the instance opens its keystore with the Signing Key Password,
+which jsn never sets. `key-update` changes RSA keys on a Java or BC FIPS
+keystore; HMAC and KMF keys, password fields and OAuth registries are left to
+their forms.
+
 ## Register an event
 
 ```sh
@@ -1059,14 +1080,30 @@ in with.
 jsn connections list --limit 50
 jsn connections show "<connection name>" --format styled
 jsn connections show <sys_id> --get data.credential.table
+jsn connections plan
+jsn connections oauth-credential --name "Acme API" --client-id abc123 \
+  --client-secret-file ./acme.secret --token-url https://auth.acme.example/oauth/token \
+  --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn connections repoint --rest-message "Acme orders" --oauth "Acme API default_profile" \
+  --expect-scope global --expect-update-set "Auth hardening"
 ```
+
+`plan` lists the HTTP connections on a Basic Auth credential and the REST
+messages and functions set to Basic Auth, with the command that moves each.
+`oauth-credential` makes what an outbound OAuth 2.0 client credentials call
+needs: an OAuth provider registry with the remote system's client ID, secret and
+token URL, its default profile, and an OAuth 2.0 credential. jsn reads the
+secret from the file and never prints it, and the insert's reply does not carry
+it back. `repoint` points a connection at an OAuth 2.0 credential, or a REST
+message or function at an OAuth profile, and previews first. The old Basic
+credential or profile stays, and the preview prints the command that switches
+back (`--basic`).
 
 `list` reads `http_connection` with its connection alias, URL or host, active
 flag, and its credential's name, type and table. `show` gives one connection
 and, for an OAuth 2.0 credential, adds its OAuth profile, grant type and
 Application Registry entry. Every read names its fields, so passwords, keys, client secrets
-and tokens are never requested; `oauth_entity` and `oauth_credential` are never
-read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
+and tokens are never requested; `oauth_credential` is never read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
 
 ## Moving off Basic Auth
@@ -1145,6 +1182,40 @@ converted to the caller's session zone instead, so these commands never use it.
 saved entry back and compare it; `update` takes the entry's sys_id and rewrites `--start` and
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
+
+## REST API keys, HMAC and access policies
+
+```sh
+jsn apikeys list --user svc.acme
+jsn apikeys create --name "Acme sync" --user svc.acme --expires +90d --yes
+jsn apikeys revoke "Acme sync" --yes
+jsn apikeys hmac list
+jsn apikeys hmac secret --name acme --user svc.acme --secret-file ./acme.hmac --yes
+jsn apipolicies profiles
+jsn apipolicies audit --namespace now
+jsn apipolicies create --name "Locations by OAuth" --api "Table API" --method GET \
+  --tables cmn_location --profiles "OAuth token" --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn apipolicies update "Locations by OAuth" --no-active --expect-scope global --expect-update-set "Auth hardening" --yes
+```
+
+API keys and HMAC are the shared-secret replacements for Basic Auth. jsn never
+reads a key's token or a shared secret. The platform makes an API key's token
+on insert, and `create` prints the link to the key's form, where it can be
+copied. For an HMAC shared secret, jsn makes the secret and writes it only to
+the new 0600 file named by `--secret-file`.
+
+A REST API access policy names the inbound auth profiles a REST API accepts.
+An API no active policy covers accepts any authentication the instance allows,
+Basic Auth included. `apipolicies audit` lists those APIs from the REST API
+catalogue, and the policies that still map a Basic Auth profile. `create`
+checks the API, version, method and resource against the catalogue before it
+writes, and refuses a second active policy for the same configuration. The
+Table API drops a policy's API, version and resource, so `create` writes the
+policy through the XML import, as `records create --write-mode metadata` does,
+and recaptures it into the update set. That needs a UI session from a Basic
+profile with a password or an OAuth profile. Policies
+and HMAC configurations are application files, so their writes need
+`--expect-scope` and `--expect-update-set`; keys and shared secrets are data.
 
 ## Table cleanup rules
 
@@ -1482,6 +1553,35 @@ the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
 
+## Announcements
+
+```sh
+jsn announcements list --live
+jsn announcements audit
+jsn announcements portal create --title "Mail outage tonight" --end +6h --style Urgent --portals sp,esc \
+  --expect-scope global --expect-update-set "Comms" --yes
+jsn announcements banner create --title "Mail outage tonight" --end +6h --color critical --apps "Unified Navigation" --yes
+jsn announcements banner expire <sys_id> --yes
+```
+
+Two kinds share the command. A portal announcement (`announcement`) shows in
+Service Portal by its types (Banner, Widget) and its portal list, every portal
+when the list is empty. A banner announcement (`sys_ux_banner_announcement`)
+shows in the Next Experience apps whose banner config it is mapped to. `list`
+and `show` say whether each is live, scheduled, expired or off, where it shows
+and to whom; `show` adds a portal announcement's dismissal count (a banner's
+dismissals live in the user's session only). `audit` finds portal announcements
+still active after their end, announcements mapped to nothing that shows them,
+and live ones with no end.
+
+`create`, `update` and `expire` preview unless `--yes`. Every flag and name is
+checked before the first write, including the platform's own before rules: the
+start must come before the end, and a banner for specified users needs a role
+or group. The record and its mappings are read back, and a difference exits 1.
+`expire` sets the end to now; `portal expire --off` clears Active instead. A
+portal announcement is an application file, so its writes need
+`--expect-scope` and `--expect-update-set`; a banner is data and needs neither.
+
 ## Portal taxonomies and topics
 
 ```sh
@@ -1639,6 +1739,18 @@ jsn dashboards create "Service desk" --tab "Open work" \
 jsn dashboards add-widget "Service desk" --type bar --table incident \
   --filter "active=true" --group-by priority --title "Open by priority" \
   --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards add-filter "Service desk" --name Priority --field incident.priority \
+  --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards update "Service desk" --name "Service desk (old)" --active false ...
+jsn dashboards clone "Incident Management" --name "Incident Management (mine)" ...
+jsn dashboards share "Service desk" --group "Service Desk" --write ...
+jsn dashboards unshare "Service desk" --role itil ...
+jsn dashboards tabs add "Service desk" --name "Closed" ...
+jsn dashboards tabs update "Service desk" Closed --name "Resolved" ...
+jsn dashboards widgets move "Service desk" <widget> --x 24 --width 24 ...
+jsn dashboards widgets remove "Service desk" <widget> ...
+jsn dashboards tabs remove "Service desk" Resolved ...
+jsn dashboards delete "Service desk (old)" ...
 ```
 
 `show` joins the dashboard's tabs, canvases and widgets (`par_dashboard`,
@@ -1687,7 +1799,39 @@ optional `--filter`. It takes the dashboard's exact name or sys_id, never a
 partial name. The tab, table, fields and filter are checked before anything is
 written. It writes the widget row and adds the widget to the tab
 canvas's `layout` copy, then reads both back; a failed layout update names the
-widget row it left behind.
+widget row it left behind. On a canvas with no layout copy (as Fluent leaves
+it) the copy stays empty and the platform keeps laying the canvas out from rows.
+
+Every write below previews unless `--yes`, takes the dashboard's exact name or
+sys_id, checks the dashboard's scope against the capture context, reads every
+row it depends on before writing, and reads the result back; a write that fails
+part way names what it left behind.
+
+- `update` changes the name (unused by any other dashboard), description or
+  active flag.
+- `clone` (alias `duplicate`) copies the dashboard, tabs, canvases, widgets,
+  widget groups and saved filters with new sys_ids, rewriting the layout copies
+  and the filter links (`filtersFollowing`, `cascadeScope`) to the copies, and
+  adds an owner permission row for the profile's user, as Duplicate in the
+  library does. Other permission rows and experiences are not copied. A
+  technical dashboard (one in an experience) is refused.
+- `delete` shows what the platform's cascade removes (tabs, canvases, widgets,
+  permission rows, experiences, saved filters, per-user settings) and refuses a
+  dashboard a scheduled export includes, or a technical dashboard.
+- `share` writes or changes one `par_dashboard_permission` row for a `--user`,
+  `--group` or `--role`: read, plus `--write` and `--share`. `unshare` deletes
+  it. Owner rows are never changed or removed.
+- `tabs add|update|remove` add an empty tab (with its canvas) after the last,
+  rename one (the platform ignores an order change made this way), or remove one; the platform cascades a tab's removal
+  to its canvas and widgets, which the preview lists. The last tab stays.
+- `widgets move|remove` place a widget within its tab (`--x`, `--y`,
+  `--width`, `--height` on the 48-column grid) or remove it, keeping the
+  canvas's `layout` copy in step. The platform ignores a change to a widget's
+  canvas, so a widget cannot move to another tab.
+- `add-filter` adds a Filter widget above the tabs listing the values of a
+  choice-list or reference `--field` (table.field), narrowing each `--target`
+  table.field (default the field itself), several values at a time unless
+  `--single`. `jsn dashboards filters` then shows the widgets it narrows.
 
 ## Performance Analytics health and job runs
 

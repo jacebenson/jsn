@@ -329,3 +329,78 @@ test('jwt decode reads the token from a file, shows claims and times without ech
   assert.match(keystore.stdout + keystore.stderr, /has no PEM to check against/);
   assert.deepEqual(mock.writes(), []);
 });
+
+test('oidc and jwt writes preview until --yes, check every input before a request, send only what differs, read the record back and exit 1 when a field did not hold', async t => {
+  const { isMutationCommand } = await import('../src/mutations.js');
+  const CONTEXT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+  let ignorePatch = false;
+  const mock = await instance(t, { route: req => ignorePatch && req.method === 'PATCH' ? json({ result: { sys_id: req.pathname.split('/').at(-1) } }) : undefined });
+  for (const row of mock.table('jwt_claim_validation')) row.sys_scope = 'global';
+  mock.table('oidc_provider_configuration').push({ sys_id: id(19), name: 'Elsewhere', active: 'false', oidc_url: 'https://idp.example/x', oidc_config_cache_life_span: '24', sys_scope: id(90) });
+  const NEW = ['oidc', 'create', '--name', 'Entra', '--metadata-url', 'https://login.example/tenant-1/v2.0/.well-known/openid-configuration', '--issuer', 'https://login.example/tenant-1/v2.0',
+    '--user-claim', 'preferred_username', '--user-field', 'user_name', '--cache-hours', '12', ...CONTEXT];
+  const preview = await mock.run(NEW);
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.deepEqual([preview.data.dry_run, preview.data.writes_performed, preview.data.changes.length], [true, false, 6]);
+  assert.match(preview.data.rerun, /oidc create .*--expect-update-set 'Fixture Set'.* --yes$/);
+  assert.deepEqual(mock.writes(), []);
+  const created = await mock.run([...NEW, '--yes']);
+  assert.equal(created.exit, 0, created.stdout + created.stderr);
+  assert.deepEqual(mock.writes().map(req => [req.method, req.pathname, req.json()]), [['POST', '/api/now/table/oidc_provider_configuration',
+    { name: 'Entra', oidc_url: 'https://login.example/tenant-1/v2.0/.well-known/openid-configuration', issuer_uri: 'https://login.example/tenant-1/v2.0', user_claim: 'preferred_username', user_field: 'user_name', oidc_config_cache_life_span: '12' }]]);
+  assert.deepEqual([created.data.result.verified, created.data.result.mismatches], [true, []]);
+
+  // Only the fields that differ are sent; nothing differing writes nothing; a write that does not hold exits 1.
+  const updated = await mock.run(['oidc', 'update', 'Okta', '--cache-hours', '48', '--user-claim', 'email', '--jti-claim', 'jti', ...CONTEXT, '--yes']);
+  assert.deepEqual([updated.exit, mock.writes().at(-1).method, mock.writes().at(-1).json()], [0, 'PATCH', { oidc_config_cache_life_span: '48', jti_claim: 'jti' }]);
+  const writes = mock.writes().length;
+  assert.equal((await mock.run(['oidc', 'update', 'Okta', '--cache-hours', '48', ...CONTEXT, '--yes'])).data.changes.length, 0);
+  assert.equal(mock.writes().length, writes);
+  ignorePatch = true;
+  const lost = await mock.run(['oidc', 'update', 'Okta', '--cache-hours', '6', ...CONTEXT, '--yes']);
+  assert.deepEqual([lost.exit, lost.data.result.verified, lost.data.result.mismatches], [1, false, [{ field: 'oidc_config_cache_life_span', sent: '6', stored: '48' }]]);
+  ignorePatch = false;
+
+  // Keys, providers and claims, with the platform's own rules: HMAC, KMF and EC keys and keystores the instance
+  // cannot sign from are left to the form, and an OIDC claim validation must check something. No read asks for a password.
+  const key = await mock.run(['jwt', 'key-update', 'Box key', '--keystore', 'old mtls', '--kid', 'k9', '--no-x5t', ...CONTEXT, '--yes']);
+  assert.equal(key.exit, 0, key.stdout + key.stderr);
+  assert.deepEqual(mock.writes().at(-1).json(), { kid: 'k9', x5t_header: 'false', signing_keystore: OLD });
+  assert.match(key.data.warnings[0], /opens the new keystore with this key's Signing Key Password/);
+  assert.deepEqual(mock.requests.filter(req => req.pathname.startsWith('/api/now/table/jwt_keystore_aliases') && !/sysparm_fields=/.test(req.url)).map(req => req.method), ['PATCH']);
+  const provider = await mock.run(['jwt', 'create', '--name', 'Svc', '--key', 'Box key', '--expiry', '600', ...CONTEXT, '--yes']);
+  assert.deepEqual([provider.exit, mock.writes().at(-1).json()], [0, { name: 'Svc', expiry_interval: '600', jwt_keystore_alias: BOXKEY }]);
+  const claim = await mock.run(['jwt', 'claim-add', '--provider', 'Box', '--name', 'aud', '--value', 'https://api.box.example', ...CONTEXT, '--yes']);
+  assert.deepEqual([claim.exit, mock.writes().at(-1).json()], [0, { name: 'aud', claim_value: 'https://api.box.example', claim_value_type: 'string', jwt_provider: BOX }]);
+  const fixed = await mock.run(['jwt', 'claim-update', id(51), '--value', 'tenant-1', ...CONTEXT, '--yes']);
+  assert.equal(fixed.exit, 0, fixed.stdout + fixed.stderr);
+  assert.deepEqual([fixed.exit, mock.writes().at(-1).pathname, mock.writes().at(-1).json()], [0, `/api/now/table/jwt_claim_validation/${id(51)}`, { claim_value: 'tenant-1' }]);
+  assert.equal((await mock.run(['jwt', 'key-update', 'Box key', '--kid', 'k2', '--dry-run'])).data.dry_run, true);
+
+  // Refused with nothing written: bad input before any request, then refusals that need one read.
+  const before = mock.requests.length, sent = mock.writes().length;
+  for (const args of [['oidc', 'create', '--name', 'X', '--metadata-url', 'http://idp.example/x', '--user-claim', 'a', '--user-field', 'email'], ['oidc', 'create', '--name', 'X', '--metadata-url', 'https://{tenant}.example/x', '--user-claim', 'a', '--user-field', 'email'],
+    ['oidc', 'create', '--name', 'X', '--metadata-url', 'https://idp.example/x', '--user-claim', 'a'], ['oidc', 'update', 'Okta', '--user-field', 'e mail'], ['oidc', 'update', 'Okta', '--cache-hours', '0'], ['oidc', 'update', 'Okta'],
+    ['jwt', 'key-update', 'Box key', '--algorithm', 'HS256'], ['jwt', 'key-update', 'Box key', '--algorithm', 'ES256'], ['jwt', 'key-update', 'Box key'], ['jwt', 'create', '--name', 'a'.repeat(41), '--key', 'Box key'], ['jwt', 'create', '--name', 'A,B', '--key', 'Box key'],
+    ['jwt', 'claim-add', '--name', 'aud'], ['jwt', 'claim-add', '--oidc', 'Okta', '--name', 'nonce'], ['jwt', 'claim-add', '--provider', 'Box', '--name', 'x', '--type', 'text'], ['jwt', 'claim-update', 'aud', '--value', 'x']]) {
+    const refused = await mock.run([...args, ...CONTEXT, '--yes']);
+    assert.deepEqual([refused.ok, refused.exit === 0], [false, false], args.join(' '));
+  }
+  assert.deepEqual(mock.requests.slice(before).filter(req => /oidc_|jwt_|sys_certificate/.test(req.pathname)), []);
+  for (const [args, message] of [[['oidc', 'create', '--name', 'Okta', '--metadata-url', 'https://idp.example/x', '--user-claim', 'a', '--user-field', 'email'], /already exists/],
+    [['jwt', 'key-update', 'Shared key', '--kid', 'x'], /HMAC key, which jsn does not change/], [['jwt', 'key-update', 'Box key', '--keystore', 'spare'], /trust_store certificate; the instance signs only from a Java or BC FIPS keystore/],
+    [['jwt', 'claim-add', '--oidc', 'Okta', '--name', 'tid', '--value', 'x'], /already has a claim named tid/],
+    [['jwt', 'update', 'Box', '--key', 'No such key'], /not found/], [['oidc', 'update', 'Elsewhere', '--cache-hours', '2'], /scope/]]) {
+    const refused = await mock.run([...args, ...CONTEXT, '--yes']);
+    assert.equal(refused.ok, false, args.join(' '));
+    assert.match(refused.stdout + refused.stderr, message);
+  }
+  // The instance matches names without regard to case, so a rename's duplicate check leaves the record itself out.
+  await mock.run(['oidc', 'update', 'Okta', '--name', 'OKTA', '--dry-run']);
+  assert.ok(mock.requests.some(req => req.pathname === '/api/now/table/oidc_provider_configuration' && req.query.includes(`name=OKTA^sys_id!=${OKTA}`)));
+  // Without the intended scope and update set a write is refused; every write verb is a mutation.
+  assert.equal((await mock.run(['jwt', 'update', 'Box', '--expiry', '30', '--yes'])).ok, false);
+  assert.equal(mock.writes().length, sent);
+  assert.deepEqual([['oidc', 'create'], ['oidc', 'update'], ['oidc', 'check'], ...['create', 'update', 'key-create', 'key-update', 'claim-add', 'claim-update', 'decode', 'keys'].map(verb => ['jwt', verb])].map(_ => isMutationCommand({ _ })),
+    [true, true, false, true, true, false, true, true, true, false, false]);
+});
