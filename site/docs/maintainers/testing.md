@@ -85,10 +85,16 @@ empty diffs, deletions, renames, copies and unhandled diff statuses. It logs the
 changed paths, families, fallback reason and selected tests. A selector error or
 missing/empty/malformed selection fails loudly instead of running zero tests.
 
-Automatic PR CI does not use the selector: PRs, push to `main`, release jobs and
-manual dispatches all run the complete offline CLI suite on Ubuntu, macOS and
-Windows, so the saved runner-summary budget covers every offline test. The live
-YAML gate is unchanged. Locally, `--all`, `JSN_FULL_SUITE=1` or a manual
+Automatic PR CI does not use the selector: PRs and ordinary pushes to `main` run
+the full offline CLI suite on Ubuntu and run an explicit focused selection on
+macOS and Windows from `.github/scripts/platform-cli-tests.mjs` (paths, quoting,
+real subprocesses, credential backends and application packaging). That selection
+must resolve to non-empty existing `cli/test/*.test.js` files and fails without a
+full-suite fallback; it prints the selected file count. Manual
+`.github/workflows/cli.yml` dispatches run the full suite on all three runners.
+`release-prod.yml` and `publish-prod.yml` call that workflow with `full_suite:
+true` for the exact release commit and gate their release/publish jobs on it. The
+live YAML gate is unchanged. Locally, `--all`, `JSN_FULL_SUITE=1` or a manual
 `--out`/`JSN_SELECTED_TESTS_FILE` run remain available for diagnosis.
 
 ### Optional checks
