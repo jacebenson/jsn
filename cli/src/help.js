@@ -101,15 +101,21 @@ const ACCESS_COMMANDS = [
   { name: 'acls', alias: 'acl', desc: 'Access controls' },
   { name: 'b4rules', alias: 'b4r', desc: 'Before-query business rules (see also Automation)' },
   { name: 'roles', alias: 'role', desc: 'Roles' },
+  { name: 'oauthclients', desc: 'Inbound OAuth clients and registries: audit, create, update' },
   { name: 'privileges', alias: 'priv', desc: 'Scope privileges' },
+  { name: 'certs', desc: 'X.509 certificates: expiry and where each is used (read-only)' },
+  { name: 'oidc', desc: 'OIDC provider configurations and the registries using them' },
+  { name: 'jwt', desc: 'JWT providers and signing keys' },
   { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
   { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
+  { name: 'basicauth', desc: 'Basic Auth restriction status, recorded accounts and what still uses it (read-only)' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
   { name: 'groupmembers', alias: 'gm', desc: 'Group memberships' },
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
   { name: 'userroles', alias: 'ur', desc: 'Direct user roles' },
   { name: 'users', alias: 'user', desc: 'Manage users' },
+  { name: 'userprefs', desc: 'User preferences on the instance (sys_user_preference): list, get, set, copy, reset' },
 ];
 
 const UX_COMMANDS = [
@@ -128,11 +134,14 @@ const UX_COMMANDS = [
   { divider: '── Core UI ──' },
   { name: 'uipages', desc: 'UI pages' },
   { name: 'uimacros', desc: 'UI macros' },
+  { name: 'pamigration', desc: 'Core UI to Platform Analytics migration status (read-only)' },
   { name: 'listcontrols', alias: 'lc', desc: 'List controls' },
+  { name: 'coreuidashboards', desc: 'Legacy Core UI dashboards: tabs, permissions, migration, audit (read-only)' },
 
   { divider: '── Service Portal ──' },
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
+  { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
 
   { divider: '── Next Experience (Workspaces) ──' },
@@ -142,6 +151,7 @@ const UX_COMMANDS = [
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, clone, share, edit' },
   { name: 'visualizations', alias: 'viz', desc: 'Platform Analytics library visualisations: reads, sharing, usage; create, update, share, delete' },
+  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
@@ -179,7 +189,10 @@ const CONFIG_COMMANDS = [
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
   { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
+  { name: 'aiagents', alias: 'aia', desc: 'AI agents, tools, workflows, triggers: read, audit, create, update' },
+  { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
 ];
 
 const DEVELOPER_COMMANDS = [

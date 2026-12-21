@@ -49,7 +49,7 @@ async function withInstance(write, fn) {
 const CREATE = ['records', 'create', '--table', 'incident', '-f', 'short_description=x', '--force'];
 const UPDATE = ['records', 'update', '--table', 'incident', '--sys-id', ID, '-f', 'short_description=y', '--force'];
 
-test('a create or update answered with no record is an error, not success with null', async () => {
+test('a create or update answered with no record is an error, while a 204 delete and a create that returns its record stay successes', async () => {
   await withInstance(() => [202, ''], async (run, calls) => {
     const result = await run([...CREATE, '--json']);
     assert.equal(result.code, 1);
@@ -89,16 +89,15 @@ test('a create or update answered with no record is an error, not success with n
       assert.equal(out.ok, false);
     }
   });
-});
+  {
+    await withInstance(req => req.method === 'DELETE' ? [204, ''] : [201, JSON.stringify({ result: { ...ROW, sys_id: 'c'.repeat(32) } })], async run => {
+      const deleted = await run(['records', 'delete', '--table', 'incident', '--sys-id', ID, '--force', '--json']);
+      assert.equal(deleted.code, 0, deleted.stderr);
+      assert.equal(JSON.parse(deleted.stdout).data.message, 'Record deleted');
 
-test('a 204 delete stays a success, and a create that returns its record is unchanged', async () => {
-  await withInstance(req => req.method === 'DELETE' ? [204, ''] : [201, JSON.stringify({ result: { ...ROW, sys_id: 'c'.repeat(32) } })], async run => {
-    const deleted = await run(['records', 'delete', '--table', 'incident', '--sys-id', ID, '--force', '--json']);
-    assert.equal(deleted.code, 0, deleted.stderr);
-    assert.equal(JSON.parse(deleted.stdout).data.message, 'Record deleted');
-
-    const created = await run([...CREATE, '--json']);
-    assert.equal(created.code, 0, created.stderr);
-    assert.equal(JSON.parse(created.stdout).data.sys_id, 'c'.repeat(32));
-  });
+      const created = await run([...CREATE, '--json']);
+      assert.equal(created.code, 0, created.stderr);
+      assert.equal(JSON.parse(created.stdout).data.sys_id, 'c'.repeat(32));
+    });
+  }
 });

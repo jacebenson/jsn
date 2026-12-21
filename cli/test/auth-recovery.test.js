@@ -173,16 +173,13 @@ for (const accept of [true, false]) {
   });
 }
 
-test('OAuth second 401 is final with profile-specific recovery guidance', async t => {
+test('OAuth second 401 is final with profile-specific recovery guidance, and without a refresh token never retries', async t => {
   const f = fixture(t); f.respond([401, 401]);
   await assert.rejects(f.sdk.request(`${instance}/api/work`), actionable);
   assert.equal(f.counts.calls, 2); assert.equal(f.counts.refreshes, 1);
-});
-
-test('OAuth without a refresh token never retries', async t => {
-  const f = fixture(t, 'oauth', { refreshToken: false }); f.respond();
-  await assert.rejects(f.sdk.request(`${instance}/api/work`), actionable);
-  assert.equal(f.counts.calls, 1); assert.equal(f.counts.refreshes, 0);
+  const bare = fixture(t, 'oauth', { refreshToken: false }); bare.respond();
+  await assert.rejects(bare.sdk.request(`${instance}/api/work`), actionable);
+  assert.equal(bare.counts.calls, 1); assert.equal(bare.counts.refreshes, 0);
 });
 
 test('failed OAuth refresh is redacted, actionable and never replays the command', async t => {

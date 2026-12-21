@@ -22,7 +22,7 @@ const fixture = (t, { scope = 'global', scopeName = 'global', keep = row => row 
   return json({ result: row }, { status: 201 });
 } }).then(created => (mock = created));
 
-test('events register previews, then writes one registration in the intended context and reads it back', async t => {
+test('events register previews, writes one registration in the intended context and reads it back, and refuses a bad name, table or queue before any write', async t => {
   await fixture(t);
   const args = ['events', 'register', 'order.sent', '--table', 'u_order', '--fired-by', 'Order sent', '--queue', 'x_other.orders_1'];
 
@@ -56,33 +56,32 @@ test('events register previews, then writes one registration in the intended con
   const inApp = await scoped('x_other.order.sent');
   assert.equal(inApp.exit, 0, inApp.stdout + inApp.stderr);
   assert.deepEqual(mock.writes()[0].json(), { event_name: 'x_other.order.sent', suffix: 'order.sent', table: 'u_order' });
-});
+  {
+    let change = { table: '' };
+    await fixture(t, { keep: row => ({ ...row, ...change }) });
+    const refused = async (args, reason) => {
+      const out = await mock.run(['events', 'register', ...args, '--yes', ...INTENT]);
+      assert.notEqual(out.exit, 0, args.join(' '));
+      assert.match(out.stdout, reason);
+      assert.equal(mock.writes().length, 0, args.join(' '));
+    };
+    await refused(['order.taken', '--table', 'u_order'], /order\.taken is already registered, for u_order \(sysevent_register 3{32}\)/);
+    await refused(['order sent', '--table', 'u_order'], /An event name holds/);
+    await refused(['x'.repeat(41), '--table', 'u_order'], /41 characters; an event name holds 40/);
+    await refused(['order.sent', '--table', 'u_order^active=true'], /--table must be one table name/);
+    await refused(['order.sent', '--table', 'nope'], /No table named nope/);
+    await refused(['order.sent', '--table', 'u_order', '--queue', 'My Queue'], /--queue holds up to 40 lowercase/);
+    await refused(['order.sent', '--table', 'u_order', '--queue', 'q'.repeat(41)], /--queue holds up to 40/);
+    await refused(['order.sent', '--table', 'u_order', '--description', 'x'.repeat(101)], /--description must be 1 to 100/);
 
-test('events register refuses a bad name, table or queue before any write, and fails when the saved row differs', async t => {
-  let change = { table: '' };
-  await fixture(t, { keep: row => ({ ...row, ...change }) });
-  const refused = async (args, reason) => {
-    const out = await mock.run(['events', 'register', ...args, '--yes', ...INTENT]);
-    assert.notEqual(out.exit, 0, args.join(' '));
-    assert.match(out.stdout, reason);
-    assert.equal(mock.writes().length, 0, args.join(' '));
-  };
-  await refused(['order.taken', '--table', 'u_order'], /order\.taken is already registered, for u_order \(sysevent_register 3{32}\)/);
-  await refused(['order sent', '--table', 'u_order'], /An event name holds/);
-  await refused(['x'.repeat(41), '--table', 'u_order'], /41 characters; an event name holds 40/);
-  await refused(['order.sent', '--table', 'u_order^active=true'], /--table must be one table name/);
-  await refused(['order.sent', '--table', 'nope'], /No table named nope/);
-  await refused(['order.sent', '--table', 'u_order', '--queue', 'My Queue'], /--queue holds up to 40 lowercase/);
-  await refused(['order.sent', '--table', 'u_order', '--queue', 'q'.repeat(41)], /--queue holds up to 40/);
-  await refused(['order.sent', '--table', 'u_order', '--description', 'x'.repeat(101)], /--description must be 1 to 100/);
-
-  const save = () => mock.run(['events', 'register', 'order.sent', '--table', 'u_order', '--yes', ...INTENT]);
-  const differs = await save();
-  assert.equal(differs.exit, 1);
-  assert.match(differs.stdout, /order\.sent was registered \(sysevent_register 4{32}\) but reads back different table/);
-  mock.table('sysevent_register').length = 1;
-  change = { sys_scope: id('9') };
-  const elsewhere = await save();
-  assert.equal(elsewhere.exit, 1);
-  assert.match(elsewhere.stdout, /but not in global: its scope reads back 9{32}/);
+    const save = () => mock.run(['events', 'register', 'order.sent', '--table', 'u_order', '--yes', ...INTENT]);
+    const differs = await save();
+    assert.equal(differs.exit, 1);
+    assert.match(differs.stdout, /order\.sent was registered \(sysevent_register 4{32}\) but reads back different table/);
+    mock.table('sysevent_register').length = 1;
+    change = { sys_scope: id('9') };
+    const elsewhere = await save();
+    assert.equal(elsewhere.exit, 1);
+    assert.match(elsewhere.stdout, /but not in global: its scope reads back 9{32}/);
+  }
 });
