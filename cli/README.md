@@ -1231,6 +1231,38 @@ the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
 
+## Portal taxonomies and topics
+
+```sh
+jsn taxonomy list
+jsn taxonomy show Employee
+jsn taxonomy topic "Technology services / Network / VPN"
+jsn taxonomy where KB0000011
+jsn taxonomy audit Employee
+jsn taxonomy add-topic Employee --parent "Technology services" --name Collaboration --expect-scope global --expect-update-set Taxonomy
+jsn taxonomy connect "Technology services / Collaboration" KB0000011 --yes
+```
+
+These are the content taxonomies Employee Center and Service Portal browse by,
+not Virtual Agent topics. `list` gives each taxonomy with the portals that show
+it, its managers and contributors; `show` draws its topic tree with the content
+connected to each topic and below it; `topic` gives one topic with its template,
+user criteria, subtopics and connected content; `where` gives the topics an
+article (any version), catalog item or quick link is connected to. `audit` finds
+active topics with nothing in or below them, inactive topics that still hold
+content, connections to outdated records (each content type's own condition)
+or to records that are gone, duplicates, and topics whose parent is missing.
+
+`create` and `update` change a taxonomy; `add-topic` and `update-topic` add,
+rename, move, reorder, activate and deactivate topics; `connect` and
+`disconnect` link content to a topic; `add-contributor` and
+`remove-contributor` change who may contribute.
+Each previews until `--yes`, and refuses before the first write what the
+instance's own rules would refuse: a slash in a topic name, a second topic of
+that name, a move into the topic's own subtree, an inactive topic, a record
+already connected. Taxonomies, topics and contributor rows are application
+files, so those writes need a capture context; connections are data.
+
 ## Deploy a built AIUX frontend
 
 Build the frontend with your own toolchain (Vite, esbuild, etc.) and deploy the
