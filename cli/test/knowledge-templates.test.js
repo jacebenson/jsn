@@ -6,6 +6,8 @@ import path from 'node:path';
 import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
 import { formatCreate, formatUpdate } from '../src/knowledge-lifecycle.js';
 import { formatKnowledgeTemplates } from '../src/knowledge-templates.js';
+import { formatTemplateWrite } from '../src/knowledge-template-definitions.js';
+import { isMutationCommand } from '../src/mutations.js';
 
 const id = c => c.repeat(32);
 const IT = id('1'), HR = id('2'), HOWTO = id('a'), KE = id('b'), FAQ = id('c'), NEW = id('d'), DRAFT = id('e'), LIVE = id('f'), PLAIN = id('9');
@@ -26,10 +28,33 @@ async function world(t) {
       // HR lists Known Error only; IT lists none, so it offers every active template.
       kb_template_m2m_knowledge_base: [{ sys_id: id('7'), kb_knowledge_base: HR, kb_article_template: KE }],
       kb_knowledge: [article(DRAFT, 'KB0010001', 'draft', 'kb_template_how_to'), article(LIVE, 'KB0010002', 'published', 'kb_template_how_to'), article(PLAIN, 'KB0010003', 'draft', 'kb_knowledge')],
+      sys_dictionary: [{ sys_id: id('3'), name: 'kb_knowledge', element: 'u_kb_owner', internal_type: 'string' }],
       kb_template_how_to: [{ ...article(DRAFT, 'KB0010001', 'draft', 'kb_template_how_to'), kb_introduction: '<p>Old</p>', kb_steps: '2' }],
     },
     route: req => {
       const table = req.pathname.split('/').pop();
+      const [, tableName, rowId] = req.pathname.match(/^\/api\/now\/table\/([^/]+)(?:\/([^/]+))?$/) || [];
+      // The platform's insert rules make a template's table and a field's column; the mock does the same.
+      if (req.method === 'GET' && tableName === 'sys_db_object' && /^name=u_kb_template_/.test(req.urlObject.searchParams.get('sysparm_query'))) {
+        const name = req.urlObject.searchParams.get('sysparm_query').slice(5);
+        return json({ result: s.made?.includes(name) ? [{ name, 'super_class.name': 'kb_knowledge' }] : [] });
+      }
+      if (req.method === 'POST' && tableName === 'kb_article_template') {
+        const row = { ...template(templates.some(row => row.sys_id === id('6')) ? id('8') : id('6'), req.json().article_template, s.noTable ? '' : `u_kb_template_${req.json().article_template}`, req.json().active), description: req.json().description ?? '' };
+        templates.push(row);
+        if (!s.noTable) (s.made ??= []).push(row.child_table);
+        return json({ result: { sys_id: row.sys_id } }, { status: 201 });
+      }
+      if (req.method === 'PATCH' && tableName === 'kb_article_template') {
+        Object.assign(templates.find(row => row.sys_id === rowId), req.json());
+        return json({ result: {} });
+      }
+      if (req.method === 'POST' && tableName === 'kb_article_template_definition') {
+        const body = req.json(), owner = templates.find(row => row.sys_id === body.article_template);
+        const row = mock.add(tableName, { ...body, sys_id: id('5'), article_template: ref(owner.sys_id, owner.article_template), table_column: `u_kb_${body.column_label.toLowerCase()}` });
+        mock.add('sys_dictionary', { sys_id: id('4'), name: owner.child_table, element: row.table_column, internal_type: body.column_type, mandatory: body.mandatory });
+        return json({ result: { sys_id: row.sys_id } }, { status: 201 });
+      }
       // The mock knows no ^OR, so the template lookup by name or table is answered here.
       if (req.method === 'GET' && table === 'kb_article_template') {
         if (s.noPlugin) return failure(400, 'Invalid table kb_article_template');
@@ -150,4 +175,54 @@ test('knowledge create --template and update write the template\'s fields on its
   s.refuse = 'You do not have permission to contribute to this knowledge base.';
   assert.match((await run('update', 'KB0010001', '-f', 'kb_steps=1', '--yes')).stdout, /The instance refused the change: .*permission to contribute/);
   assert.equal(posts().length, writes + 3, 'only the two updates that passed checks and the one the instance refused were sent');
+});
+
+test('knowledge template-create, template-update and template-field write the rows the form saves, in a capture update set, and read back what the platform made', async t => {
+  const { s, mock, run } = await world(t);
+  const writes = () => mock.writes().filter(req => req.pathname.startsWith('/api/now/table/kb_article_template'));
+  const capture = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+  // Template rows are application files, so these need an intended update set; article writes do not.
+  assert.notEqual((await run('template-create', 'troubleshooting', '--yes')).exit, 0);
+  assert.equal(writes().length, 0);
+  const preview = await run('template-create', 'troubleshooting', '--description', 'Symptom, cause, fix', '--inactive', ...capture);
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.deepEqual([preview.data.dry_run, preview.data.table, preview.data.write], [true, 'u_kb_template_troubleshooting', { article_template: 'troubleshooting', description: 'Symptom, cause, fix', active: 'false' }]);
+  assert.match(formatTemplateWrite('create', preview.data), /^Preview: would create template troubleshooting, with table u_kb_template_troubleshooting extending kb_knowledge, inactive\. Nothing was changed\.\nThe platform makes the table or column itself\. Neither can be deleted/);
+  assert.equal(writes().length, 0);
+  const made = await run('template-create', 'troubleshooting', '--description', 'Symptom, cause, fix', '--inactive', ...capture, '--yes');
+  assert.deepEqual([made.exit, made.data.verified, made.data.table, writes().map(req => req.json())], [0, true, 'u_kb_template_troubleshooting', [preview.data.write]]);
+  for (const [args, why] of [[['Trouble Shooting'], /only lowercase letters/], [['troubleshooting'], /named troubleshooting exists/]]) {
+    const out = await run('template-create', ...args, ...capture, '--yes');
+    assert.notEqual(out.exit, 0, args.join(' '));
+    assert.match(out.stdout + out.stderr, why);
+  }
+  // A rule that made no table is never reported as done.
+  s.noTable = true;
+  const tableless = await run('template-create', 'broken', ...capture, '--yes');
+  assert.deepEqual([tableless.exit, tableless.data.mismatches], [1, ['table (none was made)']]);
+
+  const on = await run('template-update', 'troubleshooting', '--active', ...capture, '--yes');
+  assert.deepEqual([on.exit, on.data.verified, writes().at(-1).method, writes().at(-1).json()], [0, true, 'PATCH', { active: 'true' }]);
+  assert.match((await run('template-update', 'troubleshooting', '--active', ...capture, '--yes')).stdout, /already has those values/);
+
+  const sent = writes().length;
+  const field = await run('template-field', 'troubleshooting', 'Symptom', '--type', 'html', '--mandatory', '--order', '100', ...capture, '--yes');
+  assert.equal(field.exit, 0, field.stdout + field.stderr);
+  assert.deepEqual([field.data.action, field.data.column, field.data.verified, writes().at(-1).json()],
+    ['create', 'u_kb_symptom', true, { article_template: id('6'), column_label: 'Symptom', column_type: 'html', mandatory: 'true', active: 'true', order: '100' }]);
+  // The column is named as the platform names it: u_kb_, the label in lower case, each run of other characters one underscore.
+  assert.equal((await run('template-field', 'troubleshooting', 'Root  cause (why)', '--type', 'html', ...capture)).data.column, 'u_kb_root_cause_why');
+  const change = await run('template-field', 'troubleshooting', 'symptom', '--no-mandatory', '--order', '50', ...capture);
+  assert.deepEqual([change.data.action, change.data.write], ['update', { mandatory: 'false', order: '50' }]);
+  assert.match(formatTemplateWrite('field', change.data), /^Preview: would change field symptom \(u_kb_symptom\) of the troubleshooting template: mandatory "false", order "50"\. Nothing was changed\./);
+  const changed = await run('template-field', 'troubleshooting', 'symptom', '--no-mandatory', '--order', '50', ...capture, '--yes');
+  assert.deepEqual([changed.exit, changed.data.verified, writes().at(-1).method], [0, true, 'PATCH']);
+  for (const [args, why] of [[['Symptom', '--type', 'string'], /Symptom is html; a field's type cannot change/], [['Cause'], /has no field Cause, and a new field needs --type/],
+    [['Owner', '--type', 'string'], /kb_knowledge already has a column u_kb_owner/], [['Symptom', '--order', '50'], /already has those values/]]) {
+    const out = await run('template-field', 'troubleshooting', ...args, ...capture, '--yes');
+    assert.notEqual(out.exit, 0, args.join(' '));
+    assert.match(out.stdout + out.stderr, why, args.join(' '));
+  }
+  assert.equal(writes().length, sent + 2);
+  assert.deepEqual(['template-create', 'template-update', 'template-field'].map(verb => isMutationCommand({ _: ['knowledge', verb] })), [true, true, true]);
 });

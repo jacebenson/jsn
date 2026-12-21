@@ -3,6 +3,7 @@ import { formatCommandList, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
 import { AUDIT_LIMIT, auditKnowledge, formatKnowledgeAudit, formatKnowledgeBases, knowledgeAuditSummary, knowledgeBasesSummary, readKnowledgeBases } from '../knowledge-admin.js';
 import { knowledgeCreateCommand, knowledgeLifecycleCommand, knowledgeUpdateCommand } from './knowledge-write.js';
+import { templateCreateCommand, templateFieldCommand, templateUpdateCommand } from './knowledge-template-write.js';
 import { formatKnowledgeTemplates, knowledgeTemplatesSummary, readKnowledgeTemplates } from '../knowledge-templates.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
@@ -181,6 +182,9 @@ export function knowledgeCmd(wrap) {
           Object.defineProperty(data, '_formatted', { value: formatKnowledgeTemplates(data), enumerable: false });
           emit(app, argv, data, knowledgeTemplatesSummary(data), data.templates.filter(t => t.active).slice(0, 1).map(t => ({ action: 'create', cmd: `jsn knowledge create --kb ${data.knowledge_base?.sys_id ?? '<kb>'} --template ${t.sys_id} --title <title>${t.fields.filter(f => f.active).map(f => ` -f ${f.column}=<value>`).join('')}`, description: `Preview an article from ${t.name}` })));
         }) })
+      .command(templateCreateCommand(wrap))
+      .command(templateUpdateCommand(wrap))
+      .command(templateFieldCommand(wrap))
       .command(knowledgeCreateCommand(wrap))
       .command(knowledgeUpdateCommand(wrap))
       .command(knowledgeLifecycleCommand('checkout', wrap))
