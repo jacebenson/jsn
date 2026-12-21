@@ -70,7 +70,7 @@ test('records delete on a direct user role names userroles remove; an inherited 
   assert.deepEqual(inherited.deletes, []);
 });
 
-test('records delete keeps the plain refusal on a table no command owns (no read), a blank reference, and a row it cannot read', async () => {
+test('records delete keeps the plain refusal on a table no command owns (no read), a blank reference, and a row it cannot read, and --force on a group membership still deletes that row', async () => {
   const other = fixture([{ sys_id: ROW }]);
   const error = await refusal(other, { table: 'incident' });
   assert.equal(error.hint, 'This is a destructive action. Ask your user to approve this exact command, then re-run:\n  jsn records delete --yes');
@@ -86,10 +86,8 @@ test('records delete keeps the plain refusal on a table no command owns (no read
   const plain = await refusal(denied, { table: 'sys_user_grmember' });
   assert.match(plain.hint, /^This is a destructive action\./);
   assert.deepEqual(denied.deletes, []);
-});
-
-test('records delete --force on a group membership still deletes that row', async () => {
-  const f = fixture([{ sys_id: ROW, group: ref(GROUP), user: ref(USER) }]);
-  await f.run({ table: 'sys_user_grmember', force: true });
-  assert.deepEqual(f.deletes, [{ table: 'sys_user_grmember', id: ROW }]);
+  // --force on a group membership still deletes that row.
+  const forced = fixture([{ sys_id: ROW, group: ref(GROUP), user: ref(USER) }]);
+  await forced.run({ table: 'sys_user_grmember', force: true });
+  assert.deepEqual(forced.deletes, [{ table: 'sys_user_grmember', id: ROW }]);
 });
