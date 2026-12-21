@@ -509,6 +509,7 @@ export function buildCLI() {
     .command(deferredFamily('acls', wrap))
     .command(deferredFamily('b4rules', wrap))
     .command(deferredFamily('roles', wrap))
+    .command(deferredFamily('oauthclients', wrap))
     .command(deferredFamily('privileges', wrap))
     .command(deferredFamily('usercriteria', wrap))
     .command(deferredFamily('aliases', wrap))

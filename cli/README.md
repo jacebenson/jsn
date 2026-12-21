@@ -887,6 +887,28 @@ start with the scope, as here; the table can be in any scope. It raises nothing:
 with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
 changes and deletes registrations.
 
+## OAuth clients and application registries
+
+```sh
+jsn oauthclients list --type client --active
+jsn oauthclients show "Acme sync"
+jsn oauthclients audit --max-refresh-days 30
+jsn oauthclients create --name "Acme sync" --user acme.integration --auth-scopes acme_api --secret-file ./acme.secret --expect-scope global --expect-update-set "My set" --yes
+jsn oauthclients update "Acme sync" --refresh-lifespan 2592000 --no-active --expect-scope global --expect-update-set "My set" --yes
+```
+
+For moving an integration off Basic Auth to an inbound OAuth client. `list` and
+`show` read `oauth_entity` with its client ID, grant, token lifespans, scope
+restriction, auth scopes and user; `show` adds its OAuth profiles, what uses it
+(inbound auth profiles, OAuth credentials, REST messages) and a count of its
+unexpired tokens. `audit` flags active clients whose refresh tokens never expire
+or outlast `--max-refresh-days`, clients with no scope restriction, and inactive
+registries still in use. `create` makes a client credentials or authorization
+code client the way the Application Registry form does; jsn makes the secret,
+writes it only to the new `--secret-file` (mode 0600) and never prints it. Client
+secrets and tokens are never read. `update` refuses the registry jsn itself signs
+in with.
+
 ## HTTP connections and their credentials
 
 ```sh
