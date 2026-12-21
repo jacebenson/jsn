@@ -593,12 +593,32 @@ const deferredFamilies = {
     },
     module: "./commands/_simple.js", exportName: "aliasesCmd",
   },
+  "apikeys": {
+    definition: {
+      command: "apikeys [subcommand]",
+      describe: "Inbound REST API keys and HMAC credentials: list, create and revoke keys, and create HMAC configurations and shared secrets; tokens and secrets are never read",
+      summary: "REST API keys and HMAC",
+    },
+    // Keys and shared secrets are data; an HMAC configuration is an application file, so only it needs the capture guard.
+    capabilities: { queryTable: "api_key", mutationContext: "table", table: "hmac_config", mutationSubcommands: ["create", "revoke", "hmac config", "hmac secret"], mutationContextExemptSubcommands: ["create", "revoke", "hmac secret"] },
+    module: "./commands/apikeys.js", exportName: "apikeysCmd",
+  },
+  "apipolicies": {
+    definition: {
+      command: "apipolicies [subcommand]",
+      describe: "REST API access policies: which inbound auth profiles each REST API accepts; audit the APIs that still accept Basic Auth, and create and update policies",
+      summary: "REST API access policies",
+    },
+    capabilities: { queryTable: "sys_api_access_policy", mutationContext: "table", table: "sys_api_access_policy", mutationSubcommands: ["create", "update"] },
+    module: "./commands/apipolicies.js", exportName: "apipoliciesCmd",
+  },
   "connections": {
     definition: {
       command: "connections [subcommand]",
-      describe: "Inspect HTTP connections and the credentials they use; secrets are never read (read-only)",
+      describe: "HTTP connections and the credentials they use; find outbound calls on Basic Auth, make an OAuth 2.0 credential and repoint them; secrets are never read",
     },
-    capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
+    // A registry and a REST message are application files, so these writes go through the capture guard.
+    capabilities: { queryTable: "http_connection", mutationContext: "table", table: "oauth_entity", mutationSubcommands: ["oauth-credential", "repoint"] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
   "basicauth": {

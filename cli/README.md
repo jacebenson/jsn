@@ -1059,14 +1059,30 @@ in with.
 jsn connections list --limit 50
 jsn connections show "<connection name>" --format styled
 jsn connections show <sys_id> --get data.credential.table
+jsn connections plan
+jsn connections oauth-credential --name "Acme API" --client-id abc123 \
+  --client-secret-file ./acme.secret --token-url https://auth.acme.example/oauth/token \
+  --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn connections repoint --rest-message "Acme orders" --oauth "Acme API default_profile" \
+  --expect-scope global --expect-update-set "Auth hardening"
 ```
+
+`plan` lists the HTTP connections on a Basic Auth credential and the REST
+messages and functions set to Basic Auth, with the command that moves each.
+`oauth-credential` makes what an outbound OAuth 2.0 client credentials call
+needs: an OAuth provider registry with the remote system's client ID, secret and
+token URL, its default profile, and an OAuth 2.0 credential. jsn reads the
+secret from the file and never prints it, and the insert's reply does not carry
+it back. `repoint` points a connection at an OAuth 2.0 credential, or a REST
+message or function at an OAuth profile, and previews first. The old Basic
+credential or profile stays, and the preview prints the command that switches
+back (`--basic`).
 
 `list` reads `http_connection` with its connection alias, URL or host, active
 flag, and its credential's name, type and table. `show` gives one connection
 and, for an OAuth 2.0 credential, adds its OAuth profile, grant type and
 Application Registry entry. Every read names its fields, so passwords, keys, client secrets
-and tokens are never requested; `oauth_entity` and `oauth_credential` are never
-read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
+and tokens are never requested; `oauth_credential` is never read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
 
 ## Moving off Basic Auth
@@ -1145,6 +1161,40 @@ converted to the caller's session zone instead, so these commands never use it.
 saved entry back and compare it; `update` takes the entry's sys_id and rewrites `--start` and
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
+
+## REST API keys, HMAC and access policies
+
+```sh
+jsn apikeys list --user svc.acme
+jsn apikeys create --name "Acme sync" --user svc.acme --expires +90d --yes
+jsn apikeys revoke "Acme sync" --yes
+jsn apikeys hmac list
+jsn apikeys hmac secret --name acme --user svc.acme --secret-file ./acme.hmac --yes
+jsn apipolicies profiles
+jsn apipolicies audit --namespace now
+jsn apipolicies create --name "Locations by OAuth" --api "Table API" --method GET \
+  --tables cmn_location --profiles "OAuth token" --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn apipolicies update "Locations by OAuth" --no-active --expect-scope global --expect-update-set "Auth hardening" --yes
+```
+
+API keys and HMAC are the shared-secret replacements for Basic Auth. jsn never
+reads a key's token or a shared secret. The platform makes an API key's token
+on insert, and `create` prints the link to the key's form, where it can be
+copied. For an HMAC shared secret, jsn makes the secret and writes it only to
+the new 0600 file named by `--secret-file`.
+
+A REST API access policy names the inbound auth profiles a REST API accepts.
+An API no active policy covers accepts any authentication the instance allows,
+Basic Auth included. `apipolicies audit` lists those APIs from the REST API
+catalogue, and the policies that still map a Basic Auth profile. `create`
+checks the API, version, method and resource against the catalogue before it
+writes, and refuses a second active policy for the same configuration. The
+Table API drops a policy's API, version and resource, so `create` writes the
+policy through the XML import, as `records create --write-mode metadata` does,
+and recaptures it into the update set. That needs a UI session from a Basic
+profile with a password or an OAuth profile. Policies
+and HMAC configurations are application files, so their writes need
+`--expect-scope` and `--expect-update-set`; keys and shared secrets are data.
 
 ## Table cleanup rules
 

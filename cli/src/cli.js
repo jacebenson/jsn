@@ -515,6 +515,8 @@ export function buildCLI() {
     .command(deferredFamily('oidc', wrap))
     .command(deferredFamily('jwt', wrap))
     .command(deferredFamily('usercriteria', wrap))
+    .command(deferredFamily('apikeys', wrap))
+    .command(deferredFamily('apipolicies', wrap))
     .command(deferredFamily('aliases', wrap))
     .command(deferredFamily('connections', wrap))
     .command(deferredFamily('basicauth', wrap))
