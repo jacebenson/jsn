@@ -426,7 +426,7 @@ const deferredFamilies = {
   "platform": {
     definition: {
       command: "platform",
-      describe: "Inspect read-only platform health, node statistics and the instance's current time",
+      describe: "Inspect read-only platform health, node statistics, the instance's current time and how it reads dates",
     },
     capabilities: {
       mutationSubcommands: [],
@@ -586,6 +586,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "basicauth": {
+    definition: {
+      command: "basicauth [subcommand]",
+      describe: "Move off Basic Auth: the restriction's status, recorded accounts, what still uses it, per-account decisions and settings",
+    },
+    // decide writes data rows; set writes sys_properties, which the current update set captures.
+    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: ["decide", "set"], mutationContextExemptSubcommands: ["decide"] },
+    module: "./commands/basicauth.js", exportName: "basicauthCmd",
+  },
   "nowassist": {
     definition: {
       command: "nowassist [subcommand]",
@@ -603,6 +612,15 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
+  "vatopics": {
+    definition: {
+      command: "vatopics [subcommand]",
+      aliases: ["vat"],
+      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: [] },
+    module: "./commands/vatopics.js", exportName: "vatopicsCmd",
   },
   "taxonomy": {
     definition: {

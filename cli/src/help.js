@@ -109,6 +109,7 @@ const ACCESS_COMMANDS = [
   { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
   { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
+  { name: 'basicauth', desc: 'Basic Auth restriction: status, recorded accounts, audit, decisions and settings' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
   { name: 'groupmembers', alias: 'gm', desc: 'Group memberships' },
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
@@ -152,6 +153,9 @@ const UX_COMMANDS = [
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
+  { divider: '── Virtual Agent ──' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit (read-only)' },
+
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
   { name: 'appmodules', alias: 'am', desc: 'Application modules' },
@@ -187,7 +191,7 @@ const CONFIG_COMMANDS = [
   { name: 'scopes', desc: 'Application scopes' },
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
-  { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
+  { name: 'platform', desc: "Platform health, node statistics, the instance's current time and how it reads dates (read-only)" },
   { name: 'aiagents', alias: 'aia', desc: 'AI agents, tools, workflows, triggers: read, audit, create, update' },
   { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
