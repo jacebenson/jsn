@@ -108,11 +108,15 @@ for (const failure of ['transport', 'form', 'login', 'guest', 'identity', 'timeo
     if (failure.includes('timeout')) assert.ok(h.requests.some(r => r.signal.aborted));
   });
 }
-test('noninteractive MFA is actionable, stable and never dispatches', async t => {
+test('noninteractive MFA is actionable, stable and never dispatches, and an ordinary transport failure is not classified as MFA', async t => {
   const h = harness(t, { canInteract: false });
   await assert.rejects(h.client.create('incident', {}), e => e.code === 'mfa_required' && /--json\/--get/.test(e.hint));
   assert.equal(h.prompts(), 0);
   assert.ok(!h.requests.some(r => new URL(r.url).pathname === '/api/now/table/incident'));
+  const failure = new TypeError('offline fixture');
+  const client = new SDKClient('https://fixture.invalid', { getCredentials: async () => credentials });
+  t.mock.method(globalThis, 'fetch', async () => { throw failure; });
+  await assert.rejects(client.list('incident'), e => e === failure);
 });
 test('rejected codes stop at three attempts without dispatching a mutation', async t => {
   const h = harness(t, { invalid: true });
@@ -229,9 +233,3 @@ for (const [label, status, body, expected] of [
     assert.equal(prompted, 0);
   });
 }
-test('ordinary transport failure is not classified as MFA', async t => {
-  const failure = new TypeError('offline fixture');
-  const client = new SDKClient('https://fixture.invalid', { getCredentials: async () => credentials });
-  t.mock.method(globalThis, 'fetch', async () => { throw failure; });
-  await assert.rejects(client.list('incident'), e => e === failure);
-});

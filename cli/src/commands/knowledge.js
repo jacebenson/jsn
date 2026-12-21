@@ -2,7 +2,9 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCommandList, quoteShellArg } from '../helpers.js';
 import { AppError, CodeAPI, errAPI, errUsage } from '../errors.js';
 import { AUDIT_LIMIT, auditKnowledge, formatKnowledgeAudit, formatKnowledgeBases, knowledgeAuditSummary, knowledgeBasesSummary, readKnowledgeBases } from '../knowledge-admin.js';
-import { knowledgeCreateCommand, knowledgeLifecycleCommand } from './knowledge-write.js';
+import { knowledgeCreateCommand, knowledgeLifecycleCommand, knowledgeUpdateCommand } from './knowledge-write.js';
+import { templateCreateCommand, templateFieldCommand, templateUpdateCommand } from './knowledge-template-write.js';
+import { formatKnowledgeTemplates, knowledgeTemplatesSummary, readKnowledgeTemplates } from '../knowledge-templates.js';
 
 const API = '/api/sn_km_api/knowledge/articles';
 const KM_API_APP_ID = '19d067c3b7160010dc250bedce11a9f0';
@@ -170,7 +172,21 @@ export function knowledgeCmd(wrap) {
           Object.defineProperty(data, '_formatted', { value: formatKnowledgeAudit(data), enumerable: false });
           emit(app, argv, data, knowledgeAuditSummary(data), [{ action: 'bases', cmd: 'jsn knowledge bases', description: 'Show knowledge bases and their criteria' }]);
         }) })
+      .command({ command: 'templates [template]', describe: 'List article templates: their table, the fields each adds, and the bases that offer it',
+        builder: p => p.strict().positional('template', { type: 'string', describe: 'Template name, table or sys_id; all when omitted' })
+          .option('kb', { type: 'string', describe: 'Only the templates the article form offers in this base (title or sys_id)' })
+          .epilogue('Templates come with Knowledge Management Advanced (com.snc.knowledge_advanced). A base that lists templates offers only those; a base that lists none offers every active template, as the form\'s template picker does.\nExample: jsn knowledge templates --kb IT\nExample: jsn knowledge templates "How To"'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const data = await readKnowledgeTemplates(app.sdk, { template: argv.template, kb: argv.kb });
+          Object.defineProperty(data, '_formatted', { value: formatKnowledgeTemplates(data), enumerable: false });
+          emit(app, argv, data, knowledgeTemplatesSummary(data), data.templates.filter(t => t.active).slice(0, 1).map(t => ({ action: 'create', cmd: `jsn knowledge create --kb ${data.knowledge_base?.sys_id ?? '<kb>'} --template ${t.sys_id} --title <title>${t.fields.filter(f => f.active).map(f => ` -f ${f.column}=<value>`).join('')}`, description: `Preview an article from ${t.name}` })));
+        }) })
+      .command(templateCreateCommand(wrap))
+      .command(templateUpdateCommand(wrap))
+      .command(templateFieldCommand(wrap))
       .command(knowledgeCreateCommand(wrap))
+      .command(knowledgeUpdateCommand(wrap))
       .command(knowledgeLifecycleCommand('checkout', wrap))
       .command(knowledgeLifecycleCommand('publish', wrap))
       .command(knowledgeLifecycleCommand('retire', wrap))
