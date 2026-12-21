@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { searchGraphQL, matchingRows } from '../src/codesearch-graphql.js';
-import { CODESEARCH_CATALOG } from '../src/codesearch-catalog.js';
+import { CODESEARCH_CATALOG, CODESEARCH_UX_PAGES } from '../src/codesearch-catalog.js';
 import { codesearchCmd, renderCodeSearch } from '../src/commands/codesearch.js';
 import { credKey } from '../src/auth/credential-store.js';
 import { isMutationCommand } from '../src/mutations.js';
@@ -38,7 +38,8 @@ const groups = (rows) => (query) => ({ result: { data: { GlideRecord_Query: Obje
   .map(([, table, offset]) => [table, { _results: rows(table, Number(offset)) }])) } } });
 const hit = (table, n) => ({ sys_id: { value: id(n) }, ...Object.fromEntries(CODESEARCH_CATALOG[table].map((field) => [field, { value: 'needle' }])) });
 const queriesOf = (calls) => calls.filter((call) => call.options).map((call) => JSON.parse(call.options.body).query);
-const CATALOG = Object.keys(CODESEARCH_CATALOG);
+// The whole-catalog default: UI Builder page tables wait for --include-ux.
+const CATALOG = Object.keys(CODESEARCH_CATALOG).filter((table) => !CODESEARCH_UX_PAGES.includes(table));
 
 test('public command registration preserves options and read-only classification', async () => {
   for (const args of [['codesearch', '--help'], ['codesearch', 'search', '--help']]) {
@@ -46,6 +47,7 @@ test('public command registration preserves options and read-only classification
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /search/);
     if (args.length > 2) for (const option of ['table', 'scope', 'limit', 'search-group', 'all-scopes', 'max-pages', 'max-requests']) assert.ok(result.stdout.includes(`--${option}`));
+    if (args.length > 2) assert.match(result.stdout, /--include-ux +Also search UI Builder page JSON/);
   }
   // The short root page lists it among the common commands, with a summary that fits the 80-column page.
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-codesearch-help-'));
@@ -63,6 +65,26 @@ test('literal matches count occurrences, not surrounding context or just lines',
   assert.equal(matchingRows(row(1), 't', ['script'], '.*').length, 0);
   assert.equal(matchingRows({ sys_id: { value: id(1) }, label: { value: 'Open needle' } }, 't', ['label'], 'needle')[0].name, 'Open needle');
   assert.throws(() => matchingRows(row(1), 't', ['script'], ''));
+  // A minified line shows the text around the match; a JSON field names each matching key or value by its path.
+  const long = matchingRows({ sys_id: { value: id(1) }, script: { value: `${'a'.repeat(1000)}needle${'b'.repeat(1000)}` } }, 't', ['script'], 'needle')[0].context;
+  assert.ok(long.length < 250 && long.includes('needle'), long);
+  const composition = JSON.stringify([{ elementId: 'list_1', definition: { id: 'x' } }, { elementId: 'Needle_card', 'needle-style': { color: 'red' }, data: { items: [{ label: 'open', definition: 'a\nc.needle()' }] } }], null, 4);
+  const [json] = matchingRows({ sys_id: { value: id(1) }, name: { value: 'Page' }, composition: { value: composition } }, 'sys_ux_macroponent', ['composition'], 'needle');
+  assert.deepEqual(json.paths, [{ path: 'composition[1].elementId', context: 'Needle_card' }, { path: 'composition[1]["needle-style"]', context: '{"color":"red"}' }, { path: 'composition[1].data.items[0].definition', context: 'c.needle()' }]);
+  assert.equal(json.context, 'composition[1].elementId: Needle_card');
+  // A key that holds the term shows the first line of its value, and a field keeps at most 50 paths with their total.
+  const many = matchingRows({ sys_id: { value: id(1) }, data: { value: JSON.stringify({ needleScript: 'function y() {\n  c();\n}', list: Array.from({ length: 60 }, () => 'needle') }) } }, 't', ['data'], 'needle')[0];
+  assert.deepEqual([many.paths[0], many.paths.length, many.pathCount], [{ path: 'data.needleScript', context: 'function y() {' }, 50, 61]);
+  assert.match(renderCodeSearch({ recordCount: 1, fieldCount: 1, matchCount: 61, status: 'complete', records: [many], coverage: [], configuration: { status: 'complete' }, hint: '' }), /\n {4}and 51 more path\(s\) \(up to 50 in --json\)\n/);
+  assert.equal(json.matches, 3);
+  const page = renderCodeSearch({ recordCount: 1, fieldCount: 1, matchCount: 3, status: 'complete', records: [json], coverage: [], configuration: { status: 'complete' }, hint: '' });
+  assert.match(page, /\n {4}composition\[1\]\.data\.items\[0\]\.definition: c\.needle\(\)\n/);
+  // Unparseable JSON, and a term that matches only across JSON punctuation, keep the line view.
+  for (const text of ['{"elementId": "needle"', '{"a":"needle","b":1}']) {
+    const [plain] = matchingRows({ sys_id: { value: id(1) }, data: { value: text } }, 't', ['data'], text.endsWith('}') ? 'needle","b' : 'needle');
+    assert.equal(plain.paths, undefined);
+    assert.equal(plain.context, text);
+  }
 });
 
 test('short pages advance by requested window, not returned count; gaps in IDs are legal', async () => {
@@ -81,16 +103,31 @@ test('short pages advance by requested window, not returned count; gaps in IDs a
     assert.match(query, /nameLIKEneedle\^ORscriptLIKEneedle\^ORdescriptionLIKEneedle\^ORDERBYsys_id/);
     assert.doesNotMatch(query, /mutation/);
   }
+  // Bundles come back whole, so their table reads ten matching records a page.
+  const bundles = fixture((query, offset) => response(offset < 20 ? [row(offset + 1, { name: { value: 'bundle' } })] : [], 'sys_ux_lib_source_script'));
+  assert.equal((await search(bundles.app, { table: 'sys_ux_lib_source_script' })).recordCount, 2);
+  assert.deepEqual(queriesOf(bundles.calls).map((query) => query.match(/limit: (\d+), offset: (\d+)/).slice(1).join(' ')), ['10 0', '10 10', '10 20']);
 });
 
 test('whole-catalog budgets disclose every unsearched source', async () => {
   const { app, calls } = fixture(groups(() => []));
   const data = await search(app, { table: undefined, maxRequests: 2 });
-  assert.equal(data.coverage.length, Object.keys(CODESEARCH_CATALOG).length);
+  assert.equal(data.coverage.length, CATALOG.length);
   assert.equal(data.coverage.filter((source) => source.status === 'complete').length, 10);
   assert.ok(data.coverage.slice(10).every((source) => source.reason === 'request budget'));
   assert.equal(data.status, 'partial');
   assert.equal(calls.length, 2);
+  // UI Builder page tables are left out by default and the output says so; --include-ux or --table reads them.
+  assert.deepEqual(data.skipped, ['sys_ux_component_preset', 'sys_ux_controller_preset', 'sys_ux_macroponent', 'sys_ux_screen']);
+  assert.ok(queriesOf(calls).every((query) => !tablesIn(query).some((table) => CODESEARCH_UX_PAGES.includes(table))));
+  assert.match(renderCodeSearch(data), /\nUI Builder pages not searched \(sys_ux_component_preset, sys_ux_controller_preset, sys_ux_macroponent, sys_ux_screen\); add --include-ux to search them\n/);
+  const all = fixture(groups(() => []));
+  const included = await search(all.app, { table: undefined, includeUx: true });
+  assert.deepEqual([included.coverage.length, included.skipped, included.status], [Object.keys(CODESEARCH_CATALOG).length, undefined, 'complete']);
+  assert.doesNotMatch(renderCodeSearch(included), /not searched/);
+  const named = fixture({});
+  assert.equal((await search(named.app, { table: 'sys_ux_macroponent' })).skipped, undefined);
+  assert.match(queriesOf(named.calls)[0], /^query \{ GlideRecord_Query \{ sys_ux_macroponent\(/);
 });
 
 test('the catalog is searched ten tables a request with at most four requests in flight', async () => {
@@ -342,7 +379,8 @@ test('invalid terms, identifiers and budgets fail before any transport call; quo
 test('historical catalog is explicit, broad and does not include Flow internals', () => {
   assert.ok(Object.keys(CODESEARCH_CATALOG).length >= 45);
   for (const table of ['sp_widget', 'sys_variable_value', 'sys_dictionary', 'wf_activity_definition', 'sys_script_include', 'sys_ui_page']) assert.ok(CODESEARCH_CATALOG[table]);
-  for (const table of ['sys_ux_client_script', 'sys_ux_client_script_include', 'sys_ux_data_broker_transform', 'sys_graphql_resolver', 'sys_script_vtable']) assert.ok(CODESEARCH_CATALOG[table]?.includes('script'), table);
+  for (const table of ['sys_ux_client_script', 'sys_ux_client_script_include', 'sys_ux_data_broker_transform', 'sys_ux_data_broker_scriptlet', 'sys_ux_data_broker_graphql', 'sys_ux_lib_source_script', 'sys_ux_screen_condition', 'sys_ux_screen_type_condition_script', 'sys_ux_sitemap_definition', 'sys_graphql_resolver', 'sys_script_vtable']) assert.ok(CODESEARCH_CATALOG[table]?.includes('script'), table);
+  for (const [table, field] of [['sys_ux_macroponent', 'composition'], ['sys_ux_macroponent', 'internal_event_mappings'], ['sys_ux_screen', 'macroponent_config'], ['sys_ux_component_preset', 'event_handlers'], ['sys_ux_controller_preset', 'connected_controller_event_handlers'], ['sys_ux_interoperable_route', 'interoperable_scripted_condition'], ['sys_ux_composite_datasource', 'encoded_query_script'], ['sys_ux_widget', 'component'], ['sys_ux_widget_action', 'action_handler'], ['sys_ux_diagnostic_rule', 'test_script']]) assert.ok(CODESEARCH_CATALOG[table]?.includes(field), `${table}.${field}`);
   for (const field of ['client_script', 'server_script', 'script_condition']) assert.ok(CODESEARCH_CATALOG.sys_declarative_action_assignment?.includes(field), field);
   assert.equal(CODESEARCH_CATALOG.sys_hub_flow, undefined);
   assert.ok(CODESEARCH_CATALOG.content_block_programmatic.includes('programmatic_content'));

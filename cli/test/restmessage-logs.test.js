@@ -68,13 +68,6 @@ test('reads the message, its methods and the matching log rows with bounded GET 
   assert.equal(data.redacted, true);
 });
 
-test('a sys_id finds the message, and a status class becomes a range', async () => {
-  const sdk = fixtureSdk(world());
-  await readRestMessageLogs(sdk, MESSAGE, { status: '5xx' });
-  assert.equal(sdk.calls[0].params.sysparm_query, `sys_id=${MESSAGE}`);
-  assert.match(sdk.calls.at(-1).params.sysparm_query, /\^response_status>=500\^response_status<600\^ORDERBYDESC/);
-});
-
 test('endpoints whose host is a variable, or that are not http, are reported and left out of the query', async () => {
   const sdk = fixtureSdk(world({
     sys_rest_message: [message({ rest_endpoint: v('https://${host}/api') })],
@@ -102,12 +95,6 @@ test('the message endpoint counts only while a method has none, and a base URL k
     [{ hosts: ['https://api.example.com/'], directories: ['/v1/'] }, 'urlSTARTSWITHhttps://api.example.com/^urlLIKE/v1/']);
   assert.deepEqual(await logQuery('https://api.example.com/v1/x', ['https://api.example.com']),
     [{ hosts: ['https://api.example.com/'], directories: [] }, 'urlSTARTSWITHhttps://api.example.com/']);
-});
-
-test('a message with no endpoint to match reads no log rows and says why', async () => {
-  const sdk = fixtureSdk(world({ sys_rest_message: [message({ rest_endpoint: v('https://${host}/api') })], sys_rest_message_fn: [] }));
-  await assert.rejects(readRestMessageLogs(sdk, 'Payroll API'), /No endpoint of REST message Payroll API has a fixed http or https host/);
-  assert.ok(!sdk.calls.some(c => c.table === 'sys_outbound_http_log'));
 });
 
 test('credential headers and query values are redacted in every format the log may hold, and on returned log rows', async () => {
@@ -156,7 +143,14 @@ test('endpointScope takes the host and the directory of the part before a variab
   assert.equal(endpointScope('  '), null);
 });
 
-test('rejected input reads nothing', async () => {
+test('a sys_id finds the message and a status class becomes a range; rejected input, or a message with no endpoint to match, reads no log rows', async () => {
+  const bySysId = fixtureSdk(world());
+  await readRestMessageLogs(bySysId, MESSAGE, { status: '5xx' });
+  assert.equal(bySysId.calls[0].params.sysparm_query, `sys_id=${MESSAGE}`);
+  assert.match(bySysId.calls.at(-1).params.sysparm_query, /\^response_status>=500\^response_status<600\^ORDERBYDESC/);
+  const noEndpoint = fixtureSdk(world({ sys_rest_message: [message({ rest_endpoint: v('https://${host}/api') })], sys_rest_message_fn: [] }));
+  await assert.rejects(readRestMessageLogs(noEndpoint, 'Payroll API'), /No endpoint of REST message Payroll API has a fixed http or https host/);
+  assert.ok(!noEndpoint.calls.some(c => c.table === 'sys_outbound_http_log'));
   for (const [id, opts] of [['', {}], [undefined, {}], ['Pay^ORname=x', {}], ['Payroll API', { limit: 0 }], ['Payroll API', { limit: 201 }], ['Payroll API', { offset: -1 }],
     ['Payroll API', { status: '99' }], ['Payroll API', { status: '6xx' }], ['Payroll API', { status: '404^ORurlLIKEx' }], ['Payroll API', { endpoint: '' }], ['Payroll API', { endpoint: 'a^ORb' }], ['Payroll API', { endpoint: 'a\nb' }]]) {
     const sdk = fixtureSdk(world());
