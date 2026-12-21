@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const fixed = 'when=before^action_query=true';
-test('fixed factory filters stay on every literal query, and NQ, OR and dynamic clauses fail before transport', async () => {
+test('fixed factory filters stay on every literal query, NQ, OR and dynamic clauses fail before transport, and the help says so', async () => {
   assert.equal(constrainQuery('', fixed), fixed);
   assert.equal(constrainQuery('collection=sys_user^active=true', fixed), `${fixed}^collection=sys_user^active=true`);
   assert.equal(constrainQuery('order<100^ORDERBYorder^EQ', fixed), `${fixed}^order<100^ORDERBYorder`);
@@ -32,8 +32,8 @@ test('fixed factory filters stay on every literal query, and NQ, OR and dynamic 
     }), error => error.code === 'usage_error' && /fixed filter/.test(error.hint));
   }
   assert.equal(constrainQuery('active=true^NQactive=false'), 'active=true^NQactive=false', 'unconstrained generic queries retain their existing semantics');
-});
-test('actual CLI help explains schema-backed field investigations, constrained query scope and ACL limits', async () => {
+
+  // The actual CLI help explains schema-backed field investigations, constrained query scope and ACL limits.
   const execute = promisify(execFile), cli = fileURLToPath(new URL('../bin/jsn.js', import.meta.url));
   const env = { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' };
   async function help(args) { return (await execute(process.execPath, [cli, ...args, '--help'], { env, timeout: 15000 })).stdout; }

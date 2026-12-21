@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMutationCommand } from '../src/mutations.js';
 import { operationOf } from '../src/capabilities.js';
+import { needsMutationContext } from '../src/mutation-context.js';
 import '../src/command-families.js';
 import '../src/commands/playbooks.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
@@ -87,6 +88,9 @@ test('the registry classes each authoring write as a mutation and its reads as r
   for (const _ of [['flows', 'triggers', 'list'], ['flows', 'triggers', 'show', trigger], ['flows', 'triggers'], ['flows', 'subflows'], ['playbooks', 'list'], ['playbooks', 'show', 'PB'], ['playbooks', 'activities']]) {
     assert.equal(isMutationCommand({ _ }), false, _.join(' '));
   }
+  // flows settings levels capture nothing, but who a flow runs as is the flow record, so --run-as is held like flows update.
+  const settings = ['flows', 'settings', 'F'];
+  assert.deepEqual([needsMutationContext({ _: settings, reporting: 'BASIC' }), needsMutationContext({ _: settings, 'run-as': 'system' }), needsMutationContext({ _: ['flows', 'update', 'F'] })], [false, true, true]);
 });
 
 test('a read-only profile refuses each authoring write before any request, and still runs the reads', async () => {
