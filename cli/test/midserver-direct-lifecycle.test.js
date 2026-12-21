@@ -75,19 +75,21 @@ test('Windows exact ownership is case-insensitive, but not a suffix or path-pref
   assert.throws(() => ownedDirectProcesses(m, [{ ...p, executable: 'C:\\MID\\agent\\bin\\other.exe' }]), /Unknown executable/);
 });
 
-for (const replacement of [
-  p => ({ ...p, identity: 'new-birth' }),
-  p => ({ ...p, executable: 'C:\\Other\\java.exe' }),
-  p => ({ ...p, executable: null }),
-  p => ({ ...p, pid: p.pid + 1 }),
-]) test('PID identity changes fail closed without a kill, metadata write or deletion', t => {
-  const m = installation(t), p = owned(m), before = contents(m);
-  const transport = fixture([p]);
-  transport.get = () => replacement(p);
-  assert.throws(() => removeDirectInstallation(m, undefined, { transport }), /identity|inaccessible/);
-  assert.equal(contents(m), before);
-  assert.deepEqual(transport.killed, []);
-  assert.equal(fs.readFileSync(path.join(m.installDir, 'keep'), 'utf8'), 'retained');
+test('PID identity changes fail closed without a kill, metadata write or deletion', t => {
+  for (const replacement of [
+    p => ({ ...p, identity: 'new-birth' }),
+    p => ({ ...p, executable: 'C:\\Other\\java.exe' }),
+    p => ({ ...p, executable: null }),
+    p => ({ ...p, pid: p.pid + 1 }),
+  ]) {
+    const m = installation(t), p = owned(m), before = contents(m);
+    const transport = fixture([p]);
+    transport.get = () => replacement(p);
+    assert.throws(() => removeDirectInstallation(m, undefined, { transport }), /identity|inaccessible/);
+    assert.equal(contents(m), before);
+    assert.deepEqual(transport.killed, []);
+    assert.equal(fs.readFileSync(path.join(m.installDir, 'keep'), 'utf8'), 'retained');
+  }
 });
 
 for (const kind of ['denied-census', 'denied-stop', 'still-running', 'unknown-path', 'missing-identity']) test(`${kind}: no deletion or metadata writes on rejection`, t => {
