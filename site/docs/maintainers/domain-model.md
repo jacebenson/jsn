@@ -1081,6 +1081,22 @@ records which in `_resolved_from`. These hooks never write to stdout:
 `buildDevCmd` passes the lines an `onShow` hook returns to the styled view.
 Ticket commands and profiles with essential relationships ignore them.
 
+## Certificates, OIDC providers and JWT providers
+
+`src/certificates.js`, `src/oidc.js` and `src/jwt.js` read `sys_certificate`,
+`oidc_provider_configuration` and `jwt_provider` with `jwt_keystore_aliases`,
+and never write. Days left are counted from the local clock against the raw UTC
+`expires`; the stored `expires_in_days` is refreshed by a job and goes stale.
+A certificate's uses are the reference fields that hold one, listed in
+`CERT_USES`, plus what names a protocol profile that holds one
+(`PROFILE_USES`: connections, REST messages and methods, SOAP messages and
+functions, OAuth registries); a use table that is denied or missing is
+unknown, never unused. OIDC registries are `oauth_oidc_entity` rows joined on
+`oidc_provider_configuration`; claim validations are `jwt_claim_validation`
+rows joined on `oidc_provider` or `jwt_provider`. Reads name their fields, so
+`client_secret`, `signing_key_password` and `key_store_password` are never
+fetched. A child row that names another parent is an error, not data.
+
 ## REST message call log
 
 `src/restmessage-logs.js` is the layer behind
