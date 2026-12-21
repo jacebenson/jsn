@@ -749,6 +749,35 @@ says so. Without `--yes` only the check runs, and the preview names the flow the
 base will run. The script runs as the profile's user. A number acts on the
 article's latest version.
 
+## Knowledge blocks
+
+```sh
+jsn knowledge blocks --kb IT
+jsn knowledge blocks KBB0010001
+jsn knowledge block-enable IT --yes
+jsn knowledge block-create --kb IT --title "Sydney office hours" --text-file hours.html --can-read "Sydney staff" --yes
+jsn knowledge publish KBB0010001 --yes
+jsn knowledge block-add KBB0010001 --article KB0010001 --yes
+jsn knowledge block-audit --kb IT
+```
+
+Blocks need the Knowledge Blocks plugin (`com.snc.knowledge_blocks`). A block is
+a `kb_knowledge_block` row, a class of `kb_knowledge`, so `publish`, `checkout`,
+`recall` and `retire` act on blocks too; `retire` asks what the block form's
+Retire asks, so a block an article holds retires only when
+`glide.knowman.allow_retire_block` is true. `blocks` lists each block with the
+current article versions that hold it, from `m2m_kb_to_block_history`.
+`block-create`, `block-update` (drafts) and `block-enable` are Table API writes
+read back afterwards. `block-add` and `block-remove` have no REST API: one
+background script asks what the article form's Add Blocks button asks, adds the
+snippet `KBBlock.insertBlockSnippet` makes to the end of a draft Standard
+article's Text (or takes it out), and saves, so the platform's own rules
+validate it and record it. `block-audit` counts published blocks in no article,
+retired or expired blocks still in current articles, and bases with blocks on
+and none made. Every write previews unless `--yes`.
+
+## Article templates
+
 Article templates come with Knowledge Management Advanced. `templates` lists
 each one's table (a child of `kb_knowledge`), the fields it adds and the bases
 that offer it: a base that lists templates offers only those, and one that lists
