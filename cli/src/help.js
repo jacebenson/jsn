@@ -195,6 +195,7 @@ const CONFIG_COMMANDS = [
   { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
   { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
+  { name: 'assistants', desc: 'Virtual Agent assistants: setup and promoted topics, search, messages, channels, audit' },
 ];
 
 const DEVELOPER_COMMANDS = [

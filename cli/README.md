@@ -1188,6 +1188,36 @@ that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
 
+## Virtual Agent assistants
+
+```sh
+jsn assistants list
+jsn assistants show "HR assistant"
+jsn assistants channels
+jsn assistants audit
+jsn assistants create --name "HR assistant" --condition u_liveagent_portal=hr --order 100 --expect-scope global --expect-update-set "VA setup"
+jsn assistants promote "HR assistant" "Order laptop" --order 10 --expect-scope global --expect-update-set "VA setup" --yes
+```
+
+An assistant is a Custom Greetings and Setup record (`sys_cs_context_profile`).
+`show` gives its setup topics, with the ones it takes from the Default chat
+experience marked, its promoted topics, search mapping and profile, messages,
+tools, preferred skills and linked assistants. `channels` lists each messaging
+channel's providers and identities, the commands turned off on it, and which
+assistant a conversation gets. `audit` finds no fallback assistant, setup and
+promoted topics that are inactive or of the wrong discovery, search mappings and
+sources that point at missing applications, tables or knowledge bases, topics no
+active assistant offers, and rows of deleted assistants.
+
+`create`, `update`, `set-topic`, `unset-topic`, `promote`, `demote`,
+`add-search`, `remove-search`, `add-tool`, `remove-tool`, `set-message`,
+`unset-message`, `command-off` and `command-on` preview without `--yes`, refuse
+what the platform's form and business rules refuse before writing anything, and
+read every change back. They are captured in update sets, so they need
+`--expect-scope` and `--expect-update-set`. Which channels and portals an
+assistant is displayed on, its branding and its persona belong to the Now Assist
+in Virtual Agent plugin and are not covered.
+
 ## Virtual Agent topics
 
 ```sh
@@ -1208,6 +1238,7 @@ description, unpublished changes, designs never published, and calls to missing
 or inactive blocks, subflows, actions and script includes. An ACL hides system
 topics' designs, so their flow is read from the published design. All three are
 read-only; creating, editing, publishing and testing topics are not covered.
+
 ## Now Assist skills
 
 ```sh
