@@ -108,17 +108,15 @@ for (const failure of ['transport', 'form', 'login', 'guest', 'identity', 'timeo
     if (failure.includes('timeout')) assert.ok(h.requests.some(r => r.signal.aborted));
   });
 }
-test('noninteractive MFA is actionable, stable and never dispatches', async t => {
+test('noninteractive MFA is actionable, stable and never dispatches, and rejected codes stop at three attempts without dispatching', async t => {
   const h = harness(t, { canInteract: false });
   await assert.rejects(h.client.create('incident', {}), e => e.code === 'mfa_required' && /--json\/--get/.test(e.hint));
   assert.equal(h.prompts(), 0);
   assert.ok(!h.requests.some(r => new URL(r.url).pathname === '/api/now/table/incident'));
-});
-test('rejected codes stop at three attempts without dispatching a mutation', async t => {
-  const h = harness(t, { invalid: true });
-  await assert.rejects(h.client.create('incident', {}), { code: 'mfa_code_rejected' });
-  assert.equal(h.prompts(), 3);
-  assert.ok(!h.requests.some(r => new URL(r.url).pathname === '/api/now/table/incident'));
+  const rejected = harness(t, { invalid: true });
+  await assert.rejects(rejected.client.create('incident', {}), { code: 'mfa_code_rejected' });
+  assert.equal(rejected.prompts(), 3);
+  assert.ok(!rejected.requests.some(r => new URL(r.url).pathname === '/api/now/table/incident'));
 });
 test('human typing does not consume the pending operation deadline', async t => {
   const h = harness(t, { timeout: 25, prompt: async () => { await new Promise(r => setTimeout(r, 70)); return '123456'; } });
