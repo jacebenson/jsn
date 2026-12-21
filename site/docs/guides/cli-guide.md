@@ -49,7 +49,7 @@ jsn cataloguipolicies show "When Is email active is True"
 ### Command families
 
 - **Work & ITSM** — `incidents`, `changes`, `tasks`, `requests`, `knowledge`, `cmdb`, `slas`
-- **Analytics** — `dashboards` (Platform Analytics), `reports`, `pawidgets` (`list`, `show`, `usage`, `audit`; legacy Core UI widgets)
+- **Analytics**: `dashboards` (Platform Analytics), `reports`, `pawidgets` (`list`, `show`, `usage`, `audit`; legacy Core UI widgets)
 - **Data** — `records` (`list`, `get`, `create`, `update`, `delete`, `aggregate`, `bulk`, `watch`), `attachments` (`list`, `download`, `download-all`, `upload`, `replace`, `delete`), `diff record`, `tables`, `columns`, `cleanup` (`list`, `show`, `preview`, `update`), `includes`, `import` (`list`, `show`, `load`, `transform`, `runs`, `maps`), `logs` (`list`, `show`, `follow`), `snippets` (`save`, `run`), `users`, `groups`
 - **Development** — `updatesets`, `rules`, `scriptactions`, `scheduledjobs`, `restmessage`, `scrapi`, `eval`, `graphql`, `atf`, `app`
 - **User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `datapolicies`, `catalogscripts`, `cataloguipolicies`, `uiactions`, `workspaces`
