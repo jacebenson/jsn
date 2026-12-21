@@ -665,9 +665,9 @@ const deferredFamilies = {
     definition: {
       command: "vatopics [subcommand]",
       aliases: ["vat"],
-      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow and an audit (read-only)",
+      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow, an audit, and Active, Discoverable and Visible updates",
     },
-    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: [] },
+    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: ["update"], mutationReadOnlyFlags: { update: ["dry-run"] } },
     module: "./commands/vatopics.js", exportName: "vatopicsCmd",
   },
   "taxonomy": {
@@ -1102,6 +1102,19 @@ const deferredFamilies = {
       operations: { share: "update", unshare: "delete" },
     },
     module: "./commands/visualizations.js", exportName: "visualizationsCmd",
+  },
+  "pa": {
+    definition: {
+      command: "pa [subcommand]",
+      aliases: ["performance-analytics"],
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit",
+      summary: "Performance Analytics indicators, jobs and scores",
+    },
+    capabilities: {
+      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds" })[argv._?.[1]] || "pa_indicators",
+      mutationSubcommands: [],
+    },
+    module: "./commands/pa.js", exportName: "paCmd",
   },
   "pawidgets": {
     definition: {

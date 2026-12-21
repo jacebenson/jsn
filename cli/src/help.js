@@ -157,7 +157,7 @@ const UX_COMMANDS = [
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Virtual Agent ──' },
-  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit (read-only)' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit, update' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
@@ -181,6 +181,7 @@ const DATA_COMMANDS = [
 
   { name: 'records', desc: 'Generic Table API (any table)' },
   { name: 'reports', desc: 'Reports: list, show, create and update' },
+  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, audit' },
   { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];

@@ -554,6 +554,7 @@ export function buildCLI() {
     .command(deferredFamily('announcements', wrap))
     .command(deferredFamily('dashboards', wrap))
     .command(deferredFamily('visualizations', wrap))
+    .command(deferredFamily('pa', wrap))
     .command(deferredFamily('pawidgets', wrap))
     // USER EXPERIENCE — Navigation
     .command(deferredFamily('appmenu', wrap))

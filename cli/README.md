@@ -1342,6 +1342,8 @@ in Virtual Agent plugin and are not covered.
 jsn vatopics list --model llm
 jsn vatopics show "Order a laptop" --scripts
 jsn vatopics audit --min-words 25
+jsn vatopics update "Order a laptop" --discoverable false --dry-run
+jsn vatopics update "Order a laptop" --discoverable false --expect-scope global --expect-update-set "VA tidy" --yes
 ```
 
 `list` gives each topic how it is discovered (LLM on its description, NLU on its
@@ -1354,8 +1356,16 @@ branch conditions, its variables and the topics that call it. `audit` reads
 every topic and flags active, discoverable LLM topics with a missing or short
 description, unpublished changes, designs never published, and calls to missing
 or inactive blocks, subflows, actions and script includes. An ACL hides system
-topics' designs, so their flow is read from the published design. All three are
-read-only; creating, editing, publishing and testing topics are not covered.
+topics' designs, so their flow is read from the published design.
+
+`update` turns a topic on or off and changes whether it is discoverable or
+visible, the compiled topic's flags that the Asset library's toggles set. It
+previews the old and new values and writes nothing until `--yes`, then writes only
+what differs, reads the topic back, and exits 1 when a value did not hold. The
+description, name and LLM settings are the design's, which only the `maint` role
+may write, so they stay with Assistant Designer; so do creating, copying and
+publishing a topic and editing its flow, which have no documented API.
+
 
 ## Now Assist skills
 
@@ -1700,6 +1710,30 @@ rollback context `jsn eval rollback <execution>` undoes it. It does
 not start the platform's Run Fix Script worker, so no progress worker or fix
 script log is written, and it ignores the record's Unloadable setting:
 customizations the script writes are captured in the intended update set.
+
+## Performance Analytics
+
+```sh
+jsn pa indicators list --type automated --scores
+jsn pa indicators show "Number of open incidents"
+jsn pa scores "Number of open incidents" --from 2026-12-01 --to 2026-12-21 --breakdown <breakdown>
+jsn pa jobs show "[PA Incident] Daily Data Collection"
+jsn pa jobs log "[PA Incident] Daily Data Collection"
+jsn pa audit --check unmapped-breakdowns
+```
+
+`jsn pa <noun> <verb>` covers indicators, indicator sources (`pa_cubes`),
+breakdowns and breakdown sources (`pa_dimensions`) with their mappings, data
+collection jobs (`sysauto_pa`) and their logs, targets and thresholds. `show`
+joins by raw sys_id: an indicator's source and conditions, its breakdowns and
+whether a mapping covers its facts table (a mapping on `task` covers
+`incident`), the jobs that collect it with their last run, and its latest
+scores. Scores come from the Scorecards API (`/api/now/pa/scorecards`), so
+formula indicators are calculated and the indicator's frequency applies, as on
+the platform's own widgets. `audit` lists automated indicators no active job
+collects, active jobs whose last run collected with errors, breakdowns with no
+mapping for an indicator's facts table, formulas that name missing indicators,
+and collected indicators with no recent score.
 
 ## Platform Analytics dashboards
 
