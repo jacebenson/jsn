@@ -48,3 +48,10 @@ export function withWidgetWhere(command, wrap) {
   });
   return command;
 }
+
+// Add ready-made subcommands to a profile command.
+export function withSubcommands(command, subcommands) {
+  const originalBuilder = command.builder;
+  command.builder = yargs => subcommands.reduce((y, sub) => y.command(sub), originalBuilder(yargs));
+  return command;
+}

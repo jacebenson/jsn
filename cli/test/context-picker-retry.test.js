@@ -108,7 +108,7 @@ test('scopes current recovers from one transient malformed application picker re
   assert.deepEqual(writes(f.calls), []);
 });
 
-test('updatesets current recovers from one transient malformed update-set picker response', async () => {
+test('updatesets current recovers from one transient malformed update-set picker response, and a permanently malformed one still refuses', async () => {
   const f = fixture({ setReplies: [() => updateSetReply(null), () => updateSetReply({ sysId: SET, name: 'Feature' })] });
   process.exitCode = undefined;
   try { await f.currentHandler(updateSetsCmd)({}, f.app); } finally { assert.equal(process.exitCode, undefined); process.exitCode = undefined; }
@@ -117,17 +117,16 @@ test('updatesets current recovers from one transient malformed update-set picker
   assert.equal(data.session.update_set_sys_id, SET);
   assert.equal(pickerGets(f.calls, 'updateset').length, 2);
   assert.deepEqual(writes(f.calls), []);
-});
 
-test('a permanently malformed picker response still refuses after a bounded number of reads, with no writes', async () => {
-  const f = fixture({ appReplies: [() => applicationReply(undefined)], canDrop: false });
+  // A permanently malformed picker response still refuses after a bounded number of reads, with no writes.
+  const stuck = fixture({ appReplies: [() => applicationReply(undefined)], canDrop: false });
   process.exitCode = undefined;
-  try { await f.currentHandler(scopesCmd)({}, f.app); } finally { assert.equal(process.exitCode, 1); process.exitCode = undefined; }
-  const { data } = f.output();
-  assert.equal(data.writes_ready, false);
-  assert.match(data.problems.join('\n'), /session picker could not be read/);
-  assert.equal(pickerGets(f.calls, 'application').length, 3);
-  assert.deepEqual(writes(f.calls), []);
+  try { await stuck.currentHandler(scopesCmd)({}, stuck.app); } finally { assert.equal(process.exitCode, 1); process.exitCode = undefined; }
+  const refused = stuck.output().data;
+  assert.equal(refused.writes_ready, false);
+  assert.match(refused.problems.join('\n'), /session picker could not be read/);
+  assert.equal(pickerGets(stuck.calls, 'application').length, 3);
+  assert.deepEqual(writes(stuck.calls), []);
 });
 
 test('abandons a shared cached session and re-reads when a picker stays malformed on the cached session', async () => {
