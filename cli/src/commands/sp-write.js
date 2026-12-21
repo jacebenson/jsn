@@ -35,9 +35,10 @@ const option = y => y.option('option', { type: 'string', array: true, describe: 
 export const widgetUpdateCommand = wrap => writeCommand(wrap, { command: 'update <widget>', verb: 'update', describe: 'Update a widget from files: template, CSS, scripts, link function, option schema, name and Angular providers',
   discoveryTasks: [{ phrases: ['update service portal widget from files', 'push widget changes'], args: ['<widget>', '--template', '<file>'], description: 'Update a Service Portal widget from files' }],
   options: y => WIDGET_PARTS.reduce((y, [flag, , , label]) => y.option(flag, { type: 'string', describe: `File holding the ${label}` }),
-    y.positional('widget', { type: 'string', describe: 'Widget id, name or sys_id' }).option('name', { type: 'string', describe: 'Widget name' }))
+    y.positional('widget', { type: 'string', describe: 'Widget id, name or sys_id' }).option('name', { type: 'string', describe: 'Widget name' })
+      .option('dir', { type: 'string', describe: 'Folder of part files as spwidgets pull writes them; each file there is a part' }))
     .option('provider', { type: 'string', array: true, describe: 'Angular provider (name or sys_id) to link; repeatable. Links already there stay' }),
-  epilogue: ['Each part is read from its file byte for byte; parts left out are not touched. Only fields that differ are written, then read back.',
+  epilogue: ['Each part is read from its file byte for byte; parts left out are not touched. --dir reads template.html, css.scss, client_script.js, server_script.js, link.js and option_schema.json, whichever are there. Only fields that differ are written, then read back.',
     'A base system widget is refused: change a clone instead.', 'Example: jsn spwidgets update acme-hello --template hello.html --server-script server.js --expect-scope x_acme --expect-update-set "Widgets" --yes'],
   plan: planWidgetUpdate });
 

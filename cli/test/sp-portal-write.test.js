@@ -60,7 +60,7 @@ test('spwidgets update, sppages update and set-options preview, write only what 
   assert.equal(done.data.verified, true, done.stdout);
   assert.deepEqual(writes(), [['PATCH', `sp_widget/${CARD}`, { template: '<p>new</p>' }], ['POST', 'table/m2m_sp_ng_pro_sp_widget', { sp_widget: CARD, sp_angular_provider: PROVIDER }]]);
   assert.equal((await run('spwidgets', 'update', 'acme-card', '--template', template, '--provider', 'acmeStore', '--yes')).data.unchanged, true, 'a rerun has nothing to write');
-  await refuse(['spwidgets', 'update', 'base-card', '--template', template, '--yes'], /base system widget.*Clone Widget action/s);
+  await refuse(['spwidgets', 'update', 'base-card', '--template', template, '--yes'], /base system widget.*jsn spwidgets clone base-card --id/s);
   await refuse(['spwidgets', 'update', 'acme-card', '--option-schema', schema, '--yes'], /must be a JSON array of option objects/);
   await refuse(['spwidgets', 'update', 'acme-card', '--template', path.join(dir, 'gone.html'), '--yes'], /could not be read/);
   await refuse(['spwidgets', 'update', 'acme-card', '--yes'], /Give at least one part/);
