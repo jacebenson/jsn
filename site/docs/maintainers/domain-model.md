@@ -1468,6 +1468,25 @@ lives in `src/skipped-update-provider.js`, exposed through the SDK. A **revert**
 the observed provider version lifecycle, never a generic resolution-field update.
 Dispatch is not success; log and artifact readback are required.
 
+## Core UI to Platform Analytics migration
+
+`src/pa-migration.js` reports the migration and never changes it. Its summary
+matches `global.MigrationStats.getSummary` with no dashboards named: a fully
+migrated dashboard is a `par_coreui_migration_bridge_dashboard` row with
+`is_last` true, `par_dashboard` set and no `compatibility_mode`; a partially
+migrated one has a `compatibility_mode`, and the per-kind partial counts are
+rows whose mode contains `widget`, `report`, `content_block` or `other`;
+components are the latest `par_coreui_migration_bridge_component` rows naming
+a component that is not `unknown`, grouped by `type`. Every count comes from
+the Stats API, read strictly: a count that is not a number, or a grouped answer
+that is not an array, is an error. Not migrated yet counts `pa_dashboards` and
+`pa_widgets` rows with an `RLQUERY` that no bridge row names them, and counts
+those a bridge row does name too: the two must add up to the table's total,
+since an `RLQUERY` the instance cannot apply is dropped and both would equal
+it. The properties are read with `glide.war`, which every instance has; when it
+does not come back the profile cannot read properties, and no property is
+reported absent.
+
 ## Flow execution
 
 `src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts. Dates and ages come from the raw UTC values, never the display values, which are in the user's zone; `run_time` is an Integer of milliseconds (its display value carries thousands separators), so `duration_seconds` keeps millisecond precision. `flows test`, `flows why` and `flows executions show` print the stored `run_time` and, beside it, `run_time_seconds`. `age_seconds` is the context's age from its start (`sys_created_on` when no start field is set) in every state. `flows executions` measures ages to the instance's clock, read from the `Date` header of the same Table API response (`responseClock` on `sdk.list`), so it costs no request and no script; `context.as_of` reports that time in UTC, and `context.clock` is `local` when the instance sent no `Date` header and this machine's clock stood in.

@@ -129,6 +129,7 @@ const UX_COMMANDS = [
   { divider: '── Core UI ──' },
   { name: 'uipages', desc: 'UI pages' },
   { name: 'uimacros', desc: 'UI macros' },
+  { name: 'pamigration', desc: 'Core UI to Platform Analytics migration status (read-only)' },
   { name: 'listcontrols', alias: 'lc', desc: 'List controls' },
   { name: 'coreuidashboards', desc: 'Legacy Core UI dashboards: tabs, permissions, migration, audit (read-only)' },
 

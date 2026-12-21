@@ -532,6 +532,7 @@ export function buildCLI() {
     // USER EXPERIENCE — Core UI
     .command(deferredFamily('uipages', wrap))
     .command(deferredFamily('uimacros', wrap))
+    .command(deferredFamily('pamigration', wrap))
     .command(deferredFamily('listcontrols', wrap))
     .command(deferredFamily('coreuidashboards', wrap))
     // USER EXPERIENCE — Service Portal
