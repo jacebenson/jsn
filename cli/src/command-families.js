@@ -901,11 +901,12 @@ const deferredFamilies = {
     definition: {
       command: "dashboards [subcommand]",
       aliases: ["dashboard"],
-      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create one, add widgets",
+      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create, update, clone, delete, share, add widgets",
     },
     capabilities: {
       queryTable: "par_dashboard",
-      mutationSubcommands: ["create", "add-widget"],
+      mutationSubcommands: ["create", "add-widget", "add-filter", "update", "clone", "duplicate", "delete", "share", "unshare", "tabs add", "tabs update", "tabs rename", "tabs remove", "widgets move", "widgets update", "widgets resize", "widgets remove"],
+      operations: { "add-widget": "create", "add-filter": "create", duplicate: "create", share: "update", unshare: "delete", "tabs rename": "update", "widgets move": "update", "widgets resize": "update" },
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },

@@ -45,13 +45,6 @@ test('delete-many dry-run reports count and bounded sample without writes, even 
   }
 });
 
-test('delete-many refuses expected-count mismatch before any delete request', async () => {
-  const f = fixture();
-  await assert.rejects(f.run({ yes: true, 'expect-count': 3 }), /expect-count 3, live count 2/);
-  assert.deepEqual(f.deletes, []);
-  assert.deepEqual(f.reads, []);
-});
-
 test('delete-many happy path deletes expected records and verifies zero remaining', async () => {
   const f = fixture(1002);
   await f.run({ yes: true, 'expect-count': 1002, limit: 1002 });
@@ -63,16 +56,17 @@ test('delete-many happy path deletes expected records and verifies zero remainin
   assert.deepEqual(f.data.failed, []);
 });
 
-test('delete-many refuses empty or missing query without requests', async () => {
+test('delete-many refuses a missing query, a missing or mismatched expected count and the safety cap before any delete request', async () => {
+  const mismatch = fixture();
+  await assert.rejects(mismatch.run({ yes: true, 'expect-count': 3 }), /expect-count 3, live count 2/);
+  assert.deepEqual(mismatch.deletes, []);
+  assert.deepEqual(mismatch.reads, []);
   for (const query of [undefined, '', '   ']) {
     const f = fixture();
     f.app.sdk.aggregateCount = () => assert.fail('must not request a count');
     await assert.rejects(f.run({ query }), /Use records delete for a single record/);
     assert.deepEqual(f.deletes, []);
   }
-});
-
-test('delete-many requires expected count and enforces safety cap before writes', async () => {
   for (const args of [{ yes: true }, { yes: true, 'expect-count': 2, limit: 1 }, { limit: 0 }]) {
     const f = fixture();
     await assert.rejects(f.run(args));
