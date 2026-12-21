@@ -1437,6 +1437,7 @@ be deleted by an admin through the Table API (its delete ACL has admin overrides
 off), so a run is the only way a finding goes away. `mark` writes only
 `pa_diagnostic_log.state`, the field with its own write ACL.
 
+
 ## AI agents and MCP servers
 
 `src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP

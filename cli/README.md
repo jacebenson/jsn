@@ -1563,6 +1563,25 @@ the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
 
+## Read Service Portal content
+
+```sh
+jsn portals list
+jsn portals show sp                     # pages, theme, main menu, catalogs and knowledge bases
+jsn portals menu "SP Header Menu"       # items as a tree; items linking to no page are flagged
+jsn portals theme Coral                 # header, footer, CSS variables, CSS and JS includes in order
+jsn sppages tree index                  # containers, rows, columns, widget instances and options
+jsn spwidgets where widget-simple-list  # pages, the portals and menus that reach them, themes, embeds
+jsn portals audit --limit 50
+```
+
+All are Table API reads. A record that is linked but does not read back is shown as missing, which
+is also how a record the profile's user cannot read looks. `audit` reads up to 2000 rows of each
+table it checks and reports widget instances with a missing widget, pages that no portal, menu item,
+link or list instance, route map or instance option names, menu items that link to no page,
+portals pointing at a missing page, theme or menu, and cloned widgets not changed since the clone.
+Widget code is not read, so a page that only code opens is reported as unlinked.
+
 ## Announcements
 
 ```sh
@@ -1909,6 +1928,7 @@ and deletes findings no longer found, for the diagnostics and the record it chec
 lets an admin change. It previews first and reads each message back. A finding stays open until a
 run no longer finds the problem. The plugin ships its diagnostics read-only, so jsn does not
 create or edit them.
+
 
 ## Legacy Performance Analytics widgets
 
