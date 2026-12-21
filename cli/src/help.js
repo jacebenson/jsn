@@ -179,6 +179,7 @@ const CONFIG_COMMANDS = [
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
   { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
 ];
 
 const DEVELOPER_COMMANDS = [

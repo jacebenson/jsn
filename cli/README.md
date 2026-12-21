@@ -998,6 +998,46 @@ that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
 
+## Now Assist skills
+
+```sh
+jsn nowassist list --family ITSM --state published
+jsn nowassist show "Resolution notes"
+jsn nowassist audit --all
+jsn nowassist deactivate "Resolution notes" --expect-scope global --expect-update-set "Now Assist setup" --yes
+jsn nowassist in-product "Resolution notes" on --expect-scope global --expect-update-set "Now Assist setup" --yes
+jsn nowassist set "ServiceNow Otto Context Menu" enable_granular_feedback=false --var-set "Configure experience" --expect-scope sn_wwna --expect-update-set "Otto tuning" --yes
+```
+
+`list` gives each Now Assist skill's state (Draft, Published and the rest),
+whether it is on (as AI Admin Hub records it), whether it shows in the product
+and in mobile, the roles it is limited to, its family as workflow > product >
+feature, and any AI Admin Hub override, which often hides a skill. `--family`
+takes in the families below the one named. `show` gives what a skill
+runs: its OneExtend capability, the providers that can run it with their LLM
+connection and which is active and the default, each provider's prompts with
+their version and state (`--json` carries the prompt text), the inputs and
+outputs, the settings in each var set with whether a value is set or the
+default, and its applicability. `audit` names skills that are on but not In
+Product Active, have no active or default provider, have no finalized prompt, or
+have no roles or applicability rule, and any skill whose family or capability is
+missing. It checks skills that are on with no override, or every skill with
+`--all`. All three are read-only and never run a skill.
+
+`activate`, `deactivate` and `set` make the call AI Admin Hub's own pages make,
+a POST to its REST API, so the platform keeps the status row, In Product and
+In Mobile, the Now Assist panel applicability, the guardrails and the guided
+setup in step. `in-product` sets In Product Active (`--mobile`: In Mobile
+Active) on the skill's status row, as ServiceNow's docs describe. Each
+previews until `--yes` and reads back what it wrote; a write that did not take
+exits 1. A skill's status row is an application file in global and a var set
+is one in its app's scope, so the platform captures each write in the selected
+update set: pass `--expect-scope` and `--expect-update-set` naming that scope
+and a set in it. `set` names variables as `jsn nowassist show` lists them, and
+takes `true` or `false` for a boolean. Activating a skill with no var sets also
+turns on In Product Active, as AI Admin Hub does; one with var sets is set up
+in AI Admin Hub's guided setup first. None of them runs a skill or calls an LLM.
+
 ## SLAs on a record
 
 ```sh
