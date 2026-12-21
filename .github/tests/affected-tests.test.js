@@ -133,7 +133,7 @@ test('selector errors fail loudly and never write an empty selection', () => {
   }
 });
 
-test('PR and main CLI workflows run the full offline suite and budget the complete run', () => {
+test('PR CI uses the explicit platform policy while the affected selector stays manual', () => {
   const cli = workflow('cli.yml');
   const ci = workflow('ci.yml');
   const yamlLive = workflow('yaml-live-acceptance.yml');
@@ -141,44 +141,23 @@ test('PR and main CLI workflows run the full offline suite and budget the comple
   const cliSource = fs.readFileSync(path.join(root, '.github/workflows/cli.yml'), 'utf8');
   const ciSource = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
 
-  assert.equal(triggers(cli).workflow_call?.inputs, undefined, 'no full/subset input remains');
-  assert.equal(triggers(cli).workflow_dispatch?.inputs, undefined, 'manual dispatch is not a subset path');
-  const matrix = cli.jobs.cli.strategy.matrix.include.map(({ os: runnerOs, label }) => ({ os: runnerOs, label }));
-  assert.deepEqual(matrix.map(({ label }) => label), ['ubuntu', 'macos', 'windows']);
-
   assert.equal(cliSource.includes('affected-tests'), false, 'PR CI does not invoke affected selection');
   assert.equal(cliSource.includes('Select affected tests'), false);
-  assert.equal(cliSource.includes('JSN_SELECTED_TESTS_FILE'), false, 'the CLI workflow never passes a subset selection');
-  assert.equal(cliSource.includes('JSN_FULL_SUITE'), false, 'the full suite is the only CI path');
-  for (const step of cli.jobs.cli.steps) {
-    assert.equal(step.env?.JSN_SELECTED_TESTS_FILE, undefined);
-    assert.equal(step.env?.JSN_FULL_SUITE, undefined);
-  }
-
-  const testSteps = cli.jobs.cli.steps.filter(step => String(step.run || '').startsWith('npm test'));
-  assert.equal(testSteps.length, 2, 'both non-Windows and Windows test steps stay wired to the full suite');
-  assert.match(String(testSteps[0].env.JSN_TEST_COUNT_FILE), /jsn-test-count\.json/);
-  for (const step of testSteps) {
-    assert.equal(step.env?.JSN_SELECTED_TESTS_FILE, undefined);
-    assert.match(String(step.run), /npm test -- --test-shard=\$\{\{ matrix\.shard \}\}/);
-  }
-
-  const budget = cli.jobs.cli.steps.find(step => step.name === 'Check offline test count budget');
-  assert.ok(budget, 'Ubuntu lane keeps the budget check');
-  assert.match(String(budget.run), /check-test-budget\.mjs/);
-  assert.match(String(budget.run), /jsn-test-count\.json/);
+  assert.match(cliSource, /platform-cli-tests\.mjs/, 'macOS/Windows use the explicit platform test selection');
+  assert.match(cliSource, /check-test-budget\.mjs/, 'Ubuntu keeps the complete-run budget check');
 
   const cliCall = ci.jobs.cli;
   assert.equal(cliCall.uses, './.github/workflows/cli.yml');
-  assert.equal(cliCall.with, undefined, 'PR CI does not pass a subset/full override');
-  assert.equal(ciSource.includes('full-cli-suite'), false, 'no label can switch PR CI back to a subset');
+  assert.deepEqual(cliCall.with, { full_suite: false }, 'PR CI stays on the default platform policy');
+  assert.equal(ciSource.includes('full-cli-suite'), false, 'no label can switch PR CI to a different policy');
   assert.equal(ciSource.includes('affected-tests'), false);
   assert.ok(fs.existsSync(path.join(root, '.github/scripts/affected-tests.mjs')), 'selector tooling remains available for manual diagnosis');
 
   assert.equal(triggers(yamlLive).pull_request, undefined, 'live YAML gate remains manual/release only');
   assert.equal(fs.readFileSync(path.join(root, '.github/workflows/yaml-live-acceptance.yml'), 'utf8').includes('affected-tests'), false);
   for (const name of ['publish-prod.yml', 'release-prod.yml']) {
-    assert.match(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8'), /npm test/, `${name} keeps the full suite`);
-    assert.equal(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8').includes('affected-tests'), false);
+    const source = fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8');
+    assert.match(source, /\.github\/workflows\/cli\.yml/, `${name} binds full release validation to cli.yml`);
+    assert.equal(source.includes('affected-tests'), false);
   }
 });
