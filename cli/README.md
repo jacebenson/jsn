@@ -1532,6 +1532,35 @@ the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
 
+## Announcements
+
+```sh
+jsn announcements list --live
+jsn announcements audit
+jsn announcements portal create --title "Mail outage tonight" --end +6h --style Urgent --portals sp,esc \
+  --expect-scope global --expect-update-set "Comms" --yes
+jsn announcements banner create --title "Mail outage tonight" --end +6h --color critical --apps "Unified Navigation" --yes
+jsn announcements banner expire <sys_id> --yes
+```
+
+Two kinds share the command. A portal announcement (`announcement`) shows in
+Service Portal by its types (Banner, Widget) and its portal list, every portal
+when the list is empty. A banner announcement (`sys_ux_banner_announcement`)
+shows in the Next Experience apps whose banner config it is mapped to. `list`
+and `show` say whether each is live, scheduled, expired or off, where it shows
+and to whom; `show` adds a portal announcement's dismissal count (a banner's
+dismissals live in the user's session only). `audit` finds portal announcements
+still active after their end, announcements mapped to nothing that shows them,
+and live ones with no end.
+
+`create`, `update` and `expire` preview unless `--yes`. Every flag and name is
+checked before the first write, including the platform's own before rules: the
+start must come before the end, and a banner for specified users needs a role
+or group. The record and its mappings are read back, and a difference exits 1.
+`expire` sets the end to now; `portal expire --off` clears Active instead. A
+portal announcement is an application file, so its writes need
+`--expect-scope` and `--expect-update-set`; a banner is data and needs neither.
+
 ## Portal taxonomies and topics
 
 ```sh
