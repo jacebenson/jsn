@@ -16,11 +16,12 @@ async function world(t) {
       sys_db_object: [{ sys_id: META, name: 'sys_metadata', super_class: '' }, { sys_id: hex(1), name: 'task', super_class: '' }, { sys_id: hex(2), name: 'incident', super_class: hex(1) },
         { sys_id: hex(3), name: 'pa_indicator_breakdowns', super_class: META }, { sys_id: hex(4), name: 'pa_job_indicator_breakdown_ex', super_class: META }, { sys_id: hex(5), name: 'pa_filters', super_class: META },
         { sys_id: hex(6), name: 'pa_indicator_breakdown_excl', super_class: META }, { sys_id: hex(7), name: 'pa_indicator_aggregate_excl', super_class: META }, { sys_id: hex(8), name: 'pa_manual_breakdowns', super_class: META },
-        { sys_id: hex(9), name: 'sys_user_group', super_class: '' }],
+        { sys_id: hex(9), name: 'sys_user_group', super_class: '' }, { sys_id: hex(12), name: 'problem', super_class: hex(99) }],
       sys_dictionary: [{ sys_id: hex(10), name: 'sys_user_group', element: 'manager', internal_type: 'reference', reference: 'sys_user' }, { sys_id: hex(11), name: 'sys_user_group', element: 'active', internal_type: 'boolean', reference: '' }],
-      pa_indicators: [{ sys_id: IND, name: 'Open incidents', type: AUTO, cube: ref(CUBE, 'Incidents'), aggregate: ref(TS, '7d'), collect_breakdown_matrix: 'false' },
+      pa_indicators: [{ sys_id: IND, name: 'Open incidents', type: AUTO, cube: ref(CUBE, 'Incidents'), aggregate: ref('1', 'Count'), default_aggregate: ref(TS, '7d running SUM'), collect_breakdown_matrix: 'false' },
+        { sys_id: hex(14), name: 'Open problems', type: AUTO, cube: ref(hex(13), 'Problems'), aggregate: ref('1', 'Count'), default_aggregate: '', collect_breakdown_matrix: 'false' },
         { sys_id: IND_M, name: 'Manual count', type: ref('3', 'Manual'), cube: '', aggregate: '', collect_breakdown_matrix: 'true' }],
-      pa_cubes: [{ sys_id: CUBE, name: 'Incidents', facts_table: 'incident' }],
+      pa_cubes: [{ sys_id: CUBE, name: 'Incidents', facts_table: 'incident' }, { sys_id: hex(13), name: 'Problems', facts_table: 'problem' }],
       pa_breakdowns: [{ sys_id: BD_P, name: 'Priority', type: AUTO }, { sys_id: BD_C, name: 'Category', type: AUTO }, { sys_id: BD_X, name: 'Change type', type: AUTO },
         { sys_id: BD_M, name: 'Region', type: ref('2', 'Manual') }, { sys_id: BD_S, name: 'State', type: AUTO }],
       // Category maps on task, an ancestor of incident; Change type only on change_request.
@@ -59,7 +60,7 @@ test('pa link reads: indicator breakdowns, exclusions, manual elements and eleme
   // The count joins the breakdown source's own condition to the filter's.
   assert.ok(mock.requests.some(req => req.pathname === '/api/now/stats/sys_user_group' && req.query === 'active=true^manager=nobody'));
   const audit = await out('config-audit', '--check', 'filters,exclusions');
-  assert.deepEqual(audit.findings.filters.map(f => [f.name, f.finding]), [['Mine', 'leaves no elements of Groups']]);
+  assert.deepEqual(audit.findings.filters.map(f => [f.name, f.finding]), [['Mine', 'leaves no elements of Groups that this profile can read']]);
   // State is excluded with Category but is not on the indicator; the job collects all breakdowns, so its exclusion does nothing.
   assert.deepEqual(audit.findings.exclusions.map(f => [f.name, f.finding]), [['Open incidents: Category x State', 'names a breakdown no longer on the indicator'],
     ['Daily - Open incidents: Category', 'does nothing: the job collects "All breakdowns"']]);
@@ -95,6 +96,8 @@ test('pa link writes check what the forms check before writing, and add what the
   for (const [args, why] of [
     [['indicatorbreakdowns', 'add', '--indicator', 'Open incidents', '--breakdown', 'Priority'], /Priority is already a breakdown of Open incidents/],
     [['indicatorbreakdowns', 'add', '--indicator', 'Open incidents', '--breakdown', 'Change type'], /Change type has no mapping on incident or task.*it maps change_request/],
+    // problem's parent cannot be read, so a missing mapping cannot be judged.
+    [['indicatorbreakdowns', 'add', '--indicator', 'Open problems', '--breakdown', 'Change type'], /Cannot confirm that Change type maps on problem or a table it extends/],
     [['matrixexclusions', 'add', '--indicator', IND, '--breakdown', 'Priority', '--with', 'Priority'], /a matrix pair needs two breakdowns/],
     [['matrixexclusions', 'add', '--indicator', IND, '--breakdown', 'Priority', '--with', 'Change type'], /Change type is not a breakdown of Open incidents/],
     [['matrixexclusions', 'add', '--indicator', IND, '--breakdown', 'State', '--with', 'Category'], /already leaves out State with Category/],

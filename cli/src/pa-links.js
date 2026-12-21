@@ -2,7 +2,6 @@
 // out, the elements of a manual breakdown, and the element filters on a breakdown source. Each is described for
 // pa-records; the checks are the ones the forms' business rules make, asked before the first write.
 import { AppError, CodeAPI, errUsage, errUsageHint } from './errors.js';
-import { readTableMetadata } from './query-metadata.js';
 import { NOTHING, conditionOn, raw, read, shown } from './pa-records.js';
 
 const conflict = (message, hint) => errUsageHint(`${message} ${NOTHING}`, hint);
@@ -12,6 +11,20 @@ async function every(sdk, table, query, fields, cap) {
   const rows = await read(sdk, table, query, fields, cap + 1);
   if (rows.length > cap) throw new AppError(CodeAPI, `${table} has more than ${cap} matching rows; the audit reads at most ${cap}, so it cannot judge them.`);
   return rows;
+}
+// A table and the tables it extends, read from sys_db_object; complete is false when a hop cannot be read.
+async function ancestry(sdk, table) {
+  const tables = [];
+  let query = `name=${table}`;
+  for (let hop = 0; hop < 10; hop++) {
+    const rows = await read(sdk, 'sys_db_object', query, 'name,super_class', 2);
+    if (rows.length !== 1) return { tables: tables.length ? tables : [table], complete: false };
+    tables.push(raw(rows[0].name));
+    const parent = raw(rows[0].super_class);
+    if (!parent) return { tables, complete: true };
+    query = `sys_id=${parent}`;
+  }
+  return { tables, complete: false };
 }
 const linked = (sdk, indicator) => read(sdk, 'pa_indicator_breakdowns', `indicator=${indicator}`, 'breakdown', 501);
 
@@ -35,10 +48,10 @@ const indicatorBreakdowns = {
     const [cube] = await read(sdk, 'pa_cubes', `sys_id=${raw(indicator.cube)}`, 'facts_table', 1);
     const facts = raw(cube?.facts_table);
     if (!facts) throw errUsage(`${refName(indicator.name)} has no indicator source facts table to match a breakdown mapping against. ${NOTHING}`);
-    const meta = await readTableMetadata(sdk, facts);
-    const tables = meta.hierarchy.length ? meta.hierarchy : [facts];
+    const { tables, complete } = await ancestry(sdk, facts);
     const mappings = await read(sdk, 'pa_breakdown_mappings', `breakdown=${plan.body.breakdown}`, 'facts_table', 201);
     if (!mappings.some(row => tables.includes(raw(row.facts_table)))) {
+      if (!complete) throw errUsageHint(`Cannot confirm that ${refName(breakdown.name)} maps on ${facts} or a table it extends: the table's ancestry is not readable past ${tables.at(-1)}. ${NOTHING}`, 'A profile that can read sys_db_object can check it.');
       throw conflict(`${refName(breakdown.name)} has no mapping on ${tables.join(' or ')}, the facts table of ${refName(indicator.name)}'s source${mappings.length ? `; it maps ${[...new Set(mappings.map(row => raw(row.facts_table)))].join(', ')}` : ''}.`, `See its mappings: jsn pa breakdowns show ${plan.body.breakdown}`);
     }
   },
@@ -83,7 +96,7 @@ const timeseriesExclusions = {
   writeNote: 'jsn refuses a time series the indicator already leaves out, and the indicator\'s own default time series.',
   check: async (sdk, plan) => {
     const { indicator, timeseries } = plan.refs;
-    if (raw(indicator.aggregate) === plan.body.aggregate) throw conflict(`${refName(timeseries.name)} is the default time series of ${refName(indicator.name)}.`, `See it: jsn pa indicators show ${plan.body.indicator}`);
+    if (raw(indicator.default_aggregate) === plan.body.aggregate) throw conflict(`${refName(timeseries.name)} is the default time series of ${refName(indicator.name)}.`, `See it: jsn pa indicators show ${plan.body.indicator}`);
     const [taken] = await read(sdk, 'pa_indicator_aggregate_excl', `indicator=${plan.body.indicator}^aggregate=${plan.body.aggregate}`, 'indicator', 1);
     if (taken) throw conflict(`${refName(indicator.name)} already leaves out ${refName(timeseries.name)} [${raw(taken.sys_id)}].`, `See them: jsn pa timeseriesexclusions list --indicator ${plan.body.indicator}`);
   },
@@ -159,7 +172,7 @@ const elementFilters = {
     if (!Object.hasOwn(plan.body, 'filter')) return;
     await conditionOn(sdk, raw(source.facts_table), plan.body.filter, '--filter');
     const count = await filterMatches(sdk, source, plan.body.filter);
-    if (count === 0) plan.warnings.push(`the filter leaves no elements of ${refName(source.name)}`);
+    if (count === 0) plan.warnings.push(`the filter leaves no elements of ${refName(source.name)} that this profile can read`);
   },
   show: async (sdk, record) => {
     const [source] = await read(sdk, 'pa_dimensions', `sys_id=${record.dimension.sys_id}`, 'name,facts_table,conditions', 1);
@@ -173,7 +186,7 @@ const elementFilters = {
 export const LINK_NOUNS = [indicatorBreakdowns, matrixExclusions, timeseriesExclusions, jobExclusions, manualElements, elementFilters];
 
 export const LINK_CHECKS = {
-  filters: { describe: 'Element filters that leave no elements of their breakdown source', run: async sdk => {
+  filters: { describe: 'Element filters that leave no elements of their breakdown source (counted as rows this profile can read)', run: async sdk => {
     const filters = await every(sdk, 'pa_filters', 'ORDERBYtitle', 'title,filter,dimension', 200);
     if (!filters.length) return [];
     const sources = new Map((await every(sdk, 'pa_dimensions', `sys_idIN${[...new Set(filters.map(row => raw(row.dimension)))].join(',')}`, 'name,facts_table,conditions', 200)).map(row => [raw(row.sys_id), row]));
@@ -181,7 +194,7 @@ export const LINK_CHECKS = {
     for (const row of filters) {
       const source = sources.get(raw(row.dimension));
       if (!source) { findings.push({ sys_id: raw(row.sys_id), name: refName(row.title), finding: 'its breakdown source is missing' }); continue; }
-      if ((await filterMatches(sdk, source, raw(row.filter))) === 0) findings.push({ sys_id: raw(row.sys_id), name: refName(row.title), finding: `leaves no elements of ${refName(source.name)}` });
+      if ((await filterMatches(sdk, source, raw(row.filter))) === 0) findings.push({ sys_id: raw(row.sys_id), name: refName(row.title), finding: `leaves no elements of ${refName(source.name)} that this profile can read` });
     }
     return findings;
   } },

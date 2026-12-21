@@ -33,7 +33,7 @@ export async function readIn(sdk, table, field, ids, fields, { extra = '', cap =
 
 // What a flag can name: the table, the field matched on by name, and where to find one.
 export const KINDS = {
-  indicator: { table: 'pa_indicators', name: 'name', what: 'indicator', fields: 'name,type,unit,cube,frequency,calendar,calendar_freq,collect_breakdown_matrix,active,aggregate', hint: 'jsn records list --table pa_indicators --query "nameSTARTSWITH<text>" --columns name,sys_id' },
+  indicator: { table: 'pa_indicators', name: 'name', what: 'indicator', fields: 'name,type,unit,cube,frequency,calendar,calendar_freq,collect_breakdown_matrix,active,aggregate,default_aggregate', hint: 'jsn records list --table pa_indicators --query "nameSTARTSWITH<text>" --columns name,sys_id' },
   breakdown: { table: 'pa_breakdowns', name: 'name', what: 'breakdown', fields: 'name,type,dimension,facts_table,active', hint: 'jsn records list --table pa_breakdowns --query "nameSTARTSWITH<text>" --columns name,type,sys_id' },
   source: { table: 'pa_dimensions', name: 'name', what: 'breakdown source', fields: 'name,facts_table,field,conditions,security_type', hint: 'jsn records list --table pa_dimensions --query "nameSTARTSWITH<text>" --columns name,facts_table,sys_id' },
   cube: { table: 'pa_cubes', name: 'name', what: 'indicator source', fields: 'name,facts_table,conditions', hint: 'jsn records list --table pa_cubes --query "nameSTARTSWITH<text>" --columns name,facts_table,sys_id' },
