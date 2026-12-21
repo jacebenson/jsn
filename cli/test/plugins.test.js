@@ -56,16 +56,13 @@ test('show reads one level per query by raw plugin id and names cycles, shared a
   assert.match(text, /├─ com\.example\.a {2}Name of com\.example\.a 1\.0\.0, active\n│ {2}├─ com\.example\.c {2}.*\n│ {2}│ {2}└─ com\.example\.a \(cycle\)\n│ {2}└─ com\.example\.b {2}Name of com\.example\.b 1\.0\.0, INACTIVE, install blocked\n│ {2} {2} └─ com\.example\.b \(cycle\)\n├─ com\.example\.b \(shown above\)\n└─ com\.hidden\.core {2}not listed in v_plugin, state unknown/);
 });
 
-test('a plugin with no dependencies reads once; an id v_plugin does not list is not found', async () => {
+test('a plugin with no dependencies reads once; an id v_plugin does not list is not found; an invalid id is refused before any request', async () => {
   const lone = fixtureSdk([plugin('com.example.lone')]);
   const data = await readDependencyTree(lone, 'com.example.lone');
   assert.equal(lone.calls.length, 1);
   assert.equal(data.count, 0);
   assert.match(formatPluginTree(data), /\(no dependencies\)/);
   await assert.rejects(readDependencyTree(fixtureSdk(), 'com.example.absent'), error => error.code === 'not_found' && /Plugin not found: com\.example\.absent/.test(error.message) && /does not show it is absent or inactive/.test(error.hint));
-});
-
-test('invalid plugin ids are refused before any request', async () => {
   const sdk = fixtureSdk();
   for (const id of [undefined, '', 'bad^id', 'a,b', 'idINx y', 'x'.repeat(101)]) await assert.rejects(readDependencyTree(sdk, id), error => error.code === 'usage_error', String(id));
   assert.equal(sdk.calls.length, 0);
