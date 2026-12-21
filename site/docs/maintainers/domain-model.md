@@ -1403,7 +1403,12 @@ components are the latest `par_coreui_migration_bridge_component` rows naming
 a component that is not `unknown`, grouped by `type`. Every count comes from
 the Stats API, read strictly: a count that is not a number, or a grouped answer
 that is not an array, is an error. Not migrated yet counts `pa_dashboards` and
-`pa_widgets` rows with an `RLQUERY` that no bridge row names them.
+`pa_widgets` rows with an `RLQUERY` that no bridge row names them, and counts
+those a bridge row does name too: the two must add up to the table's total,
+since an `RLQUERY` the instance cannot apply is dropped and both would equal
+it. The properties are read with `glide.war`, which every instance has; when it
+does not come back the profile cannot read properties, and no property is
+reported absent.
 
 ## Flow execution
 

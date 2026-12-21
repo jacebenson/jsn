@@ -9,13 +9,13 @@ const DASH = 'par_coreui_migration_bridge_dashboard', COMP = 'par_coreui_migrati
 const COUNTS = {
   [DASH]: { '': 3, 'is_last=true^par_dashboardISNOTEMPTY^compatibility_modeISEMPTY': 2, 'is_last=true^par_dashboardISNOTEMPTY^compatibility_modeISNOTEMPTY': 1, 'compatibility_modeLIKEwidget^is_last=true': 1 },
   [COMP]: { '': 4 }, par_coreui_migration_deactivated_acl: { '': 1 },
-  pa_dashboards: { '': 5, 'RLQUERYpar_coreui_migration_bridge_dashboard.pa_dashboard,=0^ENDRLQUERY': 3 },
-  pa_widgets: { '': 204, 'RLQUERYpar_coreui_migration_bridge_component.widget,=0^ENDRLQUERY': 201 },
+  pa_dashboards: { '': 5, 'RLQUERYpar_coreui_migration_bridge_dashboard.pa_dashboard,=0^ENDRLQUERY': 3, 'RLQUERYpar_coreui_migration_bridge_dashboard.pa_dashboard,>=1^ENDRLQUERY': 2 },
+  pa_widgets: { '': 204, 'RLQUERYpar_coreui_migration_bridge_component.widget,=0^ENDRLQUERY': 201, 'RLQUERYpar_coreui_migration_bridge_component.widget,>=1^ENDRLQUERY': 3 },
 };
 const GROUPS = [{ stats: { count: '3' }, groupby_fields: [{ field: 'type', value: 'widget' }] }, { stats: { count: '1' }, groupby_fields: [{ field: 'type', value: 'report' }] }];
 const row = (n, more) => Object.fromEntries(Object.entries({ sys_id: id(n), migration_type: 'single', active: 'next', is_last: 'true', sys_created_on: '2026-12-0' + n + ' 00:00:00', ...more }).map(([k, v]) => [k, { value: v, display_value: v }]));
 const TABLES = {
-  sys_properties: [{ sys_id: id('a'), name: 'com.glide.par.unified_analytics.enabled', value: 'true', type: 'boolean' }, { sys_id: id('b'), name: 'com.glide.par.bulk_migration.invoked', value: 'false', type: 'boolean' }],
+  sys_properties: [{ sys_id: id('0'), name: 'glide.war', value: 'fixture.zip', type: 'string' }, { sys_id: id('a'), name: 'com.glide.par.unified_analytics.enabled', value: 'true', type: 'boolean' }, { sys_id: id('b'), name: 'com.glide.par.bulk_migration.invoked', value: 'false', type: 'boolean' }],
   [DASH]: [row('1', { pa_dashboard: id('c'), par_dashboard: id('d'), compatibility_mode: 'widget' }), row('2', { pa_dashboard: id('e'), par_dashboard: id('f'), compatibility_mode: '' }), row('3', { pa_dashboard: id('c'), par_dashboard: id('d'), compatibility_mode: '' })],
   [COMP]: [row('4', { type: 'widget', widget: id('5'), component: id('6') })],
   par_coreui_migration_deactivated_acl: [row('7', { acl: id('8') })],
@@ -66,6 +66,8 @@ test('pamigration status reads the properties, counts what is migrated as Migrat
 
 test('pamigration status refuses a bad --limit before any request and never reports a malformed or denied read as success', async t => {
   const { s, api, run } = await world(t);
+  const saved = TABLES.sys_properties;
+  t.after(() => { TABLES.sys_properties = saved; });
   for (const limit of ['0', '201', '1.5']) assert.equal((await run('--limit', limit)).exit, 2, limit);
   assert.equal(api().length, 0);
   const failed = async (pattern) => {
@@ -76,6 +78,14 @@ test('pamigration status refuses a bad --limit before any request and never repo
   s.props = [{ sys_id: id('9'), name: 'glide.other', value: 'x', type: 'string' }];
   await failed(/not asked for/);
   s.props = [];
+  // Properties the profile cannot read are not reported absent.
+  TABLES.sys_properties = [];
+  await failed(/cannot read the migration properties/);
+  TABLES.sys_properties = saved;
+  // An RLQUERY the instance drops answers the total for both counts.
+  s.counts.pa_dashboards = 5;
+  await failed(/do not add up/);
+  delete s.counts.pa_dashboards;
   s.groups = { stats: { count: '1' } };
   await failed(/grouped by type/);
   s.groups = GROUPS;

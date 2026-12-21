@@ -22,6 +22,8 @@ export const PROPERTIES = [
   'com.snc.par.coreui.report_create.enabled',
 ];
 
+const SENTINEL = 'glide.war';
+
 const LATEST_DASHBOARD = 'is_last=true^par_dashboardISNOTEMPTY';
 export const SUMMARY_QUERIES = {
   fully_migrated_dashboards: `${LATEST_DASHBOARD}^compatibility_modeISEMPTY`,
@@ -80,8 +82,10 @@ async function rows(sdk, table, fields, limit) {
 
 export async function migrationStatus(sdk, { limit = 20 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw errUsage('--limit must be an integer from 1 to 200.');
-  const props = await sdk.listStrict('sys_properties', new URLSearchParams({ sysparm_query: `nameIN${PROPERTIES.join(',')}^ORDERBYname`, sysparm_fields: 'sys_id,name,value,type', sysparm_limit: String(PROPERTIES.length + 1) }));
-  if (!Array.isArray(props) || props.some(p => !p || !PROPERTIES.includes(raw(p.name)))) throw malformed('a sys_properties row that was not asked for');
+  // glide.war is on every instance: when it does not come back, the profile cannot read properties, and absent means nothing.
+  const props = await sdk.listStrict('sys_properties', new URLSearchParams({ sysparm_query: `nameIN${[...PROPERTIES, SENTINEL].join(',')}^ORDERBYname`, sysparm_fields: 'sys_id,name,value,type', sysparm_limit: String(PROPERTIES.length + 2) }));
+  if (!Array.isArray(props) || props.some(p => !p || ![...PROPERTIES, SENTINEL].includes(raw(p.name)))) throw malformed('a sys_properties row that was not asked for');
+  if (!props.some(p => raw(p.name) === SENTINEL)) throw new AppError(CodeAPI, `sys_properties did not return ${SENTINEL}, which every instance has, so this profile cannot read the migration properties.`);
   const properties = PROPERTIES.map(name => {
     const found = props.filter(p => raw(p.name) === name);
     if (found.length > 1) throw malformed(`two sys_properties rows named ${name}`);
@@ -109,7 +113,9 @@ export async function migrationStatus(sdk, { limit = 20 } = {}) {
   for (const [key, { table, bridge }] of Object.entries(NOT_MIGRATED)) {
     const total = await count(sdk, table, '');
     const without = await count(sdk, table, `RLQUERY${bridge},=0^ENDRLQUERY`);
-    if (without > total) throw malformed(`more ${table} rows without a bridge row (${without}) than ${table} rows (${total})`);
+    const withRow = await count(sdk, table, `RLQUERY${bridge},>=1^ENDRLQUERY`);
+    // An RLQUERY the instance cannot apply is dropped and both counts are the total, so they must add up to it.
+    if (without + withRow !== total) throw malformed(`${table} rows with (${withRow}) and without (${without}) a bridge row do not add up to its ${total} rows`);
     notMigrated[key] = { table, total, without_bridge_row: without };
   }
 
