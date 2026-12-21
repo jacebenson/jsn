@@ -36,6 +36,7 @@ async function world(t, odd = {}) {
       if (!row) return json({}, { status: 404 });
       if (op === 'fetch') return json({ result: { name: row.name, scheduling: { name: row.name, active: row.active === 'true', run: row.run_type }, dashboards: row.to_export.split(',').map(sysId2 => ({ sysId: sysId2 })), visualizations: [], notification: { sysId: row.notification } } });
       if (op === 'update') { const body = req.json(); assert.equal(body.dashboards.length, 1, 'PATCH carries the current items'); assert.equal(body.scheduling.run, row.run_type, 'and the current schedule'); Object.assign(row, { name: body.scheduling.name, active: String(body.scheduling.active) }); if (odd.loseRecipients) mock.table('par_notification_email_recipients').length = 0; if (odd.loseItems) row.to_export = ''; return json({ result: {} }); }
+      if (op === 'execute' && odd.gateway) return json({}, { status: 502 });
       if (op === 'execute' && odd.mailOnly) { mock.add('sys_email', { sys_id: fresh(), target_table: 'par_notification_email_recipients', instance: mock.table('par_notification_email_recipients')[0].sys_id, type: 'send-ready', state: 'ready' }); return json({ result: {} }); }
       if (op === 'execute') { mock.add('par_export_job', { sys_id: fresh(), number: 'PAREJ0001', status: odd.jobStatus ?? 'completed', export_params: JSON.stringify({ job: row.sys_id }), attachment: id('9') }); return json({ result: {} }); }
       if (op === 'delete') { schedules.splice(schedules.indexOf(row), 1); for (const table of ['par_export', 'par_export_dashboard', ...(odd.keepNote ? [] : ['par_notification_email'])]) mock.table(table).length = 0; return json({ result: {} }); }
@@ -93,6 +94,11 @@ test('analytics-exports create, update, run and delete a schedule through the pl
   await failed.run(...args);
   const failedRun = await failed.mock.run(['pa-exports', 'run', 'Odd', '--yes']);
   assert.match(failedRun.stdout + failedRun.stderr, /job PAREJ0001 ended failed/);
+  // Execute starts the export, so a gateway error on it is reported, never sent again.
+  const gateway = await world(t, { gateway: true });
+  await gateway.run(...args);
+  const gatewayRun = await gateway.run('run', 'Odd', '--yes');
+  assert.deepEqual([gatewayRun.exit === 0, gateway.mock.requests.filter(req => req.pathname.includes('/execute/')).length, /may have started/.test(gatewayRun.stdout + gatewayRun.stderr)], [false, 1, true], gatewayRun.stdout + gatewayRun.stderr);
   const mailed = await world(t, { mailOnly: true });
   await mailed.run(...args);
   mailed.mock.add('sys_email', { sys_id: id('7'), target_table: 'par_notification_email_recipients', instance: mailed.mock.table('par_notification_email_recipients')[0].sys_id, type: 'sent', state: 'processed' });

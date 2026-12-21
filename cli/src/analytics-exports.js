@@ -131,9 +131,10 @@ export async function planCreate(app, argv) {
   return { name, body, dashboards, visualizations, users, groups };
 }
 
-async function call(sdk, method, path, body) {
+// stateful: a GET that starts something (execute) is never resent after a gateway error.
+async function call(sdk, method, path, body, { stateful = false } = {}) {
   try {
-    return await sdk.request(`${sdk.baseURL}${API}${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return await sdk.request(`${sdk.baseURL}${API}${path}`, { method, stateful, ...(body ? { body: JSON.stringify(body) } : {}) });
   } catch (error) {
     throw errAPI(error.status ?? 200, `${method} ${API}${path} failed: ${error.message}`);
   }
@@ -178,7 +179,10 @@ export async function applyTarget(sdk, plan) {
     // against the schedule's recipients row; either counts, and both are told apart from earlier runs.
     const mail = () => plan.item.recipient_rows.length ? read(sdk, 'sys_email', `target_table=par_notification_email_recipients^instanceIN${plan.item.recipient_rows.join(',')}^ORDERBYDESCsys_created_on`, 20, 0, 'sys_id,type,state,sys_created_on') : [];
     const before = new Set([...plan.item.jobs.map(job => job.sys_id), ...(await mail()).map(row => raw(row.sys_id))]);
-    await call(sdk, 'GET', `/execute/${id}`);
+    try { await call(sdk, 'GET', `/execute/${id}`, undefined, { stateful: true }); } catch (error) {
+      error.hint = `The export may have started. Check its runs with jsn analytics-exports show ${id} before running it again.`;
+      throw error;
+    }
     const done = status => Boolean(status) && !/progress|queued|pending|ready|new/i.test(status);
     for (let i = 0; ; i++) {
       const now = await showExport(sdk, id);
