@@ -182,7 +182,7 @@ const DATA_COMMANDS = [
 
   { name: 'records', desc: 'Generic Table API (any table)' },
   { name: 'reports', desc: 'Reports: list, show, create and update' },
-  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, configuration, audit, health, job runs and diagnostics' },
+  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, configuration, audit, health, job runs, diagnostics, usage and the score cache' },
   { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];

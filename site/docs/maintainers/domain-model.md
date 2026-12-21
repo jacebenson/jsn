@@ -1437,6 +1437,15 @@ be deleted by an admin through the Table API (its delete ACL has admin overrides
 off), so a run is the only way a finding goes away. `mark` writes only
 `pa_diagnostic_log.state`, the field with its own write ACL.
 
+`src/pa-usage.js` reads `pa_indicator_aggregated_metrics` whole (up to 5,000
+rows) and ranks it in JavaScript: a filter on `views` or
+`average_load_time_in_seconds` is refused by those fields' read ACLs, and an
+unreadable load time comes back empty, which jsn reports instead of ranking as
+zero. Collection is on when `is_data_collection_enabled` is `1`. The cache
+reader splits `pa_cached_scores.uuid` on `:` into indicator, breakdown and
+element (and a second level when present); `from` and `to` are integer dates.
+An entry is older than its indicator's scores when its `scores_modified_at`
+is before `pa_indicators.scores_modified_at`.
 
 ## AI agents and MCP servers
 
