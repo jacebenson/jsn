@@ -77,11 +77,18 @@ function fixture({ versions = VERSIONS(), output = 'JSN_REVERT:true', after, upd
     run: (args = {}) => handler({ _: ['records', 'revert'], table: 'sys_script_include', identifier: ID, force: true, ...args }, app) };
 }
 
-test('revert refuses a malformed --version before any request', async () => {
+test('revert refuses a malformed --version before any request, and an update name it will not put into a query or script before reading versions', async () => {
   for (const version of ['0', '201', '1.5', '-1', '02', `${id(11)}0`, "x'); gs.print('y", '']) {
     const f = fixture();
     await assert.rejects(f.run({ version }), /--version must be/);
     assert.deepEqual(f.reads, []);
+    assert.deepEqual(f.scripts, []);
+  }
+  // An update name it will not put into a query or script is refused before reading versions.
+  for (const updateName of ['sys_script_include_x^ORname=y', "x'); gs.print('y"]) {
+    const f = fixture({ updateName });
+    await assert.rejects(f.run(), /will not put into a script/);
+    assert.deepEqual(f.reads.filter(r => r.table === 'sys_update_version'), []);
     assert.deepEqual(f.scripts, []);
   }
 });
@@ -95,15 +102,6 @@ test('revert reads the current version and the newest base version by the record
   assert.equal(versionReads[1].sysparm_query, `name=${KEY}^source_tableINsys_upgrade_history,sys_store_app^ORDERBYDESCsys_recorded_at^ORDERBYDESCsys_id`);
   assert.equal(versionReads[1].sysparm_limit, '1');
   for (const r of versionReads) assert.equal(r.sysparm_display_value, 'false');
-});
-
-test('revert refuses an update name it will not put into a query or script, before reading versions', async () => {
-  for (const updateName of ['sys_script_include_x^ORname=y', "x'); gs.print('y"]) {
-    const f = fixture({ updateName });
-    await assert.rejects(f.run(), /will not put into a script/);
-    assert.deepEqual(f.reads.filter(r => r.table === 'sys_update_version'), []);
-    assert.deepEqual(f.scripts, []);
-  }
 });
 
 test('revert refuses with no script when the record has no base version or is already at the version asked for', async () => {
@@ -121,21 +119,19 @@ test('revert refuses with no script when the record has no base version or is al
   assert.deepEqual(same.scripts, []);
 });
 
-test('revert refuses a --version that is missing or belongs to another record', async () => {
+test('revert refuses a --version that is missing or belongs to another record, and a target version that holds no row for it or deletes it', async () => {
   const missing = fixture();
   await assert.rejects(missing.run({ version: id(99) }), /not a version of sys_script_include_/);
   assert.deepEqual(missing.scripts, []);
   const other = fixture({ versions: [...VERSIONS(), { ...version(20, 'history', 'sys_update_set', BASE), name: 'sys_script_include_other' }] });
   await assert.rejects(other.run({ version: id(20) }), /not a version of sys_script_include_/);
   assert.deepEqual(other.scripts, []);
-});
-
-test('revert refuses a target version that holds no row for the record or deletes it', async () => {
-  const other = fixture({ versions: [VERSIONS()[0], version(11, 'history', 'sys_upgrade_history', BASE, { payload: xml(BASE).replaceAll(ID, id(77)) })] });
-  await assert.rejects(other.run(), /holds no row for sys_script_include/);
+  // A target version that holds no row for the record, or deletes it, is refused the same way.
+  const elsewhere = fixture({ versions: [VERSIONS()[0], version(11, 'history', 'sys_upgrade_history', BASE, { payload: xml(BASE).replaceAll(ID, id(77)) })] });
+  await assert.rejects(elsewhere.run(), /holds no row for sys_script_include/);
   const deletes = fixture({ versions: [VERSIONS()[0], version(11, 'history', 'sys_upgrade_history', BASE, { payload: xml(BASE).replace('INSERT_OR_UPDATE', 'DELETE') })] });
   await assert.rejects(deletes.run(), /does not delete records/);
-  assert.deepEqual([...other.scripts, ...deletes.scripts], []);
+  assert.deepEqual([...elsewhere.scripts, ...deletes.scripts], []);
 });
 
 test('revert refuses with no script when there is no single current version', async () => {
