@@ -104,9 +104,9 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   ordinary PR CI receives no protected instance secrets. A same-repository PR author/operator
   manually dispatches the workflow from canonical `main` with the PR head SHA as
   `sha` after the PR exists. Maintainers may also dispatch it manually for a
-  main SHA. The release pull request gate (`release-pr-gate.yml`), itself
-  dispatched from canonical `main`, calls it via `workflow_call` for the exact
-  generated release branch commit only after trusted provenance validation. No
+  main SHA. The release prepare workflow (`release-prod.yml`), itself dispatched
+  from canonical `main`, calls it via `workflow_call` for the exact generated
+  release branch commit only after creating the release pull request. No
   automatic lane runs writes on the older acceptance workflow.
 - **Fork limitation:** the workflow is only loadable from canonical
   `jacebenson/jsn` on `refs/heads/main`, and the guard accepts only a commit
@@ -159,18 +159,16 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   blocked entry, missing pinned `BLOCKED` entry, or any unexpected `BLOCKED`
   path fails the gate, and reported counts/path totals must reconcile with the
   exact expected inventory.
-- **Gate visibility:** in `release-pr-gate.yml` (dispatched from `main`), the
+- **Gate visibility:** in `release-prod.yml` (dispatched from `main`), the
   reusable workflow is the `Live YAML acceptance gate` job and the final
-  `Record successful release validation` job requires `validate`,
+  `Record successful release validation` job requires `prepare`,
   `cli-validation` and `live-acceptance` with no `continue-on-error`. Only after
-  all three pass does it attach a `Release validation` check to the exact
-  candidate SHA. Ordinary `Tests` on generated release branches refuses to pass
-  without that check, so pending/approved, failed, cancelled or skipped gate
-  state blocks merge. `release-finalize.yml` independently verifies the exact
-  successful gate workflow run before tagging or dispatching publication. Keep
-  the existing required `Tests` check in branch protection/rulesets for PR
-  merges; the live gate remains a protected dispatch/release lane, not a normal
-  feature PR check.
+  all three pass does it attach `Release validation` and required `Tests` checks
+  to the exact candidate SHA. Ordinary `Tests` on generated release branches
+  refuses to pass without that `Release validation` check, so pending/approved,
+  failed, cancelled or skipped gate state blocks merge. Keep the existing
+  required `Tests` check in branch protection/rulesets for PR merges; the live
+  gate remains a protected dispatch/release lane, not a normal feature PR check.
 
 ### New coverage rule
 

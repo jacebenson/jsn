@@ -155,7 +155,7 @@ test('PR CI uses the explicit platform policy while the affected selector stays 
 
   assert.equal(triggers(yamlLive).pull_request, undefined, 'live YAML gate remains manual/release only');
   assert.equal(fs.readFileSync(path.join(root, '.github/workflows/yaml-live-acceptance.yml'), 'utf8').includes('affected-tests'), false);
-  for (const name of ['publish-prod.yml', 'release-pr-gate.yml']) {
+  for (const name of ['publish-prod.yml', 'release-prod.yml']) {
     const source = fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8');
     assert.match(source, /\.github\/workflows\/cli\.yml/, `${name} binds full release validation to cli.yml`);
     assert.equal(source.includes('affected-tests'), false);

@@ -73,17 +73,6 @@ jobs:
           ref: ${{ needs.verify.outputs.sha }}
           persist-credentials: false
 
-      # The publish/no-op policy is loaded from canonical main, never from the
-      # selected release tag tree.
-      - name: Check out trusted registry policy from canonical main
-        uses: actions/checkout@v7
-        with:
-          repository: jacebenson/jsn
-          ref: main
-          path: .trusted-release-policy
-          fetch-depth: 1
-          persist-credentials: false
-
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -119,13 +108,5 @@ jobs:
       - name: Run lint
         run: npm run lint
 
-      - name: Inspect npm registry for safe publish or no-op
-        id: npm-state
-        env:
-          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
-          RELEASE_SHA: ${{ needs.verify.outputs.sha }}
-        run: node ../.trusted-release-policy/.github/scripts/npm-release-state.mjs
-
       - name: Publish production package
-        if: steps.npm-state.outputs.publish == 'true'
         run: npm publish --access public --provenance --tag latest

@@ -330,24 +330,24 @@ test('reusable live workflow, release gate and PR template encode the required c
   assert.equal(liveEnv.SERVICENOW_OAUTH_REFRESH_TOKEN, '${{ secrets.JSN_OAUTH_REFRESH_TOKEN }}');
   assert.equal(liveEnv.SERVICENOW_OAUTH_CLIENT_ID, '${{ vars.JSN_OAUTH_CLIENT_ID }}');
 
-  const release = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/release-pr-gate.yml'), 'utf8'));
-  assert.equal(release.jobs.validate.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref, 'main');
-  assert.equal(release.jobs.validate.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.repository, 'jacebenson/jsn');
+  const release = yaml.load(fs.readFileSync(path.join(root, '.github/workflows/release-prod.yml'), 'utf8'));
+  assert.equal(release.jobs.prepare.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref, 'main');
+  assert.equal(release.jobs.prepare.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.repository, 'jacebenson/jsn');
   const gate = release.jobs['live-acceptance'];
-  assert.equal(gate.needs, 'validate');
+  assert.equal(gate.needs, 'prepare');
   assert.equal(gate.uses, './.github/workflows/yaml-live-acceptance.yml');
-  assert.equal(gate.with.sha, '${{ inputs.sha }}');
+  assert.equal(gate.with.sha, '${{ needs.prepare.outputs.sha }}');
   assert.equal(gate.secrets, 'inherit');
   assert.equal(gate['continue-on-error'], undefined);
   const cliValidation = release.jobs['cli-validation'];
-  assert.equal(cliValidation.needs, 'validate');
+  assert.equal(cliValidation.needs, 'prepare');
   assert.equal(cliValidation.uses, './.github/workflows/cli.yml');
   assert.equal(cliValidation.with.full_suite, true);
-  assert.equal(cliValidation.with.ref, '${{ inputs.sha }}');
+  assert.equal(cliValidation.with.ref, '${{ needs.prepare.outputs.sha }}');
   assert.equal(release.jobs.Tests, undefined);
   const evidence = release.jobs.evidence;
   assert.equal(evidence.name, 'Record successful release validation');
-  assert.deepEqual([...evidence.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
+  assert.deepEqual([...evidence.needs].sort(), ['cli-validation', 'live-acceptance', 'prepare']);
   assert.equal(evidence['continue-on-error'], undefined);
   assert.equal(evidence.permissions.checks, 'write');
 

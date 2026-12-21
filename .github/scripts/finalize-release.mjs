@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import {
-  CHANGELOG_PATH, PRODUCTION_TAG_PATTERN, assertSha, git,
-} from './release-contract.mjs';
+
+export const PRODUCTION_TAG_PATTERN = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 function readRemoteTag(cwd, tag, remote) {
   const output = git(cwd, 'ls-remote', '--tags', remote, `refs/tags/${tag}`, `refs/tags/${tag}^{}`);
@@ -20,7 +22,9 @@ export function ensureTag({ cwd = process.cwd(), tag, sha, remote = 'origin' }) 
   if (!PRODUCTION_TAG_PATTERN.test(tag ?? '')) {
     throw new Error(`Production tag must be vMAJOR.MINOR.PATCH without leading zeroes: ${tag}`);
   }
-  assertSha(sha, 'Release SHA');
+  if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) {
+    throw new Error('Release SHA must be a full 40-character lowercase hex commit SHA');
+  }
   const existing = readRemoteTag(cwd, tag, remote);
   if (existing) {
     if (existing !== sha) {
@@ -37,42 +41,18 @@ export function ensureTag({ cwd = process.cwd(), tag, sha, remote = 'origin' }) 
   return { tag, sha, created: true };
 }
 
-export function extractReleaseNotes({ cwd = process.cwd(), sha, tag }) {
-  assertSha(sha, 'Release SHA');
-  if (!PRODUCTION_TAG_PATTERN.test(tag ?? '')) throw new Error(`Invalid production tag: ${tag}`);
-  const lines = git(cwd, 'show', `${sha}:${CHANGELOG_PATH}`).split('\n');
-  const start = lines.findIndex(line => line === `## ${tag}` || line.startsWith(`## ${tag} `));
-  if (start < 0) throw new Error(`${CHANGELOG_PATH} at ${sha} has no notes section for ${tag}`);
-  let end = lines.length;
-  for (let index = start + 1; index < lines.length; index += 1) {
-    if (/^## v/.test(lines[index])) { end = index; break; }
-  }
-  const notes = lines.slice(start, end).join('\n').trimEnd();
-  if (!notes) throw new Error(`${CHANGELOG_PATH} at ${sha} has empty notes for ${tag}`);
-  return `${notes}\n`;
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const action = process.argv[2];
-    if (action === 'ensure-tag') {
-      const result = ensureTag({
-        tag: process.env.RELEASE_TAG,
-        sha: process.env.RELEASE_SHA,
-        remote: process.env.RELEASE_REMOTE || 'origin',
-      });
-      if (process.env.GITHUB_OUTPUT) {
-        fs.appendFileSync(process.env.GITHUB_OUTPUT, `created=${result.created}\n`);
-      }
-      console.log(`${result.created ? 'Created' : 'Reused'} immutable tag ${result.tag} at ${result.sha}`);
-    } else if (action === 'notes') {
-      process.stdout.write(extractReleaseNotes({
-        sha: process.env.RELEASE_SHA,
-        tag: process.env.RELEASE_TAG,
-      }));
-    } else {
-      throw new Error('Usage: finalize-release.mjs ensure-tag|notes');
+    if (process.argv[2] !== 'ensure-tag') throw new Error('Usage: finalize-release.mjs ensure-tag');
+    const result = ensureTag({
+      tag: process.env.RELEASE_TAG,
+      sha: process.env.RELEASE_SHA,
+      remote: process.env.RELEASE_REMOTE || 'origin',
+    });
+    if (process.env.GITHUB_OUTPUT) {
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `created=${result.created}\n`);
     }
+    console.log(`${result.created ? 'Created' : 'Reused'} immutable tag ${result.tag} at ${result.sha}`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

@@ -1,19 +1,21 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { assertSha } from './release-contract.mjs';
 
 export const RELEASE_VALIDATION_CHECK = 'Release validation';
-export const RELEASE_GATE_WORKFLOW_PATH = '.github/workflows/release-pr-gate.yml';
-
-export function releaseGateTitle(sha, pr) {
-  return `${RELEASE_VALIDATION_CHECK} ${sha} PR ${pr}`;
-}
+export const RELEASE_GATE_WORKFLOW_PATH = '.github/workflows/release-prod.yml';
 
 export function normalizePrNumber(pr) {
   const value = String(pr ?? '');
   if (!/^[1-9]\d*$/.test(value)) throw new Error('Release pull request number must be a positive integer');
   return Number(value);
+}
+
+export function assertSha(sha) {
+  if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) {
+    throw new Error('Candidate SHA must be a full 40-character lowercase hex commit SHA');
+  }
+  return sha;
 }
 
 function defaultApi(endpoint) {
@@ -50,7 +52,7 @@ function validateCheckRun(check, sha, expectedRepo) {
   return runId;
 }
 
-function validateGateRun(run, { runId, sha, pr }) {
+function validateGateRun(run, runId) {
   if (!run || typeof run !== 'object' || String(run.id) !== runId) {
     throw new Error(`GitHub workflow run ${runId} metadata does not match the release validation check run`);
   }
@@ -61,17 +63,13 @@ function validateGateRun(run, { runId, sha, pr }) {
   if (run.head_branch !== 'main') throw new Error('Release validation workflow must run from main');
   if (run.status !== 'completed') throw new Error('Release validation workflow run must be completed');
   if (run.conclusion !== 'success') throw new Error('Release validation workflow run conclusion must be success');
-  const expectedTitle = releaseGateTitle(sha, pr);
-  if (run.display_title !== expectedTitle) {
-    throw new Error(`Release validation workflow display_title must match the exact candidate and pull request title: ${expectedTitle}`);
-  }
 }
 
 export async function verifyReleaseGate({
   repo = 'jacebenson/jsn', sha, pr, api = defaultApi, expectedRepo = 'jacebenson/jsn',
 }) {
   if (repo !== expectedRepo) throw new Error(`Release validation must be verified against canonical repository ${expectedRepo}`);
-  assertSha(sha, 'Candidate SHA');
+  assertSha(sha);
   const prNumber = normalizePrNumber(pr);
   const checkRunsResponse = await api(
     `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(RELEASE_VALIDATION_CHECK)}&filter=latest&per_page=100`,
@@ -88,7 +86,7 @@ export async function verifyReleaseGate({
     try {
       const runId = validateCheckRun(check, sha, expectedRepo);
       const run = await api(`repos/${repo}/actions/runs/${runId}`);
-      validateGateRun(run, { runId, sha, pr: prNumber });
+      validateGateRun(run, runId);
       return { sha, pr: prNumber, runId: Number(runId), checkRunId: check.id };
     } catch (error) {
       failures.push(error.message);
