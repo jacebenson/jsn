@@ -15,11 +15,43 @@ import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-c
 // Weeks away from this machine's clock, so a time read locally cannot pass.
 const INSTANCE_NOW = new Date('2026-11-29T03:00:00Z');
 
-function timeHandler() {
+function timeHandler(name = 'time') {
   let handler;
-  const y = { command: def => { if (def.command === 'time') handler = def.handler; return y; } };
+  const y = { command: def => { if (def.command === name) handler = def.handler; return y; } };
   platformCmd(fn => fn).builder(y);
   return handler;
+}
+
+// What the platform answers for the date questions: query parser terms, GlideAjax conversions and schedule sums.
+const TERMS = {
+  "new GlideDateTime('2031-02-03T04:05:06Z').getValue()": '2031-02-03 00:00:00',
+  "new GlideDateTime('2031-02-03T04:05:06Z').getDisplayValue()": '2031-02-02 16:00:00',
+  'gs.daysAgoStart(2)': '2026-11-27 08:00:00',
+  'new GlideDateTime(gs.daysAgoStart(2)).getValue()': '2026-11-27 08:00:00',
+  'new GlideDateTime(gs.daysAgoStart(2)).getDisplayValue()': '2026-11-27 00:00:00',
+};
+const ZONES = {
+  '2031-02-03 00:00:00 UTC>Australia/Melbourne': '2031-02-03 11:00:00',
+  '2026-11-27 08:00:00 UTC>Australia/Melbourne': '2026-11-27 19:00:00',
+  '2026-12-02 17:00:00 America/Los_Angeles>UTC': '2026-12-03 01:00:00',
+};
+const ajaxReply = answer => `<?xml version="1.0" encoding="UTF-8"?><xml${answer === undefined ? '' : ` answer="${answer.replace(/"/g, '&quot;')}"`}/>`;
+function platformReply(url, method, body) {
+  const json = result => [200, 'application/json', JSON.stringify({ result })];
+  const query = url.searchParams.get('sysparm_query');
+  if (url.pathname === '/api/now/table/sys_user') return json(query === 'user_name=javascript:gs.getUserName()' ? [{ user_name: 'fixture', time_zone: 'America/Los_Angeles' }] : query === 'user_name=chuck' ? [{ user_name: 'chuck', time_zone: 'Australia/Melbourne', date_format: '', time_format: '' }] : []);
+  if (url.pathname === '/api/now/table/sys_properties') return json([{ name: 'glide.sys.default.tz', value: '' }, { name: 'glide.sys.date_format', value: 'dd/MM/yyyy' }, { name: 'glide.sys.time_format', value: 'hh:mm:ss a' }]);
+  if (url.pathname === '/api/now/table/cmn_schedule') return json(query === 'name=8-5 weekdays' ? [{ sys_id: 'd'.repeat(32), name: '8-5 weekdays', time_zone: '' }] : []);
+  if (url.pathname === '/api/now/ui/query_parse/sys_user/map' && method === 'GET') {
+    const subpredicates = query.split('^OR').map(term => ({ type: 'comparison', term, display_value: TERMS[term.replace('user_name=javascript:', '')] ?? '' }));
+    return json({ predicates: [{ type: 'compound', subpredicates }] });
+  }
+  if (url.pathname === '/xmlhttp.do' && method === 'POST') {
+    const p = new URLSearchParams(body);
+    if (p.get('sysparm_processor') === 'TimeSpanScheduler') return [200, 'text/xml', ajaxReply(ZONES[`${p.get('sysparm_dt_tm')} ${p.get('sysparm_current_timezone')}>${p.get('sysparm_new_timezone')}`])];
+    if (p.get('sysparm_processor') === 'SLADefinitionAJAX' && p.get('sysparm_schedule') === 'd'.repeat(32) && p.get('sysparm_duration') === '1 12:00:00') return [200, 'text/xml', ajaxReply(JSON.stringify({ breachTime: 'An SLA starting now will breach on 2026-12-02 17:00:00 (Actual elapsed time: 3 Days 14 Hours)' }))];
+  }
+  return null;
 }
 
 // An in-process app whose Table API answers from `tables` and stamps every response with `date`.
@@ -69,13 +101,32 @@ async function cliFixture(t, route, { readOnly = true } = {}) {
   return { calls, run };
 }
 
-test('real CLI reads the instance clock and the session time zone with GET requests and no script', async t => {
+test('real CLI reads the instance clock and zone with GET requests, and asks the platform what values become and when schedule hours end through GET query_parse and read-only GlideAjax, with no script', async t => {
   const f = await cliFixture(t, url => url.pathname === '/api/now/table/sys_user' && [200, 'application/json', JSON.stringify({ result: [{ user_name: 'fixture', time_zone: 'Australia/Melbourne' }] })]);
   const { data } = await f.run(['platform', 'time']);
   assert.deepEqual({ ...data, context: undefined }, { utc: '2026-11-29 03:00:00', time_zone: 'Australia/Melbourne', time_zone_source: 'user', local: '2026-11-29 14:00:00', utc_offset: '+11:00', user: 'fixture', context: undefined });
   assert.equal(data.context.clock, 'instance');
   const reads = f.calls.filter(call => call.pathname !== '/angular.do').map(({ method, pathname, query, fields }) => ({ method, pathname, query, fields }));
   assert.deepEqual(reads, [{ method: 'GET', pathname: '/api/now/table/sys_user', query: 'user_name=javascript:gs.getUserName()', fields: 'user_name,time_zone' }], 'one read, no property read when the user names a zone, no script');
+  // The date questions: reads, one query parse and GlideAjax calls, against a fixture whose session zone is America/Los_Angeles.
+  {
+    const f = await cliFixture(t, platformReply);
+    const dates = (await f.run(['platform', 'date', '2031-02-03T04:05:06Z', 'gs.daysAgoStart(2)', '--user', 'chuck'])).data;
+    assert.deepEqual(dates.values, [
+      { input: '2031-02-03T04:05:06Z', kind: 'literal', utc: '2031-02-03 00:00:00', display: '2031-02-02 16:00:00', user_local: '2031-02-03 11:00:00', user_display: '03/02/2031 11:00:00 AM', flags: [{ code: 'time_dropped', message: 'The time 04:05:06 was dropped: only the date was read, so the value is midnight UTC.' }] },
+      { input: 'gs.daysAgoStart(2)', kind: 'relative', returns: '2026-11-27 08:00:00', utc: '2026-11-27 08:00:00', display: '2026-11-27 00:00:00', user_local: '2026-11-27 19:00:00', user_display: '27/11/2026 07:00:00 PM', flags: [] },
+    ]);
+    assert.deepEqual(dates.named_user, { user: 'chuck', time_zone: 'Australia/Melbourne', time_zone_source: 'user', date_format: 'dd/MM/yyyy', time_format: 'hh:mm:ss a' });
+    const hours = (await f.run(['platform', 'business-hours', '8-5 weekdays', '--hours', '36'])).data;
+    assert.deepEqual({ ...hours, context: undefined }, { schedule: { sys_id: 'd'.repeat(32), name: '8-5 weekdays', time_zone: null }, hours: 36, duration: '1 12:00:00', starts_utc: '2026-11-29 03:00:00', ends_utc: '2026-12-03 01:00:00', ends_display: '2026-12-02 17:00:00', time_zone: 'America/Los_Angeles', note: "The schedule names no time zone, so it runs in the session's zone (America/Los_Angeles).", message: 'An SLA starting now will breach on 2026-12-02 17:00:00 (Actual elapsed time: 3 Days 14 Hours)', context: undefined });
+    const sent = f.calls.filter(call => call.pathname !== '/angular.do');
+    assert.deepEqual(sent.map(call => `${call.method} ${call.pathname}`), [
+      'GET /api/now/table/sys_properties', 'GET /api/now/table/sys_user', 'GET /api/now/ui/query_parse/sys_user/map', 'POST /xmlhttp.do', 'POST /xmlhttp.do',
+      'GET /api/now/table/cmn_schedule', 'GET /api/now/table/sys_user', 'POST /xmlhttp.do', 'POST /xmlhttp.do',
+    ], 'reads, one query parse and GlideAjax calls only: nothing reaches sys.scripts.do or a table write');
+    assert.equal(sent[2].query, Object.keys(TERMS).map(term => `user_name=javascript:${term}`).join('^OR'), 'each value and its GlideDateTime, in one sandboxed parse');
+    assert.deepEqual(sent.filter(call => call.method === 'POST').map(call => new URLSearchParams(call.body).get('sysparm_processor')), ['TimeSpanScheduler', 'TimeSpanScheduler', 'SLADefinitionAJAX', 'TimeSpanScheduler']);
+  }
 });
 
 test('real CLI sends a sandbox expression bare under a scope, and says the platform returns no value from it', async t => {
@@ -117,14 +168,12 @@ test('a user with no time zone falls back to the system zone, then the platform 
   const named = fakeApp({ user: { user_name: 'fixture', time_zone: 'Australia/Melbourne' } });
   await handler({}, named.app);
   assert.deepEqual(named.calls.map(call => call.table), ['sys_user']);
+  // An instance that sends no clock is an error, never this machine's time.
+  const clockless = fakeApp({ date: null });
+  await assert.rejects(handler({}, clockless.app), /sent no Date header/);
+  assert.equal(clockless.out(), undefined);
 });
 
-test('an instance that sends no clock is an error, never this machine\'s time', async () => {
-  const handler = timeHandler();
-  const f = fakeApp({ date: null });
-  await assert.rejects(handler({}, f.app), /sent no Date header/);
-  assert.equal(f.out(), undefined);
-});
 
 test('flows executions show gives the run an age on the instance clock, and the list help says which clock its ages use', async () => {
   const id = 'c'.repeat(32);
@@ -150,4 +199,70 @@ test('flows executions show gives the run an age on the instance clock, and the 
   assert.match(out._formatted, /^Started 2026-11-29 01:30:00 UTC, 5400 s before 2026-11-29 03:00:00 UTC on the instance clock$/m);
   // The list's help names the ages and their clock, so an agent need not run a script for the time.
   assert.ok(epilogues.some(text => /age_seconds[\s\S]*measured to the instance's clock[\s\S]*no script\s+is needed to read the time/.test(text)), epilogues.join('\n---\n'));
+});
+
+
+test('date questions refuse bad input before any request, and never report a denied, missing or refused answer as a result', async () => {
+  const date = timeHandler('date <values..>');
+  const hours = timeHandler('business-hours <schedule>');
+  const time = timeHandler();
+  const run = async (handler, argv, replies = {}) => {
+    const calls = [];
+    let out;
+    const sdk = {
+      baseURL: 'https://fixture.invalid',
+      listStrict: async (table, params, opts = {}) => { calls.push(table); if (opts.responseClock) opts.responseClock.date = INSTANCE_NOW.toUTCString(); return replies[table] ?? []; },
+      request: async () => { calls.push('query_parse'); return replies.query_parse ?? { result: { predicates: [] } }; },
+      rawRequest: async (_, { body }) => { calls.push('ajax'); return ajaxReply(replies.ajax?.(new URLSearchParams(body))); },
+    };
+    const app = { sdk, requireInstance() {}, getEffectiveInstance: () => 'https://fixture.service-now.com', ok: data => { out = data; } };
+    try { await handler(argv, app); return { calls, out }; } catch (error) { return { calls, error }; }
+  };
+  for (const [handler, argv, message] of [
+    [date, { values: [] }, /at least one value/],
+    [date, { values: Array(11).fill('2031-02-03') }, /at most 10/],
+    [date, { values: ["2031-02-03') + gs.getUser("] }, /neither a date-time literal/],
+    [date, { values: ['gs.daysAgoStart(gs.getUserID())'] }, /neither a date-time literal/],
+    [date, { values: ['2031-02-03 09:00:00'], fromUser: true }, /needs --user/],
+    [date, { values: ['03/02/2031 09:00'], user: 'chuck', fromUser: true }, /yyyy-MM-dd HH:mm:ss/],
+    [date, { values: ['2031-02-03'], user: 'x^ORactive=true' }, /takes a user_name/],
+    [date, { values: ['2031-02-03'], user: 'javascript:gs.getUserName()' }, /takes a user_name/],
+    [date, { values: ['gs.log(1)'] }, /neither a date-time literal/],
+    [hours, { schedule: 'nine', hours: 0 }, /positive number of hours/],
+    [hours, { schedule: 'nine', hours: 0.001 }, /whole minutes/],
+    [hours, { schedule: 'nine', hours: 26281 }, /1095 days/],
+    [hours, { schedule: 'a^ORname!=', hours: 8 }, /exact name/],
+  ]) {
+    const { calls, error } = await run(handler, argv);
+    assert.match(error?.message ?? '', message, JSON.stringify(argv));
+    assert.deepEqual(calls, [], `${JSON.stringify(argv)} sent no request`);
+  }
+  const schedule = { cmn_schedule: [{ sys_id: 'd'.repeat(32), name: 'nine', time_zone: '' }], sys_user: [{ user_name: 'fixture', time_zone: 'UTC' }] };
+  const failures = [
+    [date, { values: ['2031-02-03'] }, {}, /did not return every term/],
+    [date, { values: ['2031-02-03'] }, { query_parse: { result: { predicates: [{ type: 'comparison', term: "user_name=javascript:new GlideDateTime('2031-02-03').getValue()", display_value: 'Invalid' }, { type: 'comparison', term: "user_name=javascript:new GlideDateTime('2031-02-03').getDisplayValue()", display_value: '' }] } } }, /not a date-time/],
+    [hours, { schedule: 'nine', hours: 8 }, { ...schedule, ajax: p => p.get('sysparm_processor') === 'SLADefinitionAJAX' ? JSON.stringify({ breachTime: 'An SLA starting now will breach on 2026-12-02 05:00:00 PM' }) : '2026-12-02 05:00:00' }, null],
+    [date, { values: ['2031-02-03'], user: 'nobody' }, { sys_properties: [] }, /user not found/i],
+    [hours, { schedule: 'nine', hours: 8 }, { cmn_schedule: [] }, /schedule not found/i],
+    [hours, { schedule: 'nine', hours: 8 }, { cmn_schedule: [{ sys_id: 'a'.repeat(32), name: 'nine' }, { sys_id: 'b'.repeat(32), name: 'nine' }] }, /ambiguous|multiple/i],
+    [hours, { schedule: 'nine', hours: 8 }, { ...schedule, ajax: () => undefined }, /sent no answer/],
+    [hours, { schedule: 'nine', hours: 8 }, { ...schedule, ajax: () => JSON.stringify({ durationMessage: 'Duration must not exceed 1095 days' }) }, /refused the duration: Duration must not exceed 1095 days/],
+    [hours, { schedule: 'nine', hours: 8 }, { ...schedule, ajax: () => '{}' }, /gave no end time/],
+  ];
+  for (const [handler, argv, replies, message] of failures) {
+    const { calls, error, out } = await run(handler, argv, replies);
+    // A 12-hour end time is never read as a 24-hour one: no UTC value, the platform's words and a warning.
+    if (!message) { assert.deepEqual([out.ends_utc, out.ends_display, out.warnings.length], [null, null, 1]); continue; }
+    assert.match(error?.message ?? '', message, JSON.stringify(argv));
+    assert.equal(out, undefined);
+    if (/not found|ambiguous|multiple/i.test(message)) assert.ok(!calls.includes('ajax'), 'no GlideAjax call for a schedule or user that did not resolve');
+  }
+  // time --user: the named user's zone and the system's formats, read from records; a denied property read is a warning.
+  const named = await run(time, { user: 'chuck' }, { sys_user: [{ user_name: 'chuck', time_zone: 'Australia/Melbourne', date_format: '', time_format: '' }], sys_properties: [{ name: 'glide.sys.date_format', value: 'dd.MM.yyyy' }, { name: 'glide.sys.default.tz', value: '' }] });
+  assert.deepEqual(named.out.system, { time_zone: 'America/Los_Angeles', time_zone_source: 'platform_default', date_format: 'dd.MM.yyyy', time_format: 'HH:mm:ss' });
+  // Hidden property rows are unknown, never the platform defaults.
+  const hidden = await run(time, { user: 'chuck' }, { sys_user: [{ user_name: 'chuck', time_zone: 'Australia/Melbourne' }], sys_properties: [] });
+  assert.equal(hidden.out.system, null);
+  assert.match(hidden.out.warnings.at(-1), /system time zone and formats are unknown/);
+  assert.deepEqual(named.out.named_user, { user: 'chuck', time_zone: 'Australia/Melbourne', time_zone_source: 'user', date_format: 'dd.MM.yyyy', time_format: 'HH:mm:ss', local: '2026-11-29 14:00:00', utc_offset: '+11:00' });
 });

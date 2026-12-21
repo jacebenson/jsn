@@ -28,6 +28,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Publish, retire, check out, republish or recall a knowledge article with `jsn knowledge <verb> <article>`, never by setting `workflow_state` with `records update`: that skips the knowledge base's flows, approvals and versioning.
 - Read Performance Analytics scores with `jsn pa scores <indicator>`, not `records list` on `pa_scores_l1`: score rows key indicators and breakdowns by integer ids, and formula indicators store no scores.
 - Change Performance Analytics groups, units, scripts, buckets, colour schemes, retention, indicator breakdowns, exclusions, manual breakdown elements or element filters with `jsn pa <noun> create|add|update`, which checks what the forms' business rules check before writing.
+- Put a knowledge block into an article, or take it out, with `jsn knowledge block-add` or `block-remove <block> --article <article>`, never by editing the article's Text by hand: the snippet carries an id the platform's rules parse.
 - Employee Center and Service Portal taxonomy topics (`topic`, `m2m_connected_content`) go through `jsn taxonomy`; Virtual Agent topics (`sys_cs_topic`) are a different thing.
 - Create a knowledge article from an article template with `jsn knowledge create --template <name> -f <column>=value` (`jsn knowledge templates` lists each template's columns), and change a draft with `jsn knowledge update <article>`, not `records create` on `kb_knowledge`: the template's fields live on its own table.
 - Create or change an article template or its fields with `jsn knowledge template-create`, `template-field` and `template-update`, never by inserting into `sys_db_object` or `sys_dictionary`: the platform's own rules make the template's table and columns.
@@ -57,6 +58,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - A write whose payload holds `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field.
 - `jsn flows executions` and `jsn flows executions show <context>` measure each run's `age_seconds` to the instance's clock and print that time as `context.as_of`; reading it needs no script.
 - `jsn platform time` prints the instance's current time in UTC (`data.utc`, as raw values are stored) and in your time zone (`data.local`, as reads print them); it runs no script.
+- Before a filter or import relies on a date, `jsn platform date <value|gs.relative()>...` shows what the platform makes of it (`data.values[].utc`, `.display`, `.flags`); `--user <name>` adds that user's wall clock. `jsn platform business-hours <schedule> --hours <n>` gives when n schedule hours from now end, holidays included. Neither runs a script.
 
 ## Large results
 
