@@ -14,7 +14,7 @@ export const raw = value => String((value && typeof value === 'object' ? value.v
 export const shown = value => String((value && typeof value === 'object' ? value.display_value ?? value.value : value) ?? '');
 export const malformed = detail => new AppError(CodeAPI, `Malformed Performance Analytics response: ${detail}. ${NOTHING}`);
 export const dateOf = value => /^\d{8}$/.test(raw(value)) && raw(value) !== '00000000' ? `${raw(value).slice(0, 4)}-${raw(value).slice(4, 6)}-${raw(value).slice(6)}` : null;
-const bad = text => /[\^\p{Cc}]/u.test(text);
+const bad = text => /[\p{Cc}]/u.test(text);
 
 export async function read(sdk, table, query, fields, limit, offset = 0) {
   const rows = await sdk.listStrict(table, new URLSearchParams({ sysparm_query: query, sysparm_fields: `sys_id,${fields}`, sysparm_limit: String(limit),
@@ -121,7 +121,8 @@ export async function findRecord(sdk, spec, input, fields = fieldsOf(spec)) {
   const rows = await read(sdk, spec.table, bySysId ? `sys_id=${text}` : `${spec.name}=${text}`, fields, 2);
   if (!rows.length) throw errNotFound(spec.what[0].toUpperCase() + spec.what.slice(1), text);
   if (rows.length > 1) throw new AppError(CodeAmbiguous, `More than one ${spec.what} is named "${text}". ${NOTHING}`, `Give its sys_id: jsn pa ${spec.noun} list --name "${text}"`);
-  if (bySysId && raw(rows[0].sys_id) !== text) throw malformed(`asked for ${text}, got ${raw(rows[0].sys_id)}`);
+  const got = rows[0][spec.name];
+  if (bySysId ? raw(rows[0].sys_id) !== text : ![raw(got), shown(got)].some(value => value.toLowerCase() === text.toLowerCase())) throw malformed(`asked for ${text}, got ${bySysId ? raw(rows[0].sys_id) : shown(got)}`);
   return rows[0];
 }
 
@@ -134,14 +135,15 @@ export async function showNoun(sdk, spec, input) {
 
 export const camel = flag => flag.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
-// One flag's value as the field takes it. Refs resolve to raw sys_ids; numbers keep the digits given.
-async function convert(sdk, flag, def, value, plan) {
+// One flag's value as the field takes it, checked with no request: text, numbers, dates, choices, files, and the shape of
+// a reference list. A reference, role list or table is only shaped here; `remote` finds it on the instance afterwards.
+function local(flag, def, value) {
   const name = `--${flag}`;
   const text = typeof value === 'string' ? value.trim() : value;
   switch (def.type) {
     case 'text': {
       if (typeof text !== 'string' || (def.required && !text)) throw errUsage(`${name} must not be empty. ${NOTHING}`);
-      if (!def.multiline && /[\p{Cc}]/u.test(text)) throw errUsage(`${name} must be one line. ${NOTHING}`);
+      if (!def.multiline && /[\^\p{Cc}]/u.test(text)) throw errUsage(`${name} must be one line without ^. ${NOTHING}`);
       if (def.max && text.length > def.max) throw errUsage(`${name} is ${text.length} characters; the field holds ${def.max}. ${NOTHING}`);
       if (def.pattern && !def.pattern.test(text)) throw errUsage(`${name} ${def.patternText}. ${NOTHING}`);
       return { value: text };
@@ -159,25 +161,12 @@ async function convert(sdk, flag, def, value, plan) {
       const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text));
       const date = match && new Date(Date.UTC(+match[1], +match[2] - 1, +match[3]));
       if (!match || date.getUTCMonth() !== +match[2] - 1 || date.getUTCDate() !== +match[3]) throw errUsage(`${name} must be a date, YYYY-MM-DD. ${NOTHING}`);
-      return { value: `${match[1]}${match[2]}${match[3]}` };
+      return { value: `${match[1]}${match[2]}${match[3]}`, shown: String(text) };
     }
     case 'choice': {
       const key = String(text).toLowerCase();
       if (!Object.hasOwn(def.choices, key)) throw errUsage(`${name} must be one of ${Object.keys(def.choices).join(', ')}. ${NOTHING}`);
       return { value: def.choices[key], shown: key };
-    }
-    case 'ref': {
-      const row = await resolve(sdk, def.kind, text, name);
-      plan.refs[flag] = row;
-      return { value: raw(row.sys_id), shown: shown(row[KINDS[def.kind].name]) || raw(row.sys_id) };
-    }
-    case 'refs': {
-      const items = String(text).split(',').map(item => item.trim()).filter(Boolean);
-      if (!items.length || (def.maxItems && items.length > def.maxItems)) throw errUsage(`${name} needs 1${def.maxItems ? ` to ${def.maxItems}` : ''} ${KINDS[def.kind].what}s separated by commas. ${NOTHING}`);
-      const rows = [];
-      for (const item of items) rows.push(await resolve(sdk, def.kind, item, name));
-      plan.refs[flag] = rows;
-      return { value: rows.map(row => raw(row.sys_id)), shown: rows.map(row => shown(row[KINDS[def.kind].name])).join(', ') };
     }
     case 'numbers': {
       const items = String(text).split(',').map(item => item.trim());
@@ -190,22 +179,58 @@ async function convert(sdk, flag, def, value, plan) {
       if (!content.trim()) throw errUsage(`${name} ${text} is empty. ${NOTHING}`);
       return { value: content, shown: `${text} (${content.length} characters)` };
     }
+    case 'ref': {
+      if (typeof text !== 'string' || !text || bad(text) || text.length > 200) throw errUsage(`${name} must be a ${KINDS[def.kind].what} ${KINDS[def.kind].sysIdOnly ? 'sys_id' : 'name or sys_id'} without ^ or line breaks. ${NOTHING}`);
+      if (KINDS[def.kind].sysIdOnly && !SYS_ID.test(text)) throw errUsageHint(`${name} must be a ${KINDS[def.kind].what} sys_id. ${NOTHING}`, `Find it: ${KINDS[def.kind].hint}`);
+      return { remote: text };
+    }
+    case 'refs': {
+      const items = String(text).split(',').map(item => item.trim()).filter(Boolean);
+      if (!items.length || items.length < (def.minItems || 1) || (def.maxItems && items.length > def.maxItems)) throw errUsage(`${name} needs ${def.minItems || 1}${def.maxItems ? ` to ${def.maxItems}` : ' or more'} ${KINDS[def.kind].what}s separated by commas. ${NOTHING}`);
+      if (items.some(item => bad(item) || item.length > 200)) throw errUsage(`${name} must name each ${KINDS[def.kind].what} without ^ or line breaks. ${NOTHING}`);
+      return { remote: items };
+    }
     case 'roles': {
       const names = [...new Set(String(text).split(',').map(item => item.trim()).filter(Boolean))];
       if (!names.length || names.some(item => !/^[\w.-]+$/.test(item))) throw errUsage(`${name} needs role names separated by commas. ${NOTHING}`);
-      const rows = await read(sdk, 'sys_user_role', `nameIN${names.join(',')}`, 'name', names.length + 1);
-      const missing = names.filter(item => !rows.some(row => raw(row.name) === item));
-      if (missing.length) throw errUsageHint(`No role named ${missing.join(', ')}. ${NOTHING}`, KINDS.role.hint);
-      return { value: def.sysIds ? rows.map(row => raw(row.sys_id)).join(',') : names.join(','), shown: names.join(', ') };
+      return { remote: names };
     }
     case 'table': {
       if (!/^[a-z][a-z0-9_]*$/.test(String(text))) throw errUsage(`${name} must be a table name. ${NOTHING}`);
-      const meta = await readTableMetadata(sdk, text);
-      if (meta.state === 'denied' || !meta.hierarchy.length) throw errUsageHint(`No table named ${text} is readable on this instance. ${NOTHING}`, `Find it: jsn tables list --query "nameSTARTSWITH${text.slice(0, 4)}"`);
-      plan.meta[flag] = meta;
-      return { value: text };
+      return { remote: text };
     }
     default: return { value: text };
+  }
+}
+
+// Find on the instance what `local` only shaped. Refs resolve to raw sys_ids.
+async function remote(sdk, flag, def, given, plan) {
+  const name = `--${flag}`;
+  switch (def.type) {
+    case 'ref': {
+      const row = await resolve(sdk, def.kind, given, name);
+      plan.refs[flag] = row;
+      return { value: raw(row.sys_id), shown: shown(row[KINDS[def.kind].name]) || raw(row.sys_id) };
+    }
+    case 'refs': {
+      const rows = [];
+      for (const item of given) rows.push(await resolve(sdk, def.kind, item, name));
+      plan.refs[flag] = rows;
+      return { value: rows.map(row => raw(row.sys_id)), shown: rows.map(row => shown(row[KINDS[def.kind].name])).join(', ') };
+    }
+    case 'roles': {
+      const rows = await read(sdk, 'sys_user_role', `nameIN${given.join(',')}`, 'name', given.length + 1);
+      const missing = given.filter(item => !rows.some(row => raw(row.name) === item));
+      if (missing.length) throw errUsageHint(`No role named ${missing.join(', ')}. ${NOTHING}`, KINDS.role.hint);
+      return { value: def.sysIds ? rows.map(row => raw(row.sys_id)).join(',') : given.join(','), shown: given.join(', ') };
+    }
+    case 'table': {
+      const meta = await readTableMetadata(sdk, given);
+      if (meta.state === 'denied' || !meta.hierarchy.length) throw errUsageHint(`No table named ${given} is readable on this instance. ${NOTHING}`, `Find it: jsn tables list --query "nameSTARTSWITH${given.slice(0, 4)}"`);
+      plan.meta[flag] = meta;
+      return { value: given };
+    }
+    default: throw new Error(`No remote check for ${def.type}`);
   }
 }
 
@@ -215,6 +240,7 @@ export async function fieldsOn(sdk, table, names, flag, { types } = {}) {
   if (!meta.hierarchy.length) throw errUsageHint(`No table named ${table} is readable on this instance. ${NOTHING}`, 'Check the table name.');
   const all = Object.assign({}, ...meta.hierarchy.map(name => meta.fields[name] || {}));
   const missing = names.filter(name => !Object.hasOwn(all, name));
+  if (missing.length && meta.state !== 'observed') throw errUsageHint(`${flag}: cannot confirm the fields of ${table}${meta.reason ? `: ${meta.reason}` : ''}. ${NOTHING}`, 'A profile that can read sys_dictionary can check them.');
   if (missing.length) throw errUsageHint(`${flag}: ${table} has no field ${missing.join(', ')}. ${NOTHING}`, `List its fields: jsn columns ${table}`);
   if (types) {
     const wrong = names.filter(name => !types.includes(all[name].type));
@@ -237,10 +263,8 @@ export async function conditionOn(sdk, table, query, flag) {
 // Plan a create or an update: every flag given becomes a field, references are resolved, then the noun's own checks run.
 export async function planWrite(sdk, spec, verb, argv) {
   const plan = { noun: spec.noun, table: spec.table, action: verb === 'update' ? 'update' : 'create', body: {}, shown: {}, refs: {}, meta: {}, warnings: [], before: null };
-  if (verb === 'update') {
-    plan.before = await findRecord(sdk, spec, argv.id, [...new Set([...Object.keys(spec.columns), ...Object.values(spec.write).map(def => def.field)])].join(','));
-    plan.sys_id = raw(plan.before.sys_id);
-  }
+  // Every check that needs no request runs first, so bad input sends nothing at all.
+  const given = [];
   for (const [flag, def] of Object.entries(spec.write)) {
     const value = argv[camel(flag)];
     if (value === undefined) {
@@ -248,7 +272,15 @@ export async function planWrite(sdk, spec, verb, argv) {
       continue;
     }
     if (verb === 'update' && def.fixed) throw errUsageHint(`--${flag} cannot change once the ${spec.what} exists. ${NOTHING}`, `Create another: jsn pa ${spec.noun} ${spec.createVerb || 'create'}`);
-    const { value: out, shown: label } = await convert(sdk, flag, def, value, plan);
+    given.push([flag, def, local(flag, def, value)]);
+  }
+  if (verb === 'update' && !given.length) throw errUsageHint(`Give at least one field to change. ${NOTHING}`, `jsn pa ${spec.noun} update --help`);
+  if (verb === 'update') {
+    plan.before = await findRecord(sdk, spec, argv.id, [...new Set([...Object.keys(spec.columns), ...Object.values(spec.write).flatMap(def => def.fields || [def.field])])].join(','));
+    plan.sys_id = raw(plan.before.sys_id);
+  }
+  for (const [flag, def, checked] of given) {
+    const { value: out, shown: label } = Object.hasOwn(checked, 'remote') ? await remote(sdk, flag, def, checked.remote, plan) : checked;
     if (def.fields) def.fields.forEach((field, index) => { plan.body[field] = out[index] ?? ''; });
     else plan.body[def.field] = out;
     plan.shown[flag] = label ?? out;

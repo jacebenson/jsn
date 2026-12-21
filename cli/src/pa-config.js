@@ -15,9 +15,9 @@ const refName = value => shown(value) || raw(value);
 const n = value => raw(value) === '' ? null : Number(raw(value).replace(/,/g, ''));
 
 async function unique(sdk, plan, spec, field, flag) {
-  if (plan.action !== 'create' || !Object.hasOwn(plan.body, field)) return;
+  if (!Object.hasOwn(plan.body, field) || (plan.action === 'update' && plan.body[field].toLowerCase() === raw(plan.before[field]).toLowerCase())) return;
   const [taken] = await read(sdk, spec.table, `${field}=${plan.body[field]}`, field, 1);
-  if (taken) throw conflict(`A ${spec.what} named "${plan.body[field]}" already exists [${raw(taken.sys_id)}].`, `Change it: jsn pa ${spec.noun} update ${raw(taken.sys_id)} --${flag} ...`);
+  if (taken && raw(taken.sys_id) !== plan.sys_id) throw conflict(`A ${spec.what} named "${plan.body[field]}" already exists [${raw(taken.sys_id)}].`, `Change it: jsn pa ${spec.noun} update ${raw(taken.sys_id)} --${flag} ...`);
 }
 
 // Buckets cover [start, end): a value equal to End falls in the next bucket; a blank start or end is open.
@@ -39,7 +39,8 @@ const range = b => `${b.start ?? '(open)'} to ${b.end ?? '(open)'}`;
 const problemText = ({ gaps, overlaps }) => [...gaps.map(g => `gap: ${g.from} to ${g.to} falls in no bucket (between ${g.after} and ${g.before})`), ...overlaps.map(o => `overlap: ${o.a} and ${o.b}`)];
 
 const COLOURS = Array.from({ length: 32 }, (_, i) => `color_${i + 1}`);
-const CURRENT = /\bcurrent\.([A-Za-z_][\w]*)/g;
+// current.<column> (or the first column of a dot-walk); a method call such as current.getValue( is not a column.
+const CURRENT = /\bcurrent\.([A-Za-z_]\w*)\b(?!\s*\()/g;
 
 export const groups = {
   noun: 'groups', table: 'pa_tags', what: 'indicator group', name: 'label', byName: true,
@@ -102,7 +103,7 @@ export const scripts = {
   line: r => `${r.name} on ${r.table ?? '-'} (${r.arguments ?? 'no fields'}) [${r.sys_id}]`,
   write: { name: { field: 'name', type: 'text', required: true, max: 80, describe: 'Script name' },
     table: { field: 'table', type: 'table', required: true, describe: 'Facts table: only indicators and mappings on this table can use the script' },
-    fields: { field: 'arguments', type: 'text', required: true, pattern: /^[a-z0-9_]+(,[a-z0-9_]+)*$/, patternText: 'must be column names separated by commas, such as opened_at,closed_at', describe: 'Columns the script reads as current.<column>, comma-separated' },
+    fields: { field: 'arguments', type: 'text', required: true, pattern: /^[a-z0-9_]+(\.[a-z0-9_]+)*(,[a-z0-9_]+(\.[a-z0-9_]+)*)*$/, patternText: 'must be column names separated by commas, such as opened_at,assigned_to.department', describe: 'Columns the script reads as current.<column>, comma-separated' },
     'script-file': { field: 'script', type: 'file', required: true, describe: 'File holding the script' },
     description: { field: 'description', type: 'text', multiline: true, max: 4000, describe: 'Description' } },
   writeNote: 'The script may read only current.<column> for the columns in --fields, plus score_start and score_end; jsn refuses any other current.<column>, a column the table does not have, and a facts table change while an indicator or mapping uses the script (the form\'s business rule).',
@@ -112,11 +113,11 @@ export const scripts = {
       const users = await usersOf(sdk, plan.sys_id);
       if (users.indicators.length || users.mappings.length) throw conflict(`The facts table cannot change: ${users.indicators.length} indicator(s) and ${users.mappings.length} breakdown mapping(s) use this script.`, `See them: jsn pa scripts show ${plan.sys_id}`);
     }
-    const table = plan.value('table'), fields = plan.value('arguments').split(',').filter(Boolean);
+    const table = plan.value('table'), fields = [...new Set(plan.value('arguments').split(',').filter(Boolean).map(field => field.split('.')[0]))];
     if (Object.hasOwn(plan.body, 'table') || Object.hasOwn(plan.body, 'arguments')) await fieldsOn(sdk, table, fields, '--fields');
     if (!['table', 'arguments', 'script'].some(field => Object.hasOwn(plan.body, field))) return;
     const used = [...plan.value('script').matchAll(CURRENT)].map(m => m[1]).filter(field => !fields.includes(field));
-    if (used.length) throw errUsageHint(`The script reads ${[...new Set(used)].map(f => `current.${f}`).join(', ')}, which ${used.length > 1 ? 'are' : 'is'} not in --fields (${fields.join(',')}). ${NOTHING}`, 'Add the column to --fields, or read it another way.');
+    if (used.length) throw errUsageHint(`The script reads ${[...new Set(used)].map(f => `current.${f}`).join(', ')}, which ${used.length > 1 ? 'are' : 'is'} not in --fields (${plan.value('arguments')}). ${NOTHING}`, 'Add the column to --fields, or read it another way.');
   },
   show: async (sdk, record) => {
     const [row] = await read(sdk, 'pa_scripts', `sys_id=${record.sys_id}`, 'script', 1);
@@ -190,11 +191,10 @@ export const chartSchemes = {
   columns: { name: 'text', description: 'text', color_1: 'ref', color_2: 'ref' },
   line: r => `${r.name} [${r.sys_id}]`,
   write: { name: { field: 'name', type: 'text', required: true, max: 80, describe: 'Scheme name' }, description: { field: 'description', type: 'text', multiline: true, max: 4000, describe: 'Description' },
-    colors: { type: 'refs', kind: 'colour', fields: COLOURS, required: true, maxItems: 32, describe: '2 to 32 colour definitions (sys_report_color names or sys_ids), comma-separated, in order' } },
+    colors: { type: 'refs', kind: 'colour', fields: COLOURS, required: true, minItems: 2, maxItems: 32, describe: '2 to 32 colour definitions (sys_report_color names or sys_ids), comma-separated, in order' } },
   writeNote: 'A scheme needs at least two colours and holds up to 32; --colors replaces them all, in the order given.',
   check: async (sdk, plan) => {
     await unique(sdk, plan, chartSchemes, 'name', 'name');
-    if (plan.refs.colors && plan.refs.colors.length < 2) throw errUsage(`--colors needs at least two colours. ${NOTHING}`);
   },
   show: async (sdk, record) => {
     const [row] = await read(sdk, 'pa_chart_color_schemes', `sys_id=${record.sys_id}`, COLOURS.join(','), 1);
@@ -213,11 +213,10 @@ export const targetSchemes = {
   line: r => `${r.name} [${r.sys_id}]`,
   write: { name: { field: 'name', type: 'text', required: true, max: 80, describe: 'Scheme name' }, description: { field: 'description', type: 'text', multiline: true, max: 4000, describe: 'Description' },
     from: { type: 'numbers', fields: RANGES, required: true, describe: 'The four range limits (gap to target, %), lowest first, comma-separated' },
-    colors: { type: 'refs', kind: 'colour', fields: RANGE_COLOURS, required: true, maxItems: 5, describe: 'Five colour definitions, comma-separated: below limit 1, from limit 1, 2, 3, and from limit 4' } },
+    colors: { type: 'refs', kind: 'colour', fields: RANGE_COLOURS, required: true, minItems: 5, maxItems: 5, describe: 'Five colour definitions, comma-separated: below limit 1, from limit 1, 2, 3, and from limit 4' } },
   writeNote: 'Each range limit must be higher than the one before it (the form\'s business rule).',
   check: async (sdk, plan) => {
     await unique(sdk, plan, targetSchemes, 'name', 'name');
-    if (plan.refs.colors && plan.refs.colors.length !== 5) throw errUsage(`--colors needs five colours. ${NOTHING}`);
     const limits = RANGES.map(field => Number(plan.value(field)));
     const at = limits.findIndex((limit, i) => i && limit <= limits[i - 1]);
     if (at > 0) throw errUsage(`Range limit ${at + 1} (${limits[at]}) must be higher than range limit ${at} (${limits[at - 1]}). ${NOTHING}`);

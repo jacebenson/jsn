@@ -11,14 +11,14 @@ const ref = (value, display_value) => ({ value, display_value });
 const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
 const G_DESK = id('1'), G_EMPTY = id('2'), IND_A = id('3'), IND_B = id('4'), IND_FISCAL = id('5'), BG = id('6'), B_LOW = id('7'), B_HIGH = id('8');
 const UNIT = id('9'), SCRIPT = id('a'), TS = id('b'), RED = id('c'), GREEN = id('d'), META = id('e'), TAGS = id('f');
-const field = (name, element, internal_type = 'string') => ({ sys_id: `${name}${element}`.padEnd(32, '0').slice(0, 32), name, element, internal_type, reference: '' });
+const field = (name, element, internal_type = 'string', reference = '') => ({ sys_id: `${name}${element}`.padEnd(32, '0').slice(0, 32), name, element, internal_type, reference });
 
 async function world(t, more = {}) {
   const mock = await createYamlWorkflowMock(t, {
     tables: {
       // pa_tags is an application file (extends sys_metadata), so its writes need the capture context; pa_units is not.
       sys_db_object: [{ sys_id: TAGS, name: 'pa_tags', super_class: META }, { sys_id: META, name: 'sys_metadata', super_class: '' }, { sys_id: id('0'), name: 'incident', super_class: '' }],
-      sys_dictionary: [field('incident', 'opened_at', 'glide_date_time'), field('incident', 'priority', 'integer')],
+      sys_dictionary: [field('incident', 'opened_at', 'glide_date_time'), field('incident', 'priority', 'integer'), field('incident', 'assigned_to', 'reference', 'sys_user')],
       pa_tags: [{ sys_id: G_DESK, label: 'Desk', description: '', sys_scope: 'global' }, { sys_id: G_EMPTY, label: 'Empty', description: '', sys_scope: 'global' }],
       pa_indicators: [{ sys_id: IND_A, name: 'Open incidents', calendar: 'standard', calendar_freq: '', unit: UNIT, default_aggregate: TS, script: '' },
         { sys_id: IND_B, name: 'New incidents', calendar: '', calendar_freq: '', unit: '', script: SCRIPT }, { sys_id: IND_FISCAL, name: 'Fiscal incidents', calendar: 'fiscal', calendar_freq: 'month', unit: '', script: '' }],
@@ -64,6 +64,8 @@ test('pa config writes preview unless --yes, write and read back, keep the captu
   let mangle = false;
   const { mock, run, posts } = await world(t, { route: req => {
     if (mangle && req.method === 'POST' && req.pathname === '/api/now/table/pa_units') { mock.add('pa_units', { ...req.json(), sys_id: hex(32), format: '{0} x' }); return json({ result: { sys_id: hex(32) } }, { status: 201 }); }
+    // An instance that answers a name lookup with another record.
+    if (req.method === 'GET' && req.pathname === '/api/now/table/pa_units' && req.query.startsWith('name=Ghost')) return json({ result: [{ sys_id: hex(40), name: 'Count', format: '{0}' }] });
     return undefined;
   } });
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-pa-'));
@@ -71,6 +73,8 @@ test('pa config writes preview unless --yes, write and read back, keep the captu
   const good = path.join(scratch, 'good.js'), sneaky = path.join(scratch, 'sneaky.js');
   fs.writeFileSync(good, 'current.opened_at.getGlideObject();');
   fs.writeFileSync(sneaky, 'current.opened_at; current.assigned_to;');
+  const walk = path.join(scratch, 'walk.js');
+  fs.writeFileSync(walk, "current.getValue('opened_at'); current.assigned_to.department;");
 
   assert.deepEqual([['groups', 'create'], ['groupmembers', 'add'], ['buckets', 'update'], ['groups', 'list'], ['timeseries', 'show'], ['config-audit']].map(path => isMutationCommand({ _: ['pa', ...path] })), [true, true, true, false, false, false]);
   // An application-file table needs intent; preview writes nothing and names the command that writes.
@@ -101,28 +105,37 @@ test('pa config writes preview unless --yes, write and read back, keep the captu
     range_color_1: RED, range_color_2: RED, range_color_3: GREEN, range_color_4: GREEN, range_end_color: GREEN }]);
   const script = await run('scripts', 'create', '--name', 'Age 2', '--table', 'incident', '--fields', 'opened_at', '--script-file', good, '--yes');
   assert.deepEqual([script.exit, posts('pa_scripts')[0].json().arguments], [0, 'opened_at']);
+  // A dot-walked field counts by its first column, and a method on current is not a column.
+  const walked = await run('scripts', 'create', '--name', 'Age 3', '--table', 'incident', '--fields', 'opened_at,assigned_to.department', '--script-file', walk, '--yes');
+  assert.deepEqual([walked.exit, posts('pa_scripts')[1].json().arguments], [0, 'opened_at,assigned_to.department'], walked.stdout + walked.stderr);
 
-  // Every refusal sends no write at all.
+  // Every refusal sends no write at all, and one the flags alone decide reads no PA table either.
   const writes = mock.writes().length;
-  for (const [args, why] of [
+  const paReads = () => mock.requests.filter(req => req.pathname.startsWith('/api/now/table/pa_')).length;
+  for (const [args, why, local] of [
     [['groupmembers', 'add', '--group', 'Desk', '--indicator', 'Open incidents'], /already in Desk/],
     [['groupmembers', 'add', '--group', 'Desk', '--indicator', 'Fiscal incidents'], /uses calendar fiscal\/month, but Open incidents in the group uses standard/],
     [['groupmembers', 'add', '--group', 'Nope', '--indicator', 'Open incidents'], /No indicator group is named .{1,2}Nope/],
     [['groups', 'create', '--label', 'Desk'], /named .{1,2}Desk.{1,2} already exists/],
-    [['units', 'create', '--name', 'Bad', '--template', 'items'], /--template must hold \{0\}/],
+    [['units', 'create', '--name', 'Bad', '--template', 'items'], /--template must hold \{0\}/, 'local'],
+    [['units', 'update', 'Count', '--template', 'nope'], /--template must hold \{0\}/, 'local'],
+    [['units', 'create', '--name', 'A^ORname=Count', '--template', '{0}'], /--name must be one line without \^/, 'local'],
     [['buckets', 'create', '--group', BG, '--name', 'x', '--start', '3', '--end', '12'], /overlaps 0-5, 5-8, 10\+/],
     [['buckets', 'create', '--group', BG, '--name', 'x', '--start', '9', '--end', '9'], /--start 9 must be below --end 9/],
-    [['buckets', 'create', '--group', BG, '--name', 'x', '--start', 'ten'], /--start must be a number/],
+    [['buckets', 'create', '--group', BG, '--name', 'x', '--start', 'ten'], /--start must be a number/, 'local'],
     [['scripts', 'create', '--name', 'S', '--table', 'incident', '--fields', 'opened_at', '--script-file', sneaky], /reads current\.assigned_to, which is not in --fields/],
     [['scripts', 'create', '--name', 'S', '--table', 'incident', '--fields', 'nope', '--script-file', good], /incident has no field nope/],
     [['scripts', 'update', 'Age', '--table', 'problem'], /facts table cannot change: 1 indicator\(s\) and 1 breakdown mapping\(s\) use this script/],
     [['targetschemes', 'create', '--name', 'T', '--from', '0,5,5,10', '--colors', 'Red,Red,Red,Red,Red'], /Range limit 3 \(5\) must be higher than range limit 2 \(5\)/],
-    [['chartschemes', 'create', '--name', 'C', '--colors', 'Red'], /at least two colours/],
-    [['units', 'update', 'Count'], /Give at least one field to change/],
+    [['chartschemes', 'create', '--name', 'C', '--colors', 'Red'], /--colors needs 2 to 32/, 'local'],
+    [['units', 'update', 'Count'], /Give at least one field to change/, 'local'],
+    [['units', 'update', 'Ghost', '--template', '{0} g'], /asked for Ghost, got Count/],
   ]) {
+    const before = paReads();
     const out = await run(...args, ...INTENT, '--yes');
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why, args.join(' '));
+    if (local) assert.equal(paReads(), before, `${args.join(' ')} read a PA table`);
   }
   assert.equal(mock.writes().length, writes);
 });
