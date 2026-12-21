@@ -10,10 +10,8 @@ import { pathToFileURL } from 'node:url';
 
 export function validateCandidate({ cwd, sha, repo, ref, defaultBranch = 'main', expectedRepo = 'jacebenson/jsn' }) {
   if (repo !== expectedRepo) throw new Error('Repository guard refused non-canonical repository');
-  const isMain = ref === `refs/heads/${defaultBranch}`;
-  const isReleaseBranch = /^refs\/heads\/release\/v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(ref ?? '');
-  if (!isMain && !isReleaseBranch) {
-    throw new Error('Dispatch guard requires canonical default branch or release/vMAJOR.MINOR.PATCH ref');
+  if (ref !== `refs/heads/${defaultBranch}`) {
+    throw new Error('Dispatch guard requires canonical default branch ref');
   }
   if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)) throw new Error('Candidate SHA must be a full 40-character lowercase hex commit SHA');
   try {

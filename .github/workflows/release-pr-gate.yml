@@ -1,4 +1,5 @@
 name: "Release: Validate Release PR"
+run-name: "Release validation ${{ inputs.sha }} PR ${{ inputs.pr }}"
 
 on:
   workflow_dispatch:
@@ -17,16 +18,17 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: release-pr-gate-${{ github.ref_name }}-${{ inputs.pr }}
+  group: release-pr-gate-${{ inputs.pr }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 jobs:
   validate:
     name: Verify release pull request provenance
-    if: github.repository == 'jacebenson/jsn' && startsWith(github.ref, 'refs/heads/release/v')
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      # Never execute verifier logic from the candidate release branch.
+      # Never execute verifier logic from the candidate release branch. This
+      # workflow is dispatched from trusted main and validates the candidate SHA.
       - name: Check out trusted release policy from canonical main
         uses: actions/checkout@v7
         with:
@@ -43,11 +45,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ inputs.sha }}
           PR_NUMBER: ${{ inputs.pr }}
-          RELEASE_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          test "$CANDIDATE_SHA" = "$GITHUB_SHA" || {
-            echo '::error::Dispatch SHA must match the release branch head'
+          test -n "$CANDIDATE_SHA" || {
+            echo '::error::A release candidate SHA is required'
             exit 1
           }
           test -n "$PR_NUMBER" || {
@@ -55,7 +56,7 @@ jobs:
             exit 1
           }
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
-          PR_METADATA="$RUNNER_TEMP/pr.json" GITHUB_REF="$RELEASE_REF" \
+          PR_METADATA="$RUNNER_TEMP/pr.json" \
             node .github/scripts/verify-release-pr.mjs "$CANDIDATE_SHA"
 
   cli-validation:
@@ -74,11 +75,12 @@ jobs:
       sha: ${{ inputs.sha }}
     secrets: inherit
 
-  Tests:
-    name: Tests
-    if: always()
+  evidence:
+    name: Record successful release validation
     needs: [validate, cli-validation, live-acceptance]
     runs-on: ubuntu-latest
+    permissions:
+      checks: write
     steps:
       - name: Require provenance, all-platform CLI and live acceptance success
         env:
@@ -86,6 +88,37 @@ jobs:
           CLI: ${{ needs['cli-validation'].result }}
           LIVE: ${{ needs['live-acceptance'].result }}
         run: |
+          set -euo pipefail
           test "$VALIDATE" = success
           test "$CLI" = success
           test "$LIVE" = success
+
+      # Workflow-dispatch runs are attached to main, not the candidate commit.
+      # Attach one explicit check to the exact candidate SHA for CI/finalizer
+      # verification. The check is only created after every required gate passes.
+      - name: Attach successful release validation check to candidate SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.sha }}
+          PR_NUMBER: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          response=$(gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" \
+            -f name='Release validation' \
+            -f head_sha="$CANDIDATE_SHA" \
+            -f status=completed \
+            -f conclusion=success \
+            -f external_id="$GITHUB_RUN_ID" \
+            -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          node -e '
+            const check = JSON.parse(process.argv[1]);
+            if (check.name !== "Release validation" ||
+                check.head_sha !== process.env.CANDIDATE_SHA ||
+                check.status !== "completed" ||
+                check.conclusion !== "success" ||
+                String(check.external_id) !== process.env.GITHUB_RUN_ID) {
+              console.error("Release validation check run response did not match expectations");
+              process.exit(1);
+            }
+            console.log(`Recorded Release validation check ${check.id} for ${check.head_sha} PR #${process.env.PR_NUMBER}`);
+          ' "$response"

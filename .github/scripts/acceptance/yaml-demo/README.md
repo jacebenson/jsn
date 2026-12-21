@@ -104,15 +104,14 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   ordinary PR CI receives no protected instance secrets. A same-repository PR author/operator
   manually dispatches the workflow from canonical `main` with the PR head SHA as
   `sha` after the PR exists. Maintainers may also dispatch it manually for a
-  main SHA. The release pull request gate (`release-pr-gate.yml`) calls it via
-  `workflow_call` for the exact generated release branch commit, and it validates
-  that candidate against canonical main policy before checkout. No automatic lane
-  runs writes on the older acceptance workflow.
+  main SHA. The release pull request gate (`release-pr-gate.yml`), itself
+  dispatched from canonical `main`, calls it via `workflow_call` for the exact
+  generated release branch commit only after trusted provenance validation. No
+  automatic lane runs writes on the older acceptance workflow.
 - **Fork limitation:** the workflow is only loadable from canonical
-  `jacebenson/jsn` on `refs/heads/main` or a generated `release/vMAJOR.MINOR.PATCH`
-  branch, and the guard accepts only a commit reachable from canonical origin
-  branches (`main` or a same-repository branch), with release branches additionally
-  verified as the generated release candidate. Fork PR heads are not present in
+  `jacebenson/jsn` on `refs/heads/main`, and the guard accepts only a commit
+  reachable from canonical origin branches (`main` or a same-repository branch).
+  Branch-dispatched YAML is not trusted. Fork PR heads are not present in
   canonical branch refs and are refused; fork PRs cannot access the protected
   environment or its secrets automatically. Fork contributors need a maintainer
   to mirror the commit on a same-repository branch/PR before live evidence can be
@@ -160,13 +159,16 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   blocked entry, missing pinned `BLOCKED` entry, or any unexpected `BLOCKED`
   path fails the gate, and reported counts/path totals must reconcile with the
   exact expected inventory.
-- **Gate visibility:** in `release-pr-gate.yml`, the reusable workflow is the
-  `Live YAML acceptance gate` job and the final `Tests` job requires
-  `validate`, `cli-validation` and `live-acceptance` with no `continue-on-error`,
-  so its pending/approved, failed, cancelled or skipped state is visible on the
-  release pull request and blocks merge. `release-finalize.yml` only tags and
-  dispatches publication after the authorized merge verifies the approved tree.
-  Keep the existing required `Tests` check in branch protection/rulesets for PR
+- **Gate visibility:** in `release-pr-gate.yml` (dispatched from `main`), the
+  reusable workflow is the `Live YAML acceptance gate` job and the final
+  `Record successful release validation` job requires `validate`,
+  `cli-validation` and `live-acceptance` with no `continue-on-error`. Only after
+  all three pass does it attach a `Release validation` check to the exact
+  candidate SHA. Ordinary `Tests` on generated release branches refuses to pass
+  without that check, so pending/approved, failed, cancelled or skipped gate
+  state blocks merge. `release-finalize.yml` independently verifies the exact
+  successful gate workflow run before tagging or dispatching publication. Keep
+  the existing required `Tests` check in branch protection/rulesets for PR
   merges; the live gate remains a protected dispatch/release lane, not a normal
   feature PR check.
 

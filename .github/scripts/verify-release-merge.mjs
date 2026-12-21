@@ -91,13 +91,22 @@ export function verifyReleaseMerge({
     throw new Error('Approved pull request head does not match metadata; cannot verify the approved tree');
   }
   const mergedTree = git(cwd, 'rev-parse', `${sha}^{tree}`);
-  const approvedTree = git(cwd, 'rev-parse', `${approvedHead}^{tree}`);
-  if (mergedTree !== approvedTree) {
-    throw new Error('Merged release commit tree does not match the approved pull request head tree');
+  let expectedTree;
+  try {
+    expectedTree = git(cwd, 'merge-tree', '--write-tree', '--no-messages', detected.parent, approvedHead)
+      .split('\n')[0].trim();
+  } catch (error) {
+    throw new Error(`Approved pull request head ${approvedHead} does not integrate with merged parent ${detected.parent}: ${error.message}`);
+  }
+  if (mergedTree !== expectedTree) {
+    throw new Error('Merged release commit tree does not match the expected integration of the approved pull request head');
   }
 
   assertAllowedReleaseChanges({ cwd, fromSha: detected.parent, toSha: sha, marker });
-  return { release: true, tag: marker.tag, sha, version: marker.version, marker, pr: pr.number };
+  return {
+    release: true, tag: marker.tag, sha, approvedSha: pr.head.sha,
+    version: marker.version, marker, pr: pr.number,
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -113,7 +122,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     if (process.env.GITHUB_OUTPUT) {
       fs.appendFileSync(process.env.GITHUB_OUTPUT,
-        `release=true\ntag=${result.tag}\nsha=${result.sha}\nversion=${result.version}\n`);
+        `release=true\ntag=${result.tag}\nsha=${result.sha}\napproved_sha=${result.approvedSha}\nversion=${result.version}\npr=${result.pr}\n`);
     }
     console.log(`Verified merged release ${result.tag} at ${result.sha} from PR #${result.pr}`);
   } catch (error) {

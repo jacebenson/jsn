@@ -92,10 +92,12 @@ real subprocesses, credential backends and application packaging). That selectio
 must resolve to non-empty existing `cli/test/*.test.js` files and fails without a
 full-suite fallback; it prints the selected file count. Manual
 `.github/workflows/cli.yml` dispatches run the full suite on all three runners.
-`release-pr-gate.yml` and `publish-prod.yml` call that workflow with
-`full_suite: true` for the exact release pull request commit and immutable tag
-commit, and gate `Tests`/publish on it; the live YAML gate also runs on the
-release pull request under the protected `vendor-2` environment. Locally,
+`release-pr-gate.yml` (dispatched from trusted `main`) and `publish-prod.yml`
+call that workflow with `full_suite: true` for the exact release pull request
+commit and immutable tag commit, and gate release evidence/publish on it; the
+live YAML gate also runs for the release candidate under the protected `vendor-2`
+environment. Ordinary `Tests` on a generated release PR refuses to pass until
+the exact candidate has the successful `Release validation` check. Locally,
 `--all`, `JSN_FULL_SUITE=1` or a manual `--out`/`JSN_SELECTED_TESTS_FILE` run
 remain available for diagnosis.
 
@@ -188,12 +190,13 @@ reports or logs.
 ### Protection and gate
 
 `.github/workflows/yaml-live-acceptance.yml` is the reusable protected vendor-2
-YAML gate. It accepts an exact full `sha`, guards canonical `jacebenson/jsn`
-`refs/heads/main` and generated `release/vMAJOR.MINOR.PATCH` branch
-reachability, uses the protected `vendor-2` environment with required reviewers,
-and has no automatic PR or main-push trigger. Same-repository PRs and release
-PR candidates are dispatched with the exact candidate SHA; fork PR heads are
-refused and cannot access environment secrets.
+YAML gate. It accepts an exact full `sha`, runs only from canonical
+`jacebenson/jsn` `refs/heads/main`, guards that the candidate commit is reachable
+from a canonical origin branch, uses the protected `vendor-2` environment with
+required reviewers, and has no automatic PR or main-push trigger. Same-repository
+PRs and release PR candidates are tested from a trusted `main` dispatch with the
+exact candidate SHA; branch-dispatched YAML and fork PR heads are refused and
+cannot access environment secrets.
 
 The workflow checks out the exact candidate SHA, verifies a clean worktree, runs
 `run-all.mjs` with `--expect-sha`, evaluates the pinned gate, and uploads only
@@ -207,8 +210,11 @@ zero `FAIL`. Only the pinned allowlist in
 
 Any new, renamed or unconfirmed `BLOCKED` result fails. `release-pr-gate.yml`
 calls this workflow as a required job for the exact release pull request commit
-alongside all-platform CLI validation, and `release-finalize.yml` refuses to tag
-or publish unless the merged pull request and approved tree match; keep the
+alongside all-platform CLI validation, then records the unique
+`Release validation` check on that candidate SHA; ordinary `Tests` on release
+branches requires it. `release-finalize.yml` independently verifies the exact
+successful trusted-main gate run before tagging or publishing, and checks
+expected Git integration of the approved PR head and merged commit; keep the
 required `Tests` check as the PR status check. The live YAML gate is a protected
 manual/release evidence lane, not a normal feature PR job.
 

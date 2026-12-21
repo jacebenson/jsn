@@ -79,7 +79,13 @@ test('production workflow gates publish on trusted-main verification and checks 
   assert.match(steps[versionIndex].run, /git rev-parse HEAD/);
   assert.ok(steps.some(step => step.run === 'npm test'));
   assert.ok(steps.some(step => step.run === 'npm run lint'));
-  assert.ok(steps.some(step => step.run === 'npm publish --access public --provenance --tag latest'));
+  const stateIndex = steps.findIndex(step => step.id === 'npm-state');
+  const publishIndex = steps.findIndex(step => step.run === 'npm publish --access public --provenance --tag latest');
+  assert.ok(stateIndex > versionIndex && publishIndex === stateIndex + 1, 'registry state check must run immediately before publish');
+  assert.match(steps[stateIndex].run, /\.trusted-release-policy\/\.github\/scripts\/npm-release-state\.mjs/);
+  assert.equal(steps[stateIndex].env.RELEASE_TAG, '${{ needs.verify.outputs.tag }}');
+  assert.equal(steps[stateIndex].env.RELEASE_SHA, '${{ needs.verify.outputs.sha }}');
+  assert.equal(steps[publishIndex].if, "steps.npm-state.outputs.publish == 'true'");
 });
 
 for (const [label, tag] of [['lightweight old ancestor', 'v1.0.0'], ['annotated current tag', 'v1.1.0']]) {
@@ -188,4 +194,114 @@ test('tag pushes bind both lightweight and annotated tags to their event commit'
   for (const [tag, eventSha] of [['v1.0.0', f.old], ['v1.1.0', f.current]]) {
     assert.equal(verifyProductionRelease({ cwd: f.checkout, remote: f.remote, tag, eventName: 'push', eventRef: `refs/tags/${tag}`, eventSha }).sha, eventSha);
   }
+});
+
+function npmFixture(t, version = '1.2.0') {
+  const dir = mkdtempSync(join(tmpdir(), 'jsn-npm-state-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@jacebenson/jsn', version }) + '\n');
+  return dir;
+}
+
+function npmRegistryFixture({ version = '1.2.0', published = false, latest = null, provenance = true, workflowPath = '.github/workflows/publish-prod.yml', repo = 'https://github.com/jacebenson/jsn', eventName = 'workflow_dispatch' } = {}) {
+  const hex = 'ab'.repeat(32);
+  const integrity = `sha512-${Buffer.from(hex, 'hex').toString('base64')}`;
+  const encoded = '@jacebenson%2Fjsn';
+  const tags = latest ? { latest } : { node: '0.2.0' };
+  const statement = {
+    _type: 'https://in-toto.io/Statement/v1',
+    subject: [{ name: `pkg:npm/${encoded}@${version}`, digest: { sha512: hex } }],
+    predicateType: 'https://slsa.dev/provenance/v1',
+    predicate: {
+      buildDefinition: {
+        buildType: 'https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1',
+        externalParameters: { workflow: { ref: 'refs/heads/main', repository: repo, path: workflowPath } },
+        internalParameters: { github: { event_name: eventName } },
+        resolvedDependencies: [{ uri: 'git+https://github.com/jacebenson/jsn@refs/heads/main', digest: { gitCommit: 'c'.repeat(40) } }],
+      },
+      runDetails: { builder: { id: 'https://github.com/actions/runner/github-hosted' } },
+    },
+  };
+  const attestation = {
+    predicateType: 'https://slsa.dev/provenance/v1',
+    bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString('base64') } },
+  };
+  const versionMeta = {
+    name: '@jacebenson/jsn', version,
+    dist: {
+      integrity,
+      attestations: provenance ? {
+        url: `https://registry.npmjs.org/-/npm/v1/attestations/${encoded}@${version}`,
+        provenance: { predicateType: 'https://slsa.dev/provenance/v1' },
+      } : undefined,
+    },
+  };
+  const urls = {
+    tags: `https://registry.npmjs.org/-/package/${encoded}/dist-tags`,
+    version: `https://registry.npmjs.org/${encoded}/${version}`,
+    attestation: `https://registry.npmjs.org/-/npm/v1/attestations/${encoded}@${version}`,
+  };
+  const responses = new Map([
+    [urls.tags, latest === 'missing' ? { status: 404, ok: false } : { status: 200, ok: true, body: tags }],
+    [urls.version, published ? { status: 200, ok: true, body: versionMeta } : { status: 404, ok: false }],
+  ]);
+  if (published && provenance) responses.set(urls.attestation, { status: 200, ok: true, body: { attestations: [attestation] } });
+  const fetch = async (url) => {
+    const response = responses.get(url);
+    if (!response) return { status: 500, ok: false, json: async () => ({ error: `unexpected ${url}` }) };
+    return { status: response.status, ok: response.ok, json: async () => response.body };
+  };
+  return { urls, fetch, version, hex, integrity, statement };
+}
+
+test('npm release state allows a new version and safely no-ops current or older published retries', async (t) => {
+  const { releasePublishPlan } = await import(new URL('../scripts/npm-release-state.mjs', import.meta.url));
+  const cwd = npmFixture(t, '1.2.0');
+  const fresh = npmRegistryFixture({ latest: '1.1.0' });
+  assert.deepEqual(
+    await releasePublishPlan({ cwd, tag: 'v1.2.0', sha: 'a'.repeat(40), fetch: fresh.fetch }),
+    { publish: true, reason: 'new-version', version: '1.2.0', latest: '1.1.0' },
+  );
+  const first = npmRegistryFixture({ latest: 'missing' });
+  assert.equal((await releasePublishPlan({ cwd, tag: 'v1.2.0', sha: 'a'.repeat(40), fetch: first.fetch })).publish, true);
+
+  const current = npmRegistryFixture({ published: true, latest: '1.2.0' });
+  assert.deepEqual(
+    await releasePublishPlan({ cwd, tag: 'v1.2.0', sha: 'a'.repeat(40), fetch: current.fetch }),
+    { publish: false, reason: 'already-published-current-latest', version: '1.2.0', latest: '1.2.0' },
+  );
+  const older = npmRegistryFixture({ published: true, latest: '1.3.0' });
+  assert.deepEqual(
+    await releasePublishPlan({ cwd, tag: 'v1.2.0', sha: 'a'.repeat(40), fetch: older.fetch }),
+    { publish: false, reason: 'already-published-newer-latest', version: '1.2.0', latest: '1.3.0' },
+  );
+});
+
+test('npm release state fails closed on uncertain provenance, older unpublished version and registry errors', async (t) => {
+  const { releasePublishPlan } = await import(new URL('../scripts/npm-release-state.mjs', import.meta.url));
+  const cwd = npmFixture(t, '1.2.0');
+  const sha = 'a'.repeat(40);
+  const run = fixture => releasePublishPlan({ cwd, tag: 'v1.2.0', sha, fetch: fixture.fetch });
+  const cases = [
+    ['published without provenance', npmRegistryFixture({ published: true, latest: '1.2.0', provenance: false }), /provenance|attestation/],
+    ['provenance wrong workflow', npmRegistryFixture({ published: true, latest: '1.2.0', workflowPath: '.github/workflows/evil.yml' }), /workflow|publish-prod/],
+    ['provenance wrong repository', npmRegistryFixture({ published: true, latest: '1.2.0', repo: 'https://github.com/someone/jsn' }), /repository|jacebenson/],
+    ['unpublished older than latest', npmRegistryFixture({ published: false, latest: '1.3.0' }), /latest|backwards|1\.3\.0/],
+    ['published with older latest', npmRegistryFixture({ published: true, latest: '1.1.0' }), /latest|older|dist-tag/],
+    ['published without latest tag', npmRegistryFixture({ published: true, latest: null }), /latest/],
+    ['registry error', { fetch: async () => { throw new Error('registry unavailable'); } }, /registry unavailable/],
+  ];
+  for (const [name, fixture, pattern] of cases) {
+    await assert.rejects(() => run(fixture), pattern, name);
+  }
+  const badTags = npmRegistryFixture({ latest: '1.2.0' });
+  await assert.rejects(() => releasePublishPlan({
+    cwd, tag: 'v1.2.0', sha,
+    fetch: async url => url.includes('dist-tags') ? { status: 200, ok: true, json: async () => [] } : badTags.fetch(url),
+  }), /dist-tags/);
+  const badJson = npmRegistryFixture({ latest: '1.2.0' });
+  await assert.rejects(() => releasePublishPlan({
+    cwd, tag: 'v1.2.0', sha,
+    fetch: async url => url.includes('dist-tags') ? { status: 200, ok: true, json: async () => { throw new Error('bad json'); } } : badJson.fetch(url),
+  }), /dist-tags|json/i);
 });

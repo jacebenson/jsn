@@ -109,13 +109,14 @@ test('manual validation and release cuts run full suite on all three platforms, 
   assert.equal(releaseValidation.uses, './.github/workflows/cli.yml');
   assert.equal(releaseValidation.with.full_suite, true);
   assert.equal(releaseValidation.with.ref, '${{ inputs.sha }}');
-  assert.deepEqual([...release.jobs.Tests.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
+  assert.deepEqual([...release.jobs.evidence.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
   const live = release.jobs['live-acceptance'];
   assert.equal(live.uses, './.github/workflows/yaml-live-acceptance.yml');
   assert.equal(live.with.sha, '${{ inputs.sha }}');
   assert.equal(live.secrets, 'inherit');
   assert.equal(live['continue-on-error'], undefined);
-  assert.equal(release.jobs.Tests.name, 'Tests');
+  assert.equal(release.jobs.Tests, undefined);
+  assert.equal(release.jobs.evidence.name, 'Record successful release validation');
 
   const publish = workflow('publish-prod.yml');
   const publishValidation = publish.jobs.validation;

@@ -85,6 +85,27 @@ async function mergeRelease(fx, rel, prOverrides = {}) {
   return { sha, pr, prs: [pr] };
 }
 
+async function squashRelease(fx, rel, { advanceMain = false, prOverrides = {} } = {}) {
+  git(fx.source, 'push', 'origin', `${rel.sha}:refs/pull/42/head`);
+  git(fx.source, 'checkout', 'main');
+  if (advanceMain) {
+    fs.writeFileSync(path.join(fx.source, 'cli/README.md'), 'later main work\n');
+    git(fx.source, 'add', '.');
+    git(fx.source, 'commit', '-m', 'feat: later independent main work');
+  }
+  git(fx.source, 'merge', '--squash', rel.branch);
+  git(fx.source, 'commit', '-m', `Release ${rel.tag} (#42)`);
+  const sha = git(fx.source, 'rev-parse', 'HEAD');
+  git(fx.source, 'push', 'origin', 'main');
+  const pr = prFor(rel, {
+    state: 'closed',
+    merged_at: '2026-12-21T12:00:00Z',
+    merge_commit_sha: sha,
+    ...prOverrides,
+  });
+  return { sha, pr, prs: [pr] };
+}
+
 test('prepareRelease writes only version, lockfile, release notes and release marker', async (t) => {
   const fx = fixture(t);
   const { prepareRelease } = await import(new URL('../scripts/prepare-release.mjs', import.meta.url));
@@ -116,7 +137,7 @@ test('verifyReleasePr accepts a canonical generated release PR on current main',
   const rel = await createRelease(t, fx);
   const { verifyReleasePr } = await import(new URL('../scripts/verify-release-pr.mjs', import.meta.url));
   const result = verifyReleasePr({
-    cwd: fx.source, sha: rel.sha, ref: `refs/heads/${rel.branch}`,
+    cwd: fx.source, sha: rel.sha,
     pr: prFor(rel), remote: fx.remote,
   });
   assert.equal(result.tag, rel.tag);
@@ -138,7 +159,7 @@ test('verifyReleasePr rejects untrusted, stale and non-release changes', async (
       const fx = fixture(t2);
       const rel = await createRelease(t2, fx);
       assert.throws(() => verifyReleasePr({
-        cwd: fx.source, sha: rel.sha, ref: `refs/heads/${rel.branch}`,
+        cwd: fx.source, sha: rel.sha,
         pr: mutatePr(prFor(rel)), remote: fx.remote,
       }), pattern);
     });
@@ -150,7 +171,7 @@ test('verifyReleasePr rejects untrusted, stale and non-release changes', async (
     git(fx.source, 'checkout', 'main');
     git(fx.source, 'push', 'origin', 'main:refs/heads/empty-release');
     assert.throws(() => verifyReleasePr({
-      cwd: fx.source, sha: rel.sha, ref: 'refs/heads/empty-release',
+      cwd: fx.source, sha: rel.sha,
       pr: prFor({ ...rel, branch: 'empty-release' }), remote: fx.remote,
     }), /release branch|release\/v|branch/);
   });
@@ -164,7 +185,7 @@ test('verifyReleasePr rejects untrusted, stale and non-release changes', async (
     git(fx.source, 'commit', '-m', 'feat: later main');
     git(fx.source, 'push', 'origin', 'main');
     assert.throws(() => verifyReleasePr({
-      cwd: fx.source, sha: rel.sha, ref: `refs/heads/${rel.branch}`,
+      cwd: fx.source, sha: rel.sha,
       pr: prFor(rel), remote: fx.remote,
     }), /current main|up to date|not an ancestor/);
   });
@@ -179,7 +200,7 @@ test('verifyReleasePr rejects untrusted, stale and non-release changes', async (
     const sha = git(fx.source, 'rev-parse', 'HEAD');
     git(fx.source, 'push', 'origin', `${rel.branch}:refs/heads/${rel.branch}`);
     assert.throws(() => verifyReleasePr({
-      cwd: fx.source, sha, ref: `refs/heads/${rel.branch}`,
+      cwd: fx.source, sha,
       pr: prFor({ ...rel, sha }), remote: fx.remote,
     }), /release changes|unexpected|allowed/);
   });
@@ -196,7 +217,7 @@ test('verifyReleasePr rejects untrusted, stale and non-release changes', async (
     const sha = git(fx.source, 'rev-parse', 'HEAD');
     git(fx.source, 'push', 'origin', `${rel.branch}:refs/heads/${rel.branch}`);
     assert.throws(() => verifyReleasePr({
-      cwd: fx.source, sha, ref: `refs/heads/${rel.branch}`,
+      cwd: fx.source, sha,
       pr: prFor({ ...rel, sha }), remote: fx.remote,
     }), /package\.json|version/);
   });
@@ -216,6 +237,25 @@ test('verifyReleaseMerge accepts an authorized merge of the generated release PR
   assert.equal(result.sha, merged.sha);
   assert.equal(result.pr, 42);
 });
+
+for (const [label, advanceMain] of [['squash on current main', false], ['squash after main advanced', true]]) {
+  test(`verifyReleaseMerge accepts a real ${label} using expected Git integration`, async (t) => {
+    const fx = fixture(t);
+    const rel = await createRelease(t, fx);
+    const merged = await squashRelease(fx, rel, { advanceMain });
+    assert.notEqual(merged.sha, rel.sha);
+    const { verifyReleaseMerge } = await import(new URL('../scripts/verify-release-merge.mjs', import.meta.url));
+    const result = verifyReleaseMerge({
+      cwd: fx.source, sha: merged.sha, eventName: 'push', eventRef: 'refs/heads/main',
+      eventSha: merged.sha, prs: merged.prs, remote: fx.remote,
+    });
+    assert.equal(result.release, true);
+    assert.equal(result.tag, rel.tag);
+    assert.equal(result.sha, merged.sha);
+    assert.equal(result.approvedSha, rel.sha);
+    assert.equal(result.pr, 42);
+  });
+}
 
 test('verifyReleaseMerge rejects untrusted or changed merge provenance', async (t) => {
   const { verifyReleaseMerge } = await import(new URL('../scripts/verify-release-merge.mjs', import.meta.url));
@@ -282,18 +322,75 @@ test('verifyReleaseMerge rejects untrusted or changed merge provenance', async (
   });
 });
 
-test('verifyReleaseBranch accepts generated release branch and rejects feature refs', async (t) => {
-  const fx = fixture(t);
-  const rel = await createRelease(t, fx);
-  const { verifyReleaseBranch } = await import(new URL('../scripts/verify-release-branch.mjs', import.meta.url));
-  const result = verifyReleaseBranch({ cwd: fx.source, sha: rel.sha, ref: `refs/heads/${rel.branch}`, remote: fx.remote });
-  assert.equal(result.tag, rel.tag);
-  assert.throws(() => verifyReleaseBranch({
-    cwd: fx.source, sha: rel.sha, ref: 'refs/heads/feature/v1.0.1', remote: fx.remote,
-  }), /release branch|release\/v/);
-  assert.throws(() => verifyReleaseBranch({
-    cwd: fx.source, sha: rel.sha, ref: 'refs/heads/release/v9.9.9', remote: fx.remote,
-  }), /branch|candidate/);
+function gateFixtures(rel) {
+  const sha = rel.sha;
+  const pr = 42;
+  const runId = 777;
+  const checkRun = {
+    id: 99, name: 'Release validation', head_sha: sha, status: 'completed', conclusion: 'success',
+    external_id: String(runId), details_url: `https://github.com/jacebenson/jsn/actions/runs/${runId}`,
+    app: { slug: 'github-actions' },
+  };
+  const run = {
+    id: runId, path: '.github/workflows/release-pr-gate.yml', event: 'workflow_dispatch',
+    head_branch: 'main', status: 'completed', conclusion: 'success',
+    display_title: `Release validation ${sha} PR ${pr}`,
+  };
+  return { sha, pr, runId, checkRun, run };
+}
+
+test('verifyReleaseGate requires a successful trusted release gate run for the exact candidate', async () => {
+  const { verifyReleaseGate } = await import(new URL('../scripts/verify-release-gate.mjs', import.meta.url));
+  const rel = { sha: 'a'.repeat(40) };
+  const base = gateFixtures(rel);
+  const calls = [];
+  const api = async (endpoint) => {
+    calls.push(endpoint);
+    if (endpoint.includes('/check-runs')) return { check_runs: [base.checkRun] };
+    if (endpoint.endsWith(`/actions/runs/${base.runId}`)) return base.run;
+    throw new Error(`unexpected API call ${endpoint}`);
+  };
+  const result = await verifyReleaseGate({ repo: 'jacebenson/jsn', sha: base.sha, pr: base.pr, api });
+  assert.deepEqual(result, { sha: base.sha, pr: base.pr, runId: base.runId, checkRunId: 99 });
+  assert.match(calls[0], /\/commits\/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\/check-runs\?check_name=Release%20validation&filter=latest/);
+  assert.equal(calls[1], `repos/jacebenson/jsn/actions/runs/${base.runId}`);
+});
+
+test('verifyReleaseGate fails closed on missing, pending, spoofed or mismatched evidence', async () => {
+  const { verifyReleaseGate } = await import(new URL('../scripts/verify-release-gate.mjs', import.meta.url));
+  const base = gateFixtures({ sha: 'a'.repeat(40) });
+  const runApi = (checkRun, run = base.run) => async (endpoint) => {
+    if (endpoint.includes('/check-runs')) return { check_runs: checkRun ? [checkRun] : [] };
+    if (endpoint.endsWith(`/actions/runs/${base.runId}`)) return run;
+    throw new Error(`unexpected API call ${endpoint}`);
+  };
+  const cases = [
+    ['missing check', null, base.run, /Release validation|check run/],
+    ['pending check', { ...base.checkRun, status: 'in_progress', conclusion: null }, base.run, /completed|success/],
+    ['failed check', { ...base.checkRun, conclusion: 'failure' }, base.run, /success/],
+    ['wrong candidate sha', { ...base.checkRun, head_sha: 'f'.repeat(40) }, base.run, /candidate|head/],
+    ['non-actions check app', { ...base.checkRun, app: { slug: 'attacker' } }, base.run, /GitHub Actions|github-actions/],
+    ['malformed external id', { ...base.checkRun, external_id: 'not-a-run' }, base.run, /run id|external_id/],
+    ['wrong details url', { ...base.checkRun, details_url: 'https://github.com/jacebenson/jsn/actions/runs/888' }, base.run, /details_url|run/],
+    ['wrong workflow path', base.checkRun, { ...base.run, path: '.github/workflows/ci.yml' }, /workflow|release-pr-gate/],
+    ['pull request run', base.checkRun, { ...base.run, event: 'pull_request' }, /event|workflow_dispatch/],
+    ['branch run', base.checkRun, { ...base.run, head_branch: 'release/v1.0.1' }, /main/],
+    ['unfinished run', base.checkRun, { ...base.run, status: 'in_progress' }, /completed/],
+    ['failed run', base.checkRun, { ...base.run, conclusion: 'failure' }, /conclusion|success/],
+    ['wrong candidate input title', base.checkRun, { ...base.run, display_title: `Release validation ${'b'.repeat(40)} PR 42` }, /display_title|candidate|title/],
+    ['wrong pull request title', base.checkRun, { ...base.run, display_title: `Release validation ${base.sha} PR 43` }, /display_title|candidate|title/],
+  ];
+  for (const [name, checkRun, run, pattern] of cases) {
+    await assert.rejects(
+      () => verifyReleaseGate({ repo: 'jacebenson/jsn', sha: base.sha, pr: base.pr, api: runApi(checkRun, run) }),
+      pattern,
+      name,
+    );
+  }
+  await assert.rejects(() => verifyReleaseGate({
+    repo: 'jacebenson/jsn', sha: base.sha, pr: base.pr,
+    api: async () => { throw new Error('network down'); },
+  }), /network down/);
 });
 
 test('finalize ensures one immutable production tag and extracts approved notes', async (t) => {
@@ -328,7 +425,7 @@ test('release workflows gate release PR creation, merge and publication on trust
   assert.match(prepareRun, /prepare-release\.mjs/);
   assert.match(prepareRun, /gh pr create/);
   assert.match(prepareRun, /gh pr list/);
-  assert.match(prepareRun, /gh workflow run release-pr-gate\.yml --ref/);
+  assert.match(prepareRun, /gh workflow run release-pr-gate\.yml --ref main -f pr="\$PR" -f sha="\$RELEASE_SHA"/);
   assert.doesNotMatch(prepareRun, /npm version|git tag|HEAD:main|gh pr merge|publish-prod\.yml/);
 
   assert.equal(gate.jobs.validate.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.repository, 'jacebenson/jsn');
@@ -345,9 +442,20 @@ test('release workflows gate release PR creation, merge and publication on trust
   assert.equal(live.with.sha, '${{ inputs.sha }}');
   assert.equal(live.secrets, 'inherit');
   assert.equal(live['continue-on-error'], undefined);
-  assert.equal(gate.jobs.Tests.name, 'Tests');
-  assert.deepEqual([...gate.jobs.Tests.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
-  assert.equal(gate.jobs.Tests['continue-on-error'], undefined);
+  assert.equal(gate['run-name'], 'Release validation ${{ inputs.sha }} PR ${{ inputs.pr }}');
+  assert.equal(gate.jobs.validate.if, "github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'");
+  assert.equal(gate.jobs.Tests, undefined, 'release gate must not collide with the ordinary Tests context');
+  const evidence = gate.jobs.evidence;
+  assert.equal(evidence.name, 'Record successful release validation');
+  assert.deepEqual([...evidence.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
+  assert.equal(evidence['continue-on-error'], undefined);
+  assert.equal(evidence.permissions['checks'], 'write');
+  const evidenceRun = evidence.steps.map(step => String(step.run || '')).join('\n');
+  assert.match(evidenceRun, /check-runs/);
+  assert.match(evidenceRun, /name='Release validation'|name=Release validation/);
+  assert.match(evidenceRun, /head_sha="\$CANDIDATE_SHA"/);
+  assert.match(evidenceRun, /conclusion=success/);
+  assert.match(evidenceRun, /external_id="\$GITHUB_RUN_ID"/);
 
   assert.equal(Object.hasOwn(triggers(finalize), 'push'), true);
   assert.deepEqual(triggers(finalize).push.branches, ['main']);
@@ -357,10 +465,15 @@ test('release workflows gate release PR creation, merge and publication on trust
   const verify = finalize.jobs.verify;
   assert.equal(verify.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref, 'main');
   assert.equal(verify.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.repository, 'jacebenson/jsn');
-  assert.ok(verify.steps.some(step => /verify-release-merge\.mjs/.test(String(step.run || ''))));
+  const mergeIndex = verify.steps.findIndex(step => /verify-release-merge\.mjs/.test(String(step.run || '')));
+  const gateIndex = verify.steps.findIndex(step => /verify-release-gate\.mjs/.test(String(step.run || '')));
+  assert.ok(mergeIndex >= 0 && gateIndex > mergeIndex, 'finalizer must independently verify the exact successful gate run');
+  assert.equal(verify.steps[gateIndex].env.RELEASE_SHA, '${{ steps.verify.outputs.approved_sha }}');
+  assert.equal(verify.steps[gateIndex].env.PR_NUMBER, '${{ steps.verify.outputs.pr }}');
+  assert.equal(verify.steps[gateIndex].env.GH_TOKEN, '${{ github.token }}');
   const release = finalize.jobs.release;
   assert.equal(release.needs, 'verify');
-  assert.equal(release.if, "needs.verify.outputs.release == 'true'");
+  assert.equal(release.if, "needs.verify.result == 'success' && needs.verify.outputs.release == 'true'");
   const finalizeRun = release.steps.map(step => String(step.run || '')).join('\n');
   assert.match(finalizeRun, /finalize-release\.mjs/);
   assert.match(finalizeRun, /gh workflow run publish-prod\.yml --ref main -f tag="\$TAG"/);

@@ -47,16 +47,27 @@ Production releases use the manual Prepare release workflow (`release-prod.yml`)
 with `patch`, `minor`, or `major`. It opens a generated release pull request
 containing only `cli/package.json`, `cli/package-lock.json`, `cli/CHANGELOG.md`
 and `.github/release-intent.json`; it never merges, tags or publishes. The
-release pull request gate (`release-pr-gate.yml`) verifies the trusted release
-provenance and runs the full Ubuntu, macOS and Windows CLI suite plus the
-protected `vendor-2` live YAML acceptance gate for the exact release commit; its
-`Tests` job requires all gates. Merging that pull request is the release
-authorization. The finalizer (`release-finalize.yml`) verifies the merged commit
-and approved tree, creates or reuses the immutable version tag, creates the
-GitHub release from the approved notes, and dispatches npm publishing for that
-exact merged SHA; retrying the same version and commit is safe. A missing,
-skipped or failing gate (or unapproved protected environment) blocks the release.
-Do not push release tags or publish locally as a substitute.
+release pull request gate (`release-pr-gate.yml`) is dispatched from trusted
+`main` with the release PR number and exact candidate SHA. It verifies trusted
+release provenance, runs the full Ubuntu, macOS and Windows CLI suite plus the
+protected `vendor-2` live YAML acceptance gate for that exact candidate, and
+then attaches a successful `Release validation` check to the candidate SHA. The
+ordinary required `Tests` job refuses a generated `release/vX.Y.Z` pull request
+until that exact check and trusted gate run exist, so rerun `Tests` after the
+gate completes. If the branch becomes stale because `main` advanced, merge
+current `main` into it without other changes, dispatch the gate again from
+`main` for the new head SHA, and rerun `Tests`; or close the PR, delete the
+release branch when no tag exists, and rerun Prepare release. Merging the pull
+request is the release authorization. The finalizer (`release-finalize.yml`)
+verifies the merged commit, expected Git integration of the approved PR head,
+and the exact successful release validation gate for the approved candidate,
+creates or reuses the immutable version tag, creates the GitHub release from
+the approved notes, and dispatches npm publishing for that exact merged SHA.
+Retrying the same version and commit is safe: an already published version is
+verified through its SLSA provenance and skipped without moving npm `latest`
+backwards, while uncertain published state fails closed. A missing, skipped or
+failing gate (or unapproved protected environment) blocks the release. Do not
+push release tags or publish locally as a substitute.
 
 Pushes to `main` are validated once by CI, then promoted to `dev` and published
 as a prerelease under npm's `dev` tag. Promotion triggers on that commit's

@@ -6,7 +6,7 @@ import {
   git, readMarkerAt,
 } from './release-contract.mjs';
 
-function validatePrShape({ pr, sha, ref, expectedRepo }) {
+function validatePrShape({ pr, sha, expectedRepo }) {
   if (!pr || typeof pr !== 'object') throw new Error('Pull request metadata is required');
   if (pr.state !== 'open') throw new Error('Release pull request must still be open');
   if (pr.merged_at) throw new Error('Release pull request must not already be merged');
@@ -25,18 +25,15 @@ function validatePrShape({ pr, sha, ref, expectedRepo }) {
   if (pr.head?.sha !== sha) {
     throw new Error('Pull request head SHA does not match the candidate release commit');
   }
-  if (ref !== `refs/heads/${pr.head.ref}`) {
-    throw new Error(`Release validation ref ${ref} does not match the release branch`);
-  }
   return { branch: pr.head.ref, branchTag: branchMatch[1] };
 }
 
 export function verifyReleasePr({
-  cwd = process.cwd(), sha, ref, pr, remote = 'https://github.com/jacebenson/jsn.git',
+  cwd = process.cwd(), sha, pr, remote = 'https://github.com/jacebenson/jsn.git',
   expectedRepo = 'jacebenson/jsn',
 }) {
   assertSha(sha, 'Candidate SHA');
-  const { branch, branchTag } = validatePrShape({ pr, sha, ref, expectedRepo });
+  const { branch, branchTag } = validatePrShape({ pr, sha, expectedRepo });
   try {
     git(cwd, 'fetch', '--force', '--no-tags', remote,
       '+refs/heads/main:refs/remotes/origin/main',
@@ -68,7 +65,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       : JSON.parse(fs.readFileSync(process.env.PR_METADATA || '', 'utf8'));
     const result = verifyReleasePr({
       sha: process.argv[2] || process.env.CANDIDATE_SHA,
-      ref: process.env.GITHUB_REF,
       pr,
       remote: process.env.RELEASE_REMOTE || 'https://github.com/jacebenson/jsn.git',
     });

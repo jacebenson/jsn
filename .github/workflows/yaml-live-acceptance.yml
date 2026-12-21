@@ -29,7 +29,7 @@ concurrency:
 jobs:
   validate:
     name: Validate canonical dispatch and candidate SHA
-    if: github.repository == 'jacebenson/jsn' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v'))
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.guard.outputs.sha }}
@@ -50,18 +50,11 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: node .github/scripts/acceptance/yaml-live-guard.mjs "$CANDIDATE_SHA"
-      - id: release
-        name: Verify canonical generated release branch candidate
-        if: github.ref != 'refs/heads/main'
-        env:
-          CANDIDATE_SHA: ${{ inputs.sha }}
-          GITHUB_REF: ${{ github.ref }}
-        run: node .github/scripts/verify-release-branch.mjs "$CANDIDATE_SHA"
 
   live-yaml:
     name: Run full YAML suite on protected vendor-2
     needs: validate
-    if: github.repository == 'jacebenson/jsn' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v'))
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: vendor-2

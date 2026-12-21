@@ -17,6 +17,7 @@ on:
 
 permissions:
   actions: write
+  checks: read
   contents: write
   pull-requests: read
 
@@ -82,10 +83,18 @@ jobs:
           PRS_FILE: ${{ runner.temp }}/prs.json
         run: node .github/scripts/verify-release-merge.mjs "$CANDIDATE_SHA"
 
+      - name: Verify successful release validation gate for approved candidate
+        if: steps.detect.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.verify.outputs.approved_sha }}
+          PR_NUMBER: ${{ steps.verify.outputs.pr }}
+        run: node .github/scripts/verify-release-gate.mjs "$RELEASE_SHA" "$PR_NUMBER"
+
   release:
     name: Tag and dispatch merged release publication
     needs: verify
-    if: needs.verify.outputs.release == 'true'
+    if: needs.verify.result == 'success' && needs.verify.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check out canonical main

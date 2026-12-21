@@ -272,8 +272,9 @@ test('dispatch guard accepts canonical reachable commits and refuses forks, wron
   git(dir, 'update-ref', 'refs/remotes/origin/main', sha);
   assert.equal(validateCandidate({ cwd: dir, sha, repo: 'jacebenson/jsn', ref: 'refs/heads/main' }).sha, sha);
   assert.throws(() => validateCandidate({ cwd: dir, sha, repo: 'someone/fork', ref: 'refs/heads/main' }), /Repository guard/);
-  assert.throws(() => validateCandidate({ cwd: dir, sha, repo: 'jacebenson/jsn', ref: 'refs/heads/feature' }), /default branch|release/);
-  assert.throws(() => validateCandidate({ cwd: dir, sha, repo: 'jacebenson/jsn', ref: 'refs/heads/release/not-semver' }), /default branch|release/);
+  assert.throws(() => validateCandidate({ cwd: dir, sha, repo: 'jacebenson/jsn', ref: 'refs/heads/feature' }), /default branch/);
+  assert.throws(() => validateCandidate({ cwd: dir, sha, repo: 'jacebenson/jsn', ref: 'refs/heads/release/v1.0.0' }), /default branch/);
+  assert.throws(() => validateCandidate({ cwd: dir, sha, repo: 'jacebenson/jsn', ref: 'refs/heads/release/not-semver' }), /default branch/);
   assert.throws(() => validateCandidate({ cwd: dir, sha: 'abc', repo: 'jacebenson/jsn', ref: 'refs/heads/main' }), /full 40-character/);
 
   git(dir, 'checkout', '-b', 'fork-like');
@@ -291,7 +292,7 @@ test('dispatch guard accepts canonical reachable commits and refuses forks, wron
   git(dir, 'update-ref', 'refs/remotes/origin/fork-like', forkSHA);
   assert.equal(validateCandidate({ cwd: dir, sha: forkSHA, repo: 'jacebenson/jsn', ref: 'refs/heads/main' }).sha, forkSHA);
   git(dir, 'update-ref', 'refs/remotes/origin/release/v1.0.0', forkSHA);
-  assert.equal(validateCandidate({ cwd: dir, sha: forkSHA, repo: 'jacebenson/jsn', ref: 'refs/heads/release/v1.0.0' }).sha, forkSHA);
+  assert.equal(validateCandidate({ cwd: dir, sha: forkSHA, repo: 'jacebenson/jsn', ref: 'refs/heads/main' }).sha, forkSHA);
 });
 
 test('live workflow configuration validates protected environment variables without exposing secrets', () => {
@@ -312,8 +313,8 @@ test('reusable live workflow, release gate and PR template encode the required c
   assert.equal(workflow.on.workflow_dispatch.inputs.sha.required, true);
   assert.equal(workflow.on.workflow_dispatch.inputs.sha.type, 'string');
   assert.deepEqual(workflow.permissions, { contents: 'read' });
-  assert.equal(workflow.jobs.validate.if, "github.repository == 'jacebenson/jsn' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v'))");
-  assert.ok(workflow.jobs.validate.steps.some(step => step.name === 'Verify canonical generated release branch candidate' && step.if === "github.ref != 'refs/heads/main'"));
+  assert.equal(workflow.jobs.validate.if, "github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'");
+  assert.equal(workflow.jobs.validate.steps.some(step => /verify-release-branch/.test(String(step.run || ''))), false);
   assert.equal(workflow.jobs['live-yaml'].environment, 'vendor-2');
   assert.equal(workflow.jobs['live-yaml']['continue-on-error'], undefined);
   assert.equal(workflow.jobs['live-yaml'].needs, 'validate');
@@ -343,9 +344,12 @@ test('reusable live workflow, release gate and PR template encode the required c
   assert.equal(cliValidation.uses, './.github/workflows/cli.yml');
   assert.equal(cliValidation.with.full_suite, true);
   assert.equal(cliValidation.with.ref, '${{ inputs.sha }}');
-  assert.equal(release.jobs.Tests.name, 'Tests');
-  assert.deepEqual([...release.jobs.Tests.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
-  assert.equal(release.jobs.Tests['continue-on-error'], undefined);
+  assert.equal(release.jobs.Tests, undefined);
+  const evidence = release.jobs.evidence;
+  assert.equal(evidence.name, 'Record successful release validation');
+  assert.deepEqual([...evidence.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
+  assert.equal(evidence['continue-on-error'], undefined);
+  assert.equal(evidence.permissions.checks, 'write');
 
   const template = fs.readFileSync(templatePath, 'utf8');
   for (const phrase of [
