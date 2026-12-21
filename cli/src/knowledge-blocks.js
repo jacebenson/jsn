@@ -72,9 +72,9 @@ export async function findBlock(sdk, id) {
 // Embeddings by block number, so every version of a block counts. Article states other than draft, review and published
 // are old versions (outdated) or retired articles, which no reader sees.
 const LINK_FIELDS = ['sys_id', 'knowledge', 'knowledge.number', 'knowledge.short_description', 'knowledge.kb_knowledge_base', 'knowledge_block', 'knowledge_block.number', 'article_state', 'block_state', 'block_count'];
-async function readLinks(sdk, numbers) {
+async function readLinks(sdk, numbers, { current = false } = {}) {
   if (!numbers.length) return [];
-  const rows = await read(sdk, 'm2m_kb_to_block_history', `knowledge_block.numberIN${numbers.join(',')}^ORDERBYknowledge.number`, LINK_FIELDS, LINK_LIMIT + 1);
+  const rows = await read(sdk, 'm2m_kb_to_block_history', `knowledge_block.numberIN${numbers.join(',')}${current ? `^article_stateIN${LIVE.join(',')}` : ''}^ORDERBYknowledge.number`, LINK_FIELDS, LINK_LIMIT + 1);
   if (rows.length > LINK_LIMIT) throw errUsageHint(`These blocks are in more than ${LINK_LIMIT} article versions, so their embeddings cannot all be read.`, 'Name one block: jsn knowledge blocks <number>');
   if (rows.some(row => !row || !SYS_ID.test(raw(row.knowledge)) || !numbers.includes(raw(row['knowledge_block.number'])))) throw malformed('m2m_kb_to_block_history returned a row for another block');
   return rows.map(row => ({ block: raw(row['knowledge_block.number']), block_version: raw(row.knowledge_block), article: { sys_id: raw(row.knowledge), number: raw(row['knowledge.number']), title: shown(row['knowledge.short_description']) },
@@ -93,7 +93,7 @@ export async function readBlocks(sdk, { block, kb, state, limit = 50 } = {}) {
   const rows = await read(sdk, 'kb_knowledge_block', `latest!=false${base ? `^kb_knowledge_base=${base.sys_id}` : ''}${state ? `^workflow_state=${state}` : ''}^ORDERBYnumber`, BLOCK_FIELDS, limit + 1);
   if (rows.some(row => !row || !SYS_ID.test(raw(row.sys_id)) || (base && raw(row.kb_knowledge_base) !== base.sys_id) || (state && raw(row.workflow_state) !== state))) throw malformed('kb_knowledge_block returned a row outside the filter');
   const blocks = rows.slice(0, limit).map(blockOf);
-  const links = await readLinks(sdk, [...new Set(blocks.map(b => b.number))]);
+  const links = await readLinks(sdk, [...new Set(blocks.map(b => b.number))], { current: true });
   return { knowledge_base: base && { sys_id: base.sys_id, title: base.title }, state: state ?? null,
     blocks: blocks.map(b => ({ ...b, embedded_in: new Set(links.filter(l => l.block === b.number && LIVE.includes(l.article_state)).map(l => l.article.number)).size })), has_more: rows.length > limit };
 }
@@ -126,7 +126,7 @@ async function readCriteria(sdk, value, flag) {
     const rows = await sdk.listStrict('user_criteria', params(`${SYS_ID.test(name) ? 'sys_id' : 'name'}=${name}`, ['sys_id', 'name', 'active'], 2));
     if (!rows.length) throw errUsageHint(`No user criteria ${name} was found. ${NOTHING}`, 'jsn usercriteria list shows them.');
     if (rows.length > 1) throw new AppError(CodeAmbiguous, `More than one user criteria is named ${name}. ${NOTHING}`, 'Use its sys_id.');
-    if (!SYS_ID.test(raw(rows[0].sys_id)) || (SYS_ID.test(name) ? raw(rows[0].sys_id) !== name : shown(rows[0].name) !== name)) throw malformed(`asked for user criteria ${name}, got ${shown(rows[0].name)}`);
+    if (!SYS_ID.test(raw(rows[0].sys_id)) || (SYS_ID.test(name) ? raw(rows[0].sys_id) !== name : shown(rows[0].name).toLowerCase() !== name.toLowerCase())) throw malformed(`asked for user criteria ${name}, got ${shown(rows[0].name)}`);
     if (raw(rows[0].active) === 'false') throw errUsage(`User criteria ${name} is inactive. ${NOTHING}`);
     found.push({ sys_id: raw(rows[0].sys_id), name: shown(rows[0].name) });
   }
@@ -195,9 +195,10 @@ export async function createBlock(sdk, { kb, title, category, textFile, canRead,
   try { created = await sdk.create('kb_knowledge_block', write); } catch (error) { refused(error, 'block', `A user who cannot contribute to ${base.title} is refused on insert; jsn usercriteria check <user> --kb ${base.sys_id} says whether one can.`); }
   const sysId = raw(created?.sys_id);
   if (!SYS_ID.test(sysId)) throw new AppError(CodeAPI, 'The insert returned no sys_id, so whether the block was created is unknown.', `Look for it: jsn knowledge blocks --kb ${base.sys_id} --state draft`);
-  const [row] = await sdk.listStrict('kb_knowledge_block', params(`sys_id=${sysId}`, READ_BACK, 1));
+  const row = await sdk.listStrict('kb_knowledge_block', params(`sys_id=${sysId}`, READ_BACK, 1)).then(rows => rows[0], () => null);
   const mismatches = mismatchesOf(row, sysId, { ...fields, base, cat });
-  return { dry_run: false, writes_performed: true, ...plan, block: row && raw(row.sys_id) === sysId ? { sys_id: sysId, number: raw(row.number), state: raw(row.workflow_state), version: shown(row.version) || null, valid_to: raw(row.valid_to) || null } : null,
+  const back = row && raw(row.sys_id) === sysId;
+  return { dry_run: false, writes_performed: true, ...plan, block: { sys_id: sysId, number: back ? raw(row.number) : raw(created.number) || null, state: back ? raw(row.workflow_state) : null, version: back ? shown(row.version) || null : null, valid_to: back ? raw(row.valid_to) || null : null },
     verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}) };
 }
 
@@ -242,7 +243,7 @@ export function formatBlockWrite(data) {
   if (data.dry_run) return [`Preview: would create a draft block "${data.title}" in ${where}${data.text_length ? ` with ${data.text_length} characters of HTML` : ' with no body'}. Nothing was changed.`,
     `Can read: ${criteriaText(data.can_read)}; cannot read: ${criteriaText(data.cannot_read)}${data.valid_to ? `; valid to ${data.valid_to}` : ''}.`, ...(data.rerun ? [`Rerun with --yes to create it: ${data.rerun}`] : [])].join('\n');
   const b = data.block;
-  if (!data.verified) return `Created ${b ? `${b.number} [${b.sys_id}]` : 'a block'}, but ${data.mismatches.join(', ')} did not read back as sent.`;
+  if (!data.verified) return `Created ${b.number || 'a block'} [${b.sys_id}], but ${data.mismatches.join('; ')}${data.mismatches[0] === 'the block could not be read back' ? '' : ' did not read back as sent'}.`;
   return `Created ${b.number} "${data.title}" [${b.sys_id}] in ${where}: ${b.state}, version ${b.version || '?'}, valid to ${b.valid_to || 'blank'}. Publish it before an article can take it: jsn knowledge publish ${b.number}`;
 }
 
@@ -321,8 +322,9 @@ function embedRefusal(mode, out) {
 }
 
 export async function embedBlock(sdk, mode, { block, article, yes = false } = {}) {
-  const found = await findBlock(sdk, blockId(block));
-  const target = await findArticle(sdk, articleId(article, '--article'));
+  const blockKey = blockId(block), articleKey = articleId(article, '--article');
+  const found = await findBlock(sdk, blockKey);
+  const target = await findArticle(sdk, articleKey);
   const articleSysId = target.sys_id;
   const run = await sdk.runBackgroundScript(embedScript(mode, found.sys_id, articleSysId, yes), 'global', { rollback: yes, finished: /JSN_KB_BLOCK:\{/ });
   const line = String(run?.output ?? '').match(/JSN_KB_BLOCK:(\{[^\r\n]*\})/);
@@ -373,17 +375,17 @@ export function formatEnable(data) {
   return data.verified ? `Turned ${what}.` : `Sent the change, but Enable blocks did not read back as ${data.enable_blocks}.`;
 }
 
-// audit: counted with the Stats API, then up to --limit rows each. RLQUERY finds blocks no article version holds and
-// bases with blocks on and none made.
+// audit: counted with the Stats API, then up to --limit rows each. RLQUERY finds blocks no current article holds and
+// bases with blocks on and none made. A history row's own block_state follows the block across its versions.
 const AUDIT = [
   { check: 'unused', label: 'Published blocks in no article', table: 'kb_knowledge_block', scope: 'kb_knowledge_base',
-    query: 'workflow_state=published^latest!=false^RLQUERYm2m_kb_to_block_history.knowledge_block,=0^ENDRLQUERY', order: 'number', fields: ['sys_id', 'number', 'short_description', 'kb_knowledge_base'],
+    query: 'workflow_state=published^RLQUERYm2m_kb_to_block_history.knowledge_block,=0^article_stateINdraft,review,published^ENDRLQUERY', order: 'number', fields: ['sys_id', 'number', 'short_description', 'kb_knowledge_base'],
     row: r => `${raw(r.number)}  ${shown(r.kb_knowledge_base)}  ${shown(r.short_description)}` },
   { check: 'retired_embedded', label: 'Retired blocks still in a current article', table: 'm2m_kb_to_block_history', scope: 'knowledge_block.kb_knowledge_base',
-    query: 'knowledge_block.workflow_state=retired^article_stateINdraft,review,published', order: 'knowledge.number', fields: ['sys_id', 'knowledge.number', 'knowledge_block.number', 'article_state'],
+    query: 'block_state=retired^article_stateINdraft,review,published', order: 'knowledge.number', fields: ['sys_id', 'knowledge.number', 'knowledge_block.number', 'article_state'],
     row: r => `${raw(r['knowledge_block.number'])}  in ${raw(r['knowledge.number'])} (${raw(r.article_state)})` },
   { check: 'expired_embedded', label: 'Blocks past Valid to still in a current article', table: 'm2m_kb_to_block_history', scope: 'knowledge_block.kb_knowledge_base',
-    query: 'knowledge_block.workflow_state=published^knowledge_block.valid_to<javascript:gs.beginningOfToday()^article_stateINdraft,review,published', order: 'knowledge.number',
+    query: 'block_state=published^knowledge_block.valid_to<javascript:gs.beginningOfToday()^article_stateINdraft,review,published', order: 'knowledge.number',
     fields: ['sys_id', 'knowledge.number', 'knowledge_block.number', 'knowledge_block.valid_to', 'article_state'], row: r => `${raw(r['knowledge_block.number'])}  valid to ${raw(r['knowledge_block.valid_to'])}  in ${raw(r['knowledge.number'])} (${raw(r.article_state)})` },
   { check: 'empty_bases', label: 'Bases with blocks on and none made', table: 'kb_knowledge_base', scope: 'sys_id',
     query: 'active=true^enable_blocks=true^RLQUERYkb_knowledge_block.kb_knowledge_base,=0^ENDRLQUERY', order: 'title', fields: ['sys_id', 'title'], row: r => `${shown(r.title)} [${raw(r.sys_id)}]` },

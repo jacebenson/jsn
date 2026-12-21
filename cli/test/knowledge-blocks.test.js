@@ -31,8 +31,10 @@ async function world(t) {
     route: req => {
       const table = req.pathname.split('/').pop(), query = req.urlObject.searchParams.get('sysparm_query') || '';
       if (s.fail[table] && req.method === s.fail[table].method) return s.fail[table].response;
+      // The Table API matches name= without regard to case.
+      if (req.method === 'GET' && table === 'user_criteria' && query.startsWith('name=')) return json({ result: mock.table('user_criteria').filter(r => r.name.toLowerCase() === query.slice(5).toLowerCase()) });
       if (req.pathname.startsWith('/api/now/stats/')) return json({ result: { stats: { count: String(s.counts[table] ?? 0) } } });
-      if (req.method === 'GET' && /RLQUERY|<|knowledge_block\.workflow_state/.test(query)) return json({ result: s.samples[table] || [] });
+      if (req.method === 'GET' && /RLQUERY|<|block_state=/.test(query)) return json({ result: s.samples[table] || [] });
       if (req.method === 'POST' && table === 'kb_knowledge_block') {
         const row = { ...req.json(), sys_id: s.inserted++ ? id('8') : id('9'), number: 'KBB0010009', workflow_state: 'draft', version: '0.01', valid_to: '2100-01-01', sys_class_name: 'kb_knowledge_block', ...s.insert };
         mock.add('kb_knowledge_block', row);
@@ -54,7 +56,7 @@ test('knowledge blocks lists blocks with the current articles that hold them, sh
   const list = await run('blocks');
   assert.equal(list.exit, 0, list.stdout + list.stderr);
   assert.deepEqual(list.data.blocks.map(b => [b.number, b.state, b.embedded_in]), [['KBB0010001', 'published', 1], ['KBB0010002', 'draft', 0]]);
-  assert.deepEqual([queries('kb_knowledge_block').at(-1), queries('m2m_kb_to_block_history').at(-1)], ['latest!=false^ORDERBYnumber', 'knowledge_block.numberINKBB0010001,KBB0010002^ORDERBYknowledge.number']);
+  assert.deepEqual([queries('kb_knowledge_block').at(-1), queries('m2m_kb_to_block_history').at(-1)], ['latest!=false^ORDERBYnumber', 'knowledge_block.numberINKBB0010001,KBB0010002^article_stateINdraft,review,published^ORDERBYknowledge.number']);
   const narrowed = await run('blocks', '--kb', 'IT', '--state', 'published');
   assert.deepEqual([narrowed.data.blocks.length, queries('kb_knowledge_block').at(-1)], [1, `latest!=false^kb_knowledge_base=${IT}^workflow_state=published^ORDERBYnumber`]);
 
@@ -66,7 +68,7 @@ test('knowledge blocks lists blocks with the current articles that hold them, sh
 
   // Bad input sends nothing; a missing block, a malformed row and a missing plugin are never an empty success.
   const before = mock.requests.length;
-  for (const [args, why] of [[['blocks', 'not a block'], /must be a knowledge block number/], [['blocks', '--limit', '0'], /--limit must be from 1/], [['blocks', '--state', 'x^y'], /--state must be/]]) {
+  for (const [args, why] of [[['blocks', 'not a block'], /must be a knowledge block number/], [['blocks', '--limit', '0'], /--limit must be from 1/], [['blocks', '--state', 'x^y'], /--state must be/], [['block-add', 'KBB0010001', '--article', 'x y'], /--article must be a knowledge article number/]]) {
     const out = await run(...args);
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why);
@@ -88,9 +90,9 @@ test('knowledge blocks lists blocks with the current articles that hold them, sh
   const audit = await run('block-audit', '--kb', 'IT', '--limit', '5');
   assert.equal(audit.exit, 0, audit.stdout + audit.stderr);
   assert.deepEqual(mock.requestsTo('GET', '/api/now/stats/').map(req => `${req.pathname.split('/').pop()}?${req.urlObject.searchParams.get('sysparm_query')}`), [
-    `kb_knowledge_block?kb_knowledge_base=${IT}^workflow_state=published^latest!=false^RLQUERYm2m_kb_to_block_history.knowledge_block,=0^ENDRLQUERY`,
-    `m2m_kb_to_block_history?knowledge_block.kb_knowledge_base=${IT}^knowledge_block.workflow_state=retired^article_stateINdraft,review,published`,
-    `m2m_kb_to_block_history?knowledge_block.kb_knowledge_base=${IT}^knowledge_block.workflow_state=published^knowledge_block.valid_to<javascript:gs.beginningOfToday()^article_stateINdraft,review,published`,
+    `kb_knowledge_block?kb_knowledge_base=${IT}^workflow_state=published^RLQUERYm2m_kb_to_block_history.knowledge_block,=0^article_stateINdraft,review,published^ENDRLQUERY`,
+    `m2m_kb_to_block_history?knowledge_block.kb_knowledge_base=${IT}^block_state=retired^article_stateINdraft,review,published`,
+    `m2m_kb_to_block_history?knowledge_block.kb_knowledge_base=${IT}^block_state=published^knowledge_block.valid_to<javascript:gs.beginningOfToday()^article_stateINdraft,review,published`,
     `kb_knowledge_base?sys_id=${IT}^active=true^enable_blocks=true^RLQUERYkb_knowledge_block.kb_knowledge_base,=0^ENDRLQUERY`]);
   assert.deepEqual(audit.data.checks.map(c => [c.check, c.count, c.rows.length]), [['unused', 1, 1], ['retired_embedded', 2, 1], ['expired_embedded', 2, 1], ['empty_bases', 0, 0]]);
   assert.match(formatBlockAudit(audit.data), /Published blocks in no article \(showing 1 of 1\):\n {2}KBB0010002 {2}IT {2}Old hours[\s\S]*KBB0010001 {2}valid to 2026-01-01 {2}in KB0010001 \(published\)/);
@@ -124,7 +126,7 @@ test('block-create, block-update and block-enable preview, write only with --yes
     assert.match(out.stdout + out.stderr, why);
   }
   assert.equal(mock.requests.length, sent);
-  for (const [args, why] of [[['--kb', 'HR'], /Blocks are off in HR[\s\S]*block-enable 2{32} --yes/], [['--kb', 'IT', '--can-read', 'Old staff'], /Old staff is inactive/], [['--kb', 'IT', '--cannot-read', 'Nobody'], /No user criteria Nobody/]]) {
+  for (const [args, why] of [[['--kb', 'HR'], /Blocks are off in HR[\s\S]*block-enable 2{32} --yes/], [['--kb', 'IT', '--can-read', 'old STAFF'], /old STAFF is inactive/], [['--kb', 'IT', '--cannot-read', 'Nobody'], /No user criteria Nobody/]]) {
     const out = await run('block-create', ...args, '--title', 'x', '--yes');
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why);
