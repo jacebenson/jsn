@@ -26,7 +26,7 @@ async function fixture(t, { keepTopic = body => body } = {}) {
       sp_page: [{ sys_id: PG, id: 'emp_taxonomy_topic', title: 'Topic' }],
       topic: [topic(IT, 'IT', 'IT'), topic(HW, 'Hardware', 'IT / Hardware', IT), topic(NET, 'Network', 'IT / Network', IT, { order: '200' }), topic(VPN, 'VPN', 'IT / Network / VPN', NET),
         topic(OLD, 'Old', 'IT / Old', IT, { active: 'false', order: '300' }), topic(EMPTY, 'Empty', 'Empty', '', { order: '200' }), topic(LOST, 'Lost', 'Lost', id('dead')),
-        topic(SCOPED, 'Scoped', 'Scoped', '', { order: '300', sys_scope: id('99') }), topic(HW2, 'Hardware', 'Hardware', '', { taxonomy: show(T2, NAMES[T2]) })],
+        topic(SCOPED, 'Scoped', 'Scoped', '', { order: '300', sys_scope: id('99') }), topic(id('ba'), 'Spare', 'IT / Spare', IT, { order: '400' }), topic(id('bb'), 'Spare', 'Empty / Spare', EMPTY, { active: 'false' }), topic(HW2, 'Hardware', 'Hardware', '', { taxonomy: show(T2, NAMES[T2]) })],
       taxonomy_content_configuration: [
         { sys_id: CK, name: 'Knowledge', active: 'true', content_table: 'kb_knowledge', content_reference_field: 'knowledge', connected_content_table: 'm2m_connected_content', sort_field: 'short_description', content_filter: 'knowledge.workflow_state=published^EQ', conditions: 'knowledge.workflow_state=retired^EQ', category_reference_field: 'kb_category', connected_category_table: 'm2m_connected_category' },
         { sys_id: CC, name: 'Catalog Item', active: 'true', content_table: 'sc_cat_item', content_reference_field: 'catalog_item', connected_content_table: 'm2m_connected_content', sort_field: 'name', content_filter: 'catalog_item.active=true^EQ', conditions: 'catalog_item.active=false^EQ', category_reference_field: 'sc_category', connected_category_table: 'm2m_connected_category' }],
@@ -66,7 +66,7 @@ test('taxonomy list, show, topic, where and audit read the tree, its content and
   const listed = await run('list');
   assert.equal(listed.exit, 0, listed.stdout + listed.stderr);
   const employee = listed.data.taxonomies.find(item => item.sys_id === T);
-  assert.deepEqual([employee.portals.map(p => p.name), employee.contributors.map(c => c.name), employee.managers.name, employee.topics], [['Employee Center'], ['Writers'], 'Managers', { active: 7, inactive: 1 }]);
+  assert.deepEqual([employee.portals.map(p => p.name), employee.contributors.map(c => c.name), employee.managers.name, employee.topics], [['Employee Center'], ['Writers'], 'Managers', { active: 8, inactive: 2 }]);
 
   const shown = await run('show', 'Employee');
   assert.equal(shown.exit, 0, shown.stdout + shown.stderr);
@@ -96,7 +96,7 @@ test('taxonomy list, show, topic, where and audit read the tree, its content and
   assert.equal(audit.exit, 0, audit.stdout + audit.stderr);
   const [found] = audit.data.taxonomies;
   assert.deepEqual([found.empty_topics.map(x => x.name), found.inactive_with_content.map(x => x.name), found.outdated.map(x => x.sys_id), found.missing_records.map(x => x.sys_id), found.duplicates.map(x => [x.topic.name, x.record, x.count]), found.misplaced.map(x => x.name)],
-    [['Empty', 'Scoped', 'Lost'], ['IT / Old'], [id('24'), id('23')], [id('25')], [['IT / Hardware', CI1, 2]], ['Lost']]);
+    [['IT / Spare', 'Empty', 'Scoped', 'Lost'], ['IT / Old'], [id('24'), id('23')], [id('25')], [['IT / Hardware', CI1, 2]], ['Lost']]);
   assert.match(formatAudit(audit.data), /Connections to outdated records \(2\):\n {2}IT \/ Old: Knowledge: 0+f3 \[0+f3\] \(matches Knowledge's outdated condition\)/);
   assert.equal(mock.writes().length, 0);
 });
@@ -114,7 +114,7 @@ test('taxonomy writes preview without --yes, then write one record and read it b
   const added = await run('add-topic', 'Employee', '--parent', 'IT / Network', '--name', 'Wi Fi', '--yes', ...INTENT);
   assert.equal(added.exit, 0, added.stdout + added.stderr);
   assert.deepEqual(writes(), [['POST', 'topic', { taxonomy: T, name: 'Wi Fi', parent_topic: NET, template: PG, order: 200 }]]);
-  assert.match(formatWrite(added.data), /^Added topic Wi Fi \[0+79\] to Employee, under Network, order 200\.\nTemplate emp_taxonomy_topic, the parent's\./);
+  assert.match(formatWrite(added.data), /^Added topic Wi Fi \[0+711\] to Employee, under Network, order 200\.\nTemplate emp_taxonomy_topic, the parent's\./);
 
   const moved = await run('update-topic', 'IT / Network / VPN', '--parent', 'IT / Hardware', '--order', '50', '--yes', ...INTENT);
   assert.equal(moved.exit, 0, moved.stdout + moved.stderr);
@@ -122,6 +122,8 @@ test('taxonomy writes preview without --yes, then write one record and read it b
   assert.deepEqual(moved.data.changes.parent_topic, { from: 'Network', to: 'Hardware' });
   await run('update-topic', VPN, '--root', '--yes', ...INTENT);
   assert.deepEqual(writes().at(-1), ['PATCH', `topic/${VPN}`, { parent_topic: '' }]);
+  await run('update-topic', VPN, '--no-active', '--yes', ...INTENT);
+  assert.deepEqual(writes().at(-1), ['PATCH', `topic/${VPN}`, { active: 'false' }]);
 
   const off = await run('update', 'Employee', '--no-active', '--managers', '', '--yes', ...INTENT);
   assert.equal(off.exit, 0, off.stdout + off.stderr);
@@ -170,6 +172,7 @@ test('taxonomy writes refuse bad input before writing anything', async t => {
     [['update-topic', 'IT / Hardware', '--parent', 'IT', ...INTENT], /Nothing to change on Hardware: it already has those values/],
     [['update-topic', 'IT / Hardware', '--root', '--parent', 'IT', ...INTENT], /--parent or --root, not both/],
     [['update-topic', 'Scoped', '--order', '5', ...INTENT], /Topic scope is unknown or differs/],
+    [['update-topic', 'Empty / Spare', '--active', ...INTENT], /already has a topic named Spare \(IT \/ Spare/],
     [['update', 'Employee', '--name', 'Other', ...INTENT], /is already named Other/],
     [['connect', 'IT / Old', 'KB0010002'], /Old is inactive; content is connected only to active topics/],
     [['connect', 'IT / Network / VPN', 'KB0010001'], /already connected to VPN/],

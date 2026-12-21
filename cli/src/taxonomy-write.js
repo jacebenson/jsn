@@ -5,8 +5,8 @@
 //
 // The checks are the ones the instance's own business rules make, run first so the refusal can say why: a topic name
 // with a slash or edge spaces, a second active topic of that name in the taxonomy, two siblings of one name, a topic
-// under itself or under its own subtree, the same record twice on a topic. Topic activation is not offered: the
-// "Abort Activation/Deactivation of topics" rule refuses it from anything but an interactive session.
+// under itself or under its own subtree, the same record twice on a topic. ("Abort Activation/Deactivation of topics" lets a
+// Table API session change active: a live update of a topic's active field was accepted and read back.)
 import { errAPI, errUsage, errUsageHint } from './errors.js';
 import { assertMutationScope } from './intended-context.js';
 import { isSysId, resolveRecord, unwrapSysId } from './resolve-record.js';
@@ -162,9 +162,9 @@ async function descendants(sdk, topic) {
   return below;
 }
 
-export async function updateTopic(sdk, value, { taxonomy: scoped, name, parent, root = false, order: wanted, description, iconUrl, template: page, context, yes = false }) {
+export async function updateTopic(sdk, value, { taxonomy: scoped, name, parent, root = false, order: wanted, description, iconUrl, template: page, active, context, yes = false }) {
   if (parent !== undefined && root) throw errUsage(`Give --parent or --root, not both. ${NOTHING}`);
-  const next = { name: name === undefined ? undefined : topicName(name), order: order(wanted), description: text(description, '--description', 120), icon_url: text(iconUrl, '--icon-url', 1024) };
+  const next = { name: name === undefined ? undefined : topicName(name), order: order(wanted), description: text(description, '--description', 120), icon_url: text(iconUrl, '--icon-url', 1024), active: active === undefined ? undefined : String(active === true) };
   const scopedTaxonomy = scoped === undefined ? undefined : await findTaxonomy(sdk, scoped, '--taxonomy');
   const { row, ...topic } = await findTopic(sdk, value, { taxonomy: scopedTaxonomy });
   if (!topic.taxonomy) throw malformed(`topic ${topic.name} has no taxonomy`);
@@ -180,11 +180,12 @@ export async function updateTopic(sdk, value, { taxonomy: scoped, name, parent, 
   const pageRef = page === undefined ? undefined : await template(sdk, page);
   if (pageRef) next.template = pageRef.sys_id;
   const body = changed(row, next);
-  if (!Object.keys(body).length) throw errUsageHint(`Nothing to change on ${topic.name}: ${Object.values(next).some(v => v !== undefined) ? 'it already has those values' : 'give --name, --parent, --root, --order, --description, --icon-url or --template'}. ${NOTHING}`, `See it: jsn taxonomy topic ${topic.sys_id}`);
+  if (!Object.keys(body).length) throw errUsageHint(`Nothing to change on ${topic.name}: ${Object.values(next).some(v => v !== undefined) ? 'it already has those values' : 'give --name, --parent, --root, --order, --active, --description, --icon-url or --template'}. ${NOTHING}`, `See it: jsn taxonomy topic ${topic.sys_id}`);
   const moving = Object.hasOwn(body, 'parent_topic');
-  if (body.name || moving) await topicNameFree(sdk, taxonomy, moving ? body.parent_topic : topic.parent?.sys_id, body.name || topic.name, topic.sys_id);
+  // Reactivating meets "Prevent duplicate topic name" as a rename does.
+  if (body.name || moving || body.active === 'true') await topicNameFree(sdk, taxonomy, moving ? body.parent_topic : topic.parent?.sys_id, body.name || topic.name, topic.sys_id);
   assertMutationScope(context, topic.scope?.sys_id, 'Topic');
-  const notes = [...(moving ? [`The instance rebuilds its path, and its subtopics' paths, shortly after.`, 'Managers and contributors it had from its old parent give way to the new parent\'s; ones set on it stay.'] : []),
+  const notes = [...(body.active === 'false' ? ['The portal stops showing it; its subtopics and connections stay.'] : []), ...(moving ? [`The instance rebuilds its path, and its subtopics' paths, shortly after.`, 'Managers and contributors it had from its old parent give way to the new parent\'s; ones set on it stay.'] : []),
     ...(body.parent_topic === '' ? ['A top-level topic needs taxonomy_admin or a taxonomy manager.'] : []), ...(body.name ? ['Reindex search after a rename so results use the new name.'] : []),
     ...(target?.active === false ? [`${target.name} is inactive, so the portal stops showing the topic.`] : [])];
   const describe = (field, from) => field === 'parent_topic' ? (from ? shown(row.parent_topic) : 'top level') : from;

@@ -1164,13 +1164,13 @@ content, connections to outdated records (each content type's own condition)
 or to records that are gone, duplicates, and topics whose parent is missing.
 
 `create` and `update` change a taxonomy; `add-topic` and `update-topic` add,
-rename, move and reorder topics; `connect` and `disconnect` link content to a
-topic; `add-contributor` and `remove-contributor` change who may contribute.
+rename, move, reorder, activate and deactivate topics; `connect` and
+`disconnect` link content to a topic; `add-contributor` and
+`remove-contributor` change who may contribute.
 Each previews until `--yes`, and refuses before the first write what the
 instance's own rules would refuse: a slash in a topic name, a second topic of
 that name, a move into the topic's own subtree, an inactive topic, a record
-already connected. Topic activation is not offered: the instance refuses it
-outside its forms. Taxonomies, topics and contributor rows are application
+already connected. Taxonomies, topics and contributor rows are application
 files, so those writes need a capture context; connections are data.
 
 ## Deploy a built AIUX frontend
