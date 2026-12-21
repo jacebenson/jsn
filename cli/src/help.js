@@ -110,7 +110,7 @@ const ACCESS_COMMANDS = [
   { name: 'apikeys', desc: 'Inbound REST API keys and HMAC: list, create, revoke' },
   { name: 'apipolicies', desc: 'REST API access policies and inbound auth profiles: audit, create, update' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
-  { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
+  { name: 'connections', desc: 'HTTP connections and their credentials; move outbound calls from Basic Auth to OAuth' },
   { name: 'basicauth', desc: 'Basic Auth restriction: status, recorded accounts, audit, decisions and settings' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
   { name: 'groupmembers', alias: 'gm', desc: 'Group memberships' },
