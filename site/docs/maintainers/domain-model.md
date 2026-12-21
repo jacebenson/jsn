@@ -1097,6 +1097,32 @@ rows joined on `oidc_provider` or `jwt_provider`. Reads name their fields, so
 `client_secret`, `signing_key_password` and `key_store_password` are never
 fetched. A child row that names another parent is an error, not data.
 
+`src/oidc-discovery.js` fetches only the metadata URL a provider names and the
+`jwks_uri` its document gives, with plain `fetch`, no credentials and no
+instance headers, HTTPS only, ten seconds and 1 MB at most, and each redirect
+checked as the first URL was; a loopback host is fetched only for a URL typed on
+the command line, never one read from the instance;
+a URL holding a `{placeholder}` is not fetched. The expected issuer is the
+provider's `issuer_uri`, or else the metadata URL less
+`/.well-known/openid-configuration`. `src/certs-audit.js` reads up to 1,000 rows
+of each table and looks a JWT key's keystore up by sys_id before calling it
+missing. `src/jwt-token.js` decodes locally: the token comes from `--file` or
+stdin, is never sent or printed, and parse errors do not quote it. HS tokens are
+not checked, as jsn takes no shared secret.
+
+`src/oidc-jwt-write.js` creates and updates `oidc_provider_configuration`,
+`jwt_provider` and `jwt_claim_validation` rows, and updates
+`jwt_keystore_aliases` rows, with the Table API. Inputs are checked before any request; a name is refused when another
+row has it; an update sends only the fields that differ after the record's scope
+is checked; each write is read back by sys_id and a field that did not hold
+exits 1; every read names its fields, so a password column is never requested.
+The platform's business rules on `jwt_keystore_aliases` open an RSA key's
+keystore with its Signing Key Password on insert and update, accept only an
+active `key_store` or `bcfks_key_store`, and sign EC keys only from KMF, so jsn
+creates no key, refuses HMAC and KMF keys, EC algorithms and other keystore
+types before writing, and never writes a password field or an `oauth_entity`
+row.
+
 ## REST message call log
 
 `src/restmessage-logs.js` is the layer behind
@@ -1430,9 +1456,29 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## Virtual Agent assistants
+
+`src/va-assistants.js` treats a Custom Greetings and Setup record
+(`sys_cs_context_profile`) as the assistant and reads its child tables by the
+assistant's raw sys_id. A conversation gets the lowest-ordered active assistant
+whose condition (an encoded query on `v_interaction_context`) matches, else the
+unconditional one, normally the Default chat experience at order 1000; Now
+Assist panel assistants (`model_type=nowassistpanel`) serve the panel and are
+left out of that choice. A custom assistant uses the default's setup topic for
+any type it does not set. Writes check what the platform checks: the setup and
+promoted topic pickers' reference qualifiers (`CsContextProfile`), and the
+business rules for order under 1000, one setup topic per type, the default's
+four required types, six promoted topics, one search mapping, one message per
+type and an AI Search fallback only while `glide.ais.enabled` is true. Types are
+read from `sys_choice`, never hard-coded. Each change is read back, and the first
+that does not hold stops the rest and exits 1. Channel credentials
+(`sys_cs_provider_application.message_auth`) are named as set or not, never read.
+
 ## Virtual Agent topics
 
-`src/va-topics.js` reads topics and never creates, edits, publishes or runs one.
+`src/va-topics.js` reads topics, and `update` changes only the compiled topic's
+Active, Discoverable and Visible flags; it never creates, copies, publishes or runs
+a topic.
 A topic is two records: the design (`sys_cb_topic`, whose `graph` JSON holds
 goals, nodes, edges and variables) and the compiled topic (`sys_cs_topic`, whose
 `cb_topic_id` holds the design's raw sys_id). Publishing also keeps the published
@@ -1449,6 +1495,16 @@ its compiled topic's sys_id, a subflow by `sys_hub_flow_base` and an action by
 class names a script calls (`new X(` and `X.y(`), less comments, the script's own
 declarations and known platform API namespaces; a name built at run time is not
 seen. Rows returned outside the ids asked for are an error, not data.
+
+`update` writes `active`, `discoverable` and `visible` on `sys_cs_topic`, which
+the Asset library's toggles set and conversations read at once; admin may write
+them through the Table API (the write ACL overrides for admin and leaves out
+system-category designs). The design (`sys_cb_topic`) takes create, write and
+delete only from `maint`, so its description, name and settings are Assistant
+Designer's alone. `sys_cs_topic` is an application file, so the write is held to
+the intended scope and update set.
+
+
 ## Now Assist skills
 
 `src/nowassist.js` reads Now Assist's skill tables and never runs a skill or

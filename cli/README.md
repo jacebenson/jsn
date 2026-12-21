@@ -749,6 +749,35 @@ says so. Without `--yes` only the check runs, and the preview names the flow the
 base will run. The script runs as the profile's user. A number acts on the
 article's latest version.
 
+## Knowledge blocks
+
+```sh
+jsn knowledge blocks --kb IT
+jsn knowledge blocks KBB0010001
+jsn knowledge block-enable IT --yes
+jsn knowledge block-create --kb IT --title "Sydney office hours" --text-file hours.html --can-read "Sydney staff" --yes
+jsn knowledge publish KBB0010001 --yes
+jsn knowledge block-add KBB0010001 --article KB0010001 --yes
+jsn knowledge block-audit --kb IT
+```
+
+Blocks need the Knowledge Blocks plugin (`com.snc.knowledge_blocks`). A block is
+a `kb_knowledge_block` row, a class of `kb_knowledge`, so `publish`, `checkout`,
+`recall` and `retire` act on blocks too; `retire` asks what the block form's
+Retire asks, so a block an article holds retires only when
+`glide.knowman.allow_retire_block` is true. `blocks` lists each block with the
+current article versions that hold it, from `m2m_kb_to_block_history`.
+`block-create`, `block-update` (drafts) and `block-enable` are Table API writes
+read back afterwards. `block-add` and `block-remove` have no REST API: one
+background script asks what the article form's Add Blocks button asks, adds the
+snippet `KBBlock.insertBlockSnippet` makes to the end of a draft Standard
+article's Text (or takes it out), and saves, so the platform's own rules
+validate it and record it. `block-audit` counts published blocks in no article,
+retired or expired blocks still in current articles, and bases with blocks on
+and none made. Every write previews unless `--yes`.
+
+## Article templates
+
 Article templates come with Knowledge Management Advanced. `templates` lists
 each one's table (a child of `kb_knowledge`), the fields it adds and the bases
 that offer it: a base that lists templates offers only those, and one that lists
@@ -951,6 +980,11 @@ jsn oidc list
 jsn oidc show Okta
 jsn jwt list
 jsn jwt keys
+jsn oidc check Okta
+jsn oidc check --url https://accounts.google.com/.well-known/openid-configuration
+jsn certs audit --days 60
+pbpaste | jsn jwt decode --oidc Okta
+jsn jwt decode --file token.txt --cert "Okta signing"
 ```
 
 `certs list` gives each X.509 certificate and keystore with its subject,
@@ -967,6 +1001,40 @@ and the OAuth OIDC registries and protected resources that use it. `jwt list`,
 keystore certificate and its expiry, claims, and the OAuth registries and
 profiles that name it. All are read-only; passwords and client secrets are
 never read.
+
+`oidc check` fetches a provider's public discovery document and JWKS from this
+machine, with no credentials, and says whether they answer, whether the issuer
+matches the provider's Issuer URI (or the one its metadata URL implies), and
+which signing algorithms and keys are offered; it exits 1 on a finding.
+`certs audit` names certificates expiring within `--days`, expired ones still
+used, JWT keys whose keystore is missing or of a type the instance cannot sign from, active OIDC
+providers whose metadata or JWKS does not answer, and OIDC claim validations
+with no value and no lookup path. `jwt decode` reads a token from `--file` or
+standard input, never from an argument, and shows its header, claims and times
+as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
+checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
+issuer. The token is never sent anywhere or printed.
+
+```sh
+jsn oidc create --name Entra --metadata-url https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration \
+  --user-claim preferred_username --user-field user_name --expect-scope global --expect-update-set "OIDC" --yes
+jsn jwt key-update "Box key" --kid box-2 --x5t --dry-run
+jsn jwt create --name Box --key "Box key" --expiry 300 --dry-run
+jsn jwt claim-add --provider Box --name aud --value https://api.box.com/oauth2/token --dry-run
+jsn jwt claim-update <claim sys_id> --value <new value> --dry-run
+```
+
+`oidc create` and `update`, `jwt create` and `update`, `jwt key-update`, and
+`jwt claim-add` and `claim-update` write the fields each form sets with the
+Table API. Each previews until `--yes` (`--dry-run` previews on a
+read-only profile), checks every input before a request, sends only the fields
+that differ, reads the record back and exits 1 when a field did not hold. They
+are application files captured in the selected update set, so a write needs
+`--expect-scope` and `--expect-update-set`. A JWT key is created on the JWT Keys
+form, because the instance opens its keystore with the Signing Key Password,
+which jsn never sets. `key-update` changes RSA keys on a Java or BC FIPS
+keystore; HMAC and KMF keys, password fields and OAuth registries are left to
+their forms.
 
 ## Register an event
 
@@ -1012,14 +1080,30 @@ in with.
 jsn connections list --limit 50
 jsn connections show "<connection name>" --format styled
 jsn connections show <sys_id> --get data.credential.table
+jsn connections plan
+jsn connections oauth-credential --name "Acme API" --client-id abc123 \
+  --client-secret-file ./acme.secret --token-url https://auth.acme.example/oauth/token \
+  --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn connections repoint --rest-message "Acme orders" --oauth "Acme API default_profile" \
+  --expect-scope global --expect-update-set "Auth hardening"
 ```
+
+`plan` lists the HTTP connections on a Basic Auth credential and the REST
+messages and functions set to Basic Auth, with the command that moves each.
+`oauth-credential` makes what an outbound OAuth 2.0 client credentials call
+needs: an OAuth provider registry with the remote system's client ID, secret and
+token URL, its default profile, and an OAuth 2.0 credential. jsn reads the
+secret from the file and never prints it, and the insert's reply does not carry
+it back. `repoint` points a connection at an OAuth 2.0 credential, or a REST
+message or function at an OAuth profile, and previews first. The old Basic
+credential or profile stays, and the preview prints the command that switches
+back (`--basic`).
 
 `list` reads `http_connection` with its connection alias, URL or host, active
 flag, and its credential's name, type and table. `show` gives one connection
 and, for an OAuth 2.0 credential, adds its OAuth profile, grant type and
 Application Registry entry. Every read names its fields, so passwords, keys, client secrets
-and tokens are never requested; `oauth_entity` and `oauth_credential` are never
-read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
+and tokens are never requested; `oauth_credential` is never read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
 
 ## Moving off Basic Auth
@@ -1098,6 +1182,40 @@ converted to the caller's session zone instead, so these commands never use it.
 saved entry back and compare it; `update` takes the entry's sys_id and rewrites `--start` and
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
+
+## REST API keys, HMAC and access policies
+
+```sh
+jsn apikeys list --user svc.acme
+jsn apikeys create --name "Acme sync" --user svc.acme --expires +90d --yes
+jsn apikeys revoke "Acme sync" --yes
+jsn apikeys hmac list
+jsn apikeys hmac secret --name acme --user svc.acme --secret-file ./acme.hmac --yes
+jsn apipolicies profiles
+jsn apipolicies audit --namespace now
+jsn apipolicies create --name "Locations by OAuth" --api "Table API" --method GET \
+  --tables cmn_location --profiles "OAuth token" --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn apipolicies update "Locations by OAuth" --no-active --expect-scope global --expect-update-set "Auth hardening" --yes
+```
+
+API keys and HMAC are the shared-secret replacements for Basic Auth. jsn never
+reads a key's token or a shared secret. The platform makes an API key's token
+on insert, and `create` prints the link to the key's form, where it can be
+copied. For an HMAC shared secret, jsn makes the secret and writes it only to
+the new 0600 file named by `--secret-file`.
+
+A REST API access policy names the inbound auth profiles a REST API accepts.
+An API no active policy covers accepts any authentication the instance allows,
+Basic Auth included. `apipolicies audit` lists those APIs from the REST API
+catalogue, and the policies that still map a Basic Auth profile. `create`
+checks the API, version, method and resource against the catalogue before it
+writes, and refuses a second active policy for the same configuration. The
+Table API drops a policy's API, version and resource, so `create` writes the
+policy through the XML import, as `records create --write-mode metadata` does,
+and recaptures it into the update set. That needs a UI session from a Basic
+profile with a password or an OAuth profile. Policies
+and HMAC configurations are application files, so their writes need
+`--expect-scope` and `--expect-update-set`; keys and shared secrets are data.
 
 ## Table cleanup rules
 
@@ -1188,12 +1306,44 @@ that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
 
+## Virtual Agent assistants
+
+```sh
+jsn assistants list
+jsn assistants show "HR assistant"
+jsn assistants channels
+jsn assistants audit
+jsn assistants create --name "HR assistant" --condition u_liveagent_portal=hr --order 100 --expect-scope global --expect-update-set "VA setup"
+jsn assistants promote "HR assistant" "Order laptop" --order 10 --expect-scope global --expect-update-set "VA setup" --yes
+```
+
+An assistant is a Custom Greetings and Setup record (`sys_cs_context_profile`).
+`show` gives its setup topics, with the ones it takes from the Default chat
+experience marked, its promoted topics, search mapping and profile, messages,
+tools, preferred skills and linked assistants. `channels` lists each messaging
+channel's providers and identities, the commands turned off on it, and which
+assistant a conversation gets. `audit` finds no fallback assistant, setup and
+promoted topics that are inactive or of the wrong discovery, search mappings and
+sources that point at missing applications, tables or knowledge bases, topics no
+active assistant offers, and rows of deleted assistants.
+
+`create`, `update`, `set-topic`, `unset-topic`, `promote`, `demote`,
+`add-search`, `remove-search`, `add-tool`, `remove-tool`, `set-message`,
+`unset-message`, `command-off` and `command-on` preview without `--yes`, refuse
+what the platform's form and business rules refuse before writing anything, and
+read every change back. They are captured in update sets, so they need
+`--expect-scope` and `--expect-update-set`. Which channels and portals an
+assistant is displayed on, its branding and its persona belong to the Now Assist
+in Virtual Agent plugin and are not covered.
+
 ## Virtual Agent topics
 
 ```sh
 jsn vatopics list --model llm
 jsn vatopics show "Order a laptop" --scripts
 jsn vatopics audit --min-words 25
+jsn vatopics update "Order a laptop" --discoverable false --dry-run
+jsn vatopics update "Order a laptop" --discoverable false --expect-scope global --expect-update-set "VA tidy" --yes
 ```
 
 `list` gives each topic how it is discovered (LLM on its description, NLU on its
@@ -1206,8 +1356,17 @@ branch conditions, its variables and the topics that call it. `audit` reads
 every topic and flags active, discoverable LLM topics with a missing or short
 description, unpublished changes, designs never published, and calls to missing
 or inactive blocks, subflows, actions and script includes. An ACL hides system
-topics' designs, so their flow is read from the published design. All three are
-read-only; creating, editing, publishing and testing topics are not covered.
+topics' designs, so their flow is read from the published design.
+
+`update` turns a topic on or off and changes whether it is discoverable or
+visible, the compiled topic's flags that the Asset library's toggles set. It
+previews the old and new values and writes nothing until `--yes`, then writes only
+what differs, reads the topic back, and exits 1 when a value did not hold. The
+description, name and LLM settings are the design's, which only the `maint` role
+may write, so they stay with Assistant Designer; so do creating, copying and
+publishing a topic and editing its flow, which have no documented API.
+
+
 ## Now Assist skills
 
 ```sh
@@ -1469,6 +1628,35 @@ may run scripts, as `jsn eval` does. `options-audit` reads up to 2000 instances 
 names the widget does not declare, integer, boolean, choice and reference values that do not fit,
 required options not set, and options that are not valid JSON.
 
+## Announcements
+
+```sh
+jsn announcements list --live
+jsn announcements audit
+jsn announcements portal create --title "Mail outage tonight" --end +6h --style Urgent --portals sp,esc \
+  --expect-scope global --expect-update-set "Comms" --yes
+jsn announcements banner create --title "Mail outage tonight" --end +6h --color critical --apps "Unified Navigation" --yes
+jsn announcements banner expire <sys_id> --yes
+```
+
+Two kinds share the command. A portal announcement (`announcement`) shows in
+Service Portal by its types (Banner, Widget) and its portal list, every portal
+when the list is empty. A banner announcement (`sys_ux_banner_announcement`)
+shows in the Next Experience apps whose banner config it is mapped to. `list`
+and `show` say whether each is live, scheduled, expired or off, where it shows
+and to whom; `show` adds a portal announcement's dismissal count (a banner's
+dismissals live in the user's session only). `audit` finds portal announcements
+still active after their end, announcements mapped to nothing that shows them,
+and live ones with no end.
+
+`create`, `update` and `expire` preview unless `--yes`. Every flag and name is
+checked before the first write, including the platform's own before rules: the
+start must come before the end, and a banner for specified users needs a role
+or group. The record and its mappings are read back, and a difference exits 1.
+`expire` sets the end to now; `portal expire --off` clears Active instead. A
+portal announcement is an application file, so its writes need
+`--expect-scope` and `--expect-update-set`; a banner is data and needs neither.
+
 ## Portal taxonomies and topics
 
 ```sh
@@ -1588,17 +1776,56 @@ not start the platform's Run Fix Script worker, so no progress worker or fix
 script log is written, and it ignores the record's Unloadable setting:
 customizations the script writes are captured in the intended update set.
 
+## Performance Analytics
+
+```sh
+jsn pa indicators list --type automated --scores
+jsn pa indicators show "Number of open incidents"
+jsn pa scores "Number of open incidents" --from 2026-12-01 --to 2026-12-21 --breakdown <breakdown>
+jsn pa jobs show "[PA Incident] Daily Data Collection"
+jsn pa jobs log "[PA Incident] Daily Data Collection"
+jsn pa audit --check unmapped-breakdowns
+```
+
+`jsn pa <noun> <verb>` covers indicators, indicator sources (`pa_cubes`),
+breakdowns and breakdown sources (`pa_dimensions`) with their mappings, data
+collection jobs (`sysauto_pa`) and their logs, targets and thresholds. `show`
+joins by raw sys_id: an indicator's source and conditions, its breakdowns and
+whether a mapping covers its facts table (a mapping on `task` covers
+`incident`), the jobs that collect it with their last run, and its latest
+scores. Scores come from the Scorecards API (`/api/now/pa/scorecards`), so
+formula indicators are calculated and the indicator's frequency applies, as on
+the platform's own widgets. `audit` lists automated indicators no active job
+collects, active jobs whose last run collected with errors, breakdowns with no
+mapping for an indicator's facts table, formulas that name missing indicators,
+and collected indicators with no recent score.
+
 ## Platform Analytics dashboards
 
 ```sh
 jsn dashboards list --query "active=true^nameLIKEincident"
 jsn dashboards show "Incident Management"
 jsn dashboards show <sys_id> --json --get data.widgets.0.reads
+jsn dashboards access "Incident Management" --user abel.tuter
+jsn dashboards filters "Incident Management"
+jsn dashboards audit --query "active=true"
 jsn dashboards create "Service desk" --tab "Open work" \
   --expect-scope global --expect-update-set "Dashboards" --yes
 jsn dashboards add-widget "Service desk" --type bar --table incident \
   --filter "active=true" --group-by priority --title "Open by priority" \
   --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards add-filter "Service desk" --name Priority --field incident.priority \
+  --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards update "Service desk" --name "Service desk (old)" --active false ...
+jsn dashboards clone "Incident Management" --name "Incident Management (mine)" ...
+jsn dashboards share "Service desk" --group "Service Desk" --write ...
+jsn dashboards unshare "Service desk" --role itil ...
+jsn dashboards tabs add "Service desk" --name "Closed" ...
+jsn dashboards tabs update "Service desk" Closed --name "Resolved" ...
+jsn dashboards widgets move "Service desk" <widget> --x 24 --width 24 ...
+jsn dashboards widgets remove "Service desk" <widget> ...
+jsn dashboards tabs remove "Service desk" Resolved ...
+jsn dashboards delete "Service desk (old)" ...
 ```
 
 `show` joins the dashboard's tabs, canvases and widgets (`par_dashboard`,
@@ -1607,7 +1834,32 @@ each widget's stored props: the table and filter, or the indicator, that it
 reads, with its metrics and group-by fields, and the tables and fields a filter
 widget narrows. Widgets above the tabs are listed first. When a canvas's
 `layout` copy names widgets that have no row, or misses one that does, `show`
-says so. Indicators are shown by sys_id.
+says so. Indicators are shown by sys_id. A widget that places a library
+visualisation and keeps no data source of its own shows its visualisation's
+(`reads_from: "library"`), and a missing library row is named. Each data widget
+says whether it follows dashboard filters, each Filter widget says what it lists
+values from, and widget groups are listed when the instance has any.
+
+`access` lists the dashboard's `par_dashboard_permission` rows (one user, group
+or role each, granting read, write and share; an owner row grants all three)
+and the experiences that show it, and says when no row grants read, so only
+admin and dashboard_admin can open it. `--user` adds that user's rights and the
+row or role that gives each, matching rows to the user's roles
+(`sys_user_has_role`, inherited ones included) and groups by sys_id.
+
+`filters` lists each Filter widget and, for each of its targets, the widgets it
+narrows: widgets reading the target's table, or whose indicator has the
+target's breakdown (`pa_indicator_breakdowns`), unless they ignore filters.
+
+`audit` checks up to 100 dashboards at a time (`--query`, `--limit`,
+`--offset`) for widgets reading a missing table, indicator, library
+visualisation or component; layout copies that disagree with the widget rows (a
+canvas with no copy, as Fluent leaves it, is not a finding); filters that apply
+to no widget; active dashboards only admins can open; and permission rows naming
+no one, a missing user, group or role, or an inactive user or group. A role
+grants only while its `sys_user_has_role` row is active. When ACLs keep rows
+from the profile (the count is higher than the rows returned), `access` and
+`audit` say so and draw no conclusion from the missing rows.
 
 `create` writes the dashboard, the canvas above its tabs, one tab and that
 tab's canvas, the rows the Platform Analytics editor and the Fluent Dashboard
@@ -1622,7 +1874,39 @@ optional `--filter`. It takes the dashboard's exact name or sys_id, never a
 partial name. The tab, table, fields and filter are checked before anything is
 written. It writes the widget row and adds the widget to the tab
 canvas's `layout` copy, then reads both back; a failed layout update names the
-widget row it left behind.
+widget row it left behind. On a canvas with no layout copy (as Fluent leaves
+it) the copy stays empty and the platform keeps laying the canvas out from rows.
+
+Every write below previews unless `--yes`, takes the dashboard's exact name or
+sys_id, checks the dashboard's scope against the capture context, reads every
+row it depends on before writing, and reads the result back; a write that fails
+part way names what it left behind.
+
+- `update` changes the name (unused by any other dashboard), description or
+  active flag.
+- `clone` (alias `duplicate`) copies the dashboard, tabs, canvases, widgets,
+  widget groups and saved filters with new sys_ids, rewriting the layout copies
+  and the filter links (`filtersFollowing`, `cascadeScope`) to the copies, and
+  adds an owner permission row for the profile's user, as Duplicate in the
+  library does. Other permission rows and experiences are not copied. A
+  technical dashboard (one in an experience) is refused.
+- `delete` shows what the platform's cascade removes (tabs, canvases, widgets,
+  permission rows, experiences, saved filters, per-user settings) and refuses a
+  dashboard a scheduled export includes, or a technical dashboard.
+- `share` writes or changes one `par_dashboard_permission` row for a `--user`,
+  `--group` or `--role`: read, plus `--write` and `--share`. `unshare` deletes
+  it. Owner rows are never changed or removed.
+- `tabs add|update|remove` add an empty tab (with its canvas) after the last,
+  rename one (the platform ignores an order change made this way), or remove one; the platform cascades a tab's removal
+  to its canvas and widgets, which the preview lists. The last tab stays.
+- `widgets move|remove` place a widget within its tab (`--x`, `--y`,
+  `--width`, `--height` on the 48-column grid) or remove it, keeping the
+  canvas's `layout` copy in step. The platform ignores a change to a widget's
+  canvas, so a widget cannot move to another tab.
+- `add-filter` adds a Filter widget above the tabs listing the values of a
+  choice-list or reference `--field` (table.field), narrowing each `--target`
+  table.field (default the field itself), several values at a time unless
+  `--single`. `jsn dashboards filters` then shows the widgets it narrows.
 
 ## Legacy Performance Analytics widgets
 

@@ -60,7 +60,7 @@ function renderGroup(name, commands, width = helpWidth()) {
 }
 
 const CORE_COMMANDS = [
-  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases and stale articles' },
+  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases, blocks and stale articles' },
   { name: 'incidents', alias: 'inc', desc: 'Manage incidents' },
   { name: 'changes', alias: 'chg', desc: 'Manage change requests' },
   { name: 'requests', alias: 'req', desc: 'Manage service catalog requests' },
@@ -107,8 +107,10 @@ const ACCESS_COMMANDS = [
   { name: 'oidc', desc: 'OIDC provider configurations and the registries using them' },
   { name: 'jwt', desc: 'JWT providers and signing keys' },
   { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
+  { name: 'apikeys', desc: 'Inbound REST API keys and HMAC: list, create, revoke' },
+  { name: 'apipolicies', desc: 'REST API access policies and inbound auth profiles: audit, create, update' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
-  { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
+  { name: 'connections', desc: 'HTTP connections and their credentials; move outbound calls from Basic Auth to OAuth' },
   { name: 'basicauth', desc: 'Basic Auth restriction: status, recorded accounts, audit, decisions and settings' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
   { name: 'groupmembers', alias: 'gm', desc: 'Group memberships' },
@@ -144,17 +146,18 @@ const UX_COMMANDS = [
   { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
   { name: 'portals', alias: 'portal', desc: 'Service Portal portals, menus, themes and audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
+  { name: 'announcements', desc: 'Portal and banner announcements: live, audit, create, update' },
 
   { divider: '── Next Experience (Workspaces) ──' },
   { name: 'uxscripts', alias: 'ux', desc: 'UX source scripts' },
   { name: 'uxlists', desc: 'Workspace lists (sys_ux_list)' },
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
-  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
+  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, clone, share, edit' },
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Virtual Agent ──' },
-  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit (read-only)' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit, update' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
@@ -178,6 +181,7 @@ const DATA_COMMANDS = [
 
   { name: 'records', desc: 'Generic Table API (any table)' },
   { name: 'reports', desc: 'Reports: list, show, create and update' },
+  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, audit' },
   { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];
@@ -196,6 +200,7 @@ const CONFIG_COMMANDS = [
   { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
   { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
+  { name: 'assistants', desc: 'Virtual Agent assistants: setup and promoted topics, search, messages, channels, audit' },
 ];
 
 const DEVELOPER_COMMANDS = [

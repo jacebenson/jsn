@@ -1,5 +1,6 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCertificate, formatCertificates, left, listCertificates, showCertificate } from '../certificates.js';
+import { auditCertificates, formatAudit } from '../certs-audit.js';
 
 const paging = (sub, limit) => sub.option('limit', { type: 'number', default: limit, describe: 'Page size (1-200)' })
   .option('offset', { type: 'number', default: 0, describe: 'Nonnegative page offset' });
@@ -30,6 +31,17 @@ export function certsCmd(wrap) {
         const data = await showCertificate(app.sdk, argv.certificate);
         const c = data.certificate;
         respond(app, data, formatCertificate, `${c.name}: expires ${c.expires || 'never'} UTC${c.days_left === null ? '' : ` (${left(c)})`}; used by ${c.uses.length} record(s)`);
+      }),
+    }).command({ command: 'audit', describe: 'Certificates expiring soon, expired ones still used, JWT keys with a missing or keyless keystore, OIDC providers whose metadata does not answer, and OIDC claim validations that check nothing (read-only)',
+      discoveryTasks: [{ phrases: ['certificate audit', 'expiring certificates', 'expired certificate still used', 'jwt key missing keystore', 'oidc metadata unreachable', 'audit oauth keys'], args: [], description: 'Audit certificates, JWT keys and OIDC providers' }],
+      builder: sub => sub.option('days', { type: 'number', default: 30, describe: 'Expiring means within this many days (1-3650)' })
+        .option('all', { type: 'boolean', default: false, describe: 'Fetch inactive OIDC providers\' metadata too' })
+        .option('fetch', { type: 'boolean', default: true, describe: 'Fetch OIDC metadata URLs (--no-fetch: skip)' })
+        .epilogue('Active OIDC providers\' metadata URLs and JWKS are fetched from this machine, with no credentials, as jsn oidc check does. A table that cannot be read is named, not taken as clean.'),
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const data = await auditCertificates(app.sdk, { days: argv.days, all: argv.all, fetch: argv.fetch });
+        respond(app, data, formatAudit, `${data.findings.length} finding(s)${Object.keys(data.by_kind).length ? `: ${Object.entries(data.by_kind).map(([kind, n]) => `${n} ${kind}`).join(', ')}` : ''}${data.unread.length ? `; ${data.unread.length} table(s) unread` : ''}`);
       }),
     }),
   };
