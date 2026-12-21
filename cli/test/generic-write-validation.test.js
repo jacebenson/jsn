@@ -260,59 +260,62 @@ describe('a tables update does not skip its columns key as if create consumed it
 });
 
 describe('other arbitrary-payload update commands share the field check', () => {
-  it('groups update refuses an all-unknown payload and writes nothing', async () => {
-    const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] }, rows: { sys_user_group: [{ sys_id: 'a'.repeat(32), name: 'demo-group' }] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(groupsCmd(fn => fn), 'update');
-    await assert.rejects(handler({ identifier: 'demo-group', field: ['u_bogus=1'] }, app), /is a column on sys_user_group/);
-    assert.deepEqual(sdk.writes, []);
+  it('groups update refuses an all-unknown payload and writes nothing, and warns and writes when one key is a column', async () => {
+    {
+      const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] }, rows: { sys_user_group: [{ sys_id: 'a'.repeat(32), name: 'demo-group' }] } });
+      const app = makeApp({ sdk });
+      const handler = findHandler(groupsCmd(fn => fn), 'update');
+      await assert.rejects(handler({ identifier: 'demo-group', field: ['u_bogus=1'] }, app), /is a column on sys_user_group/);
+      assert.deepEqual(sdk.writes, []);
+    }
+    {
+      const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] }, rows: { sys_user_group: [{ sys_id: 'a'.repeat(32), name: 'demo-group' }] } });
+      const app = makeApp({ sdk });
+      const handler = findHandler(groupsCmd(fn => fn), 'update');
+      const stderr = await withStderr(() => handler({ identifier: 'demo-group', field: ['description=updated', 'u_bogus=1'] }, app));
+      assert.equal(sdk.writes.length, 1);
+      assert.match(stderr, /"u_bogus" is not a column on sys_user_group/);
+    }
   });
 
-  it('groups update warns and writes when one key is a column', async () => {
-    const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] }, rows: { sys_user_group: [{ sys_id: 'a'.repeat(32), name: 'demo-group' }] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(groupsCmd(fn => fn), 'update');
-    const stderr = await withStderr(() => handler({ identifier: 'demo-group', field: ['description=updated', 'u_bogus=1'] }, app));
-    assert.equal(sdk.writes.length, 1);
-    assert.match(stderr, /"u_bogus" is not a column on sys_user_group/);
-  });
-
-  it('users update refuses an all-unknown payload and writes nothing', async () => {
-    const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] }, rows: { sys_user: [{ sys_id: 'a'.repeat(32), user_name: 'demo.user' }] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(usersCmd(fn => fn), 'update');
-    await assert.rejects(handler({ identifier: 'demo.user', field: ['u_bogus=1'] }, app), /is a column on sys_user/);
-    assert.deepEqual(sdk.writes, []);
-  });
-
-  it('users update warns and writes when one key is a column', async () => {
-    const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] }, rows: { sys_user: [{ sys_id: 'a'.repeat(32), user_name: 'demo.user' }] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(usersCmd(fn => fn), 'update');
-    const stderr = await withStderr(() => handler({ identifier: 'demo.user', field: ['email=demo@example.com', 'u_bogus=1'] }, app));
-    assert.equal(sdk.writes.length, 1);
-    assert.match(stderr, /"u_bogus" is not a column on sys_user/);
+  it('users update refuses an all-unknown payload and writes nothing, and warns and writes when one key is a column', async () => {
+    {
+      const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] }, rows: { sys_user: [{ sys_id: 'a'.repeat(32), user_name: 'demo.user' }] } });
+      const app = makeApp({ sdk });
+      const handler = findHandler(usersCmd(fn => fn), 'update');
+      await assert.rejects(handler({ identifier: 'demo.user', field: ['u_bogus=1'] }, app), /is a column on sys_user/);
+      assert.deepEqual(sdk.writes, []);
+    }
+    {
+      const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] }, rows: { sys_user: [{ sys_id: 'a'.repeat(32), user_name: 'demo.user' }] } });
+      const app = makeApp({ sdk });
+      const handler = findHandler(usersCmd(fn => fn), 'update');
+      const stderr = await withStderr(() => handler({ identifier: 'demo.user', field: ['email=demo@example.com', 'u_bogus=1'] }, app));
+      assert.equal(sdk.writes.length, 1);
+      assert.match(stderr, /"u_bogus" is not a column on sys_user/);
+    }
   });
 });
 
 describe('group and user creates warn about a dropped key beside a required one', () => {
-  it('groups create writes the required name and warns about the unknown key', async () => {
-    const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(groupsCmd(fn => fn), 'create');
-    const stderr = await withStderr(() => handler({ name: 'demo-group', field: ['u_bogus=1'] }, app));
-    assert.equal(sdk.writes.length, 1);
-    assert.deepEqual(sdk.writes[0][2], { u_bogus: '1', name: 'demo-group' });
-    assert.match(stderr, /"u_bogus" is not a column on sys_user_group/);
-  });
-
-  it('users create writes the required user_name and warns about the unknown key', async () => {
-    const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] } });
-    const app = makeApp({ sdk });
-    const handler = findHandler(usersCmd(fn => fn), 'create');
-    const stderr = await withStderr(() => handler({ username: 'demo.user', field: ['u_bogus=1'] }, app));
-    assert.equal(sdk.writes.length, 1);
-    assert.deepEqual(sdk.writes[0][2], { u_bogus: '1', user_name: 'demo.user' });
-    assert.match(stderr, /"u_bogus" is not a column on sys_user/);
+  it('groups create and users create write the required name and warn about the unknown key', async () => {
+    {
+      const sdk = fakeSdk({ columns: { sys_user_group: ['name', 'manager', 'description', 'email'] } });
+      const app = makeApp({ sdk });
+      const handler = findHandler(groupsCmd(fn => fn), 'create');
+      const stderr = await withStderr(() => handler({ name: 'demo-group', field: ['u_bogus=1'] }, app));
+      assert.equal(sdk.writes.length, 1);
+      assert.deepEqual(sdk.writes[0][2], { u_bogus: '1', name: 'demo-group' });
+      assert.match(stderr, /"u_bogus" is not a column on sys_user_group/);
+    }
+    {
+      const sdk = fakeSdk({ columns: { sys_user: ['user_name', 'name', 'email'] } });
+      const app = makeApp({ sdk });
+      const handler = findHandler(usersCmd(fn => fn), 'create');
+      const stderr = await withStderr(() => handler({ username: 'demo.user', field: ['u_bogus=1'] }, app));
+      assert.equal(sdk.writes.length, 1);
+      assert.deepEqual(sdk.writes[0][2], { u_bogus: '1', user_name: 'demo.user' });
+      assert.match(stderr, /"u_bogus" is not a column on sys_user/);
+    }
   });
 });

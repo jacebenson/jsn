@@ -5,6 +5,7 @@
 // and the rest), and with --yes calls the Knowledge method that button calls. Only validated sys_ids reach the script.
 import fs from 'node:fs';
 import { AppError, CodeAPI, CodeAmbiguous, errNotFound, errUsage, errUsageHint } from './errors.js';
+import { parseTemplateFields, plain, resolveTemplate, templateForTable, templateMismatches, templateValues } from './knowledge-templates.js';
 
 const SYS_ID = /^[0-9a-f]{32}$/;
 const MARK = 'JSN_KB_LIFECYCLE:';
@@ -66,7 +67,7 @@ export async function findArticle(sdk, id) {
   if (bySysId ? raw(row.sys_id) !== id : raw(row.number).toUpperCase() !== id) throw malformed(`asked for ${id}, got ${raw(row.number) || raw(row.sys_id)}`);
   if (!SYS_ID.test(raw(row.kb_knowledge_base))) throw malformed(`${id} names no knowledge base`);
   return { sys_id: raw(row.sys_id), number: raw(row.number), title: shown(row.short_description), state: raw(row.workflow_state), version: shown(row.version) || null,
-    kb: { sys_id: raw(row.kb_knowledge_base), title: shown(row.kb_knowledge_base) } };
+    kb: { sys_id: raw(row.kb_knowledge_base), title: shown(row.kb_knowledge_base) }, table: raw(row.sys_class_name) || 'kb_knowledge' };
 }
 
 // ES5, as background scripts run. The record is loaded from its own class, as the form buttons do.
@@ -256,44 +257,99 @@ export async function findCategory(sdk, category, base) {
   return { sys_id: raw(under[0].sys_id), label: shown(under[0].label), full_category: shown(under[0].full_category) };
 }
 
-export async function createArticle(sdk, { kb, category, title, textFile, yes = false, readFile = fs.readFileSync } = {}) {
+function readBody(textFile, readFile) {
+  if (textFile === undefined) return null;
+  if (typeof textFile !== 'string' || !textFile.trim()) throw errUsage(`--text-file needs a path. ${NOTHING}`);
+  let text;
+  try { text = String(readFile(textFile, 'utf8')); } catch (error) { throw errUsage(`Cannot read --text-file ${textFile}: ${error.code || error.message}. ${NOTHING}`); }
+  if (!text.trim()) throw errUsage(`--text-file ${textFile} is empty. ${NOTHING}`);
+  return text;
+}
+
+export async function createArticle(sdk, { kb, category, title, textFile, template, field, yes = false, readFile = fs.readFileSync } = {}) {
   if (typeof title !== 'string' || !title.trim()) throw errUsage(`--title is required. ${NOTHING}`);
   const kbName = named(kb, '--kb');
   const categoryName = category === undefined ? null : named(category, '--category');
-  let text = null;
-  if (textFile !== undefined) {
-    if (typeof textFile !== 'string' || !textFile.trim()) throw errUsage(`--text-file needs a path. ${NOTHING}`);
-    try { text = String(readFile(textFile, 'utf8')); } catch (error) { throw errUsage(`Cannot read --text-file ${textFile}: ${error.code || error.message}. ${NOTHING}`); }
-    if (!text.trim()) throw errUsage(`--text-file ${textFile} is empty. ${NOTHING}`);
-  }
+  if (template !== undefined && textFile !== undefined) throw errUsageHint(`--text-file fills the Standard template's Text field; a template's own fields hold the body. ${NOTHING}`, 'Set them with --field <column>=@file; jsn knowledge templates lists each template\'s columns.');
+  if (template !== undefined) plain(template, '--template');
+  const values = parseTemplateFields(field, template ?? null);
+  const text = readBody(textFile, readFile);
   const base = await findBase(sdk, kbName);
   const cat = categoryName ? await findCategory(sdk, categoryName, base) : null;
-  const write = { kb_knowledge_base: base.sys_id, short_description: title.trim(), ...(cat ? { kb_category: cat.sys_id } : {}), ...(text !== null ? { text } : {}) };
-  const plan = { knowledge_base: { sys_id: base.sys_id, title: base.title, article_validity_days: base.article_validity_days }, category: cat, title: title.trim(), text_length: text?.length ?? 0 };
+  const tpl = template === undefined ? null : await resolveTemplate(sdk, template, base);
+  const fields = tpl ? templateValues(tpl, values) : null;
+  const table = tpl ? tpl.table : 'kb_knowledge';
+  const write = { kb_knowledge_base: base.sys_id, short_description: title.trim(), ...(cat ? { kb_category: cat.sys_id } : {}), ...(text !== null ? { text } : {}), ...values };
+  const plan = { knowledge_base: { sys_id: base.sys_id, title: base.title, article_validity_days: base.article_validity_days }, category: cat, title: title.trim(), text_length: text?.length ?? 0,
+    ...(tpl ? { template: { sys_id: tpl.sys_id, name: tpl.name, table }, template_fields: fields } : {}) };
   if (!yes) return { dry_run: true, writes_performed: false, ...plan, write };
   let created;
-  try { created = await sdk.create('kb_knowledge', write); } catch (error) {
+  try { created = await sdk.create(table, write); } catch (error) {
     if (error?.status !== 400 && error?.status !== 403) throw error;
     throw new AppError(error.code || CodeAPI, `The instance refused the article: ${error.message}`, `A user who cannot contribute to ${base.title} is refused on insert; jsn usercriteria check <user> --kb ${base.sys_id} says whether one can.`, error.status, error);
   }
   const sysId = raw(created?.sys_id);
   if (!SYS_ID.test(sysId)) throw new AppError(CodeAPI, 'The insert returned no sys_id, so whether the article was created is unknown.', `Look for it: jsn records list --table kb_knowledge --query "short_description=${title.trim()}"`);
-  const [row] = await read(sdk, 'kb_knowledge', `sys_id=${sysId}`, 'sys_id,number,short_description,workflow_state,version,kb_knowledge_base,kb_category,valid_to', 1);
+  const [row] = await read(sdk, table, `sys_id=${sysId}`, ['sys_id,number,short_description,workflow_state,version,kb_knowledge_base,kb_category,valid_to,sys_class_name', ...Object.keys(values)].join(','), 1);
   const article = row && raw(row.sys_id) === sysId ? { sys_id: sysId, number: raw(row.number), title: shown(row.short_description), state: raw(row.workflow_state), version: shown(row.version) || null, valid_to: raw(row.valid_to) || null } : null;
   const mismatches = !article ? ['the article could not be read back'] : [
     raw(row.kb_knowledge_base) !== base.sys_id && 'knowledge base', raw(row.kb_category) !== (cat?.sys_id ?? '') && 'category',
-    article.title !== title.trim() && 'title', article.state !== 'draft' && `state (${article.state})`].filter(Boolean);
+    article.title !== title.trim() && 'title', article.state !== 'draft' && `state (${article.state})`, tpl && raw(row.sys_class_name) !== table && `table (${raw(row.sys_class_name)})`,
+    ...(tpl ? templateMismatches(tpl, values, row) : [])].filter(Boolean);
   return { dry_run: false, writes_performed: true, ...plan, article, verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}) };
 }
 
 export function formatCreate(data) {
   const where = `${data.knowledge_base.title}${data.category ? ` / ${data.category.full_category}` : ''}`;
   const validity = data.knowledge_base.article_validity_days ? `${data.knowledge_base.article_validity_days} days from today, from the base's Article validity` : '2100-01-01, as the base\'s Article validity is blank';
+  const body = data.template ? `article "${data.title}" in ${where} from the ${data.template.name} template (table ${data.template.table}); ${data.template_fields.map(f => `${f.label} ${f.length === null ? 'not set' : `${f.length} characters`}`).join(', ') || 'the template has no fields'}`
+    : `article "${data.title}" in ${where}${data.text_length ? ` with ${data.text_length} characters of HTML` : ' with no body'}`;
   if (data.dry_run) {
-    return [`Preview: would create a draft article "${data.title}" in ${where}${data.text_length ? ` with ${data.text_length} characters of HTML` : ' with no body'}. Nothing was changed.`,
+    return [`Preview: would create a draft ${body}. Nothing was changed.`,
       `The instance sets its number, first version and Valid to (${validity}).`, ...(data.rerun ? [`Rerun with --yes to create it: ${data.rerun}`] : [])].join('\n');
   }
   const a = data.article;
   if (!data.verified) return `Created ${a ? `${a.number} [${a.sys_id}]` : 'an article'}, but ${data.mismatches.join(', ')} did not read back as sent.`;
-  return `Created ${a.number} "${a.title}" [${a.sys_id}] in ${where}: ${a.state}, version ${a.version || '?'}, valid to ${a.valid_to || 'blank'}.`;
+  return `Created ${a.number} "${a.title}" [${a.sys_id}] in ${where}${data.template ? ` from the ${data.template.name} template` : ''}: ${a.state}, version ${a.version || '?'}, valid to ${a.valid_to || 'blank'}.`;
+}
+
+// update: one Table API PATCH of a draft, on the article's own table, so a template article's fields are columns of
+// the same row. A published article is edited by checking it out into a new draft first, as the form requires with
+// versioning on; update refuses every state but draft rather than edit a live version in place.
+export async function updateArticle(sdk, { article: input, title, category, textFile, field, yes = false, readFile = fs.readFileSync } = {}) {
+  const id = articleId(input);
+  if (title !== undefined && (typeof title !== 'string' || !title.trim())) throw errUsage(`--title cannot be empty. ${NOTHING}`);
+  const categoryName = category === undefined ? null : named(category, '--category');
+  const values = parseTemplateFields(field, undefined);
+  const text = readBody(textFile, readFile);
+  if (title === undefined && !categoryName && text === null && !Object.keys(values).length) throw errUsageHint(`Name something to change. ${NOTHING}`, 'Use --title, --category, --text-file (Standard articles) or --field <column>=<value> (template articles).');
+  const found = await findArticle(sdk, id);
+  if (found.state !== 'draft') throw errUsageHint(`${found.number}${found.version ? ` version ${found.version}` : ''} is ${found.state.replace('_', ' ')}; update edits drafts only. ${NOTHING}`, found.state === 'published' ? `Check it out into a new draft first: jsn knowledge checkout ${found.number}` : `jsn knowledge recall ${found.number} puts an article in review back to draft.`);
+  const table = found.table;
+  if (table === 'kb_knowledge_block') throw errUsage(`${found.number} is a knowledge block, not an article. ${NOTHING}`);
+  if (table === 'kb_knowledge' && Object.keys(values).length) throw errUsageHint(`${found.number} uses the Standard template, which has no template fields. ${NOTHING}`, 'Its body is the Text field: use --text-file.');
+  const tpl = table === 'kb_knowledge' ? null : await templateForTable(sdk, table);
+  if (tpl && text !== null) throw errUsageHint(`${found.number} was made from the ${tpl.name} template, so its body is in the template's fields, not Text. ${NOTHING}`, `Set them with --field: ${tpl.fields.filter(f => f.active).map(f => f.column).join(', ')}`);
+  const fields = tpl ? templateValues(tpl, values, { update: true }).filter(f => f.length !== null) : null;
+  const cat = categoryName ? await findCategory(sdk, categoryName, found.kb) : null;
+  const write = { ...(title !== undefined ? { short_description: title.trim() } : {}), ...(cat ? { kb_category: cat.sys_id } : {}), ...(text !== null ? { text } : {}), ...values };
+  const plan = { article: found, table, ...(tpl ? { template: { sys_id: tpl.sys_id, name: tpl.name, table }, template_fields: fields } : {}), category: cat, title: title?.trim() ?? null, text_length: text?.length ?? null };
+  if (!yes) return { dry_run: true, writes_performed: false, ...plan, write };
+  try { await sdk.update(table, found.sys_id, write, { method: 'PATCH' }); } catch (error) {
+    if (error?.status !== 400 && error?.status !== 403) throw error;
+    throw new AppError(error.code || CodeAPI, `The instance refused the change: ${error.message}`, `jsn usercriteria check <user> --article ${found.number} says whether a user can contribute.`, error.status, error);
+  }
+  const [row] = await read(sdk, table, `sys_id=${found.sys_id}`, ['sys_id,number,short_description,workflow_state,version,kb_category,text', ...Object.keys(values)].join(','), 1);
+  const mismatches = !row || raw(row.sys_id) !== found.sys_id ? ['the article could not be read back'] : [
+    title !== undefined && shown(row.short_description) !== title.trim() && 'title', cat && raw(row.kb_category) !== cat.sys_id && 'category',
+    raw(row.workflow_state) !== 'draft' && `state (${raw(row.workflow_state)})`, text !== null && !raw(row.text).trim() && 'Text', ...(tpl ? templateMismatches(tpl, values, row) : [])].filter(Boolean);
+  return { dry_run: false, writes_performed: true, ...plan, verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}) };
+}
+
+export function formatUpdate(data) {
+  const a = data.article, name = `${a.number}${a.version ? ` v${a.version}` : ''} "${a.title}" [${a.sys_id}]`;
+  const changes = [data.title !== null && `title "${data.title}"`, data.category && `category ${data.category.full_category}`, data.text_length !== null && `Text (${data.text_length} characters)`,
+    ...(data.template_fields || []).map(f => `${f.label} (${f.length} characters)`)].filter(Boolean).join(', ');
+  if (data.dry_run) return [`Preview: would set ${changes} on ${name}${data.template ? `, made from the ${data.template.name} template` : ''}. Nothing was changed.`, ...(data.rerun ? [`Rerun with --yes to change it: ${data.rerun}`] : [])].join('\n');
+  return data.verified ? `Updated ${name}: ${changes}.` : `Updated ${name}, but ${data.mismatches.join(', ')} did not read back as sent.`;
 }
