@@ -1,0 +1,115 @@
+name: "Release: Tag Merged Version Bump and Dispatch Publish"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cli/package.json'
+      - 'cli/package-lock.json'
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Tag version bump and dispatch production publish
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out merged main commit
+        uses: actions/checkout@v7
+        with:
+          repository: jacebenson/jsn
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Detect merged version bump
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./cli/package.json').version")
+          lock_version=$(node -p "require('./cli/package-lock.json').version")
+          root_lock_version=$(node -p "require('./cli/package-lock.json').packages[''].version")
+          test "$lock_version" = "$version"
+          test "$root_lock_version" = "$version"
+          parent_version=$(git show HEAD^:cli/package.json | node -e '
+            let input = "";
+            process.stdin.on("data", chunk => input += chunk);
+            process.stdin.on("end", () => process.stdout.write(JSON.parse(input).version));
+          ')
+          if [ "$parent_version" = "$version" ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "No version bump in $GITHUB_SHA; skipping production release."
+            exit 0
+          fi
+          tag="v$version"
+          if ! printf '%s' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "::error::Invalid production version tag: $tag"
+            exit 1
+          fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Configure release identity
+        if: steps.version.outputs.release == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Ensure immutable version tag for merged commit
+        if: steps.version.outputs.release == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.version.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git cat-file -e "${SHA}^{commit}"
+          git merge-base --is-ancestor "$SHA" origin/main
+          test "$(git rev-parse HEAD)" = "$SHA"
+          RELEASE_TAG="$TAG" RELEASE_SHA="$SHA" node .github/scripts/finalize-release.mjs ensure-tag
+
+      - name: Create GitHub release if missing
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            test "$existing" = "$TAG"
+            echo "GitHub release $TAG already exists"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --generate-notes --title "$TAG"
+          fi
+
+      - name: Dispatch production npm publish
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh workflow run publish-prod.yml --ref main -f tag="$TAG"
+
+      - name: Dispatch dev channel promotion
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run promote-main-to-dev.yml --ref main
+
+      # GITHUB_TOKEN-created releases do not trigger release workflows. Dispatch
+      # the exact tag explicitly, independently of npm publication and gating.
+      - name: Dispatch observational acceptance for the exact release
+        if: steps.version.outputs.release == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh workflow run acceptance.yml --ref "$TAG" -f mode=readonly

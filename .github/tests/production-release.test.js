@@ -63,7 +63,11 @@ test('production workflow gates publish on trusted-main verification and checks 
   const gate = verify.steps.find(step => step.id === 'release');
   assert.equal(gate.env.RELEASE_TAG, '${{ inputs.tag || github.ref_name }}');
   assert.equal(gate.run, 'node .github/scripts/verify-production-release.mjs');
-  assert.equal(workflow.jobs.publish.needs, 'verify');
+  assert.deepEqual([...workflow.jobs.publish.needs].sort(), ['validation', 'verify']);
+  assert.equal(workflow.jobs.validation.needs, 'verify');
+  assert.equal(workflow.jobs.validation.uses, './.github/workflows/cli.yml');
+  assert.equal(workflow.jobs.validation.with.full_suite, true);
+  assert.equal(workflow.jobs.validation.with.ref, '${{ needs.verify.outputs.sha }}');
   assert.equal(workflow.jobs.publish.environment, 'prod');
   assert.equal(workflow.jobs.publish.permissions['id-token'], 'write');
   const steps = workflow.jobs.publish.steps;
@@ -75,7 +79,12 @@ test('production workflow gates publish on trusted-main verification and checks 
   assert.match(steps[versionIndex].run, /git rev-parse HEAD/);
   assert.ok(steps.some(step => step.run === 'npm test'));
   assert.ok(steps.some(step => step.run === 'npm run lint'));
-  assert.ok(steps.some(step => step.run === 'npm publish --access public --provenance --tag latest'));
+  assert.equal(steps.at(-1).run, 'npm publish --access public --provenance --tag latest');
+  assert.equal(steps.at(-1).if, undefined, 'publication keeps the direct OIDC publish step without extra policy machinery');
+  for (const step of [...verify.steps, ...steps]) {
+    if (step.with?.path) assert.match(step.with.path, /^\.github\//,
+      'trusted policy checkouts must stay inside the allowed .github root directory');
+  }
 });
 
 for (const [label, tag] of [['lightweight old ancestor', 'v1.0.0'], ['annotated current tag', 'v1.1.0']]) {
@@ -169,12 +178,13 @@ test('the pinned-checkout version step stops before npm on wrong SHA or version'
   }
 });
 
-test('release automation pushes the generated commit to main before dispatching publish from main', () => {
-  const release = yaml.load(readFileSync(new URL('../workflows/release-prod.yml', import.meta.url), 'utf8'));
+test('release automation tags the verified merged commit and dispatches publish from main without pushing main', () => {
+  const release = yaml.load(readFileSync(new URL('../workflows/release-finalize.yml', import.meta.url), 'utf8'));
   const steps = release.jobs.release.steps;
-  const push = steps.findIndex(step => step.run === 'git push origin HEAD:main "$TAG"');
+  const tag = steps.findIndex(step => /finalize-release\.mjs ensure-tag/.test(String(step.run || '')));
   const dispatch = steps.findIndex(step => step.run === 'gh workflow run publish-prod.yml --ref main -f tag="$TAG"');
-  assert.ok(push >= 0 && dispatch > push);
+  assert.ok(tag >= 0 && dispatch > tag);
+  assert.equal(steps.some(step => /HEAD:main|\bpush origin main\b/.test(String(step.run || ''))), false);
 });
 
 test('tag pushes bind both lightweight and annotated tags to their event commit', async (t) => {
@@ -184,3 +194,5 @@ test('tag pushes bind both lightweight and annotated tags to their event commit'
     assert.equal(verifyProductionRelease({ cwd: f.checkout, remote: f.remote, tag, eventName: 'push', eventRef: `refs/tags/${tag}`, eventSha }).sha, eventSha);
   }
 });
+
+
