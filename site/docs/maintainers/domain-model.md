@@ -1376,6 +1376,26 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## Virtual Agent topics
+
+`src/va-topics.js` reads topics and never creates, edits, publishes or runs one.
+A topic is two records: the design (`sys_cb_topic`, whose `graph` JSON holds
+goals, nodes, edges and variables) and the compiled topic (`sys_cs_topic`, whose
+`cb_topic_id` holds the design's raw sys_id). Publishing also keeps the published
+design in `sys_cb_design_topic.compiled_topic`. Status follows Assistant
+Designer: a compiled topic not published is a draft, and a design saved after the
+compiled topic's `last_published_on` has unpublished changes; a design with no
+compiled topic was never published. The read ACL on `sys_cb_topic` hides
+system-category designs from admin, so those flows come from the published
+design and their unpublished changes are unknown. Discovery is LLM when
+`model_type` is `llm`, NLU when the topic has an intent or model, keyword when it
+has key phrases; blocks (`library`) are never discovered. Nodes call a block by
+its compiled topic's sys_id, a subflow by `sys_hub_flow_base` and an action by
+`sys_hub_action_type_base` (definitions or snapshots). Script includes are the
+class names a script calls (`new X(` and `X.y(`), less comments, the script's own
+declarations and known platform API namespaces; a name built at run time is not
+seen. Rows returned outside the ids asked for are an error, not data.
+
 ## Skipped update review and impact analysis
 
 `src/skipped-updates.js` owns instance-wide unresolved skipped-finding discovery,

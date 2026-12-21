@@ -142,6 +142,9 @@ const UX_COMMANDS = [
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
 
+  { divider: '── Virtual Agent ──' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit (read-only)' },
+
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
   { name: 'appmodules', alias: 'am', desc: 'Application modules' },
