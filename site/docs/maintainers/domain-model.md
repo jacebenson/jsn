@@ -1378,7 +1378,9 @@ Linked rows that name another parent are an error, not data.
 
 ## Virtual Agent topics
 
-`src/va-topics.js` reads topics and never creates, edits, publishes or runs one.
+`src/va-topics.js` reads topics, and `update` changes only the compiled topic's
+Active, Discoverable and Visible flags; it never creates, copies, publishes or runs
+a topic.
 A topic is two records: the design (`sys_cb_topic`, whose `graph` JSON holds
 goals, nodes, edges and variables) and the compiled topic (`sys_cs_topic`, whose
 `cb_topic_id` holds the design's raw sys_id). Publishing also keeps the published
@@ -1395,6 +1397,14 @@ its compiled topic's sys_id, a subflow by `sys_hub_flow_base` and an action by
 class names a script calls (`new X(` and `X.y(`), less comments, the script's own
 declarations and known platform API namespaces; a name built at run time is not
 seen. Rows returned outside the ids asked for are an error, not data.
+
+`update` writes `active`, `discoverable` and `visible` on `sys_cs_topic`, which
+the Asset library's toggles set and conversations read at once; admin may write
+them through the Table API (the write ACL overrides for admin and leaves out
+system-category designs). The design (`sys_cb_topic`) takes create, write and
+delete only from `maint`, so its description, name and settings are Assistant
+Designer's alone. `sys_cs_topic` is an application file, so the write is held to
+the intended scope and update set.
 
 ## Skipped update review and impact analysis
 
