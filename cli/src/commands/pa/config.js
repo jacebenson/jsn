@@ -6,7 +6,7 @@ import { nounCommand } from './records.js';
 // series, chart and target colour schemes, business calendar retention, and the configuration audit.
 const formatted = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false, configurable: true });
 
-export const auditCommand = (checks, wrap) => ({ command: 'config-audit', describe: 'Audit PA configuration: bucket gaps and overlaps, empty groups, unused scripts and units, and more',
+export const auditCommand = (checks, wrap) => ({ command: 'config-audit', describe: 'Audit PA configuration: bucket gaps and overlaps, groups with no indicators, scripts nothing uses',
   builder: y => y.strict().option('check', { type: 'string', describe: `Only these checks, comma-separated: ${Object.keys(checks).join(', ')}` })
     .epilogue(['Each check reads its tables whole, up to a cap, and refuses rather than judging a partial page.', ...Object.entries(checks).map(([name, check]) => `  ${name}: ${check.describe}`), 'Example: jsn pa config-audit --check buckets,groups'].join('\n')),
   handler: wrap(async (argv, app) => {
