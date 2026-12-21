@@ -92,10 +92,12 @@ real subprocesses, credential backends and application packaging). That selectio
 must resolve to non-empty existing `cli/test/*.test.js` files and fails without a
 full-suite fallback; it prints the selected file count. Manual
 `.github/workflows/cli.yml` dispatches run the full suite on all three runners.
-`release-prod.yml` and `publish-prod.yml` call that workflow with `full_suite:
-true` for the exact release commit and gate their release/publish jobs on it. The
-live YAML gate is unchanged. Locally, `--all`, `JSN_FULL_SUITE=1` or a manual
-`--out`/`JSN_SELECTED_TESTS_FILE` run remain available for diagnosis.
+`release-pr-gate.yml` and `publish-prod.yml` call that workflow with
+`full_suite: true` for the exact release pull request commit and immutable tag
+commit, and gate `Tests`/publish on it; the live YAML gate also runs on the
+release pull request under the protected `vendor-2` environment. Locally,
+`--all`, `JSN_FULL_SUITE=1` or a manual `--out`/`JSN_SELECTED_TESTS_FILE` run
+remain available for diagnosis.
 
 ### Optional checks
 
@@ -187,10 +189,11 @@ reports or logs.
 
 `.github/workflows/yaml-live-acceptance.yml` is the reusable protected vendor-2
 YAML gate. It accepts an exact full `sha`, guards canonical `jacebenson/jsn`
-`refs/heads/main` reachability, uses the protected `vendor-2` environment with
-required reviewers, and has no automatic PR or main-push trigger. Same-repository
-PRs are dispatched from `main` with the candidate SHA; fork PR heads are refused
-and cannot access environment secrets.
+`refs/heads/main` and generated `release/vMAJOR.MINOR.PATCH` branch
+reachability, uses the protected `vendor-2` environment with required reviewers,
+and has no automatic PR or main-push trigger. Same-repository PRs and release
+PR candidates are dispatched with the exact candidate SHA; fork PR heads are
+refused and cannot access environment secrets.
 
 The workflow checks out the exact candidate SHA, verifies a clean worktree, runs
 `run-all.mjs` with `--expect-sha`, evaluates the pinned gate, and uploads only
@@ -202,11 +205,12 @@ zero `FAIL`. Only the pinned allowlist in
 - `8-scoped-app-lifecycle` — fresh scoped-app fixture absent
 - `10-mid-ecc-discovery-ire` — no Up+validated MID Server
 
-Any new, renamed or unconfirmed `BLOCKED` result fails. `release-prod.yml` calls
-this workflow as a required job before version bump/tag/publish with the exact
-candidate `github.sha`; keep the required `Tests` check as the PR status check.
-The live YAML gate is a protected manual evidence lane and internal release
-dependency, not an automatic PR job.
+Any new, renamed or unconfirmed `BLOCKED` result fails. `release-pr-gate.yml`
+calls this workflow as a required job for the exact release pull request commit
+alongside all-platform CLI validation, and `release-finalize.yml` refuses to tag
+or publish unless the merged pull request and approved tree match; keep the
+required `Tests` check as the PR status check. The live YAML gate is a protected
+manual/release evidence lane, not a normal feature PR job.
 
 The workflow reuses the existing environment configuration names
 (`JSN_VERIFY_ENABLED`, `JSN_INSTANCE_URL`, optional `JSN_OAUTH_CLIENT_ID`,

@@ -1,0 +1,91 @@
+name: "Release: Validate Release PR"
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Release pull request number
+        required: true
+        type: string
+      sha:
+        description: Exact release pull request head commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: release-pr-gate-${{ github.ref_name }}-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Verify release pull request provenance
+    if: github.repository == 'jacebenson/jsn' && startsWith(github.ref, 'refs/heads/release/v')
+    runs-on: ubuntu-latest
+    steps:
+      # Never execute verifier logic from the candidate release branch.
+      - name: Check out trusted release policy from canonical main
+        uses: actions/checkout@v7
+        with:
+          repository: jacebenson/jsn
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch canonical main and release branch refs
+        run: git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+
+      - name: Verify release candidate and pull request provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.sha }}
+          PR_NUMBER: ${{ inputs.pr }}
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          test "$CANDIDATE_SHA" = "$GITHUB_SHA" || {
+            echo '::error::Dispatch SHA must match the release branch head'
+            exit 1
+          }
+          test -n "$PR_NUMBER" || {
+            echo '::error::A release pull request number is required'
+            exit 1
+          }
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          PR_METADATA="$RUNNER_TEMP/pr.json" GITHUB_REF="$RELEASE_REF" \
+            node .github/scripts/verify-release-pr.mjs "$CANDIDATE_SHA"
+
+  cli-validation:
+    name: Full CLI validation (all platforms)
+    needs: validate
+    uses: ./.github/workflows/cli.yml
+    with:
+      full_suite: true
+      ref: ${{ inputs.sha }}
+
+  live-acceptance:
+    name: Live YAML acceptance gate
+    needs: validate
+    uses: ./.github/workflows/yaml-live-acceptance.yml
+    with:
+      sha: ${{ inputs.sha }}
+    secrets: inherit
+
+  Tests:
+    name: Tests
+    if: always()
+    needs: [validate, cli-validation, live-acceptance]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require provenance, all-platform CLI and live acceptance success
+        env:
+          VALIDATE: ${{ needs.validate.result }}
+          CLI: ${{ needs['cli-validation'].result }}
+          LIVE: ${{ needs['live-acceptance'].result }}
+        run: |
+          test "$VALIDATE" = success
+          test "$CLI" = success
+          test "$LIVE" = success

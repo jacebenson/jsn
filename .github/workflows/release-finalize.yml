@@ -1,0 +1,143 @@
+name: "Release: Tag and Publish Merged Production Release"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/release-intent.json'
+      - 'cli/package.json'
+      - 'cli/package-lock.json'
+      - 'cli/CHANGELOG.md'
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Exact merged main commit SHA to retry
+        required: true
+        type: string
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify merged release commit
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.detect.outputs.release }}
+      tag: ${{ steps.verify.outputs.tag }}
+      sha: ${{ steps.verify.outputs.sha }}
+    steps:
+      # Load the verifier and policy from canonical main, never from a feature
+      # branch. The workflow itself runs from main after the authorized merge.
+      - name: Check out trusted release policy from canonical main
+        uses: actions/checkout@v7
+        with:
+          repository: jacebenson/jsn
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch canonical main history
+        run: git fetch --no-tags origin main
+
+      - name: Detect generated release marker change
+        id: detect
+        env:
+          CANDIDATE_SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(printf '%s' "$CANDIDATE_SHA" | grep -Ec '^[a-f0-9]{40}$')" = 1 || {
+            echo '::error::Candidate SHA must be a full 40-character lowercase hex commit SHA'
+            exit 1
+          }
+          git cat-file -e "${CANDIDATE_SHA}^{commit}" || {
+            echo '::error::Candidate commit is not available from canonical main history'
+            exit 1
+          }
+          if git diff --quiet "${CANDIDATE_SHA}^1" "$CANDIDATE_SHA" -- .github/release-intent.json; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "No generated release marker change in $CANDIDATE_SHA; skipping production release."
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch associated pull requests for merged commit
+        if: steps.detect.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.sha || github.sha }}
+        run: gh api "repos/$GITHUB_REPOSITORY/commits/$CANDIDATE_SHA/pulls" > "$RUNNER_TEMP/prs.json"
+
+      - name: Verify approved release merge, marker and exact tree
+        if: steps.detect.outputs.release == 'true'
+        id: verify
+        env:
+          CANDIDATE_SHA: ${{ inputs.sha || github.sha }}
+          PRS_FILE: ${{ runner.temp }}/prs.json
+        run: node .github/scripts/verify-release-merge.mjs "$CANDIDATE_SHA"
+
+  release:
+    name: Tag and dispatch merged release publication
+    needs: verify
+    if: needs.verify.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out canonical main
+        uses: actions/checkout@v7
+        with:
+          repository: jacebenson/jsn
+          ref: main
+          fetch-depth: 0
+
+      - name: Ensure immutable tag and extract approved release notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git cat-file -e "$SHA^{commit}"
+          git merge-base --is-ancestor "$SHA" origin/main
+          RELEASE_TAG="$TAG" RELEASE_SHA="$SHA" node .github/scripts/finalize-release.mjs ensure-tag
+          RELEASE_TAG="$TAG" RELEASE_SHA="$SHA" node .github/scripts/finalize-release.mjs notes > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Create GitHub release if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            test "$existing" = "$TAG"
+            echo "GitHub release $TAG already exists"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+
+      - name: Dispatch production npm publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: gh workflow run publish-prod.yml --ref main -f tag="$TAG"
+
+      - name: Dispatch dev channel promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run promote-main-to-dev.yml --ref main
+
+      # GITHUB_TOKEN-created releases do not trigger release workflows. Dispatch
+      # the exact tag explicitly, independently of npm publication and gating.
+      - name: Dispatch observational acceptance for the exact release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: gh workflow run acceptance.yml --ref "$TAG" -f mode=readonly

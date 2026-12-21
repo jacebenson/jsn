@@ -102,18 +102,20 @@ test('manual validation and release cuts run full suite on all three platforms, 
   const cli = workflow('cli.yml');
   assert.equal(triggers(cli).workflow_dispatch?.inputs, undefined, 'manual CLI validation is full on all three platforms');
 
-  const release = workflow('release-prod.yml');
+  const release = workflow('release-pr-gate.yml');
   const releaseValidation = release.jobs['cli-validation'];
-  assert.ok(releaseValidation, 'release cut needs an all-platform CLI validation job');
+  assert.ok(releaseValidation, 'release pull request gate needs an all-platform CLI validation job');
+  assert.equal(releaseValidation.needs, 'validate');
   assert.equal(releaseValidation.uses, './.github/workflows/cli.yml');
   assert.equal(releaseValidation.with.full_suite, true);
-  assert.equal(releaseValidation.with.ref, '${{ github.sha }}');
-  assert.deepEqual([...release.jobs.release.needs].sort(), ['cli-validation', 'live-acceptance']);
+  assert.equal(releaseValidation.with.ref, '${{ inputs.sha }}');
+  assert.deepEqual([...release.jobs.Tests.needs].sort(), ['cli-validation', 'live-acceptance', 'validate']);
   const live = release.jobs['live-acceptance'];
   assert.equal(live.uses, './.github/workflows/yaml-live-acceptance.yml');
-  assert.equal(live.with.sha, '${{ github.sha }}');
+  assert.equal(live.with.sha, '${{ inputs.sha }}');
   assert.equal(live.secrets, 'inherit');
   assert.equal(live['continue-on-error'], undefined);
+  assert.equal(release.jobs.Tests.name, 'Tests');
 
   const publish = workflow('publish-prod.yml');
   const publishValidation = publish.jobs.validation;

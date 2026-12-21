@@ -16,24 +16,39 @@ only the verified immutable commit, checks HEAD and version again before
 Moving a tag after verification cannot change the selected source commit.
 Main ancestry means reachable history, not only the current main tip.
 
-No new release step is required. `release-prod.yml` already commits the version
-bump, creates its tag, pushes both `HEAD:main` and the tag, then dispatches
-`publish-prod.yml --ref main` with that tag. Manual retries use the same main
-workflow ref and existing version tag. Development publishing is unchanged.
+`release-prod.yml` is the manual Prepare release workflow (`patch`, `minor`,
+`major`). It checks out canonical `main`, refuses when a release pull request is
+already open or the version/tag/branch exists, generates `cli/package.json`,
+`cli/package-lock.json`, `cli/CHANGELOG.md` and `.github/release-intent.json`,
+pushes a `release/vX.Y.Z` branch, opens a pull request, and dispatches
+`release-pr-gate.yml` on that branch. It does not merge, tag, publish or push to
+`main`.
 
-`release-prod.yml` first runs the protected `vendor-2` YAML live-acceptance gate
-(`yaml-live-acceptance.yml`) for its exact candidate `github.sha`; the release
-job declares `needs: live-acceptance`, with no `continue-on-error`, so a failed,
-missing, skipped or unapproved gate blocks version bump, tag push, npm publish
-and GitHub release. See `.github/scripts/acceptance/yaml-demo/README.md` for the
-workflow inputs, secrets, BLOCKED allowlist, fork limitation and evidence
-requirements.
+`release-pr-gate.yml` verifies the release pull request provenance from trusted
+main policy (bot-authored canonical-repository pull request, `release/vX.Y.Z`
+branch, up-to-date main ancestry, exact allowed diff and marker consistency),
+then runs `cli.yml` with `full_suite: true` for the exact release commit and the
+protected `vendor-2` YAML live-acceptance gate (`yaml-live-acceptance.yml`). Its
+final `Tests` job requires every gate to succeed. Merging the pull request is the
+release authorization.
 
-`release-prod.yml` also calls `.github/workflows/cli.yml` with `full_suite: true`
-for that same exact candidate SHA and waits for the Ubuntu, macOS and Windows
-full-suite validation before cutting the release. `publish-prod.yml` runs the
-same full all-platform validation for the verified immutable tag SHA and its
-publish job waits for both verification and validation.
+`release-finalize.yml` runs on a `main` push that changes the release marker and
+supports a manual retry with the exact merged SHA. It verifies the merged pull
+request is a canonical bot-authored release merge, the merged tree equals the
+approved pull request head tree, the marker/version bump/allowed diff are exact,
+and the commit is on canonical main; then it creates or reuses the single
+immutable `vX.Y.Z` tag (refusing a tag that points elsewhere), creates the
+GitHub release from the approved notes, and dispatches `publish-prod.yml --ref
+main`, `promote-main-to-dev.yml --ref main`, and observational acceptance for
+the exact tag. Retrying the same version/commit reuses the same tag and SHA.
+`publish-prod.yml` keeps its trusted-main verifier, full all-platform validation
+of the immutable tag SHA, `prod` environment and npm OIDC trusted-publishing
+identity. Development publishing is unchanged.
+
+The `vendor-2` and `pdi` environment required-reviewer protections remain
+unchanged; unattended live-instance approval changes are separate scope. See
+`.github/scripts/acceptance/yaml-demo/README.md` for the workflow inputs, secrets,
+BLOCKED allowlist, fork limitation and evidence requirements.
 
 ## Trust boundary
 

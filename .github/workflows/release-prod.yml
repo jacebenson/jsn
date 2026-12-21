@@ -1,10 +1,10 @@
-name: "Release: Cut Production Release (manual)"
+name: "Release: Prepare Production Release PR (manual)"
 
 on:
   workflow_dispatch:
     inputs:
       release_type:
-        description: Version bump to apply
+        description: Version bump to prepare
         required: true
         type: choice
         options:
@@ -15,115 +15,118 @@ on:
 permissions:
   actions: write
   contents: write
+  pull-requests: write
 
 concurrency:
   group: production-release
   cancel-in-progress: false
 
 jobs:
-  live-acceptance:
-    name: Live YAML acceptance gate
-    uses: ./.github/workflows/yaml-live-acceptance.yml
-    with:
-      sha: ${{ github.sha }}
-    secrets: inherit
-
-  cli-validation:
-    name: Full CLI validation (all platforms)
-    uses: ./.github/workflows/cli.yml
-    with:
-      full_suite: true
-      ref: ${{ github.sha }}
-
-  release:
-    name: Bump, tag, and release production package
-    needs: [live-acceptance, cli-validation]
+  prepare:
+    name: Prepare release pull request
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: cli
     steps:
-      - name: Check out the gated candidate commit
+      - name: Check out canonical main
         uses: actions/checkout@v7
         with:
+          repository: jacebenson/jsn
+          ref: main
           fetch-depth: 0
-          ref: ${{ github.sha }}
 
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-          cache: npm
-          cache-dependency-path: cli/package-lock.json
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run tests
-        run: npm test
-
-      - name: Run lint
-        run: npm run lint
-
-      - name: Configure release identity
+      - name: Verify canonical main is current and no release PR is open
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -euo pipefail
+          git fetch --no-tags origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || {
+            echo '::error::main advanced after this workflow started; rerun Prepare release'
+            exit 1
+          }
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+            --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("release/"))] | length')
+          if [ "$open" != "0" ]; then
+            echo '::error::An open release pull request already exists; close it before preparing another'
+            exit 1
+          fi
 
-      # npm only commits and tags when it runs from the repository root, and this
-      # job works inside cli/. Bump the package without touching git, then read
-      # the tag from the package itself instead of git describe, which returns an
-      # unrelated docs-index tag when one points at HEAD.
-      - name: Bump package version
+      - name: Generate version, lockfile, release notes and marker
         id: version
-        working-directory: ${{ github.workspace }}
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
-        run: |
-          npm --prefix cli version "$RELEASE_TYPE" --no-git-tag-version
-          version=$(node -p "require('./cli/package.json').version")
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+        run: node .github/scripts/prepare-release.mjs "$RELEASE_TYPE"
 
-      - name: Commit release commit and tag
-        working-directory: ${{ github.workspace }}
+      - name: Verify branch and tag do not already exist
         env:
+          BRANCH: ${{ steps.version.outputs.branch }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          git add cli/package.json cli/package-lock.json
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null; then
+            echo "::error::Release branch $BRANCH already exists"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" >/dev/null; then
+            echo "::error::Release tag $TAG already exists"
+            exit 1
+          fi
+
+      - name: Commit release changes on release branch
+        id: release
+        env:
+          BRANCH: ${{ steps.version.outputs.branch }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add cli/package.json cli/package-lock.json cli/CHANGELOG.md .github/release-intent.json
           git commit -m "chore: release $TAG"
-          git tag "$TAG"
+          git push origin "HEAD:refs/heads/$BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Push release commit and tag
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: git push origin HEAD:main "$TAG"
-
-      # The push above uses GITHUB_TOKEN, which starts no workflow, so promote
-      # the release commit to the dev channel explicitly.
-      - name: Dispatch dev channel promotion
-        working-directory: ${{ github.workspace }}
+      - name: Open release pull request
+        id: pr
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run promote-main-to-dev.yml --ref main
+          BRANCH: ${{ steps.version.outputs.branch }}
+          TAG: ${{ steps.version.outputs.tag }}
+          BASE_SHA: ${{ steps.version.outputs.base_sha }}
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/release-pr-body.md"
+          cat > "$body" <<EOF
+          Release version: $TAG
+          Base main: $BASE_SHA
+          Release commit: $RELEASE_SHA
 
-      - name: Dispatch production npm publish
+          This pull request was generated by the Prepare release workflow. It contains
+          only the package version, lockfile version, approved release notes and release
+          marker changes. Required all-platform CLI validation and the protected
+          vendor-2 live acceptance gate must pass for this exact commit. Merging this
+          pull request is the release authorization; the release finalizer will tag and
+          publish the exact merged commit and safely retry the same version and commit.
+          EOF
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "Release $TAG" --body-file "$body"
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main --head "$BRANCH" \
+            --json number --jq '.[0].number')
+          test -n "$pr"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch release pull request validation gate
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: gh workflow run publish-prod.yml --ref main -f tag="$TAG"
-
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
-
-      # GITHUB_TOKEN-created releases do not trigger release workflows. Dispatch
-      # the exact tag explicitly, independently of npm publication and gating.
-      - name: Dispatch observational acceptance for the exact release
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: gh workflow run acceptance.yml --ref "$TAG" -f mode=readonly
+          BRANCH: ${{ steps.version.outputs.branch }}
+          PR: ${{ steps.pr.outputs.pr }}
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: gh workflow run release-pr-gate.yml --ref "$BRANCH" -f pr="$PR" -f sha="$RELEASE_SHA"

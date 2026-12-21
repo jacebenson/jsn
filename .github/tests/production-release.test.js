@@ -173,12 +173,13 @@ test('the pinned-checkout version step stops before npm on wrong SHA or version'
   }
 });
 
-test('release automation pushes the generated commit to main before dispatching publish from main', () => {
-  const release = yaml.load(readFileSync(new URL('../workflows/release-prod.yml', import.meta.url), 'utf8'));
+test('release automation tags the verified merged commit and dispatches publish from main without pushing main', () => {
+  const release = yaml.load(readFileSync(new URL('../workflows/release-finalize.yml', import.meta.url), 'utf8'));
   const steps = release.jobs.release.steps;
-  const push = steps.findIndex(step => step.run === 'git push origin HEAD:main "$TAG"');
+  const tag = steps.findIndex(step => /finalize-release\.mjs ensure-tag/.test(String(step.run || '')));
   const dispatch = steps.findIndex(step => step.run === 'gh workflow run publish-prod.yml --ref main -f tag="$TAG"');
-  assert.ok(push >= 0 && dispatch > push);
+  assert.ok(tag >= 0 && dispatch > tag);
+  assert.equal(steps.some(step => /HEAD:main|\bpush origin main\b/.test(String(step.run || ''))), false);
 });
 
 test('tag pushes bind both lightweight and annotated tags to their event commit', async (t) => {
