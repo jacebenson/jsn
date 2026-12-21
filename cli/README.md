@@ -222,7 +222,7 @@ jsn userprefs list abel.tuter --name list_        # the user's own rows, each wi
 jsn userprefs show rowcount                       # the default and every user who overrides it
 jsn userprefs get rowcount --user abel.tuter      # the value that applies: their row, else the default
 jsn userprefs set rowcount 50 --user abel.tuter   # preview; add --yes to write
-jsn userprefs set-default rowcount 50 --yes       # captured in the current update set
+jsn userprefs set-default rowcount 50 --expect-scope global --expect-update-set "My set" --yes
 jsn userprefs unset rowcount --user abel.tuter --yes
 jsn userprefs copy --from abel.tuter --to beth.anglin --yes
 jsn userprefs reset abel.tuter --expect-count 4 --yes

@@ -24,6 +24,7 @@ function pref(row, { user, name } = {}) {
   const out = { sys_id: raw(row.sys_id), name: raw(row.name), value: raw(row.value), type: raw(row.type) || 'string', system: raw(row.system) === 'true',
     user: raw(row.user) || null, user_name: raw(row['user.user_name']) || null };
   if (user !== undefined && out.user !== user) throw malformed(`${out.sys_id} belongs to ${out.user || 'no user'}, not ${user || 'no user'}`);
+  if (name !== undefined && out.name !== name && out.name.toLowerCase() === name.toLowerCase()) throw errUsage(`The instance matched ${name} to ${out.name}; give the name as stored. ${NOTHING}`);
   if (name !== undefined && out.name !== name) throw malformed(`asked for ${name}, got ${out.name}`);
   return out;
 }

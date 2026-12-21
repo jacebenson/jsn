@@ -379,7 +379,7 @@ const deferredFamilies = {
       queryTable: "sys_user_preference",
       mutationSubcommands: ["set", "set-default", "unset", "copy", "reset"],
       mutationContextExemptSubcommands: ["set", "unset", "copy", "reset"],
-      operations: { "set-default": "update", unset: "delete", reset: "delete" },
+      operations: { "set-default": "update", copy: "update", unset: "delete", reset: "delete" },
     },
     module: "./commands/userprefs.js", exportName: "userPrefsCmd",
   },

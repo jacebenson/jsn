@@ -106,6 +106,9 @@ test('userprefs set, set-default and unset preview, write only with --yes, read 
   assert.match(bare.envelope.error, /require intended scope and update set/);
   const def = await run('set-default', 'rowcount', '25', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set');
   assert.deepEqual([def.exit, def.data.action, def.data.users_with_own_row, def.data.update_set?.name, s.stats], [0, 'update', 1, 'Fixture Set', 1]);
+  assert.equal(def.data.rerun, "jsn userprefs set-default rowcount 25 --expect-scope global --expect-update-set 'Fixture Set' --yes --profile fixture");
+  // A preview that changes only the type keeps --type in its rerun, so the confirmed run writes it.
+  assert.equal((await run('set', 'table.wrap', 'true', '--user', 'abel.tuter', '--type', 'string')).data.rerun, 'jsn userprefs set table.wrap true --user abel.tuter --type string --yes --profile fixture');
   assert.match(formatSet(def.data), /every user without a row of their own; 1 user\(s\) have one and keep it\. A default is captured in update set Fixture Set\./);
   const fresh = await run('set-default', 'jsn.test', 'on', '--expect-scope', 'global', '--expect-update-set', 'Fixture Set', '--yes');
   assert.deepEqual([fresh.data.verified, writes().at(-1).json()], [true, { name: 'jsn.test', value: 'on', type: 'string', system: 'true' }]);

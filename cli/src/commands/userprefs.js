@@ -9,6 +9,8 @@ const yes = y => y.option('yes', { type: 'boolean', default: false, describe: 'W
 const user = (y, describe = 'User name or sys_id') => y.option('user', { alias: 'u', type: 'string', demandOption: true, describe });
 const prefix = y => y.option('name', { type: 'string', describe: 'Only preferences whose name starts with this' });
 const limit = (y, value) => y.option('limit', { alias: 'l', type: 'number', default: value, describe: 'Max rows (1-1000)' });
+// The type goes in the rerun whenever the write sets it, so the confirmed run writes what the preview showed.
+const typed = d => d.action === 'create' || d.after.type !== d.before?.type ? ['--type', d.after.type] : [];
 const done = (data, app, summary) => { app.ok(data, { summary }); if (data.verified === false) process.exitCode = 1; };
 
 export function userPrefsCmd(wrap) {
@@ -20,7 +22,8 @@ export function userPrefsCmd(wrap) {
   const writeCommand = ({ run, format, summary, rerun, ...spec }) => ({ ...spec, handler: wrap(async (argv, app) => {
     app.requireInstance();
     const data = await run(app.sdk, argv);
-    if (data.dry_run && rerun(data)) data.rerun = buildRerunCommand(argv, { rerun: rerun(data) });
+    const tokens = data.dry_run && rerun(data, argv);
+    if (tokens) data.rerun = buildRerunCommand(argv, { rerun: tokens });
     if (data.target === 'default' && app.sdk.mutationContext?.update_set) data.update_set = { sys_id: app.sdk.mutationContext.update_set.sys_id, name: app.sdk.mutationContext.update_set.name };
     formatted(data, format);
     done(data, app, summary(data));
@@ -47,14 +50,15 @@ export function userPrefsCmd(wrap) {
           .option('type', { type: 'string', choices: TYPES, describe: 'Value type for a new row (default: the default row\'s type, else string)' }))
           .epilogue(`Creates the user's row (System=false) or changes its value, then reads it back and exits 1 when it does not match. A user's row is not captured in update sets. Refuses, writing nothing, an unknown user, a value that does not fit the type, and the update set and scope selections (use jsn updatesets set and jsn scopes set). ${SESSION}\nExample: jsn userprefs set rowcount 50 --user abel.tuter --yes`),
         run: (sdk, argv) => setPref(sdk, { name: argv.name, value: argv.value, user: argv.user, type: argv.type, yes: argv.yes === true }), format: formatSet,
-        rerun: d => d.action === 'none' ? null : ['userprefs', 'set', d.name, d.after.value, '--user', d.user.user_name, ...(d.action === 'create' ? ['--type', d.after.type] : []), '--yes'],
+        rerun: d => d.action === 'none' ? null : ['userprefs', 'set', d.name, d.after.value, '--user', d.user.user_name, ...typed(d), '--yes'],
         summary: d => d.action === 'none' ? `${d.name} is already that value for ${d.user.user_name}` : d.dry_run ? `Preview: would ${d.action} ${d.name} for ${d.user.user_name}; nothing written` : d.verified ? `${d.name} set for ${d.user.user_name}` : `${d.name} did not read back as sent` }))
       .command(writeCommand({ command: 'set-default <name> <value>', describe: 'Set the default every user without their own value gets (preview unless --yes)',
         builder: y => yes(y.strict().positional('name', { type: 'string', describe: 'Preference name' }).positional('value', { type: 'string', describe: 'The value; "" for empty' })
           .option('type', { type: 'string', choices: TYPES, describe: 'Value type for a new default (default: string)' }))
-          .epilogue(`Changes the row with an empty user, or creates one with System=true. That changes the value for every user without a row of their own, and the preview counts those who have one. A default is captured in the current update set, so it needs an intended scope and update set like any customization. ${SESSION}\nExample: jsn userprefs set-default rowcount 50 --yes`),
+          .epilogue(`Changes the row with an empty user, or creates one with System=true. That changes the value for every user without a row of their own, and the preview counts those who have one. A default is captured in the current update set, so it needs an intended scope and update set like any customization. ${SESSION}\nExample: jsn userprefs set-default rowcount 50 --expect-scope global --expect-update-set "My set" --yes`),
         run: (sdk, argv) => setPref(sdk, { name: argv.name, value: argv.value, type: argv.type, yes: argv.yes === true }), format: formatSet,
-        rerun: d => d.action === 'none' ? null : ['userprefs', 'set-default', d.name, d.after.value, ...(d.action === 'create' ? ['--type', d.after.type] : []), '--yes'],
+        rerun: (d, argv) => d.action === 'none' ? null : ['userprefs', 'set-default', d.name, d.after.value, ...typed(d),
+          ...[['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet]].filter(([, v]) => v).flat(), '--yes'],
         summary: d => d.action === 'none' ? `${d.name}'s default is already that value` : d.dry_run ? `Preview: would ${d.action} the default for ${d.name}, which ${d.users_with_own_row} user(s) override; nothing written` : d.verified ? `${d.name}'s default set` : `${d.name}'s default did not read back as sent` }))
       .command(writeCommand({ command: 'unset <name>', describe: 'Delete a user\'s own value so the default applies (preview unless --yes)',
         builder: y => yes(user(y.strict().positional('name', { type: 'string', describe: 'Preference name' })))
