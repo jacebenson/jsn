@@ -1,4 +1,5 @@
 import { getStringField } from './helpers.js';
+import { RUN_AS, runAsOf, childTables } from './flow-run-notes.js';
 
 /**
  * Inspect a flow through the narrow remote adapter and render its deep view.
@@ -18,9 +19,13 @@ export async function inspectFlow({ adapter, identifier, instanceURL = '', depth
     visited: new Set([inspection.flow?.sysID]),
     catalogLookupCache: new Map(),
   };
+  // Both come from the ProcessFlow read; with no payload neither is known. Counting child tables needs aggregateCount.
+  const loaded = Object.keys(inspection.payload).length > 0;
+  ctx.runAs = loaded ? runAsOf(inspection.payload.runAs) : undefined;
+  ctx.childTables = loaded && typeof adapter.aggregateCount === 'function' ? await childTables(adapter, inspection.payload, inspection.flow?.sysID) : null;
   const formatted = await formatFlowInspection(inspection, ctx);
   const shaped = includePayload ? inspection : omitRawPayload(inspection);
-  const result = { ...shaped };
+  const result = { ...shaped, ...(ctx.runAs ? { run_as: ctx.runAs } : {}), ...(ctx.childTables ? { child_tables: ctx.childTables } : {}) };
   // Same convention as `catalogitems show`: the rendered view is a styled-mode
   // side channel, so it must not appear in the JSON envelope. Attached
   // enumerably it shipped the whole ASCII tree (4.9KB on one flow) next to the
@@ -83,6 +88,7 @@ async function formatFlowInspection(inspection, ctx) {
   const status = flow.active ? 'Active' : 'Inactive';
   let version = flow.version || inferFlowVersion(inspection);
   lines.push(`  Status: ${status} | Version: ${version}`);
+  if (ctx?.runAs) lines.push(`  Run as: ${RUN_AS[ctx.runAs]}`);
   lines.push(`  Sys ID: ${flow.sysID}`);
   if (instanceURL && flow.sysID) {
     lines.push(`  Link: ${instanceURL}/sys_hub_flow.do?sys_id=${flow.sysID}`);
@@ -156,6 +162,7 @@ async function formatFlowInspection(inspection, ctx) {
     if (triggerTable) lines.push(`  Table: ${triggerTable}`);
     if (triggerTime) lines.push(`  Time: ${triggerTime}`);
     if (triggerCondition) lines.push(`  Condition: ${formatTriggerCondition(triggerCondition)}`);
+    if (ctx?.childTables) lines.push(`  Note: ${ctx.childTables.message}`);
   }
 
   // Flow structure section
