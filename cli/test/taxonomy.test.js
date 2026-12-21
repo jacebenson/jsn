@@ -52,7 +52,9 @@ async function fixture(t, { keepTopic = body => body } = {}) {
         const values = by.map(field => value(row[field])), key = values.join('|');
         groups.set(key, { values, count: (groups.get(key)?.count || 0) + 1 });
       }
-      const kept = [...groups.values()].filter(group => !req.searchParams.get('sysparm_having') || group.count > 1);
+      const having = req.searchParams.get('sysparm_having');
+      if (having !== null) assert.equal(having, 'count^*^>^1');
+      const kept = [...groups.values()].filter(group => having === null || group.count > 1);
       return json({ result: kept.map(group => ({ stats: { count: String(group.count) }, groupby_fields: by.map((field, index) => ({ field, value: group.values[index] })) })) });
     },
   });
@@ -183,4 +185,10 @@ test('taxonomy writes refuse bad input before writing anything', async t => {
     assert.match(result.stdout + result.stderr, message, args.join(' '));
   }
   assert.equal(mock.writes().length, 0);
+  // Bad input is refused before any taxonomy, topic or content read.
+  const reads = () => mock.requests.filter(r => /\/api\/now\/table\/(taxonomy|topic|m2m_|kb_|sc_cat|sp_page|user_criteria)/.test(r.pathname)).length;
+  for (const args of [['connect', 'IT / Hardware', 'KB0010002', '--order', '-1'], ['update', 'Employee', '--name', 'x'.repeat(61), ...INTENT], ['update-topic', 'IT', '--name', 'A/B', ...INTENT]]) {
+    const before = reads(), result = await run(...args, '--yes');
+    assert.deepEqual([result.exit !== 0, reads() - before], [true, 0], args.join(' '));
+  }
 });

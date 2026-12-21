@@ -92,10 +92,10 @@ export async function createTaxonomy(sdk, { name: input, description, managers, 
 }
 
 export async function updateTaxonomy(sdk, value, { name, description, managers, active, context, yes = false }) {
-  const taxonomy = await findTaxonomy(sdk, value);
-  const [row] = await read(sdk, TABLES.taxonomy, `sys_id=${taxonomy.sys_id}`, ['name', 'description', 'managers', 'active'], 1);
   const next = { name: name === undefined ? undefined : text(name, '--name', 60, { required: true }), description: text(description, '--description', 120), active: active === undefined ? undefined : String(active === true) };
   if (next.name && /[\^\n]/.test(next.name)) throw errUsage(`A taxonomy name cannot contain ^ or a line break. ${NOTHING}`);
+  const taxonomy = await findTaxonomy(sdk, value);
+  const [row] = await read(sdk, TABLES.taxonomy, `sys_id=${taxonomy.sys_id}`, ['name', 'description', 'managers', 'active'], 1);
   const manager = managers === undefined || managers === '' ? null : await criteria(sdk, managers, '--managers');
   next.managers = managers === undefined ? undefined : manager?.sys_id ?? '';
   const body = changed(row, next);
@@ -127,16 +127,15 @@ async function siblings(sdk, taxonomy, parentId) {
 }
 
 export async function addTopic(sdk, value, { name: input, parent, order: wanted, description, iconUrl, template: page, yes = false }) {
-  const taxonomy = await findTaxonomy(sdk, value);
   const name = topicName(input);
+  const fields = { description: text(description, '--description', 120), icon_url: text(iconUrl, '--icon-url', 1024) };
+  let position = order(wanted);
+  const taxonomy = await findTaxonomy(sdk, value);
   const parentTopic = parent === undefined ? null : await findTopic(sdk, parent, { taxonomy, flag: '--parent' });
-  const body = { taxonomy: taxonomy.sys_id, name, ...(parentTopic ? { parent_topic: parentTopic.sys_id } : {}) };
-  if (description !== undefined) body.description = text(description, '--description', 120);
-  if (iconUrl !== undefined) body.icon_url = text(iconUrl, '--icon-url', 1024);
+  const body = { taxonomy: taxonomy.sys_id, name, ...(parentTopic ? { parent_topic: parentTopic.sys_id } : {}), ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) };
   await topicNameFree(sdk, taxonomy, parentTopic?.sys_id, name);
   const pageRef = page !== undefined ? await template(sdk, page) : parentTopic?.template;
   if (pageRef) body.template = pageRef.sys_id;
-  let position = order(wanted);
   if (position === undefined) {
     const rows = await siblings(sdk, taxonomy, parentTopic?.sys_id);
     if (rows.length > 500) throw errUsage(`${parentTopic ? parentTopic.name : 'The top level'} has more than 500 topics, so the last place cannot be worked out; give --order. ${NOTHING}`);
@@ -165,11 +164,11 @@ async function descendants(sdk, topic) {
 
 export async function updateTopic(sdk, value, { taxonomy: scoped, name, parent, root = false, order: wanted, description, iconUrl, template: page, context, yes = false }) {
   if (parent !== undefined && root) throw errUsage(`Give --parent or --root, not both. ${NOTHING}`);
+  const next = { name: name === undefined ? undefined : topicName(name), order: order(wanted), description: text(description, '--description', 120), icon_url: text(iconUrl, '--icon-url', 1024) };
   const scopedTaxonomy = scoped === undefined ? undefined : await findTaxonomy(sdk, scoped, '--taxonomy');
   const { row, ...topic } = await findTopic(sdk, value, { taxonomy: scopedTaxonomy });
   if (!topic.taxonomy) throw malformed(`topic ${topic.name} has no taxonomy`);
   const taxonomy = scopedTaxonomy || topic.taxonomy;
-  const next = { name: name === undefined ? undefined : topicName(name), order: order(wanted), description: text(description, '--description', 120), icon_url: text(iconUrl, '--icon-url', 1024) };
   let target;
   if (root) next.parent_topic = '';
   if (parent !== undefined) {
@@ -226,8 +225,8 @@ async function topicAndRecord(sdk, value, content, { taxonomy, type }) {
 const brief = (topic, record) => ({ topic: { sys_id: topic.sys_id, name: topic.path || topic.name }, record: { table: record.table, type: record.config.name, sys_id: record.sys_id, name: record.name } });
 
 export async function connectContent(sdk, value, content, { taxonomy, type, order: wanted, yes = false }) {
-  const { topic, record } = await topicAndRecord(sdk, value, content, { taxonomy, type });
   const position = order(wanted);
+  const { topic, record } = await topicAndRecord(sdk, value, content, { taxonomy, type });
   // TaxonomyUtil.associateContentToTopic, the platform's own helper, connects only to an active topic.
   if (topic.active === false) throw errUsageHint(`${topic.name} is inactive; content is connected only to active topics. ${NOTHING}`, `See it: jsn taxonomy topic ${topic.sys_id}`);
   if (record.config.active === false) throw errUsage(`Content type ${record.config.name} is inactive. ${NOTHING}`);
@@ -308,4 +307,3 @@ export function formatWrite(data) {
     ...changeLines(data.changes), ...(data.contributors ? [`Contributors${data.dry_run ? ' now' : ''}: ${data.contributors.join(', ') || 'none'}`] : []), ...data.notes,
     ...(data.dry_run ? ['Nothing was written.', ...(data.rerun ? [`Run: ${data.rerun}`] : [])] : ['Read back.'])].join('\n');
 }
-
