@@ -66,6 +66,23 @@ script runs, so a read-only profile can use it. `jsn eval --sandbox` cannot
 read it: the platform prints nothing from a sandbox run and refuses `gs.print`
 there.
 
+```sh
+jsn platform time --user abel.tuter
+jsn platform date 2031-02-03T04:05:06Z "03/02/2031 09:30:00" "gs.daysAgoStart(2)"
+jsn platform date "2031-02-03 09:00:00" --user abel.tuter --from-user
+jsn platform business-hours "8-5 weekdays excluding holidays" --hours 36
+```
+
+`--user` adds that user's zone, date and time formats and wall clock, and the
+system's. `date` asks the platform what each string becomes as a GlideDateTime,
+or what a `gs.*` relative date resolves to now, in UTC and as displayed, and
+flags a value that loses its time (ISO 8601 with a `T` keeps only the date), one
+it cannot read, and a day and month that could be either way round.
+`business-hours` gives when that many hours on a schedule, starting now, end,
+with its entries and holidays. The query parser (`GET /api/now/ui/query_parse`)
+and two client-callable script includes (`TimeSpanScheduler`,
+`SLADefinitionAJAX`) do the work, so no script runs.
+
 ## Why a user holds a role
 
 ```sh
@@ -732,6 +749,35 @@ says so. Without `--yes` only the check runs, and the preview names the flow the
 base will run. The script runs as the profile's user. A number acts on the
 article's latest version.
 
+## Knowledge blocks
+
+```sh
+jsn knowledge blocks --kb IT
+jsn knowledge blocks KBB0010001
+jsn knowledge block-enable IT --yes
+jsn knowledge block-create --kb IT --title "Sydney office hours" --text-file hours.html --can-read "Sydney staff" --yes
+jsn knowledge publish KBB0010001 --yes
+jsn knowledge block-add KBB0010001 --article KB0010001 --yes
+jsn knowledge block-audit --kb IT
+```
+
+Blocks need the Knowledge Blocks plugin (`com.snc.knowledge_blocks`). A block is
+a `kb_knowledge_block` row, a class of `kb_knowledge`, so `publish`, `checkout`,
+`recall` and `retire` act on blocks too; `retire` asks what the block form's
+Retire asks, so a block an article holds retires only when
+`glide.knowman.allow_retire_block` is true. `blocks` lists each block with the
+current article versions that hold it, from `m2m_kb_to_block_history`.
+`block-create`, `block-update` (drafts) and `block-enable` are Table API writes
+read back afterwards. `block-add` and `block-remove` have no REST API: one
+background script asks what the article form's Add Blocks button asks, adds the
+snippet `KBBlock.insertBlockSnippet` makes to the end of a draft Standard
+article's Text (or takes it out), and saves, so the platform's own rules
+validate it and record it. `block-audit` counts published blocks in no article,
+retired or expired blocks still in current articles, and bases with blocks on
+and none made. Every write previews unless `--yes`.
+
+## Article templates
+
 Article templates come with Knowledge Management Advanced. `templates` lists
 each one's table (a child of `kb_knowledge`), the fields it adds and the bases
 that offer it: a base that lists templates offers only those, and one that lists
@@ -934,6 +980,11 @@ jsn oidc list
 jsn oidc show Okta
 jsn jwt list
 jsn jwt keys
+jsn oidc check Okta
+jsn oidc check --url https://accounts.google.com/.well-known/openid-configuration
+jsn certs audit --days 60
+pbpaste | jsn jwt decode --oidc Okta
+jsn jwt decode --file token.txt --cert "Okta signing"
 ```
 
 `certs list` gives each X.509 certificate and keystore with its subject,
@@ -950,6 +1001,19 @@ and the OAuth OIDC registries and protected resources that use it. `jwt list`,
 keystore certificate and its expiry, claims, and the OAuth registries and
 profiles that name it. All are read-only; passwords and client secrets are
 never read.
+
+`oidc check` fetches a provider's public discovery document and JWKS from this
+machine, with no credentials, and says whether they answer, whether the issuer
+matches the provider's Issuer URI (or the one its metadata URL implies), and
+which signing algorithms and keys are offered; it exits 1 on a finding.
+`certs audit` names certificates expiring within `--days`, expired ones still
+used, JWT keys whose keystore is missing or of a type the instance cannot sign from, active OIDC
+providers whose metadata or JWKS does not answer, and OIDC claim validations
+with no value and no lookup path. `jwt decode` reads a token from `--file` or
+standard input, never from an argument, and shows its header, claims and times
+as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
+checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
+issuer. The token is never sent anywhere or printed.
 
 ## Register an event
 
@@ -1098,6 +1162,40 @@ saved entry back and compare it; `update` takes the entry's sys_id and rewrites 
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
 
+## REST API keys, HMAC and access policies
+
+```sh
+jsn apikeys list --user svc.acme
+jsn apikeys create --name "Acme sync" --user svc.acme --expires +90d --yes
+jsn apikeys revoke "Acme sync" --yes
+jsn apikeys hmac list
+jsn apikeys hmac secret --name acme --user svc.acme --secret-file ./acme.hmac --yes
+jsn apipolicies profiles
+jsn apipolicies audit --namespace now
+jsn apipolicies create --name "Locations by OAuth" --api "Table API" --method GET \
+  --tables cmn_location --profiles "OAuth token" --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn apipolicies update "Locations by OAuth" --no-active --expect-scope global --expect-update-set "Auth hardening" --yes
+```
+
+API keys and HMAC are the shared-secret replacements for Basic Auth. jsn never
+reads a key's token or a shared secret. The platform makes an API key's token
+on insert, and `create` prints the link to the key's form, where it can be
+copied. For an HMAC shared secret, jsn makes the secret and writes it only to
+the new 0600 file named by `--secret-file`.
+
+A REST API access policy names the inbound auth profiles a REST API accepts.
+An API no active policy covers accepts any authentication the instance allows,
+Basic Auth included. `apipolicies audit` lists those APIs from the REST API
+catalogue, and the policies that still map a Basic Auth profile. `create`
+checks the API, version, method and resource against the catalogue before it
+writes, and refuses a second active policy for the same configuration. The
+Table API drops a policy's API, version and resource, so `create` writes the
+policy through the XML import, as `records create --write-mode metadata` does,
+and recaptures it into the update set. That needs a UI session from a Basic
+profile with a password or an OAuth profile. Policies
+and HMAC configurations are application files, so their writes need
+`--expect-scope` and `--expect-update-set`; keys and shared secrets are data.
+
 ## Table cleanup rules
 
 ```sh
@@ -1186,6 +1284,57 @@ result improvement rules and their actions, Genius Results and the applications
 that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
+
+## Virtual Agent assistants
+
+```sh
+jsn assistants list
+jsn assistants show "HR assistant"
+jsn assistants channels
+jsn assistants audit
+jsn assistants create --name "HR assistant" --condition u_liveagent_portal=hr --order 100 --expect-scope global --expect-update-set "VA setup"
+jsn assistants promote "HR assistant" "Order laptop" --order 10 --expect-scope global --expect-update-set "VA setup" --yes
+```
+
+An assistant is a Custom Greetings and Setup record (`sys_cs_context_profile`).
+`show` gives its setup topics, with the ones it takes from the Default chat
+experience marked, its promoted topics, search mapping and profile, messages,
+tools, preferred skills and linked assistants. `channels` lists each messaging
+channel's providers and identities, the commands turned off on it, and which
+assistant a conversation gets. `audit` finds no fallback assistant, setup and
+promoted topics that are inactive or of the wrong discovery, search mappings and
+sources that point at missing applications, tables or knowledge bases, topics no
+active assistant offers, and rows of deleted assistants.
+
+`create`, `update`, `set-topic`, `unset-topic`, `promote`, `demote`,
+`add-search`, `remove-search`, `add-tool`, `remove-tool`, `set-message`,
+`unset-message`, `command-off` and `command-on` preview without `--yes`, refuse
+what the platform's form and business rules refuse before writing anything, and
+read every change back. They are captured in update sets, so they need
+`--expect-scope` and `--expect-update-set`. Which channels and portals an
+assistant is displayed on, its branding and its persona belong to the Now Assist
+in Virtual Agent plugin and are not covered.
+
+## Virtual Agent topics
+
+```sh
+jsn vatopics list --model llm
+jsn vatopics show "Order a laptop" --scripts
+jsn vatopics audit --min-words 25
+```
+
+`list` gives each topic how it is discovered (LLM on its description, NLU on its
+intent and model, keyword on its key phrases), whether it is active, and
+Assistant Designer's status: draft, published, or with unpublished changes when
+the design was saved after the last publish. `show` walks one topic's flow from
+Start, node by node, with the topic blocks, subflows, actions and script
+includes each node calls and whether they exist and are active, its scripts and
+branch conditions, its variables and the topics that call it. `audit` reads
+every topic and flags active, discoverable LLM topics with a missing or short
+description, unpublished changes, designs never published, and calls to missing
+or inactive blocks, subflows, actions and script includes. An ACL hides system
+topics' designs, so their flow is read from the published design. All three are
+read-only; creating, editing, publishing and testing topics are not covered.
 
 ## Now Assist skills
 
@@ -1508,6 +1657,9 @@ customizations the script writes are captured in the intended update set.
 jsn dashboards list --query "active=true^nameLIKEincident"
 jsn dashboards show "Incident Management"
 jsn dashboards show <sys_id> --json --get data.widgets.0.reads
+jsn dashboards access "Incident Management" --user abel.tuter
+jsn dashboards filters "Incident Management"
+jsn dashboards audit --query "active=true"
 jsn dashboards create "Service desk" --tab "Open work" \
   --expect-scope global --expect-update-set "Dashboards" --yes
 jsn dashboards add-widget "Service desk" --type bar --table incident \
@@ -1521,7 +1673,32 @@ each widget's stored props: the table and filter, or the indicator, that it
 reads, with its metrics and group-by fields, and the tables and fields a filter
 widget narrows. Widgets above the tabs are listed first. When a canvas's
 `layout` copy names widgets that have no row, or misses one that does, `show`
-says so. Indicators are shown by sys_id.
+says so. Indicators are shown by sys_id. A widget that places a library
+visualisation and keeps no data source of its own shows its visualisation's
+(`reads_from: "library"`), and a missing library row is named. Each data widget
+says whether it follows dashboard filters, each Filter widget says what it lists
+values from, and widget groups are listed when the instance has any.
+
+`access` lists the dashboard's `par_dashboard_permission` rows (one user, group
+or role each, granting read, write and share; an owner row grants all three)
+and the experiences that show it, and says when no row grants read, so only
+admin and dashboard_admin can open it. `--user` adds that user's rights and the
+row or role that gives each, matching rows to the user's roles
+(`sys_user_has_role`, inherited ones included) and groups by sys_id.
+
+`filters` lists each Filter widget and, for each of its targets, the widgets it
+narrows: widgets reading the target's table, or whose indicator has the
+target's breakdown (`pa_indicator_breakdowns`), unless they ignore filters.
+
+`audit` checks up to 100 dashboards at a time (`--query`, `--limit`,
+`--offset`) for widgets reading a missing table, indicator, library
+visualisation or component; layout copies that disagree with the widget rows (a
+canvas with no copy, as Fluent leaves it, is not a finding); filters that apply
+to no widget; active dashboards only admins can open; and permission rows naming
+no one, a missing user, group or role, or an inactive user or group. A role
+grants only while its `sys_user_has_role` row is active. When ACLs keep rows
+from the profile (the count is higher than the rows returned), `access` and
+`audit` say so and draw no conclusion from the missing rows.
 
 `create` writes the dashboard, the canvas above its tabs, one tab and that
 tab's canvas, the rows the Platform Analytics editor and the Fluent Dashboard

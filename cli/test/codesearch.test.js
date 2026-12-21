@@ -198,7 +198,7 @@ test('a slow table is isolated in one step and three slow tables or rate limits 
   }
 });
 
-test('slow groups do not stop the search when their tables are not slow alone', async () => {
+test('slow groups do not stop the search when their tables are not slow alone, and a table asked for by name keeps the ordinary timeout', async () => {
   const { app, calls } = fixture((query) => {
     if (tablesIn(query).length > 1) throw Object.assign(new Error('The instance did not answer within 20s.'), { code: 'network_error' });
     return groups((table, offset) => (offset ? [] : [hit(table, 1)]))(query);
@@ -207,12 +207,10 @@ test('slow groups do not stop the search when their tables are not slow alone', 
   assert.equal(data.status, 'complete');
   assert.equal(data.recordCount, CATALOG.length);
   assert.equal(queriesOf(calls).filter((query) => tablesIn(query).length > 1).length, Math.ceil(CATALOG.length / 10), 'tables of a slow group are read alone from then on');
-});
-
-test('a table asked for by name keeps the ordinary request timeout', async () => {
-  const { app, calls } = fixture({ 0: [row(1)] });
-  await search(app);
-  assert.ok(calls.slice(1).every((call) => !Object.hasOwn(call.options, 'timeout')));
+  // A table asked for by name keeps the ordinary request timeout.
+  const named = fixture({ 0: [row(1)] });
+  await search(named.app);
+  assert.ok(named.calls.slice(1).every((call) => !Object.hasOwn(call.options, 'timeout')));
 });
 
 test('an unreadable row costs its own table, not the others in the request', async () => {

@@ -166,3 +166,166 @@ test('oidc and jwt list and show name each provider\'s claims, keys, keystore an
   const stray = await instance(t, { route: req => req.pathname === '/api/now/table/jwt_claim_validation' ? json({ result: [{ sys_id: id(80), name: 'x', oidc_provider: TEMPLATE }] }) : undefined });
   assert.equal((await stray.run(['oidc', 'show', 'Okta'])).ok, false);
 });
+
+const keys = selfSignedCertificate({ cn: 'idp keys' });
+const JWK = { ...keys.publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
+const DISCOVERY = { issuer: 'https://idp.example', jwks_uri: 'https://idp.example/keys', id_token_signing_alg_values_supported: ['RS256'] };
+// The provider's public endpoints, served by the same fixture transport; anything else on another host is a 404.
+const idp = (overrides = {}) => req => {
+  if (req.url === 'https://idp.example/.well-known/openid-configuration') return json(overrides.discovery ?? DISCOVERY);
+  if (req.url === 'https://idp.example/keys') return overrides.keys ?? json({ keys: [JWK] });
+  if (req.url === 'https://hop.example/.well-known/openid-configuration') return { status: 302, body: '', headers: { location: 'http://hop.example/plain' } };
+  if (req.urlObject.host !== 'fixture.invalid') return failure(404, 'not here');
+  return undefined;
+};
+const outside = mock => mock.requests.filter(req => req.urlObject.host !== 'fixture.invalid');
+
+test('oidc check fetches only the provider\'s public discovery document and JWKS, with no credentials, and certs audit names what is expiring, expired in use, keyless, unreachable or checks nothing', async t => {
+  const mock = await instance(t, { route: idp() });
+  const ok = await mock.run(['oidc', 'check', 'Okta']);
+  assert.equal(ok.exit, 0, ok.stdout + ok.stderr);
+  assert.deepEqual([ok.data.ok, ok.data.metadata.issuer, ok.data.metadata.expected_issuer, ok.data.metadata.issuer_matches, ok.data.metadata.signing_algorithms], [true, 'https://idp.example', 'https://idp.example', true, ['RS256']]);
+  assert.deepEqual(ok.data.jwks.keys, [{ kid: 'k1', kty: 'RSA', alg: 'RS256', use: 'sig' }]);
+  assert.deepEqual(outside(mock).map(req => [req.method, req.url]), [['GET', 'https://idp.example/.well-known/openid-configuration'], ['GET', 'https://idp.example/keys']]);
+  for (const req of outside(mock)) assert.deepEqual([req.headers.authorization, req.headers.cookie, req.headers['x-usertoken']], [undefined, undefined, undefined]);
+
+  // A template URL is a finding with exit 1 and is never fetched.
+  const template = await mock.run(['oidc', 'check', 'Template']);
+  assert.deepEqual([template.exit, template.data.metadata.fetched], [1, false]);
+  assert.equal(outside(mock).length, 2);
+  // --url needs no provider; a non-https URL, credentials in a URL, or a provider and --url together are refused before any fetch.
+  const url = await mock.run(['oidc', 'check', '--url', 'https://idp.example/.well-known/openid-configuration']);
+  assert.deepEqual([url.exit, url.data.provider, url.data.metadata.expected_issuer], [0, null, 'https://idp.example'], JSON.stringify(url.data.findings));
+  const fetched = outside(mock).length;
+  for (const args of [['--url', 'http://idp.example/.well-known/openid-configuration'], ['--url', 'https://user:pw@idp.example/x'], ['Okta', '--url', 'https://idp.example/x'], []]) {
+    const refused = await mock.run(['oidc', 'check', ...args]);
+    assert.deepEqual([refused.ok, refused.exit === 0], [false, false], args.join(' '));
+  }
+  assert.equal(outside(mock).length, fetched);
+  // A URL read from the instance may not point at this machine, and a redirect off https is not followed.
+  mock.table('oidc_provider_configuration').push({ sys_id: id(17), name: 'Local', active: 'true', oidc_url: 'http://127.0.0.1:9/.well-known/openid-configuration', issuer_uri: '' },
+    { sys_id: id(18), name: 'Hop', active: 'true', oidc_url: 'https://hop.example/.well-known/openid-configuration', issuer_uri: '' });
+  const local = await mock.run(['oidc', 'check', 'Local']);
+  assert.deepEqual([local.exit, local.data.metadata.fetched], [1, false]);
+  assert.match(local.data.metadata.error, /points at this machine/);
+  const hop = await mock.run(['oidc', 'check', 'Hop']);
+  assert.match(hop.data.metadata.error, /redirects to a URL that is not fetched: Only https URLs are fetched/);
+  assert.deepEqual(outside(mock).slice(fetched).map(req => req.url), ['https://hop.example/.well-known/openid-configuration']);
+
+  // A wrong issuer and a missing key set are findings with exit 1. (Each fixture instance takes over fetch, so it comes after the first one's checks.)
+  const wrong = await instance(t, { route: idp({ discovery: { ...DISCOVERY, issuer: 'https://other.example' }, keys: failure(500) }) });
+  const bad = await wrong.run(['oidc', 'check', 'Okta']);
+  assert.deepEqual([bad.exit, bad.data.metadata.issuer_matches], [1, false]);
+  assert.deepEqual(bad.data.findings, ['The discovery document\'s issuer https://other.example is not the expected https://idp.example (the provider\'s Issuer URI).', 'The JWKS URL did not answer with a key set: HTTP 500']);
+  // The provider's Issuer URI, when set, is what the issuer must be, over the one the URL implies.
+  wrong.table('oidc_provider_configuration').find(row => row.sys_id === OKTA).issuer_uri = 'https://other.example';
+  assert.equal((await wrong.run(['oidc', 'check', 'Okta'])).data.metadata.issuer_matches, true);
+
+  // The audit: a missing keystore, a keystore of a type the instance cannot sign from, an expiring and an expired-in-use certificate,
+  // an OIDC provider that does not answer, and a claim validation that checks nothing; a denied table is named.
+  const audit = await instance(t, { deny: { saml2_assertion_keystore: 403 }, route: req => {
+    if (req.pathname === '/api/now/table/jwt_keystore_aliases' && !req.query.includes('signing_keystoreIN')) return json({ result: [
+      { sys_id: BOXKEY, name: 'Box key', active: 'true', key_source: 'sys_certificate', signing_algorithm: 'rsa_256', signing_keystore: SOON },
+      { sys_id: TRUSTKEY, name: 'Trust key', active: 'true', key_source: 'sys_certificate', signing_algorithm: 'es_256', signing_keystore: SPARE },
+      { sys_id: BAREKEY, name: 'Gone key', active: 'true', key_source: 'sys_certificate', signing_algorithm: 'rsa_256', signing_keystore: id(99) },
+      { sys_id: HMACKEY, name: 'Shared key', active: 'true', key_source: 'sys_certificate', signing_algorithm: 'hmac_256', signing_keystore: '' },
+      { sys_id: id(61), name: 'P12 key', active: 'true', key_source: 'sys_certificate', signing_algorithm: 'rsa_256', signing_keystore: id(60) },
+    ] });
+    if (req.url.startsWith('https://down.example/')) return failure(503);
+    return idp()(req);
+  } });
+  audit.table('sys_certificate').find(row => row.sys_id === SOON).type = 'key_store';
+  // A PKCS12 keystore holds a private key, but the instance signs only from a Java or BC FIPS keystore.
+  audit.table('sys_certificate').push(cert(id(60), 'p12 store', 300, { type: 'pkcs12_key_store' }));
+  audit.table('oidc_provider_configuration').push({ sys_id: id(16), name: 'Down', active: 'true', oidc_url: 'https://down.example/.well-known/openid-configuration', issuer_uri: '', user_claim: 'sub', user_field: 'user_name' });
+  const run = await audit.run(['certs', 'audit', '--days', '30']);
+  assert.equal(run.exit, 0, run.stdout + run.stderr);
+  assert.deepEqual(run.data.findings.map(f => [f.kind, f.name]), [['certificate_expiring', 'idp signing'], ['expired_certificate_in_use', 'old mtls'], ['jwt_key_wrong_keystore', 'Trust key'],
+    ['jwt_key_missing_keystore', 'Gone key'], ['jwt_key_wrong_keystore', 'P12 key'], ['oidc_metadata_unreachable', 'Down'], ['claim_checks_nothing', 'tid']]);
+  assert.match(run.data.findings[1].text, /^old mtls expired 5 day\(s\) ago and is still used by Protocol profile \(mutual TLS\) https-mtls, HTTP connection Bank API, REST method post payment\.$/);
+  // The keystore beyond the certificates read is looked up by sys_id before it is called missing; inactive providers are not fetched.
+  assert.ok(audit.requestsTo('GET', 'sys_certificate').some(req => req.query === `sys_idIN${id(99)}`));
+  assert.deepEqual(run.data.unread, ['saml2_assertion_keystore.signing_keystore']);
+  assert.equal(outside(audit).filter(req => /\{|login\.example/.test(decodeURIComponent(req.url))).length, 0);
+  assert.equal(run.data.counts.oidc_fetched, 2);
+  const quiet = await audit.run(['certs', 'audit', '--no-fetch', '--days', '5']);
+  assert.deepEqual(quiet.data.findings.map(f => f.kind).filter(kind => /certificate_expiring|oidc/.test(kind)), []);
+  const reads = audit.requests.length;
+  for (const days of ['0', '3651', '1.5']) assert.equal((await audit.run(['certs', 'audit', '--days', days])).ok, false, days);
+  assert.equal(audit.requests.length, reads);
+  assert.deepEqual([...audit.writes(), ...mock.writes()], []);
+});
+
+test('jwt decode reads the token from a file, shows claims and times without echoing it, and checks its signature against a JWKS, a provider, a certificate on the instance or a local PEM', async t => {
+  const { sign } = await import('node:crypto');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const ec = selfSignedCertificate({ cn: 'ec signer', kind: 'ec' });
+  const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = (header, claims, key = keys.privateKey, options = {}) => {
+    const input = `${b64(header)}.${b64(claims)}`;
+    return `${input}.${sign('sha256', Buffer.from(input), { key, ...options }).toString('base64url')}`;
+  };
+  const mock = await instance(t, { route: idp() });
+  mock.table('sys_certificate').push(cert(id(104), 'idp public', 300, { pem_certificate: keys.pem }), cert(id(105), 'keystore', 300, { type: 'pkcs12_key_store', pem_certificate: '' }));
+  const file = (name, text) => { const where = path.join(mock.directory, name); fs.writeFileSync(where, text); return where; };
+  const good = jwt({ alg: 'RS256', typ: 'JWT', kid: 'k1' }, { iss: 'https://idp.example', sub: 'abel', aud: 'client-1', iat: now - 60, nbf: now - 60, exp: now + 3600 });
+  const tokenFile = file('token.txt', `Bearer ${good}\n`);
+
+  const decoded = await mock.run(['jwt', 'decode', '--file', tokenFile]);
+  assert.equal(decoded.exit, 0, decoded.stdout + decoded.stderr);
+  assert.deepEqual([decoded.data.token.header, decoded.data.token.claims.sub, decoded.data.token.status, decoded.data.verification], [{ alg: 'RS256', typ: 'JWT', kid: 'k1' }, 'abel', 'valid', null]);
+  assert.equal(decoded.data.token.times.exp.utc, new Date((now + 3600) * 1000).toISOString());
+  assert.ok(decoded.data.token.expires_in_seconds > 3500);
+  // The token and its signature are never in the output, and decoding alone sends nothing anywhere.
+  assert.ok(!decoded.stdout.includes(good.split('.')[2]) && !decoded.stdout.includes(good.split('.')[1]), 'the token was echoed');
+  assert.deepEqual(mock.requests.length, 0);
+
+  for (const [args, kind] of [[['--jwks', 'https://idp.example/keys'], 'jwks'], [['--oidc', 'Okta'], 'oidc'], [['--cert', 'idp public'], 'certificate'], [['--pem-file', file('pub.pem', keys.pem)], 'pem']]) {
+    const run = await mock.run(['jwt', 'decode', '--file', tokenFile, ...args]);
+    assert.deepEqual([run.exit, run.data.verification.source.kind, run.data.verification.verified], [0, kind, true], `${args.join(' ')}: ${run.stdout}`);
+    if (kind === 'oidc') assert.deepEqual(run.data.verification.issuer, { expected: 'https://idp.example', token: 'https://idp.example', matches: true });
+  }
+  // A token from another issuer, signed with the provider's keys (one key set shared by many tenants), still fails --oidc.
+  const tenant = await mock.run(['jwt', 'decode', '--file', file('tenant.txt', jwt({ alg: 'RS256', kid: 'k1' }, { iss: 'https://idp.example/other-tenant', exp: now + 60 })), '--oidc', 'Okta']);
+  assert.deepEqual([tenant.exit, tenant.data.verification.verified, tenant.data.verification.issuer.matches], [1, true, false]);
+  // The provider's Issuer URI is what the token's iss must be, as the instance checks it.
+  mock.table('oidc_provider_configuration').find(row => row.sys_id === OKTA).issuer_uri = 'https://idp.example/other-tenant';
+  assert.equal((await mock.run(['jwt', 'decode', '--file', file('tenant2.txt', jwt({ alg: 'RS256', kid: 'k1' }, { iss: 'https://idp.example/other-tenant', exp: now + 60 })), '--oidc', 'Okta'])).exit, 0);
+  mock.table('oidc_provider_configuration').find(row => row.sys_id === OKTA).issuer_uri = 'https://idp.example';
+  // The token itself is never sent: no request carries it.
+  assert.ok(mock.requests.every(req => !req.url.includes(good.split('.')[1]) && !String(req.bodyText).includes(good.split('.')[1]) && !JSON.stringify(req.headers).includes(good.split('.')[2])));
+
+  // A tampered token, the wrong key, an unknown kid, an expired token, ES256 and an unsigned token.
+  const [h, , sig] = good.split('.');
+  const tampered = file('tampered.txt', `${h}.${b64({ sub: 'root', exp: now + 60 })}.${sig}`);
+  const failed = await mock.run(['jwt', 'decode', '--file', tampered, '--jwks', 'https://idp.example/keys']);
+  assert.deepEqual([failed.exit, failed.data.verification.verified, failed.data.verification.reason], [1, false, 'The signature does not match this key.']);
+  const wrongKey = await mock.run(['jwt', 'decode', '--file', tokenFile, '--pem-file', file('ec.pem', ec.pem)]);
+  assert.deepEqual([wrongKey.exit, wrongKey.data.verification.reason], [1, 'RS256 needs an RSA key; this one is ec.']);
+  const otherKid = await mock.run(['jwt', 'decode', '--file', file('kid.txt', jwt({ alg: 'RS256', kid: 'k2' }, { exp: now + 60 })), '--jwks', 'https://idp.example/keys']);
+  assert.equal(otherKid.data.verification.reason, 'The key set has no key with kid k2.');
+  const expired = await mock.run(['jwt', 'decode', '--file', file('old.txt', jwt({ alg: 'ES256' }, { exp: now - 120 }, ec.privateKey, { dsaEncoding: 'ieee-p1363' })), '--pem-file', file('ec2.pem', ec.pem)]);
+  assert.deepEqual([expired.exit, expired.data.token.status, expired.data.verification.verified], [0, 'expired', true]);
+  const unsigned = await mock.run(['jwt', 'decode', '--file', file('none.txt', `${b64({ alg: 'none' })}.${b64({ sub: 'x' })}.`), '--pem-file', file('pub2.pem', keys.pem)]);
+  assert.deepEqual([unsigned.exit, unsigned.data.token.status, unsigned.data.verification.reason], [1, 'no_expiry', 'The token is unsigned (alg none), so it is never accepted.']);
+
+  // Refused before any request: two key sources, a private key as --pem-file, a keystore with no PEM, malformed tokens; errors never quote the token.
+  const before = mock.requests.length;
+  for (const [args, message] of [[['--jwks', 'https://idp.example/keys', '--pem-file', 'x'], /one of --jwks/], [['--pem-file', file('key.pem', keys.privateKey.export({ type: 'pkcs8', format: 'pem' }))], /private key/],
+    [['--jwks', 'http://idp.example/keys'], /https/]]) {
+    const refused = await mock.run(['jwt', 'decode', '--file', tokenFile, ...args]);
+    assert.equal(refused.ok, false, args.join(' '));
+    assert.match(refused.stdout + refused.stderr, message);
+  }
+  assert.equal(mock.requests.length, before);
+  for (const [text, message] of [['a.b', /three base64url parts/], ['a.b.c.d.e', /encrypted JWT/], [`${b64({ alg: 'RS256' })}.bm90IGpzb24.x`, /payload is not base64url JSON/]]) {
+    const refused = await mock.run(['jwt', 'decode', '--file', file('bad.txt', text)]);
+    assert.match(refused.stdout + refused.stderr, message);
+    assert.ok(!(refused.stdout + refused.stderr).includes('not json'), 'the payload was quoted');
+  }
+  const keystore = await mock.run(['jwt', 'decode', '--file', tokenFile, '--cert', 'keystore']);
+  assert.match(keystore.stdout + keystore.stderr, /has no PEM to check against/);
+  assert.deepEqual(mock.writes(), []);
+});
