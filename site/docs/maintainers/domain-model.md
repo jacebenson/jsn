@@ -1468,6 +1468,19 @@ Dispatch is not success; log and artifact readback are required.
 
 `atf suites create` lives in the same module. It plans with reads only: no `sys_atf_test_suite` of the name (compared without case), and each `--test` resolved to one `sys_atf_test`, refusing one given twice. It writes through the Table API, unlike `atf create`, since a suite and its `sys_atf_test_suite_test` rows have no before-insert rule that needs anything set first: the suite, then one member row per test with `order` 100, 200 and so on, stopping at the first insert that fails or returns no sys_id. It reads the suite back by sys_id, expecting its name and `active` true, and its members by `test_suite` in `order`, comparing each member's raw `test` and `order` with the plan; any difference, or a partial failure, exits 1 with the suite sys_id. A suite insert that answers without a sys_id reports `writes_performed: null`, since the suite may exist. `suites create` is a nested path, so `isLocalPreview` matches `localPreviewSubcommands` entries word by word, as the capture-context exemptions already do. The list options of `atf suites` are `global: false`, so `create` refuses them.
 
+## Legacy Performance Analytics widgets
+
+`src/pa-widgets.js` reads Core UI widgets (`pa_widgets`) and never changes
+them. A widget's placement is a `sys_portal_preferences` row named `sys_id`
+whose value is the widget's sys_id; its section's page is a dashboard tab's
+page when a `pa_tabs` row names it, else a homepage. Dashboards come from
+`pa_m2m_dashboard_tabs`, and a link to a `pa_dashboards` row that is not on the
+instance is reported as missing, not dropped. The stored `related_dashboards`
+count is shown beside the placements, never used for them. Whether the platform
+would migrate a widget follows `MigrateDashboardAjax.paWidgetMigrationCondition`.
+A read cut at its bound marks the widgets it covers as incomplete, and the
+audit claims nothing about them.
+
 ## Release channel
 
 The installed package version determines the npm update channel: versions with

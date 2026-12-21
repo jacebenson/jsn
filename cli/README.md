@@ -1361,6 +1361,33 @@ written. It writes the widget row and adds the widget to the tab
 canvas's `layout` copy, then reads both back; a failed layout update names the
 widget row it left behind.
 
+## Legacy Performance Analytics widgets
+
+```sh
+jsn pawidgets list --type score --indicator "Number of open incidents"
+jsn pawidgets show "Average resolution time"
+jsn pawidgets usage --limit 100
+jsn pawidgets audit
+```
+
+These are the Core UI widgets (`pa_widgets`) that responsive dashboards and
+homepages show, apart from the Platform Analytics dashboards above. `show`
+gives a widget's indicator, breakdowns, extra indicators
+(`pa_widget_indicators`) and elements, the pages it sits on, and any migration
+bridge row (`par_coreui_migration_bridge_component`) naming the Platform
+Analytics component made from it. A widget sits on a page as a portal section
+whose `sys_id` preference holds the widget's sys_id; `usage` says whether each
+page is a dashboard tab (`pa_tabs`) or a homepage, and which dashboards hold the
+tab, marking a link to a dashboard that is not on the instance. The widget's own
+Dashboard count field is shown beside what jsn found, because the two can
+disagree.
+
+`audit` reads every widget and widget indicator row and names indicators and
+breakdowns that are not on the instance, widgets with nothing to show, widgets
+on no page, and widgets the platform's Migrate PA Widget action will not
+migrate (Workbench and text widgets, treemap, funnel, pyramid, spider and
+relative compare, previous period charts).
+
 ## Outbound REST calls
 
 ```sh
