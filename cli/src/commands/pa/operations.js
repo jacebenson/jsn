@@ -2,9 +2,10 @@ import { buildRerunCommand } from '../../helpers.js';
 import { errUsage } from '../../errors.js';
 import { listDiagnostics, showDiagnostic, listFindings, listExecutions, showExecution, planRun, runDiagnostics, planMark, applyMark, MESSAGE_STATES,
   formatDiagnostics, formatDiagnostic, formatFindings, formatExecutions, formatExecution, formatRun as formatDiagnosticsRun, formatMark } from '../../pa-diagnostics.js';
+import { readUsage, readCache, formatUsage, formatCache } from '../../pa-usage.js';
 import { readHealth, listRuns, showRun, rankSourceRuns, formatHealth, formatRuns, formatRun, formatSourceRuns } from '../../pa-health.js';
 
-// Performance Analytics operations: collection health, job runs and diagnostics.
+// Performance Analytics operations: collection health, job runs, diagnostics, indicator usage and the score cache.
 
 // Sends data with its human text on a non-enumerable _formatted, as every read family does.
 export const paRespond = (app, data, format, summary, breadcrumbs) => {
@@ -133,6 +134,28 @@ function diagnosticsCommand(wrap) {
   };
 }
 
+const usageCommand = wrap => ({ command: 'usage', describe: 'Indicator usage from Usage Insights: views, users, load time, and indicators collected that nobody views',
+  builder: sub => sub.option('unused', { type: 'boolean', default: false, describe: 'Only indicators whose collection is on and that have no views' })
+    .option('sort', { type: 'string', default: 'views', describe: 'Rank by views, users or load (average load time)' })
+    .option('limit', { type: 'number', default: 20, describe: 'Page size, 1 to 200' }).option('offset', { type: 'number', default: 0, describe: 'Nonnegative page offset' })
+    .epilogue('Reads pa_indicator_aggregated_metrics, which the daily PA Indicator Aggregated Metrics Table Refresh job writes. An indicator collected every day that nobody views is a candidate to stop collecting. Read-only.'),
+  handler: wrap(async (argv, app) => {
+    app.requireInstance();
+    const data = await readUsage(app.sdk, { unused: argv.unused === true, sort: argv.sort, limit: argv.limit, offset: argv.offset });
+    paRespond(app, data, formatUsage, data.visibility || `${data.indicators} indicator(s), ${data.collected_unviewed ?? 'unknown'} collecting but never viewed`);
+  }),
+});
+
+const cacheCommand = wrap => ({ command: 'cache', describe: 'The score cache: cached score sets per indicator, breakdown and date range, and which are older than the indicator\'s scores',
+  builder: sub => sub.option('indicator', { type: 'string', describe: 'Only this indicator, by name or sys_id' })
+    .epilogue('Reads pa_cached_scores and counts pa_dm_single_score_cache. The platform has no action to clear the cache, so jsn only reads it. Read-only.'),
+  handler: wrap(async (argv, app) => {
+    app.requireInstance();
+    const data = await readCache(app.sdk, { indicator: argv.indicator });
+    paRespond(app, data, formatCache, `${data.count} cached score set(s), ${data.older_than_scores} older than their indicator's scores${data.age_unknown ? `, ${data.age_unknown} of unknown age` : ''}${data.more ? ', more not read' : ''}`);
+  }),
+});
+
 const healthCommand = wrap => ({ command: 'health', describe: 'One read of Performance Analytics health: failing, warning and long-running jobs, slow sources, stale or missing scores, the last diagnostics run and the score cache',
   builder: sub => sub.option('since', since).option('limit', { type: 'number', default: 10, describe: 'Items shown per finding, 1 to 100' })
     .epilogue([
@@ -151,5 +174,5 @@ const healthCommand = wrap => ({ command: 'health', describe: 'One read of Perfo
 });
 
 export function paOperationsNouns(wrap) {
-  return [healthCommand(wrap), runsCommand(wrap), diagnosticsCommand(wrap)];
+  return [healthCommand(wrap), runsCommand(wrap), diagnosticsCommand(wrap), usageCommand(wrap), cacheCommand(wrap)];
 }

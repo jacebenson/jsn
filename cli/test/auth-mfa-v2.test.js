@@ -118,16 +118,14 @@ test('noninteractive MFA is actionable, stable and never dispatches, and an ordi
   t.mock.method(globalThis, 'fetch', async () => { throw failure; });
   await assert.rejects(client.list('incident'), e => e === failure);
 });
-test('rejected codes stop at three attempts without dispatching a mutation', async t => {
+test('rejected codes stop at three attempts without dispatching a mutation, and human typing does not consume the pending operation deadline', async t => {
   const h = harness(t, { invalid: true });
   await assert.rejects(h.client.create('incident', {}), { code: 'mfa_code_rejected' });
   assert.equal(h.prompts(), 3);
   assert.ok(!h.requests.some(r => new URL(r.url).pathname === '/api/now/table/incident'));
-});
-test('human typing does not consume the pending operation deadline', async t => {
-  const h = harness(t, { timeout: 25, prompt: async () => { await new Promise(r => setTimeout(r, 70)); return '123456'; } });
-  await h.client.create('incident', {});
-  assert.equal(h.requests.filter(r => new URL(r.url).pathname === '/api/now/table/incident').length, 1);
+  const slow = harness(t, { timeout: 25, prompt: async () => { await new Promise(r => setTimeout(r, 70)); return '123456'; } });
+  await slow.client.create('incident', {});
+  assert.equal(slow.requests.filter(r => new URL(r.url).pathname === '/api/now/table/incident').length, 1);
 });
 test('Escape through interactive records count path keeps Cancelled without fallback', async t => {
   const cancelled = Object.assign(new Error('Cancelled.'), { name: 'PromptCancelled' });

@@ -1827,6 +1827,33 @@ collects, active jobs whose last run collected with errors, breakdowns with no
 mapping for an indicator's facts table, formulas that name missing indicators,
 and collected indicators with no recent score.
 
+The writes follow the PA forms: one record per Table API call, so the
+platform's own business rules still run, and each previews until `--yes`.
+
+```sh
+jsn pa sources create --name "Open incidents" --table incident --conditions active=true
+jsn pa indicators create --name "Open P1 incidents" --source "Open incidents" --conditions priority=1 --unit "#" --direction minimize
+jsn pa indicators create --name "Reassignments per incident" --formula "[[Reassignments]] / [[Open incidents]]"
+jsn pa breakdowns map "Assignment Group" --table task --field assignment_group
+jsn pa indicators add-breakdown "Open P1 incidents" --breakdown "Assignment Group"
+jsn pa targets create --indicator "Open P1 incidents" --value 5 --from 2027-01-01
+jsn pa jobs create --name "Open P1 history" --run on_demand --start-ago 30 --end-ago 0
+jsn pa jobs add-indicator "Open P1 history" --indicator "Open P1 incidents"
+jsn pa jobs run "Open P1 history" --yes
+```
+
+jsn refuses before writing what the platform would refuse or collect nothing
+from: an automated indicator whose frequency differs from its source's, a
+field that cannot be summed, conditions on fields the table lacks, a taken
+name, a breakdown with no mapping on the indicator's facts table or a table it
+extends, a formula indicator in a job, a second target for one element. Every
+field written is read back; one that reads back differently exits 1 and names
+it. `jobs run` does what the job's Execute Now button does, then waits for the
+run's log and lists its warnings and errors. A historic collection is a job
+with a wide `--start-ago`, run once. Configuration writes are application files
+captured in the update set, so they take `--expect-scope` and
+`--expect-update-set`; `jobs run` writes scores and logs only.
+
 ## Platform Analytics dashboards
 
 ```sh
@@ -2095,6 +2122,27 @@ lets an admin change. It previews first and reads each message back. A finding s
 run no longer finds the problem. The plugin ships its diagnostics read-only, so jsn does not
 create or edit them.
 
+## Performance Analytics usage and score cache
+
+```sh
+jsn pa usage --unused
+jsn pa usage --sort users --limit 50
+jsn pa cache
+jsn pa cache --indicator "Number of open incidents"
+```
+
+`usage` reads Usage Insights' per-indicator roll-up, `pa_indicator_aggregated_metrics`, which the
+daily PA Indicator Aggregated Metrics Table Refresh job rewrites: views, unique users, when last
+viewed, average load time, whether collection is on and whether the indicator is above the row
+count limit. `--unused` lists indicators that are collected but have never been viewed, the ones
+worth turning off. `--sort` ranks by `views`, `users` or `load`. Average load time has its own
+read ACL; when this user cannot read it jsn says so and refuses to rank by it rather than rank
+every indicator as zero.
+
+`cache` reads `pa_cached_scores`, one row per indicator (or indicator, breakdown and element),
+date range and score limit, and counts `pa_dm_single_score_cache`. An entry whose scores changed
+before its indicator's latest score change holds older scores than the indicator has now. The
+platform has no action that clears the cache, so jsn only reads it. Both are reads.
 
 ## Legacy Performance Analytics widgets
 

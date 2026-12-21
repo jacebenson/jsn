@@ -213,14 +213,12 @@ test('slow groups do not stop the search when their tables are not slow alone, a
   assert.ok(named.calls.slice(1).every((call) => !Object.hasOwn(call.options, 'timeout')));
 });
 
-test('an unreadable row costs its own table, not the others in the request', async () => {
-  const { app } = fixture(groups((table, offset) => (offset ? [] : table === 'sys_script' ? [null] : [hit(table, 1)])));
-  const data = await search(app, { table: undefined, limit: 1000 });
+test('an unreadable row costs its own table, not the others in the request, and access denial stops the lanes from starting another request', async () => {
+  const unreadable = fixture(groups((table, offset) => (offset ? [] : table === 'sys_script' ? [null] : [hit(table, 1)])));
+  const data = await search(unreadable.app, { table: undefined, limit: 1000 });
   assert.deepEqual(data.coverage.filter((source) => source.status !== 'complete').map((source) => [source.table, source.reason]), [['sys_script', 'GraphQL returned an unreadable row']]);
   assert.equal(data.recordCount, CATALOG.length - 1);
-});
 
-test('access denial stops the lanes from starting another request', async () => {
   const { app, calls } = fixture((query) => (tablesIn(query).includes('bsm_action') ? { errors: [{ message: 'Forbidden' }] } : groups((table) => [hit(table, 1)])(query)));
   await assert.rejects(search(app, { table: undefined }), /Forbidden/);
   await new Promise((resolve) => setTimeout(resolve, 20));
