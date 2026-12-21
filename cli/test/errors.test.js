@@ -85,16 +85,10 @@ describe('AppError', () => {
     assert.strictEqual(e.cause, null);
   });
 
-  it('formats toString with hint', async () => {
+  it('formats toString with and without a hint', async () => {
     const { AppError, CodeUsage } = await import('../src/errors.js');
-    const e = new AppError(CodeUsage, 'test', 'hint');
-    assert.ok(e.toString().includes('hint'));
-  });
-
-  it('formats toString without hint', async () => {
-    const { AppError, CodeUsage } = await import('../src/errors.js');
-    const e = new AppError(CodeUsage, 'test');
-    assert.strictEqual(e.toString(), 'usage_error: test');
+    assert.ok(new AppError(CodeUsage, 'test', 'hint').toString().includes('hint'));
+    assert.strictEqual(new AppError(CodeUsage, 'test').toString(), 'usage_error: test');
   });
 });
 
@@ -256,22 +250,13 @@ describe('errAmbiguous', () => {
 });
 
 describe('asError', () => {
-  it('wraps plain Error as AppError', async () => {
-    const { asError, AppError } = await import('../src/errors.js');
+  it('wraps a plain Error, passes an AppError through and returns null for null', async () => {
+    const { asError, AppError, CodeUsage } = await import('../src/errors.js');
     const result = asError(new Error('something broke'));
     assert.ok(result instanceof AppError);
     assert.strictEqual(result.code, 'unknown');
-  });
-
-  it('passes through AppError', async () => {
-    const { asError, AppError, CodeUsage } = await import('../src/errors.js');
     const original = new AppError(CodeUsage, 'test');
-    const result = asError(original);
-    assert.strictEqual(result, original);
-  });
-
-  it('returns null for null input', async () => {
-    const { asError } = await import('../src/errors.js');
+    assert.strictEqual(asError(original), original);
     assert.strictEqual(asError(null), null);
   });
 });
