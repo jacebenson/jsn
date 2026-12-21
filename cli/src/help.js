@@ -110,6 +110,7 @@ const ACCESS_COMMANDS = [
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
   { name: 'userroles', alias: 'ur', desc: 'Direct user roles' },
   { name: 'users', alias: 'user', desc: 'Manage users' },
+  { name: 'userprefs', desc: 'User preferences on the instance (sys_user_preference): list, get, set, copy, reset' },
 ];
 
 const UX_COMMANDS = [
@@ -133,6 +134,7 @@ const UX_COMMANDS = [
   { divider: '── Service Portal ──' },
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
+  { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
 
   { divider: '── Next Experience (Workspaces) ──' },
@@ -141,6 +143,7 @@ const UX_COMMANDS = [
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
+  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit, migration (read-only)' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
@@ -181,6 +184,7 @@ const CONFIG_COMMANDS = [
   { name: 'aiagents', alias: 'aia', desc: 'AI agents, tools, workflows, triggers: read, audit, create, update' },
   { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
 ];
 
 const DEVELOPER_COMMANDS = [
