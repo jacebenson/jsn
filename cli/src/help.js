@@ -101,6 +101,7 @@ const ACCESS_COMMANDS = [
   { name: 'acls', alias: 'acl', desc: 'Access controls' },
   { name: 'b4rules', alias: 'b4r', desc: 'Before-query business rules (see also Automation)' },
   { name: 'roles', alias: 'role', desc: 'Roles' },
+  { name: 'oauthclients', desc: 'Inbound OAuth clients and registries: audit, create, update' },
   { name: 'privileges', alias: 'priv', desc: 'Scope privileges' },
   { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },

@@ -528,6 +528,16 @@ const deferredFamilies = {
     },
     module: "./commands/_simple.js", exportName: "importCmd",
   },
+  "oauthclients": {
+    definition: {
+      command: "oauthclients [subcommand]",
+      describe: "Application registries: list, show and audit inbound OAuth clients and providers; create and update inbound clients without printing their secrets",
+      summary: "OAuth clients and application registries",
+    },
+    // A registry is an Application File, so its writes go through the capture guard by table ancestry.
+    capabilities: { queryTable: "oauth_entity", mutationContext: "table", table: "oauth_entity", mutationSubcommands: ["create", "update"] },
+    module: "./commands/oauthclients.js", exportName: "oauthclientsCmd",
+  },
   "aliases": {
     definition: {
       command: "aliases [subcommand]",
