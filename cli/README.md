@@ -1582,6 +1582,32 @@ link or list instance, route map or instance option names, menu items that link 
 portals pointing at a missing page, theme or menu, and cloned widgets not changed since the clone.
 Widget code is not read, so a page that only code opens is reported as unlinked.
 
+## Change Service Portal content
+
+```sh
+jsn spwidgets update acme-card --template card.html --server-script server.js --provider acmeStore
+jsn sppages update acme_home --title "Acme home" --roles itil
+jsn sppages add-widget acme_home --widget widget-simple-list --option table=incident --option maximum_entries=5
+jsn sppages set-options <instance-id> --option maximum_entries=10 --unset filter
+jsn sppages move-widget <instance-id> --column <column-id> --order 2
+jsn sppages remove-widget <instance-id>
+jsn portals update acme --homepage acme_home --theme "Acme theme" --menu "Acme menu" --css-var '$brand-primary=#0b5394'
+jsn portals theme-set "Acme theme" --css-var '$navbar-inverse-bg=#111' --unset-css-var '$old'
+jsn portals menu-create --title "Acme menu"
+jsn portals item-add "Acme menu" --label Requests --page my_requests
+jsn portals item-update <item-id> --order 50 --no-active
+```
+
+Each one also takes `--expect-scope <scope> --expect-update-set <set>`, left out above. Each previews
+the change field by field and writes nothing until `--yes`; with `--yes` it writes
+only the fields that differ and reads them back. These are application files, so each needs a
+writable profile and the capture context, the preview included, and the record changed must be in
+the scope named. A base system widget is refused: clone it with the platform's Clone Widget action first. Widget options are checked
+against the widget's option schema and field list, and a column against the page, before anything
+is written. Instance and column ids come from `jsn sppages tree <page>`, menu item ids from
+`jsn portals menu <menu>`.
+
+
 ## Announcements
 
 ```sh
@@ -1861,6 +1887,38 @@ part way names what it left behind.
   choice-list or reference `--field` (table.field), narrowing each `--target`
   table.field (default the field itself), several values at a time unless
   `--single`. `jsn dashboards filters` then shows the widgets it narrows.
+
+## Performance Analytics configuration
+
+```sh
+jsn pa groups show "Service desk"
+jsn pa groupmembers add --group "Service desk" --indicator "Number of open incidents" \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa bucketgroups show "Incident Age Ranges (Days)"
+jsn pa buckets create --group "Age (days)" --name "0-7 days" --start 0 --end 7 \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa scripts create --name "Incident age" --table incident --fields opened_at \
+  --script-file age.js --expect-scope global --expect-update-set "PA" --yes
+jsn pa config-audit --check buckets,groups
+```
+
+`jsn pa` reads and writes the records behind the Performance Analytics forms:
+indicator groups (`groups`, and their members in `groupmembers`), `units`,
+`scripts`, `bucketgroups` and `buckets`, `timeseries` (read only), chart and
+target colour schemes (`chartschemes`, `targetschemes`) and business calendar
+`retention`. Each noun has `list` and `show`; the writable ones have `create`
+(`add` for a group member) and `update`, which preview unless `--yes`.
+
+A write resolves every name it is given to one record, checks what the form's
+business rules check, and writes nothing when a check fails: an indicator whose
+calendar differs from the group's, a bucket that overlaps another in its group
+(a bucket holds Start up to but not including End), a script that reads a
+`current.<column>` its fields do not list, a script's facts table changing while
+something uses it, target range limits that do not rise. It goes through the
+Table API, so the platform's own rules still run, and reads the record back.
+Most of these tables are application files, so their writes need
+`--expect-scope` and `--expect-update-set`. `config-audit` reports bucket gaps
+and overlaps, groups with no indicators and scripts nothing uses.
 
 ## Performance Analytics health and job runs
 

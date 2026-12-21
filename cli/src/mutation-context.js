@@ -65,10 +65,13 @@ async function isCustomizationTable(sdk, table) {
   }
 }
 
+// The table a write lands in: declared, declared per subcommand, or the --table given.
+const contextTable = (caps, argv) => (typeof caps.table === 'function' ? caps.table(argv) : caps.table) || argv.table;
+
 export async function writesCustomization(sdk, argv) {
   if (!needsMutationContext(argv)) return false;
   const caps = collectCapabilities().get(argv._?.[0]) || {};
-  return caps.mutationContext !== 'table' || isCustomizationTable(sdk, caps.table || argv.table);
+  return caps.mutationContext !== 'table' || isCustomizationTable(sdk, contextTable(caps, argv));
 }
 
 /**
@@ -222,7 +225,7 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   }
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
   context.verified = true;
-  if (caps.mutationContext === 'table') context.table = caps.table || argv.table;
+  if (caps.mutationContext === 'table') context.table = contextTable(caps, argv);
   context.source = 'fresh_preferences_and_session';
   context.expected = expected;
   context.diagnostics = selected ? [selected] : [];
