@@ -1110,6 +1110,19 @@ missing. `src/jwt-token.js` decodes locally: the token comes from `--file` or
 stdin, is never sent or printed, and parse errors do not quote it. HS tokens are
 not checked, as jsn takes no shared secret.
 
+`src/oidc-jwt-write.js` creates and updates `oidc_provider_configuration`,
+`jwt_provider` and `jwt_claim_validation` rows, and updates
+`jwt_keystore_aliases` rows, with the Table API. Inputs are checked before any request; a name is refused when another
+row has it; an update sends only the fields that differ after the record's scope
+is checked; each write is read back by sys_id and a field that did not hold
+exits 1; every read names its fields, so a password column is never requested.
+The platform's business rules on `jwt_keystore_aliases` open an RSA key's
+keystore with its Signing Key Password on insert and update, accept only an
+active `key_store` or `bcfks_key_store`, and sign EC keys only from KMF, so jsn
+creates no key, refuses HMAC and KMF keys, EC algorithms and other keystore
+types before writing, and never writes a password field or an `oauth_entity`
+row.
+
 ## REST message call log
 
 `src/restmessage-logs.js` is the layer behind

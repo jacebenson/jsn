@@ -1015,6 +1015,27 @@ as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
 checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
 issuer. The token is never sent anywhere or printed.
 
+```sh
+jsn oidc create --name Entra --metadata-url https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration \
+  --user-claim preferred_username --user-field user_name --expect-scope global --expect-update-set "OIDC" --yes
+jsn jwt key-update "Box key" --kid box-2 --x5t --dry-run
+jsn jwt create --name Box --key "Box key" --expiry 300 --dry-run
+jsn jwt claim-add --provider Box --name aud --value https://api.box.com/oauth2/token --dry-run
+jsn jwt claim-update <claim sys_id> --value <new value> --dry-run
+```
+
+`oidc create` and `update`, `jwt create` and `update`, `jwt key-update`, and
+`jwt claim-add` and `claim-update` write the fields each form sets with the
+Table API. Each previews until `--yes` (`--dry-run` previews on a
+read-only profile), checks every input before a request, sends only the fields
+that differ, reads the record back and exits 1 when a field did not hold. They
+are application files captured in the selected update set, so a write needs
+`--expect-scope` and `--expect-update-set`. A JWT key is created on the JWT Keys
+form, because the instance opens its keystore with the Signing Key Password,
+which jsn never sets. `key-update` changes RSA keys on a Java or BC FIPS
+keystore; HMAC and KMF keys, password fields and OAuth registries are left to
+their forms.
+
 ## Register an event
 
 ```sh
