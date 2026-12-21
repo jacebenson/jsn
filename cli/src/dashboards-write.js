@@ -153,7 +153,9 @@ export async function planWidget(app, argv) {
   const own = board.widgets.filter(widget => widget.canvas_id === canvas.sys_id);
   const y = Math.max(0, ...own.map(widget => widget.y + widget.h), ...layout.map(item => (Number(item?.y) || 0) + (Number(item?.h) || 0)));
   const props = widgetProps(argv.type, { table, filter, title, metric, field: argv.field, groupBy: argv.groupBy, columns: columns.join(',') });
-  return { dashboard: board.dashboard, tab, canvas: canvas.sys_id, layout, kind: argv.type, component: kind.component, title, props, x: 0, y, w, h };
+  // A canvas with widgets and an empty layout (a Fluent dashboard) is laid out from its rows; keep it so.
+  const rowsOnly = !String(canvas.layout ?? '').trim() && own.length > 0;
+  return { dashboard: board.dashboard, tab, canvas: canvas.sys_id, layout, rowsOnly, kind: argv.type, component: kind.component, title, props, x: 0, y, w, h };
 }
 
 export async function addWidget(sdk, plan) {
@@ -163,7 +165,7 @@ export async function addWidget(sdk, plan) {
   const where = `Widget "${plan.title}" (${row.sys_id}) was added to tab "${plan.tab.name}"`;
   const entry = { sys_id: row.sys_id, x: plan.x, y: plan.y, w: plan.w, h: plan.h, name: plan.title, component_id: plan.component, component_props: json };
   let currentLayout = plan.layout;
-  try {
+  if (!plan.rowsOnly) try {
     const [freshCanvas] = await sdk.listStrict('par_dashboard_canvas', new URLSearchParams({ sysparm_query: `sys_id=${plan.canvas}`, sysparm_fields: 'sys_id,layout', sysparm_limit: '1' }));
     if (freshCanvas?.layout) {
       const parsed = JSON.parse(freshCanvas.layout);
@@ -171,7 +173,7 @@ export async function addWidget(sdk, plan) {
     }
   } catch { /* fall back to planned layout if fresh read is unavailable */ }
   const nextLayout = currentLayout.some(item => item?.sys_id === row.sys_id) ? currentLayout : [...currentLayout, entry];
-  try { await sdk.update('par_dashboard_canvas', plan.canvas, { layout: JSON.stringify(nextLayout) }); }
+  if (!plan.rowsOnly) try { await sdk.update('par_dashboard_canvas', plan.canvas, { layout: JSON.stringify(nextLayout) }); }
   catch (error) { throw errAPI(200, `${where}, but the tab's layout was not updated (${error.message}), so the dashboard may not show it. Delete it with jsn records delete --table par_dashboard_widget --sys-id ${row.sys_id}, or add it to canvas ${plan.canvas}'s layout.`); }
   const back = await showDashboard(sdk, plan.dashboard.sys_id, { widgets: 500 }).catch(error => { throw errAPI(200, `${where} but did not read back: ${error.message}`); });
   const widget = back.widgets.find(item => item.sys_id === row.sys_id);

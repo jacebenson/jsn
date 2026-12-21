@@ -9,7 +9,9 @@
 // from the published design. LLM discovery matches a topic on its description alone (ServiceNow's docs); NLU discovery
 // uses the topic's intent and model, keyword discovery its key phrases; topic blocks are never discovered. A node calls a
 // topic block by its compiled topic's sys_id, a subflow by sys_hub_flow_base and an action by sys_hub_action_type_base.
-// Nothing here creates, edits, publishes or runs a topic.
+// `update` changes only Active, Discoverable and Visible on the compiled topic, which the Asset library's toggles write (per
+// ServiceNow's docs). Creating, copying, publishing and editing a flow have no documented API, and the design takes writes
+// only from the maint role, so nothing here does them.
 import { AppError, CodeAmbiguous, CodeAPI, errNotFoundHint, errUsage, errUsageHint } from './errors.js';
 import { assertSafeExactMatch } from './helpers.js';
 import { isSysId } from './resolve-record.js';
@@ -389,5 +391,50 @@ export function formatAudit(data) {
   const c = data.counts;
   if (lines.length) lines.push('');
   lines.push(`${c.topics} topics and ${c.designs} readable designs checked, ${c.flows_checked} flows read: ${c.findings} finding${c.findings === 1 ? '' : 's'}.`);
+  return lines.join('\n');
+}
+
+// ---- update
+
+// Only the compiled topic's Active, Discoverable and Visible flags: the Asset library's toggles write them, and admin may.
+// The design (sys_cb_topic) takes writes only from the maint role, so its description, name and settings are left to
+// Assistant Designer.
+const FLAGS = ['active', 'discoverable', 'visible'];
+export async function planUpdate(sdk, identifier, asked = {}) {
+  if (FLAGS.every(flag => asked[flag] === undefined)) throw errUsage('Name what to change: --active, --discoverable or --visible. Nothing was written.');
+  for (const flag of FLAGS) if (asked[flag] !== undefined && typeof asked[flag] !== 'boolean') throw errUsage(`--${flag} takes true or false. Nothing was written.`);
+  const value = safeName(identifier);
+  const compiled = await findTopic(sdk, value);
+  if (!compiled) throw errNotFoundHint('Topic', value, 'jsn vatopics list shows each topic\'s name and sys_id. A design never published has no compiled topic to change; publish it in Assistant Designer first.');
+  const topic = topicView(compiled, null), warnings = [];
+  const changes = FLAGS.filter(flag => asked[flag] !== undefined && topic[flag] !== asked[flag]).map(flag => ({ table: 'sys_cs_topic', sys_id: topic.sys_id, field: flag, from: String(topic[flag]), to: String(asked[flag]) }));
+  if (asked.discoverable === true && topic.block) warnings.push('Topic blocks are never discovered, whatever Discoverable says.');
+  const weak = asked.discoverable === true && descriptionProblem({ ...topic, active: true, discoverable: true }, 20);
+  if (weak) warnings.push(`${weak} Change it in Assistant Designer's Properties tab and publish.`);
+  const { sys_id, name, type, discovery: how, active: on, discoverable: found, visible: shown } = topic;
+  return { topic: { sys_id, name, type, discovery: how, active: on, discoverable: found, visible: shown }, changes, warnings };
+}
+
+// One write, read back; a value that did not hold, or a failed write, leaves verified false.
+export async function writeUpdate(sdk, { topic, changes }) {
+  const payload = Object.fromEntries(changes.map(change => [change.field, change.to]));
+  const result = { table: 'sys_cs_topic', sys_id: topic.sys_id, written: false, verified: false };
+  try { await sdk.update('sys_cs_topic', topic.sys_id, payload); }
+  catch (error) { return { results: [{ ...result, error: error.message }], verified: false }; }
+  let row;
+  try { [row] = await read(sdk, 'sys_cs_topic', `sys_id=${topic.sys_id}`, ['sys_id', ...Object.keys(payload)].join(','), 1); }
+  catch (error) { return { results: [{ ...result, written: true, error: `The write was sent, but the topic could not be read back: ${error.message}` }], verified: false }; }
+  const mismatches = Object.entries(payload).filter(([field, sent]) => !row || raw(row.sys_id) !== topic.sys_id || raw(row[field]) !== sent).map(([field, sent]) => ({ field, sent, got: row ? raw(row[field]) : null }));
+  return { results: [{ ...result, written: true, verified: !mismatches.length, mismatches }], verified: !mismatches.length };
+}
+
+export function formatUpdate(data) {
+  const t = data.topic;
+  const lines = [`${t.name} [${t.sys_id}]: ${t.type || 'no type'}, ${how(t)}`];
+  if (!data.changes.length) lines.push('  Already has these values.');
+  for (const c of data.changes) lines.push(`  ${c.field} (${c.table}): ${c.from || '(empty)'} -> ${c.to}`);
+  lines.push(...data.warnings.map(text => `! ${text}`));
+  for (const r of data.results || []) lines.push(`  ${r.table} ${r.sys_id}: ${!r.written ? `not written: ${r.error}` : r.verified ? 'written and read back' : r.error || `did not hold: ${r.mismatches.map(m => `${m.field} is ${m.got ?? 'missing'}`).join(', ')}`}`);
+  if (data.dry_run && data.changes.length) lines.push('', 'Nothing was written.', ...(data.rerun ? [`To write it: ${data.rerun}`] : []), ...(data.rerun_note ? [data.rerun_note] : []));
   return lines.join('\n');
 }

@@ -610,18 +610,16 @@ describe('refreshable credentials count as authenticated', () => {
     return new AuthManager({ getUsername: () => null, getEffectiveInstance: () => 'https://refreshable.example.com', getAuthMethod: () => 'oauth' }, { credentialStore: { load: () => credentials, save() {}, delete() {} } });
   };
 
-  it('treats an expired token with a refresh token as authenticated', async () => {
+  it('treats an expired token, or one expiring inside the refresh window, with a refresh token as authenticated', async () => {
     const auth = await manager({ auth_method: 'oauth', access_token: 'stale', refresh_token: 'rtok', expires_at: 1 });
     assert.equal(auth.getAuthState('https://refreshable.example.com').state, 'refreshable');
     assert.equal(auth.isAuthenticated(), true);
     assert.equal(auth.isAuthenticatedFor('https://refreshable.example.com', { authMethod: 'oauth' }), true);
-  });
 
-  it('treats a token expiring inside the refresh window as authenticated', async () => {
     const soon = Math.floor(Date.now() / 1000) + 60;
-    const auth = await manager({ auth_method: 'oauth', access_token: 'almost', refresh_token: 'rtok', expires_at: soon });
-    assert.equal(auth.getAuthState('https://refreshable.example.com').state, 'refreshable');
-    assert.equal(auth.isAuthenticated(), true);
+    const almost = await manager({ auth_method: 'oauth', access_token: 'almost', refresh_token: 'rtok', expires_at: soon });
+    assert.equal(almost.getAuthState('https://refreshable.example.com').state, 'refreshable');
+    assert.equal(almost.isAuthenticated(), true);
   });
 
   it('still reports missing and non-renewable expiry as unauthenticated', async () => {
