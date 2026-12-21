@@ -1,11 +1,12 @@
 import { deferredFamilyDefinition } from '../command-families.js';
+import { paCoreNouns } from './pa/core.js';
 import { paOperationsNouns } from './pa/operations.js';
 
 // jsn pa <noun> <verb>: Performance Analytics. Each area is one module under commands/pa/ that returns its nouns as
 // yargs commands; add the module here and its write verbs to the "pa" capabilities in command-families.js.
 // An area returns yargs commands, or { noun, describe, subcommands } entries; entries for one noun are joined, so an
 // area can add verbs to a noun another area defines.
-const AREAS = [paOperationsNouns];
+const AREAS = [paCoreNouns, paOperationsNouns];
 
 function nounCommand(name, describe, subcommands, wrap) {
   return { command: `${name} <subcommand>`, describe,
@@ -31,7 +32,7 @@ export function paCmd(wrap) {
         }
       }
       for (const [name, noun] of nouns) yargs.command(nounCommand(name, noun.describe, noun.subcommands, wrap));
-      return yargs.demandCommand(1, 'Specify a pa noun, such as health, runs or diagnostics.');
+      return yargs.demandCommand(1, 'Specify a pa noun, such as indicators, scores, jobs or audit.');
     },
   };
 }
