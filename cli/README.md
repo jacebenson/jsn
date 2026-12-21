@@ -1560,6 +1560,9 @@ customizations the script writes are captured in the intended update set.
 jsn dashboards list --query "active=true^nameLIKEincident"
 jsn dashboards show "Incident Management"
 jsn dashboards show <sys_id> --json --get data.widgets.0.reads
+jsn dashboards access "Incident Management" --user abel.tuter
+jsn dashboards filters "Incident Management"
+jsn dashboards audit --query "active=true"
 jsn dashboards create "Service desk" --tab "Open work" \
   --expect-scope global --expect-update-set "Dashboards" --yes
 jsn dashboards add-widget "Service desk" --type bar --table incident \
@@ -1573,7 +1576,32 @@ each widget's stored props: the table and filter, or the indicator, that it
 reads, with its metrics and group-by fields, and the tables and fields a filter
 widget narrows. Widgets above the tabs are listed first. When a canvas's
 `layout` copy names widgets that have no row, or misses one that does, `show`
-says so. Indicators are shown by sys_id.
+says so. Indicators are shown by sys_id. A widget that places a library
+visualisation and keeps no data source of its own shows its visualisation's
+(`reads_from: "library"`), and a missing library row is named. Each data widget
+says whether it follows dashboard filters, each Filter widget says what it lists
+values from, and widget groups are listed when the instance has any.
+
+`access` lists the dashboard's `par_dashboard_permission` rows (one user, group
+or role each, granting read, write and share; an owner row grants all three)
+and the experiences that show it, and says when no row grants read, so only
+admin and dashboard_admin can open it. `--user` adds that user's rights and the
+row or role that gives each, matching rows to the user's roles
+(`sys_user_has_role`, inherited ones included) and groups by sys_id.
+
+`filters` lists each Filter widget and, for each of its targets, the widgets it
+narrows: widgets reading the target's table, or whose indicator has the
+target's breakdown (`pa_indicator_breakdowns`), unless they ignore filters.
+
+`audit` checks up to 100 dashboards at a time (`--query`, `--limit`,
+`--offset`) for widgets reading a missing table, indicator, library
+visualisation or component; layout copies that disagree with the widget rows (a
+canvas with no copy, as Fluent leaves it, is not a finding); filters that apply
+to no widget; active dashboards only admins can open; and permission rows naming
+no one, a missing user, group or role, or an inactive user or group. A role
+grants only while its `sys_user_has_role` row is active. When ACLs keep rows
+from the profile (the count is higher than the rows returned), `access` and
+`audit` say so and draw no conclusion from the missing rows.
 
 `create` writes the dashboard, the canvas above its tabs, one tab and that
 tab's canvas, the rows the Platform Analytics editor and the Fluent Dashboard
