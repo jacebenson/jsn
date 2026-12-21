@@ -684,6 +684,9 @@ through the Knowledge API's access checks.
 
 ```sh
 jsn knowledge create --kb IT --category "IT / Email" --title "Reset your mail password" --text-file reset.html --yes
+jsn knowledge templates --kb IT
+jsn knowledge create --kb IT --template "How To" --title "Reset your mail password" -f kb_introduction=@intro.html -f kb_instructions=@steps.html --yes
+jsn knowledge update KB0010001 -f kb_instructions=@steps.html --yes
 jsn knowledge publish KB0010001 --yes
 jsn knowledge checkout KB0010001 --yes
 jsn knowledge retire KB0010001 --replacement KB0010002 --yes
@@ -701,6 +704,16 @@ published article in review, or a retired one pending retirement, and the output
 says so. Without `--yes` only the check runs, and the preview names the flow the
 base will run. The script runs as the profile's user. A number acts on the
 article's latest version.
+
+Article templates come with Knowledge Management Advanced. `templates` lists
+each one's table (a child of `kb_knowledge`), the fields it adds and the bases
+that offer it: a base that lists templates offers only those, and one that lists
+none offers every active template, as the form's picker does. `create --template`
+inserts into the template's table and `-f <column>=value` sets its fields;
+`update` changes a draft's title, category, Text or template fields with one
+PATCH on its own table. Both refuse an inactive template, one the base does not
+offer, a column the template lacks, a value of the wrong type and an empty
+mandatory field, and both read the article back.
 
 ## Data policies
 
