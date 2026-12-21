@@ -152,6 +152,9 @@ const UX_COMMANDS = [
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
+  { divider: '── Virtual Agent ──' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit (read-only)' },
+
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
   { name: 'appmodules', alias: 'am', desc: 'Application modules' },

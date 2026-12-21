@@ -1171,6 +1171,26 @@ that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
 
+## Virtual Agent topics
+
+```sh
+jsn vatopics list --model llm
+jsn vatopics show "Order a laptop" --scripts
+jsn vatopics audit --min-words 25
+```
+
+`list` gives each topic how it is discovered (LLM on its description, NLU on its
+intent and model, keyword on its key phrases), whether it is active, and
+Assistant Designer's status: draft, published, or with unpublished changes when
+the design was saved after the last publish. `show` walks one topic's flow from
+Start, node by node, with the topic blocks, subflows, actions and script
+includes each node calls and whether they exist and are active, its scripts and
+branch conditions, its variables and the topics that call it. `audit` reads
+every topic and flags active, discoverable LLM topics with a missing or short
+description, unpublished changes, designs never published, and calls to missing
+or inactive blocks, subflows, actions and script includes. An ACL hides system
+topics' designs, so their flow is read from the published design. All three are
+read-only; creating, editing, publishing and testing topics are not covered.
 ## Now Assist skills
 
 ```sh

@@ -611,6 +611,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
   },
+  "vatopics": {
+    definition: {
+      command: "vatopics [subcommand]",
+      aliases: ["vat"],
+      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: [] },
+    module: "./commands/vatopics.js", exportName: "vatopicsCmd",
+  },
   "taxonomy": {
     definition: {
       command: "taxonomy [subcommand]",
