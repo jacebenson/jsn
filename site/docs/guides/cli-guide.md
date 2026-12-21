@@ -53,7 +53,7 @@ jsn cataloguipolicies show "When Is email active is True"
 - **Development** — `updatesets`, `rules`, `scriptactions`, `scheduledjobs`, `restmessage`, `scrapi`, `eval`, `graphql`, `atf`, `app`
 - **User Experience** — `forms`, `lists`, `clientscripts`, `uipolicies`, `datapolicies`, `catalogscripts`, `cataloguipolicies`, `uiactions`, `workspaces`
 - **Catalog & Automation** — `catalogitems` (`list`, `show`, `variables`), `flows`, `actions`, `notifications`, `events`
-- **Access & Platform** — `acls` (`for <table>.<field>` lists every ACL on a field, per operation; `create --role`, `add-role` and `remove-role` set an ACL's required roles), `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `aisearch` (`status`, `apps`, `profile`), `auth`
+- **Access & Platform** — `acls` (`for <table>.<field>` lists every ACL on a field, per operation; `create --role`, `add-role` and `remove-role` set an ACL's required roles), `roles`, `scopes`, `properties`, `privileges`, `userroles`, `usercriteria`, `midservers`, `plugins`, `store`, `scan`, `aisearch` (`status`, `apps`, `profile`), `assistants` (Virtual Agent assistants: `list`, `show`, `channels`, `audit`, `create`, `update`, `set-topic`, `promote`, `add-search`, `set-message`, `command-off` and their opposites), `auth`
 
 ### Output, profiles & safety
 

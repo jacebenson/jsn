@@ -565,6 +565,7 @@ export function buildCLI() {
 
     .command(deferredFamily('platform', wrap))
     .command(deferredFamily('aisearch', wrap))
+    .command(deferredFamily('assistants', wrap))
     .command(deferredFamily('snippets', wrap))
     .command(deferredFamily('tickets', wrap))
     .command(deferredFamily('codesearch', wrap))

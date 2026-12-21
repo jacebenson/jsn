@@ -1376,6 +1376,24 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## Virtual Agent assistants
+
+`src/va-assistants.js` treats a Custom Greetings and Setup record
+(`sys_cs_context_profile`) as the assistant and reads its child tables by the
+assistant's raw sys_id. A conversation gets the lowest-ordered active assistant
+whose condition (an encoded query on `v_interaction_context`) matches, else the
+unconditional one, normally the Default chat experience at order 1000; Now
+Assist panel assistants (`model_type=nowassistpanel`) serve the panel and are
+left out of that choice. A custom assistant uses the default's setup topic for
+any type it does not set. Writes check what the platform checks: the setup and
+promoted topic pickers' reference qualifiers (`CsContextProfile`), and the
+business rules for order under 1000, one setup topic per type, the default's
+four required types, six promoted topics, one search mapping, one message per
+type and an AI Search fallback only while `glide.ais.enabled` is true. Types are
+read from `sys_choice`, never hard-coded. Each change is read back, and the first
+that does not hold stops the rest and exits 1. Channel credentials
+(`sys_cs_provider_application.message_auth`) are named as set or not, never read.
+
 ## Skipped update review and impact analysis
 
 `src/skipped-updates.js` owns instance-wide unresolved skipped-finding discovery,

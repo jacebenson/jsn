@@ -542,6 +542,19 @@ const deferredFamilies = {
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
   },
+  "assistants": {
+    definition: {
+      command: "assistants [subcommand]",
+      aliases: ["assistant", "vaassistants"],
+      describe: "Virtual Agent assistants (Custom Greetings and Setup): list, show, channels and audit; create and update them, set setup topics, promoted topics, search, tools and messages, and turn commands off per channel",
+    },
+    capabilities: {
+      queryTable: "sys_cs_context_profile",
+      mutationSubcommands: ["create", "update", "set-topic", "unset-topic", "promote", "demote", "add-search", "remove-search", "add-tool", "remove-tool", "set-message", "unset-message", "command-off", "command-on"],
+      operations: { "set-topic": "update", "unset-topic": "update", promote: "create", demote: "delete", "add-search": "create", "remove-search": "delete", "add-tool": "create", "remove-tool": "delete", "set-message": "update", "unset-message": "delete", "command-off": "create", "command-on": "delete" },
+    },
+    module: "./commands/assistants.js", exportName: "assistantsCmd",
+  },
   "cleanup": {
     definition: {
       command: "cleanup [subcommand]",
