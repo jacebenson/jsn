@@ -14,7 +14,7 @@ import { absent, children, column, dictionary, exists, isOn, raw, read } from '.
 
 const CAP = 1000;
 const SERVER = 'sn_mcp_server_registry', TOOL = 'sn_mcp_tool_definition', CLIENT = 'sn_mcp_server';
-const ELEVATE = 'Known-client patterns need the security_admin role, which admin does not override: add --elevate security_admin.';
+export const ELEVATE = 'Known-client patterns need the security_admin role, which admin does not override: add --elevate security_admin.';
 
 // A side read that is missing, denied or gone comes back null, never as an empty list.
 async function optional(sdk, ...args) {

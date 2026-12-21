@@ -3443,7 +3443,7 @@ export async function updateFlowFromManifest(sdk, instance, identifier, inputMan
   const { logicEdits, kept, keptParts } = reduced;
   const unwritten = (changes, unchanged) => ({
     preview: Boolean(options.preview),
-    ...(unchanged ? { unchanged } : {}),
+    ...(unchanged ? { unchanged, processflow: beforeDefinition } : {}),
     flow: { id: flowId, name: target.flowName, status: lifecycle.status, active: lifecycle.active },
     changes,
     ...(kept.length ? { kept_steps: kept } : {}),

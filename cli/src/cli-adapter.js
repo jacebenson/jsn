@@ -24,6 +24,8 @@ function requiresMutationContext(path) {
   if (caps.mutationContext === 'operational') return false;
   if (!isMutationCommand({ _: path })) return false;
   const exempt = caps.mutationContextExemptSubcommands || [];
+  // A flag that needs the context (flows settings --run-as) puts its options on the page.
+  if (caps.mutationContextFlags?.[path.slice(1).join(' ')]?.length) return true;
   return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
 }
 // --full is global, so the pages of creates and updates name it.
