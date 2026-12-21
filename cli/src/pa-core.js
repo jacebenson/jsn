@@ -156,14 +156,17 @@ export async function scorecards(sdk, indicatorId, { breakdown, element, from, t
   if (breakdown && !element) { query.set('sysparm_breakdown', breakdown); query.set('sysparm_per_page', String(perPage)); }
   const body = await sdk.request(`${sdk.baseURL}/api/now/pa/scorecards?${query}`, { method: 'GET', readOnly: true });
   if (!body || typeof body !== 'object' || !Array.isArray(body.result)) throw malformed('the Scorecards API returned no result list');
-  return body.result.map(row => card(row, indicatorId));
+  const cards = body.result.map(row => card(row, indicatorId));
+  // The API returns at most sysparm_per_page elements; a full page means more may exist.
+  if (breakdown && !element && cards.length >= perPage) cards.cut = true;
+  return cards;
 }
 
 export async function readScores(sdk, { indicator, breakdown, element, from, to }) {
   const start = dateArg(from, '--from'), end = dateArg(to, '--to');
   if (start && end && start > end) throw errUsage('--from must be on or before --to.');
   if (element !== undefined && breakdown === undefined) throw errUsage('--element needs --breakdown.');
-  if (element !== undefined && !SYS_ID.test(String(element).trim())) throw errUsage('--element must be the sys_id of a breakdown element; jsn pa scores <indicator> --breakdown <breakdown> lists them.');
+  if (element !== undefined && !SYS_ID.test(String(element).trim()) && String(element).trim() !== 'unmatched') throw errUsage('--element must be the sys_id of a breakdown element, or unmatched; jsn pa scores <indicator> --breakdown <breakdown> lists them.');
   const ind = await resolve(sdk, 'indicators', indicator, 'type,frequency');
   const id = raw(ind.sys_id);
   let bd = null;
@@ -177,6 +180,7 @@ export async function readScores(sdk, { indicator, breakdown, element, from, to 
     indicator: { sys_id: id, name: shown(ind.name), type: choice(CHOICES.type, ind.type), frequency: choice(CHOICES.frequency, ind.frequency) },
     breakdown: bd && { sys_id: raw(bd.sys_id), name: shown(bd.name) }, element: element ? String(element).trim() : null, from: start ?? null, to: end ?? null,
     scorecards: cards,
+    ...(cards.cut ? { pagination: { limit: 100, has_more: true }, warnings: ['The Scorecards API returns at most 100 elements of a breakdown; more may exist. Read one with --element.'] } : {}),
   };
 }
 
@@ -206,10 +210,11 @@ const indicatorRecord = (row, source) => ({
 
 export async function listIndicators(sdk, { type, source, name, query, scores = false, ...page } = {}) {
   const bounds = pageArgs(page, scores ? 50 : 100);
+  const extra = listQuery('', { name, query });
   const filters = [];
   if (type !== undefined) filters.push(`type=${choiceValue(CHOICES.type, type, '--type')}`);
   if (source !== undefined) filters.push(`cube=${raw((await resolve(sdk, 'sources', source, 'facts_table')).sys_id)}`);
-  const { rows, pagination } = await listed(sdk, 'pa_indicators', listQuery(filters.join('^'), { name, query }), `sys_id,${IND_FIELDS}`, bounds);
+  const { rows, pagination } = await listed(sdk, 'pa_indicators', [...filters, extra].filter(Boolean).join('^'), `sys_id,${IND_FIELDS}`, bounds);
   const ids = rows.map(row => raw(row.sys_id));
   const cubeIds = [...new Set(rows.map(row => raw(row.cube)).filter(Boolean))];
   const cubes = new Map((cubeIds.length ? await read(sdk, 'pa_cubes', `sys_idIN${cubeIds.join(',')}`, 'sys_id,name,facts_table', cubeIds.length) : []).map(cube => [raw(cube.sys_id), cube]));
@@ -217,15 +222,19 @@ export async function listIndicators(sdk, { type, source, name, query, scores = 
   const links = await children(sdk, 'pa_indicator_breakdowns', 'indicator', ids, 'breakdown', 2000);
   const records = rows.map(row => ({ ...indicatorRecord(row, cubes.get(raw(row.cube))), breakdowns: links.rows.filter(link => raw(link.indicator) === raw(row.sys_id)).map(link => shown(link.breakdown)),
     jobs: jobs.of(raw(row.sys_id)).map(job => ({ sys_id: job.sys_id, name: job.name, active: job.job_active && job.active })) }));
+  const failed = [];
   if (scores) {
     for (let i = 0; i < records.length; i += 5) {
       await Promise.all(records.slice(i, i + 5).map(async record => {
-        const [latest] = await scorecards(sdk, record.sys_id, { history: false });
-        record.latest = latest ? { value: latest.value, period: latest.period, change: latest.change, change_percent: latest.change_percent } : null;
+        try {
+          const [latest] = await scorecards(sdk, record.sys_id, { history: false });
+          record.latest = latest ? { value: latest.value, period: latest.period, change: latest.change, change_percent: latest.change_percent } : null;
+        } catch (error) { record.latest = null; failed.push(`${record.name}: ${error.message}`); }
       }));
     }
   }
-  const warnings = [...(jobs.partial ? ['More than 2000 job links; some jobs are not listed.'] : []), ...(links.partial ? ['More than 2000 breakdown links; some breakdowns are not listed.'] : [])];
+  const warnings = [...(jobs.partial ? ['More than 2000 job links; some jobs are not listed.'] : []), ...(links.partial ? ['More than 2000 breakdown links; some breakdowns are not listed.'] : []),
+    ...failed.map(why => `Latest score not read for ${why}`)];
   return { count: records.length, records, pagination, ...(warnings.length ? { warnings } : {}) };
 }
 
@@ -286,7 +295,8 @@ export async function showIndicator(sdk, input) {
     targets: targets.slice(0, 50).map(t => ({ sys_id: raw(t.sys_id), name: shown(t.display_name) || null, breakdown: ref(t.breakdown), element: raw(t.element) || null, active: raw(t.active) !== 'false' })),
     thresholds: thresholds.slice(0, 50).map(t => ({ sys_id: raw(t.sys_id), condition: raw(t.condition), value: num(t.value), breakdown: ref(t.breakdown), element: raw(t.element) || null, active: raw(t.active) !== 'false' })),
     latest: latest ? { value: latest.value, period: latest.period, change: latest.change, change_percent: latest.change_percent, target: latest.target, recent: latest.scores.slice(-7) } : null,
-    ...(scoreError ? { warnings: [`Scores could not be read: ${scoreError}`] } : {}),
+    ...(scoreError || targets.length > 50 || thresholds.length > 50 ? { warnings: [...(scoreError ? [`Scores could not be read: ${scoreError}`] : []),
+      ...(targets.length > 50 || thresholds.length > 50 ? ['Only the first 50 targets and thresholds are listed; jsn pa targets list --indicator lists them all.'] : [])] } : {}),
   };
 }
 
@@ -305,11 +315,12 @@ export async function showSource(sdk, input) {
   const row = await resolve(sdk, 'sources', input, 'facts_table,frequency,conditions,description,sys_scope');
   const id = raw(row.sys_id), table = raw(row.facts_table);
   const indicators = await read(sdk, 'pa_indicators', `cube=${id}^ORDERBYname`, `sys_id,${IND_FIELDS}`, 201);
-  const maps = await read(sdk, 'pa_breakdown_mappings', `facts_table=${table}`, 'sys_id,breakdown,field,scripted', 201);
+  const chain = (await ancestry(sdk, [table])).get(table);
+  const maps = await read(sdk, 'pa_breakdown_mappings', `facts_tableIN${chain.join(',')}`, 'sys_id,breakdown,facts_table,field,scripted', 201);
   return {
     source: { sys_id: id, name: shown(row.name), facts_table: table, frequency: choice(CHOICES.frequency, row.frequency), conditions: raw(row.conditions) || null, description: shown(row.description) || null, scope: ref(row.sys_scope) },
     indicators: indicators.slice(0, 200).map(ind => indicatorRecord(ind, row)),
-    mapped_breakdowns: maps.slice(0, 200).map(map => ({ sys_id: raw(map.breakdown), name: shown(map.breakdown), field: raw(map.field) || null, scripted: bool(map.scripted) })),
+    mapped_breakdowns: maps.slice(0, 200).map(map => ({ sys_id: raw(map.breakdown), name: shown(map.breakdown), facts_table: raw(map.facts_table), field: raw(map.field) || null, scripted: bool(map.scripted) })),
     ...(indicators.length > 200 || maps.length > 200 ? { warnings: ['Only the first 200 indicators and mapped breakdowns are listed.'] } : {}),
   };
 }
@@ -318,8 +329,9 @@ const bdRecord = (row, maps = []) => ({ sys_id: raw(row.sys_id), name: shown(row
   mappings: maps.filter(map => raw(map.breakdown) === raw(row.sys_id)).map(map => ({ sys_id: raw(map.sys_id), facts_table: raw(map.facts_table), field: raw(map.field) || null, scripted: bool(map.scripted) })) });
 
 export async function listBreakdowns(sdk, { source, name, query, ...page } = {}) {
+  const bounds = pageArgs(page), extra = listQuery('', { name, query });
   const filters = source === undefined ? '' : `dimension=${raw((await resolve(sdk, 'breakdown-sources', source, 'facts_table')).sys_id)}`;
-  const { rows, pagination } = await listed(sdk, 'pa_breakdowns', listQuery(filters, { name, query }), 'sys_id,name,type,dimension', pageArgs(page));
+  const { rows, pagination } = await listed(sdk, 'pa_breakdowns', [filters, extra].filter(Boolean).join('^'), 'sys_id,name,type,dimension', bounds);
   const maps = await children(sdk, 'pa_breakdown_mappings', 'breakdown', rows.map(row => raw(row.sys_id)), 'facts_table,field,scripted', 2000);
   const records = rows.map(row => bdRecord(row, maps.rows));
   return { count: records.length, records, pagination, ...(maps.partial ? { warnings: ['More than 2000 mappings; some are not listed.'] } : {}) };
@@ -354,7 +366,7 @@ export async function listBreakdownSources(sdk, { table, name, query, ...page } 
   const used = await children(sdk, 'pa_breakdowns', 'dimension', rows.map(row => raw(row.sys_id)), 'name', 2000);
   const records = rows.map(row => ({ sys_id: raw(row.sys_id), name: shown(row.name), facts_table: raw(row.facts_table), field: raw(row.field), conditions: raw(row.conditions) || null,
     breakdowns: used.rows.filter(bd => raw(bd.dimension) === raw(row.sys_id)).map(bd => shown(bd.name)) }));
-  return { count: records.length, records, pagination };
+  return { count: records.length, records, pagination, ...(used.partial ? { warnings: ['More than 2000 breakdowns use these sources; some are not listed.'] } : {}) };
 }
 
 export async function showBreakdownSource(sdk, input) {
@@ -394,7 +406,7 @@ export async function listJobs(sdk, { active, name, query, ...page } = {}) {
   const logs = await latestLogs(sdk, ids);
   const next = await nextRuns(sdk, ids);
   const records = rows.map(row => ({ ...jobRecord(row), indicators: counts.rows.filter(link => raw(link.job) === raw(row.sys_id)).length, ...(next.get(raw(row.sys_id)) || { next_run: null }), last_log: logs.get(raw(row.sys_id)) ?? null }));
-  return { count: records.length, records, pagination };
+  return { count: records.length, records, pagination, ...(counts.partial ? { warnings: ['More than 5000 job indicators; the indicator counts are low.'] } : {}) };
 }
 
 export async function showJob(sdk, input) {
@@ -432,25 +444,28 @@ export async function jobLog(sdk, input, { log, all = false, limit = 200 } = {})
 
 // ---- Targets and thresholds ----
 
-export async function listTargets(sdk, { indicator, ...page } = {}) {
+export async function listTargets(sdk, { indicator, query, ...page } = {}) {
+  const bounds = { ...pageArgs(page), query: listQuery('', { query }) };
   const ind = indicator === undefined ? null : await resolve(sdk, 'indicators', indicator, 'type');
-  const { rows, pagination } = await listedBy(sdk, 'pa_targets', ind ? `indicator=${raw(ind.sys_id)}` : '', 'sys_id,indicator,display_name,breakdown,element,breakdown_level2,element_level2,aggregate,active,owner', pageArgs(page));
+  const { rows, pagination } = await listedBy(sdk, 'pa_targets', ind ? `indicator=${raw(ind.sys_id)}` : '', 'sys_id,indicator,display_name,breakdown,element,breakdown_level2,element_level2,aggregate,active,owner', bounds);
   const values = await children(sdk, 'pa_target_values', 'target', rows.map(row => raw(row.sys_id)), 'value,target_at,target_review,target_name', 2000);
   const records = rows.map(row => ({ sys_id: raw(row.sys_id), name: shown(row.display_name) || null, indicator: ref(row.indicator), breakdown: ref(row.breakdown), element: raw(row.element) || null,
     active: raw(row.active) !== 'false', owner: ref(row.owner), values: values.rows.filter(v => raw(v.target) === raw(row.sys_id)).map(v => ({ sys_id: raw(v.sys_id), value: num(v.value), from: isoDay(v.target_at), review: isoDay(v.target_review) }))
       .sort((a, b) => String(a.from).localeCompare(String(b.from))) }));
-  return { count: records.length, records, pagination };
+  return { count: records.length, records, pagination, ...(values.partial ? { warnings: ['More than 2000 target values; some are not listed.'] } : {}) };
 }
 
-export async function listThresholds(sdk, { indicator, ...page } = {}) {
+export async function listThresholds(sdk, { indicator, query, ...page } = {}) {
+  const bounds = { ...pageArgs(page), query: listQuery('', { query }) };
   const ind = indicator === undefined ? null : await resolve(sdk, 'indicators', indicator, 'type');
-  const { rows, pagination } = await listedBy(sdk, 'pa_thresholds', ind ? `indicator=${raw(ind.sys_id)}` : '', 'sys_id,indicator,condition,value,all_time_amount,breakdown,element,aggregate,active,owner,last_check,create_score_notes', pageArgs(page));
+  const { rows, pagination } = await listedBy(sdk, 'pa_thresholds', ind ? `indicator=${raw(ind.sys_id)}` : '', 'sys_id,indicator,condition,value,all_time_amount,breakdown,element,aggregate,active,owner,last_check,create_score_notes', bounds);
   const records = rows.map(row => ({ sys_id: raw(row.sys_id), indicator: ref(row.indicator), condition: raw(row.condition), value: num(row.value), breakdown: ref(row.breakdown), element: raw(row.element) || null,
     active: raw(row.active) !== 'false', owner: ref(row.owner), last_check: isoDay(row.last_check), comment: bool(row.create_score_notes) }));
   return { count: records.length, records, pagination };
 }
 
 async function listedBy(sdk, table, query, fields, page) {
+  query = [query, page.query].filter(Boolean).join('^');
   const rows = await read(sdk, table, `${query}${query ? '^' : ''}ORDERBYindicator`, fields, page.limit + 1, page.offset);
   return { rows: rows.slice(0, page.limit), pagination: { limit: page.limit, offset: page.offset, has_more: rows.length > page.limit, ...(rows.length > page.limit ? { next_offset: page.offset + page.limit } : {}) } };
 }

@@ -65,8 +65,10 @@ export async function auditPa(sdk, { days = 7, periods = 3, now = new Date() } =
   }) };
 
   const stats = await sdk.aggregate('pa_scores_l1', { query: 'breakdownISEMPTY', groupBy: ['indicator'], maximumFields: ['start_at'], count: false });
-  if (!stats || !Array.isArray(stats.groups)) throw malformed('the Stats API returned no groups for pa_scores_l1');
-  const lastScore = new Map(stats.groups.map(group => [String(group?.groupby_fields?.[0]?.value ?? ''), String(group?.stats?.max?.start_at ?? '')]));
+  // With no score rows the Stats API answers an empty list, which sdk.aggregate passes through bare.
+  const groups = Array.isArray(stats) ? stats : stats?.groups;
+  if (!Array.isArray(groups)) throw malformed('the Stats API returned no groups for pa_scores_l1');
+  const lastScore = new Map(groups.map(group => [String(group?.groupby_fields?.[0]?.value ?? ''), String(group?.stats?.max?.start_at ?? '')]));
   findings['stale-scores'] = { partial: inds.partial || jobs.partial || links.partial, items: automated.filter(row => collected.has(raw(row.sys_id))).flatMap(row => {
     const last = lastScore.get(raw(row.id)) || null;
     const due = day(new Date(now.getTime() - (PERIOD_DAYS[raw(row.frequency)] ?? 1) * periods * 86400000));

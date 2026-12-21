@@ -3,9 +3,9 @@ import { CHOICES, jobLog, listBreakdownSources, listBreakdowns, listIndicators, 
   showBreakdown, showBreakdownSource, showIndicator, showJob, showSource } from '../../pa-core.js';
 
 // The Performance Analytics core: indicators, indicator sources, breakdowns and their sources, data collection jobs,
-// scores, targets and thresholds, and the audit. Read-only; the writes live in commands/pa/write.js.
+// scores, targets and thresholds, and the audit. Read-only.
 const formatted = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false, configurable: true });
-const page = y => y.option('limit', { alias: 'l', type: 'number', default: 20, describe: 'Page size (1-100)' }).option('offset', { type: 'number', default: 0, describe: 'Starting result offset' });
+const page = y => y.option('limit', { alias: 'l', type: 'number', default: 20, describe: 'Page size (1-100; 1-50 for jobs list and indicators list --scores)' }).option('offset', { type: 'number', default: 0, describe: 'Starting result offset' });
 const named = y => y.option('name', { type: 'string', describe: 'Only names containing this text' }).option('query', { type: 'string', describe: 'Extra encoded query on the table' });
 const more = data => data.pagination?.has_more ? `\n(more: --offset ${data.pagination.next_offset})` : '';
 const warn = data => data.warnings?.length ? `\n${data.warnings.map(w => `Warning: ${w}`).join('\n')}` : '';
@@ -14,7 +14,8 @@ const trend = latest => latest ? `${num(latest.value)} (${latest.period ?? 'no p
 const logLine = log => log ? `${log.state} ${log.started ?? ''}, ${num(log.inserts)} inserted, ${num(log.errors)} errors, ${num(log.warnings)} warnings` : 'never run';
 
 function listCommand(noun, describe, read, format, extra = y => y, show = true) {
-  return { command: 'list', aliases: ['ls'], describe, builder: y => extra(named(page(y))),
+  // Targets and thresholds have no name field, so they take --query alone.
+  return { command: 'list', aliases: ['ls'], describe, builder: y => extra(show ? named(page(y)) : page(y).option('query', { type: 'string', describe: 'Extra encoded query on the table' })),
     handler: async (argv, app) => {
       const data = await read(app.sdk, argv);
       formatted(data, `${data.records.length ? data.records.map(format).join('\n') : `No ${noun}.`}${more(data)}${warn(data)}`);
@@ -151,13 +152,13 @@ export function paCoreNouns(wrap) {
     ], wrap),
     noun('targets', 'Indicator targets (pa_targets) and their values over time', [
       listCommand('targets', 'List targets with indicator, breakdown element and values',
-        (sdk, argv) => listTargets(sdk, { indicator: argv.indicator, limit: argv.limit, offset: argv.offset }),
+        (sdk, argv) => listTargets(sdk, { indicator: argv.indicator, query: argv.query, limit: argv.limit, offset: argv.offset }),
         r => `${r.name ?? r.sys_id} [${r.sys_id}] on ${r.indicator?.name ?? '-'}${r.breakdown ? ` / ${r.breakdown.name} ${r.element ?? ''}` : ''}${r.active ? '' : ' (inactive)'}: ${r.values.map(v => `${v.value} from ${v.from}`).join(', ') || 'no values'}`,
         y => y.option('indicator', { type: 'string', describe: 'Only targets of this indicator' }), false),
     ], wrap),
     noun('thresholds', 'Indicator thresholds (pa_thresholds)', [
       listCommand('thresholds', 'List thresholds with indicator, condition, value and breakdown element',
-        (sdk, argv) => listThresholds(sdk, { indicator: argv.indicator, limit: argv.limit, offset: argv.offset }),
+        (sdk, argv) => listThresholds(sdk, { indicator: argv.indicator, query: argv.query, limit: argv.limit, offset: argv.offset }),
         r => `${r.sys_id} on ${r.indicator?.name ?? '-'}: ${r.condition} ${num(r.value)}${r.breakdown ? ` / ${r.breakdown.name} ${r.element ?? ''}` : ''}${r.active ? '' : ' (inactive)'}; last check ${r.last_check ?? 'never'}`,
         y => y.option('indicator', { type: 'string', describe: 'Only thresholds of this indicator' }), false),
     ], wrap),

@@ -36,7 +36,7 @@ async function world(t, { cards } = {}) {
     route: req => {
       if (req.pathname === '/api/now/pa/scorecards') return s.cards ? s.cards(req.searchParams) : json({ result: [{ indicator: dv(req.searchParams.get('sysparm_uuid').slice(0, 32), ''), uuid: req.searchParams.get('sysparm_uuid'), value: 12, period: 'Dec 20', change: 2, changeperc: 20, frequency_label: 'Daily',
         scores: [{ start_at: '2026-12-20', value: 12 }, { start_at: '2026-12-19', value: 10 }, { start_at: '2026-12-18', value: null }] }] });
-      if (req.pathname === '/api/now/stats/pa_scores_l1') return json({ result: [{ groupby_fields: [{ field: 'indicator', value: '7' }], stats: { max: { start_at: today } } }] });
+      if (req.pathname === '/api/now/stats/pa_scores_l1') return s.stats ? json(s.stats) : json({ result: [{ groupby_fields: [{ field: 'indicator', value: '7' }], stats: { max: { start_at: today } } }] });
       // Encoded-query operators the generic fixture does not evaluate.
       if (req.pathname === '/api/now/table/pa_job_logs' && /sys_created_on>=/.test(req.query)) return json({ result: mock.table('pa_job_logs').slice().reverse() });
       if (req.pathname === '/api/now/table/pa_job_log_rows') return json({ result: [{ sys_id: id('0'), joblog: dv(LOG_BAD, ''), level: '2', message: 'Invalid query conditions\n\tat com.snc', insert_sequence: '3' }] });
@@ -73,7 +73,8 @@ test('pa reads indicators, breakdowns, jobs and scores by raw sys_id, follows ta
   // Refused before any request: bad dates, an element with no breakdown, a ^ in a name, a log that is not a sys_id.
   const before = mock.requests.length;
   for (const [args, why] of [[['scores', IND, '--from', '2026-13-01'], /--from must be a date/], [['scores', IND, '--element', ELEMENT], /--element needs --breakdown/],
-    [['scores', IND, '--from', '2026-12-20', '--to', '2026-12-01'], /--from must be on or before --to/], [['indicators', 'show', 'a^b'], /without \^/], [['jobs', 'log', 'Daily', '--log', 'x'], /--log must be a job log sys_id/]]) {
+    [['scores', IND, '--from', '2026-12-20', '--to', '2026-12-01'], /--from must be on or before --to/], [['indicators', 'show', 'a^b'], /without \^/], [['jobs', 'log', 'Daily', '--log', 'x'], /--log must be a job log sys_id/],
+    [['targets', 'list', '--indicator', IND, '--limit', '0'], /--limit must be/], [['indicators', 'list', '--source', 'Open incidents', '--name', 'a^b'], /without \^/]]) {
     const out = await run(...args);
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why);
@@ -90,7 +91,7 @@ test('pa reads indicators, breakdowns, jobs and scores by raw sys_id, follows ta
 });
 
 test('pa audit finds uncollected indicators, failed jobs, unmapped breakdowns, broken formulas and stale scores, and jobs log reads only warnings and errors', async t => {
-  const { mock, run } = await world(t);
+  const { s, mock, run } = await world(t);
   const audit = await run('audit');
   assert.equal(audit.exit, 0, audit.stdout + audit.stderr);
   const f = audit.data.findings;
@@ -101,6 +102,10 @@ test('pa audit finds uncollected indicators, failed jobs, unmapped breakdowns, b
   // Indicator 7 scored today; Stale (id 9) never scored; Orphan is not collected, so it is not stale.
   assert.deepEqual(f['stale-scores'].items.map(i => [i.sys_id, i.last_score]), [[STALE, null]]);
   assert.equal(mock.writes().length, 0);
+  // An instance with no score rows answers an empty list: every collected indicator is stale, and the audit still runs.
+  s.stats = { result: [] };
+  const empty = await run('audit', '--check', 'stale-scores');
+  assert.deepEqual(empty.data.findings['stale-scores'].items.map(i => i.sys_id), [IND, STALE]);
 
   const log = await run('jobs', 'log', 'Broken');
   assert.equal(log.exit, 0, log.stdout + log.stderr);
