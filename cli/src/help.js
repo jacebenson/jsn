@@ -109,6 +109,7 @@ const ACCESS_COMMANDS = [
   { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
   { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
+  { name: 'basicauth', desc: 'Basic Auth restriction status, recorded accounts and what still uses it (read-only)' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
   { name: 'groupmembers', alias: 'gm', desc: 'Group memberships' },
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
@@ -149,7 +150,7 @@ const UX_COMMANDS = [
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, add widgets' },
-  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit, migration; create, update' },
+  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
