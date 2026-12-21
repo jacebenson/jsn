@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
+import { createYamlWorkflowMock, failure, html, json } from './helpers/yaml-workflow-mock.js';
 import { formatWidgets } from '../src/pa-widgets.js';
 import { isMutationCommand } from '../src/mutations.js';
+import { operationOf } from '../src/capabilities.js';
 
 const id = c => c.repeat(32 / c.length);
 const [W1, W2, W3, W4, W5, GONE] = ['1', '2', '3', '4', '5', '6'].map(id);
@@ -41,13 +42,20 @@ const matches = (row, query) => query.split('^').filter(t => t && !t.startsWith(
 const VIS = [['score', 'latest', 1], ['score', 'dial', 2], ['time', 'line', 1], ['breakdown', 'scorecard', 1], ['breakdown', 'donut', 2]];
 
 async function world(t, { writable = false } = {}) {
-  const s = { fail: {}, stray: {}, insert: {} };
-  const T = structuredClone({ ...TABLES, sys_choice: VIS.map(([type, value, sequence]) => ({ sys_id: id(String(sequence)), name: 'pa_widgets', element: 'visualization', dependent_value: type, value, label: value, sequence: String(sequence), inactive: 'false', language: 'en' })).concat({ sys_id: id('26'), name: 'pa_widgets', element: 'visualization', dependent_value: 'score', value: 'jauge', label: 'Jauge', sequence: '3', inactive: 'false', language: 'fr' }) });
+  const s = { fail: {}, stray: {}, insert: {}, scripts: [], reply: null };
+  const T = structuredClone({ ...TABLES, par_visualization: [], sys_choice: VIS.map(([type, value, sequence]) => ({ sys_id: id(String(sequence)), name: 'pa_widgets', element: 'visualization', dependent_value: type, value, label: value, sequence: String(sequence), inactive: 'false', language: 'en' })).concat({ sys_id: id('26'), name: 'pa_widgets', element: 'visualization', dependent_value: 'score', value: 'jauge', label: 'Jauge', sequence: '3', inactive: 'false', language: 'fr' }) });
   const mock = await createYamlWorkflowMock(t, {
     profiles: { fixture: { instance_url: 'https://fixture.invalid', auth_method: 'basic', username: 'fixture', read_only: !writable, skip_confirmations: true } },
     // Reaching sys_metadata is what puts pa_widgets under the capture guard.
     tables: { sys_db_object: [{ sys_id: id('81'), name: 'sys_metadata', super_class: '' }, { sys_id: id('82'), name: 'pa_widgets', super_class: id('81') }] },
     route: req => {
+      if (req.pathname === '/sys.scripts.do') {
+        if (req.method === 'GET') return html('<input name="sysparm_ck" type="hidden" value="t">');
+        const form = new URLSearchParams(req.bodyText);
+        s.scripts.push({ script: form.get('script'), rollback: form.get('record_for_rollback') === 'on' });
+        const out = typeof s.reply === 'function' ? s.reply(T) : s.reply;
+        return html(`<PRE>*** Script: ${typeof out === 'string' ? out : `JSN_PAW_MIGRATE:${JSON.stringify(out)}`}</PRE>`);
+      }
       const [table, record] = req.pathname.replace('/api/now/table/', '').split('/');
       if (!req.pathname.startsWith('/api/now/table/') || !T[table]) return undefined;
       if (s.fail[table] && (!s.fail[table].method || s.fail[table].method === req.method)) return s.fail[table].response ?? s.fail[table];
@@ -195,4 +203,47 @@ test('pawidgets create and update check everything before writing, write only wh
   const denied = await run('create', '--name', 'Denied', '--type', 'score', '--indicator', I1, '--yes', ...INTENT);
   assert.equal(denied.ok, false);
   assert.deepEqual(['create', 'update', 'list', 'audit'].map(verb => isMutationCommand({ _: ['pawidgets', verb] })), [true, true, false, false]);
+  assert.deepEqual([isMutationCommand({ _: ['pawidgets', 'migrate'] }), operationOf({ _: ['pawidgets', 'migrate'] })], [true, 'create']);
+});
+
+test('pawidgets migrate previews by reading, runs the platform migration only with --yes, and reads back the visualization and bridge row', async t => {
+  const { s, T, mock, run } = await world(t, { writable: true });
+  const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+  const V1 = id('31');
+  assert.match((await run('migrate', 'Process by age', ...INTENT)).stdout, /cannot be migrated: the platform does not migrate Workbench \(process\) widgets/);
+  assert.match((await run('migrate', W1, ...INTENT)).stdout, /already migrated to Open incidents \(PAE\) \(0{32}\)/);
+  const preview = await run('migrate', 'broken', ...INTENT);
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.deepEqual([preview.data.dry_run, preview.data.widget.sys_id, s.scripts.length], [true, W3, 0]);
+  assert.match(preview.data.rerun, /pawidgets migrate broken .*--yes$/);
+
+  for (const [reply, code, reason] of [[{ found: true, allowed: true, failed: true, error: 'No indicator' }, 1, /The platform did not migrate Broken: No indicator/],
+    [{ found: true, allowed: true, error: 'it threw boom' }, 1, /reported no visualization \(it threw boom\), so its outcome is unknown/],
+    ['nothing useful', 1, /printed no result, so its outcome is unknown/], [{ found: true, allowed: false }, 2, /condition refuses/],
+    [{ found: true, allowed: true, id: V1 }, 1, /par_visualization has no such row/],
+    [tables => { tables.par_visualization.push({ sys_id: V1, name: 'Broken' }); return { found: true, allowed: true, id: V1 }; }, 1, /no migration bridge row names it/]]) {
+    s.reply = reply;
+    const out = await run('migrate', W3, '--yes', ...INTENT);
+    assert.equal(out.exit, code, JSON.stringify(reply));
+    assert.match(out.stdout + out.stderr, reason);
+  }
+  s.reply = tables => {
+    tables.par_visualization.push({ sys_id: V1, name: 'Broken', sys_class_name: 'par_visualization' });
+    tables.par_coreui_migration_bridge_component.push({ sys_id: id('32'), widget: W3, component: V1, type: 'widget', active: '', is_last: 'true', migration_type: 'list', sys_created_on: '2026-12-21 00:00:00' });
+    return { found: true, allowed: true, id: V1 };
+  };
+  const resave = s.reply;
+  s.reply = tables => ({ ...resave(tables), resave_error: 'boom' });
+  const partly = await run('migrate', W3, '--yes', ...INTENT);
+  assert.match(partly.stdout, /migrated Broken to visualization (31){16}, but re-saving it for the update set failed \(boom\)/);
+  T.par_coreui_migration_bridge_component.pop();
+  s.reply = resave;
+  const done = await run('migrate', W3, '--yes', ...INTENT);
+  assert.equal(done.exit, 0, done.stdout + done.stderr);
+  assert.deepEqual([done.data.visualization.sys_id, done.data.bridge.sys_id, done.data.update_set.name], [V1, id('32'), 'Fixture Set']);
+  const last = s.scripts.at(-1);
+  assert.equal(last.rollback, true);
+  assert.match(last.script, new RegExp(`var id = '${W3}'.*paWidgetMigrationCondition\\(widget\\).*migratePAWidget\\(id\\).*_fixMigratedReportContentRecords\\(\\[\\{ newId: out.id, legacyId: id \\}\\]\\)`, 's'));
+  assert.equal(mock.writes().filter(r => r.pathname.startsWith('/api/now/table/')).length, 0, 'the migration writes only through the platform');
+  assert.match((await run('migrate', W3, ...INTENT)).stdout, /already migrated/);
 });

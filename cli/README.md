@@ -1521,6 +1521,19 @@ and update set it is captured in. `update` writes only the fields that change
 and never the type, and refuses to change the indicator or breakdown of a widget
 whose elements or extra indicators were chosen for them. Both read the row back.
 
+```sh
+jsn pawidgets migrate "Open incidents by priority" \
+  --expect-scope global --expect-update-set "PA migration" --yes
+```
+
+`migrate` does what the platform's Migrate PA Widget list action does for one
+widget: its condition, `SNC.MigrationServiceScriptable.migratePAWidget`, and
+the re-save that puts the new visualization in the update set, in a background
+script. The preview only reads, and refuses a widget the platform will not
+migrate or one a migration bridge row already names a visualization for. The
+platform has no undo for a widget migration; the legacy widget is left as it
+is. The new `par_visualization` and its bridge row are read back.
+
 ## Outbound REST calls
 
 ```sh
