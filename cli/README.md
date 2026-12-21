@@ -1629,6 +1629,7 @@ names the widget does not declare, integer, boolean, choice and reference values
 required options not set, and options that are not valid JSON.
 
 
+
 ## Announcements
 
 ```sh
@@ -1908,6 +1909,38 @@ part way names what it left behind.
   choice-list or reference `--field` (table.field), narrowing each `--target`
   table.field (default the field itself), several values at a time unless
   `--single`. `jsn dashboards filters` then shows the widgets it narrows.
+
+## Performance Analytics configuration
+
+```sh
+jsn pa groups show "Service desk"
+jsn pa groupmembers add --group "Service desk" --indicator "Number of open incidents" \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa bucketgroups show "Incident Age Ranges (Days)"
+jsn pa buckets create --group "Age (days)" --name "0-7 days" --start 0 --end 7 \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa scripts create --name "Incident age" --table incident --fields opened_at \
+  --script-file age.js --expect-scope global --expect-update-set "PA" --yes
+jsn pa config-audit --check buckets,groups
+```
+
+`jsn pa` reads and writes the records behind the Performance Analytics forms:
+indicator groups (`groups`, and their members in `groupmembers`), `units`,
+`scripts`, `bucketgroups` and `buckets`, `timeseries` (read only), chart and
+target colour schemes (`chartschemes`, `targetschemes`) and business calendar
+`retention`. Each noun has `list` and `show`; the writable ones have `create`
+(`add` for a group member) and `update`, which preview unless `--yes`.
+
+A write resolves every name it is given to one record, checks what the form's
+business rules check, and writes nothing when a check fails: an indicator whose
+calendar differs from the group's, a bucket that overlaps another in its group
+(a bucket holds Start up to but not including End), a script that reads a
+`current.<column>` its fields do not list, a script's facts table changing while
+something uses it, target range limits that do not rise. It goes through the
+Table API, so the platform's own rules still run, and reads the record back.
+Most of these tables are application files, so their writes need
+`--expect-scope` and `--expect-update-set`. `config-audit` reports bucket gaps
+and overlaps, groups with no indicators and scripts nothing uses.
 
 ## Performance Analytics health and job runs
 
