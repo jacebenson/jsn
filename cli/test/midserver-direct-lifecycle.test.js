@@ -160,13 +160,18 @@ for (const change of ['identity', 'executable', 'denied', 'unverified', 'survivo
   });
 }
 
-test('census denial rejects start/stop/remove with zero writes', t => {
+test('census denial rejects start/stop/remove with zero writes, and a registered service is never adopted', t => {
   const m = installation(t), before = contents(m);
   const transport = { list: () => { throw new Error('access denied'); } };
   for (const action of ['start', 'stop']) assert.throws(() => runDirectInstallation(m, action, () => assert.fail(), { transport }), /access denied/);
   assert.throws(() => removeDirectInstallation(m, undefined, { transport }), /access denied/);
   assert.equal(contents(m), before);
   assert.equal(fs.existsSync(m.installDir), true);
+  // A registered service is never adopted by a direct lifecycle operation.
+  const service = installation(t), untouched = contents(service);
+  service.serviceRegistered = true;
+  assert.throws(() => removeDirectInstallation(service, undefined, { transport: fixture([]) }), /registered service/);
+  assert.equal(contents(service), untouched);
 });
 
 test('Linux removal runs native stop then verifies children exited before deleting', { skip: process.platform !== 'linux' }, t => {
@@ -206,7 +211,7 @@ test('foreground signal listeners invoke owned-stop hook, wait for child exit, a
   }
 });
 
-test('Windows transport pins handle and rechecks creation/executable identity; payloads use stdin', () => {
+test('Windows transport pins handle and rechecks creation/executable identity, payloads use stdin, and unknown census or transport failures fail closed', () => {
   const calls = [];
   const transport = directProcessTransport({ platform: 'windows' }, (command, args, opts) => {
     const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
@@ -222,9 +227,8 @@ test('Windows transport pins handle and rechecks creation/executable identity; p
   assert.match(calls[2].script, /\$null=\$target.Handle[\s\S]*\$target.Path[\s\S]*\$target.StartTime[\s\S]*\$target.Kill\(\)/);
   assert.match(calls[2].script, /WaitForExit\(30000\)/);
   assert.doesNotMatch(calls[2].script, /Stop-Process|taskkill/);
-});
 
-test('unknown census and transport failures fail closed', () => {
+  // Unknown census and transport failures fail closed.
   const m = { platform: 'windows', installDir: 'C:\\MID' };
   assert.throws(() => ownedDirectProcesses(m, null), /Unknown MID process census/);
   assert.throws(() => directProcessTransport(m, () => 'not-json').list(), /inspection or stop failed/);
@@ -243,13 +247,6 @@ test('linked runtime paths are rejected before census, metadata writes or deleti
   assert.throws(() => removeDirectInstallation(m, undefined, { transport }), /linked MID runtime/);
   assert.equal(contents(m), before);
   assert.equal(fs.existsSync(m.installDir), true);
-});
-
-test('registered service ownership is never adopted by a direct lifecycle operation', t => {
-  const m = installation(t), before = contents(m);
-  m.serviceRegistered = true;
-  assert.throws(() => removeDirectInstallation(m, undefined, { transport: fixture([]) }), /registered service/);
-  assert.equal(contents(m), before);
 });
 
 test('foreground launch/stop failures reject without leaked signal handlers or PID kills', async () => {

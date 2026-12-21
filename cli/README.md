@@ -1080,14 +1080,30 @@ in with.
 jsn connections list --limit 50
 jsn connections show "<connection name>" --format styled
 jsn connections show <sys_id> --get data.credential.table
+jsn connections plan
+jsn connections oauth-credential --name "Acme API" --client-id abc123 \
+  --client-secret-file ./acme.secret --token-url https://auth.acme.example/oauth/token \
+  --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn connections repoint --rest-message "Acme orders" --oauth "Acme API default_profile" \
+  --expect-scope global --expect-update-set "Auth hardening"
 ```
+
+`plan` lists the HTTP connections on a Basic Auth credential and the REST
+messages and functions set to Basic Auth, with the command that moves each.
+`oauth-credential` makes what an outbound OAuth 2.0 client credentials call
+needs: an OAuth provider registry with the remote system's client ID, secret and
+token URL, its default profile, and an OAuth 2.0 credential. jsn reads the
+secret from the file and never prints it, and the insert's reply does not carry
+it back. `repoint` points a connection at an OAuth 2.0 credential, or a REST
+message or function at an OAuth profile, and previews first. The old Basic
+credential or profile stays, and the preview prints the command that switches
+back (`--basic`).
 
 `list` reads `http_connection` with its connection alias, URL or host, active
 flag, and its credential's name, type and table. `show` gives one connection
 and, for an OAuth 2.0 credential, adds its OAuth profile, grant type and
 Application Registry entry. Every read names its fields, so passwords, keys, client secrets
-and tokens are never requested; `oauth_entity` and `oauth_credential` are never
-read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
+and tokens are never requested; `oauth_credential` is never read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
 
 ## Moving off Basic Auth
@@ -1536,6 +1552,35 @@ open the page. If a step fails, the error names each record already created and
 the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
+
+## Announcements
+
+```sh
+jsn announcements list --live
+jsn announcements audit
+jsn announcements portal create --title "Mail outage tonight" --end +6h --style Urgent --portals sp,esc \
+  --expect-scope global --expect-update-set "Comms" --yes
+jsn announcements banner create --title "Mail outage tonight" --end +6h --color critical --apps "Unified Navigation" --yes
+jsn announcements banner expire <sys_id> --yes
+```
+
+Two kinds share the command. A portal announcement (`announcement`) shows in
+Service Portal by its types (Banner, Widget) and its portal list, every portal
+when the list is empty. A banner announcement (`sys_ux_banner_announcement`)
+shows in the Next Experience apps whose banner config it is mapped to. `list`
+and `show` say whether each is live, scheduled, expired or off, where it shows
+and to whom; `show` adds a portal announcement's dismissal count (a banner's
+dismissals live in the user's session only). `audit` finds portal announcements
+still active after their end, announcements mapped to nothing that shows them,
+and live ones with no end.
+
+`create`, `update` and `expire` preview unless `--yes`. Every flag and name is
+checked before the first write, including the platform's own before rules: the
+start must come before the end, and a banner for specified users needs a role
+or group. The record and its mappings are read back, and a difference exits 1.
+`expire` sets the end to now; `portal expire --off` clears Active instead. A
+portal announcement is an application file, so its writes need
+`--expect-scope` and `--expect-update-set`; a banner is data and needs neither.
 
 ## Portal taxonomies and topics
 
