@@ -10,7 +10,7 @@ const LIMIT = 200;
 const DENIED = 'SNCRestrictBasicAuthUserAuthenticationGate: denied basic-auth API call for interactive-login user [';
 const BASIC = 'authentication_typeINbasic,basic_simple^ORuse_basic_auth=true';
 const REPLACE = {
-  ui_account: 'an OAuth client (client credentials) for this integration, or convert the account to web service access only on its exception row',
+  ui_account: 'an OAuth client (client credentials) for this integration, or jsn basicauth decide <user> wsao to make it web service access only',
   admin_account: 'a dedicated integration account that holds only the roles the integration needs',
   mid_user: 'set web_service_access_only on the MID Server user; mid_server contains snc_basic_auth_api_access, so the MID Server keeps working',
   denied_calls: 'find the client that sends Basic Auth as this account and move it to OAuth or an API key',
