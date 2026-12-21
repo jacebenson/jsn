@@ -177,7 +177,7 @@ const CONFIG_COMMANDS = [
   { name: 'scopes', desc: 'Application scopes' },
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
-  { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
+  { name: 'platform', desc: "Platform health, node statistics, the instance's current time and how it reads dates (read-only)" },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
 ];
 

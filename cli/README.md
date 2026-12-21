@@ -66,6 +66,23 @@ script runs, so a read-only profile can use it. `jsn eval --sandbox` cannot
 read it: the platform prints nothing from a sandbox run and refuses `gs.print`
 there.
 
+```sh
+jsn platform time --user abel.tuter
+jsn platform date 2031-02-03T04:05:06Z "03/02/2031 09:30:00" "gs.daysAgoStart(2)"
+jsn platform date "2031-02-03 09:00:00" --user abel.tuter --from-user
+jsn platform business-hours "8-5 weekdays excluding holidays" --hours 36
+```
+
+`--user` adds that user's zone, date and time formats and wall clock, and the
+system's. `date` asks the platform what each string becomes as a GlideDateTime,
+or what a `gs.*` relative date resolves to now, in UTC and as displayed, and
+flags a value that loses its time (ISO 8601 with a `T` keeps only the date), one
+it cannot read, and a day and month that could be either way round.
+`business-hours` gives when that many hours on a schedule, starting now, end,
+with its entries and holidays. The query parser (`GET /api/now/ui/query_parse`)
+and two client-callable script includes (`TimeSpanScheduler`,
+`SLADefinitionAJAX`) do the work, so no script runs.
+
 ## Why a user holds a role
 
 ```sh
