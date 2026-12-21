@@ -359,13 +359,13 @@ test('rollback previews the plugin, its context, what comes down with it and wha
   await f.run({ profile: 'pdi' });
   assert.equal(f.sent.length, 0);
   assert.deepEqual(f.reads.map(r => [r.table, r.query]), [['v_plugin', 'idINcom.example.leaf'], ['sys_rollback_context', 'type=plugin^to_version=com.example.leaf^ORDERBYDESCsys_created_on'], ['sys_rollback_context', 'type=plugin^state=recorded^ORDERBYDESCsys_created_on'],
-    ['sys_rollback_sequence', `context=${CTX}^target_class_name=sys_plugins^operation=insert`], ['sys_plugins', `sys_idIN${LEAF_DOC},${CHILD_DOC}`], ['sys_rollback_sequence', `context=${CTX}`], ['v_plugin', 'active=active^requiresLIKEcom.example.leaf']]);
+    ['sys_rollback_sequence', `context=${CTX}^target_class_name=sys_plugins^operation=insert`], ['sys_plugins', `sys_idIN${LEAF_DOC},${CHILD_DOC}`], ['sys_rollback_sequence', `context=${CTX}`], ['v_plugin', 'active=active^requiresLIKEcom.example.leaf'], ['v_plugin', 'active=active^requiresLIKEcom.example.child']]);
   assert.deepEqual([f.data.dry_run, f.data.sent, f.data.refusals, f.data.comes_down, f.data.total], [true, false, [], ['com.example.child'], 7]);
-  assert.deepEqual(f.data.dependents, [{ id: 'com.example.child', name: 'Name of com.example.child', comes_down: true }]);
+  assert.deepEqual(f.data.dependents, [{ id: 'com.example.child', name: 'Name of com.example.child', requires: 'com.example.leaf', comes_down: true }]);
   assert.deepEqual([f.data.rollback_context.number, f.data.rollback_context.state, f.data.plugin.has_demo_data], ['BAK0000002', 'recorded', false]);
   assert.equal(f.data.rerun, 'jsn plugins rollback com.example.leaf --yes --profile pdi');
   assert.equal(f.options.summary, 'Dry run: rolling back com.example.leaf undoes 7 recorded row operation(s) and 1 more plugin(s); nothing sent');
-  assert.match(f.data._formatted, /^Rollback of com\.example\.leaf: preview, nothing sent\nName of com\.example\.leaf 1\.0\.0, active; supports rollback; no demo data\nRollback context BAK0000002 \[c{32}\], Finished recording, recorded 2026-12-21 12:27:24\nComes down with it \(activated in the same context\): com\.example\.child\nActive plugins that require it: com\.example\.child \(comes down with it\)\nRecorded in the context and undone: 7 row operation\(s\) across 3 table\(s\): 4 insert\(s\) deleted, 2 update\(s\) and 1 delete\(s\) restored\.[^\n]*\n {2}4 {2}insert {2}sys_plugins/);
+  assert.match(f.data._formatted, /^Rollback of com\.example\.leaf: preview, nothing sent\nName of com\.example\.leaf 1\.0\.0, active; supports rollback; no demo data\nRollback context BAK0000002 \[c{32}\], Finished recording, recorded 2026-12-21 12:27:24\nComes down with it \(activated in the same context\): com\.example\.child\nActive plugins that require it or a plugin activated with it: com\.example\.child \(comes down with it\)\nRecorded in the context and undone: 7 row operation\(s\) across 3 table\(s\): 4 insert\(s\) deleted, 2 update\(s\) and 1 delete\(s\) restored\.[^\n]*\n {2}4 {2}insert {2}sys_plugins/);
 
   for (const argv of [{ id: 'bad^id' }, { timeout: 0 }, { pollInterval: 301 }]) {
     const bad = rollbackFixture();
@@ -385,8 +385,10 @@ test('rollback previews the plugin, its context, what comes down with it and wha
     'its rollback context BAK0000002 is Rolled back, not Finished recording': { contexts: [ctxRow(CTX, 'BAK0000002', 'com.example.leaf', 'rolled_back'), ctxRow(OLDER, 'BAK0000001', 'com.example.base')] },
     // The platform's own denial: "This context is not the most recent recorded".
     'only the newest plugin rollback context can be rolled back, and BAK0000003 (com.example.base) is newer than BAK0000002': { contexts: [ctxRow(NEWER, 'BAK0000003', 'com.example.base'), ...rollbackContexts()] },
-    'active plugins that require it would stay active: com.example.other': { rows: [...rollbackRows(), plugin('com.example.other', ['com.example.base', 'com.example.leaf'])] },
-    'more than 500 active plugins name it in requires': { rows: [...rollbackRows(), ...Array.from({ length: 501 }, (_, i) => plugin(`com.example.d${i}`, ['com.example.leaf.extra']))] },
+    'active plugins that require it or a plugin activated with it would stay active: com.example.other': { rows: [...rollbackRows(), plugin('com.example.other', ['com.example.base', 'com.example.leaf'])] },
+    // A plugin activated with it comes down too, so what requires that one blocks as well.
+    'active plugins that require it or a plugin activated with it would stay active: com.example.late (requires com.example.child)': { rows: [...rollbackRows(), plugin('com.example.late', ['com.example.child'])] },
+    'more than 500 active plugins name it or a plugin activated with it in requires': { rows: [...rollbackRows(), ...Array.from({ length: 501 }, (_, i) => plugin(`com.example.d${i}`, ['com.example.leaf.extra']))] },
     'the plugins BAK0000002 activated could not all be read': { sysPlugins: [{ sys_id: LEAF_DOC, source: 'com.example.leaf' }] },
   };
   for (const [reason, options] of Object.entries(cases)) {

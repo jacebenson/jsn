@@ -67,7 +67,7 @@ require it, whether it ships demo data, and the rows the context recorded. With
 plugin and the context back. It refuses before sending when the plugin is
 inactive, has no rollback support or no recorded context, when a newer plugin
 context exists (the platform rolls back only the newest), or when an active
-plugin that requires it would stay active.
+plugin that requires it, or a plugin activated with it, would stay active.
 
 `jsn plugins plans` lists the batch install plans recorded in
 `sys_batch_install_plan`, newest first. `jsn plugins plans <name or sys_id>`

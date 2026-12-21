@@ -278,9 +278,14 @@ export async function planRollback(sdk, id) {
   const recorded = own?.state === 'recorded';
   const activated = recorded ? await readActivated(sdk, own) : { ids: [], complete: true };
   const operations = recorded ? await recordedOperations(sdk, `context=${own.sys_id}`, own.number, 'Nothing was sent.') : [];
-  const rows = await sdk.listStrict(TABLE, new URLSearchParams({ sysparm_query: `active=active^requiresLIKE${id}`, sysparm_fields: FIELDS, sysparm_limit: String(DEPENDENT_LIMIT + 1), sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true' }));
-  // LIKE also matches longer ids, so only an exact entry in requires counts.
-  const dependents = rows.slice(0, DEPENDENT_LIMIT).map(plugin).filter(row => row.active && row.requires.includes(id)).map(row => ({ id: row.id, name: row.name, comes_down: activated.ids.includes(row.id) }));
+  // Whatever comes down with it can be required too. LIKE also matches longer ids, so only an exact entry in requires counts.
+  const dependents = [];
+  let overflow = false;
+  for (const of of [id, ...activated.ids.filter(dep => dep !== id)]) {
+    const rows = await sdk.listStrict(TABLE, new URLSearchParams({ sysparm_query: `active=active^requiresLIKE${of}`, sysparm_fields: FIELDS, sysparm_limit: String(DEPENDENT_LIMIT + 1), sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true' }));
+    overflow ||= rows.length > DEPENDENT_LIMIT;
+    for (const row of rows.slice(0, DEPENDENT_LIMIT).map(plugin)) if (row.active && row.requires.includes(of) && !dependents.some(dep => dep.id === row.id)) dependents.push({ id: row.id, name: row.name, requires: of, comes_down: activated.ids.includes(row.id) });
+  }
   const refusals = [];
   if (!target.active) refusals.push('it is not active');
   if (target.supports_rollback !== true) refusals.push(target.supports_rollback === false ? 'it does not support rollback' : 'its rollback support could not be read');
@@ -288,9 +293,9 @@ export async function planRollback(sdk, id) {
   else if (!recorded) refusals.push(`its rollback context ${own.number} is ${own.state_label ?? own.state ?? 'in an unknown state'}, not Finished recording`);
   else if (newest?.sys_id !== own.sys_id) refusals.push(`only the newest plugin rollback context can be rolled back, and ${newest ? `${newest.number} (${newest.plugin}) is newer than ${own.number}` : `no recorded plugin context could be read`}`);
   if (!activated.complete) refusals.push(`the plugins ${own.number} activated could not all be read`);
-  if (rows.length > DEPENDENT_LIMIT) refusals.push(`more than ${DEPENDENT_LIMIT} active plugins name it in requires, so not every dependent was read`);
-  const staying = dependents.filter(dep => !dep.comes_down).map(dep => dep.id);
-  if (staying.length) refusals.push(`active plugins that require it would stay active: ${staying.join(', ')}`);
+  if (overflow) refusals.push(`more than ${DEPENDENT_LIMIT} active plugins name it or a plugin activated with it in requires, so not every dependent was read`);
+  const staying = dependents.filter(dep => !dep.comes_down).map(dep => dep.requires === id ? dep.id : `${dep.id} (requires ${dep.requires})`);
+  if (staying.length) refusals.push(`active plugins that require it or a plugin activated with it would stay active: ${staying.join(', ')}`);
   const { name, version, active, supports_rollback, has_demo_data } = target;
   return { plugin: { id, name, version, active, supports_rollback, has_demo_data }, rollback_context: own ?? null, newest_context: newest ?? null, comes_down: activated.ids.filter(dep => dep !== id), dependents, operations, total: operations.reduce((sum, op) => sum + op.count, 0), refusals };
 }
@@ -325,7 +330,7 @@ export function formatRollback(data) {
     `${data.tracker_id ? 'Before: ' : ''}${p.name ?? p.id} ${p.version ?? 'version unknown'}, ${p.active ? 'active' : 'inactive'}; ${p.supports_rollback === true ? 'supports rollback' : p.supports_rollback === false ? 'does not support rollback' : 'rollback support unknown'}; ${p.has_demo_data === true ? 'ships demo data' : p.has_demo_data === false ? 'no demo data' : 'demo data unknown'}`,
     ctx ? `Rollback context ${ctx.number} [${ctx.sys_id}], ${ctx.state_label ?? ctx.state ?? 'state unknown'}, recorded ${ctx.created ?? 'at an unknown time'}` : 'No plugin rollback context records it.',
     `Comes down with it (activated in the same context): ${data.comes_down.length ? data.comes_down.join(', ') : 'nothing else'}`,
-    `Active plugins that require it: ${data.dependents.length ? data.dependents.map(dep => `${dep.id} (${dep.comes_down ? 'comes down with it' : 'stays active'})`).join(', ') : 'none'}`];
+    `Active plugins that require it or a plugin activated with it: ${data.dependents.length ? data.dependents.map(dep => `${dep.id} (${dep.requires === p.id ? '' : `requires ${dep.requires}, `}${dep.comes_down ? 'comes down with it' : 'stays active'})`).join(', ') : 'none'}`];
   if (data.operations.length) {
     lines.push(`Recorded in the context and undone: ${data.total} row operation(s) across ${new Set(data.operations.map(op => op.table)).size} table(s): ${ops.get('insert') ?? 0} insert(s) deleted, ${ops.get('update') ?? 0} update(s) and ${ops.get('delete') ?? 0} delete(s) restored. Rows changed since by anything else are left alone.`);
     [...data.operations].sort((a, b) => b.count - a.count).slice(0, 10).forEach(op => lines.push(`  ${op.count}  ${op.operation}  ${op.table}`));

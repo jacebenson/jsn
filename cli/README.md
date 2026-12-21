@@ -1291,14 +1291,14 @@ request that times out, drops or gets a 5xx is reported as possibly started, nev
 `rollback` is a mutation that deletes what an activation created. Without `--yes` it reads the
 plugin from `v_plugin`, its newest rollback context (`sys_rollback_context`, type `plugin`,
 `to_version` the plugin id), the plugins that context activated (its `sys_plugins` inserts), the
-active plugins whose `requires` names it, and the row operations the context recorded, counted by
+active plugins whose `requires` names it or one of those, and the row operations the context recorded, counted by
 table, and sends nothing. `--yes` sends `POST /api/sn_cicd/plugin/<id>/rollback`, waits on its
 tracker, and reads the plugin and the context back: success is the context reading `rolled_back`
 and every plugin it activated inactive (after an upgrade's rollback, the plugin active at its
 earlier version). Refused before anything is sent: an inactive plugin, one without rollback
 support, no recorded context (plugin contexts expire after 15 days by default), a context that is
 not the newest recorded plugin context (the platform rolls back only that one), or an active plugin
-that requires it and was not activated in the same context. Undoing a rollback means activating
+that requires it, or a plugin activated with it, and was not activated in the same context. Undoing a rollback means activating
 the plugin again.
 
 `plans` lists the batch install plans the platform records in `sys_batch_install_plan`, newest
