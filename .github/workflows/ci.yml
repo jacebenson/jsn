@@ -43,6 +43,8 @@ jobs:
           node-version: 'lts/*'
       - name: Reject committed task evidence and blocker reports
         run: node --test cli/test/repository-layout.test.js
+      - name: Enforce site documentation registration
+        run: node .github/scripts/check-site-docs-registry.mjs
       - id: changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
