@@ -110,7 +110,9 @@ function profileFamily(name, module, exportName, extra = {}) {
 // jsn pa nouns and the table each reads and writes.
 const PA_TABLES = { indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds",
   groups: "pa_tags", groupmembers: "pa_m2m_indicator_tags", units: "pa_units", scripts: "pa_scripts", bucketgroups: "pa_bucket_groups", buckets: "pa_buckets",
-  timeseries: "pa_aggregates", chartschemes: "pa_chart_color_schemes", targetschemes: "pa_target_color_schemes", retention: "pa_calendars_retention" };
+  timeseries: "pa_aggregates", chartschemes: "pa_chart_color_schemes", targetschemes: "pa_target_color_schemes", retention: "pa_calendars_retention",
+  indicatorbreakdowns: "pa_indicator_breakdowns", matrixexclusions: "pa_indicator_breakdown_excl", timeseriesexclusions: "pa_indicator_aggregate_excl", jobexclusions: "pa_job_indicator_breakdown_ex",
+  manualelements: "pa_manual_breakdowns", elementfilters: "pa_filters" };
 
 const deferredFamilies = {
 // Profile-backed families: identity and capability policy derive from
@@ -1134,7 +1136,9 @@ const deferredFamilies = {
         "breakdowns create", "breakdowns update", "breakdowns map", "targets create", "targets update", "thresholds create", "thresholds update", "jobs create", "jobs update", "jobs add-indicator", "jobs run",
         "groups create", "groups update", "groupmembers add", "groupmembers update", "units create", "units update", "scripts create", "scripts update",
         "bucketgroups create", "bucketgroups update", "buckets create", "buckets update", "chartschemes create", "chartschemes update", "targetschemes create", "targetschemes update",
-        "retention create", "retention update", "diagnostics run", "diagnostics mark"],
+        "retention create", "retention update", "diagnostics run", "diagnostics mark",
+        "indicatorbreakdowns add", "indicatorbreakdowns update", "matrixexclusions add", "timeseriesexclusions add", "jobexclusions add",
+        "manualelements create", "manualelements update", "elementfilters create", "elementfilters update"],
       operations: { "indicators add-breakdown": "create", "breakdowns map": "create", "jobs add-indicator": "create" },
       mutationContextExemptSubcommands: ["jobs run", "diagnostics run", "diagnostics mark"],
       executionSubcommands: ["jobs run", "diagnostics run"],

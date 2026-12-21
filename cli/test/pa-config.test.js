@@ -53,11 +53,11 @@ test('pa config reads list and show groups, buckets with their gaps, scripts wit
   assert.deepEqual([script.data.script, script.data.indicators.map(i => i.name), script.data.mappings.map(m => m.facts_table)], ['days(current.opened_at, score_end);', ['New incidents'], ['incident']]);
   const series = await run('timeseries', 'show', '7d running SUM');
   assert.deepEqual([series.data.default_for.map(i => i.name), series.data.excluded_by], [['Open incidents'], []]);
-  const audit = await run('config-audit');
+  const audit = await run('config-audit', '--check', 'buckets,groups,scripts');
   assert.deepEqual(Object.fromEntries(Object.entries(audit.data.findings).map(([k, v]) => [k, v.map(f => `${f.name}: ${f.finding}`)])),
     { buckets: ['Age (days): gap: 5 to 10 falls in no bucket (between 0-5 and 10+)'], groups: ['Empty: no indicators'], scripts: [] });
   const wrong = await run('config-audit', '--check', 'buckets,units');
-  assert.match(wrong.stdout + wrong.stderr, /--check takes buckets, groups, scripts; not units/);
+  assert.match(wrong.stdout + wrong.stderr, /--check takes buckets, groups, scripts, .*; not units/);
 });
 
 test('pa config writes preview unless --yes, write and read back, keep the capture guard on application files, and refuse bad input before writing', async t => {

@@ -33,7 +33,7 @@ export async function readIn(sdk, table, field, ids, fields, { extra = '', cap =
 
 // What a flag can name: the table, the field matched on by name, and where to find one.
 export const KINDS = {
-  indicator: { table: 'pa_indicators', name: 'name', what: 'indicator', fields: 'name,type,unit,cube,frequency,calendar,calendar_freq,collect_breakdown_matrix,active,aggregate', hint: 'jsn records list --table pa_indicators --query "nameSTARTSWITH<text>" --columns name,sys_id' },
+  indicator: { table: 'pa_indicators', name: 'name', what: 'indicator', fields: 'name,type,unit,cube,frequency,calendar,calendar_freq,collect_breakdown_matrix,active,aggregate,default_aggregate', hint: 'jsn records list --table pa_indicators --query "nameSTARTSWITH<text>" --columns name,sys_id' },
   breakdown: { table: 'pa_breakdowns', name: 'name', what: 'breakdown', fields: 'name,type,dimension,facts_table,active', hint: 'jsn records list --table pa_breakdowns --query "nameSTARTSWITH<text>" --columns name,type,sys_id' },
   source: { table: 'pa_dimensions', name: 'name', what: 'breakdown source', fields: 'name,facts_table,field,conditions,security_type', hint: 'jsn records list --table pa_dimensions --query "nameSTARTSWITH<text>" --columns name,facts_table,sys_id' },
   cube: { table: 'pa_cubes', name: 'name', what: 'indicator source', fields: 'name,facts_table,conditions', hint: 'jsn records list --table pa_cubes --query "nameSTARTSWITH<text>" --columns name,facts_table,sys_id' },
@@ -44,6 +44,7 @@ export const KINDS = {
   timeseries: { table: 'pa_aggregates', name: 'name', what: 'time series', fields: 'name,func,interval', hint: 'jsn pa timeseries list' },
   colour: { table: 'sys_report_color', name: 'name', what: 'colour definition', fields: 'name,color', hint: 'jsn records list --table sys_report_color --query "nameSTARTSWITH<text>" --columns name,color,sys_id' },
   calendar: { table: 'business_calendar', name: 'calendar_name', what: 'business calendar', fields: 'calendar_name,sys_class_name', extra: '^sys_class_name=business_calendar', hint: 'jsn records list --table business_calendar --query "sys_class_name=business_calendar" --columns calendar_name,sys_id' },
+  job: { table: 'sysauto_pa', name: 'name', what: 'data collection job', fields: 'name,active', hint: 'jsn pa jobs list' },
   user: { table: 'sys_user', name: 'user_name', what: 'user', fields: 'user_name,name,active', hint: 'jsn users list --query "user_nameSTARTSWITH<text>"' },
   role: { table: 'sys_user_role', name: 'name', what: 'role', fields: 'name', hint: 'jsn roles list --query "nameSTARTSWITH<text>"' },
 };
@@ -143,7 +144,8 @@ function local(flag, def, value) {
   switch (def.type) {
     case 'text': {
       if (typeof text !== 'string' || (def.required && !text)) throw errUsage(`${name} must not be empty. ${NOTHING}`);
-      if (!def.multiline && /[\^\p{Cc}]/u.test(text)) throw errUsage(`${name} must be one line without ^. ${NOTHING}`);
+      if (def.query && /[\p{Cc}]/u.test(text)) throw errUsage(`${name} must be one line. ${NOTHING}`);
+      if (!def.multiline && !def.query && /[\^\p{Cc}]/u.test(text)) throw errUsage(`${name} must be one line without ^. ${NOTHING}`);
       if (def.max && text.length > def.max) throw errUsage(`${name} is ${text.length} characters; the field holds ${def.max}. ${NOTHING}`);
       if (def.pattern && !def.pattern.test(text)) throw errUsage(`${name} ${def.patternText}. ${NOTHING}`);
       return { value: text };
@@ -281,6 +283,8 @@ export async function planWrite(sdk, spec, verb, argv) {
   }
   for (const [flag, def, checked] of given) {
     const { value: out, shown: label } = Object.hasOwn(checked, 'remote') ? await remote(sdk, flag, def, checked.remote, plan) : checked;
+    // A virtual flag only finds a record for the noun's check, which sets the field it leads to.
+    if (def.virtual) { plan.shown[flag] = label ?? out; continue; }
     if (def.fields) def.fields.forEach((field, index) => { plan.body[field] = out[index] ?? ''; });
     else plan.body[def.field] = out;
     plan.shown[flag] = label ?? out;

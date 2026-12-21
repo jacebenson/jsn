@@ -1,6 +1,6 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { paCoreNouns } from './pa/core.js';
-import { paConfigNouns } from './pa/config.js';
+import { paConfigNouns, paLinkNouns } from './pa/config.js';
 import { paWriteNouns } from './pa/write.js';
 import { paOperationsNouns } from './pa/operations.js';
 
@@ -8,7 +8,7 @@ import { paOperationsNouns } from './pa/operations.js';
 // yargs commands; add the module here and its write verbs to the "pa" capabilities in command-families.js.
 // An area returns yargs commands, or { noun, describe, subcommands } entries; entries for one noun are joined, so an
 // area can add verbs to a noun another area defines.
-const AREAS = [paCoreNouns, paConfigNouns, paWriteNouns, paOperationsNouns];
+const AREAS = [paCoreNouns, paConfigNouns, paLinkNouns, paWriteNouns, paOperationsNouns];
 
 function nounCommand(name, describe, subcommands, wrap) {
   return { command: `${name} <subcommand>`, describe,
