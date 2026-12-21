@@ -1,5 +1,5 @@
 import { AppError, CodeNetwork, errAuth, errForbidden, errUsage } from './errors.js';
-import { CODESEARCH_CATALOG } from './codesearch-catalog.js';
+import { CODESEARCH_CATALOG, CODESEARCH_PAGE_SIZE } from './codesearch-catalog.js';
 import { boundedReads } from './bounded-reads.js';
 import { COUNT_TIMEOUT, MAX_SLOW } from './records/references.js';
 
@@ -19,6 +19,35 @@ function literal(text, label) {
 }
 function fail(message, code = 'api_error') {
   return new AppError(code, message);
+}
+// A long line (a minified bundle, a JSON value) shows the text around its first match, not its start.
+const excerpt = (line, needle) => {
+  const text = line.trim();
+  if (text.length <= 240) return text;
+  const start = Math.max(0, Math.min(text.toLowerCase().indexOf(needle) - 80, text.length - 240));
+  return `${start ? '...' : ''}${text.slice(start, start + 240)}${start + 240 < text.length ? '...' : ''}`;
+};
+// UI Builder records keep their pages as JSON: name each key or value that holds the term by its path.
+function jsonPaths(text, needle) {
+  if (!/^\s*[[{]/.test(text)) return [];
+  let tree;
+  try { tree = JSON.parse(text); } catch { return []; }
+  const paths = [];
+  const walk = (node, path) => {
+    if (node && typeof node === 'object') {
+      for (const [key, child] of Object.entries(node)) {
+        const next = Array.isArray(node) ? `${path}[${key}]` : identifier.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
+        if (!Array.isArray(node) && key.toLowerCase().includes(needle)) paths.push({ path: next, context: excerpt(typeof child === 'string' ? child : JSON.stringify(child), needle) });
+        else if (child === null || typeof child !== 'object') {
+          const line = String(child).split(/\r?\n/).find((part) => part.toLowerCase().includes(needle));
+          if (line !== undefined) paths.push({ path: next, context: excerpt(line, needle) });
+        }
+        walk(child, next);
+      }
+    }
+  };
+  walk(tree, '');
+  return paths;
 }
 export function matchingRows(record, table, fields, term) {
   if (!term) throw errUsage('A search term is required');
@@ -40,11 +69,14 @@ export function matchingRows(record, table, fields, term) {
       if (count) {
         matches += count;
         lines.push(index + 1);
-        if (!context) context = line.trim().slice(0, 240);
+        if (!context) context = excerpt(line, needle);
       }
     }
-    if (matches) rows.push({ table, name: String(value(record.name) ?? value(record.label) ?? value(record.short_description) ?? value(record.sys_id)),
-      field, lines: lines.join(','), matches, context, sys_id: value(record.sys_id) });
+    if (!matches) continue;
+    // A field that does not parse, or matches only across its JSON punctuation, keeps the line view.
+    const paths = jsonPaths(text, needle).map((hit) => ({ ...hit, path: `${field}${hit.path}` }));
+    rows.push({ table, name: String(value(record.name) ?? value(record.label) ?? value(record.short_description) ?? value(record.sys_id)),
+      field, lines: lines.join(','), matches, context: paths.length ? `${paths[0].path}: ${paths[0].context}` : context, sys_id: value(record.sys_id), ...(paths.length ? { paths } : {}) });
   }
   return rows;
 }
@@ -100,16 +132,16 @@ export async function searchGraphQL(app, options) {
   const sources = targets.map(([name, definition]) => {
     const status = { table: name, fields: definition.fields, status: 'partial', pages: 0, fetched: 0, reason: definition.invalidFilter || 'request budget' };
     coverage.push(status);
-    return { name, definition, status, fields: [...definition.fields], seen: new Set(), previous: '', page: 0, hits: [], done: Boolean(definition.invalidFilter) };
+    return { name, definition, status, fields: [...definition.fields], size: Math.min(pageSize, CODESEARCH_PAGE_SIZE[name] ?? pageSize), seen: new Set(), previous: '', page: 0, hits: [], done: Boolean(definition.invalidFilter) };
   });
   const finish = (source, reason) => { source.done = true; source.status.reason = reason; };
-  const selectionFor = ({ name, definition, fields, page }) => {
+  const selectionFor = ({ name, definition, fields, page, size }) => {
     // Distribute restrictions into every OR/NQ branch so filters cannot escape scope.
     const branches = definition.filters.length ? definition.filters.flatMap((filter) => filter.split('^NQ')) : [''];
     const query = branches.map((filter) => [filter, scope ? `sys_scope.scope=${scope}` : '',
       fields.map((field) => `${field}LIKE${term}`).join('^OR')].filter(Boolean).join('^')).join('^NQ') + '^ORDERBYsys_id';
     const selection = [...new Set(['sys_id', ...(scope ? ['sys_scope'] : []), ...fields])].map((field) => `${field} { value }`).join(' ');
-    return `${name}(queryConditions: ${JSON.stringify(query)}, pagination: {limit: ${pageSize}, offset: ${page * pageSize}}) { _results { ${selection} } }`;
+    return `${name}(queryConditions: ${JSON.stringify(query)}, pagination: {limit: ${size}, offset: ${page * size}}) { _results { ${selection} } }`;
   };
   const request = async (group) => {
     const payload = await app.sdk.request(`${base}/api/now/graphql`, { method: 'POST', ...(table ? {} : { timeout: COUNT_TIMEOUT }),

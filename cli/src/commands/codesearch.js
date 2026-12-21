@@ -7,7 +7,11 @@ export function renderCodeSearch(data) {
   const out = [`${data.recordCount} record(s), ${data.fieldCount} field(s), ${data.matchCount} match(es) — ${data.status}`];
   for (const row of data.records) {
     out.push(`${row.table}  ${row.name}  .${row.field}  (lines ${row.lines})`);
-    if (row.context) out.push(`    ${row.context}`);
+    // A JSON field names each matching path; the first ten are shown here, the rest are in --json.
+    if (row.paths) {
+      for (const hit of row.paths.slice(0, 10)) out.push(`    ${hit.path}: ${hit.context}`);
+      if (row.paths.length > 10) out.push(`    and ${row.paths.length - 10} more path(s) in --json`);
+    } else if (row.context) out.push(`    ${row.context}`);
   }
   if (!data.records.length) out.push(`No visible code matches for "${data.term}".`);
   const gaps = data.coverage.filter((item) => item.status !== 'complete');

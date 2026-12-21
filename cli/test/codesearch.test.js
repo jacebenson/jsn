@@ -63,6 +63,22 @@ test('literal matches count occurrences, not surrounding context or just lines',
   assert.equal(matchingRows(row(1), 't', ['script'], '.*').length, 0);
   assert.equal(matchingRows({ sys_id: { value: id(1) }, label: { value: 'Open needle' } }, 't', ['label'], 'needle')[0].name, 'Open needle');
   assert.throws(() => matchingRows(row(1), 't', ['script'], ''));
+  // A minified line shows the text around the match; a JSON field names each matching key or value by its path.
+  const long = matchingRows({ sys_id: { value: id(1) }, script: { value: `${'a'.repeat(1000)}needle${'b'.repeat(1000)}` } }, 't', ['script'], 'needle')[0].context;
+  assert.ok(long.length < 250 && long.includes('needle'), long);
+  const composition = JSON.stringify([{ elementId: 'list_1', definition: { id: 'x' } }, { elementId: 'Needle_card', 'needle-style': { color: 'red' }, data: { items: [{ label: 'open', definition: 'a\nc.needle()' }] } }], null, 4);
+  const [json] = matchingRows({ sys_id: { value: id(1) }, name: { value: 'Page' }, composition: { value: composition } }, 'sys_ux_macroponent', ['composition'], 'needle');
+  assert.deepEqual(json.paths, [{ path: 'composition[1].elementId', context: 'Needle_card' }, { path: 'composition[1]["needle-style"]', context: '{"color":"red"}' }, { path: 'composition[1].data.items[0].definition', context: 'c.needle()' }]);
+  assert.equal(json.context, 'composition[1].elementId: Needle_card');
+  assert.equal(json.matches, 3);
+  const page = renderCodeSearch({ recordCount: 1, fieldCount: 1, matchCount: 3, status: 'complete', records: [json], coverage: [], configuration: { status: 'complete' }, hint: '' });
+  assert.match(page, /\n {4}composition\[1\]\.data\.items\[0\]\.definition: c\.needle\(\)\n/);
+  // Unparseable JSON, and a term that matches only across JSON punctuation, keep the line view.
+  for (const text of ['{"elementId": "needle"', '{"a":"needle","b":1}']) {
+    const [plain] = matchingRows({ sys_id: { value: id(1) }, data: { value: text } }, 't', ['data'], text.endsWith('}') ? 'needle","b' : 'needle');
+    assert.equal(plain.paths, undefined);
+    assert.equal(plain.context, text);
+  }
 });
 
 test('short pages advance by requested window, not returned count; gaps in IDs are legal', async () => {
@@ -81,6 +97,10 @@ test('short pages advance by requested window, not returned count; gaps in IDs a
     assert.match(query, /nameLIKEneedle\^ORscriptLIKEneedle\^ORdescriptionLIKEneedle\^ORDERBYsys_id/);
     assert.doesNotMatch(query, /mutation/);
   }
+  // Bundles come back whole, so their table reads ten matching records a page.
+  const bundles = fixture((query, offset) => response(offset < 20 ? [row(offset + 1, { name: { value: 'bundle' } })] : [], 'sys_ux_lib_source_script'));
+  assert.equal((await search(bundles.app, { table: 'sys_ux_lib_source_script' })).recordCount, 2);
+  assert.deepEqual(queriesOf(bundles.calls).map((query) => query.match(/limit: (\d+), offset: (\d+)/).slice(1).join(' ')), ['10 0', '10 10', '10 20']);
 });
 
 test('whole-catalog budgets disclose every unsearched source', async () => {
@@ -343,7 +363,8 @@ test('invalid terms, identifiers and budgets fail before any transport call; quo
 test('historical catalog is explicit, broad and does not include Flow internals', () => {
   assert.ok(Object.keys(CODESEARCH_CATALOG).length >= 45);
   for (const table of ['sp_widget', 'sys_variable_value', 'sys_dictionary', 'wf_activity_definition', 'sys_script_include', 'sys_ui_page']) assert.ok(CODESEARCH_CATALOG[table]);
-  for (const table of ['sys_ux_client_script', 'sys_ux_client_script_include', 'sys_ux_data_broker_transform', 'sys_graphql_resolver', 'sys_script_vtable']) assert.ok(CODESEARCH_CATALOG[table]?.includes('script'), table);
+  for (const table of ['sys_ux_client_script', 'sys_ux_client_script_include', 'sys_ux_data_broker_transform', 'sys_ux_data_broker_scriptlet', 'sys_ux_data_broker_graphql', 'sys_ux_lib_source_script', 'sys_ux_screen_condition', 'sys_ux_screen_type_condition_script', 'sys_ux_sitemap_definition', 'sys_graphql_resolver', 'sys_script_vtable']) assert.ok(CODESEARCH_CATALOG[table]?.includes('script'), table);
+  for (const [table, field] of [['sys_ux_macroponent', 'composition'], ['sys_ux_macroponent', 'internal_event_mappings'], ['sys_ux_screen', 'macroponent_config'], ['sys_ux_component_preset', 'event_handlers'], ['sys_ux_controller_preset', 'connected_controller_event_handlers'], ['sys_ux_interoperable_route', 'interoperable_scripted_condition'], ['sys_ux_composite_datasource', 'encoded_query_script'], ['sys_ux_widget', 'component'], ['sys_ux_widget_action', 'action_handler'], ['sys_ux_diagnostic_rule', 'test_script']]) assert.ok(CODESEARCH_CATALOG[table]?.includes(field), `${table}.${field}`);
   for (const field of ['client_script', 'server_script', 'script_condition']) assert.ok(CODESEARCH_CATALOG.sys_declarative_action_assignment?.includes(field), field);
   assert.equal(CODESEARCH_CATALOG.sys_hub_flow, undefined);
   assert.ok(CODESEARCH_CATALOG.content_block_programmatic.includes('programmatic_content'));

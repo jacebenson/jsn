@@ -37,8 +37,12 @@ baseline is [Jace Benson's public issue #91](https://github.com/arnoudkooi/SN-Ut
 not the SN Utils extension's maintained index. It covers scripts, dictionary
 qualifiers/defaults, UI XML/HTML, portal widgets, email, transforms, variables,
 legacy workflow definitions, workspace and UI Builder code (client scripts, script
-includes, data broker transforms, declarative actions), GraphQL resolvers and
-remote table scripts. The historical `programmitc_content` typo is
+includes, data broker transforms, scriptlets and GraphQL brokers, screen and route
+conditions, composite data sources, sitemap scripts, custom component bundles,
+widgets and widget actions, diagnostic rules, declarative actions), the JSON that
+holds UI Builder pages (macroponent composition, data, props, events, state and
+layout; screen configuration and event mappings; component and controller
+presets), GraphQL resolvers and remote table scripts. The historical `programmitc_content` typo is
 corrected to `programmatic_content`; script includes include `description`, and
 widgets include CSS. Historical active-only filters are deliberately not copied:
 inactive source can still be relevant. There is no universal table-schema claim;
@@ -93,12 +97,22 @@ matching record/field. `count` and `fieldCount` are row counts; `recordCount`
 is distinct matching source records, and `matchCount` counts literal,
 case-insensitive non-overlapping occurrences, not context lines. `lines` contains
 only matching 1-based line numbers. The first matching line is a compact excerpt
-(up to 240 characters); full source is not returned by the command.
+(up to 240 characters, centred on the match when the line is longer, as in a
+minified bundle); full source is not returned by the command.
+
+A field whose value parses as a JSON object or array also gets `paths`: one
+`{path, context}` entry for each key or value that holds the term, such as
+`composition[3].elementId` or `data[0].definition.id`, with the excerpt of that
+value. `context` is then the first path and its value. Styled output lists the
+first ten paths per field; `--json` has them all. A field that does not parse,
+or whose term matches only across JSON punctuation, keeps the line excerpt.
+Custom component bundles (`sys_ux_lib_source_script`) come back whole when they
+match, so that table is read ten matching records a page.
 
 JSON, CSV, Markdown, styled, quiet, auto, and `--get` use the existing output
 controller. `_formatted` is non-enumerable and is not part of machine data.
 Styled output includes counts, coverage warnings, and the separate Flow-search
-hint. CSV retains the established flat row schema; use JSON or `--get data.coverage`
+hint. CSV retains the established flat row schema, with `paths` as JSON text on rows that have it; use JSON or `--get data.coverage`
 for detailed completeness evidence. Empty output means no **visible** matches
 in the searched population, not proof that inaccessible artifacts do not exist.
 
