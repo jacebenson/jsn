@@ -542,6 +542,7 @@ export function buildCLI() {
     .command(deferredFamily('workspaces', wrap))
     .command(deferredFamily('dashboards', wrap))
     .command(deferredFamily('visualizations', wrap))
+    .command(deferredFamily('analytics-exports', wrap))
     // USER EXPERIENCE — Navigation
     .command(deferredFamily('appmenu', wrap))
     .command(deferredFamily('appmodules', wrap))

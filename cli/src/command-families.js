@@ -923,6 +923,21 @@ const deferredFamilies = {
     },
     module: "./commands/visualizations.js", exportName: "visualizationsCmd",
   },
+  "analytics-exports": {
+    definition: {
+      command: "analytics-exports [subcommand]",
+      aliases: ["pa-exports"],
+      describe: "Scheduled exports of Platform Analytics dashboards and visualisations: what, to whom, when, last run; create, update, run, delete",
+    },
+    capabilities: {
+      queryTable: "sysauto_par",
+      mutationSubcommands: ["create", "update", "run", "delete"],
+      executionSubcommands: ["run"],
+      // Running an export writes job data, not a customisation, so it needs no capture context.
+      mutationContextExemptSubcommands: ["run"],
+    },
+    module: "./commands/analytics-exports.js", exportName: "analyticsExportsCmd",
+  },
   "aiux": {
     definition: {
       command: "aiux [subcommand]",
