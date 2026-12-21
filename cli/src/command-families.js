@@ -1090,6 +1090,19 @@ const deferredFamilies = {
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },
+  "pa": {
+    definition: {
+      command: "pa [subcommand]",
+      aliases: ["performance-analytics"],
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit",
+      summary: "Performance Analytics indicators, jobs and scores",
+    },
+    capabilities: {
+      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds" })[argv._?.[1]] || "pa_indicators",
+      mutationSubcommands: [],
+    },
+    module: "./commands/pa.js", exportName: "paCmd",
+  },
   "pawidgets": {
     definition: {
       command: "pawidgets [subcommand]",
