@@ -60,17 +60,11 @@ it('a value that matches no scope says so and names the nearest scope', async ()
   assert.equal(scopeQueries.length, 2);
 });
 
-it('a value far from every scope gets no guess', async () => {
+it('a value far from every scope gets no guess, two matches ask for the sys_id, and Global is suggested even when the suggestion page is cut before its row', async () => {
   await assert.rejects(guardMutationContext(instance().app, write('customer_service_management')),
     { code: 'usage_error', message: '"customer_service_management" matches no readable scope on this instance.' });
-});
-
-it('a value that matches two scopes names both and asks for the sys_id', async () => {
   await assert.rejects(guardMutationContext(instance([GLOBAL, APP, TWIN]).app, write('x_snb_app')),
     { code: 'usage_error', message: `"x_snb_app" matches more than one sys_scope: ${APP.sys_id} (Snb App), ${TWIN.sys_id} (x_snb_app). Pass the sys_id instead.` });
-});
-
-it('Global is suggested even when the suggestion page is cut before its row', async () => {
   await assert.rejects(guardMutationContext(instance([GLOBAL, APP], [APP]).app, write('Gloabl')),
     { message: '"Gloabl" matches no readable scope on this instance; did you mean "global"?' });
 });

@@ -535,6 +535,7 @@ export function buildCLI() {
     // USER EXPERIENCE — Service Portal
     .command(deferredFamily('sppages', wrap))
     .command(deferredFamily('spwidgets', wrap))
+    .command(deferredFamily('portals', wrap))
     // USER EXPERIENCE — Next Experience
     .command(deferredFamily('uxscripts', wrap))
     .command(deferredFamily('uxlists', wrap))

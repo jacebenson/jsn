@@ -920,6 +920,16 @@ const deferredFamilies = {
     },
     module: "./commands/aiux.js", exportName: "aiuxCmd",
   },
+  "portals": {
+    definition: {
+      command: "portals [subcommand]",
+      aliases: ["portal", "spportals"],
+      describe: "Service Portal portals with their pages, theme and menu; menus, themes and an audit of broken links",
+      summary: "Service Portal portals, menus and themes",
+    },
+    capabilities: { queryTable: "sp_portal", mutationContext: "table", table: "sp_portal", mutationSubcommands: [] },
+    module: "./commands/portals.js", exportName: "portalsCmd",
+  },
   "workspaces": {
     definition: {
       command: "workspaces [subcommand]",
