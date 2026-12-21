@@ -14,6 +14,8 @@ import { withEmailExtras } from './email-extra.js';
 import { withUserCriteriaCheck } from './usercriteria-check.js';
 import { withPageCreate } from './sppages-create.js';
 import { withWidgetCreate } from './spwidgets-create.js';
+import { withPageTree, withSubcommands, withWidgetWhere } from './sp-layout.js';
+import { pageWriteCommands, widgetUpdateCommand } from './sp-write.js';
 // Simple table-based commands — singular names passed for grammar
 // Default columns and aliases match the Go version exactly
 
@@ -121,12 +123,18 @@ export { columnsCmd } from './columns.js';
 
 // Read-only commands (Go only has list/show)
 export { importCmd } from './import.js';
-export const spPagesCmd = (wrap) => withPageCreate(buildProfileCommand('sppages', wrap, {
-  extraSubcommands: [{ name: 'create', description: 'Create a page that shows one widget, with its container, row and column' }],
-}), wrap);
-export const spWidgetsCmd = (wrap) => withWidgetCreate(buildProfileCommand('spwidgets', wrap, {
-  extraSubcommands: [{ name: 'create', description: 'Create a widget from files, with its Angular providers' }],
-}), wrap);
+export const spPagesCmd = (wrap) => withSubcommands(withPageTree(withPageCreate(buildProfileCommand('sppages', wrap, {
+  extraSubcommands: [{ name: 'create', description: 'Create a page that shows one widget, with its container, row and column' },
+    { name: 'tree', description: 'Show a page\'s layout as a tree, with each widget instance and its options' },
+    { name: 'update', description: 'Change a page\'s title, roles and flags' },
+    { name: 'add-widget', description: 'Place a widget on a page with its options' }, { name: 'move-widget', description: 'Move a widget instance' },
+    { name: 'remove-widget', description: 'Delete a widget instance' }, { name: 'set-options', description: 'Set a widget instance\'s options' }],
+}), wrap), wrap), pageWriteCommands(wrap));
+export const spWidgetsCmd = (wrap) => withSubcommands(withWidgetWhere(withWidgetCreate(buildProfileCommand('spwidgets', wrap, {
+  extraSubcommands: [{ name: 'create', description: 'Create a widget from files, with its Angular providers' },
+    { name: 'where', description: 'Every page, portal, menu, theme and widget that uses a widget' },
+    { name: 'update', description: 'Update a widget from files' }],
+}), wrap), wrap), [widgetUpdateCommand(wrap)]);
 export const uiPagesCmd = (wrap) => buildProfileCommand('uipages', wrap);
 export const appMenuCmd = (wrap) => buildProfileCommand('appmenu', wrap);
 

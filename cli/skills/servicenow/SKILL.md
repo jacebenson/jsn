@@ -26,7 +26,16 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Honor delete confirmations and previews; get approval before destructive, impersonated, or Global + Default mutations. `--yes` confirms an approved operation; use `--force` only when the user approved a Global + Default write or the command's help gives it another job.
 - Change or delete many records in one previewed command, not a shell loop: `jsn records update-many --table <table> --data '[{"sys_id":"<id>","<field>":"<value>"}]'` gives each record its own fields (or `--data-file <file>`); `jsn records delete-many --table <table> --query "sys_idIN<id>,<id>"` deletes a set.
 - Publish, retire, check out, republish or recall a knowledge article with `jsn knowledge <verb> <article>`, never by setting `workflow_state` with `records update`: that skips the knowledge base's flows, approvals and versioning.
+- Read Performance Analytics scores with `jsn pa scores <indicator>`, not `records list` on `pa_scores_l1`: score rows key indicators and breakdowns by integer ids, and formula indicators store no scores.
+- Change Performance Analytics groups, units, scripts, buckets, colour schemes or retention with `jsn pa <noun> create|update`, which checks what the forms' business rules check before writing.
+- Create, change or end a Service Portal or Next Experience banner announcement with `jsn announcements portal|banner create|update|expire`, not `records create` or `update`: it checks the platform's date and audience rules first and reads the record and its portal or UX app mappings back.
+- Put a knowledge block into an article, or take it out, with `jsn knowledge block-add` or `block-remove <block> --article <article>`, never by editing the article's Text by hand: the snippet carries an id the platform's rules parse.
+- Employee Center and Service Portal taxonomy topics (`topic`, `m2m_connected_content`) go through `jsn taxonomy`; Virtual Agent topics (`sys_cs_topic`) are a different thing.
+- Create a knowledge article from an article template with `jsn knowledge create --template <name> -f <column>=value` (`jsn knowledge templates` lists each template's columns), and change a draft with `jsn knowledge update <article>`, not `records create` on `kb_knowledge`: the template's fields live on its own table.
+- Create or change an article template or its fields with `jsn knowledge template-create`, `template-field` and `template-update`, never by inserting into `sys_db_object` or `sys_dictionary`: the platform's own rules make the template's table and columns.
 - Check effective rules with `jsn preferences show --profile <p> --json` (denials cannot be forced past; never auto-create or auto-run tests).
+- Change Service Portal layout with `jsn sppages add-widget|move-widget|remove-widget|set-options` and widgets with `jsn spwidgets update`, not `records create` or `update` on `sp_instance` or `sp_widget`: they check options against the widget, the column against the page, and refuse base widgets.
+- Read or change a ServiceNow user's preferences (`sys_user_preference`) with `jsn userprefs`, which previews and knows the default row; `jsn preferences` is jsn's own settings.
 
 ## Development
 
@@ -51,9 +60,15 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - A write whose payload holds `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field.
 - `jsn flows executions` and `jsn flows executions show <context>` measure each run's `age_seconds` to the instance's clock and print that time as `context.as_of`; reading it needs no script.
 - `jsn platform time` prints the instance's current time in UTC (`data.utc`, as raw values are stored) and in your time zone (`data.local`, as reads print them); it runs no script.
+- Before a filter or import relies on a date, `jsn platform date <value|gs.relative()>...` shows what the platform makes of it (`data.values[].utc`, `.display`, `.flags`); `--user <name>` adds that user's wall clock. `jsn platform business-hours <schedule> --hours <n>` gives when n schedule hours from now end, holidays included. Neither runs a script.
 
 ## Large results
 
 - A create or update returns the id, the fields set or changed, the update set and any warnings; `meta.omitted` says what was left out. Add `--full` for the whole record. To see more after a write, read the record; do not repeat the write.
 - Save a large list with `--out <file>`; jsn prints a summary and a sample.
 - For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `jsn records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.
+
+## Secrets
+
+- Never read or print a client secret, token, API key or shared secret, and never put one on a command line.
+- Create an inbound OAuth client with `jsn oauthclients create --secret-file <new file>`, never `records create` on `oauth_entity`: jsn writes the secret only to that new file, while a Table API insert echoes it back in the reply.

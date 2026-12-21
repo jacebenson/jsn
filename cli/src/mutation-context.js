@@ -21,8 +21,9 @@ export function needsMutationContext(argv) {
   // (e.g. `eval --sandbox` evaluates a single expression and writes nothing),
   // so there is no customization to capture and no context to verify.
   if (caps.mutationContextReadOnlyFlags?.some(flag => argv[flag] === true)) return false;
-  return !caps.mutationContextExemptSubcommands?.some(sub =>
-    sub.split(' ').every((part, index) => argv._?.[index + 1] === part));
+  const named = sub => sub.split(' ').every((part, index) => argv._?.[index + 1] === part);
+  if (!caps.mutationContextExemptSubcommands?.some(named)) return true;
+  return Object.entries(caps.mutationContextFlags || {}).some(([sub, flags]) => named(sub) && flags.some(flag => argv[flag] !== undefined));
 }
 
 // Table ancestry, not a command-name heuristic, decides generic record writes.
@@ -64,10 +65,13 @@ async function isCustomizationTable(sdk, table) {
   }
 }
 
+// The table a write lands in: declared, declared per subcommand, or the --table given.
+const contextTable = (caps, argv) => (typeof caps.table === 'function' ? caps.table(argv) : caps.table) || argv.table;
+
 export async function writesCustomization(sdk, argv) {
   if (!needsMutationContext(argv)) return false;
   const caps = collectCapabilities().get(argv._?.[0]) || {};
-  return caps.mutationContext !== 'table' || isCustomizationTable(sdk, caps.table || argv.table);
+  return caps.mutationContext !== 'table' || isCustomizationTable(sdk, contextTable(caps, argv));
 }
 
 /**
@@ -221,7 +225,7 @@ export async function guardMutationContext(app, argv, { ask = confirm, rawArgs =
   }
   const fail = message => { const error = contextFailure(message); error.context = context; throw error; };
   context.verified = true;
-  if (caps.mutationContext === 'table') context.table = caps.table || argv.table;
+  if (caps.mutationContext === 'table') context.table = contextTable(caps, argv);
   context.source = 'fresh_preferences_and_session';
   context.expected = expected;
   context.diagnostics = selected ? [selected] : [];

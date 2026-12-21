@@ -23,6 +23,9 @@
 //     skipContextHeader: true,
 //     // Remediation commands bypass mutation capture-context approval only.
 //     mutationContextExemptSubcommands: ['create', 'set'],
+//     // Flags that bring an exempt subcommand back under that approval,
+//     // because with them it writes customization (flows settings --run-as).
+//     mutationContextFlags: { settings: ['run-as'] },
 //     // Subcommands whose `name` argument is the update set they write, a
 //     // write that captures nothing: intended scope and update set are judged
 //     // against that set instead of the current selection.
@@ -298,6 +301,7 @@ const CAPABILITY_SCHEMA = {
   mcpUnavailableSubcommands: isStringArray,
   mutationContext: v => v === 'operational' || v === 'table' || v === 'customization',
   mutationContextExemptSubcommands: isStringArray,
+  mutationContextFlags: isStringArrayRecord,
   mutationContextNamedSetSubcommands: isStringArray,
   mutationContextReadMethods: isStringArray,
   mutationContextReadOnlyFlags: isStringArray,
@@ -313,7 +317,7 @@ const CAPABILITY_SCHEMA = {
   skipContextHeader: v => typeof v === 'boolean',
   skipContextHeaderSubcommands: isStringArray,
   skipDailyChecks: v => typeof v === 'boolean',
-  table: v => typeof v === 'string',
+  table: v => typeof v === 'string' || typeof v === 'function',
   transactionScopeOption: v => typeof v === 'string',
 };
 
@@ -327,6 +331,7 @@ const SCHEMA_DESCRIPTIONS = {
   mcpUnavailableSubcommands: 'an array of strings',
   mutationContext: '"operational", "table", or "customization"',
   mutationContextExemptSubcommands: 'an array of strings',
+  mutationContextFlags: 'a map of subcommand -> string[]',
   mutationContextNamedSetSubcommands: 'an array of strings',
   mutationContextReadMethods: 'an array of strings',
   mutationContextReadOnlyFlags: 'an array of strings',
@@ -342,7 +347,7 @@ const SCHEMA_DESCRIPTIONS = {
   skipContextHeader: 'a boolean',
   skipContextHeaderSubcommands: 'an array of strings',
   skipDailyChecks: 'a boolean',
-  table: 'a string',
+  table: 'a string or function',
   transactionScopeOption: 'a string',
 };
 

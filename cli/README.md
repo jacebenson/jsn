@@ -66,6 +66,23 @@ script runs, so a read-only profile can use it. `jsn eval --sandbox` cannot
 read it: the platform prints nothing from a sandbox run and refuses `gs.print`
 there.
 
+```sh
+jsn platform time --user abel.tuter
+jsn platform date 2031-02-03T04:05:06Z "03/02/2031 09:30:00" "gs.daysAgoStart(2)"
+jsn platform date "2031-02-03 09:00:00" --user abel.tuter --from-user
+jsn platform business-hours "8-5 weekdays excluding holidays" --hours 36
+```
+
+`--user` adds that user's zone, date and time formats and wall clock, and the
+system's. `date` asks the platform what each string becomes as a GlideDateTime,
+or what a `gs.*` relative date resolves to now, in UTC and as displayed, and
+flags a value that loses its time (ISO 8601 with a `T` keeps only the date), one
+it cannot read, and a day and month that could be either way round.
+`business-hours` gives when that many hours on a schedule, starting now, end,
+with its entries and holidays. The query parser (`GET /api/now/ui/query_parse`)
+and two client-callable script includes (`TimeSpanScheduler`,
+`SLADefinitionAJAX`) do the work, so no script runs.
+
 ## Why a user holds a role
 
 ```sh
@@ -215,6 +232,33 @@ restrictions are enforced, a test account also needs an allowed role such as
 `snc_basic_auth_api_access` (`jsn users basic-auth` shows the allowed roles;
 `jsn userroles add --role snc_basic_auth_api_access --user <user> --yes` assigns
 it).
+## User preferences on the instance
+
+```sh
+jsn userprefs list abel.tuter --name list_        # the user's own rows, each with its default
+jsn userprefs show rowcount                       # the default and every user who overrides it
+jsn userprefs get rowcount --user abel.tuter      # the value that applies: their row, else the default
+jsn userprefs set rowcount 50 --user abel.tuter   # preview; add --yes to write
+jsn userprefs set-default rowcount 50 --expect-scope global --expect-update-set "My set" --yes
+jsn userprefs unset rowcount --user abel.tuter --yes
+jsn userprefs copy --from abel.tuter --to beth.anglin --yes
+jsn userprefs reset abel.tuter --expect-count 4 --yes
+```
+
+These read and write `sys_user_preference`; `jsn preferences` is jsn's own
+settings and never touches the instance. A user's row holds their value; the
+row with an empty user is the default every other user gets, and changing it
+changes the value for all of them, so its preview counts the users who keep
+their own. A default is captured in the current update set and needs an
+intended scope and update set; a user's row is not captured. Every write
+previews without `--yes`, refuses an unknown user or a value that does not fit
+the preference's type before writing, reads the rows back and exits nonzero
+unless they match. `reset --yes` needs the `--expect-count` its preview
+printed. The update set and application scope selections (`sys_update_set`,
+`updateSetForScope*`, `apps.current_app`) and the keys the platform marks
+do-not-modify are never written: `set` and `unset` refuse them, `copy` and
+`reset` skip them. A user who is signed in keeps the values their session
+loaded until they sign in again.
 ## Blocked cross-scope calls
 
 ```sh
@@ -684,6 +728,9 @@ through the Knowledge API's access checks.
 
 ```sh
 jsn knowledge create --kb IT --category "IT / Email" --title "Reset your mail password" --text-file reset.html --yes
+jsn knowledge templates --kb IT
+jsn knowledge create --kb IT --template "How To" --title "Reset your mail password" -f kb_introduction=@intro.html -f kb_instructions=@steps.html --yes
+jsn knowledge update KB0010001 -f kb_instructions=@steps.html --yes
 jsn knowledge publish KB0010001 --yes
 jsn knowledge checkout KB0010001 --yes
 jsn knowledge retire KB0010001 --replacement KB0010002 --yes
@@ -701,6 +748,59 @@ published article in review, or a retired one pending retirement, and the output
 says so. Without `--yes` only the check runs, and the preview names the flow the
 base will run. The script runs as the profile's user. A number acts on the
 article's latest version.
+
+## Knowledge blocks
+
+```sh
+jsn knowledge blocks --kb IT
+jsn knowledge blocks KBB0010001
+jsn knowledge block-enable IT --yes
+jsn knowledge block-create --kb IT --title "Sydney office hours" --text-file hours.html --can-read "Sydney staff" --yes
+jsn knowledge publish KBB0010001 --yes
+jsn knowledge block-add KBB0010001 --article KB0010001 --yes
+jsn knowledge block-audit --kb IT
+```
+
+Blocks need the Knowledge Blocks plugin (`com.snc.knowledge_blocks`). A block is
+a `kb_knowledge_block` row, a class of `kb_knowledge`, so `publish`, `checkout`,
+`recall` and `retire` act on blocks too; `retire` asks what the block form's
+Retire asks, so a block an article holds retires only when
+`glide.knowman.allow_retire_block` is true. `blocks` lists each block with the
+current article versions that hold it, from `m2m_kb_to_block_history`.
+`block-create`, `block-update` (drafts) and `block-enable` are Table API writes
+read back afterwards. `block-add` and `block-remove` have no REST API: one
+background script asks what the article form's Add Blocks button asks, adds the
+snippet `KBBlock.insertBlockSnippet` makes to the end of a draft Standard
+article's Text (or takes it out), and saves, so the platform's own rules
+validate it and record it. `block-audit` counts published blocks in no article,
+retired or expired blocks still in current articles, and bases with blocks on
+and none made. Every write previews unless `--yes`.
+
+## Article templates
+
+Article templates come with Knowledge Management Advanced. `templates` lists
+each one's table (a child of `kb_knowledge`), the fields it adds and the bases
+that offer it: a base that lists templates offers only those, and one that lists
+none offers every active template, as the form's picker does. `create --template`
+inserts into the template's table and `-f <column>=value` sets its fields;
+`update` changes a draft's title, category, Text or template fields with one
+PATCH on its own table. Both refuse an inactive template, one the base does not
+offer, a column the template lacks, a value of the wrong type and an empty
+mandatory field, and both read the article back.
+
+```sh
+jsn knowledge template-create troubleshooting --description "Symptom, cause, fix" --inactive --expect-scope global --expect-update-set "KB templates" --yes
+jsn knowledge template-field troubleshooting Symptom --type html --mandatory --order 100 --expect-scope global --expect-update-set "KB templates" --yes
+jsn knowledge template-update troubleshooting --active --expect-scope global --expect-update-set "KB templates" --yes
+```
+
+`template-create`, `template-field` and `template-update` write the rows the
+Article Template form saves (`kb_article_template` and
+`kb_article_template_definition`), and the platform's business rules make the
+template's table (`u_kb_template_<name>`, extending `kb_knowledge`) and each
+field's column (`u_kb_<label>`). These are application files, so the writes need
+an intended scope and update set. A template or field cannot be deleted
+afterwards; `--no-active` retires it, and a field's type is fixed once it exists.
 
 ## Data policies
 
@@ -871,6 +971,71 @@ record is read back. Like other customization writes it needs an intended
 scope and update set (`--expect-scope` and `--expect-update-set` in scripts);
 `--dry-run` needs neither, prints the record and writes nothing.
 
+## Certificates, OIDC providers and JWT providers
+
+```sh
+jsn certs list --active
+jsn certs show "Okta signing"
+jsn oidc list
+jsn oidc show Okta
+jsn jwt list
+jsn jwt keys
+jsn oidc check Okta
+jsn oidc check --url https://accounts.google.com/.well-known/openid-configuration
+jsn certs audit --days 60
+pbpaste | jsn jwt decode --oidc Okta
+jsn jwt decode --file token.txt --cert "Okta signing"
+```
+
+`certs list` gives each X.509 certificate and keystore with its subject,
+issuer, expiry and days left, soonest first, and every record that uses it:
+JWT signing keys and verifier maps, SAML assertion keystores, protocol profiles
+(mutual TLS) and the HTTP connections, REST messages and methods, SOAP messages
+and functions and OAuth registries on them, email accounts, SOAP functions,
+WS-Security profiles, Azure service principals and push applications. `certs show` adds the thumbprints (SHA-1, its `x5t`, SHA-256) and
+key type parsed from the stored PEM. `oidc list` and `oidc show` give each OIDC
+provider configuration's metadata URL, issuer, the claim matched to a user
+field, how long the metadata and JWKS are cached, JTI checks, claim validations,
+and the OAuth OIDC registries and protected resources that use it. `jwt list`,
+`jwt show` and `jwt keys` give each JWT provider's signing key, algorithm,
+keystore certificate and its expiry, claims, and the OAuth registries and
+profiles that name it. All are read-only; passwords and client secrets are
+never read.
+
+`oidc check` fetches a provider's public discovery document and JWKS from this
+machine, with no credentials, and says whether they answer, whether the issuer
+matches the provider's Issuer URI (or the one its metadata URL implies), and
+which signing algorithms and keys are offered; it exits 1 on a finding.
+`certs audit` names certificates expiring within `--days`, expired ones still
+used, JWT keys whose keystore is missing or of a type the instance cannot sign from, active OIDC
+providers whose metadata or JWKS does not answer, and OIDC claim validations
+with no value and no lookup path. `jwt decode` reads a token from `--file` or
+standard input, never from an argument, and shows its header, claims and times
+as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
+checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
+issuer. The token is never sent anywhere or printed.
+
+```sh
+jsn oidc create --name Entra --metadata-url https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration \
+  --user-claim preferred_username --user-field user_name --expect-scope global --expect-update-set "OIDC" --yes
+jsn jwt key-update "Box key" --kid box-2 --x5t --dry-run
+jsn jwt create --name Box --key "Box key" --expiry 300 --dry-run
+jsn jwt claim-add --provider Box --name aud --value https://api.box.com/oauth2/token --dry-run
+jsn jwt claim-update <claim sys_id> --value <new value> --dry-run
+```
+
+`oidc create` and `update`, `jwt create` and `update`, `jwt key-update`, and
+`jwt claim-add` and `claim-update` write the fields each form sets with the
+Table API. Each previews until `--yes` (`--dry-run` previews on a
+read-only profile), checks every input before a request, sends only the fields
+that differ, reads the record back and exits 1 when a field did not hold. They
+are application files captured in the selected update set, so a write needs
+`--expect-scope` and `--expect-update-set`. A JWT key is created on the JWT Keys
+form, because the instance opens its keystore with the Signing Key Password,
+which jsn never sets. `key-update` changes RSA keys on a Java or BC FIPS
+keystore; HMAC and KMF keys, password fields and OAuth registries are left to
+their forms.
+
 ## Register an event
 
 ```sh
@@ -887,21 +1052,105 @@ start with the scope, as here; the table can be in any scope. It raises nothing:
 with `gs.eventQueue`, or `events fire` does it once. `jsn triggers` lists,
 changes and deletes registrations.
 
+## OAuth clients and application registries
+
+```sh
+jsn oauthclients list --type client --active
+jsn oauthclients show "Acme sync"
+jsn oauthclients audit --max-refresh-days 30
+jsn oauthclients create --name "Acme sync" --user acme.integration --auth-scopes acme_api --secret-file ./acme.secret --expect-scope global --expect-update-set "My set" --yes
+jsn oauthclients update "Acme sync" --refresh-lifespan 2592000 --no-active --expect-scope global --expect-update-set "My set" --yes
+```
+
+For moving an integration off Basic Auth to an inbound OAuth client. `list` and
+`show` read `oauth_entity` with its client ID, grant, token lifespans, scope
+restriction, auth scopes and user; `show` adds its OAuth profiles, what uses it
+(inbound auth profiles, OAuth credentials, REST messages) and a count of its
+unexpired tokens. `audit` flags active clients whose refresh tokens never expire
+or outlast `--max-refresh-days`, clients with no scope restriction, and inactive
+registries still in use. `create` makes a client credentials or authorization
+code client the way the Application Registry form does; jsn makes the secret,
+writes it only to the new `--secret-file` (mode 0600) and never prints it. Client
+secrets and tokens are never read. `update` refuses the registry jsn itself signs
+in with.
+
 ## HTTP connections and their credentials
 
 ```sh
 jsn connections list --limit 50
 jsn connections show "<connection name>" --format styled
 jsn connections show <sys_id> --get data.credential.table
+jsn connections plan
+jsn connections oauth-credential --name "Acme API" --client-id abc123 \
+  --client-secret-file ./acme.secret --token-url https://auth.acme.example/oauth/token \
+  --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn connections repoint --rest-message "Acme orders" --oauth "Acme API default_profile" \
+  --expect-scope global --expect-update-set "Auth hardening"
 ```
+
+`plan` lists the HTTP connections on a Basic Auth credential and the REST
+messages and functions set to Basic Auth, with the command that moves each.
+`oauth-credential` makes what an outbound OAuth 2.0 client credentials call
+needs: an OAuth provider registry with the remote system's client ID, secret and
+token URL, its default profile, and an OAuth 2.0 credential. jsn reads the
+secret from the file and never prints it, and the insert's reply does not carry
+it back. `repoint` points a connection at an OAuth 2.0 credential, or a REST
+message or function at an OAuth profile, and previews first. The old Basic
+credential or profile stays, and the preview prints the command that switches
+back (`--basic`).
 
 `list` reads `http_connection` with its connection alias, URL or host, active
 flag, and its credential's name, type and table. `show` gives one connection
 and, for an OAuth 2.0 credential, adds its OAuth profile, grant type and
 Application Registry entry. Every read names its fields, so passwords, keys, client secrets
-and tokens are never requested; `oauth_entity` and `oauth_credential` are never
-read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
+and tokens are never requested; `oauth_credential` is never read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
+
+## Moving off Basic Auth
+
+```sh
+jsn basicauth status
+jsn basicauth users --blocked
+jsn basicauth audit --days 14
+```
+
+ServiceNow's Basic Auth restriction (Brazil) refuses a Basic Auth API call
+once enforcement starts, unless the account is web service access only, has
+MFA set up and sends a one-time password, is an allowed user, or holds an
+allowed role such as `snc_basic_auth_api_access`. `status` says which mode the
+instance is in (off, tracking or enforcing), when enforcement starts and
+whether its job is scheduled, and compares each setting with ServiceNow's
+recommended value. `users` lists the accounts the platform recorded using Basic
+Auth, with usage, last seen, decision, roles, MFA and UI sign-in, and whether
+enforcement blocks each one (`jsn users basic-auth` gives the same list).
+`audit` names what still uses Basic Auth and what replaces each: accounts that
+can sign in to the UI, integration accounts with admin, MID Server users,
+refused calls in the system log, API access policies that accept a Basic Auth
+profile, and the REST and SOAP messages, HTTP connections, credentials and
+profiles that send it. Every read names its fields, so no password is read.
+
+```sh
+jsn basicauth decide svc.legacy wsao --elevate security_admin
+jsn basicauth set allow-snc-external false --expect-scope global \
+  --expect-update-set "Basic Auth hardening" --elevate security_admin
+```
+
+`decide <user> maintain|revoke|wsao|default` does what Execute decision does on
+the account's Basic Auth User Exceptions row: it records the decision, grants
+`snc_basic_auth_api_access` (maintain) or makes the account web service access
+only (wsao), marks the row carried out, and reads it all back. Revoke removes no
+role, as on the page, and the preview says when the account would still pass.
+The platform locks a row once its decision is carried out, so `decide` refuses
+it and names the command that changes the account instead. `set` changes one
+restriction setting (`active`, `default-decision`, `allowed-roles`,
+`allowed-users`, `allow-wsao`, `allow-snc-external` or `enforcement-date`),
+checking roles, users and dates first; allowed users are stored as sys_ids,
+which is what the gate compares. A new enforcement date turns enforcement off
+until then and reschedules the enforcement job, which `set` checks. Both preview
+without `--yes`, and both need `security_admin`, held for the one command by
+`--elevate security_admin` once your user approves it. A property change is
+captured in the current update set, so `set` needs the intended scope and
+update set.
 
 ## Schedules and their entries
 
@@ -934,6 +1183,40 @@ saved entry back and compare it; `update` takes the entry's sys_id and rewrites 
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
 
+## REST API keys, HMAC and access policies
+
+```sh
+jsn apikeys list --user svc.acme
+jsn apikeys create --name "Acme sync" --user svc.acme --expires +90d --yes
+jsn apikeys revoke "Acme sync" --yes
+jsn apikeys hmac list
+jsn apikeys hmac secret --name acme --user svc.acme --secret-file ./acme.hmac --yes
+jsn apipolicies profiles
+jsn apipolicies audit --namespace now
+jsn apipolicies create --name "Locations by OAuth" --api "Table API" --method GET \
+  --tables cmn_location --profiles "OAuth token" --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn apipolicies update "Locations by OAuth" --no-active --expect-scope global --expect-update-set "Auth hardening" --yes
+```
+
+API keys and HMAC are the shared-secret replacements for Basic Auth. jsn never
+reads a key's token or a shared secret. The platform makes an API key's token
+on insert, and `create` prints the link to the key's form, where it can be
+copied. For an HMAC shared secret, jsn makes the secret and writes it only to
+the new 0600 file named by `--secret-file`.
+
+A REST API access policy names the inbound auth profiles a REST API accepts.
+An API no active policy covers accepts any authentication the instance allows,
+Basic Auth included. `apipolicies audit` lists those APIs from the REST API
+catalogue, and the policies that still map a Basic Auth profile. `create`
+checks the API, version, method and resource against the catalogue before it
+writes, and refuses a second active policy for the same configuration. The
+Table API drops a policy's API, version and resource, so `create` writes the
+policy through the XML import, as `records create --write-mode metadata` does,
+and recaptures it into the update set. That needs a UI session from a Basic
+profile with a password or an OAuth profile. Policies
+and HMAC configurations are application files, so their writes need
+`--expect-scope` and `--expect-update-set`; keys and shared secrets are data.
+
 ## Table cleanup rules
 
 ```sh
@@ -964,6 +1247,44 @@ also stop the cleaner, and jsn does not check for them. With Cascade delete on,
 a record that refers to a deleted one is deleted too only where that reference
 field's own delete rule says so; `show` lists those fields.
 
+## AI agents and MCP servers
+
+```sh
+jsn aiagents list
+jsn aiagents show "Triage agent"
+jsn aiagents runs --agent "Triage agent" --failed
+jsn aiagents audit
+jsn mcpservers list
+jsn aiagents create --name "Change agent" --instructions-file change.md --expect-scope global --expect-update-set "AI agents" --yes
+jsn aiagents add-tool "Change agent" --tool "Create incident" --expect-scope global --expect-update-set "AI agents" --yes
+jsn mcpservers add-client --client Cursor --type redirect_url --pattern cursor://auth --elevate security_admin --yes
+```
+
+`aiagents` reads AI Agent Studio. `list` and `workflows` give agents and agentic
+workflows with their tools, member agents and triggers; `show` gives one agent's
+config, each tool with what it is built on, its workflows and its triggers, and
+names any link to a missing record. `runs` lists recent executions and, for one
+that failed, the agent and tool where it failed and the reason. `audit` finds
+agents with no tools, links to missing tools or agents, tools built on a missing
+action, subflow, skill, catalog item or topic, and triggers that start an
+inactive workflow or agent. When AI Agent Studio is not installed, each says so.
+`mcpservers list` shows the MCP servers the instance serves with the tools each
+exposes, MCP server connections with their auth scopes, the known MCP client
+patterns (add `--elevate security_admin` to read them) and the external servers
+AI agents call.
+
+The writes preview until `--yes`, then read every record back. `aiagents`
+creates and updates agents (with their config and a first version), tools, an
+agent's tool links, agentic workflows (with their team and members) and
+workflow triggers, and switches each on or off with `--active` or
+`--no-active`. `mcpservers` creates and updates auth scopes, only for a server
+that an MCP server connection names, and known-client patterns, which need
+`--elevate security_admin`. AI Agent Studio records and auth scopes are
+application files, so those writes take `--expect-scope` and
+`--expect-update-set`. A write that fails stops the rest and names what was
+written. Nothing runs an agent, and a new agent or workflow gets no access ACL:
+set who may use it in AI Agent Studio.
+
 ## AI Search configuration
 
 ```sh
@@ -984,6 +1305,132 @@ result improvement rules and their actions, Genius Results and the applications
 that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
+
+## AI logs
+
+```sh
+jsn ailogs conversations --since 7d --state faulted
+jsn ailogs conversation <sys_id>
+jsn ailogs calls --skill "Incident summarisation" --errors
+jsn ailogs call <sys_id> --content
+jsn ailogs usage --by model --since 30d
+jsn ailogs assists
+```
+
+`conversations` lists Virtual Agent conversations by user, topic, channel, state
+and time, and `conversation-stats` counts them by state with live agent
+handoffs and the topics run, fallback topics included. `conversation` shows one
+as a transcript: each message with the topic it ran under, the NLU predictions
+with their confidence, the handoff, and any generative AI calls it made.
+`calls` lists generative AI calls (`sys_generative_ai_log`) with skill, model,
+tokens, time and error code; `call` shows one with its detail, metadata and
+usage rows, and the prompt and response only with `--content`. `usage` sums
+calls, errors, tokens and assists by skill, model or day, and warns when a
+model's logging is off or sampled. `assists` reads the entitlement tables.
+Message text, utterances, prompts and responses never appear in a list or a
+summary. When a table is missing or refused, the error names the role it
+needs: the generative AI log takes admin, and the entitlement tables take
+`sn_sub_man.admin`. All are read-only.
+## Virtual Agent assistants
+
+```sh
+jsn assistants list
+jsn assistants show "HR assistant"
+jsn assistants channels
+jsn assistants audit
+jsn assistants create --name "HR assistant" --condition u_liveagent_portal=hr --order 100 --expect-scope global --expect-update-set "VA setup"
+jsn assistants promote "HR assistant" "Order laptop" --order 10 --expect-scope global --expect-update-set "VA setup" --yes
+```
+
+An assistant is a Custom Greetings and Setup record (`sys_cs_context_profile`).
+`show` gives its setup topics, with the ones it takes from the Default chat
+experience marked, its promoted topics, search mapping and profile, messages,
+tools, preferred skills and linked assistants. `channels` lists each messaging
+channel's providers and identities, the commands turned off on it, and which
+assistant a conversation gets. `audit` finds no fallback assistant, setup and
+promoted topics that are inactive or of the wrong discovery, search mappings and
+sources that point at missing applications, tables or knowledge bases, topics no
+active assistant offers, and rows of deleted assistants.
+
+`create`, `update`, `set-topic`, `unset-topic`, `promote`, `demote`,
+`add-search`, `remove-search`, `add-tool`, `remove-tool`, `set-message`,
+`unset-message`, `command-off` and `command-on` preview without `--yes`, refuse
+what the platform's form and business rules refuse before writing anything, and
+read every change back. They are captured in update sets, so they need
+`--expect-scope` and `--expect-update-set`. Which channels and portals an
+assistant is displayed on, its branding and its persona belong to the Now Assist
+in Virtual Agent plugin and are not covered.
+
+## Virtual Agent topics
+
+```sh
+jsn vatopics list --model llm
+jsn vatopics show "Order a laptop" --scripts
+jsn vatopics audit --min-words 25
+jsn vatopics update "Order a laptop" --discoverable false --dry-run
+jsn vatopics update "Order a laptop" --discoverable false --expect-scope global --expect-update-set "VA tidy" --yes
+```
+
+`list` gives each topic how it is discovered (LLM on its description, NLU on its
+intent and model, keyword on its key phrases), whether it is active, and
+Assistant Designer's status: draft, published, or with unpublished changes when
+the design was saved after the last publish. `show` walks one topic's flow from
+Start, node by node, with the topic blocks, subflows, actions and script
+includes each node calls and whether they exist and are active, its scripts and
+branch conditions, its variables and the topics that call it. `audit` reads
+every topic and flags active, discoverable LLM topics with a missing or short
+description, unpublished changes, designs never published, and calls to missing
+or inactive blocks, subflows, actions and script includes. An ACL hides system
+topics' designs, so their flow is read from the published design.
+
+`update` turns a topic on or off and changes whether it is discoverable or
+visible, the compiled topic's flags that the Asset library's toggles set. It
+previews the old and new values and writes nothing until `--yes`, then writes only
+what differs, reads the topic back, and exits 1 when a value did not hold. The
+description, name and LLM settings are the design's, which only the `maint` role
+may write, so they stay with Assistant Designer; so do creating, copying and
+publishing a topic and editing its flow, which have no documented API.
+
+
+## Now Assist skills
+
+```sh
+jsn nowassist list --family ITSM --state published
+jsn nowassist show "Resolution notes"
+jsn nowassist audit --all
+jsn nowassist deactivate "Resolution notes" --expect-scope global --expect-update-set "Now Assist setup" --yes
+jsn nowassist in-product "Resolution notes" on --expect-scope global --expect-update-set "Now Assist setup" --yes
+jsn nowassist set "ServiceNow Otto Context Menu" enable_granular_feedback=false --var-set "Configure experience" --expect-scope sn_wwna --expect-update-set "Otto tuning" --yes
+```
+
+`list` gives each Now Assist skill's state (Draft, Published and the rest),
+whether it is on (as AI Admin Hub records it), whether it shows in the product
+and in mobile, the roles it is limited to, its family as workflow > product >
+feature, and any AI Admin Hub override, which often hides a skill. `--family`
+takes in the families below the one named. `show` gives what a skill
+runs: its OneExtend capability, the providers that can run it with their LLM
+connection and which is active and the default, each provider's prompts with
+their version and state (`--json` carries the prompt text), the inputs and
+outputs, the settings in each var set with whether a value is set or the
+default, and its applicability. `audit` names skills that are on but not In
+Product Active, have no active or default provider, have no finalized prompt, or
+have no roles or applicability rule, and any skill whose family or capability is
+missing. It checks skills that are on with no override, or every skill with
+`--all`. All three are read-only and never run a skill.
+
+`activate`, `deactivate` and `set` make the call AI Admin Hub's own pages make,
+a POST to its REST API, so the platform keeps the status row, In Product and
+In Mobile, the Now Assist panel applicability, the guardrails and the guided
+setup in step. `in-product` sets In Product Active (`--mobile`: In Mobile
+Active) on the skill's status row, as ServiceNow's docs describe. Each
+previews until `--yes` and reads back what it wrote; a write that did not take
+exits 1. A skill's status row is an application file in global and a var set
+is one in its app's scope, so the platform captures each write in the selected
+update set: pass `--expect-scope` and `--expect-update-set` naming that scope
+and a set in it. `set` names variables as `jsn nowassist show` lists them, and
+takes `true` or `false` for a boolean. Activating a skill with no var sets also
+turns on In Product Active, as AI Admin Hub does; one with var sets is set up
+in AI Admin Hub's guided setup first. None of them runs a skill or calls an LLM.
 
 ## SLAs on a record
 
@@ -1141,6 +1588,112 @@ the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
 
+## Read Service Portal content
+
+```sh
+jsn portals list
+jsn portals show sp                     # pages, theme, main menu, catalogs and knowledge bases
+jsn portals menu "SP Header Menu"       # items as a tree; items linking to no page are flagged
+jsn portals theme Coral                 # header, footer, CSS variables, CSS and JS includes in order
+jsn sppages tree index                  # containers, rows, columns, widget instances and options
+jsn spwidgets where widget-simple-list  # pages, the portals and menus that reach them, themes, embeds
+jsn portals audit --limit 50
+```
+
+All are Table API reads. A record that is linked but does not read back is shown as missing, which
+is also how a record the profile's user cannot read looks. `audit` reads up to 2000 rows of each
+table it checks and reports widget instances with a missing widget, pages that no portal, menu item,
+link or list instance, route map or instance option names, menu items that link to no page,
+portals pointing at a missing page, theme or menu, and cloned widgets not changed since the clone.
+Widget code is not read, so a page that only code opens is reported as unlinked.
+
+## Change Service Portal content
+
+```sh
+jsn spwidgets update acme-card --template card.html --server-script server.js --provider acmeStore
+jsn sppages update acme_home --title "Acme home" --roles itil
+jsn sppages add-widget acme_home --widget widget-simple-list --option table=incident --option maximum_entries=5
+jsn sppages set-options <instance-id> --option maximum_entries=10 --unset filter
+jsn sppages move-widget <instance-id> --column <column-id> --order 2
+jsn sppages remove-widget <instance-id>
+jsn portals update acme --homepage acme_home --theme "Acme theme" --menu "Acme menu" --css-var '$brand-primary=#0b5394'
+jsn portals theme-set "Acme theme" --css-var '$navbar-inverse-bg=#111' --unset-css-var '$old'
+jsn portals menu-create --title "Acme menu"
+jsn portals item-add "Acme menu" --label Requests --page my_requests
+jsn portals item-update <item-id> --order 50 --no-active
+```
+
+Each one also takes `--expect-scope <scope> --expect-update-set <set>`, left out above. Each previews
+the change field by field and writes nothing until `--yes`; with `--yes` it writes
+only the fields that differ and reads them back. These are application files, so each needs a
+writable profile and the capture context, the preview included, and the record changed must be in
+the scope named. A base system widget is refused: clone it with the platform's Clone Widget action first. Widget options are checked
+against the widget's option schema and field list, and a column against the page, before anything
+is written. Instance and column ids come from `jsn sppages tree <page>`, menu item ids from
+`jsn portals menu <menu>`.
+
+
+## Announcements
+
+```sh
+jsn announcements list --live
+jsn announcements audit
+jsn announcements portal create --title "Mail outage tonight" --end +6h --style Urgent --portals sp,esc \
+  --expect-scope global --expect-update-set "Comms" --yes
+jsn announcements banner create --title "Mail outage tonight" --end +6h --color critical --apps "Unified Navigation" --yes
+jsn announcements banner expire <sys_id> --yes
+```
+
+Two kinds share the command. A portal announcement (`announcement`) shows in
+Service Portal by its types (Banner, Widget) and its portal list, every portal
+when the list is empty. A banner announcement (`sys_ux_banner_announcement`)
+shows in the Next Experience apps whose banner config it is mapped to. `list`
+and `show` say whether each is live, scheduled, expired or off, where it shows
+and to whom; `show` adds a portal announcement's dismissal count (a banner's
+dismissals live in the user's session only). `audit` finds portal announcements
+still active after their end, announcements mapped to nothing that shows them,
+and live ones with no end.
+
+`create`, `update` and `expire` preview unless `--yes`. Every flag and name is
+checked before the first write, including the platform's own before rules: the
+start must come before the end, and a banner for specified users needs a role
+or group. The record and its mappings are read back, and a difference exits 1.
+`expire` sets the end to now; `portal expire --off` clears Active instead. A
+portal announcement is an application file, so its writes need
+`--expect-scope` and `--expect-update-set`; a banner is data and needs neither.
+
+## Portal taxonomies and topics
+
+```sh
+jsn taxonomy list
+jsn taxonomy show Employee
+jsn taxonomy topic "Technology services / Network / VPN"
+jsn taxonomy where KB0000011
+jsn taxonomy audit Employee
+jsn taxonomy add-topic Employee --parent "Technology services" --name Collaboration --expect-scope global --expect-update-set Taxonomy
+jsn taxonomy connect "Technology services / Collaboration" KB0000011 --yes
+```
+
+These are the content taxonomies Employee Center and Service Portal browse by,
+not Virtual Agent topics. `list` gives each taxonomy with the portals that show
+it, its managers and contributors; `show` draws its topic tree with the content
+connected to each topic and below it; `topic` gives one topic with its template,
+user criteria, subtopics and connected content; `where` gives the topics an
+article (any version), catalog item or quick link is connected to. `audit` finds
+active topics with nothing in or below them, inactive topics that still hold
+content, connections to outdated records (each content type's own condition)
+or to records that are gone, duplicates, and topics whose parent is missing.
+
+`create` and `update` change a taxonomy; `add-topic` and `update-topic` add,
+rename, move, reorder, activate and deactivate topics; `connect` and
+`disconnect` link content to a topic; `add-contributor` and
+`remove-contributor` change who may contribute.
+Each previews until `--yes`, and refuses before the first write what the
+instance's own rules would refuse: a slash in a topic name, a second topic of
+that name, a move into the topic's own subtree, an inactive topic, a record
+already connected. Taxonomies, topics and contributor rows are application
+files, so those writes need a capture context; connections are data.
+
 ## Deploy a built AIUX frontend
 
 Build the frontend with your own toolchain (Vite, esbuild, etc.) and deploy the
@@ -1170,6 +1723,31 @@ stored fields and widget graph back, and report any already-written record IDs
 if a later step fails. `--dry-run` makes no instance requests and works on a
 read-only profile; a real deploy still needs a writable profile and intended
 scope/update-set context.
+
+## Legacy Core UI dashboards
+
+```sh
+jsn coreuidashboards list --group "Service desk"
+jsn coreuidashboards show "Incident Overview"
+jsn coreuidashboards tabs --name incident
+jsn coreuidashboards audit
+```
+
+These are the responsive dashboards of Core UI (`pa_dashboards`), apart from
+the Platform Analytics dashboards (`par_dashboard`) of `jsn dashboards` below.
+`show` gives a dashboard's tabs in order with each tab's page and canvas, its
+permissions, breakdown sources and group, the Platform Analytics dashboard it
+was migrated to, and any migration bridge row
+(`par_coreui_migration_bridge_dashboard`). `tabs` lists each `pa_tabs` row with
+its page and canvas and the dashboards that hold it, marking a link to a
+dashboard that is not on the instance. An instance with no Core UI dashboards
+lists none and exits 0.
+
+`audit` reads the dashboards, tabs, tab links, breakdown sources and
+permissions, then names link rows whose dashboard, tab or homepage is not on
+the instance, tabs whose page or canvas is not, dashboards naming a Platform
+Analytics dashboard that is not, and tabs that no dashboard on the instance
+holds.
 
 ## Fix scripts
 
@@ -1202,6 +1780,30 @@ rollback context `jsn eval rollback <execution>` undoes it. It does
 not start the platform's Run Fix Script worker, so no progress worker or fix
 script log is written, and it ignores the record's Unloadable setting:
 customizations the script writes are captured in the intended update set.
+
+## Performance Analytics
+
+```sh
+jsn pa indicators list --type automated --scores
+jsn pa indicators show "Number of open incidents"
+jsn pa scores "Number of open incidents" --from 2026-12-01 --to 2026-12-21 --breakdown <breakdown>
+jsn pa jobs show "[PA Incident] Daily Data Collection"
+jsn pa jobs log "[PA Incident] Daily Data Collection"
+jsn pa audit --check unmapped-breakdowns
+```
+
+`jsn pa <noun> <verb>` covers indicators, indicator sources (`pa_cubes`),
+breakdowns and breakdown sources (`pa_dimensions`) with their mappings, data
+collection jobs (`sysauto_pa`) and their logs, targets and thresholds. `show`
+joins by raw sys_id: an indicator's source and conditions, its breakdowns and
+whether a mapping covers its facts table (a mapping on `task` covers
+`incident`), the jobs that collect it with their last run, and its latest
+scores. Scores come from the Scorecards API (`/api/now/pa/scorecards`), so
+formula indicators are calculated and the indicator's frequency applies, as on
+the platform's own widgets. `audit` lists automated indicators no active job
+collects, active jobs whose last run collected with errors, breakdowns with no
+mapping for an indicator's facts table, formulas that name missing indicators,
+and collected indicators with no recent score.
 
 ## Platform Analytics dashboards
 
@@ -1372,6 +1974,164 @@ the run to show, as a `par_export_job` row or as the email it queues for the
 schedule's recipients (`sys_email`). Whether that email leaves the instance is
 up to its outbound mail settings. Each previews unless `--yes`.
 
+## Performance Analytics configuration
+
+```sh
+jsn pa groups show "Service desk"
+jsn pa groupmembers add --group "Service desk" --indicator "Number of open incidents" \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa bucketgroups show "Incident Age Ranges (Days)"
+jsn pa buckets create --group "Age (days)" --name "0-7 days" --start 0 --end 7 \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa scripts create --name "Incident age" --table incident --fields opened_at \
+  --script-file age.js --expect-scope global --expect-update-set "PA" --yes
+jsn pa config-audit --check buckets,groups
+```
+
+`jsn pa` reads and writes the records behind the Performance Analytics forms:
+indicator groups (`groups`, and their members in `groupmembers`), `units`,
+`scripts`, `bucketgroups` and `buckets`, `timeseries` (read only), chart and
+target colour schemes (`chartschemes`, `targetschemes`) and business calendar
+`retention`. Each noun has `list` and `show`; the writable ones have `create`
+(`add` for a group member) and `update`, which preview unless `--yes`.
+
+A write resolves every name it is given to one record, checks what the form's
+business rules check, and writes nothing when a check fails: an indicator whose
+calendar differs from the group's, a bucket that overlaps another in its group
+(a bucket holds Start up to but not including End), a script that reads a
+`current.<column>` its fields do not list, a script's facts table changing while
+something uses it, target range limits that do not rise. It goes through the
+Table API, so the platform's own rules still run, and reads the record back.
+Most of these tables are application files, so their writes need
+`--expect-scope` and `--expect-update-set`. `config-audit` reports bucket gaps
+and overlaps, groups with no indicators and scripts nothing uses.
+
+## Performance Analytics health and job runs
+
+```sh
+jsn pa health
+jsn pa health --since 30 --limit 20
+jsn pa runs list --state error
+jsn pa runs list --job "[ITSM Analytics] Daily Data Collection" --since 30
+jsn pa runs show <run>
+jsn pa runs sources --since 1
+```
+
+`health` reads, in one command, what an admin checks when scores look wrong:
+
+- each active collection job's latest run in the window (`--since`, default 7 days), flagged when it
+  ended with errors or warnings or is still collecting after an hour, the states Analytics Center's
+  overview flags;
+- what is collecting now, and scheduled jobs that have not run in the window, with when they last ran;
+- the slowest indicator source runs;
+- automated indicators collected by a scheduled job whose latest score is more than two collection
+  periods old, or that have no score at all, and job links to an indicator that no longer exists;
+- the last PA diagnostics run and its error, warning and information counts, and the score cache's
+  row counts.
+
+A daily, weekly or monthly job is flagged as not run only when the window is at least its period;
+on-demand, run-once and calendar jobs, and jobs not due in the window, are counted but not flagged.
+When the window holds more job logs than jsn reads, the output says so and lists the jobs whose
+latest state it did not read. With no readable active job it says so, never that all is well.
+Ages are measured on the instance's clock.
+
+`runs list` reads `pa_job_run_stats`, newest first: each run's state, the error and warning codes the
+collector recorded (such as `ERROR_INVALID_CONFIG`), its node and how many indicators it collected.
+`runs show <run>` adds each indicator source the run collected from `pa_indicator_source_run_stats`:
+its time, records processed, scores written, heap and whether it read a database view.
+`runs sources` ranks source runs by time; the table has no duration column, so jsn ranks the latest
+1,000 in the window. All three are reads and work on read-only profiles.
+
+## Performance Analytics diagnostics
+
+```sh
+jsn pa diagnostics list --severity error
+jsn pa diagnostics show "Indicator source with missing facts table"
+jsn pa diagnostics findings --record <sys_id>
+jsn pa diagnostics history
+jsn pa diagnostics history <run>
+jsn pa diagnostics run --table pa_cubes --record <sys_id>
+jsn pa diagnostics run --diagnostic "Collection job ended with an error" --yes
+jsn pa diagnostics mark <message> --state work_in_progress --yes
+```
+
+These read and run the PA Diagnostics plugin's checks. `list` gives each diagnostic's severity,
+the table it checks and its open findings. `show` adds what it checks and how to fix what it finds.
+`findings` lists the records flagged by the latest run; `--record` answers why one indicator, job,
+source or widget is flagged. `history` lists runs, and with a run's sys_id lists the messages it
+wrote.
+
+`run` previews the active diagnostics it would evaluate, then with `--yes` starts the plugin's own
+processor, the one the Execute Diagnostics actions and a PA record's Run Diagnostics link call. It
+waits for the run and reports it. A run writes one message per problem record, adds new findings
+and deletes findings no longer found, for the diagnostics and the record it checks. With
+`--table` and `--record` only that record's findings change. It needs the
+`sn_pa_diagnostics.pa_diagnostic` role (admin has it).
+
+`mark` sets a message's state to `new`, `work_in_progress` or `fixed`, the one field its form
+lets an admin change. It previews first and reads each message back. A finding stays open until a
+run no longer finds the problem. The plugin ships its diagnostics read-only, so jsn does not
+create or edit them.
+
+
+## Legacy Performance Analytics widgets
+
+```sh
+jsn pawidgets list --type score --indicator "Number of open incidents"
+jsn pawidgets show "Average resolution time"
+jsn pawidgets usage --limit 100
+jsn pawidgets audit
+```
+
+These are the Core UI widgets (`pa_widgets`) that responsive dashboards and
+homepages show, apart from the Platform Analytics dashboards above. `show`
+gives a widget's indicator, breakdowns, extra indicators
+(`pa_widget_indicators`) and elements, the pages it sits on, and any migration
+bridge row (`par_coreui_migration_bridge_component`) naming the Platform
+Analytics component made from it. A widget sits on a page as a portal section
+whose `sys_id` preference holds the widget's sys_id; `usage` says whether each
+page is a dashboard tab (`pa_tabs`) or a homepage, and which dashboards hold the
+tab, marking a link to a dashboard that is not on the instance. The widget's own
+Dashboard count field is shown beside what jsn found, because the two can
+disagree.
+
+`audit` reads every widget and widget indicator row and names indicators and
+breakdowns that are not on the instance, widgets with nothing to show, widgets
+on no page, and widgets the platform's Migrate PA Widget action will not
+migrate (Workbench and text widgets, treemap, funnel, pyramid, spider and
+relative compare, previous period charts).
+
+```sh
+jsn pawidgets create --name "Open incidents by priority" --type breakdown \
+  --indicator "Number of open incidents" --breakdown Priority \
+  --expect-scope global --expect-update-set "PA widgets" --yes
+jsn pawidgets update "Open incidents by priority" --visualization donut \
+  --expect-scope global --expect-update-set "PA widgets" --yes
+```
+
+`create` and `update` write score, time series and breakdown widgets that show
+one indicator. Without `--yes` they preview. The name must be unused, the
+indicator must be on the instance, the breakdown must be one applied to that
+indicator (so a name several breakdowns share still resolves), and the
+visualization must be one the widget form offers for the type; any failure
+writes nothing. A widget is an application file, so the write needs the scope
+and update set it is captured in. `update` writes only the fields that change
+and never the type, and refuses to change the indicator or breakdown of a widget
+whose elements or extra indicators were chosen for them. Both read the row back.
+
+```sh
+jsn pawidgets migrate "Open incidents by priority" \
+  --expect-scope global --expect-update-set "PA migration" --yes
+```
+
+`migrate` does what the platform's Migrate PA Widget list action does for one
+widget: its condition, `SNC.MigrationServiceScriptable.migratePAWidget`, and
+the re-save that puts the new visualization in the update set, in a background
+script. The preview only reads, and refuses a widget the platform will not
+migrate or one a migration bridge row already names a visualization for. The
+platform has no undo for a widget migration; the legacy widget is left as it
+is. The new `par_visualization` and its bridge row are read back.
+
 ## Outbound REST calls
 
 ```sh
@@ -1388,6 +2148,23 @@ found, and an endpoint whose host is a variable is listed as not matched. Basic 
 default, records no headers. Credential headers and query values are redacted and bodies are never
 read. It is a read and works on read-only profiles.
 
+## Core UI to Platform Analytics migration
+
+```sh
+jsn pamigration status
+jsn pamigration status --limit 100 --json
+```
+
+`status` reads what the migration from Core UI dashboards, widgets and reports
+to Platform Analytics has done, and changes nothing. It shows the properties
+that switch the migration on and record a bulk run (a property that is not on
+the instance is shown as absent, which reads as false), the summary the
+Migration Center shows, counted as `global.MigrationStats` counts it, the
+bridge rows for dashboards, components, dashboard elements and scheduled jobs,
+newest first up to `--limit`, the Core UI ACLs a bulk activation turned off,
+and how many Core UI dashboards (`pa_dashboards`) and PA widgets (`pa_widgets`)
+no bridge row names yet. Every count is a Stats API aggregate.
+
 ## Plugins and their dependencies
 
 ```sh
@@ -1397,6 +2174,8 @@ jsn plugins show com.snc.pa.premium --json
 jsn plugins compare com.snc.pa.premium --source pdi --target vendor
 jsn plugins install com.snc.pa.premium
 jsn plugins install com.glide.web_service_aggregate --yes
+jsn plugins rollback com.glide.web_service_aggregate
+jsn plugins rollback com.glide.web_service_aggregate --yes
 jsn plugins plans
 jsn plugins plans auto-upgrade-1795233217607 --get data.failed
 ```
@@ -1418,6 +2197,19 @@ and reads every plugin it listed back from `v_plugin`; only all of them active i
 active plugin, a blocked or unreadable install block, an incomplete tree, or more than one id is refused before
 anything is sent. A wait that ends first keeps the tracker and exits 1; nothing is resent. A
 request that times out, drops or gets a 5xx is reported as possibly started, never as rejected.
+
+`rollback` is a mutation that deletes what an activation created. Without `--yes` it reads the
+plugin from `v_plugin`, its newest rollback context (`sys_rollback_context`, type `plugin`,
+`to_version` the plugin id), the plugins that context activated (its `sys_plugins` inserts), the
+active plugins whose `requires` names it or one of those, and the row operations the context recorded, counted by
+table, and sends nothing. `--yes` sends `POST /api/sn_cicd/plugin/<id>/rollback`, waits on its
+tracker, and reads the plugin and the context back: success is the context reading `rolled_back`
+and every plugin it activated inactive (after an upgrade's rollback, the plugin active at its
+earlier version). Refused before anything is sent: an inactive plugin, one without rollback
+support, no recorded context (plugin contexts expire after 15 days by default), a context that is
+not the newest recorded plugin context (the platform rolls back only that one), or an active plugin
+that requires it, or a plugin activated with it, and was not activated in the same context. Undoing a rollback means activating
+the plugin again.
 
 `plans` lists the batch install plans the platform records in `sys_batch_install_plan`, newest
 first (`--limit`, default 20). `plans <name or sys_id>` shows one plan with its items from

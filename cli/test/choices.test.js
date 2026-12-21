@@ -252,20 +252,19 @@ describe('jsn choices update', () => {
     } finally { process.exitCode = before; }
   });
 
-  it('writes nothing when the requested values already match', async () => {
+  it('writes nothing when the requested values already match, and reactivates with --no-inactive', async () => {
     const { data, calls } = await run('update', { table: 'task', field: 'priority', value: '5', label: 'Planning', yes: true }, {
       sets: { task: [choice('task', '5', { label: 'Planning' })] },
     });
     assert.equal(data.already, true);
     assert.deepEqual(writes(calls), []);
-  });
 
-  it('reactivates with --no-inactive', async () => {
-    const { data, calls } = await run('update', { table: 'task', field: 'priority', value: '5', inactive: false, yes: true }, {
+    // --no-inactive reactivates
+    const { data: reactivated, calls: reactivating } = await run('update', { table: 'task', field: 'priority', value: '5', inactive: false, yes: true }, {
       sets: { task: [choice('task', '5', { inactive: 'true' })] },
     });
-    assert.deepEqual(writes(calls)[0].body, { inactive: 'false' });
-    assert.equal(data.readback[0].inactive, false);
+    assert.deepEqual(writes(reactivating)[0].body, { inactive: 'false' });
+    assert.equal(reactivated.readback[0].inactive, false);
   });
 
   it('reports the verified update set the write landed in', async () => {
@@ -420,16 +419,14 @@ describe('jsn choices create', () => {
 });
 
 describe('jsn choices delete', () => {
-  it('previews without --yes and writes nothing', async () => {
-    const { data, calls } = await run('delete', { table: 'task', field: 'priority', value: '5' }, {
+  it('previews without --yes and writes nothing, then deletes with --yes and proves the row is gone by reading it back', async () => {
+    const preview = await run('delete', { table: 'task', field: 'priority', value: '5' }, {
       sets: { task: [choice('task', '5')] },
     });
-    assert.equal(data.dry_run, true);
-    assert.equal(data.choice_set.update_name, 'sys_choice_task_priority');
-    assert.deepEqual(writes(calls), []);
-  });
+    assert.equal(preview.data.dry_run, true);
+    assert.equal(preview.data.choice_set.update_name, 'sys_choice_task_priority');
+    assert.deepEqual(writes(preview.calls), []);
 
-  it('deletes with --yes and proves the row is gone by reading it back', async () => {
     const { data, error, calls } = await run('delete', { table: 'task', field: 'priority', value: '5', yes: true }, {
       sets: { task: [choice('task', '5')] },
     });

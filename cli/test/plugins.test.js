@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { readDependencyTree, formatPluginTree, TREE_LIMITS, listPlans, showPlan, formatPlan, formatPlans } from '../src/plugins.js';
 import { pluginsCmd } from '../src/commands/plugins.js';
 import { isMutationCommand } from '../src/mutations.js';
+import { operationOf } from '../src/capabilities.js';
 import { errAPI, errNetwork, errNotJSON } from '../src/errors.js';
 import { compareInstanceInventory } from '../src/instance-inventory.js';
 import { loopbackCredentialArgs, loopbackFixtureEnv } from './support/loopback-credential-fixture.mjs';
@@ -56,16 +57,13 @@ test('show reads one level per query by raw plugin id and names cycles, shared a
   assert.match(text, /├─ com\.example\.a {2}Name of com\.example\.a 1\.0\.0, active\n│ {2}├─ com\.example\.c {2}.*\n│ {2}│ {2}└─ com\.example\.a \(cycle\)\n│ {2}└─ com\.example\.b {2}Name of com\.example\.b 1\.0\.0, INACTIVE, install blocked\n│ {2} {2} └─ com\.example\.b \(cycle\)\n├─ com\.example\.b \(shown above\)\n└─ com\.hidden\.core {2}not listed in v_plugin, state unknown/);
 });
 
-test('a plugin with no dependencies reads once; an id v_plugin does not list is not found', async () => {
+test('a plugin with no dependencies reads once; an id v_plugin does not list is not found; an invalid id is refused before any request', async () => {
   const lone = fixtureSdk([plugin('com.example.lone')]);
   const data = await readDependencyTree(lone, 'com.example.lone');
   assert.equal(lone.calls.length, 1);
   assert.equal(data.count, 0);
   assert.match(formatPluginTree(data), /\(no dependencies\)/);
   await assert.rejects(readDependencyTree(fixtureSdk(), 'com.example.absent'), error => error.code === 'not_found' && /Plugin not found: com\.example\.absent/.test(error.message) && /does not show it is absent or inactive/.test(error.hint));
-});
-
-test('invalid plugin ids are refused before any request', async () => {
   const sdk = fixtureSdk();
   for (const id of [undefined, '', 'bad^id', 'a,b', 'idINx y', 'x'.repeat(101)]) await assert.rejects(readDependencyTree(sdk, id), error => error.code === 'usage_error', String(id));
   assert.equal(sdk.calls.length, 0);
@@ -191,8 +189,9 @@ function installFixture({ rows = installGraph(), activation = accepted, progress
   return { run, reads: reads.calls, sent, get data() { return data; }, get options() { return options; } };
 }
 
-test('plugins install is a declared mutation; show and compare are reads', () => {
-  assert.equal(isMutationCommand({ _: ['plugins', 'install'] }), true);
+test('plugins install and rollback are declared mutations, rollback a delete; show and compare are reads', () => {
+  for (const verb of ['install', 'rollback']) assert.equal(isMutationCommand({ _: ['plugins', verb] }), true, verb);
+  assert.equal(operationOf({ _: ['plugins', 'rollback'] }), 'delete');
   for (const verb of ['show', 'compare']) assert.equal(isMutationCommand({ _: ['plugins', verb] }), false, verb);
 });
 
@@ -308,6 +307,151 @@ test('an activation still running when the wait ends keeps its tracker, is not v
     assert.deepEqual([sdk.data.wait_timed_out, sdk.data.verified, sdk.data.tracker_id], [true, false, TRACKER]);
     assert.equal(sdk.sent.filter(s => s.url.includes('/activate')).length, 1);
     assert.match(sdk.options.summary, /still running after 1s \(tracker f{32}\); not verified/);
+  } finally { process.exitCode = undefined; }
+});
+
+// leaf requires base; child requires leaf and came in with leaf's activation; near names a longer id that contains leaf's.
+const CTX = 'c'.repeat(32), OLDER = '1'.repeat(32), NEWER = 'e'.repeat(32), LEAF_DOC = '7'.repeat(32), CHILD_DOC = '8'.repeat(32);
+const ctxRow = (sys_id, number, id, state = 'recorded') => ({ sys_id: { value: sys_id, display_value: sys_id }, number: { value: number, display_value: number }, state: { value: state, display_value: { recorded: 'Finished recording', rolled_back: 'Rolled back' }[state] ?? state }, type: { value: 'plugin', display_value: 'Plugin Activation/Upgrade' }, to_version: { value: id, display_value: id }, sys_created_on: { value: '2026-12-21 12:27:24', display_value: '2026-12-21 04:27:24' } });
+const rollbackRows = () => [plugin('com.example.leaf', ['com.example.base']), plugin('com.example.base'), plugin('com.example.child', ['com.example.leaf']), plugin('com.example.near', ['com.example.leaf.extra']), plugin('com.example.gone', ['com.example.leaf'], { active: 'inactive' })];
+const rollbackContexts = () => [ctxRow(CTX, 'BAK0000002', 'com.example.leaf'), ctxRow(OLDER, 'BAK0000001', 'com.example.base')];
+const sequence = (doc, context = CTX) => ({ document_id: { value: doc, display_value: doc }, context: { value: context, display_value: 'BAK0000002' } });
+const rollbackGroups = [['sys_plugins', 'insert', 4], ['sys_properties', 'update', 2], ['sys_padlock', 'delete', 1]].map(([table, operation, count]) => ({ stats: { count: String(count) }, groupby_fields: [{ field: 'target_class_name', value: table }, { field: 'operation', value: operation }] }));
+function rollbackFixture({ rows = rollbackRows(), contexts = rollbackContexts(), sequences = [sequence(LEAF_DOC), sequence(LEAF_DOC), sequence(CHILD_DOC), sequence(CHILD_DOC)], sysPlugins = [{ sys_id: LEAF_DOC, source: 'com.example.leaf' }, { sys_id: CHILD_DOC, source: 'com.example.child' }], groups = rollbackGroups, rollback = accepted, progress = ['2'], rollsBack = row => { row.active = 'inactive'; }, contextRollsBack = true, contextReply, readback } = {}) {
+  const commands = [];
+  pluginsCmd(fn => fn).builder({ command(c) { commands.push(c); return this; } });
+  const handler = commands.find(c => c.command.startsWith('rollback ')).handler;
+  const reads = [], sent = [];
+  let posted = false, data, options;
+  const sdk = { baseURL: 'https://example.test', aggregate: async (table, opts) => (reads.push({ table, query: opts.query }), { groups }), listStrict: async (table, params) => {
+    const query = params.get('sysparm_query');
+    reads.push({ table, query, limit: params.get('sysparm_limit') });
+    if (posted && readback) readback(table);
+    if (table === 'v_plugin') return query.startsWith('idIN') ? rows.filter(row => query.slice(4).split(',').includes(row.id)) : rows.filter(row => row.active === 'active' && row.requires.includes(query.split('requiresLIKE')[1]));
+    if (table === 'sys_rollback_sequence') return sequences;
+    if (table === 'sys_plugins') return sysPlugins.filter(row => query.slice(8).split(',').includes(row.sys_id));
+    if (contextReply) return contextReply(query);
+    const id = query.match(/to_version=([^^]+)/)?.[1], sysId = query.match(/^sys_id=(\w+)/)?.[1];
+    return contexts.filter(row => sysId ? row.sys_id.value === sysId : id ? row.to_version.value === id : row.state.value === 'recorded').slice(0, 1);
+  }, request: async (url, opts) => {
+    sent.push({ url, method: opts.method });
+    if (url.endsWith('/rollback')) {
+      posted = true;
+      if (rollsBack) rows.filter(row => ['com.example.leaf', 'com.example.child'].includes(row.id)).forEach(rollsBack);
+      if (rollsBack && contextRollsBack) contexts[0].state.value = 'rolled_back';
+      if (rollback instanceof Error) throw rollback;
+      return rollback;
+    }
+    const next = progress.length > 1 ? progress.shift() : progress[0];
+    if (next instanceof Error) throw next;
+    return { result: { status: next, status_label: { 1: 'Running', 2: 'Successful', 3: 'Failed' }[next], status_message: next === '3' ? 'Rollback failed' : '', error: '', percent_complete: next === '2' ? 100 : 40 } };
+  } };
+  const app = { sdk, requireInstance() {}, ok(value, opts) { data = value; options = opts; } };
+  const run = argv => handler({ id: 'com.example.leaf', yes: false, timeout: 1800, pollInterval: 0, ...argv }, app);
+  return { run, reads, sent, posts: () => sent.filter(s => s.method === 'POST').length, get data() { return data; }, get options() { return options; } };
+}
+
+test('rollback previews the plugin, its context, what comes down with it and what the context undoes, and refuses before sending', async () => {
+  const f = rollbackFixture();
+  await f.run({ profile: 'pdi' });
+  assert.equal(f.sent.length, 0);
+  assert.deepEqual(f.reads.map(r => [r.table, r.query]), [['v_plugin', 'idINcom.example.leaf'], ['sys_rollback_context', 'type=plugin^to_version=com.example.leaf^ORDERBYDESCsys_created_on'], ['sys_rollback_context', 'type=plugin^state=recorded^ORDERBYDESCsys_created_on'],
+    ['sys_rollback_sequence', `context=${CTX}^target_class_name=sys_plugins^operation=insert`], ['sys_plugins', `sys_idIN${LEAF_DOC},${CHILD_DOC}`], ['sys_rollback_sequence', `context=${CTX}`], ['v_plugin', 'active=active^requiresLIKEcom.example.leaf'], ['v_plugin', 'active=active^requiresLIKEcom.example.child']]);
+  assert.deepEqual([f.data.dry_run, f.data.sent, f.data.refusals, f.data.comes_down, f.data.total], [true, false, [], ['com.example.child'], 7]);
+  assert.deepEqual(f.data.dependents, [{ id: 'com.example.child', name: 'Name of com.example.child', requires: 'com.example.leaf', comes_down: true }]);
+  assert.deepEqual([f.data.rollback_context.number, f.data.rollback_context.state, f.data.plugin.has_demo_data], ['BAK0000002', 'recorded', false]);
+  assert.equal(f.data.rerun, 'jsn plugins rollback com.example.leaf --yes --profile pdi');
+  assert.equal(f.options.summary, 'Dry run: rolling back com.example.leaf undoes 7 recorded row operation(s) and 1 more plugin(s); nothing sent');
+  assert.match(f.data._formatted, /^Rollback of com\.example\.leaf: preview, nothing sent\nName of com\.example\.leaf 1\.0\.0, active; supports rollback; no demo data\nRollback context BAK0000002 \[c{32}\], Finished recording, recorded 2026-12-21 12:27:24\nComes down with it \(activated in the same context\): com\.example\.child\nActive plugins that require it or a plugin activated with it: com\.example\.child \(comes down with it\)\nRecorded in the context and undone: 7 row operation\(s\) across 3 table\(s\): 4 insert\(s\) deleted, 2 update\(s\) and 1 delete\(s\) restored\.[^\n]*\n {2}4 {2}insert {2}sys_plugins/);
+
+  for (const argv of [{ id: 'bad^id' }, { timeout: 0 }, { pollInterval: 301 }]) {
+    const bad = rollbackFixture();
+    await assert.rejects(bad.run({ ...argv, yes: true }), error => error.code === 'usage_error', JSON.stringify(argv));
+    assert.deepEqual([bad.reads.length, bad.sent.length], [0, 0], JSON.stringify(argv));
+  }
+  const absent = rollbackFixture();
+  await assert.rejects(absent.run({ id: 'com.example.absent', yes: true }), error => error.code === 'not_found');
+  assert.equal(absent.sent.length, 0);
+  const leaf = extra => rollbackRows().map(row => row.id === 'com.example.leaf' ? { ...row, ...extra } : row);
+  const cases = {
+    'it is not active': { rows: leaf({ active: 'inactive' }) },
+    'it does not support rollback': { rows: leaf({ supports_rollback: 'false' }) },
+    // A field ACL can drop supports_rollback; read as supported, a plugin without rollback would pass the gate.
+    'its rollback support could not be read': { rows: leaf({ supports_rollback: '' }) },
+    'no plugin rollback context records its activation or upgrade': { contexts: [ctxRow(OLDER, 'BAK0000001', 'com.example.base')] },
+    'its rollback context BAK0000002 is Rolled back, not Finished recording': { contexts: [ctxRow(CTX, 'BAK0000002', 'com.example.leaf', 'rolled_back'), ctxRow(OLDER, 'BAK0000001', 'com.example.base')] },
+    // The platform's own denial: "This context is not the most recent recorded".
+    'only the newest plugin rollback context can be rolled back, and BAK0000003 (com.example.base) is newer than BAK0000002': { contexts: [ctxRow(NEWER, 'BAK0000003', 'com.example.base'), ...rollbackContexts()] },
+    'active plugins that require it or a plugin activated with it would stay active: com.example.other': { rows: [...rollbackRows(), plugin('com.example.other', ['com.example.base', 'com.example.leaf'])] },
+    // A plugin activated with it comes down too, so what requires that one blocks as well.
+    'active plugins that require it or a plugin activated with it would stay active: com.example.late (requires com.example.child)': { rows: [...rollbackRows(), plugin('com.example.late', ['com.example.child'])] },
+    'more than 500 active plugins name it or a plugin activated with it in requires': { rows: [...rollbackRows(), ...Array.from({ length: 501 }, (_, i) => plugin(`com.example.d${i}`, ['com.example.leaf.extra']))] },
+    'the plugins BAK0000002 activated could not all be read': { sysPlugins: [{ sys_id: LEAF_DOC, source: 'com.example.leaf' }] },
+  };
+  for (const [reason, options] of Object.entries(cases)) {
+    const preview = rollbackFixture(options);
+    await preview.run({});
+    assert.ok(preview.data.refusals.some(r => r.startsWith(reason)), reason);
+    assert.deepEqual([preview.data.rerun, preview.options.breadcrumbs], [null, []], reason);
+    assert.match(preview.options.summary, /^Dry run: com\.example\.leaf cannot be rolled back: .*; nothing sent$/, reason);
+    const sent = rollbackFixture(options);
+    await assert.rejects(sent.run({ yes: true }), error => error.code === 'usage_error' && error.message.includes(reason) && /Nothing was sent/.test(error.message), reason);
+    assert.equal(sent.sent.length, 0, reason);
+  }
+  const malformed = {
+    // A server that ignores the to_version filter must not pass another plugin's context off as this one's.
+    "asked for com.example.leaf's context, got com.example.base's": { contextReply: () => [ctxRow(OLDER, 'BAK0000001', 'com.example.base')] },
+    'a sequence row of BAK0000002 belongs to another context': { sequences: [sequence(LEAF_DOC, OLDER)] },
+    'is not a plugin context': { contexts: [{ ...ctxRow(CTX, 'BAK0000002', 'com.example.leaf'), type: { value: 'scripts_bg' } }] },
+    'Unreadable operation counts for rollback context BAK0000002': { groups: [{ stats: { count: 'x' }, groupby_fields: [] }] },
+  };
+  for (const [name, options] of Object.entries(malformed)) {
+    const f2 = rollbackFixture(options);
+    await assert.rejects(f2.run({ yes: true }), error => error.message.includes(name), name);
+    assert.equal(f2.sent.length, 0, name);
+  }
+});
+
+test('rollback --yes rolls back one plugin, waits on its tracker and verifies it on v_plugin and its context; never reports a failure as success', async () => {
+  const f = rollbackFixture({ progress: ['1', '2'] });
+  await f.run({ yes: true });
+  assert.deepEqual(f.sent.map(s => [s.method, s.url]), [['POST', 'https://example.test/api/sn_cicd/plugin/com.example.leaf/rollback'], ['GET', `https://example.test/api/sn_cicd/progress/${TRACKER}`], ['GET', `https://example.test/api/sn_cicd/progress/${TRACKER}`]]);
+  assert.deepEqual(f.reads.slice(-2).map(r => r.query), ['idINcom.example.leaf,com.example.child', `sys_id=${CTX}`]);
+  assert.deepEqual([f.data.verified, f.data.not_rolled_back, f.data.context_state, f.data.after], [true, [], 'rolled_back', { active: false, version: '1.0.0' }]);
+  assert.equal(f.options.summary, 'Rolled back com.example.leaf and 1 plugin(s) activated with it; verified on v_plugin and BAK0000002');
+  assert.match(f.data._formatted, /tracker f{32}, Successful\nBefore: [\s\S]*Now: com\.example\.leaf inactive at 1\.0\.0; rollback context BAK0000002 reads rolled_back\.\nVerified: v_plugin shows com\.example\.leaf rolled back with 1 plugin\(s\), and BAK0000002 is rolled_back\.$/);
+  // An upgrade's rollback leaves the plugin active at the version before it.
+  const upgrade = rollbackFixture({ rows: rollbackRows().filter(row => row.id !== 'com.example.child'), sequences: [], rollsBack: row => { if (row.id === 'com.example.leaf') row.version = '0.9.0'; } });
+  await upgrade.run({ yes: true });
+  assert.deepEqual([upgrade.data.verified, upgrade.data.after], [true, { active: true, version: '0.9.0' }]);
+
+  const forbidden = () => Object.assign(new Error('Forbidden'), { status: 403 });
+  const cases = [
+    ['api_error', { rollback: { result: 'text' } }],
+    ['plugin_rollback_rejected', { rollback: { result: { error: 'No rollback context found', status: '3' } } }],
+    ['plugin_rollback_unknown', { rollback: { result: { status: '0', links: {} } } }],
+    ['plugin_rollback_unknown', { rollback: errAPI(500, 'snow_adc') }],
+    ['plugin_rollback_unknown', { rollback: errNetwork(new Error('Request timed out')) }],
+    ['api_error', { rollback: errAPI(409, 'Conflict') }],
+    ['plugin_rollback_failed', { progress: ['3'] }],
+    ['plugin_progress_unavailable', { progress: [forbidden()] }],
+    ['plugin_rollback_verification_failed', { rollsBack: null }],
+    // A plugin that came down but whose context still reads recorded is not a finished rollback.
+    ['plugin_rollback_verification_failed', { contextRollsBack: false }],
+    ['plugin_readback_unavailable', { readback: () => { throw forbidden(); } }],
+  ];
+  for (const [code, options] of cases) {
+    const failing = rollbackFixture(options);
+    await assert.rejects(failing.run({ yes: true, profile: 'vendor' }), error => error.code === code && (code === 'api_error' || /--profile vendor/.test(error.hint)), code);
+    assert.equal(failing.posts(), 1, code);
+    assert.equal(failing.data, undefined, code);
+  }
+  const slow = rollbackFixture({ progress: ['1'] });
+  await slow.run({ yes: true, timeout: 1, pollInterval: 1 });
+  try {
+    assert.equal(process.exitCode, 1);
+    assert.deepEqual([slow.data.wait_timed_out, slow.data.verified, slow.posts()], [true, false, 1]);
+    assert.match(slow.options.summary, /still running after 1s \(tracker f{32}\); not verified/);
   } finally { process.exitCode = undefined; }
 });
 
@@ -427,13 +571,15 @@ test('real CLI shows the tree read-only with JSON, --get, human output and stric
     const preview = JSON.parse((await run(['plugins', 'install', 'com.example.root', '--profile', 'writable', '--json'])).stdout);
     assert.deepEqual([preview.ok, preview.data.sent, preview.data.refusals], [true, false, [{ id: 'com.example.root', reason: 'already active' }, { id: 'com.example.b', reason: 'it is required, inactive and its install is blocked' }]]);
     await assert.rejects(run(['plugins', 'install', 'com.example.root', 'com.example.a', '--yes', '--profile', 'writable', '--json']), error => /one plugin at a time/.test(error.stderr + error.stdout));
+    await assert.rejects(run(['plugins', 'rollback', 'com.example.root', '--json']), error => error.code !== 0 && /read.only/i.test(error.stderr + error.stdout));
+    await assert.rejects(run(['plugins', 'rollback', 'com.example.root', '--yes', '--profile', 'writable', '--json']), error => error.code === 2 && /^Not rolled back: com\.example\.root: no plugin rollback context records [^\n]*Nothing was sent\.$/.test(JSON.parse(error.stdout).error));
     assert.ok(!calls.some(call => call.pathname.startsWith('/api/sn_cicd/')));
     assert.equal(JSON.parse((await run(['plugins', 'plans', '--json'])).stdout).data.count, 1);
     assert.match((await run(['plugins', 'plans', '--csv'])).stdout, /^sys_id,name,state,[^\n]*\na{32},auto-upgrade-1,partial_install,/);
     assert.deepEqual(JSON.parse((await run(['plugins', 'plans', 'auto-upgrade-1', '--get', 'data.failed'])).stdout), ['com.example.i1']);
     assert.match((await run(['plugins', 'plans', PLAN, '--format', 'styled'])).stdout, /2 item\(s\), 1 failed or invalid/);
     const reads = calls.filter(call => call.pathname.startsWith('/api/now/table/'));
-    assert.ok(reads.length && reads.every(call => call.method === 'GET' && ['v_plugin', 'sys_batch_install_plan', 'sys_batch_install_item'].includes(call.pathname.split('/').pop())));
+    assert.ok(reads.length && reads.every(call => call.method === 'GET' && ['v_plugin', 'sys_batch_install_plan', 'sys_batch_install_item', 'sys_rollback_context'].includes(call.pathname.split('/').pop())));
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

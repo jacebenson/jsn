@@ -60,7 +60,7 @@ function renderGroup(name, commands, width = helpWidth()) {
 }
 
 const CORE_COMMANDS = [
-  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases and stale articles' },
+  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases, blocks and stale articles' },
   { name: 'incidents', alias: 'inc', desc: 'Manage incidents' },
   { name: 'changes', alias: 'chg', desc: 'Manage change requests' },
   { name: 'requests', alias: 'req', desc: 'Manage service catalog requests' },
@@ -101,15 +101,23 @@ const ACCESS_COMMANDS = [
   { name: 'acls', alias: 'acl', desc: 'Access controls' },
   { name: 'b4rules', alias: 'b4r', desc: 'Before-query business rules (see also Automation)' },
   { name: 'roles', alias: 'role', desc: 'Roles' },
+  { name: 'oauthclients', desc: 'Inbound OAuth clients and registries: audit, create, update' },
   { name: 'privileges', alias: 'priv', desc: 'Scope privileges' },
+  { name: 'certs', desc: 'X.509 certificates: expiry and where each is used (read-only)' },
+  { name: 'oidc', desc: 'OIDC provider configurations and the registries using them' },
+  { name: 'jwt', desc: 'JWT providers and signing keys' },
   { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
+  { name: 'apikeys', desc: 'Inbound REST API keys and HMAC: list, create, revoke' },
+  { name: 'apipolicies', desc: 'REST API access policies and inbound auth profiles: audit, create, update' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
-  { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
+  { name: 'connections', desc: 'HTTP connections and their credentials; move outbound calls from Basic Auth to OAuth' },
+  { name: 'basicauth', desc: 'Basic Auth restriction: status, recorded accounts, audit, decisions and settings' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },
   { name: 'groupmembers', alias: 'gm', desc: 'Group memberships' },
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
   { name: 'userroles', alias: 'ur', desc: 'Direct user roles' },
   { name: 'users', alias: 'user', desc: 'Manage users' },
+  { name: 'userprefs', desc: 'User preferences on the instance (sys_user_preference): list, get, set, copy, reset' },
 ];
 
 const UX_COMMANDS = [
@@ -128,12 +136,17 @@ const UX_COMMANDS = [
   { divider: '── Core UI ──' },
   { name: 'uipages', desc: 'UI pages' },
   { name: 'uimacros', desc: 'UI macros' },
+  { name: 'pamigration', desc: 'Core UI to Platform Analytics migration status (read-only)' },
   { name: 'listcontrols', alias: 'lc', desc: 'List controls' },
+  { name: 'coreuidashboards', desc: 'Legacy Core UI dashboards: tabs, permissions, migration, audit (read-only)' },
 
   { divider: '── Service Portal ──' },
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
+  { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
+  { name: 'portals', alias: 'portal', desc: 'Service Portal portals, menus, themes and audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
+  { name: 'announcements', desc: 'Portal and banner announcements: live, audit, create, update' },
 
   { divider: '── Next Experience (Workspaces) ──' },
   { name: 'uxscripts', alias: 'ux', desc: 'UX source scripts' },
@@ -143,6 +156,10 @@ const UX_COMMANDS = [
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, clone, share, edit' },
   { name: 'visualizations', alias: 'viz', desc: 'Platform Analytics library visualisations: reads, sharing, usage; create, update, share, delete' },
   { name: 'analytics-exports', alias: 'pa-exports', desc: 'Scheduled exports of dashboards and visualisations: list, show; create, update, run, delete' },
+  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
+
+  { divider: '── Virtual Agent ──' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit, update' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
@@ -166,6 +183,7 @@ const DATA_COMMANDS = [
 
   { name: 'records', desc: 'Generic Table API (any table)' },
   { name: 'reports', desc: 'Reports: list, show, create and update' },
+  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, configuration, audit, health, job runs and diagnostics' },
   { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];
@@ -179,8 +197,13 @@ const CONFIG_COMMANDS = [
   { name: 'scopes', desc: 'Application scopes' },
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
-  { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
+  { name: 'platform', desc: "Platform health, node statistics, the instance's current time and how it reads dates (read-only)" },
+  { name: 'aiagents', alias: 'aia', desc: 'AI agents, tools, workflows, triggers: read, audit, create, update' },
+  { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
+  { name: 'assistants', desc: 'Virtual Agent assistants: setup and promoted topics, search, messages, channels, audit' },
+  { name: 'ailogs', desc: 'AI logs: Virtual Agent conversations, generative AI calls, usage, assists (read-only)' },
 ];
 
 const DEVELOPER_COMMANDS = [

@@ -67,13 +67,16 @@ export async function requireAdmin(sdk, refusal) {
   if (!admin.length) throw errUsage(refusal);
 }
 
-// Starts AJAXRollbackWorker with the one id its caller's UI action passes, and follows the execution tracker it returns to the end.
-export async function startRollbackWorker(sdk, params, { noun, check, timeoutMs = 120000, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  const progressId = decodeAnswer(await sdk.rawRequest(`${sdk.baseURL}/xmlhttp.do?${new URLSearchParams({ sysparm_processor: 'AJAXRollbackWorker', sysparm_name: 'start', ...params })}`, { method: 'POST' }));
+// Starts a progress worker processor (AJAXRollbackWorker unless named) with the parameters its caller's UI action passes,
+// and follows the execution tracker it returns to the end. `refused` turns an answer that is a refusal into its message.
+export async function startRollbackWorker(sdk, params, { noun, check, processor = 'AJAXRollbackWorker', refused = () => null, timeoutMs = 120000, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+  const progressId = decodeAnswer(await sdk.rawRequest(`${sdk.baseURL}/xmlhttp.do?${new URLSearchParams({ sysparm_processor: processor, sysparm_name: 'start', ...params })}`, { method: 'POST' }));
+  const refusal = isSysId(progressId) ? null : refused(progressId);
+  if (refusal) throw errUsage(refusal);
   if (!isSysId(progressId)) throw unsure(`Starting the ${noun} returned no progress id, so its outcome is unknown. Check ${check} before retrying.`, check);
   // Once started, the worker runs whatever happens here, so a failed read must not invite a rerun.
   const lost = error => unsure(`The ${noun} started (progress ${progressId}); check ${check} and do not rerun it. Reading its outcome failed: ${error.message}`, check, error);
-  let status = 'pending', message;
+  let status = 'pending', message, result;
   for (const deadline = Date.now() + timeoutMs; ; await pause(2000)) {
     let tracker = null;
     try { tracker = await sdk.get('sys_execution_tracker', progressId); }
@@ -82,12 +85,13 @@ export async function startRollbackWorker(sdk, params, { noun, check, timeoutMs 
     if (tracker) {
       status = raw(tracker.sys_id) === progressId && TRACKER[raw(tracker.state)] || 'unknown';
       message = raw(tracker.message) || '';
+      result = raw(tracker.result) || '';
       if (status === 'unknown') throw unsure(`The ${noun} has an unreadable execution tracker (progress ${progressId}). Check ${check} and do not rerun it.`, check);
       if (TERMINAL.has(status)) break;
     }
     if (Date.now() > deadline) throw unsure(`The ${noun} is still ${status} after ${timeoutMs / 1000}s (progress ${progressId}). It carries on in the background: check ${check} and do not rerun it.`, check);
   }
-  return { progressId, status, message, lost };
+  return { progressId, status, message, result, lost };
 }
 
 export async function runRollback(sdk, plan, options = {}) {

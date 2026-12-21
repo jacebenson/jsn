@@ -14,19 +14,13 @@ describe('mutations.js', () => {
     assert.ok(MUTATION_COMMANDS.length > 0);
   });
 
-  it('should detect incidents create, and not incidents list, as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['incidents', 'create'] }), true);
-    assert.strictEqual(isMutationCommand({ _: ['incidents', 'list'] }), false);
-  });
-
   // Read-only bypass regression (issue #143): root `jsn eval` and
   // `jsn rest` must be in the registry.
-  it('should detect root eval and rest as mutations', () => {
+  it('should detect incidents create and root eval and rest, and not incidents list, auth switch or help, as mutations', () => {
+    assert.strictEqual(isMutationCommand({ _: ['incidents', 'create'] }), true);
+    assert.strictEqual(isMutationCommand({ _: ['incidents', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['eval'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['rest'] }), true);
-  });
-
-  it('should not detect auth switch or help as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['auth', 'switch', 'foo'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['help'] }), false);
   });
@@ -39,15 +33,8 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['setup'] }), false);
   });
 
-  it('should detect updatesets set as mutation', () => {
+  it('should detect updatesets set and scopes set as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['updatesets', 'set'] }), true);
-  });
-
-  it('should not detect removed dev updatesets list as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['dev', 'updatesets', 'list'] }), false);
-  });
-
-  it('should detect scopes set as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['scopes', 'set'] }), true);
   });
 
@@ -59,11 +46,9 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['access-analyzer', 'check'] }), false);
   });
 
-  it('should not detect removed dev scopes list as mutation', () => {
+  it('should not detect removed dev updatesets and scopes lists, or empty argv, as mutations', () => {
+    assert.strictEqual(isMutationCommand({ _: ['dev', 'updatesets', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'scopes', 'list'] }), false);
-  });
-
-  it('should handle empty argv', () => {
     assert.strictEqual(isMutationCommand({ _: [] }), false);
   });
 

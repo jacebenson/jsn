@@ -201,7 +201,7 @@ test('the payload describes the record, its fields, and its script as escaped te
   assert.ok(xml.includes('&amp;#13;'), 'CR survives as a reference inside the escaped payload');
 });
 
-test('a re-serialized envelope is byte-identical and still inspects', (t) => {
+test('a re-serialized envelope is byte-identical and still inspects, and script text round-trips through the parsed payload', (t) => {
   const project = buildFixtureProject(t);
   const { xml } = buildAppUpdateSet(project, { now: NOW });
 
@@ -214,9 +214,8 @@ test('a re-serialized envelope is byte-identical and still inspects', (t) => {
   // measured after the payload is parsed (the layer the platform sees).
   const payload = parsed.members[0].fields.payload;
   assert.equal(payloadFields(payload).script, TRICKY_SCRIPT);
-});
 
-test('script text round-trips through the parsed payload, not the payload string', (t) => {
+  // Script text round-trips through the parsed payload, not the payload string.
   // Each case is a real file on disk; the assertion is on the text recovered
   // after parsing the envelope and then parsing the payload.
   const cases = {
@@ -291,15 +290,14 @@ test('a project with app.sys_id references that scope and keeps ids deterministi
   assert.match(first.xml, new RegExp(`<application>${sysId}</application>`));
 });
 
-test('timestamps and derived ids are stable, lowercase, ServiceNow-shaped', () => {
+test('timestamps and derived ids are stable and ServiceNow-shaped, and Global is only reachable as an explicit scope (#399)', () => {
   assert.equal(updateSetTimestamp(new Date('2026-01-02T03:04:05Z')), '2026-01-02 03:04:05');
   assert.match(derivedSysId('a', 'b'), /^[a-f0-9]{32}$/);
   assert.equal(derivedSysId('a', 'b'), derivedSysId('a', 'b'));
   assert.notEqual(derivedSysId('a', 'b'), derivedSysId('a', 'c'));
   assert.equal(buildUpdateSetDocument({ app: { name: 'X', scope: 'global' }, records: [] }, { now: NOW }).members.length, 0);
-});
 
-test('Global is only reachable as an explicit scope, never as a fallback (#399)', () => {
+  // Global is only reachable as an explicit scope, never as a fallback (#399).
   // An explicit `scope: global` needs no sys_id and serializes as Global.
   const globalDocument = buildUpdateSetDocument(
     { app: { name: 'Global App', scope: 'global' }, records: [] }, { now: NOW });
@@ -343,7 +341,7 @@ test('a single-file record builds the same envelope as the equivalent .json reco
   assert.deepEqual(fromJs.document, fromJson.document);
 });
 
-test('a named script reaches the parsed payload byte for byte', (t) => {
+test('a named script, a script path and a one-liner each reach the parsed payload byte for byte', (t) => {
   // The assertion is on the text recovered after the envelope is parsed and
   // then the payload is parsed — the layer a consumer actually sees.
   const root = writeAppProject(t, {
@@ -363,9 +361,8 @@ test('a named script reaches the parsed payload byte for byte', (t) => {
   assert.ok(Buffer.from(recovered, 'utf8').equals(file.subarray(0, Buffer.byteLength(recovered, 'utf8'))),
     'the recovered text is a byte-exact prefix of the record file');
   assert.equal(payload.includes('CDATA'), false, 'no CDATA was introduced');
-});
 
-test('script as a path and as a one-liner reach the payload too', (t) => {
+  // A script given as a path and as a one-liner reaches the payload too.
   const pathRoot = writeAppProject(t, {
     code: { 'shared/laptop-utils.js': 'gs.info("from a file");\n' },
     raw: {
