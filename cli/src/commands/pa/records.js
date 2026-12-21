@@ -5,6 +5,7 @@ import { applyWrite, camel, listNoun, nameOf, planWrite, showNoun } from '../../
 // The commands every noun of pa-records gets: list, show, create (or add, for a link) and update, from its description.
 const formatted = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false, configurable: true });
 const warnText = warnings => warnings?.length ? `\n${warnings.map(w => `Warning: ${w}`).join('\n')}` : '';
+const an = what => `${/^[aeiou]/i.test(what) ? 'an' : 'a'} ${what}`;
 const value = v => v === null || v === undefined || v === '' ? '-' : typeof v === 'object' ? v.name || v.sys_id : String(v);
 export const recordLine = (spec, r) => spec.line ? spec.line(r) : `${nameOf(spec, r)} [${r.sys_id}]`;
 export const recordText = (spec, r) => [recordLine(spec, r), ...Object.entries(r).filter(([k]) => k !== 'sys_id' && k !== spec.name).map(([k, v]) => `  ${k}: ${Array.isArray(v) ? v.map(value).join(', ') : value(v)}`)].join('\n');
@@ -34,7 +35,7 @@ function rerunTokens(spec, verb, plan, argv) {
 
 export function writeCommand(spec, verb, wrap) {
   const create = verb !== 'update';
-  return { command: create ? verb : 'update <id>', describe: `${create ? (spec.createDescribe || `Create a ${spec.what}`) : `Change a ${spec.what}`} (preview unless --yes)`,
+  return { command: create ? verb : 'update <id>', describe: `${create ? (spec.createDescribe || `Create ${an(spec.what)}`) : `Change ${an(spec.what)}`} (preview unless --yes)`,
     builder: y => {
       if (!create) y.positional('id', { type: 'string', describe: `The ${spec.what}'s ${spec.byName ? 'name or ' : ''}sys_id` });
       return optionsFor(y.strict(), spec, verb).epilogue([spec.writeNote, `Checks every flag and the references it names before writing, and writes nothing when one fails. With --yes it ${create ? 'inserts' : 'updates'} the record through the Table API, so the platform's business rules run, then reads it back and exits 1 when it does not match.`, spec.example?.[verb]].filter(Boolean).join('\n'));
@@ -44,7 +45,7 @@ export function writeCommand(spec, verb, wrap) {
       const plan = await planWrite(app.sdk, spec, verb, argv);
       const label = Object.entries(plan.shown).map(([flag, v]) => `${flag} ${Array.isArray(v) ? v.join(', ') : v}`).join(', ');
       const data = { dry_run: argv.yes !== true, table: plan.table, action: plan.action, ...(plan.sys_id ? { sys_id: plan.sys_id } : {}), fields: plan.body, warnings: plan.warnings };
-      const target = create ? `a ${spec.what}` : `${spec.what} ${nameOf(spec, { sys_id: plan.sys_id, [spec.name]: plan.before[spec.name]?.display_value ?? plan.before[spec.name] })}`;
+      const target = create ? an(spec.what) : spec.name === 'sys_id' ? spec.what : `${spec.what} ${nameOf(spec, { sys_id: plan.sys_id, [spec.name]: plan.before[spec.name]?.display_value ?? plan.before[spec.name] })}`;
       if (plan.unchanged) {
         formatted(data, `${target} already has ${label}. ${'Nothing was written.'}${warnText(plan.warnings)}`);
         return app.ok({ ...data, unchanged: true }, { summary: `No change: ${target} already has those values` });
@@ -82,7 +83,7 @@ export function listCommand(spec, wrap) {
 }
 
 export function showCommand(spec, wrap) {
-  return { command: 'show <id>', aliases: ['get'], describe: spec.showDescribe || `Show a ${spec.what}`,
+  return { command: 'show <id>', aliases: ['get'], describe: spec.showDescribe || `Show ${an(spec.what)}`,
     builder: y => y.strict().positional('id', { type: 'string', describe: `The ${spec.what}'s ${spec.byName ? 'name or ' : ''}sys_id` }),
     handler: wrap(async (argv, app) => {
       app.requireInstance();
