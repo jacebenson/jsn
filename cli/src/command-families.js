@@ -1094,12 +1094,15 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health and job runs",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health, job runs and KPI Signals",
       summary: "Performance Analytics indicators, jobs and scores",
     },
     capabilities: {
-      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
-      mutationSubcommands: [],
+      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats", signals: "pa_xmr_signals" })[argv._?.[1]] || "pa_indicators",
+      // KPI Signals writes are run data (pa_xmr_*), not application files, so they skip the capture context.
+      mutationSubcommands: ["signals enable", "signals disable", "signals detect", "signals dismiss", "signals reset-baseline"],
+      mutationContextExemptSubcommands: ["signals enable", "signals disable", "signals detect", "signals dismiss", "signals reset-baseline"],
+      operations: { "signals enable": "update", "signals disable": "update", "signals detect": "create", "signals dismiss": "update", "signals reset-baseline": "update" },
     },
     module: "./commands/pa.js", exportName: "paCmd",
   },

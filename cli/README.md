@@ -1898,6 +1898,36 @@ its time, records processed, scores written, heap and whether it read a database
 `runs sources` ranks source runs by time; the table has no duration column, so jsn ranks the latest
 1,000 in the window. All three are reads and work on read-only profiles.
 
+## KPI Signals
+
+```sh
+jsn pa signals summary
+jsn pa signals list --indicator "Number of open incidents" --state all
+jsn pa signals show <signal>
+jsn pa signals config "Number of open incidents" --breakdown <breakdown> --element <element>
+jsn pa signals enable "Number of open incidents" --points 14 --trend linear --add-responsible <user> --yes
+jsn pa signals detect "Number of open incidents" --yes
+jsn pa signals dismiss <signal> --note "Backlog from the holiday freeze" --yes
+jsn pa signals reset-baseline <signal> --note "New intake process" --yes
+jsn pa signals disable "Number of open incidents" --yes
+```
+
+KPI Signals applies process behaviour charts to an indicator, or to one element of one of its breakdowns.
+`summary` lists the indicators it watches with their active configurations, open signals and how many
+of the `pa.xmr.processes.limit` configurations are used. `list` reads signals (`--state open`, the
+default, `closed` or `all`; `--type short-run`, `long-run`, `outlier`, `manual-reset` or `anti-signal`;
+`--from` and `--to` on the signal's first date). `show` adds the baseline, the configuration and each
+dismissal or baseline reset with its note. `config` reads what the KPI Signals panel shows, or the
+defaults it would start from for a KPI never configured.
+
+`enable` switches watching on, or changes the baseline start, number of scores, trend and responsible
+users; `disable` switches it off and keeps the configuration and past signals; `detect` checks an active
+KPI now, as opening it in KPI Details does; `dismiss` and `reset-baseline` act on an open signal with
+the reason. Each previews until `--yes`, writes through the KPI Signals API the panel uses
+(`/api/now/pa/predictive`), then reads the result back and exits 1 when it does not match. When a KPI
+would have nobody responsible, `enable` adds the signed-in user, as the panel's Make me responsible does.
+These are data records, so no update set captures them.
+
 ## Legacy Performance Analytics widgets
 
 ```sh
