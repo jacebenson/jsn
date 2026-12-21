@@ -39,15 +39,8 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['setup'] }), false);
   });
 
-  it('should detect updatesets set as mutation', () => {
+  it('should detect updatesets set and scopes set as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['updatesets', 'set'] }), true);
-  });
-
-  it('should not detect removed dev updatesets list as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['dev', 'updatesets', 'list'] }), false);
-  });
-
-  it('should detect scopes set as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['scopes', 'set'] }), true);
   });
 
@@ -59,11 +52,9 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['access-analyzer', 'check'] }), false);
   });
 
-  it('should not detect removed dev scopes list as mutation', () => {
+  it('should not detect removed dev updatesets and scopes lists, or empty argv, as mutations', () => {
+    assert.strictEqual(isMutationCommand({ _: ['dev', 'updatesets', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'scopes', 'list'] }), false);
-  });
-
-  it('should handle empty argv', () => {
     assert.strictEqual(isMutationCommand({ _: [] }), false);
   });
 

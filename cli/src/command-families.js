@@ -293,6 +293,23 @@ const deferredFamilies = {
     capabilities: { mutationContext: "operational", mutationSubcommands: ["create", "checkout", "publish", "retire", "republish", "recall"], operations: { checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
+  "announcements": {
+    definition: {
+      command: "announcements [subcommand]",
+      aliases: ["announcement"],
+      describe: "Service Portal and Next Experience banner announcements: what is live, where and to whom; audit; create, update and expire",
+      summary: "Portal and banner announcements",
+    },
+    // A portal announcement is an Application File, so its writes go through the capture guard by table ancestry.
+    // A banner announcement and its mappings are data that no update set captures.
+    capabilities: {
+      queryTable: "announcement", mutationContext: "table", table: "announcement",
+      mutationSubcommands: ["portal create", "portal update", "portal expire", "banner create", "banner update", "banner expire"],
+      mutationContextExemptSubcommands: ["banner create", "banner update", "banner expire"],
+      operations: { "portal expire": "update", "banner expire": "update" },
+    },
+    module: "./commands/announcements.js", exportName: "announcementsCmd",
+  },
   "snippets": {
     definition: {
       command: "snippets [subcommand]",
