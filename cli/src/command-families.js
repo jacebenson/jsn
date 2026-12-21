@@ -542,6 +542,24 @@ const deferredFamilies = {
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
   },
+  "aiagents": {
+    definition: {
+      command: "aiagents [subcommand]",
+      aliases: ["aia"],
+      describe: "AI Agent Studio: agents, their tools, workflows and triggers, recent runs and where they failed, and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sn_aia_agent", mutationSubcommands: [] },
+    module: "./commands/aiagents.js", exportName: "aiagentsCmd",
+  },
+  "mcpservers": {
+    definition: {
+      command: "mcpservers [subcommand]",
+      aliases: ["mcps"],
+      describe: "MCP servers the instance serves and calls, their tools, connections, auth scopes and known clients (read-only)",
+    },
+    capabilities: { queryTable: "sn_mcp_server_registry", mutationSubcommands: [] },
+    module: "./commands/mcpservers.js", exportName: "mcpserversCmd",
+  },
   "cleanup": {
     definition: {
       command: "cleanup [subcommand]",

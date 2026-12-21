@@ -964,6 +964,29 @@ also stop the cleaner, and jsn does not check for them. With Cascade delete on,
 a record that refers to a deleted one is deleted too only where that reference
 field's own delete rule says so; `show` lists those fields.
 
+## AI agents and MCP servers
+
+```sh
+jsn aiagents list
+jsn aiagents show "Triage agent"
+jsn aiagents runs --agent "Triage agent" --failed
+jsn aiagents audit
+jsn mcpservers list
+```
+
+`aiagents` reads AI Agent Studio. `list` and `workflows` give agents and agentic
+workflows with their tools, member agents and triggers; `show` gives one agent's
+config, each tool with what it is built on, its workflows and its triggers, and
+names any link to a missing record. `runs` lists recent executions and, for one
+that failed, the agent and tool where it failed and the reason. `audit` finds
+agents with no tools, links to missing tools or agents, tools built on a missing
+action, subflow, skill, catalog item or topic, and triggers that start an
+inactive workflow or agent. When AI Agent Studio is not installed, each says so.
+`mcpservers list` shows the MCP servers the instance serves with the tools each
+exposes, MCP server connections with their auth scopes, the known MCP client
+patterns (add `--elevate security_admin` to read them) and the external servers
+AI agents call. All are read-only, and none runs an agent.
+
 ## AI Search configuration
 
 ```sh
