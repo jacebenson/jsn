@@ -286,13 +286,30 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases, article templates and stale articles; create and change templates; create, update, check out, publish, retire, republish and recall articles",
-      summary: "Knowledge articles, bases and stale articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases, article templates and stale articles; create and change templates; create, update, check out, publish, retire, republish and recall articles; list, create, change, embed and audit knowledge blocks",
+      summary: "Knowledge articles, bases, blocks and stale articles",
     },
-    // Articles are operational data, so their writes need no update set. Templates and their fields are application
+    // Articles and blocks are operational data, so their writes need no update set. Templates and their fields are application
     // files, so the template writes do.
-    capabilities: { mutationContextExemptSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall"], mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "template-create", "template-update", "template-field"], operations: { "template-create": "create", "template-update": "update", "template-field": argv => argv.type !== undefined ? "create" : "update", update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
+    capabilities: { mutationContextExemptSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "block-create", "block-update", "block-add", "block-remove", "block-enable"], mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "template-create", "template-update", "template-field", "block-create", "block-update", "block-add", "block-remove", "block-enable"], operations: { "template-create": "create", "template-update": "update", "template-field": argv => argv.type !== undefined ? "create" : "update", update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update", "block-create": "create", "block-update": "update", "block-add": "update", "block-remove": "update", "block-enable": "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
+  },
+  "announcements": {
+    definition: {
+      command: "announcements [subcommand]",
+      aliases: ["announcement"],
+      describe: "Service Portal and Next Experience banner announcements: what is live, where and to whom; audit; create, update and expire",
+      summary: "Portal and banner announcements",
+    },
+    // A portal announcement is an Application File, so its writes go through the capture guard by table ancestry.
+    // A banner announcement and its mappings are data that no update set captures.
+    capabilities: {
+      queryTable: "announcement", mutationContext: "table", table: "announcement",
+      mutationSubcommands: ["portal create", "portal update", "portal expire", "banner create", "banner update", "banner expire"],
+      mutationContextExemptSubcommands: ["banner create", "banner update", "banner expire"],
+      operations: { "portal expire": "update", "banner expire": "update" },
+    },
+    module: "./commands/announcements.js", exportName: "announcementsCmd",
   },
   "snippets": {
     definition: {
@@ -424,7 +441,7 @@ const deferredFamilies = {
   "platform": {
     definition: {
       command: "platform",
-      describe: "Inspect read-only platform health, node statistics and the instance's current time",
+      describe: "Inspect read-only platform health, node statistics, the instance's current time and how it reads dates",
     },
     capabilities: {
       mutationSubcommands: [],
@@ -576,12 +593,32 @@ const deferredFamilies = {
     },
     module: "./commands/_simple.js", exportName: "aliasesCmd",
   },
+  "apikeys": {
+    definition: {
+      command: "apikeys [subcommand]",
+      describe: "Inbound REST API keys and HMAC credentials: list, create and revoke keys, and create HMAC configurations and shared secrets; tokens and secrets are never read",
+      summary: "REST API keys and HMAC",
+    },
+    // Keys and shared secrets are data; an HMAC configuration is an application file, so only it needs the capture guard.
+    capabilities: { queryTable: "api_key", mutationContext: "table", table: "hmac_config", mutationSubcommands: ["create", "revoke", "hmac config", "hmac secret"], mutationContextExemptSubcommands: ["create", "revoke", "hmac secret"] },
+    module: "./commands/apikeys.js", exportName: "apikeysCmd",
+  },
+  "apipolicies": {
+    definition: {
+      command: "apipolicies [subcommand]",
+      describe: "REST API access policies: which inbound auth profiles each REST API accepts; audit the APIs that still accept Basic Auth, and create and update policies",
+      summary: "REST API access policies",
+    },
+    capabilities: { queryTable: "sys_api_access_policy", mutationContext: "table", table: "sys_api_access_policy", mutationSubcommands: ["create", "update"] },
+    module: "./commands/apipolicies.js", exportName: "apipoliciesCmd",
+  },
   "connections": {
     definition: {
       command: "connections [subcommand]",
-      describe: "Inspect HTTP connections and the credentials they use; secrets are never read (read-only)",
+      describe: "HTTP connections and the credentials they use; find outbound calls on Basic Auth, make an OAuth 2.0 credential and repoint them; secrets are never read",
     },
-    capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
+    // A registry and a REST message are application files, so these writes go through the capture guard.
+    capabilities: { queryTable: "http_connection", mutationContext: "table", table: "oauth_entity", mutationSubcommands: ["oauth-credential", "repoint"] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
   "basicauth": {
@@ -610,6 +647,19 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
+  "assistants": {
+    definition: {
+      command: "assistants [subcommand]",
+      aliases: ["assistant", "vaassistants"],
+      describe: "Virtual Agent assistants (Custom Greetings and Setup): list, show, channels and audit; create and update them, set setup topics, promoted topics, search, tools and messages, and turn commands off per channel",
+    },
+    capabilities: {
+      queryTable: "sys_cs_context_profile",
+      mutationSubcommands: ["create", "update", "set-topic", "unset-topic", "promote", "demote", "add-search", "remove-search", "add-tool", "remove-tool", "set-message", "unset-message", "command-off", "command-on"],
+      operations: { "set-topic": "update", "unset-topic": "update", promote: "create", demote: "delete", "add-search": "create", "remove-search": "delete", "add-tool": "create", "remove-tool": "delete", "set-message": "update", "unset-message": "delete", "command-off": "create", "command-on": "delete" },
+    },
+    module: "./commands/assistants.js", exportName: "assistantsCmd",
   },
   "vatopics": {
     definition: {
@@ -1031,7 +1081,7 @@ const deferredFamilies = {
     definition: {
       command: "dashboards [subcommand]",
       aliases: ["dashboard"],
-      describe: "Platform Analytics dashboards: tabs, widgets and what each widget reads; create one, add widgets",
+      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create one, add widgets",
     },
     capabilities: {
       queryTable: "par_dashboard",

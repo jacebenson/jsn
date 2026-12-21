@@ -39,15 +39,8 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['setup'] }), false);
   });
 
-  it('should detect updatesets set as mutation', () => {
+  it('should detect updatesets set and scopes set as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['updatesets', 'set'] }), true);
-  });
-
-  it('should not detect removed dev updatesets list as mutation', () => {
-    assert.strictEqual(isMutationCommand({ _: ['dev', 'updatesets', 'list'] }), false);
-  });
-
-  it('should detect scopes set as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['scopes', 'set'] }), true);
   });
 
@@ -59,11 +52,9 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['access-analyzer', 'check'] }), false);
   });
 
-  it('should not detect removed dev scopes list as mutation', () => {
+  it('should not detect removed dev updatesets and scopes lists, or empty argv, as mutations', () => {
+    assert.strictEqual(isMutationCommand({ _: ['dev', 'updatesets', 'list'] }), false);
     assert.strictEqual(isMutationCommand({ _: ['dev', 'scopes', 'list'] }), false);
-  });
-
-  it('should handle empty argv', () => {
     assert.strictEqual(isMutationCommand({ _: [] }), false);
   });
 
@@ -74,24 +65,18 @@ describe('mutations.js', () => {
     }
   });
 
-  it('should detect users create, and not users list, as mutation', () => {
+  it('should detect users create and groups delete, and not users list, as mutations', () => {
     assert.strictEqual(isMutationCommand({ _: ['users', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['users', 'list'] }), false);
-  });
-
-  it('should detect groups delete as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['groups', 'delete'] }), true);
   });
 
   // The real command is `catalogitems create` (src/commands/catalog.js).
   // The old hand-maintained registry listed ['catalog', 'create-item'],
   // a command that does not exist — the guard never fired on the real one.
-  it('should detect catalogitems create, and not catalogitems list, as mutation', () => {
+  it('should detect catalogitems create, and not catalogitems list or catalog create-item (no such command), as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['catalogitems', 'create'] }), true);
     assert.strictEqual(isMutationCommand({ _: ['catalogitems', 'list'] }), false);
-  });
-
-  it('should not detect catalog create-item (no such command)', () => {
     assert.strictEqual(isMutationCommand({ _: ['catalog', 'create-item'] }), false);
   });
 
