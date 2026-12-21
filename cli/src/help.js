@@ -145,13 +145,14 @@ const UX_COMMANDS = [
   { name: 'spwidgets', desc: 'Service Portal widgets' },
   { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
+  { name: 'announcements', desc: 'Portal and banner announcements: live, audit, create, update' },
 
   { divider: '── Next Experience (Workspaces) ──' },
   { name: 'uxscripts', alias: 'ux', desc: 'UX source scripts' },
   { name: 'uxlists', desc: 'Workspace lists (sys_ux_list)' },
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
-  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, add widgets' },
+  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, clone, share, edit' },
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Virtual Agent ──' },
