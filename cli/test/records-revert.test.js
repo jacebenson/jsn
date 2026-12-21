@@ -106,13 +106,10 @@ test('revert refuses an update name it will not put into a query or script, befo
   }
 });
 
-test('revert refuses with no script when the record has no base version', async () => {
+test('revert refuses with no script when the record has no base version or is already at the version asked for', async () => {
   const f = fixture({ versions: VERSIONS().filter(row => row.source_table === 'sys_update_set') });
   await assert.rejects(f.run(), /no base system version/);
   assert.deepEqual(f.scripts, []);
-});
-
-test('revert refuses with no script when the record is already at the version asked for', async () => {
   const atBase = fixture({ versions: [version(11, 'current', 'sys_upgrade_history', BASE)] });
   await assert.rejects(atBase.run(), /already at its base system version/);
   assert.deepEqual(atBase.scripts, []);
