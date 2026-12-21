@@ -566,15 +566,6 @@ const deferredFamilies = {
     capabilities: { queryTable: "sys_report", mutationSubcommands: ["create", "update"] },
     module: "./commands/reports.js", exportName: "reportsCmd",
   },
-  "pa": {
-    definition: {
-      command: "pa [subcommand]",
-      describe: "Performance Analytics operations: collection health, job runs, source timings and diagnostics",
-      summary: "Performance Analytics health, runs and diagnostics",
-    },
-    capabilities: { queryTable: "sysauto_pa", mutationContext: "operational", mutationSubcommands: ["diagnostics run", "diagnostics mark"], executionSubcommands: ["diagnostics run"] },
-    module: "./commands/pa.js", exportName: "paCmd",
-  },
   "restmessage": {
     definition: {
       command: "restmessage [subcommand]",
@@ -917,6 +908,22 @@ const deferredFamilies = {
       mutationSubcommands: ["create", "add-widget"],
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
+  },
+  "pa": {
+    definition: {
+      command: "pa [subcommand]",
+      aliases: ["performance-analytics"],
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health, job runs and diagnostics",
+      summary: "Performance Analytics indicators, jobs and scores",
+    },
+    capabilities: {
+      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats", diagnostics: "pa_diagnostic" })[argv._?.[1]] || "pa_indicators",
+      // Running diagnostics and marking their messages write run records, not application files, so they skip the capture context.
+      mutationSubcommands: ["diagnostics run", "diagnostics mark"],
+      mutationContextExemptSubcommands: ["diagnostics run", "diagnostics mark"],
+      executionSubcommands: ["diagnostics run"],
+    },
+    module: "./commands/pa.js", exportName: "paCmd",
   },
   "aiux": {
     definition: {

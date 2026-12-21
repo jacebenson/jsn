@@ -1203,6 +1203,30 @@ not start the platform's Run Fix Script worker, so no progress worker or fix
 script log is written, and it ignores the record's Unloadable setting:
 customizations the script writes are captured in the intended update set.
 
+## Performance Analytics
+
+```sh
+jsn pa indicators list --type automated --scores
+jsn pa indicators show "Number of open incidents"
+jsn pa scores "Number of open incidents" --from 2026-12-01 --to 2026-12-21 --breakdown <breakdown>
+jsn pa jobs show "[PA Incident] Daily Data Collection"
+jsn pa jobs log "[PA Incident] Daily Data Collection"
+jsn pa audit --check unmapped-breakdowns
+```
+
+`jsn pa <noun> <verb>` covers indicators, indicator sources (`pa_cubes`),
+breakdowns and breakdown sources (`pa_dimensions`) with their mappings, data
+collection jobs (`sysauto_pa`) and their logs, targets and thresholds. `show`
+joins by raw sys_id: an indicator's source and conditions, its breakdowns and
+whether a mapping covers its facts table (a mapping on `task` covers
+`incident`), the jobs that collect it with their last run, and its latest
+scores. Scores come from the Scorecards API (`/api/now/pa/scorecards`), so
+formula indicators are calculated and the indicator's frequency applies, as on
+the platform's own widgets. `audit` lists automated indicators no active job
+collects, active jobs whose last run collected with errors, breakdowns with no
+mapping for an indicator's facts table, formulas that name missing indicators,
+and collected indicators with no recent score.
+
 ## Platform Analytics dashboards
 
 ```sh
