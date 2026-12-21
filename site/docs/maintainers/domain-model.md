@@ -1400,6 +1400,18 @@ are `sys_variable_value` rows keyed by the set's sys_id. Children are joined on
 raw sys_ids, and a row naming another parent is an error. A side table that
 cannot be read is unknown, never empty, and the audit draws no finding from it.
 
+The writes (`src/nowassist-write.js`) go through AI Admin Hub's scripted REST
+operation `now_assist_admin_console_api/util` (ACTIVATE_SKILL_CONFIG,
+DEACTIVATE_SKILL_CONFIG, UPDATE_SKILL_CONFIG_VAR_SET), the call its pages make.
+The script includes behind it are private to `sn_nowassist_admin`, and a
+background script is refused in that scope, so there is no other way to run
+them. Deactivating records a guided setup step in `sn_nowassist_gs_status`, as
+the platform's own Deactivate does. In Product Active is a Table API update of
+the status row. The status row is a global application file and a var set is
+one in its app's scope, so every write needs the verified scope and update set,
+and is refused when the selection is another scope. A boolean variable is
+stored as 1 or 0 and compared as a boolean.
+
 ## Skipped update review and impact analysis
 
 `src/skipped-updates.js` owns instance-wide unresolved skipped-finding discovery,

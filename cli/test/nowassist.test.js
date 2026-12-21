@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
 import { rankedDiscoveries } from '../src/commands/find.js';
 import { buildCLI } from '../src/cli.js';
+import { formatInProduct, formatSet, formatToggle } from '../src/nowassist-write.js';
 
 const id = n => n.toString(16).padStart(32, '0');
 const [S1, S2, S3, S4, S5] = [1, 2, 3, 4, 5].map(id);
@@ -13,7 +14,7 @@ const [P0, P1, P3] = [40, 41, 43].map(id);
 const CAP = 'sys_one_extend_capability';
 const skill = (sys_id, name, extra) => ({ sys_id, name, internal_name: `${name.toLowerCase().replaceAll(' ', '_')}.${sys_id}`, description: '', state: '1', active: 'false', skill_table: CAP,
   parent: '', is_template: 'false', edited_in_nask: 'false', nap_skill_applicability: '', sys_scope: 'global', sys_updated_on: '2026-12-01 00:00:00', ...extra });
-const status = (n, skill_config, active, in_product_active, in_product_roles = '') => ({ sys_id: id(60 + n), skill_config, active, in_product_active, in_mobile_active: 'false', in_product_roles, in_mobile_roles: '' });
+const status = (n, skill_config, active, in_product_active, in_product_roles = '') => ({ sys_id: id(60 + n), skill_config, active, in_product_active, in_mobile_active: 'false', in_product_roles, in_mobile_roles: '', sys_scope: 'global' });
 
 async function instance(t, { deny = {}, route, tables = {} } = {}) {
   return createYamlWorkflowMock(t, {
@@ -44,11 +45,13 @@ async function instance(t, { deny = {}, route, tables = {} } = {}) {
       sys_alias: [{ sys_id: id(80), name: 'Azure OpenAI' }],
       sys_one_extend_definition_attribute: [{ sys_id: id(90), capability: C1, name: 'record', label: 'Record', type: 'input', data_type: 'glide_record', mandatory: 'true', active: 'true', definition: '', default_value: '' },
         { sys_id: id(91), capability: C1, name: 'notes', label: 'Notes', type: 'output', data_type: 'string', mandatory: 'false', active: 'true', definition: D1, default_value: '' }],
-      sn_nowassist_skill_config_var_set: [{ sys_id: id(100), skill_config: S1, name: 'params', title: 'Prompt parameters', config_type: id(101), parent: '', order: '0', hide_step: 'false' }],
+      sn_nowassist_skill_config_var_set: [{ sys_id: id(100), skill_config: S1, name: 'params', title: 'Prompt parameters', config_type: id(101), parent: '', order: '0', hide_step: 'false', sys_scope: 'global', step_completed: 'false' }],
       sn_nowassist_skill_config_type: [{ sys_id: id(101), name: 'Prompt Parameter Configuration' }],
       sn_nowassist_skill_config_var: [{ sys_id: id(102), model: id(101), element: 'tone', label: 'Tone', internal_type: 'string', default_value: 'formal', mandatory: 'false', active: 'true', order: '1' },
-        { sys_id: id(103), model: id(101), element: 'length', label: 'Length', internal_type: 'integer', default_value: '200', mandatory: 'false', active: 'true', order: '2' }],
-      sys_variable_value: [{ sys_id: id(104), document: 'sn_nowassist_skill_config_var_set', document_key: id(100), variable: id(102), value: 'friendly' }],
+        { sys_id: id(103), model: id(101), element: 'length', label: 'Length', internal_type: 'integer', default_value: '200', mandatory: 'false', active: 'true', order: '2' },
+        { sys_id: id(105), model: id(101), element: 'brief', label: 'Brief', internal_type: 'boolean', default_value: 'false', mandatory: 'false', active: 'true', order: '3' }],
+      sys_variable_value: [{ sys_id: id(104), document: 'sn_nowassist_skill_config_var_set', document_key: id(100), variable: id(102), value: 'friendly' },
+        { sys_id: id(106), document: 'sn_nowassist_skill_config_var_set', document_key: id(100), variable: id(105), value: '1' }],
       sn_nowassist_skill_config_applicability: [{ sys_id: id(110), skill_config: S1, order: '100', filter_parameters: '{"table":"incident"}' }],
       ...tables,
     },
@@ -138,7 +141,7 @@ test('nowassist show gives a skill\'s providers with their prompt versions, inpu
   assert.equal(data.providers[0].prompts[0].prompt, 'Write notes for {{record}}');
   assert.deepEqual([data.inputs.map(a => [a.name, a.data_type, a.mandatory]), data.outputs.map(a => [a.name, a.provider])], [[['record', 'glide_record', true]], [['notes', D1]]]);
   // A stored value wins over the variable's default, and says which it is.
-  assert.deepEqual(data.settings[0].variables.map(v => [v.name, v.value, v.set]), [['tone', 'friendly', true], ['length', '200', false]]);
+  assert.deepEqual(data.settings[0].variables.map(v => [v.name, v.value, v.set]), [['tone', 'friendly', true], ['length', '200', false], ['brief', '1', true]]);
   assert.deepEqual([data.settings[0].config_type.name, data.applicability.rules.map(r => r.filter_parameters), data.applicability.roles.in_product], ['Prompt Parameter Configuration', ['{"table":"incident"}'], 'itil']);
   assert.deepEqual(data.warnings, []);
   assert.equal(mock.requestsTo('GET', 'sys_generative_ai_config')[0].query, `definitionIN${D1},${D2}^ORDERBYname^ORDERBYDESCversion`);
@@ -164,4 +167,121 @@ test('nowassist show gives a skill\'s providers with their prompt versions, inpu
   // A child row that names another parent is the instance misreporting, not data to show.
   const crossed = await instance(t, { route: req => req.pathname.endsWith('sys_one_extend_definition_attribute') ? json({ result: [{ sys_id: id(90), capability: C2, name: 'x', type: 'input' }] }) : undefined });
   assert.equal((await crossed.run(['nowassist', 'show', 'Resolution notes'])).ok, false);
+});
+
+test('nowassist activate, deactivate, in-product and set preview, then write through AI Admin Hub and read back, inside the verified scope', async t => {
+  const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+  const API = '/api/sn_nowassist_admin/now_assist_admin_console_api/util';
+  const hub = { refuse: false, keep: true, noop: false };
+  const mock = await instance(t, { route(req) {
+    if (hub.noop && req.method === 'PATCH') return json({ result: {} });
+    if (req.pathname !== API) return undefined;
+    if (hub.noop) return json({});
+    if (hub.refuse) return failure(hub.refuse, 'Skill is locked');
+    const body = req.json(), rows = mock.table('sn_nowassist_skill_config_status');
+    const row = rows.find(r => r.skill_config === body.skillConfigId);
+    // What NAASkilConfigActivateToggler does to the status row.
+    if (body.operation === 'DEACTIVATE_SKILL_CONFIG') Object.assign(row, { active: 'false', in_product_active: 'false', in_mobile_active: 'false' });
+    if (body.operation === 'ACTIVATE_SKILL_CONFIG') Object.assign(row, { active: 'true' }, body.hasVarSet ? {} : { in_product_active: 'true' });
+    if (body.operation === 'UPDATE_SKILL_CONFIG_VAR_SET' && hub.keep) {
+      for (const [name, value] of Object.entries(body.skillConfigVarSetData.props)) {
+        const variable = mock.table('sn_nowassist_skill_config_var').find(v => v.element === name).sys_id;
+        const stored = mock.table('sys_variable_value').find(v => v.document_key === body.skillConfigVarSetId && v.variable === variable);
+        const kept = value === 'true' ? '1' : value === 'false' ? '0' : value;
+        if (stored) stored.value = kept; else mock.add('sys_variable_value', { sys_id: id(107), document: 'sn_nowassist_skill_config_var_set', document_key: body.skillConfigVarSetId, variable, value: kept });
+      }
+    }
+    return json({});
+  } });
+  const said = run => `${run.envelope?.error}\n${run.envelope?.hint ?? ''}`;
+  const calls = () => mock.requestsTo('POST', API).map(req => req.json());
+  const statusWrites = () => mock.requests.filter(req => req.method === 'PATCH');
+
+  // A preview reads only and names the verified scope and update set in its rerun.
+  const preview = await mock.run(['nowassist', 'deactivate', 'Resolution notes', ...INTENT]);
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.deepEqual([preview.data.dry_run, preview.data.writes_performed, preview.data.before], [true, false, { status: true, on: true, in_product: true, in_mobile: false }]);
+  assert.equal(preview.data.rerun, `jsn nowassist deactivate ${S1} --expect-scope global --expect-update-set 'Fixture Set' --yes --profile fixture`);
+  assert.match(formatToggle(preview.data), /^Preview: would deactivate Resolution notes .*Nothing was changed\.\nDeactivating also clears In Product Active and In Mobile Active\./);
+  assert.deepEqual(calls(), []);
+
+  const off = await mock.run(['nowassist', 'deactivate', 'Resolution notes', '--yes', ...INTENT]);
+  assert.equal(off.exit, 0, off.stdout + off.stderr);
+  assert.deepEqual([off.data.ok, off.data.after], [true, { status: true, on: false, in_product: false, in_mobile: false }]);
+  // A skill with var sets is activated as AI Admin Hub does it, so In Product stays off until its guided setup.
+  const on = await mock.run(['nowassist', 'activate', S1, '--yes', ...INTENT]);
+  assert.deepEqual([on.exit, on.data.ok, on.data.after.on, on.data.after.in_product], [0, true, true, false]);
+  assert.deepEqual(calls(), [{ operation: 'DEACTIVATE_SKILL_CONFIG', skillConfigId: S1 }, { operation: 'ACTIVATE_SKILL_CONFIG', skillConfigId: S1, hasVarSet: true }]);
+  const plain = await mock.run(['nowassist', 'deactivate', 'Incident summary', '--yes', ...INTENT]);
+  const again = await mock.run(['nowassist', 'activate', 'Incident summary', '--yes', ...INTENT]);
+  assert.deepEqual([plain.data.ok, again.data.ok, again.data.after.in_product, calls().at(-1).hasVarSet], [true, true, true, false]);
+
+  // Already so, not published, refused by AI Admin Hub, no intent, or a status row in another scope: nothing is sent, or the failure says so.
+  const same = await mock.run(['nowassist', 'activate', 'Incident summary', '--yes', ...INTENT]);
+  assert.deepEqual([same.exit, same.data.unchanged, same.data.writes_performed], [0, true, false]);
+  const draft = await mock.run(['nowassist', 'activate', 'My custom', '--yes', ...INTENT]);
+  assert.equal(draft.exit, 2, draft.stdout);
+  assert.match(said(draft), /is draft; AI Admin Hub activates only published skills\. Nothing was changed\./);
+  const bare = await mock.run(['nowassist', 'deactivate', 'Resolution notes', '--yes']);
+  assert.equal(bare.exit, 2);
+  assert.match(said(bare), /Noninteractive customization writes require intended scope and update set/);
+  mock.table('sn_nowassist_skill_config_status').find(r => r.skill_config === S5).sys_scope = id(9);
+  mock.add('sys_scope', { sys_id: id(9), scope: 'x_other', name: 'Other' });
+  const crossed = await mock.run(['nowassist', 'deactivate', 'Hidden tool', ...INTENT]);
+  assert.deepEqual([crossed.exit, /The status row of Hidden tool .* belongs to scope x_other, not the selected global\. Nothing was changed\./.test(said(crossed))], [2, true]);
+  const crossedRow = await mock.run(['nowassist', 'in-product', 'Hidden tool', 'on', '--yes', ...INTENT]);
+  assert.equal(crossedRow.exit, 2);
+  assert.equal(calls().length, 4);
+  hub.refuse = 422;
+  const refused = await mock.run(['nowassist', 'deactivate', 'Resolution notes', '--yes', ...INTENT]);
+  assert.deepEqual([refused.exit, refused.data.ok, refused.data.after.on], [1, false, true]);
+  assert.match(formatToggle(refused.data), /^deactivate did not take on Resolution notes .*\nAI Admin Hub refused: .*Skill is locked/);
+  hub.refuse = 401;
+  assert.match((await mock.run(['nowassist', 'deactivate', 'Resolution notes', '--yes', ...INTENT])).data.error, /^HTTP 401\. AI Admin Hub answers 401 when the profile's user may not edit this skill/);
+  hub.refuse = false;
+
+  // in-product is one Table API update of the status row, read back.
+  const product = await mock.run(['nowassist', 'in-product', 'Resolution notes', 'on', ...INTENT]);
+  assert.match(formatInProduct(product.data), /^Preview: would set In Product Active on for Resolution notes .* on its status row \[0{30}3d\]\. Nothing was changed\.\nRerun with --yes/);
+  const shown = await mock.run(['nowassist', 'in-product', 'Resolution notes', 'on', '--yes', ...INTENT]);
+  assert.deepEqual([shown.exit, shown.data.ok, statusWrites().map(req => [req.pathname.split('/').pop(), req.json()])], [0, true, [[id(61), { in_product_active: 'true' }]]]);
+  const mobile = await mock.run(['nowassist', 'in-product', S1, 'on', '--mobile', '--yes', ...INTENT]);
+  const already = await mock.run(['nowassist', 'in-product', S1, 'on', '--mobile', '--yes', ...INTENT]);
+  assert.deepEqual([mobile.data.ok, already.data.unchanged, statusWrites().map(req => req.json())], [true, true, [{ in_product_active: 'true' }, { in_mobile_active: 'true' }]]);
+  // An answer of success that changed nothing is still a failure.
+  hub.noop = true;
+  const idle = await mock.run(['nowassist', 'deactivate', 'Resolution notes', '--yes', ...INTENT]);
+  const unstored = await mock.run(['nowassist', 'in-product', 'Incident summary', 'off', '--yes', ...INTENT]);
+  assert.deepEqual([idle.exit, idle.data.ok, unstored.exit, unstored.data.ok], [1, false, 1, false]);
+  assert.match(formatInProduct(unstored.data), /In Product Active for Incident summary .* read back as on, not off\./);
+  hub.noop = false;
+  const none = await mock.run(['nowassist', 'in-product', 'Dangling', 'on', ...INTENT]);
+  assert.deepEqual([none.exit, /Dangling .* has no sn_nowassist_skill_config_status row/.test(said(none))], [2, true]);
+
+  // set names the variables AI Admin Hub saves, compares a boolean as one, and reads every value back.
+  const plan = await mock.run(['nowassist', 'set', 'Resolution notes', 'tone=calm', 'length=300', 'brief=true', ...INTENT]);
+  assert.equal(plan.exit, 0, plan.stdout + plan.stderr);
+  assert.deepEqual(plan.data.changes.map(c => [c.name, c.before, c.value]), [['tone', 'friendly', 'calm'], ['length', null, '300'], ['brief', '1', 'true']]);
+  assert.equal(plan.data.rerun, `jsn nowassist set ${S1} tone=calm length=300 brief=true --var-set ${id(100)} --expect-scope global --expect-update-set 'Fixture Set' --yes --profile fixture`);
+  const set = await mock.run(['nowassist', 'set', 'Resolution notes', 'tone=calm', 'length=300', 'brief=TRUE', '--yes', ...INTENT]);
+  assert.deepEqual([set.exit, set.data.ok], [0, true]);
+  assert.deepEqual(calls().at(-1), { operation: 'UPDATE_SKILL_CONFIG_VAR_SET', skillConfigId: S1, skillConfigVarSetId: id(100), skillConfigVarSetData: { props: { tone: 'calm', length: '300', brief: 'true' }, step_completed: false } });
+  assert.match(formatSet(set.data), /tone: "friendly" -> "calm" \(read back\)\n {2}length: null -> "300" \(read back\)\n {2}brief: "1" -> "true" \(read back\)$/);
+  const kept = await mock.run(['nowassist', 'set', 'Resolution notes', 'brief=1', '--yes', ...INTENT]);
+  assert.deepEqual([kept.data.unchanged, calls().length], [true, 8]);
+  hub.keep = false;
+  const lost = await mock.run(['nowassist', 'set', 'Resolution notes', 'tone=warm', '--yes', ...INTENT]);
+  assert.deepEqual([lost.exit, lost.data.ok, lost.data.changes[0].after], [1, false, 'calm']);
+  for (const [args, message] of [[['brief=maybe'], /brief is a boolean: give true or false/], [['mood=happy'], /has no variable mood\.[^]*Its variables: tone, length, brief/],
+    [['tone=calm', '--var-set', 'nope'], /No var set of Resolution notes .* matches "nope"/], [['tone'], /"tone" is not name=value/]]) {
+    const out = await mock.run(['nowassist', 'set', 'Resolution notes', ...args, '--yes', ...INTENT]);
+    assert.equal(out.exit, 2, args.join(' '));
+    assert.match(said(out), message);
+  }
+  const noSets = await mock.run(['nowassist', 'set', 'Incident summary', 'tone=calm', ...INTENT]);
+  assert.match(said(noSets), /Incident summary .* has no var sets/);
+  mock.table('sn_nowassist_skill_config_var_set')[0].sys_scope = id(9);
+  const foreign = await mock.run(['nowassist', 'set', 'Resolution notes', 'tone=calm', '--yes', ...INTENT]);
+  assert.match(said(foreign), /Prompt parameters .* belongs to scope x_other, not the selected global/);
+  assert.equal(calls().length, 9);
 });

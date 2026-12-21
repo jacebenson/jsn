@@ -537,9 +537,9 @@ const deferredFamilies = {
     definition: {
       command: "nowassist [subcommand]",
       aliases: ["na"],
-      describe: "Now Assist skills: where each is on, what it runs, its prompts and providers, and an audit (read-only)",
+      describe: "Now Assist skills: where each is on, what it runs, its prompts and providers, an audit, and turning them on, off, in product and their settings",
     },
-    capabilities: { queryTable: "sn_nowassist_skill_config", mutationSubcommands: [] },
+    capabilities: { queryTable: "sn_nowassist_skill_config", mutationSubcommands: ["activate", "deactivate", "in-product", "set"], operations: { activate: "update", deactivate: "update", "in-product": "update", set: "update" } },
     module: "./commands/nowassist.js", exportName: "nowassistCmd",
   },
   "aisearch": {

@@ -20,8 +20,8 @@ const SKILLS = 'sn_nowassist_skill_config';
 const CAPABILITY = 'sys_one_extend_capability';
 const MAX = 1000;
 const CHUNK = 100;
-const raw = value => String(value && typeof value === 'object' ? value.value ?? '' : value ?? '');
-const isOn = value => ['true', '1'].includes(raw(value));
+export const raw = value => String(value && typeof value === 'object' ? value.value ?? '' : value ?? '');
+export const isOn = value => ['true', '1'].includes(raw(value));
 const int = value => /^-?\d+$/.test(raw(value)) ? Number(raw(value)) : null;
 export const SKILL_STATES = { 0: 'draft', 1: 'published', 2: 'archive', 3: 'deprecated', 4: 'draft_archive' };
 const STATE_VALUE = Object.fromEntries(Object.entries(SKILL_STATES).map(([value, name]) => [name, value]));
@@ -33,7 +33,7 @@ function bounds(limit, offset) {
   if (!Number.isSafeInteger(offset) || offset < 0) throw errUsage('--offset must be a nonnegative integer.');
 }
 
-async function read(sdk, table, query, fields, limit, offset = 0) {
+export async function read(sdk, table, query, fields, limit, offset = 0) {
   const params = new URLSearchParams({ sysparm_query: query, sysparm_fields: fields, sysparm_limit: String(limit), sysparm_offset: String(offset), sysparm_display_value: 'false', sysparm_exclude_reference_link: 'true' });
   const rows = await sdk.listStrict(table, params);
   if (rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) throw new AppError(CodeAPI, `${table} returned malformed rows.`);
@@ -138,7 +138,7 @@ export function formatList(data) {
 
 // ---- show
 
-async function findSkill(sdk, identifier) {
+export async function findSkill(sdk, identifier) {
   const value = String(identifier ?? '').trim();
   if (!value) throw errUsage('Name a skill by sys_id, name or internal name. jsn nowassist list shows them.');
   try { assertSafeExactMatch(value); }
