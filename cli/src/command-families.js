@@ -493,17 +493,17 @@ const deferredFamilies = {
   "oidc": {
     definition: {
       command: "oidc [subcommand]",
-      describe: "OIDC provider configurations: metadata, issuer, user claim, caching and the registries using each (read-only)",
+      describe: "OIDC provider configurations: metadata, issuer, user claim, caching and the registries using each; check, create and update",
     },
-    capabilities: { queryTable: "oidc_provider_configuration", mutationSubcommands: [] },
+    capabilities: { queryTable: "oidc_provider_configuration", mutationSubcommands: ["create", "update"], mutationReadOnlyFlags: { create: ["dry-run"], update: ["dry-run"] } },
     module: "./commands/oidc.js", exportName: "oidcCmd",
   },
   "jwt": {
     definition: {
       command: "jwt [subcommand]",
-      describe: "JWT providers and signing keys: algorithm, keystore certificate, claims and who uses each (read-only)",
+      describe: "JWT providers, signing keys and claims: read them, create and update providers and claims, update keys, and decode a token locally",
     },
-    capabilities: { queryTable: "jwt_provider", mutationSubcommands: [] },
+    capabilities: { queryTable: "jwt_provider", mutationSubcommands: ["create", "update", "key-update", "claim-add", "claim-update"], mutationReadOnlyFlags: { create: ["dry-run"], update: ["dry-run"], "key-update": ["dry-run"], "claim-add": ["dry-run"], "claim-update": ["dry-run"] } },
     module: "./commands/jwt.js", exportName: "jwtCmd",
   },
   "actions": {
@@ -1081,11 +1081,12 @@ const deferredFamilies = {
     definition: {
       command: "dashboards [subcommand]",
       aliases: ["dashboard"],
-      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create one, add widgets",
+      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create, update, clone, delete, share, add widgets",
     },
     capabilities: {
       queryTable: "par_dashboard",
-      mutationSubcommands: ["create", "add-widget"],
+      mutationSubcommands: ["create", "add-widget", "add-filter", "update", "clone", "duplicate", "delete", "share", "unshare", "tabs add", "tabs update", "tabs rename", "tabs remove", "widgets move", "widgets update", "widgets resize", "widgets remove"],
+      operations: { "add-widget": "create", "add-filter": "create", duplicate: "create", share: "update", unshare: "delete", "tabs rename": "update", "widgets move": "update", "widgets resize": "update" },
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },
