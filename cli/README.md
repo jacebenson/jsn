@@ -1180,10 +1180,31 @@ Each one also takes `--expect-scope <scope> --expect-update-set <set>`, left out
 the change field by field and writes nothing until `--yes`; with `--yes` it writes
 only the fields that differ and reads them back. These are application files, so each needs a
 writable profile and the capture context, the preview included, and the record changed must be in
-the scope named. A base system widget is refused: clone it with the platform's Clone Widget action first. Widget options are checked
+the scope named. A base system widget is refused: clone it first with `jsn spwidgets clone`. Widget options are checked
 against the widget's option schema and field list, and a column against the page, before anything
 is written. Instance and column ids come from `jsn sppages tree <page>`, menu item ids from
 `jsn portals menu <menu>`.
+
+## Develop a Service Portal widget
+
+```sh
+jsn spwidgets clone widget-simple-list --id acme-list --name "Acme list" --yes
+jsn spwidgets pull acme-list --dir widgets/acme-list      # one file a part; --force to overwrite
+jsn spwidgets update acme-list --dir widgets/acme-list    # preview, then --yes
+jsn spwidgets schema-set acme-list --option '{"name":"max","type":"integer","label":"Maximum"}' --remove old
+jsn spwidgets run acme-list --option max=3 --input '{"action":"refresh"}'
+jsn spwidgets options-audit --widget acme-list
+```
+
+The writes take `--expect-scope` and `--expect-update-set` as above. `clone` follows the platform's
+Clone Widget action: the clone lands in the capture scope with the same dependencies and Angular
+providers, and a clone of a base widget is recorded against it so upgrades can be compared; Angular
+ng-templates are not copied, as the platform does not copy them. `run` executes the server script on
+the instance as a background script, with `data`, `options` (schema defaults filled in), `input` and
+`$sp` set, and prints `data`; a script that writes records writes them, so it needs a profile that
+may run scripts, as `jsn eval` does. `options-audit` reads up to 2000 instances and reports option
+names the widget does not declare, integer, boolean, choice and reference values that do not fit,
+required options not set, and options that are not valid JSON.
 
 ## Deploy a built AIUX frontend
 

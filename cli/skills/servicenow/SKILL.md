@@ -27,7 +27,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Change or delete many records in one previewed command, not a shell loop: `jsn records update-many --table <table> --data '[{"sys_id":"<id>","<field>":"<value>"}]'` gives each record its own fields (or `--data-file <file>`); `jsn records delete-many --table <table> --query "sys_idIN<id>,<id>"` deletes a set.
 - Publish, retire, check out, republish or recall a knowledge article with `jsn knowledge <verb> <article>`, never by setting `workflow_state` with `records update`: that skips the knowledge base's flows, approvals and versioning.
 - Check effective rules with `jsn preferences show --profile <p> --json` (denials cannot be forced past; never auto-create or auto-run tests).
-- Change Service Portal layout with `jsn sppages add-widget|move-widget|remove-widget|set-options` and widgets with `jsn spwidgets update`, not `records create` or `update` on `sp_instance` or `sp_widget`: they check options against the widget, the column against the page, and refuse base widgets.
+- Change Service Portal layout with `jsn sppages add-widget|move-widget|remove-widget|set-options` and widgets with `jsn spwidgets update`, not `records create` or `update` on `sp_instance` or `sp_widget`: they check options against the widget, the column against the page, and refuse base widgets. Clone a base widget with `jsn spwidgets clone`, and edit one with `spwidgets pull` then `spwidgets update --dir`.
 
 ## Development
 

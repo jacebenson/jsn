@@ -65,7 +65,7 @@ it('advertises the jsn-session caveat in set help', () => {
   assert.ok(result.stdout.replace(/\s+/g, ' ').includes(SESSION_NOTE), result.stdout);
 });
 
-it('returns ok without writing when the named set is already current', async () => {
+it('returns ok without writing when the named set is already current, and names no previous set', async () => {
   const f = fixture({ current: TARGET });
   await f.command.handler({ name: 'Feature' }, f.app);
   assert.deepEqual(writes(f.calls), []);
@@ -74,12 +74,7 @@ it('returns ok without writing when the named set is already current', async () 
   assert.match(f.output().summary, /already current/);
   assert.ok(f.output().data.note.startsWith(SESSION_NOTE));
   assert.ok(f.output().summary.includes(SESSION_NOTE));
-});
-
-it('names no previous set when the set was already current', async () => {
   // After create selected the set, a set naming it must not replace the set create reported with the set itself.
-  const f = fixture({ current: TARGET });
-  await f.command.handler({ name: 'Feature' }, f.app);
   assert.equal(Object.hasOwn(f.output().data, 'previous_update_set'), false);
   assert.equal(Object.hasOwn(f.output().data, 'switch_back'), false);
   assert.doesNotMatch(f.output().summary, /was "/);

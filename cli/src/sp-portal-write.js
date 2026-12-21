@@ -87,6 +87,19 @@ export const WIDGET_PARTS = [['template', 'template', 'template', 'HTML template
   ['client-script', 'clientScript', 'client_script', 'client controller'], ['server-script', 'serverScript', 'script', 'server script'],
   ['link', 'link', 'link', 'link function'], ['option-schema', 'optionSchema', 'option_schema', 'option schema, a JSON array']];
 
+// One file a part: the layout `spwidgets pull` writes and `spwidgets update --dir` reads.
+export const WIDGET_FILES = [['template', 'template.html'], ['css', 'css.scss'], ['client_script', 'client_script.js'],
+  ['script', 'server_script.js'], ['link', 'link.js'], ['option_schema', 'option_schema.json']];
+
+// The part files a folder holds, by widget field; at least one must be there.
+export function dirParts(dir) {
+  const resolved = path.resolve(String(dir));
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw errUsage(`--dir ${dir} is not a folder. ${NOTHING}`);
+  const parts = Object.fromEntries(WIDGET_FILES.map(([field, name]) => [field, path.join(resolved, name)]).filter(([, file]) => fs.existsSync(file)));
+  if (!Object.keys(parts).length) throw errUsageHint(`--dir ${dir} holds none of the widget's part files. ${NOTHING}`, `Expected any of: ${WIDGET_FILES.map(([, name]) => name).join(', ')} (as jsn spwidgets pull writes them)`);
+  return parts;
+}
+
 export function readPart(flag, file) {
   const resolved = path.resolve(String(file));
   try { return fs.readFileSync(resolved, 'utf-8'); } catch (error) { throw errUsageHint(`--${flag} file could not be read: ${file} (${error.code || error.message}). ${NOTHING}`, `Checked: ${resolved}`); }
@@ -102,7 +115,7 @@ export function checkSchema(text, flag = '--option-schema') {
 
 // A base widget is read-only in the platform's editor; changing it stops it taking upgrades, so jsn asks for a clone.
 export function refuseBase(widget) {
-  if (raw(widget.servicenow) === 'true') throw errUsageHint(`Widget ${raw(widget.id) || raw(widget.name)} is a base system widget, which the platform keeps read-only so it takes upgrades. ${NOTHING}`, 'Clone it with the Clone Widget action in the Widget Editor, then change the clone.');
+  if (raw(widget.servicenow) === 'true') throw errUsageHint(`Widget ${raw(widget.id) || raw(widget.name)} is a base system widget, which the platform keeps read-only so it takes upgrades. ${NOTHING}`, `Clone it and change the clone: jsn spwidgets clone ${raw(widget.id) || raw(widget.sys_id)} --id <new-id>`);
 }
 
 export async function planWidgetUpdate(sdk, argv, context) {
@@ -115,10 +128,13 @@ export async function planWidgetUpdate(sdk, argv, context) {
     if (!name || name.length > 40) throw errUsage(`--name must be 1 to 40 characters. ${NOTHING}`);
     body.name = name;
   }
+  const fromDir = argv.dir === undefined ? {} : dirParts(argv.dir);
   for (const [flag, key, field] of WIDGET_PARTS) {
-    if (argv[key] === undefined) continue;
-    const text = readPart(flag, argv[key]);
-    if (field === 'option_schema') checkSchema(text);
+    if (argv[key] !== undefined && fromDir[field]) throw errUsage(`--${flag} and --dir both give the ${field} part; give one. ${NOTHING}`);
+    const file = argv[key] ?? fromDir[field];
+    if (file === undefined) continue;
+    const text = readPart(flag, file);
+    if (field === 'option_schema' && text.trim()) checkSchema(text);
     body[field] = text;
   }
   const providers = [];
@@ -126,7 +142,7 @@ export async function planWidgetUpdate(sdk, argv, context) {
     const p = await findOne(sdk, 'sp_angular_provider', String(value), { by: ['name'], fields: [], what: 'Angular provider', hint: 'List them: jsn records list --table sp_angular_provider --columns name,type' });
     if (!providers.some(q => q.sys_id === raw(p.sys_id))) providers.push({ sys_id: raw(p.sys_id), name: raw(p.name) });
   }
-  if (!Object.keys(body).length && !providers.length) throw errUsage(`Give at least one part to change: ${WIDGET_PARTS.map(([flag]) => `--${flag}`).join(', ')}, --name or --provider. ${NOTHING}`);
+  if (!Object.keys(body).length && !providers.length) throw errUsage(`Give at least one part to change: --dir, ${WIDGET_PARTS.map(([flag]) => `--${flag}`).join(', ')}, --name or --provider. ${NOTHING}`);
   const id = raw(widget.sys_id);
   const linked = new Set((await readChildren(sdk, 'm2m_sp_ng_pro_sp_widget', 'sp_widget', id, ['sp_angular_provider'], 500)).map(l => raw(l.sp_angular_provider)));
   const adding = providers.filter(p => !linked.has(p.sys_id));
