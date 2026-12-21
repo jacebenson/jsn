@@ -68,6 +68,7 @@ function queryMatches(row, query, context) {
     if (operatorAt > 0) {
       const field = token.slice(0, operatorAt);
       const predicate = token.slice(operatorAt);
+      if (predicate === 'ISEMPTY') return [undefined, null, ''].includes(raw(row[field]));
       if (predicate === 'ISNOTEMPTY') {
         const value = raw(row[field]);
         return value !== undefined && value !== null && String(value) !== '';
@@ -82,7 +83,7 @@ function queryMatches(row, query, context) {
       const without = predicate.match(/^NOT LIKE(.*)$/);
       if (without) return !String(raw(row[field]) ?? '').toLowerCase().includes(without[1].toLowerCase());
     }
-    throw new Error(`Unsupported encoded-query predicate in offline YAML mock: "${token}". Supported predicates are =, !=, IN, STARTSWITH, NOT LIKE and ISNOTEMPTY; add support or supply an explicit scenario route instead.`);
+    throw new Error(`Unsupported encoded-query predicate in offline YAML mock: "${token}". Supported predicates are =, !=, IN, STARTSWITH, NOT LIKE, ISEMPTY and ISNOTEMPTY; add support or supply an explicit scenario route instead.`);
   }));
 }
 

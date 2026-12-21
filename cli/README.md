@@ -215,6 +215,33 @@ restrictions are enforced, a test account also needs an allowed role such as
 `snc_basic_auth_api_access` (`jsn users basic-auth` shows the allowed roles;
 `jsn userroles add --role snc_basic_auth_api_access --user <user> --yes` assigns
 it).
+## User preferences on the instance
+
+```sh
+jsn userprefs list abel.tuter --name list_        # the user's own rows, each with its default
+jsn userprefs show rowcount                       # the default and every user who overrides it
+jsn userprefs get rowcount --user abel.tuter      # the value that applies: their row, else the default
+jsn userprefs set rowcount 50 --user abel.tuter   # preview; add --yes to write
+jsn userprefs set-default rowcount 50 --yes       # captured in the current update set
+jsn userprefs unset rowcount --user abel.tuter --yes
+jsn userprefs copy --from abel.tuter --to beth.anglin --yes
+jsn userprefs reset abel.tuter --expect-count 4 --yes
+```
+
+These read and write `sys_user_preference`; `jsn preferences` is jsn's own
+settings and never touches the instance. A user's row holds their value; the
+row with an empty user is the default every other user gets, and changing it
+changes the value for all of them, so its preview counts the users who keep
+their own. A default is captured in the current update set and needs an
+intended scope and update set; a user's row is not captured. Every write
+previews without `--yes`, refuses an unknown user or a value that does not fit
+the preference's type before writing, reads the rows back and exits nonzero
+unless they match. `reset --yes` needs the `--expect-count` its preview
+printed. The update set and application scope selections (`sys_update_set`,
+`updateSetForScope*`, `apps.current_app`) and the keys the platform marks
+do-not-modify are never written: `set` and `unset` refuse them, `copy` and
+`reset` skip them. A user who is signed in keeps the values their session
+loaded until they sign in again.
 ## Blocked cross-scope calls
 
 ```sh

@@ -368,6 +368,21 @@ const deferredFamilies = {
     },
     module: "./commands/userroles.js", exportName: "userRolesCmd",
   },
+  "userprefs": {
+    definition: {
+      command: "userprefs [subcommand]",
+      aliases: ["userpref"],
+      describe: "Read and change ServiceNow user preferences (sys_user_preference) for a user or as the default; jsn's own settings are jsn preferences",
+    },
+    // A user's row is operational data; a default (empty user) is captured in update sets, so only set-default needs capture context.
+    capabilities: {
+      queryTable: "sys_user_preference",
+      mutationSubcommands: ["set", "set-default", "unset", "copy", "reset"],
+      mutationContextExemptSubcommands: ["set", "unset", "copy", "reset"],
+      operations: { "set-default": "update", unset: "delete", reset: "delete" },
+    },
+    module: "./commands/userprefs.js", exportName: "userPrefsCmd",
+  },
   "tickets": {
     definition: {
       command: "tickets [subcommand]",

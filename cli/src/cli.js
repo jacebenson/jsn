@@ -518,6 +518,7 @@ export function buildCLI() {
     .command(deferredFamily('grouproles', wrap))
     .command(deferredFamily('userroles', wrap))
     .command(deferredFamily('users', wrap))
+    .command(deferredFamily('userprefs', wrap))
     // USER EXPERIENCE — Shared
     .command(deferredFamily('forms', wrap))
     .command(deferredFamily('lists', wrap))
