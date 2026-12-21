@@ -1360,6 +1360,24 @@ An unreadable count is an error, not zero. `update` previews by default, writes
 only the fields that differ and reads them back. Creating, deleting and
 switching rules on are outside this command.
 
+## AI agents and MCP servers
+
+`src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP
+configuration and never run an agent. Agent, tool, workflow and trigger columns
+are the ones the ServiceNow SDK's `AiAgent` and `AiAgenticWorkflow` writers set:
+`sn_aia_agent_tool_m2m` (agent, tool), `sn_aia_team_member` (agent, usecase),
+`sn_aia_trigger_configuration.usecase`, and `sn_aia_trigger_agent_usecase_m2m`
+(`related_resource_table`, `related_resource_record`). The docs name the
+execution tables and the MCP Server Console and MCP Client tables but not their
+columns, so those are found in `sys_dictionary`: by the table a reference points
+at, and by the labels the docs give. A missing `sn_aia_*` table means AI Agent
+Studio (`com.snc.sn_aia`) is not installed, and the command says so. An auth
+scope's `mcp_server` must be an `auth_server_connection.resource` (the platform's
+`validateMCPServerForMcpAuthScopes` rule refuses anything else), so scopes are
+matched to connections on that value. `mcp_known_client_pattern` reads take
+`security_admin` with admin overrides off; rows the count shows but the read
+hides are reported as hidden, never as none.
+
 ## AI Search configuration
 
 `src/aisearch.js` reads AI Search's configuration tables and never indexes,
@@ -1396,6 +1414,44 @@ has a deny-unless ACL for admin and maint, and the entitlement tables ask for
 another parent are an error, not data. Model configs with logging off or a
 sampling percentage under 100 are named as a gap in the log; they are not
 changed here.
+## Now Assist skills
+
+`src/nowassist.js` reads Now Assist's skill tables and never runs a skill or
+calls an LLM. A skill is a `sn_nowassist_skill_config` row whose `state` is
+the choice 0 Draft, 1 Published, 2 Archive, 3 Deprecated, 4 Draft archive.
+Whether it is on is its one `sn_nowassist_skill_config_status` row's `active`,
+or the skill's own `active` when it has no status row, as AI Admin Hub's
+`NAASkilConfigActivateToggler` reads and writes it. The status row also holds
+`in_product_active`, `in_mobile_active` and their roles; ServiceNow's docs say a
+skill that is on but not In Product Active does not appear. A
+`sn_ns_skill_config_ui` row overrides how AI Admin Hub shows a skill by a
+script, often to hide it, so the audit leaves those skills out unless `--all`. Families nest workflow > product >
+feature through `parent`. `skill_table` and `skill_id` name what runs, normally
+a `sys_one_extend_capability`; its providers are
+`sys_one_extend_capability_definition` rows, made active and default by
+`sys_one_extend_definition_config`, and its prompts are
+`sys_generative_ai_config` rows on a definition, with `version`, `parent` for
+the previous version and `state` (draft, finalized, published, archived).
+Inputs and outputs are `sys_one_extend_definition_attribute` rows. Settings
+are var sets whose variables come from the set's config type and whose values
+are `sys_variable_value` rows keyed by the set's sys_id. Children are joined on
+raw sys_ids, and a row naming another parent is an error. A side table that
+cannot be read is unknown, never empty, and the audit draws no finding from it.
+
+The writes (`src/nowassist-write.js`) go through AI Admin Hub's scripted REST
+operation `now_assist_admin_console_api/util` (ACTIVATE_SKILL_CONFIG,
+DEACTIVATE_SKILL_CONFIG, UPDATE_SKILL_CONFIG_VAR_SET), the call its pages make.
+The script includes behind it are private to `sn_nowassist_admin`, and a
+background script is refused in that scope, so there is no other way to run
+them. Deactivating records a guided setup step in `sn_nowassist_gs_status`, as
+the platform's own Deactivate does; that row is data and no update set captures
+it. A skill with no status row gets one in global, so its write needs a global
+selection. `set` reads every stored value of the var set before and after, and
+a variable it did not name that changed fails the write. In Product Active is a Table API update of
+the status row. The status row is a global application file and a var set is
+one in its app's scope, so every write needs the verified scope and update set,
+and is refused when the selection is another scope. A boolean variable is
+stored as 1 or 0 and compared as a boolean.
 
 ## Skipped update review and impact analysis
 
