@@ -133,6 +133,7 @@ const UX_COMMANDS = [
   { divider: '── Service Portal ──' },
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
+  { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
 
   { divider: '── Next Experience (Workspaces) ──' },
@@ -179,7 +180,10 @@ const CONFIG_COMMANDS = [
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
   { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
+  { name: 'aiagents', alias: 'aia', desc: 'AI agents: tools, workflows, triggers, runs, audit (read-only)' },
+  { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers, tools, auth scopes and known clients (read-only)' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
 ];
 
 const DEVELOPER_COMMANDS = [

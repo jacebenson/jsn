@@ -535,6 +535,7 @@ export function buildCLI() {
     // USER EXPERIENCE — Service Portal
     .command(deferredFamily('sppages', wrap))
     .command(deferredFamily('spwidgets', wrap))
+    .command(deferredFamily('taxonomy', wrap))
     // USER EXPERIENCE — Next Experience
     .command(deferredFamily('uxscripts', wrap))
     .command(deferredFamily('uxlists', wrap))
@@ -565,7 +566,10 @@ export function buildCLI() {
     .command(deferredFamily('transactions', wrap))
 
     .command(deferredFamily('platform', wrap))
+    .command(deferredFamily('aiagents', wrap))
+    .command(deferredFamily('mcpservers', wrap))
     .command(deferredFamily('aisearch', wrap))
+    .command(deferredFamily('nowassist', wrap))
     .command(deferredFamily('snippets', wrap))
     .command(deferredFamily('tickets', wrap))
     .command(deferredFamily('codesearch', wrap))

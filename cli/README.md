@@ -684,6 +684,9 @@ through the Knowledge API's access checks.
 
 ```sh
 jsn knowledge create --kb IT --category "IT / Email" --title "Reset your mail password" --text-file reset.html --yes
+jsn knowledge templates --kb IT
+jsn knowledge create --kb IT --template "How To" --title "Reset your mail password" -f kb_introduction=@intro.html -f kb_instructions=@steps.html --yes
+jsn knowledge update KB0010001 -f kb_instructions=@steps.html --yes
 jsn knowledge publish KB0010001 --yes
 jsn knowledge checkout KB0010001 --yes
 jsn knowledge retire KB0010001 --replacement KB0010002 --yes
@@ -701,6 +704,30 @@ published article in review, or a retired one pending retirement, and the output
 says so. Without `--yes` only the check runs, and the preview names the flow the
 base will run. The script runs as the profile's user. A number acts on the
 article's latest version.
+
+Article templates come with Knowledge Management Advanced. `templates` lists
+each one's table (a child of `kb_knowledge`), the fields it adds and the bases
+that offer it: a base that lists templates offers only those, and one that lists
+none offers every active template, as the form's picker does. `create --template`
+inserts into the template's table and `-f <column>=value` sets its fields;
+`update` changes a draft's title, category, Text or template fields with one
+PATCH on its own table. Both refuse an inactive template, one the base does not
+offer, a column the template lacks, a value of the wrong type and an empty
+mandatory field, and both read the article back.
+
+```sh
+jsn knowledge template-create troubleshooting --description "Symptom, cause, fix" --inactive --expect-scope global --expect-update-set "KB templates" --yes
+jsn knowledge template-field troubleshooting Symptom --type html --mandatory --order 100 --expect-scope global --expect-update-set "KB templates" --yes
+jsn knowledge template-update troubleshooting --active --expect-scope global --expect-update-set "KB templates" --yes
+```
+
+`template-create`, `template-field` and `template-update` write the rows the
+Article Template form saves (`kb_article_template` and
+`kb_article_template_definition`), and the platform's business rules make the
+template's table (`u_kb_template_<name>`, extending `kb_knowledge`) and each
+field's column (`u_kb_<label>`). These are application files, so the writes need
+an intended scope and update set. A template or field cannot be deleted
+afterwards; `--no-active` retires it, and a field's type is fixed once it exists.
 
 ## Data policies
 
@@ -964,6 +991,29 @@ also stop the cleaner, and jsn does not check for them. With Cascade delete on,
 a record that refers to a deleted one is deleted too only where that reference
 field's own delete rule says so; `show` lists those fields.
 
+## AI agents and MCP servers
+
+```sh
+jsn aiagents list
+jsn aiagents show "Triage agent"
+jsn aiagents runs --agent "Triage agent" --failed
+jsn aiagents audit
+jsn mcpservers list
+```
+
+`aiagents` reads AI Agent Studio. `list` and `workflows` give agents and agentic
+workflows with their tools, member agents and triggers; `show` gives one agent's
+config, each tool with what it is built on, its workflows and its triggers, and
+names any link to a missing record. `runs` lists recent executions and, for one
+that failed, the agent and tool where it failed and the reason. `audit` finds
+agents with no tools, links to missing tools or agents, tools built on a missing
+action, subflow, skill, catalog item or topic, and triggers that start an
+inactive workflow or agent. When AI Agent Studio is not installed, each says so.
+`mcpservers list` shows the MCP servers the instance serves with the tools each
+exposes, MCP server connections with their auth scopes, the known MCP client
+patterns (add `--elevate security_admin` to read them) and the external servers
+AI agents call. All are read-only, and none runs an agent.
+
 ## AI Search configuration
 
 ```sh
@@ -984,6 +1034,46 @@ result improvement rules and their actions, Genius Results and the applications
 that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
+
+## Now Assist skills
+
+```sh
+jsn nowassist list --family ITSM --state published
+jsn nowassist show "Resolution notes"
+jsn nowassist audit --all
+jsn nowassist deactivate "Resolution notes" --expect-scope global --expect-update-set "Now Assist setup" --yes
+jsn nowassist in-product "Resolution notes" on --expect-scope global --expect-update-set "Now Assist setup" --yes
+jsn nowassist set "ServiceNow Otto Context Menu" enable_granular_feedback=false --var-set "Configure experience" --expect-scope sn_wwna --expect-update-set "Otto tuning" --yes
+```
+
+`list` gives each Now Assist skill's state (Draft, Published and the rest),
+whether it is on (as AI Admin Hub records it), whether it shows in the product
+and in mobile, the roles it is limited to, its family as workflow > product >
+feature, and any AI Admin Hub override, which often hides a skill. `--family`
+takes in the families below the one named. `show` gives what a skill
+runs: its OneExtend capability, the providers that can run it with their LLM
+connection and which is active and the default, each provider's prompts with
+their version and state (`--json` carries the prompt text), the inputs and
+outputs, the settings in each var set with whether a value is set or the
+default, and its applicability. `audit` names skills that are on but not In
+Product Active, have no active or default provider, have no finalized prompt, or
+have no roles or applicability rule, and any skill whose family or capability is
+missing. It checks skills that are on with no override, or every skill with
+`--all`. All three are read-only and never run a skill.
+
+`activate`, `deactivate` and `set` make the call AI Admin Hub's own pages make,
+a POST to its REST API, so the platform keeps the status row, In Product and
+In Mobile, the Now Assist panel applicability, the guardrails and the guided
+setup in step. `in-product` sets In Product Active (`--mobile`: In Mobile
+Active) on the skill's status row, as ServiceNow's docs describe. Each
+previews until `--yes` and reads back what it wrote; a write that did not take
+exits 1. A skill's status row is an application file in global and a var set
+is one in its app's scope, so the platform captures each write in the selected
+update set: pass `--expect-scope` and `--expect-update-set` naming that scope
+and a set in it. `set` names variables as `jsn nowassist show` lists them, and
+takes `true` or `false` for a boolean. Activating a skill with no var sets also
+turns on In Product Active, as AI Admin Hub does; one with var sets is set up
+in AI Admin Hub's guided setup first. None of them runs a skill or calls an LLM.
 
 ## SLAs on a record
 
@@ -1140,6 +1230,38 @@ open the page. If a step fails, the error names each record already created and
 the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
+
+## Portal taxonomies and topics
+
+```sh
+jsn taxonomy list
+jsn taxonomy show Employee
+jsn taxonomy topic "Technology services / Network / VPN"
+jsn taxonomy where KB0000011
+jsn taxonomy audit Employee
+jsn taxonomy add-topic Employee --parent "Technology services" --name Collaboration --expect-scope global --expect-update-set Taxonomy
+jsn taxonomy connect "Technology services / Collaboration" KB0000011 --yes
+```
+
+These are the content taxonomies Employee Center and Service Portal browse by,
+not Virtual Agent topics. `list` gives each taxonomy with the portals that show
+it, its managers and contributors; `show` draws its topic tree with the content
+connected to each topic and below it; `topic` gives one topic with its template,
+user criteria, subtopics and connected content; `where` gives the topics an
+article (any version), catalog item or quick link is connected to. `audit` finds
+active topics with nothing in or below them, inactive topics that still hold
+content, connections to outdated records (each content type's own condition)
+or to records that are gone, duplicates, and topics whose parent is missing.
+
+`create` and `update` change a taxonomy; `add-topic` and `update-topic` add,
+rename, move, reorder, activate and deactivate topics; `connect` and
+`disconnect` link content to a topic; `add-contributor` and
+`remove-contributor` change who may contribute.
+Each previews until `--yes`, and refuses before the first write what the
+instance's own rules would refuse: a slash in a topic name, a second topic of
+that name, a move into the topic's own subtree, an inactive topic, a record
+already connected. Taxonomies, topics and contributor rows are application
+files, so those writes need a capture context; connections are data.
 
 ## Deploy a built AIUX frontend
 

@@ -286,11 +286,12 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases and stale articles; create, check out, publish, retire, republish and recall articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases, article templates and stale articles; create and change templates; create, update, check out, publish, retire, republish and recall articles",
       summary: "Knowledge articles, bases and stale articles",
     },
-    // Articles are operational data, so their writes need no update set.
-    capabilities: { mutationContext: "operational", mutationSubcommands: ["create", "checkout", "publish", "retire", "republish", "recall"], operations: { checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
+    // Articles are operational data, so their writes need no update set. Templates and their fields are application
+    // files, so the template writes do.
+    capabilities: { mutationContextExemptSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall"], mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "template-create", "template-update", "template-field"], operations: { "template-create": "create", "template-update": "update", "template-field": argv => argv.type !== undefined ? "create" : "update", update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
   "snippets": {
@@ -533,6 +534,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "nowassist": {
+    definition: {
+      command: "nowassist [subcommand]",
+      aliases: ["na"],
+      describe: "Now Assist skills: where each is on, what it runs, its prompts and providers, an audit, and turning them on, off, in product and their settings",
+    },
+    capabilities: { queryTable: "sn_nowassist_skill_config", mutationSubcommands: ["activate", "deactivate", "in-product", "set"], operations: { activate: "update", deactivate: "update", "in-product": "update", set: "update" } },
+    module: "./commands/nowassist.js", exportName: "nowassistCmd",
+  },
   "aisearch": {
     definition: {
       command: "aisearch [subcommand]",
@@ -541,6 +551,36 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
+  "taxonomy": {
+    definition: {
+      command: "taxonomy [subcommand]",
+      describe: "Employee Center and Service Portal taxonomies: topic trees, connected content, contributors and an audit; create and change taxonomies and topics, connect content",
+      summary: "Portal taxonomies, topics and connected content",
+    },
+    // Taxonomies, topics and contributor rows are application files; connections are data, so connect and disconnect need no update set.
+    capabilities: { queryTable: "topic", mutationSubcommands: ["create", "update", "add-topic", "update-topic", "connect", "disconnect", "add-contributor", "remove-contributor"],
+      mutationContextExemptSubcommands: ["connect", "disconnect"],
+      operations: { "add-topic": "create", "update-topic": "update", connect: "create", disconnect: "delete", "add-contributor": "create", "remove-contributor": "delete" } },
+    module: "./commands/taxonomy.js", exportName: "taxonomyCmd",
+  },
+  "aiagents": {
+    definition: {
+      command: "aiagents [subcommand]",
+      aliases: ["aia"],
+      describe: "AI Agent Studio: agents, their tools, workflows and triggers, recent runs and where they failed, and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sn_aia_agent", mutationSubcommands: [] },
+    module: "./commands/aiagents.js", exportName: "aiagentsCmd",
+  },
+  "mcpservers": {
+    definition: {
+      command: "mcpservers [subcommand]",
+      aliases: ["mcps"],
+      describe: "MCP servers the instance serves and calls, their tools, connections, auth scopes and known clients (read-only)",
+    },
+    capabilities: { queryTable: "sn_mcp_server_registry", mutationSubcommands: [] },
+    module: "./commands/mcpservers.js", exportName: "mcpserversCmd",
   },
   "cleanup": {
     definition: {
