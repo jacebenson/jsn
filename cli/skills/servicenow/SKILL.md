@@ -26,6 +26,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Honor delete confirmations and previews; get approval before destructive, impersonated, or Global + Default mutations. `--yes` confirms an approved operation; use `--force` only when the user approved a Global + Default write or the command's help gives it another job.
 - Change or delete many records in one previewed command, not a shell loop: `jsn records update-many --table <table> --data '[{"sys_id":"<id>","<field>":"<value>"}]'` gives each record its own fields (or `--data-file <file>`); `jsn records delete-many --table <table> --query "sys_idIN<id>,<id>"` deletes a set.
 - Publish, retire, check out, republish or recall a knowledge article with `jsn knowledge <verb> <article>`, never by setting `workflow_state` with `records update`: that skips the knowledge base's flows, approvals and versioning.
+- Employee Center and Service Portal taxonomy topics (`topic`, `m2m_connected_content`) go through `jsn taxonomy`; Virtual Agent topics (`sys_cs_topic`) are a different thing.
 - Check effective rules with `jsn preferences show --profile <p> --json` (denials cannot be forced past; never auto-create or auto-run tests).
 
 ## Development

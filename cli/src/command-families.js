@@ -542,6 +542,18 @@ const deferredFamilies = {
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
   },
+  "taxonomy": {
+    definition: {
+      command: "taxonomy [subcommand]",
+      describe: "Employee Center and Service Portal taxonomies: topic trees, connected content, contributors and an audit; create and change taxonomies and topics, connect content",
+      summary: "Portal taxonomies, topics and connected content",
+    },
+    // Taxonomies, topics and contributor rows are application files; connections are data, so connect and disconnect need no update set.
+    capabilities: { queryTable: "topic", mutationSubcommands: ["create", "update", "add-topic", "update-topic", "connect", "disconnect", "add-contributor", "remove-contributor"],
+      mutationContextExemptSubcommands: ["connect", "disconnect"],
+      operations: { "add-topic": "create", "update-topic": "update", connect: "create", disconnect: "delete", "add-contributor": "create", "remove-contributor": "delete" } },
+    module: "./commands/taxonomy.js", exportName: "taxonomyCmd",
+  },
   "cleanup": {
     definition: {
       command: "cleanup [subcommand]",
