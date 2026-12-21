@@ -165,8 +165,9 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
     sys_hub_action_type_definition: query => types.filter(type => query.get('sysparm_query').startsWith(`name=${type.name}^`)),
     sys_hub_flow: query => {
       const wanted = query.get('sysparm_query') || '';
-      return [...state.flows.values()].filter(flow => wanted.includes(flow.id) || wanted.includes(`name=${flow.name}`)).map(flow => ({ sys_id: flow.id, name: flow.name, type: flow.type, status: 'draft', active: 'false', sys_scope: flow.scope, sys_updated_on: flow.updated }));
+      return [...state.flows.values()].filter(flow => wanted.includes(flow.id) || wanted.includes(`name=${flow.name}`)).map(flow => ({ sys_id: flow.id, name: flow.name, type: flow.type, status: 'draft', active: 'false', sys_scope: flow.scope, sys_updated_on: flow.updated, run_as: flow.runAs, master_snapshot: flow.snapshot?.sys_id || '' }));
     },
+    sys_hub_flow_snapshot: query => [...state.flows.values()].map(flow => flow.snapshot).filter(snapshot => snapshot && query.get('sysparm_query') === `sys_id=${snapshot.sys_id}`),
     sys_hub_flow_version: () => state.versions,
     sys_update_xml: () => state.versions.slice(-1).map(version => ({ sys_id: sysId('update'), name: `sys_hub_flow_${version.flow}`, type: 'Flow', update_set: { value: contextSet, display_value: 'Fixture' }, payload: `<record_update><sys_hub_flow><sys_id>${version.flow}</sys_id><version_record>${version.sys_id}</version_record></sys_hub_flow></record_update>` })),
   };
@@ -174,6 +175,13 @@ export function flowDesignerServer({ fail = () => null, patchEditor = 'self', ex
   const answer = (method, url, body) => {
     const [, table, id] = /^\/api\/now\/table\/(\w+)(?:\/(\w+))?$/.exec(url.pathname) || [];
     if (method === 'DELETE' && table === 'sys_hub_flow') { state.flows.delete(id); state.deleted.push(id); return {}; }
+    if (method === 'PUT' && table === 'sys_hub_flow') { const flow = state.flows.get(id); flow.runAs = JSON.parse(body).run_as; return { result: { sys_id: id, run_as: flow.runAs } }; }
+    // Tables that extend the one named, at any depth: `super_class.name=<t>^ORsuper_class.super_class.name=<t>...`.
+    if (url.pathname === '/api/now/stats/sys_db_object') {
+      const [, base] = /name=(\w+)/.exec(url.searchParams.get('sysparm_query')) || [];
+      const extendsBase = name => Boolean(PARENTS[name]) && (PARENTS[name] === base || extendsBase(PARENTS[name]));
+      return { result: { stats: { count: String(Object.keys(PARENTS).filter(extendsBase).length) } } };
+    }
     const context = contextResponse(url);
     if (context) return context;
     if (table && tables[table]) return { result: tables[table](url.searchParams) };

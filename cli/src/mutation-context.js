@@ -21,8 +21,9 @@ export function needsMutationContext(argv) {
   // (e.g. `eval --sandbox` evaluates a single expression and writes nothing),
   // so there is no customization to capture and no context to verify.
   if (caps.mutationContextReadOnlyFlags?.some(flag => argv[flag] === true)) return false;
-  return !caps.mutationContextExemptSubcommands?.some(sub =>
-    sub.split(' ').every((part, index) => argv._?.[index + 1] === part));
+  const named = sub => sub.split(' ').every((part, index) => argv._?.[index + 1] === part);
+  if (!caps.mutationContextExemptSubcommands?.some(named)) return true;
+  return Object.entries(caps.mutationContextFlags || {}).some(([sub, flags]) => named(sub) && flags.some(flag => argv[flag] !== undefined));
 }
 
 // Table ancestry, not a command-name heuristic, decides generic record writes.
