@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { searchGraphQL, matchingRows } from '../src/codesearch-graphql.js';
-import { CODESEARCH_CATALOG } from '../src/codesearch-catalog.js';
+import { CODESEARCH_CATALOG, CODESEARCH_UX_PAGES } from '../src/codesearch-catalog.js';
 import { codesearchCmd, renderCodeSearch } from '../src/commands/codesearch.js';
 import { credKey } from '../src/auth/credential-store.js';
 import { isMutationCommand } from '../src/mutations.js';
@@ -38,7 +38,8 @@ const groups = (rows) => (query) => ({ result: { data: { GlideRecord_Query: Obje
   .map(([, table, offset]) => [table, { _results: rows(table, Number(offset)) }])) } } });
 const hit = (table, n) => ({ sys_id: { value: id(n) }, ...Object.fromEntries(CODESEARCH_CATALOG[table].map((field) => [field, { value: 'needle' }])) });
 const queriesOf = (calls) => calls.filter((call) => call.options).map((call) => JSON.parse(call.options.body).query);
-const CATALOG = Object.keys(CODESEARCH_CATALOG);
+// The whole-catalog default: UI Builder page tables wait for --include-ux.
+const CATALOG = Object.keys(CODESEARCH_CATALOG).filter((table) => !CODESEARCH_UX_PAGES.includes(table));
 
 test('public command registration preserves options and read-only classification', async () => {
   for (const args of [['codesearch', '--help'], ['codesearch', 'search', '--help']]) {
@@ -46,6 +47,7 @@ test('public command registration preserves options and read-only classification
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /search/);
     if (args.length > 2) for (const option of ['table', 'scope', 'limit', 'search-group', 'all-scopes', 'max-pages', 'max-requests']) assert.ok(result.stdout.includes(`--${option}`));
+    if (args.length > 2) assert.match(result.stdout, /--include-ux +Also search UI Builder page JSON/);
   }
   // The short root page lists it among the common commands, with a summary that fits the 80-column page.
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsn-codesearch-help-'));
@@ -110,11 +112,22 @@ test('short pages advance by requested window, not returned count; gaps in IDs a
 test('whole-catalog budgets disclose every unsearched source', async () => {
   const { app, calls } = fixture(groups(() => []));
   const data = await search(app, { table: undefined, maxRequests: 2 });
-  assert.equal(data.coverage.length, Object.keys(CODESEARCH_CATALOG).length);
+  assert.equal(data.coverage.length, CATALOG.length);
   assert.equal(data.coverage.filter((source) => source.status === 'complete').length, 10);
   assert.ok(data.coverage.slice(10).every((source) => source.reason === 'request budget'));
   assert.equal(data.status, 'partial');
   assert.equal(calls.length, 2);
+  // UI Builder page tables are left out by default and the output says so; --include-ux or --table reads them.
+  assert.deepEqual(data.skipped, ['sys_ux_component_preset', 'sys_ux_controller_preset', 'sys_ux_macroponent', 'sys_ux_screen']);
+  assert.ok(queriesOf(calls).every((query) => !tablesIn(query).some((table) => CODESEARCH_UX_PAGES.includes(table))));
+  assert.match(renderCodeSearch(data), /\nUI Builder pages not searched \(sys_ux_component_preset, sys_ux_controller_preset, sys_ux_macroponent, sys_ux_screen\); add --include-ux to search them\n/);
+  const all = fixture(groups(() => []));
+  const included = await search(all.app, { table: undefined, includeUx: true });
+  assert.deepEqual([included.coverage.length, included.skipped, included.status], [Object.keys(CODESEARCH_CATALOG).length, undefined, 'complete']);
+  assert.doesNotMatch(renderCodeSearch(included), /not searched/);
+  const named = fixture({});
+  assert.equal((await search(named.app, { table: 'sys_ux_macroponent' })).skipped, undefined);
+  assert.match(queriesOf(named.calls)[0], /^query \{ GlideRecord_Query \{ sys_ux_macroponent\(/);
 });
 
 test('the catalog is searched ten tables a request with at most four requests in flight', async () => {

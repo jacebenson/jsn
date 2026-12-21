@@ -1,5 +1,5 @@
 import { AppError, CodeNetwork, errAuth, errForbidden, errUsage } from './errors.js';
-import { CODESEARCH_CATALOG, CODESEARCH_PAGE_SIZE } from './codesearch-catalog.js';
+import { CODESEARCH_CATALOG, CODESEARCH_PAGE_SIZE, CODESEARCH_UX_PAGES } from './codesearch-catalog.js';
 import { boundedReads } from './bounded-reads.js';
 import { COUNT_TIMEOUT, MAX_SLOW } from './records/references.js';
 
@@ -85,7 +85,7 @@ export function matchingRows(record, table, fields, term) {
 }
 
 export async function searchGraphQL(app, options) {
-  const { term, table, scope, allScopes = true, searchGroup = 'sn_devstudio.Studio Search Group',
+  const { term, table, scope, allScopes = true, includeUx = false, searchGroup = 'sn_devstudio.Studio Search Group',
     limit = 100, pageSize = 250, maxPages = 20, maxRequests = 1000 } = options;
   if (!term?.trim()) throw errUsage('A search term is required');
   literal(term, 'Search term');
@@ -131,7 +131,8 @@ export async function searchGraphQL(app, options) {
     configuration = { status: 'partial', reason: error.message };
   }
   if (table && !definitions.has(table)) throw errUsage(`No curated or configured fields for ${table}`);
-  const targets = table ? [[table, definitions.get(table)]] : [...definitions];
+  const skipped = table || includeUx ? [] : CODESEARCH_UX_PAGES.filter((name) => definitions.has(name));
+  const targets = table ? [[table, definitions.get(table)]] : [...definitions].filter(([name]) => !skipped.includes(name));
   const sources = targets.map(([name, definition]) => {
     const status = { table: name, fields: definition.fields, status: 'partial', pages: 0, fetched: 0, reason: definition.invalidFilter || 'request budget' };
     coverage.push(status);
@@ -264,5 +265,5 @@ export async function searchGraphQL(app, options) {
     coverage.every((item) => item.status === 'unsupported') ? 'unsupported' : 'partial';
   return { term, count: records.length, records, recordCount: matchedRecords, fieldCount: records.length,
     matchCount: records.reduce((sum, row) => sum + row.matches, 0), status: state,
-    coverage, configuration, requests, hint: 'Flow internals require separate jsn flows search; no flow downloads are performed.' };
+    coverage, configuration, requests, ...(skipped.length ? { skipped } : {}), hint: 'Flow internals require separate jsn flows search; no flow downloads are performed.' };
 }

@@ -9,6 +9,7 @@ Flow internals are not code artifacts: use `jsn flows search <term>` instead.
 jsn codesearch search GlideAjax --limit 5
 jsn codesearch search approval --scope x_my_app --limit 5
 jsn codesearch search Abstract --table sys_script_include --limit 2000 --json
+jsn codesearch search my_element_id --include-ux
 ```
 
 ## How the search works
@@ -42,7 +43,13 @@ conditions, composite data sources, sitemap scripts, custom component bundles,
 widgets and widget actions, diagnostic rules, declarative actions), the JSON that
 holds UI Builder pages (macroponent composition, data, props, events, state and
 layout; screen configuration and event mappings; component and controller
-presets), GraphQL resolvers and remote table scripts. The historical `programmitc_content` typo is
+presets), GraphQL resolvers and remote table scripts.
+
+The four UI Builder page tables (`sys_ux_macroponent`, `sys_ux_screen`,
+`sys_ux_component_preset`, `sys_ux_controller_preset`) hold large JSON columns
+that are slow to scan, so a whole-catalog search leaves them out unless
+`--include-ux` is given, and says so in one line and in `data.skipped`.
+`--table` with one of them searches it on its own. The historical `programmitc_content` typo is
 corrected to `programmatic_content`; script includes include `description`, and
 widgets include CSS. Historical active-only filters are deliberately not copied:
 inactive source can still be relevant. There is no universal table-schema claim;
@@ -121,6 +128,7 @@ in the searched population, not proof that inaccessible artifacts do not exist.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--limit`, `-l` | 100 | Maximum matching records (not field rows) |
+| `--include-ux` | false | Also search the UI Builder page tables in a whole-catalog search |
 | `--page-size` | 250 | Requested offset window; maximum 1000 |
 | `--max-pages` | 20 | Pages per table; maximum 1000 |
 | `--max-requests` | 1000 | Data requests including configuration and retries; maximum 10000 |
