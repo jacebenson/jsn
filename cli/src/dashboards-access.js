@@ -23,7 +23,7 @@ export function permissionRow(row) {
 
 // Reads every matching row or refuses. rows.hidden counts matching rows that ACLs kept from this
 // profile: the Table API drops them from the page without an error, so absence is not proof.
-async function bounded(sdk, table, query, limit, fieldList) {
+export async function bounded(sdk, table, query, limit, fieldList) {
   const meta = {};
   const rows = await read(sdk, table, query, limit + 1, 0, fieldList, meta);
   if (rows.length > limit) throw errUsage(`More than ${limit} ${table} rows match ${query.split('^')[0]}; this command reads at most ${limit}.`);
@@ -31,13 +31,13 @@ async function bounded(sdk, table, query, limit, fieldList) {
   return rows;
 }
 
-function userArg(identifier) {
+export function userArg(identifier) {
   const value = String(identifier ?? '').trim();
   if (!value || /[\^\r\n,]/.test(value)) throw errUsage('--user must be a user name or sys_id, without ^, a comma or a line break.');
   return value;
 }
 
-async function resolveUser(sdk, value) {
+export async function resolveUser(sdk, value) {
   const rows = await read(sdk, 'sys_user', isSysId(value) ? `sys_id=${value}` : `user_name=${value}`, 2, 0, 'sys_id,user_name,name,active');
   if (!rows.length) throw errNotFound('user', value);
   if (rows.length > 1) throw errAmbiguous(`users named "${value}"`, rows.map(row => `${raw(row.sys_id)} ${text(row.user_name)}`));
@@ -46,12 +46,12 @@ async function resolveUser(sdk, value) {
 }
 
 // The user's roles (inherited ones included, as sys_user_has_role lists them) and groups, by raw sys_id.
-async function membership(sdk, user) {
+export async function membership(sdk, user, adminRoles = ADMIN_ROLES) {
   const id = raw(user.sys_id);
   const roles = await bounded(sdk, 'sys_user_has_role', `user=${id}^state=active`, 2000, 'sys_id,user,role');
   const groups = await bounded(sdk, 'sys_user_grmember', `user=${id}`, 1000, 'sys_id,user,group');
   if ([...roles, ...groups].some(row => raw(row.user) !== id)) throw mismatch('sys_user_has_role or sys_user_grmember', 'user', id);
-  const admins = await read(sdk, 'sys_user_role', `nameIN${ADMIN_ROLES.join(',')}`, 3, 0, 'sys_id,name');
+  const admins = await read(sdk, 'sys_user_role', `nameIN${adminRoles.join(',')}`, adminRoles.length + 1, 0, 'sys_id,name');
   const roleIds = new Set(roles.map(row => raw(row.role)));
   return { roleIds, groupIds: new Set(groups.map(row => raw(row.group))), admin: admins.filter(row => roleIds.has(raw(row.sys_id))).map(row => text(row.name)).sort()[0] || null };
 }
@@ -86,8 +86,8 @@ export async function dashboardAccess(sdk, identifier, { user } = {}) {
   return data;
 }
 
-const subjectLine = subject => subject ? `${subject.type} ${subject.name ?? `${subject.sys_id} (not found)`}` : 'no user, group or role';
-const rights = row => ['read', 'write', 'share'].filter(key => row[key]).join(', ') || 'nothing';
+export const subjectLine = subject => subject ? `${subject.type} ${subject.name ?? `${subject.sys_id} (not found)`}` : 'no user, group or role';
+export const rights = row => ['read', 'write', 'share'].filter(key => row[key]).join(', ') || 'nothing';
 
 export function formatAccess(data) {
   const d = data.dashboard;

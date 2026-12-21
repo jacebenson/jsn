@@ -45,14 +45,12 @@ function fixture({ reads = [[rca('0')], [rca('2')]], updateError, mutationContex
 }
 const writes = calls => calls.filter(c => c[0] === 'update');
 
-test('discover finds allow by the words for approving a blocked call', () => {
+test('discover finds allow by the words for approving a blocked call, and allow is a mutation while requests stays a read', () => {
   const registry = yargs().option('json', { type: 'boolean' }).command(privilegesCmd(fn => fn)).commandRegistry({ details: true });
   for (const query of ['approve rca', 'allow restricted caller access', 'approve cross-scope access request']) {
     assert.equal(rankedDiscoveries(registry, { query })[0]?.invocation, 'jsn privileges allow <request>', query);
   }
-});
-
-test('allow is a mutation, so read-only profiles refuse it, and requests stays a read', () => {
+  // allow is a mutation, so read-only profiles refuse it, and requests stays a read.
   assert.equal(isMutationCommand({ _: ['privileges', 'allow'] }), true);
   assert.equal(isMutationCommand({ _: ['privileges', 'requests'] }), false);
 });

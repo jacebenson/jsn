@@ -154,6 +154,7 @@ const UX_COMMANDS = [
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, clone, share, edit' },
+  { name: 'visualizations', alias: 'viz', desc: 'Platform Analytics library visualisations: reads, sharing, usage; create, update, share, delete' },
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Virtual Agent ──' },
@@ -181,7 +182,7 @@ const DATA_COMMANDS = [
 
   { name: 'records', desc: 'Generic Table API (any table)' },
   { name: 'reports', desc: 'Reports: list, show, create and update' },
-  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, configuration, audit, health and job runs' },
+  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, configuration, audit, health, job runs and diagnostics' },
   { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];
@@ -201,6 +202,7 @@ const CONFIG_COMMANDS = [
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
   { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
   { name: 'assistants', desc: 'Virtual Agent assistants: setup and promoted topics, search, messages, channels, audit' },
+  { name: 'ailogs', desc: 'AI logs: Virtual Agent conversations, generative AI calls, usage, assists (read-only)' },
 ];
 
 const DEVELOPER_COMMANDS = [

@@ -60,7 +60,7 @@ async function withInstance(signIns, passwordOK, body) {
   }
 }
 
-test('a sign-in answered 500 once is sent again, so a command that needs the UI session succeeds', async () => {
+test('a sign-in answered 500 once is sent again, so a command that needs the UI session succeeds, and twice is not sent a third time', async () => {
   await withInstance([NODE_500, SIGNED_IN], true, async ({ run, calls, signInCalls }) => {
     const envelope = JSON.parse((await run(['transactions', 'active', '--json'])).stdout);
     assert.equal(envelope.ok, true);
@@ -69,9 +69,8 @@ test('a sign-in answered 500 once is sent again, so a command that needs the UI 
     assert.equal(signInCalls()[1].cookie, '', 'the retry does not carry the failing node\'s cookie');
     assert.equal(calls.filter(call => call.type === 'get_user').length, 0, 'the retried sign-in proved the session');
   });
-});
 
-test('a sign-in answered 500 twice is not sent a third time; table reads still fall back to Basic', async () => {
+  // Answered 500 twice, it is not sent a third time; table reads still fall back to Basic.
   await withInstance([NODE_500], true, async ({ run, signInCalls }) => {
     const envelope = JSON.parse((await run(['records', 'list', '--table', 'incident', '--limit', '1', '--json'])).stdout);
     assert.equal(envelope.ok, true);

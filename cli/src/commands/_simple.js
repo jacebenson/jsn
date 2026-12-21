@@ -16,6 +16,7 @@ import { withPageCreate } from './sppages-create.js';
 import { withWidgetCreate } from './spwidgets-create.js';
 import { withPageTree, withSubcommands, withWidgetWhere } from './sp-layout.js';
 import { pageWriteCommands, widgetUpdateCommand } from './sp-write.js';
+import { widgetDevCommands } from './sp-widget-dev.js';
 // Simple table-based commands — singular names passed for grammar
 // Default columns and aliases match the Go version exactly
 
@@ -133,8 +134,10 @@ export const spPagesCmd = (wrap) => withSubcommands(withPageTree(withPageCreate(
 export const spWidgetsCmd = (wrap) => withSubcommands(withWidgetWhere(withWidgetCreate(buildProfileCommand('spwidgets', wrap, {
   extraSubcommands: [{ name: 'create', description: 'Create a widget from files, with its Angular providers' },
     { name: 'where', description: 'Every page, portal, menu, theme and widget that uses a widget' },
-    { name: 'update', description: 'Update a widget from files' }],
-}), wrap), wrap), [widgetUpdateCommand(wrap)]);
+    { name: 'update', description: 'Update a widget from files' }, { name: 'pull', description: 'Write a widget\'s parts to files' },
+    { name: 'schema-set', description: 'Change a widget\'s option schema' }, { name: 'options-audit', description: 'Check instances\' options against their widget\'s schema' },
+    { name: 'run', description: 'Run a widget\'s server script and show its data' }, { name: 'clone', description: 'Clone a widget with its dependencies and providers' }],
+}), wrap), wrap), [widgetUpdateCommand(wrap), ...widgetDevCommands(wrap)]);
 export const uiPagesCmd = (wrap) => buildProfileCommand('uipages', wrap);
 export const appMenuCmd = (wrap) => buildProfileCommand('appmenu', wrap);
 
