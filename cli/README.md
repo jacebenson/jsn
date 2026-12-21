@@ -1015,6 +1015,27 @@ as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
 checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
 issuer. The token is never sent anywhere or printed.
 
+```sh
+jsn oidc create --name Entra --metadata-url https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration \
+  --user-claim preferred_username --user-field user_name --expect-scope global --expect-update-set "OIDC" --yes
+jsn jwt key-update "Box key" --kid box-2 --x5t --dry-run
+jsn jwt create --name Box --key "Box key" --expiry 300 --dry-run
+jsn jwt claim-add --provider Box --name aud --value https://api.box.com/oauth2/token --dry-run
+jsn jwt claim-update <claim sys_id> --value <new value> --dry-run
+```
+
+`oidc create` and `update`, `jwt create` and `update`, `jwt key-update`, and
+`jwt claim-add` and `claim-update` write the fields each form sets with the
+Table API. Each previews until `--yes` (`--dry-run` previews on a
+read-only profile), checks every input before a request, sends only the fields
+that differ, reads the record back and exits 1 when a field did not hold. They
+are application files captured in the selected update set, so a write needs
+`--expect-scope` and `--expect-update-set`. A JWT key is created on the JWT Keys
+form, because the instance opens its keystore with the Signing Key Password,
+which jsn never sets. `key-update` changes RSA keys on a Java or BC FIPS
+keystore; HMAC and KMF keys, password fields and OAuth registries are left to
+their forms.
+
 ## Register an event
 
 ```sh
@@ -1321,6 +1342,8 @@ in Virtual Agent plugin and are not covered.
 jsn vatopics list --model llm
 jsn vatopics show "Order a laptop" --scripts
 jsn vatopics audit --min-words 25
+jsn vatopics update "Order a laptop" --discoverable false --dry-run
+jsn vatopics update "Order a laptop" --discoverable false --expect-scope global --expect-update-set "VA tidy" --yes
 ```
 
 `list` gives each topic how it is discovered (LLM on its description, NLU on its
@@ -1333,8 +1356,16 @@ branch conditions, its variables and the topics that call it. `audit` reads
 every topic and flags active, discoverable LLM topics with a missing or short
 description, unpublished changes, designs never published, and calls to missing
 or inactive blocks, subflows, actions and script includes. An ACL hides system
-topics' designs, so their flow is read from the published design. All three are
-read-only; creating, editing, publishing and testing topics are not covered.
+topics' designs, so their flow is read from the published design.
+
+`update` turns a topic on or off and changes whether it is discoverable or
+visible, the compiled topic's flags that the Asset library's toggles set. It
+previews the old and new values and writes nothing until `--yes`, then writes only
+what differs, reads the topic back, and exits 1 when a value did not hold. The
+description, name and LLM settings are the design's, which only the `maint` role
+may write, so they stay with Assistant Designer; so do creating, copying and
+publishing a topic and editing its flow, which have no documented API.
+
 
 ## Now Assist skills
 
@@ -1713,6 +1744,18 @@ jsn dashboards create "Service desk" --tab "Open work" \
 jsn dashboards add-widget "Service desk" --type bar --table incident \
   --filter "active=true" --group-by priority --title "Open by priority" \
   --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards add-filter "Service desk" --name Priority --field incident.priority \
+  --expect-scope global --expect-update-set "Dashboards" --yes
+jsn dashboards update "Service desk" --name "Service desk (old)" --active false ...
+jsn dashboards clone "Incident Management" --name "Incident Management (mine)" ...
+jsn dashboards share "Service desk" --group "Service Desk" --write ...
+jsn dashboards unshare "Service desk" --role itil ...
+jsn dashboards tabs add "Service desk" --name "Closed" ...
+jsn dashboards tabs update "Service desk" Closed --name "Resolved" ...
+jsn dashboards widgets move "Service desk" <widget> --x 24 --width 24 ...
+jsn dashboards widgets remove "Service desk" <widget> ...
+jsn dashboards tabs remove "Service desk" Resolved ...
+jsn dashboards delete "Service desk (old)" ...
 ```
 
 `show` joins the dashboard's tabs, canvases and widgets (`par_dashboard`,
@@ -1761,7 +1804,39 @@ optional `--filter`. It takes the dashboard's exact name or sys_id, never a
 partial name. The tab, table, fields and filter are checked before anything is
 written. It writes the widget row and adds the widget to the tab
 canvas's `layout` copy, then reads both back; a failed layout update names the
-widget row it left behind.
+widget row it left behind. On a canvas with no layout copy (as Fluent leaves
+it) the copy stays empty and the platform keeps laying the canvas out from rows.
+
+Every write below previews unless `--yes`, takes the dashboard's exact name or
+sys_id, checks the dashboard's scope against the capture context, reads every
+row it depends on before writing, and reads the result back; a write that fails
+part way names what it left behind.
+
+- `update` changes the name (unused by any other dashboard), description or
+  active flag.
+- `clone` (alias `duplicate`) copies the dashboard, tabs, canvases, widgets,
+  widget groups and saved filters with new sys_ids, rewriting the layout copies
+  and the filter links (`filtersFollowing`, `cascadeScope`) to the copies, and
+  adds an owner permission row for the profile's user, as Duplicate in the
+  library does. Other permission rows and experiences are not copied. A
+  technical dashboard (one in an experience) is refused.
+- `delete` shows what the platform's cascade removes (tabs, canvases, widgets,
+  permission rows, experiences, saved filters, per-user settings) and refuses a
+  dashboard a scheduled export includes, or a technical dashboard.
+- `share` writes or changes one `par_dashboard_permission` row for a `--user`,
+  `--group` or `--role`: read, plus `--write` and `--share`. `unshare` deletes
+  it. Owner rows are never changed or removed.
+- `tabs add|update|remove` add an empty tab (with its canvas) after the last,
+  rename one (the platform ignores an order change made this way), or remove one; the platform cascades a tab's removal
+  to its canvas and widgets, which the preview lists. The last tab stays.
+- `widgets move|remove` place a widget within its tab (`--x`, `--y`,
+  `--width`, `--height` on the 48-column grid) or remove it, keeping the
+  canvas's `layout` copy in step. The platform ignores a change to a widget's
+  canvas, so a widget cannot move to another tab.
+- `add-filter` adds a Filter widget above the tabs listing the values of a
+  choice-list or reference `--field` (table.field), narrowing each `--target`
+  table.field (default the field itself), several values at a time unless
+  `--single`. `jsn dashboards filters` then shows the widgets it narrows.
 
 ## Legacy Performance Analytics widgets
 

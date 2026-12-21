@@ -153,11 +153,11 @@ const UX_COMMANDS = [
   { name: 'uxlists', desc: 'Workspace lists (sys_ux_list)' },
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
-  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, add widgets' },
+  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, clone, share, edit' },
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Virtual Agent ──' },
-  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit (read-only)' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit, update' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },

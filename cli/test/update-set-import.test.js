@@ -170,7 +170,7 @@ function importableSdk(list) {
   return { sdk, calls };
 }
 
-test('a transport error after a successful upload reports the loaded set instead of failing', async () => {
+test('a transport error after a successful upload reports the loaded set instead of failing, and an identity collision with different content is still refused', async () => {
   const loaded = [{ sys_id: id, name: 'Example & test', state: 'loaded' }];
   let setQueries = 0;
   const { sdk } = importableSdk((table, query) => {
@@ -188,12 +188,10 @@ test('a transport error after a successful upload reports the loaded set instead
   assert.equal(result.sys_id, id);
   assert.equal(result.count, 1);
   assert.equal(result.members_match_inspection, true);
-});
-
-test('an identity collision with different content is still refused', async () => {
-  const { sdk } = importableSdk((table) => (table === 'sys_remote_update_set'
+  // An identity collision with different content is still refused.
+  const collision = importableSdk((table) => (table === 'sys_remote_update_set'
     ? [{ sys_id: 'd'.repeat(32), name: 'Some other set', state: 'loaded' }] : []));
-  await assert.rejects(() => sdk.importUpdateSet(xml, inspectUpdateSetXML(xml)), /refusing to overwrite/);
+  await assert.rejects(() => collision.sdk.importUpdateSet(xml, inspectUpdateSetXML(xml)), /refusing to overwrite/);
 });
 
 test('a failure that left nothing behind names the transport cause and sends the reader to the record list', async () => {
