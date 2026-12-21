@@ -51,12 +51,12 @@ it('named context with explicit intent does not ask an unnecessary question', as
   const { app } = fixture({ name: 'Feature' }); app.interactive = true;
   assert.equal((await guardMutationContext(app, argv, { ask: async () => assert.fail('unnecessary prompt') })).approval_required, false);
 });
-for (const settings of [{ missingScope: true }, { application: 'other' }, { state: 'complete' }, { state: '' }]) {
-  it(`refuses unknown, mismatched or incomplete context with force: ${JSON.stringify(settings)}`, async () => {
+it('refuses unknown, mismatched or incomplete context with force', async () => {
+  for (const settings of [{ missingScope: true }, { application: 'other' }, { state: 'complete' }, { state: '' }]) {
     const { app } = fixture(settings);
-    await assert.rejects(guardMutationContext(app, { ...argv, force: true }), { code: 'usage_error' });
-  });
-}
+    await assert.rejects(guardMutationContext(app, { ...argv, force: true }), { code: 'usage_error' }, JSON.stringify(settings));
+  }
+});
 it('context management and runtime operation metadata exemptions are deliberate', async () => {
   // Force Kill is its own decision: --force never sends a kill that --yes did not confirm.
   await import('../src/command-families.js');

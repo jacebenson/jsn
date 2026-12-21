@@ -1107,11 +1107,11 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health and job runs",
       summary: "Performance Analytics indicators, jobs and scores",
     },
     capabilities: {
-      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds" })[argv._?.[1]] || "pa_indicators",
+      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
       mutationSubcommands: [],
     },
     module: "./commands/pa.js", exportName: "paCmd",
@@ -1134,6 +1134,16 @@ const deferredFamilies = {
       mutationReadOnlyFlags: { deploy: ["dry-run"] },
     },
     module: "./commands/aiux.js", exportName: "aiuxCmd",
+  },
+  "portals": {
+    definition: {
+      command: "portals [subcommand]",
+      aliases: ["portal", "spportals"],
+      describe: "Service Portal portals with their pages, theme and menu; menus, themes and an audit of broken links",
+      summary: "Service Portal portals, menus and themes",
+    },
+    capabilities: { queryTable: "sp_portal", mutationContext: "table", table: "sp_portal", mutationSubcommands: [] },
+    module: "./commands/portals.js", exportName: "portalsCmd",
   },
   "workspaces": {
     definition: {
