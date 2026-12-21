@@ -85,34 +85,22 @@ describe('AppError', () => {
     assert.strictEqual(e.cause, null);
   });
 
-  it('formats toString with hint', async () => {
+  it('formats toString with and without a hint', async () => {
     const { AppError, CodeUsage } = await import('../src/errors.js');
-    const e = new AppError(CodeUsage, 'test', 'hint');
-    assert.ok(e.toString().includes('hint'));
-  });
-
-  it('formats toString without hint', async () => {
-    const { AppError, CodeUsage } = await import('../src/errors.js');
-    const e = new AppError(CodeUsage, 'test');
-    assert.strictEqual(e.toString(), 'usage_error: test');
+    assert.ok(new AppError(CodeUsage, 'test', 'hint').toString().includes('hint'));
+    assert.strictEqual(new AppError(CodeUsage, 'test').toString(), 'usage_error: test');
   });
 });
 
 describe('errUsage', () => {
-  it('creates usage error', async () => {
-    const { errUsage } = await import('../src/errors.js');
+  it('creates usage error, with or without a hint', async () => {
+    const { errUsage, errUsageHint } = await import('../src/errors.js');
     const e = errUsage('invalid option');
     assert.strictEqual(e.code, 'usage_error');
     assert.strictEqual(e.message, 'invalid option');
-  });
-});
-
-describe('errUsageHint', () => {
-  it('creates usage error with hint', async () => {
-    const { errUsageHint } = await import('../src/errors.js');
-    const e = errUsageHint('invalid', 'try this instead');
-    assert.strictEqual(e.code, 'usage_error');
-    assert.strictEqual(e.hint, 'try this instead');
+    const hinted = errUsageHint('invalid', 'try this instead');
+    assert.strictEqual(hinted.code, 'usage_error');
+    assert.strictEqual(hinted.hint, 'try this instead');
   });
 });
 

@@ -107,6 +107,11 @@ function profileFamily(name, module, exportName, extra = {}) {
 // here: help, aliases, discovery and the mutation guard read them before any
 // handler loads, and the implementation module spreads the same object instead
 // of publishing a second signature/alias/description of its own.
+// jsn pa nouns and the table each reads and writes.
+const PA_TABLES = { indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds",
+  groups: "pa_tags", groupmembers: "pa_m2m_indicator_tags", units: "pa_units", scripts: "pa_scripts", bucketgroups: "pa_bucket_groups", buckets: "pa_buckets",
+  timeseries: "pa_aggregates", chartschemes: "pa_chart_color_schemes", targetschemes: "pa_target_color_schemes", retention: "pa_calendars_retention" };
+
 const deferredFamilies = {
 // Profile-backed families: identity and capability policy derive from
 // record-command-profiles.js; nothing restates their signature or aliases.
@@ -913,12 +918,17 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit",
-      summary: "Performance Analytics indicators, jobs and scores",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit",
+      summary: "Performance Analytics indicators, jobs, scores and configuration",
     },
+    // A configuration noun is one table; a write on an application-file table (extends sys_metadata) needs the scope and update set guard.
     capabilities: {
-      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds" })[argv._?.[1]] || "pa_indicators",
-      mutationSubcommands: [],
+      queryTable: argv => PA_TABLES[argv._?.[1]] || "pa_indicators",
+      table: argv => PA_TABLES[argv._?.[1]],
+      mutationContext: "table",
+      mutationSubcommands: ["groups create", "groups update", "groupmembers add", "groupmembers update", "units create", "units update", "scripts create", "scripts update",
+        "bucketgroups create", "bucketgroups update", "buckets create", "buckets update", "chartschemes create", "chartschemes update", "targetschemes create", "targetschemes update",
+        "retention create", "retention update"],
     },
     module: "./commands/pa.js", exportName: "paCmd",
   },
