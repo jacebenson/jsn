@@ -294,6 +294,23 @@ const deferredFamilies = {
     capabilities: { mutationContextExemptSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "block-create", "block-update", "block-add", "block-remove", "block-enable"], mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "template-create", "template-update", "template-field", "block-create", "block-update", "block-add", "block-remove", "block-enable"], operations: { "template-create": "create", "template-update": "update", "template-field": argv => argv.type !== undefined ? "create" : "update", update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update", "block-create": "create", "block-update": "update", "block-add": "update", "block-remove": "update", "block-enable": "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
+  "announcements": {
+    definition: {
+      command: "announcements [subcommand]",
+      aliases: ["announcement"],
+      describe: "Service Portal and Next Experience banner announcements: what is live, where and to whom; audit; create, update and expire",
+      summary: "Portal and banner announcements",
+    },
+    // A portal announcement is an Application File, so its writes go through the capture guard by table ancestry.
+    // A banner announcement and its mappings are data that no update set captures.
+    capabilities: {
+      queryTable: "announcement", mutationContext: "table", table: "announcement",
+      mutationSubcommands: ["portal create", "portal update", "portal expire", "banner create", "banner update", "banner expire"],
+      mutationContextExemptSubcommands: ["banner create", "banner update", "banner expire"],
+      operations: { "portal expire": "update", "banner expire": "update" },
+    },
+    module: "./commands/announcements.js", exportName: "announcementsCmd",
+  },
   "snippets": {
     definition: {
       command: "snippets [subcommand]",
@@ -476,17 +493,17 @@ const deferredFamilies = {
   "oidc": {
     definition: {
       command: "oidc [subcommand]",
-      describe: "OIDC provider configurations: metadata, issuer, user claim, caching and the registries using each (read-only)",
+      describe: "OIDC provider configurations: metadata, issuer, user claim, caching and the registries using each; check, create and update",
     },
-    capabilities: { queryTable: "oidc_provider_configuration", mutationSubcommands: [] },
+    capabilities: { queryTable: "oidc_provider_configuration", mutationSubcommands: ["create", "update"], mutationReadOnlyFlags: { create: ["dry-run"], update: ["dry-run"] } },
     module: "./commands/oidc.js", exportName: "oidcCmd",
   },
   "jwt": {
     definition: {
       command: "jwt [subcommand]",
-      describe: "JWT providers and signing keys: algorithm, keystore certificate, claims and who uses each (read-only)",
+      describe: "JWT providers, signing keys and claims: read them, create and update providers and claims, update keys, and decode a token locally",
     },
-    capabilities: { queryTable: "jwt_provider", mutationSubcommands: [] },
+    capabilities: { queryTable: "jwt_provider", mutationSubcommands: ["create", "update", "key-update", "claim-add", "claim-update"], mutationReadOnlyFlags: { create: ["dry-run"], update: ["dry-run"], "key-update": ["dry-run"], "claim-add": ["dry-run"], "claim-update": ["dry-run"] } },
     module: "./commands/jwt.js", exportName: "jwtCmd",
   },
   "actions": {
@@ -598,9 +615,10 @@ const deferredFamilies = {
   "connections": {
     definition: {
       command: "connections [subcommand]",
-      describe: "Inspect HTTP connections and the credentials they use; secrets are never read (read-only)",
+      describe: "HTTP connections and the credentials they use; find outbound calls on Basic Auth, make an OAuth 2.0 credential and repoint them; secrets are never read",
     },
-    capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
+    // A registry and a REST message are application files, so these writes go through the capture guard.
+    capabilities: { queryTable: "http_connection", mutationContext: "table", table: "oauth_entity", mutationSubcommands: ["oauth-credential", "repoint"] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
   "basicauth": {
@@ -1063,11 +1081,12 @@ const deferredFamilies = {
     definition: {
       command: "dashboards [subcommand]",
       aliases: ["dashboard"],
-      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create one, add widgets",
+      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create, update, clone, delete, share, add widgets",
     },
     capabilities: {
       queryTable: "par_dashboard",
-      mutationSubcommands: ["create", "add-widget"],
+      mutationSubcommands: ["create", "add-widget", "add-filter", "update", "clone", "duplicate", "delete", "share", "unshare", "tabs add", "tabs update", "tabs rename", "tabs remove", "widgets move", "widgets update", "widgets resize", "widgets remove"],
+      operations: { "add-widget": "create", "add-filter": "create", duplicate: "create", share: "update", unshare: "delete", "tabs rename": "update", "widgets move": "update", "widgets resize": "update" },
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },
