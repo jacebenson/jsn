@@ -448,6 +448,31 @@ const deferredFamilies = {
     },
     module: "./commands/document.js", exportName: "documentCmd",
   },
+  "certs": {
+    definition: {
+      command: "certs [subcommand]",
+      aliases: ["certificates"],
+      describe: "X.509 certificates and keystores: expiry, days left and where each is used (read-only)",
+    },
+    capabilities: { queryTable: "sys_certificate", mutationSubcommands: [] },
+    module: "./commands/certs.js", exportName: "certsCmd",
+  },
+  "oidc": {
+    definition: {
+      command: "oidc [subcommand]",
+      describe: "OIDC provider configurations: metadata, issuer, user claim, caching and the registries using each (read-only)",
+    },
+    capabilities: { queryTable: "oidc_provider_configuration", mutationSubcommands: [] },
+    module: "./commands/oidc.js", exportName: "oidcCmd",
+  },
+  "jwt": {
+    definition: {
+      command: "jwt [subcommand]",
+      describe: "JWT providers and signing keys: algorithm, keystore certificate, claims and who uses each (read-only)",
+    },
+    capabilities: { queryTable: "jwt_provider", mutationSubcommands: [] },
+    module: "./commands/jwt.js", exportName: "jwtCmd",
+  },
   "actions": {
     definition: {
       command: "actions [subcommand]",

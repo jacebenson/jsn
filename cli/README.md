@@ -871,6 +871,32 @@ record is read back. Like other customization writes it needs an intended
 scope and update set (`--expect-scope` and `--expect-update-set` in scripts);
 `--dry-run` needs neither, prints the record and writes nothing.
 
+## Certificates, OIDC providers and JWT providers
+
+```sh
+jsn certs list --active
+jsn certs show "Okta signing"
+jsn oidc list
+jsn oidc show Okta
+jsn jwt list
+jsn jwt keys
+```
+
+`certs list` gives each X.509 certificate and keystore with its subject,
+issuer, expiry and days left, soonest first, and every record that uses it:
+JWT signing keys and verifier maps, SAML assertion keystores, protocol profiles
+(mutual TLS) and the HTTP connections, REST messages and methods, SOAP messages
+and functions and OAuth registries on them, email accounts, SOAP functions,
+WS-Security profiles, Azure service principals and push applications. `certs show` adds the thumbprints (SHA-1, its `x5t`, SHA-256) and
+key type parsed from the stored PEM. `oidc list` and `oidc show` give each OIDC
+provider configuration's metadata URL, issuer, the claim matched to a user
+field, how long the metadata and JWKS are cached, JTI checks, claim validations,
+and the OAuth OIDC registries and protected resources that use it. `jwt list`,
+`jwt show` and `jwt keys` give each JWT provider's signing key, algorithm,
+keystore certificate and its expiry, claims, and the OAuth registries and
+profiles that name it. All are read-only; passwords and client secrets are
+never read.
+
 ## Register an event
 
 ```sh
