@@ -1360,6 +1360,24 @@ An unreadable count is an error, not zero. `update` previews by default, writes
 only the fields that differ and reads them back. Creating, deleting and
 switching rules on are outside this command.
 
+## AI agents and MCP servers
+
+`src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP
+configuration and never run an agent. Agent, tool, workflow and trigger columns
+are the ones the ServiceNow SDK's `AiAgent` and `AiAgenticWorkflow` writers set:
+`sn_aia_agent_tool_m2m` (agent, tool), `sn_aia_team_member` (agent, usecase),
+`sn_aia_trigger_configuration.usecase`, and `sn_aia_trigger_agent_usecase_m2m`
+(`related_resource_table`, `related_resource_record`). The docs name the
+execution tables and the MCP Server Console and MCP Client tables but not their
+columns, so those are found in `sys_dictionary`: by the table a reference points
+at, and by the labels the docs give. A missing `sn_aia_*` table means AI Agent
+Studio (`com.snc.sn_aia`) is not installed, and the command says so. An auth
+scope's `mcp_server` must be an `auth_server_connection.resource` (the platform's
+`validateMCPServerForMcpAuthScopes` rule refuses anything else), so scopes are
+matched to connections on that value. `mcp_known_client_pattern` reads take
+`security_admin` with admin overrides off; rows the count shows but the read
+hides are reported as hidden, never as none.
+
 ## AI Search configuration
 
 `src/aisearch.js` reads AI Search's configuration tables and never indexes,
