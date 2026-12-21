@@ -424,7 +424,7 @@ const deferredFamilies = {
   "platform": {
     definition: {
       command: "platform",
-      describe: "Inspect read-only platform health, node statistics and the instance's current time",
+      describe: "Inspect read-only platform health, node statistics, the instance's current time and how it reads dates",
     },
     capabilities: {
       mutationSubcommands: [],
@@ -587,9 +587,10 @@ const deferredFamilies = {
   "basicauth": {
     definition: {
       command: "basicauth [subcommand]",
-      describe: "Move off Basic Auth: the restriction's status, recorded accounts and what still uses it (read-only)",
+      describe: "Move off Basic Auth: the restriction's status, recorded accounts, what still uses it, per-account decisions and settings",
     },
-    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: [] },
+    // decide writes data rows; set writes sys_properties, which the current update set captures.
+    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: ["decide", "set"], mutationContextExemptSubcommands: ["decide"] },
     module: "./commands/basicauth.js", exportName: "basicauthCmd",
   },
   "nowassist": {
@@ -609,6 +610,28 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
+  "assistants": {
+    definition: {
+      command: "assistants [subcommand]",
+      aliases: ["assistant", "vaassistants"],
+      describe: "Virtual Agent assistants (Custom Greetings and Setup): list, show, channels and audit; create and update them, set setup topics, promoted topics, search, tools and messages, and turn commands off per channel",
+    },
+    capabilities: {
+      queryTable: "sys_cs_context_profile",
+      mutationSubcommands: ["create", "update", "set-topic", "unset-topic", "promote", "demote", "add-search", "remove-search", "add-tool", "remove-tool", "set-message", "unset-message", "command-off", "command-on"],
+      operations: { "set-topic": "update", "unset-topic": "update", promote: "create", demote: "delete", "add-search": "create", "remove-search": "delete", "add-tool": "create", "remove-tool": "delete", "set-message": "update", "unset-message": "delete", "command-off": "create", "command-on": "delete" },
+    },
+    module: "./commands/assistants.js", exportName: "assistantsCmd",
+  },
+  "vatopics": {
+    definition: {
+      command: "vatopics [subcommand]",
+      aliases: ["vat"],
+      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: [] },
+    module: "./commands/vatopics.js", exportName: "vatopicsCmd",
   },
   "taxonomy": {
     definition: {
