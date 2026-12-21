@@ -566,15 +566,6 @@ const deferredFamilies = {
     capabilities: { queryTable: "sys_report", mutationSubcommands: ["create", "update"] },
     module: "./commands/reports.js", exportName: "reportsCmd",
   },
-  "pa": {
-    definition: {
-      command: "pa [subcommand]",
-      describe: "Performance Analytics operations: collection health, job runs and source timings",
-      summary: "Performance Analytics health and runs",
-    },
-    capabilities: { queryTable: "sysauto_pa", mutationSubcommands: [] },
-    module: "./commands/pa.js", exportName: "paCmd",
-  },
   "restmessage": {
     definition: {
       command: "restmessage [subcommand]",
@@ -917,6 +908,19 @@ const deferredFamilies = {
       mutationSubcommands: ["create", "add-widget"],
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
+  },
+  "pa": {
+    definition: {
+      command: "pa [subcommand]",
+      aliases: ["performance-analytics"],
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health and job runs",
+      summary: "Performance Analytics indicators, jobs and scores",
+    },
+    capabilities: {
+      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
+      mutationSubcommands: [],
+    },
+    module: "./commands/pa.js", exportName: "paCmd",
   },
   "aiux": {
     definition: {

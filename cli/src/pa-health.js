@@ -4,8 +4,10 @@
 // source per run: start, end, records, scores, heap). Scores are pa_scores_l1, whose indicator column holds the
 // indicator's integer id, not its sys_id. Nothing here runs, stops or changes a job.
 import { errNotFound, errUsage } from './errors.js';
+import { SYS_ID, raw, shown, malformed, params } from './pa-core.js';
 
-export const SYS_ID = /^[0-9a-f]{32}$/;
+// The PA core's identity and response helpers, shared by every operations module.
+export { SYS_ID, raw, shown, malformed };
 // Analytics Center's overview flags a job whose latest log is still collecting after an hour (AnalyticsOverviewUtils).
 export const LONG_RUN_SECONDS = 3600;
 // Days in one collection period, by pa_indicators.frequency; a score older than two periods is stale.
@@ -21,18 +23,16 @@ const LOG_FIELDS = 'sys_id,job,state,run_time,completed,errors,warnings,sys_crea
 const RUN_FIELDS = 'sys_id,job_config,job_config.job,job_config.no_of_indicators,job_config.no_of_indicator_sources,collection_state,node_name,errors,warnings,sys_created_on';
 const SOURCE_FIELDS = 'sys_id,indicator_source,job_config,job_config.job,start_at,end_at,no_of_records_processed,l1_scores_count,l2_scores_count,total_count_distinct_scores,max_heap_memory,is_db_view,is_hsql';
 
-export const raw = value => String((value && typeof value === 'object' ? value.value : value) ?? '');
-export const shown = value => String((value && typeof value === 'object' ? value.display_value ?? value.value : value) ?? '');
 const ref = value => raw(value) ? { sys_id: raw(value), name: shown(value) || raw(value) } : null;
 const int = value => { const n = Number(raw(value)); return Number.isFinite(n) ? n : null; };
-export const malformed = detail => Object.assign(new Error(`Malformed Performance Analytics response: ${detail}`), { code: 'malformed_response' });
 // Raw glide_date_time values are UTC "YYYY-MM-DD HH:MM:SS"; a duration's raw value counts from 1970-01-01.
 export const epoch = value => { const at = Date.parse(`${raw(value).replace(' ', 'T')}Z`); return Number.isNaN(at) ? null : at; };
 const seconds = (start, end) => { const a = epoch(start), b = epoch(end); return a === null || b === null ? null : Math.max(0, Math.round((b - a) / 1000)); };
 const codes = value => raw(value).replace(/^\[|\]$/g, '').split(',').map(code => code.trim()).filter(Boolean);
 
 export async function read(sdk, table, query, fields, limit, offset = 0, opts) {
-  const rows = await sdk.listStrict(table, new URLSearchParams({ sysparm_query: query, sysparm_fields: fields, sysparm_display_value: 'all', sysparm_limit: String(limit), sysparm_offset: String(offset) }), opts);
+  // The core's read plus a response clock, which health needs for a collecting log's age on the instance's clock.
+  const rows = await sdk.listStrict(table, params(query, fields, limit, offset), opts);
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row) || !SYS_ID.test(raw(row.sys_id)))) throw malformed(`expected ${table} rows with sys_ids`);
   return rows;
 }
