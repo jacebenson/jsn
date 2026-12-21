@@ -115,7 +115,8 @@ test('assistants audit finds orphaned rows, unusable setup and promoted topics, 
     'No active assistant applies without a condition, so conversations on Teams, Slack whose context matches no assistant\'s condition get none.',
     `Default chat experience's greeting setup topic ${GONE} was not found.`,
   ]);
-  assert.equal(again.data.findings.find(f => f.kind === 'no_fallback_assistant').fix, `jsn assistants update ${DEFAULT} --active`);
+  // The default's Active field is read-only, so no command can fix this one.
+  assert.equal(again.data.findings.find(f => f.kind === 'no_fallback_assistant').fix, undefined);
 });
 
 test('assistants writes refuse bad input and what the platform would refuse before any write', async t => {
@@ -138,6 +139,7 @@ test('assistants writes refuse bad input and what the platform would refuse befo
   await refuse(['create', '--name', 'New', '--condition', 'javascript:gs.getUser()'], /no script/);
   await refuse(['update', 'HR assistant'], /Give at least one of/);
   await refuse(['update', DEFAULT, '--condition', 'u_liveagent_url=x'], /The default applies when no other assistant does/);
+  await refuse(['update', DEFAULT, '--description', 'x', '--order', '5'], /The default's --description, --order are read-only; the platform's data policy refuses the change/);
   await refuse(['update', 'HR assistant', '--discovery', 'llm'], /HR assistant uses .*Fallback Topic\. \(NLU\/keyword\).*Order laptop \(NLU\/keyword\).*which LLM discovery cannot offer/);
   await refuse(['update', 'App assistant', '--no-active'], /Assistant scope is unknown or differs/);
   await refuse(['update', 'HR*', '--order', '5'], /cannot be matched exactly/);

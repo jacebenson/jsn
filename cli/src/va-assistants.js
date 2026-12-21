@@ -282,8 +282,7 @@ export async function auditAssistants(sdk) {
   const fallback = fallbackOf(assistants);
   if (!fallback) {
     const channels = await read(sdk, 'sys_cs_channel', 'ORDERBYname', 'sys_id,name', ALL);
-    add('no_fallback_assistant', `No active assistant applies without a condition, so ${channels.length ? `conversations on ${channels.map(row => raw(row.name)).join(', ')}` : 'conversations'} whose context matches no assistant's condition get none.`,
-      { fix: `jsn assistants update ${quote(DEFAULT_ID)} --active` });
+    add('no_fallback_assistant', `No active assistant applies without a condition, so ${channels.length ? `conversations on ${channels.map(row => raw(row.name)).join(', ')}` : 'conversations'} whose context matches no assistant's condition get none.`);
   }
   // Rows of every child table at once: the whole table, bounded, so a row for a deleted assistant is seen too.
   const rows = {};
@@ -431,6 +430,9 @@ export async function planUpdate(sdk, identifier, { name, description, discovery
   if (description !== undefined) fields.description = text(description, '--description', DESCRIPTION_MAX, { required: false });
   order(at);
   const a = await guarded(sdk, identifier, context);
+  // The data policy "Default Experience - Readonly fields" locks these on the default, for the Table API too.
+  const locked = [['--name', name], ['--description', description], ['--order', at], ['--active', active]].filter(([, v]) => v !== undefined).map(([flag]) => flag);
+  if (a.default && locked.length) throw errUsage(`The default's ${locked.join(', ')} ${locked.length > 1 ? 'are' : 'is'} read-only; the platform's data policy refuses the change. ${NOTHING}`);
   if (fields.name !== undefined && fields.name !== a.name) await uniqueName(sdk, fields.name, a.sys_id);
   if (at !== undefined) fields.order = String(order(at, { max: ORDER_EXEMPT.has(a.sys_id) ? Number.MAX_SAFE_INTEGER : 999 }));
   if (active !== undefined) fields.active = String(active);
@@ -589,7 +591,7 @@ export async function applyPlan(sdk, plan) {
       if (change.op === 'insert') done.sys_id = raw((await sdk.create(change.table, change.fields))?.sys_id) || null;
       else if (change.op === 'update') await sdk.update(change.table, change.sys_id, change.fields, { method: 'PATCH' });
       else await sdk.delete(change.table, change.sys_id);
-    } catch (error) { done.error = `${error.message}${error?.status === 403 ? ' Most ACLs on the assistant tables need the virtual_agent_admin role, which admin does not override.' : ''}`; }
+    } catch (error) { done.error = `${error.message}${error?.status === 403 && /ACL/.test(error.message) ? ' Most ACLs on the assistant tables need the virtual_agent_admin role, which admin does not override.' : ''}`; }
     if (!isSysId(done.sys_id ?? '')) { done.error ??= 'no sys_id came back'; done.verified = false; break; }
     const [back] = await read(sdk, change.table, `sys_id=${done.sys_id}`, ['sys_id', ...Object.keys(change.fields || {})].join(','), 1);
     if (change.op === 'delete') done.verified = !back;
