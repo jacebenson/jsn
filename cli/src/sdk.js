@@ -1303,6 +1303,7 @@ export class SDKClient {
     if (fields(options.minimumFields)) params.set('sysparm_min_fields', fields(options.minimumFields));
     if (fields(options.maximumFields)) params.set('sysparm_max_fields', fields(options.maximumFields));
     if (orderBy) params.set('sysparm_order_by', orderBy);
+    if (options.having) params.set('sysparm_having', options.having);
 
     const endpoint = `${this.baseURL}/api/now/stats/${table}?${params.toString()}`;
     const result = await this.request(endpoint, { method: 'GET' });
