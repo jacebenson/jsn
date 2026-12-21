@@ -1388,8 +1388,9 @@ Run Diagnostics actions pass, then follows the execution tracker. The tracker's
 result names the execution, which is read back with its messages. The processor
 checks `sn_pa_diagnostics.pa_diagnostic` itself and answers with a sentence
 instead of a progress id when the role is missing; that answer is a refusal.
-With a record, `PADiagnostics` runs only the diagnostics on that record's table,
-and drops only that record's stale findings. `pa_diagnostic_result` rows cannot
+With a table, `PADiagnostics` runs only the diagnostics on that table
+(`_getDiagnostic` filters on it whether or not a record is given); with a record
+it also evaluates and drops stale findings for that record alone. `pa_diagnostic_result` rows cannot
 be deleted by an admin through the Table API (its delete ACL has admin overrides
 off), so a run is the only way a finding goes away. `mark` writes only
 `pa_diagnostic_log.state`, the field with its own write ACL.

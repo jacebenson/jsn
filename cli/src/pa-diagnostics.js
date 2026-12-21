@@ -114,7 +114,8 @@ export async function showExecution(sdk, id, { limit = 50, offset = 0 } = {}) {
 
 // --- run ---
 
-// The diagnostics a run would evaluate, chosen the way PADiagnostics._getDiagnostic chooses them: active, and on the record's table when one is given.
+// The diagnostics a run would evaluate, chosen the way PADiagnostics._getDiagnostic chooses them: active, and on the table
+// when one is passed, with or without a record. A record only narrows which rows each diagnostic evaluates.
 export async function planRun(sdk, { diagnostics = [], table, record } = {}) {
   checkTable(table);
   if (record !== undefined && table === undefined) throw errUsage('--record needs --table, the table the record is on.');
@@ -158,8 +159,8 @@ export async function runDiagnostics(sdk, plan, options = {}) {
   const started = await startRollbackWorker(sdk, params, { processor: 'sn_pa_diagnostics.PADiagnosticsAjax', noun: 'diagnostics run', check,
     refused: answer => /permission/i.test(answer || '') ? `The instance refused to start the diagnostics: ${answer}. ${NOTHING}` : null, ...options });
   const { progressId, status, message: trackerMessage, result, lost } = started;
-  let outcome = {};
-  try { outcome = JSON.parse(result || '{}'); } catch { outcome = {}; }
+  let outcome;
+  try { outcome = JSON.parse(result || '{}') || {}; } catch { outcome = {}; }
   const id = String(outcome.url || '').match(/([0-9a-f]{32})\s*$/)?.[1];
   if (status !== 'successful' || !id) throw unsure(`The diagnostics run ended ${status}${trackerMessage ? ` (${trackerMessage})` : ''}${id ? '' : ' and named no run'}. Check ${check}.`, check);
   let run;
