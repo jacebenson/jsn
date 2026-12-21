@@ -1094,12 +1094,15 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health and job runs",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health, job runs and score snapshots",
       summary: "Performance Analytics indicators, jobs and scores",
     },
     capabilities: {
-      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
-      mutationSubcommands: [],
+      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats", snapshots: "pa_snapshots" })[argv._?.[1]] || "pa_indicators",
+      // Snapshot rows are collected data, not application files, so cleaning them skips the capture context.
+      mutationSubcommands: ["snapshots clean"],
+      mutationContextExemptSubcommands: ["snapshots clean"],
+      operations: { "snapshots clean": "delete" },
     },
     module: "./commands/pa.js", exportName: "paCmd",
   },

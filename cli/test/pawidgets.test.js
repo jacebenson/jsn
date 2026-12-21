@@ -106,8 +106,19 @@ test('pawidgets list, show and usage read widgets, their indicators, pages, dash
   assert.deepEqual([broken.pages, broken.orphan_sections, broken.complete], [[], 1, true]);
 });
 
-test('pawidgets audit names missing indicators and breakdowns, widgets with nothing to show, unmigratable and unplaced widgets, and orphan indicator rows', async t => {
-  const { s, run } = await world(t);
+test('pawidgets audit names missing indicators and breakdowns, widgets with nothing to show, unmigratable and unplaced widgets, and orphan indicator rows; bad input is refused before any request and a malformed or denied read is never success', async t => {
+  const { s, api, run } = await world(t);
+  for (const args of [['list', '--type', 'gauge'], ['list', '--limit', '0'], ['list', '--name', 'a^b'], ['list', '--indicator', 'a\nb'], ['list', '--visualization', 'Line'],
+    ['show', 'a^b'], ['usage', '--offset', '-1'], ['audit', '--limit', '10001']]) {
+    const refused = await run(...args);
+    assert.equal(refused.exit, 2, args.join(' '));
+  }
+  assert.equal(api().length, 0);
+  s.stray.par_coreui_migration_bridge_component = [{ ...TABLES.par_coreui_migration_bridge_component[0], sys_id: id('1f'), widget: W2 }];
+  const stray = await run('show', W1);
+  assert.notEqual(stray.exit, 0);
+  assert.match(stray.stdout + stray.stderr, /belongs to another widget/);
+  delete s.stray.par_coreui_migration_bridge_component;
   const audit = await run('audit');
   assert.equal(audit.exit, 0, audit.stdout + audit.stderr);
   assert.deepEqual(audit.data.checked, { widgets: 5, widget_indicators: 3, placements_cut: 0, complete: true });
@@ -123,20 +134,6 @@ test('pawidgets audit names missing indicators and breakdowns, widgets with noth
   const crowded = await run('audit');
   assert.deepEqual([crowded.data.checked.placements_cut, crowded.data.checked.complete, crowded.data.findings.some(f => f.kind === 'unplaced')], [5, false, false]);
   assert.match(formatWidgets(crowded.data, 'audit'), /5 widget\(s\) have more portal sections than jsn reads/);
-});
-
-test('pawidgets refuses bad input before any request and never reports a malformed or denied read as success', async t => {
-  const { s, api, run } = await world(t);
-  for (const args of [['list', '--type', 'gauge'], ['list', '--limit', '0'], ['list', '--name', 'a^b'], ['list', '--indicator', 'a\nb'], ['list', '--visualization', 'Line'],
-    ['show', 'a^b'], ['usage', '--offset', '-1'], ['audit', '--limit', '10001']]) {
-    const refused = await run(...args);
-    assert.equal(refused.exit, 2, args.join(' '));
-  }
-  assert.equal(api().length, 0);
-  s.stray.par_coreui_migration_bridge_component = [{ ...TABLES.par_coreui_migration_bridge_component[0], sys_id: id('1f'), widget: W2 }];
-  const stray = await run('show', W1);
-  assert.notEqual(stray.exit, 0);
-  assert.match(stray.stdout + stray.stderr, /belongs to another widget/);
   s.fail.pa_widgets = failure(403, 'Insufficient rights');
   const denied = await run('audit');
   assert.notEqual(denied.exit, 0);

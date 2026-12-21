@@ -1422,6 +1422,22 @@ A `pa_job_indicators` row whose indicator has no `id` points at a deleted or
 unreadable indicator. Rows that name another job or run than the one asked
 for are an error, not data.
 
+## Performance Analytics snapshots
+
+`src/pa-snapshots.js` reads `pa_snapshots`: one row per indicator, date
+(`start_at`, yyyymmdd), and optionally one breakdown element (raw sys_ids in
+`breakdown` and `element`), whose compressed `sys_ids` column holds the
+comma-separated records behind the score. jsn reads exactly one row per
+indicator, element and date; two are an error, never a pick. Records are read
+from the indicator source's `facts_table` by `sys_idIN`, 100 ids per request,
+and ids that do not read back are reported as unreadable. Compare uses the
+`PASnapshot.getCompareIDs` sets: moved out (first date only), shared, moved in
+(second date only). Retention is the indicator's `snapshot_periods` when
+`override_periods` is set, else the entry of
+`com.snc.pa.dc.keep_snapshots_for.frequency` for its frequency. `clean`
+deletes `pa_snapshots` rows only, refuses over `--limit` before any delete, and
+recounts afterwards.
+
 ## AI agents and MCP servers
 
 `src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP

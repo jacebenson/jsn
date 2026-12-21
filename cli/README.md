@@ -1898,6 +1898,30 @@ its time, records processed, scores written, heap and whether it read a database
 `runs sources` ranks source runs by time; the table has no duration column, so jsn ranks the latest
 1,000 in the window. All three are reads and work on read-only profiles.
 
+## Performance Analytics snapshots
+
+```sh
+jsn pa snapshots list --indicator "Number of open incidents" --from 2026-12-01
+jsn pa snapshots show <snapshot>
+jsn pa snapshots records "Number of open incidents" --date 2026-12-20 --fields number,short_description,priority
+jsn pa snapshots compare "Number of open incidents" --from 2026-12-01 --to 2026-12-20
+jsn pa snapshots clean --before 2026-06-01 --indicator "Number of open incidents" --yes
+```
+
+A snapshot is the list of records collected with a score, kept for automated indicators with Collect
+records on (`pa_snapshots`). `list` filters by indicator, `--breakdown` with `--element`, and date.
+`show` gives the record count, the indicator source's table, and how many periods the platform keeps
+(the indicator's override, else `com.snc.pa.dc.keep_snapshots_for.frequency` for its frequency).
+`records` reads the records behind one score from that table, a page at a time, and lists ids that no
+longer read back (deleted since, or hidden from you) instead of dropping them. `compare` lists what moved
+out, stayed and moved in between two dates, the sets KPI Details' Compare records and
+`PASnapshot.getCompareIDs` use.
+
+`clean` deletes snapshot rows dated before `--before`, for every indicator or one. It previews the count
+per indicator with each one's retention until `--yes`, refuses (deleting nothing) when more than `--limit`
+(default 100, at most 1,000) match, and counts again afterwards, exiting 1 unless none is left. Scores
+and the records themselves are not touched; drill-down and record comparison for those dates stop.
+
 ## Legacy Performance Analytics widgets
 
 ```sh
