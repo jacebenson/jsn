@@ -31,7 +31,7 @@ export const flowsCmdDefinition = {
   aliases: ['flow'],
   describe: 'Manage Flow Designer flows',
 };
-declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings', 'triggers create', 'triggers publish', 'subflows create'], executionSubcommands: ['test'], mcpUnavailableSubcommands: ['export'] });
+declareCapabilities('flows', { queryTable: argv => argv._?.[1] === 'executions' ? 'sys_flow_context' : 'sys_hub_flow', transactionScopeOption: 'scope', mutationContextExemptSubcommands: ['test', 'unlock', 'settings'], mutationContextFlags: { settings: ['run-as'] }, mutationSubcommands: ['clone', 'copy', 'create', 'update', 'edit', 'delete', 'publish', 'test', 'unlock', 'settings', 'triggers create', 'triggers publish', 'subflows create'], executionSubcommands: ['test'], mcpUnavailableSubcommands: ['export'] });
 export const flowsCmd = wrap => ({ ...flowsCmdDefinition, load: () => require('./commands/flows.js').flowsCmd(wrap) });
 
 export const workflowsCmdDefinition = {
@@ -286,11 +286,12 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases and stale articles; create, check out, publish, retire, republish and recall articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases, article templates and stale articles; create and change templates; create, update, check out, publish, retire, republish and recall articles",
       summary: "Knowledge articles, bases and stale articles",
     },
-    // Articles are operational data, so their writes need no update set.
-    capabilities: { mutationContext: "operational", mutationSubcommands: ["create", "checkout", "publish", "retire", "republish", "recall"], operations: { checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
+    // Articles are operational data, so their writes need no update set. Templates and their fields are application
+    // files, so the template writes do.
+    capabilities: { mutationContextExemptSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall"], mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "template-create", "template-update", "template-field"], operations: { "template-create": "create", "template-update": "update", "template-field": argv => argv.type !== undefined ? "create" : "update", update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
   "snippets": {
@@ -367,6 +368,21 @@ const deferredFamilies = {
       removeRow: { subcommand: "remove", flags: ["role", "user"], only: { inherited: "false" } },
     },
     module: "./commands/userroles.js", exportName: "userRolesCmd",
+  },
+  "userprefs": {
+    definition: {
+      command: "userprefs [subcommand]",
+      aliases: ["userpref"],
+      describe: "Read and change ServiceNow user preferences (sys_user_preference) for a user or as the default; jsn's own settings are jsn preferences",
+    },
+    // A user's row is operational data; a default (empty user) is captured in update sets, so only set-default needs capture context.
+    capabilities: {
+      queryTable: "sys_user_preference",
+      mutationSubcommands: ["set", "set-default", "unset", "copy", "reset"],
+      mutationContextExemptSubcommands: ["set", "unset", "copy", "reset"],
+      operations: { "set-default": "update", copy: "update", unset: "delete", reset: "delete" },
+    },
+    module: "./commands/userprefs.js", exportName: "userPrefsCmd",
   },
   "tickets": {
     definition: {
@@ -543,6 +559,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "nowassist": {
+    definition: {
+      command: "nowassist [subcommand]",
+      aliases: ["na"],
+      describe: "Now Assist skills: where each is on, what it runs, its prompts and providers, an audit, and turning them on, off, in product and their settings",
+    },
+    capabilities: { queryTable: "sn_nowassist_skill_config", mutationSubcommands: ["activate", "deactivate", "in-product", "set"], operations: { activate: "update", deactivate: "update", "in-product": "update", set: "update" } },
+    module: "./commands/nowassist.js", exportName: "nowassistCmd",
+  },
   "aisearch": {
     definition: {
       command: "aisearch [subcommand]",
@@ -551,6 +576,40 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
+  "taxonomy": {
+    definition: {
+      command: "taxonomy [subcommand]",
+      describe: "Employee Center and Service Portal taxonomies: topic trees, connected content, contributors and an audit; create and change taxonomies and topics, connect content",
+      summary: "Portal taxonomies, topics and connected content",
+    },
+    // Taxonomies, topics and contributor rows are application files; connections are data, so connect and disconnect need no update set.
+    capabilities: { queryTable: "topic", mutationSubcommands: ["create", "update", "add-topic", "update-topic", "connect", "disconnect", "add-contributor", "remove-contributor"],
+      mutationContextExemptSubcommands: ["connect", "disconnect"],
+      operations: { "add-topic": "create", "update-topic": "update", connect: "create", disconnect: "delete", "add-contributor": "create", "remove-contributor": "delete" } },
+    module: "./commands/taxonomy.js", exportName: "taxonomyCmd",
+  },
+  "aiagents": {
+    definition: {
+      command: "aiagents [subcommand]",
+      aliases: ["aia"],
+      describe: "AI Agent Studio: agents, their tools, workflows and triggers, recent runs and where they failed, and an audit; create and update agents, tools, tool links, workflows and triggers",
+    },
+    // AI Agent Studio records are application files, so writes take the scope and update set guard.
+    capabilities: { queryTable: "sn_aia_agent", mutationSubcommands: ["create", "update", "create-tool", "update-tool", "add-tool", "update-tool-link", "create-workflow", "update-workflow", "create-trigger", "update-trigger"],
+      operations: { "create-tool": "create", "update-tool": "update", "add-tool": "create", "update-tool-link": "update", "create-workflow": "create", "update-workflow": "update", "create-trigger": "create", "update-trigger": "update" } },
+    module: "./commands/aiagents.js", exportName: "aiagentsCmd",
+  },
+  "mcpservers": {
+    definition: {
+      command: "mcpservers [subcommand]",
+      aliases: ["mcps"],
+      describe: "MCP servers the instance serves and calls, their tools, connections, auth scopes and known clients; create and update auth scopes and known clients",
+    },
+    // Auth scopes are application files and take the scope and update set guard; known-client patterns are not.
+    capabilities: { queryTable: "sn_mcp_server_registry", mutationContext: "table", table: "mcp_auth_scopes", mutationContextExemptSubcommands: ["add-client", "update-client"],
+      mutationSubcommands: ["add-scope", "update-scope", "add-client", "update-client"], operations: { "add-scope": "create", "update-scope": "update", "add-client": "create", "update-client": "update" } },
+    module: "./commands/mcpservers.js", exportName: "mcpserversCmd",
   },
   "cleanup": {
     definition: {
@@ -821,14 +880,16 @@ const deferredFamilies = {
   "plugins": {
     definition: {
       command: "plugins",
-      describe: "Show a plugin with its nested dependencies, compare plugins across instances, activate one, and read batch install plans",
+      describe: "Show a plugin with its nested dependencies, compare plugins across instances, activate one or roll it back, and read batch install plans",
     },
     capabilities: {
       skipContextHeader: true,
       noImpersonateSubcommands: ["compare"],
-      // Activation writes plugin state, not metadata an update set captures, as store install does.
-      mutationSubcommands: ["install"],
-      mutationContextExemptSubcommands: ["install"],
+      // Activation and rollback write plugin state, not metadata an update set captures, as store install does.
+      mutationSubcommands: ["install", "rollback"],
+      mutationContextExemptSubcommands: ["install", "rollback"],
+      // A rollback deletes what the activation created.
+      operations: { rollback: "delete" },
     },
     module: "./commands/plugins.js", exportName: "pluginsCmd",
   },
@@ -892,6 +953,14 @@ const deferredFamilies = {
     },
     module: "./commands/catalog.js", exportName: "catalogCmd",
   },
+  "pamigration": {
+    definition: {
+      command: "pamigration [subcommand]",
+      describe: "The Core UI to Platform Analytics migration: its properties, what it has migrated as the Migration Center counts it, bridge rows, Core UI ACLs it turned off, and what is not migrated yet (read-only)",
+    },
+    capabilities: { queryTable: "par_coreui_migration_bridge_dashboard", mutationSubcommands: [] },
+    module: "./commands/pamigration.js", exportName: "pamigrationCmd",
+  },
   "atf": {
     definition: {
       command: "atf [subcommand]",
@@ -907,6 +976,14 @@ const deferredFamilies = {
     },
     module: "./commands/atf.js", exportName: "atfCmd",
   },
+  "coreuidashboards": {
+    definition: {
+      command: "coreuidashboards [subcommand]",
+      describe: "Legacy Core UI dashboards (pa_dashboards): tabs and their pages, permissions, breakdown sources, what the Platform Analytics migration made of each, and an audit of the rows that link them",
+    },
+    capabilities: { queryTable: "pa_dashboards", mutationSubcommands: [] },
+    module: "./commands/coreuidashboards.js", exportName: "coreuidashboardsCmd",
+  },
   "dashboards": {
     definition: {
       command: "dashboards [subcommand]",
@@ -918,6 +995,14 @@ const deferredFamilies = {
       mutationSubcommands: ["create", "add-widget"],
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
+  },
+  "pawidgets": {
+    definition: {
+      command: "pawidgets [subcommand]",
+      describe: "Legacy Performance Analytics widgets (pa_widgets): what each shows, the pages and dashboards it sits on, and what the Platform Analytics migration made of it",
+    },
+    capabilities: { queryTable: "pa_widgets", mutationSubcommands: [] },
+    module: "./commands/pawidgets.js", exportName: "pawidgetsCmd",
   },
   "aiux": {
     definition: {

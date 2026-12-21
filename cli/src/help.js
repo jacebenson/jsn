@@ -111,6 +111,7 @@ const ACCESS_COMMANDS = [
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
   { name: 'userroles', alias: 'ur', desc: 'Direct user roles' },
   { name: 'users', alias: 'user', desc: 'Manage users' },
+  { name: 'userprefs', desc: 'User preferences on the instance (sys_user_preference): list, get, set, copy, reset' },
 ];
 
 const UX_COMMANDS = [
@@ -129,11 +130,14 @@ const UX_COMMANDS = [
   { divider: '── Core UI ──' },
   { name: 'uipages', desc: 'UI pages' },
   { name: 'uimacros', desc: 'UI macros' },
+  { name: 'pamigration', desc: 'Core UI to Platform Analytics migration status (read-only)' },
   { name: 'listcontrols', alias: 'lc', desc: 'List controls' },
+  { name: 'coreuidashboards', desc: 'Legacy Core UI dashboards: tabs, permissions, migration, audit (read-only)' },
 
   { divider: '── Service Portal ──' },
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
+  { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
 
   { divider: '── Next Experience (Workspaces) ──' },
@@ -142,6 +146,7 @@ const UX_COMMANDS = [
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
+  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit, migration (read-only)' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
@@ -179,7 +184,10 @@ const CONFIG_COMMANDS = [
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
   { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
+  { name: 'aiagents', alias: 'aia', desc: 'AI agents, tools, workflows, triggers: read, audit, create, update' },
+  { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
 ];
 
 const DEVELOPER_COMMANDS = [
