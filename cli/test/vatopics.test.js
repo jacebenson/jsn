@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
+import { isMutationCommand } from '../src/mutations.js';
 import { rankedDiscoveries } from '../src/commands/find.js';
 import { buildCLI } from '../src/cli.js';
 import { formatShow } from '../src/va-topics.js';
@@ -8,7 +9,7 @@ import { formatShow } from '../src/va-topics.js';
 const id = n => n.toString(16).padStart(32, '0');
 const [ORDER, ORDER_CB, BLOCK, BLOCK_CB, HIDDEN, DRAFT_CB, FAQ, FAQ_CB, SUBFLOW, ACTION_SNAPSHOT, GONE] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(id);
 const topic = (sys_id, name, extra) => ({ sys_id, name, title: name, type: 'STANDARD', model_type: 'llm', active: 'true', published: 'true', last_published_on: '2026-12-01 00:00:00', discoverable: 'true', visible: 'true',
-  library: 'false', cb_topic_id: '', nlu_intent: '', nlu_model: '', key_phrases: '', description: '', sys_updated_on: '2026-12-01 00:00:00', ...extra });
+  library: 'false', cb_topic_id: '', nlu_intent: '', nlu_model: '', key_phrases: '', description: '', sys_updated_on: '2026-12-01 00:00:00', sys_scope: 'global', ...extra });
 const node = (nid, stepType, name, extra) => ({ id: nid, stepType, name, ...extra });
 // The design graph Assistant Designer writes: goals of nodes and edges, and variables.
 const ORDER_GRAPH = JSON.stringify({ graph_api_version: '1.0.82', variables: { v1: { id: 'v1', name: 'laptop', label: 'Laptop', category: 'vaInputs', varType: 'reference', table: 'alm_hardware' } },
@@ -37,7 +38,7 @@ async function instance(t, { route } = {}) {
         topic(FAQ, 'FAQ', { model_type: 'nlu_keyword', nlu_intent: 'faq_intent', nlu_model: 'it_model', cb_topic_id: FAQ_CB, published: 'false', last_published_on: '' }),
       ],
       sys_cb_topic: [
-        { sys_id: ORDER_CB, name: 'Order a laptop', type: 'STANDARD', model_type: 'llm', description: 'Orders a laptop.', graph: ORDER_GRAPH, sys_updated_on: '2026-12-05 00:00:00' },
+        { sys_id: ORDER_CB, name: 'Order a laptop', type: 'STANDARD', model_type: 'llm', description: 'Orders a laptop.', graph: ORDER_GRAPH, sys_updated_on: '2026-12-05 00:00:00', sys_scope: 'global' },
         { sys_id: BLOCK_CB, name: 'Ask for details', type: 'TOPIC_BLOCK', model_type: 'llm', description: '', graph: BLOCK_GRAPH, sys_updated_on: '2026-11-30 00:00:00' },
         { sys_id: FAQ_CB, name: 'FAQ', type: 'STANDARD', model_type: 'nlu_keyword', description: '', graph: BLOCK_GRAPH, sys_updated_on: '2026-12-01 00:00:00' },
         { sys_id: DRAFT_CB, name: 'New topic', type: 'STANDARD', model_type: 'llm', description: 'Draft', graph: BLOCK_GRAPH, sys_updated_on: '2026-12-10 00:00:00' },
@@ -149,4 +150,55 @@ test('vatopics show walks a topic\'s flow from Start and resolves the blocks, su
   assert.equal((await wrong.run(['vatopics', 'show', 'Order a laptop'])).ok, false);
   const garbled = await instance(t, { route: req => req.pathname.endsWith('/sys_cb_topic') ? json({ result: [{ sys_id: ORDER_CB, name: 'Order a laptop', graph: '{not json', sys_updated_on: '2026-12-05 00:00:00' }] }) : undefined });
   assert.equal((await garbled.run(['vatopics', 'show', 'Order a laptop'])).ok, false);
+});
+
+const CONTEXT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+const topicWrites = mock => mock.writes().filter(req => /sys_c[sb]_topic\//.test(req.pathname)).map(req => [req.method, req.pathname.split('/').slice(-2).join('/'), req.json()]);
+
+test('vatopics update previews by default, writes only the flags that differ with --yes, reads them back, and refuses what it cannot change', async t => {
+  const mock = await instance(t);
+  const change = ['vatopics', 'update', 'Order a laptop', '--active', 'false', '--visible', 'true', '--discoverable', 'false'];
+  for (const extra of [[], ['--yes', '--dry-run']]) {
+    const { data, exit } = await mock.run([...change, ...CONTEXT, ...extra]);
+    assert.equal(exit, 0);
+    assert.deepEqual([data.dry_run, data.writes_performed], [true, false]);
+    assert.deepEqual(data.changes.map(c => [c.table, c.sys_id, c.field, c.from, c.to]), [['sys_cs_topic', ORDER, 'active', 'true', 'false'], ['sys_cs_topic', ORDER, 'discoverable', 'true', 'false']]);
+    assert.equal(data.rerun, `jsn vatopics update ${ORDER} --active false --discoverable false --visible true --expect-scope global --expect-update-set 'Fixture Set' --yes --profile fixture`);
+  }
+  assert.deepEqual([{ yes: true }, { yes: true, 'dry-run': true }].map(flags => isMutationCommand({ _: ['vatopics', 'update'], ...flags })), [true, false]);
+  assert.deepEqual(topicWrites(mock), []);
+
+  const done = await mock.run([...change, ...CONTEXT, '--yes']);
+  assert.equal(done.exit, 0, done.stdout + done.stderr);
+  assert.deepEqual(topicWrites(mock), [['PUT', `sys_cs_topic/${ORDER}`, { active: 'false', discoverable: 'false' }]]);
+  assert.deepEqual([done.data.verified, done.data.results.map(r => r.verified)], [true, [true]]);
+  // Asked again, nothing differs and nothing is sent. Making a short-described LLM topic discoverable warns; a block warns it is never discovered.
+  const again = await mock.run([...change, ...CONTEXT, '--yes']);
+  assert.deepEqual([again.data.changes, again.data.writes_performed, topicWrites(mock).length], [[], false, 1]);
+  const back = (await mock.run(['vatopics', 'update', ORDER, '--discoverable', 'true', '--dry-run'])).data;
+  assert.match(back.warnings.join(' '), /3 words.*Properties tab/);
+  assert.match((await mock.run(['vatopics', 'update', 'Ask for details', '--discoverable', 'true', '--dry-run'])).data.warnings.join(' '), /never discovered/);
+
+  // A value that does not hold, or a refused write, exits 1 and says which; a topic outside the intended scope is refused before any write.
+  const dropped = await instance(t, { route: req => req.method === 'PUT' && req.pathname.includes('/sys_cs_topic/') ? json({ result: { sys_id: ORDER } }) : undefined });
+  const lost = await dropped.run(['vatopics', 'update', ORDER, '--active', 'false', ...CONTEXT, '--yes']);
+  assert.deepEqual([lost.exit, lost.data.verified, lost.data.results[0].mismatches], [1, false, [{ field: 'active', sent: 'false', got: 'true' }]]);
+  const denied = await instance(t, { route: req => req.method === 'PUT' && req.pathname.includes('/sys_cs_topic/') ? failure(403) : undefined });
+  const refusedWrite = await denied.run(['vatopics', 'update', ORDER, '--active', 'false', ...CONTEXT, '--yes']);
+  assert.deepEqual([refusedWrite.exit, refusedWrite.data.results[0].written], [1, false]);
+  const foreign = await instance(t, { route: req => req.method === 'GET' && req.pathname === `/api/now/table/sys_cs_topic/${ORDER}` ? json({ result: { sys_id: ORDER, sys_scope: id(99) } }) : undefined });
+  assert.equal((await foreign.run(['vatopics', 'update', ORDER, '--active', 'false', ...CONTEXT, '--yes'])).ok, false);
+  assert.deepEqual(topicWrites(foreign), []);
+
+  for (const [args, message] of [
+    [['Order a laptop'], /--active, --discoverable or --visible/],
+    [['Order a laptop', '--active', 'maybe'], /--active takes true or false/],
+    [['New topic', '--active', 'false'], /not found|publish it/i],
+    [['Order a laptop^ORactive=true', '--active', 'false'], /Name the topic by its sys_id/],
+  ]) {
+    const refused = await mock.run(['vatopics', 'update', ...args, ...CONTEXT, '--yes']);
+    assert.equal(refused.ok, false, args.join(' '));
+    assert.match(refused.stdout + refused.stderr, message, args.join(' '));
+  }
+  assert.equal(topicWrites(mock).length, 1);
 });
