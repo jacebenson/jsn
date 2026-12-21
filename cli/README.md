@@ -1015,6 +1015,27 @@ as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
 checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
 issuer. The token is never sent anywhere or printed.
 
+```sh
+jsn oidc create --name Entra --metadata-url https://login.microsoftonline.com/<tenant>/v2.0/.well-known/openid-configuration \
+  --user-claim preferred_username --user-field user_name --expect-scope global --expect-update-set "OIDC" --yes
+jsn jwt key-update "Box key" --kid box-2 --x5t --dry-run
+jsn jwt create --name Box --key "Box key" --expiry 300 --dry-run
+jsn jwt claim-add --provider Box --name aud --value https://api.box.com/oauth2/token --dry-run
+jsn jwt claim-update <claim sys_id> --value <new value> --dry-run
+```
+
+`oidc create` and `update`, `jwt create` and `update`, `jwt key-update`, and
+`jwt claim-add` and `claim-update` write the fields each form sets with the
+Table API. Each previews until `--yes` (`--dry-run` previews on a
+read-only profile), checks every input before a request, sends only the fields
+that differ, reads the record back and exits 1 when a field did not hold. They
+are application files captured in the selected update set, so a write needs
+`--expect-scope` and `--expect-update-set`. A JWT key is created on the JWT Keys
+form, because the instance opens its keystore with the Signing Key Password,
+which jsn never sets. `key-update` changes RSA keys on a Java or BC FIPS
+keystore; HMAC and KMF keys, password fields and OAuth registries are left to
+their forms.
+
 ## Register an event
 
 ```sh
@@ -1059,14 +1080,30 @@ in with.
 jsn connections list --limit 50
 jsn connections show "<connection name>" --format styled
 jsn connections show <sys_id> --get data.credential.table
+jsn connections plan
+jsn connections oauth-credential --name "Acme API" --client-id abc123 \
+  --client-secret-file ./acme.secret --token-url https://auth.acme.example/oauth/token \
+  --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn connections repoint --rest-message "Acme orders" --oauth "Acme API default_profile" \
+  --expect-scope global --expect-update-set "Auth hardening"
 ```
+
+`plan` lists the HTTP connections on a Basic Auth credential and the REST
+messages and functions set to Basic Auth, with the command that moves each.
+`oauth-credential` makes what an outbound OAuth 2.0 client credentials call
+needs: an OAuth provider registry with the remote system's client ID, secret and
+token URL, its default profile, and an OAuth 2.0 credential. jsn reads the
+secret from the file and never prints it, and the insert's reply does not carry
+it back. `repoint` points a connection at an OAuth 2.0 credential, or a REST
+message or function at an OAuth profile, and previews first. The old Basic
+credential or profile stays, and the preview prints the command that switches
+back (`--basic`).
 
 `list` reads `http_connection` with its connection alias, URL or host, active
 flag, and its credential's name, type and table. `show` gives one connection
 and, for an OAuth 2.0 credential, adds its OAuth profile, grant type and
 Application Registry entry. Every read names its fields, so passwords, keys, client secrets
-and tokens are never requested; `oauth_entity` and `oauth_credential` are never
-read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
+and tokens are never requested; `oauth_credential` is never read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
 
 ## Moving off Basic Auth
@@ -1145,6 +1182,40 @@ converted to the caller's session zone instead, so these commands never use it.
 saved entry back and compare it; `update` takes the entry's sys_id and rewrites `--start` and
 `--end` together. Entries are data, so they need no update set; the schedule
 record itself is an application file and does.
+
+## REST API keys, HMAC and access policies
+
+```sh
+jsn apikeys list --user svc.acme
+jsn apikeys create --name "Acme sync" --user svc.acme --expires +90d --yes
+jsn apikeys revoke "Acme sync" --yes
+jsn apikeys hmac list
+jsn apikeys hmac secret --name acme --user svc.acme --secret-file ./acme.hmac --yes
+jsn apipolicies profiles
+jsn apipolicies audit --namespace now
+jsn apipolicies create --name "Locations by OAuth" --api "Table API" --method GET \
+  --tables cmn_location --profiles "OAuth token" --expect-scope global --expect-update-set "Auth hardening" --yes
+jsn apipolicies update "Locations by OAuth" --no-active --expect-scope global --expect-update-set "Auth hardening" --yes
+```
+
+API keys and HMAC are the shared-secret replacements for Basic Auth. jsn never
+reads a key's token or a shared secret. The platform makes an API key's token
+on insert, and `create` prints the link to the key's form, where it can be
+copied. For an HMAC shared secret, jsn makes the secret and writes it only to
+the new 0600 file named by `--secret-file`.
+
+A REST API access policy names the inbound auth profiles a REST API accepts.
+An API no active policy covers accepts any authentication the instance allows,
+Basic Auth included. `apipolicies audit` lists those APIs from the REST API
+catalogue, and the policies that still map a Basic Auth profile. `create`
+checks the API, version, method and resource against the catalogue before it
+writes, and refuses a second active policy for the same configuration. The
+Table API drops a policy's API, version and resource, so `create` writes the
+policy through the XML import, as `records create --write-mode metadata` does,
+and recaptures it into the update set. That needs a UI session from a Basic
+profile with a password or an OAuth profile. Policies
+and HMAC configurations are application files, so their writes need
+`--expect-scope` and `--expect-update-set`; keys and shared secrets are data.
 
 ## Table cleanup rules
 
@@ -1481,6 +1552,35 @@ open the page. If a step fails, the error names each record already created and
 the command that deletes them. All five are read back, and a difference exits
 nonzero. `--dry-run` checks everything and writes nothing, so it works on a
 read-only profile and needs no capture context.
+
+## Announcements
+
+```sh
+jsn announcements list --live
+jsn announcements audit
+jsn announcements portal create --title "Mail outage tonight" --end +6h --style Urgent --portals sp,esc \
+  --expect-scope global --expect-update-set "Comms" --yes
+jsn announcements banner create --title "Mail outage tonight" --end +6h --color critical --apps "Unified Navigation" --yes
+jsn announcements banner expire <sys_id> --yes
+```
+
+Two kinds share the command. A portal announcement (`announcement`) shows in
+Service Portal by its types (Banner, Widget) and its portal list, every portal
+when the list is empty. A banner announcement (`sys_ux_banner_announcement`)
+shows in the Next Experience apps whose banner config it is mapped to. `list`
+and `show` say whether each is live, scheduled, expired or off, where it shows
+and to whom; `show` adds a portal announcement's dismissal count (a banner's
+dismissals live in the user's session only). `audit` finds portal announcements
+still active after their end, announcements mapped to nothing that shows them,
+and live ones with no end.
+
+`create`, `update` and `expire` preview unless `--yes`. Every flag and name is
+checked before the first write, including the platform's own before rules: the
+start must come before the end, and a banner for specified users needs a role
+or group. The record and its mappings are read back, and a difference exits 1.
+`expire` sets the end to now; `portal expire --off` clears Active instead. A
+portal announcement is an application file, so its writes need
+`--expect-scope` and `--expect-update-set`; a banner is data and needs neither.
 
 ## Portal taxonomies and topics
 

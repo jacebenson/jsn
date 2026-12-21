@@ -515,6 +515,8 @@ export function buildCLI() {
     .command(deferredFamily('oidc', wrap))
     .command(deferredFamily('jwt', wrap))
     .command(deferredFamily('usercriteria', wrap))
+    .command(deferredFamily('apikeys', wrap))
+    .command(deferredFamily('apipolicies', wrap))
     .command(deferredFamily('aliases', wrap))
     .command(deferredFamily('connections', wrap))
     .command(deferredFamily('basicauth', wrap))
@@ -549,6 +551,7 @@ export function buildCLI() {
     .command(deferredFamily('uxlists', wrap))
     .command(deferredFamily('uxapplicability', wrap))
     .command(deferredFamily('workspaces', wrap))
+    .command(deferredFamily('announcements', wrap))
     .command(deferredFamily('dashboards', wrap))
     .command(deferredFamily('pawidgets', wrap))
     // USER EXPERIENCE — Navigation
