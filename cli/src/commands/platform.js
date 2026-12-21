@@ -3,6 +3,7 @@ import { formatCommandList } from '../helpers.js';
 import { boundedReads } from '../bounded-reads.js';
 import { AppError, CodeAPI } from '../errors.js';
 import { instanceClock, utcStamp } from '../flow-context.js';
+import { addBusinessHours, checkUserName, convertZone, durationString, MAX_DATE_VALUES, PLATFORM_DEFAULT_ZONE, readDateValues, readSystemFormats, readUserFormats, resolveSchedule } from '../platform-dates.js';
 
 function numberOrString(value) {
   const n = Number(value);
@@ -257,8 +258,6 @@ export function selectClusterRows(rows, nodeId, allNodes) {
   return rows.filter(row => valueOf(row.sys_id) === nodeId);
 }
 
-// The platform's zone when neither the user nor glide.sys.default.tz names one.
-const PLATFORM_DEFAULT_ZONE = 'America/Los_Angeles';
 const ZONE_SOURCES = {
   user: 'your time zone',
   system: 'the system time zone, which your user record does not override',
@@ -335,7 +334,7 @@ export function platformCmd(wrap) {
     // Children come from the registry, not a second hand-written list.
     handler: wrap(async (argv, app) => {
       const subcommands = argv.subcommands || [];
-      const summary = "Inspect read-only platform health, node statistics and the instance's current time.";
+      const summary = "Inspect read-only platform health, node statistics, the instance's current time and how it reads dates.";
       app.ok({
         command: 'platform',
         subcommands,
@@ -420,12 +419,62 @@ export function platformCmd(wrap) {
     }).command({
       command: 'time',
       describe: "Show the instance's current time in UTC and in your time zone, read from its clock without a script",
+      builder: (y) => y.option('user', { type: 'string', describe: "Also show this user's time zone, date and time formats and wall clock, and the system's (a user_name)" }),
       handler: wrap(async (argv, app) => {
         app.requireInstance();
+        if (argv.user !== undefined) checkUserName(String(argv.user));
         const time = await readInstanceTime(app.sdk);
-        app.ok({ ...time, context: { instance_url: app.getEffectiveInstance(), clock: 'instance' } }, {
-          summary: `Instance time ${time.utc} UTC${time.local ? `; ${time.local} in ${time.time_zone} (UTC${time.utc_offset}), ${ZONE_SOURCES[time.time_zone_source]}` : ''}`,
+        let named = {};
+        if (argv.user !== undefined) {
+          const system = await readSystemFormats(app.sdk);
+          const user = await readUserFormats(app.sdk, String(argv.user), system);
+          const clock = user.time_zone && zonedClock(new Date(`${time.utc.replace(' ', 'T')}Z`), user.time_zone);
+          named = { system, named_user: { ...user, local: clock?.local ?? null, utc_offset: clock?.offset ?? null } };
+          if (!system) named.warnings = [...(time.warnings || []), 'sys_properties could not be read, so the system time zone and formats are unknown.'];
+        }
+        const user = named.named_user;
+        app.ok({ ...time, ...named, context: { instance_url: app.getEffectiveInstance(), clock: 'instance' } }, {
+          summary: `Instance time ${time.utc} UTC${time.local ? `; ${time.local} in ${time.time_zone} (UTC${time.utc_offset}), ${ZONE_SOURCES[time.time_zone_source]}` : ''}${user?.local ? `; ${user.local} for ${user.user} in ${user.time_zone} (UTC${user.utc_offset}), shown as ${user.date_format} ${user.time_format}` : ''}`,
         });
+      }),
+    }).command({
+      command: 'date <values..>',
+      describe: 'Show what date-time strings become as a GlideDateTime, or what gs.* relative dates resolve to now, in UTC and as displayed, run by the platform without a script',
+      builder: (y) => y
+        .positional('values', { type: 'string', array: true, describe: `Up to ${MAX_DATE_VALUES} literals such as "2031-02-03 04:05:06", or relative dates such as gs.daysAgoStart(2)` })
+        .option('user', { type: 'string', describe: "Also show each value in this user's time zone and formats (a user_name)" })
+        .option('from-user', { type: 'boolean', default: false, describe: "Read each value as --user's wall clock (yyyy-MM-dd HH:mm:ss) and give its UTC value" })
+        .epilogue('Flags: time_dropped (ISO 8601 with a T keeps only the date), not_parsed, day_month_order. Relative dates are the gs.*Ago*, beginningOf* and endOf* functions list filters use.'),
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const values = (argv.values || []).map(String);
+        const result = await readDateValues(app.sdk, values, { user: argv.user === undefined ? undefined : String(argv.user), fromUser: argv.fromUser === true });
+        const flagged = result.values.filter(value => value.flags.length).length;
+        app.ok({ ...result, context: { instance_url: app.getEffectiveInstance(), evaluated_by: argv.fromUser ? 'TimeSpanScheduler (GlideAjax)' : 'query parser (GET /api/now/ui/query_parse)' } }, {
+          summary: result.values.map(value => `${value.input} -> ${value.utc ?? '(none)'} UTC${value.display ? `, ${value.display} displayed` : ''}${value.user_local ? `, ${value.user_local} for ${result.named_user.user}` : ''}${value.flags.length ? ` [${value.flags.map(flag => flag.code).join(', ')}]` : ''}`).join('; ') + (flagged ? `. ${flagged} value(s) flagged; see flags.` : ''),
+        });
+      }),
+    }).command({
+      command: 'business-hours <schedule>',
+      describe: 'Show when a number of hours on a schedule, starting now, ends: GlideSchedule.add with its entries and holidays, run by the platform without a script',
+      builder: (y) => y
+        .positional('schedule', { type: 'string', describe: 'A cmn_schedule sys_id or exact name' })
+        .option('hours', { type: 'number', demandOption: true, describe: 'Hours of schedule time to add, in whole minutes (7.5 is 7 hours 30 minutes)' }),
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const hours = Number(argv.hours);
+        durationString(hours);
+        const schedule = await resolveSchedule(app.sdk, String(argv.schedule));
+        const time = await readInstanceTime(app.sdk);
+        const added = await addBusinessHours(app.sdk, schedule, hours);
+        const endsUtc = added.ends_display && time.time_zone ? await convertZone(app.sdk, added.ends_display, time.time_zone, 'UTC') : null;
+        const warnings = [...(time.warnings || []), ...(endsUtc ? [] : ['The end time could not be read as yyyy-MM-dd HH:mm:ss in a known zone; message has the platform\'s words.'])];
+        app.ok({
+          schedule, hours, duration: added.duration, starts_utc: time.utc, ends_utc: endsUtc, ends_display: added.ends_display, time_zone: time.time_zone,
+          ...(!schedule.time_zone && { note: `The schedule names no time zone, so it runs in the session's zone (${time.time_zone || 'unknown'}).` }),
+          message: added.message, ...(warnings.length && { warnings }),
+          context: { instance_url: app.getEffectiveInstance(), evaluated_by: 'SLADefinitionAJAX (GlideAjax)', clock: 'instance' },
+        }, { summary: `${hours} hour(s) on ${schedule.name} from ${time.utc} UTC end ${endsUtc ? `${endsUtc} UTC (${added.ends_display} in ${time.time_zone})` : `per the platform: ${added.message}`}` });
       }),
     }),
   };
