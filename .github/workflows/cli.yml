@@ -1,7 +1,20 @@
 name: "Internal: CLI Tests (called by CI)"
-# PRs, main, releases and manual runs all execute the full offline CLI suite.
+# PR/main CI runs the full offline suite on Ubuntu and focused platform-specific
+# tests on macOS/Windows. Manual validation asks for the full suite on all three;
+# release and production-publish callers pass full_suite: true.
 on:
   workflow_call:
+    inputs:
+      full_suite:
+        description: Run the full offline CLI suite on all three OS runners
+        required: false
+        type: boolean
+        default: false
+      ref:
+        description: Optional commit ref to test; defaults to the caller commit
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,9 +43,12 @@ jobs:
     defaults:
       run:
         working-directory: cli
+    env:
+      JSN_CI_FULL_SUITE: ${{ github.event_name == 'workflow_dispatch' || inputs.full_suite == true }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
       - name: Exclude ephemeral workspace and temp from Windows Defender scanning
         if: runner.os == 'Windows'
@@ -49,13 +65,31 @@ jobs:
           cache: npm
           cache-dependency-path: cli/package-lock.json
       - run: npm ci
-      - name: Run CLI test suite
-        if: runner.os != 'Windows'
+      - name: Select focused platform CLI tests
+        if: runner.os != 'Linux' && env.JSN_CI_FULL_SUITE != 'true'
+        env:
+          JSN_SELECTED_TESTS_FILE: ${{ runner.temp }}/jsn-selected-tests.json
+        run: node ../.github/scripts/platform-cli-tests.mjs --platform ${{ matrix.label }} --out "${{ runner.temp }}/jsn-selected-tests.json"
+      - name: Run CLI test suite (Ubuntu)
+        if: runner.os == 'Linux'
         env:
           JSN_TEST_COUNT_FILE: ${{ runner.temp }}/jsn-test-count.json
         run: npm test -- --test-shard=${{ matrix.shard }}
-      - name: Run CLI test suite (Windows)
-        if: runner.os == 'Windows'
+      - name: Run CLI test suite (macOS selected)
+        if: runner.os == 'macOS' && env.JSN_CI_FULL_SUITE != 'true'
+        env:
+          JSN_SELECTED_TESTS_FILE: ${{ runner.temp }}/jsn-selected-tests.json
+        run: npm test -- --test-shard=${{ matrix.shard }}
+      - name: Run CLI test suite (macOS full)
+        if: runner.os == 'macOS' && env.JSN_CI_FULL_SUITE == 'true'
+        run: npm test -- --test-shard=${{ matrix.shard }}
+      - name: Run CLI test suite (Windows selected)
+        if: runner.os == 'Windows' && env.JSN_CI_FULL_SUITE != 'true'
+        env:
+          JSN_SELECTED_TESTS_FILE: ${{ runner.temp }}/jsn-selected-tests.json
+        run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=5
+      - name: Run CLI test suite (Windows full)
+        if: runner.os == 'Windows' && env.JSN_CI_FULL_SUITE == 'true'
         run: npm test -- --test-shard=${{ matrix.shard }} --test-concurrency=5
       - name: Check offline test count budget
         if: matrix.lint
