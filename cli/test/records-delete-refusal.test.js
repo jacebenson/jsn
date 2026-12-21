@@ -42,7 +42,7 @@ async function refusal(f, args) {
   }
 }
 
-test('records delete on a group membership refuses, names groupmembers remove for that row, and deletes nothing', async () => {
+test('records delete on a group membership refuses, names groupmembers remove for that row, and deletes nothing; with --force it deletes that row', async () => {
   const f = fixture([{ sys_id: ROW, group: ref(GROUP), user: ref(USER) }]);
   const error = await refusal(f, { table: 'sys_user_grmember', profile: 'dev' });
   assert.equal(error.message, `Delete record from sys_user_grmember (${ROW}) — confirmation required. Pass --yes only after your user approves this operation.`);
@@ -54,6 +54,10 @@ test('records delete on a group membership refuses, names groupmembers remove fo
   assert.deepEqual(f.reads, [{ table: 'sys_user_grmember', sysparm_query: `sys_id=${ROW}`, sysparm_limit: '2',
     sysparm_display_value: 'false', sysparm_fields: 'sys_id,group,user' }]);
   assert.deepEqual(f.deletes, []);
+
+  const forced = fixture([{ sys_id: ROW, group: ref(GROUP), user: ref(USER) }]);
+  await forced.run({ table: 'sys_user_grmember', force: true });
+  assert.deepEqual(forced.deletes, [{ table: 'sys_user_grmember', id: ROW }]);
 });
 
 test('records delete on a direct user role names userroles remove; an inherited row gets no pointer', async () => {
