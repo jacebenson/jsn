@@ -1443,6 +1443,44 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## Virtual Agent assistants
+
+`src/va-assistants.js` treats a Custom Greetings and Setup record
+(`sys_cs_context_profile`) as the assistant and reads its child tables by the
+assistant's raw sys_id. A conversation gets the lowest-ordered active assistant
+whose condition (an encoded query on `v_interaction_context`) matches, else the
+unconditional one, normally the Default chat experience at order 1000; Now
+Assist panel assistants (`model_type=nowassistpanel`) serve the panel and are
+left out of that choice. A custom assistant uses the default's setup topic for
+any type it does not set. Writes check what the platform checks: the setup and
+promoted topic pickers' reference qualifiers (`CsContextProfile`), and the
+business rules for order under 1000, one setup topic per type, the default's
+four required types, six promoted topics, one search mapping, one message per
+type and an AI Search fallback only while `glide.ais.enabled` is true. Types are
+read from `sys_choice`, never hard-coded. Each change is read back, and the first
+that does not hold stops the rest and exits 1. Channel credentials
+(`sys_cs_provider_application.message_auth`) are named as set or not, never read.
+
+## Virtual Agent topics
+
+`src/va-topics.js` reads topics and never creates, edits, publishes or runs one.
+A topic is two records: the design (`sys_cb_topic`, whose `graph` JSON holds
+goals, nodes, edges and variables) and the compiled topic (`sys_cs_topic`, whose
+`cb_topic_id` holds the design's raw sys_id). Publishing also keeps the published
+design in `sys_cb_design_topic.compiled_topic`. Status follows Assistant
+Designer: a compiled topic not published is a draft, and a design saved after the
+compiled topic's `last_published_on` has unpublished changes; a design with no
+compiled topic was never published. The read ACL on `sys_cb_topic` hides
+system-category designs from admin, so those flows come from the published
+design and their unpublished changes are unknown. Discovery is LLM when
+`model_type` is `llm`, NLU when the topic has an intent or model, keyword when it
+has key phrases; blocks (`library`) are never discovered. Nodes call a block by
+its compiled topic's sys_id, a subflow by `sys_hub_flow_base` and an action by
+`sys_hub_action_type_base` (definitions or snapshots). Script includes are the
+class names a script calls (`new X(` and `X.y(`), less comments, the script's own
+declarations and known platform API namespaces; a name built at run time is not
+seen. Rows returned outside the ids asked for are an error, not data.
+
 ## Now Assist skills
 
 `src/nowassist.js` reads Now Assist's skill tables and never runs a skill or
@@ -1564,6 +1602,18 @@ count is shown beside the placements, never used for them. Whether the platform
 would migrate a widget follows `MigrateDashboardAjax.paWidgetMigrationCondition`.
 A read cut at its bound marks the widgets it covers as incomplete, and the
 audit claims nothing about them.
+
+`src/pa-widgets-write.js` creates and changes score, time series and breakdown
+widgets, checking the visualization against the form's `sys_choice` rows for
+the type, resolving the indicator, and finding the breakdown through the
+indicator's `pa_indicator_breakdowns` rows (breakdown names repeat), all before
+the first write.
+
+`src/pa-widgets-migrate.js` runs the platform's own widget migration in a
+background script and trusts it only when the `par_visualization` it reports
+and a `par_coreui_migration_bridge_component` row naming it both read back. A
+platform failure is reported as not migrated; any other error after the script
+ran is reported as an unknown outcome or a partial one, never as nothing done.
 
 ## Release channel
 

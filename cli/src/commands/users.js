@@ -5,7 +5,7 @@ import { resolveSysId } from '../resolve-record.js';
 import { listUserRoles, explainUserRoles, formatUserRoleWhy } from '../user-roles.js';
 import { explainUserAccess, formatUserAccess, userAccessSummary, unlockUser, formatUserUnlock, userUnlockSummary } from '../user-access.js';
 import { setUserPassword, formatUserPassword, userPasswordSummary } from '../user-password.js';
-import { basicAuthReport, formatBasicAuthReport } from '../basic-auth-report.js';
+import { basicAuthReport, formatBasicAuthReport, basicAuthReportSummary } from '../basic-auth-report.js';
 import { checkWriteFields, hideWrittenPasswords } from '../field-check.js';
 import { errUsage } from '../errors.js';
 
@@ -148,13 +148,10 @@ export function usersCmd(wrap) {
             app.requireInstance();
             const data = await basicAuthReport(app.sdk, { blocked: argv.blocked === true, limit: argv.limit });
             Object.defineProperty(data, '_formatted', { value: formatBasicAuthReport(data), enumerable: false });
-            const policy = data.policy;
-            const switches = policy.readable ? `active=${policy.active}, enforce=${policy.enforce}` : 'policy not readable';
             app.ok(data, {
-              summary: !data.exception_table.readable
-                ? `Basic Auth restriction ${switches}; exception table not readable (${data.exception_table.error}), so per-account verdicts are unknown`
-                : `Basic Auth restriction ${switches}; ${data.counts.total} exception row(s): ${data.counts.blocked} blocked, ${data.counts.allowed} allowed, ${data.counts.unknown} unknown`,
+              summary: basicAuthReportSummary(data),
               breadcrumbs: [
+                { action: 'migrate', cmd: 'jsn basicauth audit', description: 'What still uses Basic Auth, and what replaces it' },
                 { action: 'account', cmd: 'jsn users show <user>', description: 'Inspect one recorded account' },
                 { action: 'mid', cmd: 'jsn midservers add --help', description: 'Single-account diagnosis used by MID setup' },
               ],
