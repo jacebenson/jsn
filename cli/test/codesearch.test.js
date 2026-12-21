@@ -207,7 +207,6 @@ test('slow groups do not stop the search when their tables are not slow alone, a
   assert.equal(data.status, 'complete');
   assert.equal(data.recordCount, CATALOG.length);
   assert.equal(queriesOf(calls).filter((query) => tablesIn(query).length > 1).length, Math.ceil(CATALOG.length / 10), 'tables of a slow group are read alone from then on');
-
   // A table asked for by name keeps the ordinary request timeout.
   const named = fixture({ 0: [row(1)] });
   await search(named.app);

@@ -584,6 +584,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "basicauth": {
+    definition: {
+      command: "basicauth [subcommand]",
+      describe: "Move off Basic Auth: the restriction's status, recorded accounts, what still uses it, per-account decisions and settings",
+    },
+    // decide writes data rows; set writes sys_properties, which the current update set captures.
+    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: ["decide", "set"], mutationContextExemptSubcommands: ["decide"] },
+    module: "./commands/basicauth.js", exportName: "basicauthCmd",
+  },
   "nowassist": {
     definition: {
       command: "nowassist [subcommand]",
@@ -614,6 +623,15 @@ const deferredFamilies = {
       operations: { "set-topic": "update", "unset-topic": "update", promote: "create", demote: "delete", "add-search": "create", "remove-search": "delete", "add-tool": "create", "remove-tool": "delete", "set-message": "update", "unset-message": "delete", "command-off": "create", "command-on": "delete" },
     },
     module: "./commands/assistants.js", exportName: "assistantsCmd",
+  },
+  "vatopics": {
+    definition: {
+      command: "vatopics [subcommand]",
+      aliases: ["vat"],
+      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: [] },
+    module: "./commands/vatopics.js", exportName: "vatopicsCmd",
   },
   "taxonomy": {
     definition: {
