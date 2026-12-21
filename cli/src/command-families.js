@@ -107,6 +107,11 @@ function profileFamily(name, module, exportName, extra = {}) {
 // here: help, aliases, discovery and the mutation guard read them before any
 // handler loads, and the implementation module spreads the same object instead
 // of publishing a second signature/alias/description of its own.
+// jsn pa nouns and the table each reads and writes.
+const PA_TABLES = { indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds",
+  groups: "pa_tags", groupmembers: "pa_m2m_indicator_tags", units: "pa_units", scripts: "pa_scripts", bucketgroups: "pa_bucket_groups", buckets: "pa_buckets",
+  timeseries: "pa_aggregates", chartschemes: "pa_chart_color_schemes", targetschemes: "pa_target_color_schemes", retention: "pa_calendars_retention" };
+
 const deferredFamilies = {
 // Profile-backed families: identity and capability policy derive from
 // record-command-profiles.js; nothing restates their signature or aliases.
@@ -123,8 +128,9 @@ const deferredFamilies = {
     mutationSubcommands: AUDIT_MUTATION_PATHS,
     mutationReadOnlyFlags: { create: ["dry-run"] },
   }),
-  sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd", { mutationSubcommands: ["create"], mutationReadOnlyFlags: { create: ["dry-run"] } }),
-  spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create"], mcpUnavailableSubcommands: ["create"] }),
+  sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd", { mutationSubcommands: ["create", "update", "add-widget", "move-widget", "remove-widget", "set-options"],
+    mutationReadOnlyFlags: { create: ["dry-run"] }, operations: { "add-widget": "create", "move-widget": "update", "remove-widget": "delete", "set-options": "update" } }),
+  spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create", "update"], mcpUnavailableSubcommands: ["create", "update"] }),
   uipages: profileFamily("uipages", "./commands/_simple.js", "uiPagesCmd"),
   appmenu: profileFamily("appmenu", "./commands/_simple.js", "appMenuCmd"),
   acls: profileFamily("acls", "./commands/acls.js", "aclsCmd", { mutationSubcommands: ["add-role", "remove-role"], operations: { "add-role": "create", "remove-role": "delete" } }),
@@ -1094,14 +1100,19 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, audit, collection health and job runs",
-      summary: "Performance Analytics indicators, jobs and scores",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health and job runs",
+      summary: "Performance Analytics indicators, jobs, scores, configuration and health",
     },
+    // A configuration noun is one table; a write on an application-file table (extends sys_metadata) needs the scope and update set guard.
     capabilities: {
-      queryTable: argv => ({ indicators: "pa_indicators", sources: "pa_cubes", breakdowns: "pa_breakdowns", "breakdown-sources": "pa_dimensions", jobs: "sysauto_pa", targets: "pa_targets", thresholds: "pa_thresholds", health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
-      // Configuration writes are application files, so they need the capture context; running a job writes scores and logs.
+      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
+      table: argv => PA_TABLES[argv._?.[1]],
+      mutationContext: "table",
       mutationSubcommands: ["indicators create", "indicators update", "indicators add-breakdown", "sources create", "sources update", "breakdown-sources create", "breakdown-sources update",
-        "breakdowns create", "breakdowns update", "breakdowns map", "targets create", "targets update", "thresholds create", "thresholds update", "jobs create", "jobs update", "jobs add-indicator", "jobs run"],
+        "breakdowns create", "breakdowns update", "breakdowns map", "targets create", "targets update", "thresholds create", "thresholds update", "jobs create", "jobs update", "jobs add-indicator", "jobs run",
+        "groups create", "groups update", "groupmembers add", "groupmembers update", "units create", "units update", "scripts create", "scripts update",
+        "bucketgroups create", "bucketgroups update", "buckets create", "buckets update", "chartschemes create", "chartschemes update", "targetschemes create", "targetschemes update",
+        "retention create", "retention update"],
       operations: { "indicators add-breakdown": "create", "breakdowns map": "create", "jobs add-indicator": "create" },
       mutationContextExemptSubcommands: ["jobs run"],
       executionSubcommands: ["jobs run"],
@@ -1131,10 +1142,12 @@ const deferredFamilies = {
     definition: {
       command: "portals [subcommand]",
       aliases: ["portal", "spportals"],
-      describe: "Service Portal portals with their pages, theme and menu; menus, themes and an audit of broken links",
+      describe: "Service Portal portals with their pages, theme and menu; menus, themes and an audit of broken links; change portals, theme variables, menus and menu items",
       summary: "Service Portal portals, menus and themes",
     },
-    capabilities: { queryTable: "sp_portal", mutationContext: "table", table: "sp_portal", mutationSubcommands: [] },
+    capabilities: { queryTable: "sp_portal", mutationContext: "table", table: "sp_portal",
+      mutationSubcommands: ["update", "theme-set", "menu-create", "menu-update", "item-add", "item-update"],
+      operations: { "theme-set": "update", "menu-create": "create", "menu-update": "update", "item-add": "create", "item-update": "update" } },
     module: "./commands/portals.js", exportName: "portalsCmd",
   },
   "workspaces": {

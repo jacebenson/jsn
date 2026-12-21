@@ -317,7 +317,7 @@ const CAPABILITY_SCHEMA = {
   skipContextHeader: v => typeof v === 'boolean',
   skipContextHeaderSubcommands: isStringArray,
   skipDailyChecks: v => typeof v === 'boolean',
-  table: v => typeof v === 'string',
+  table: v => typeof v === 'string' || typeof v === 'function',
   transactionScopeOption: v => typeof v === 'string',
 };
 
@@ -347,7 +347,7 @@ const SCHEMA_DESCRIPTIONS = {
   skipContextHeader: 'a boolean',
   skipContextHeaderSubcommands: 'an array of strings',
   skipDailyChecks: 'a boolean',
-  table: 'a string',
+  table: 'a string or function',
   transactionScopeOption: 'a string',
 };
 
