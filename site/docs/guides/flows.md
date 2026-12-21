@@ -57,13 +57,26 @@ jsn flows update "Escalate stale incidents" --data-file flow.json --preview
 jsn flows update "Escalate stale incidents" --data-file flow.json
 ```
 
-A manifest can also hold only the changes; `jsn flows update --help` prints one. A saved step is found by its `order` alone, or by its exported `type` when only one step has that name. An order no step has adds a step and needs a `type`. Anything an exported manifest leaves out is kept and listed in the result. Remove a step with `"deleteSteps": [3]`; a step that stays and uses a deleted one is refused until it is given another value. To replace a step, list its order in `deleteSteps` and edit its entry: steps that use it follow the replacement. That is also how to change the values of a saved Set Flow Variables or Assign Subflow Outputs step. A flow's name, description, type and `runAs` are not changed by `update`; a manifest that differs there is refused.
+A manifest can also hold only the changes; `jsn flows update --help` prints one. A saved step is found by its `order` alone, or by its exported `type` when only one step has that name. An order no step has adds a step and needs a `type`. Anything an exported manifest leaves out is kept and listed in the result. Remove a step with `"deleteSteps": [3]`; a step that stays and uses a deleted one is refused until it is given another value. To replace a step, list its order in `deleteSteps` and edit its entry: steps that use it follow the replacement. That is also how to change the values of a saved Set Flow Variables or Assign Subflow Outputs step. A flow's name, description, type and `runAs` are not changed by `update`; a manifest that differs there is refused. Change who a flow runs as with `jsn flows settings` (below).
 
 `jsn flows create` also accepts an export, under a new `name`. Exported pills name steps by order, so they follow the steps into the new flow.
 
 - **Flow variables** are part of a creation manifest and are also accepted by `update`. Each entry is `{ name, label, type, order, mandatory, readonly }`; `uiUniqueIdentifier` is accepted when replaying an export so references stay stable. Both paths write them in the same patch as the other changes and verify each inserted variable in the ProcessFlow read-back, refusing a provider acknowledgement that did not persist it.
 - **Trigger edits** cover every family the picker offers for creation (`record_create`, `record_update`, `record_create_or_update`, `daily`, `weekly`, `monthly`, `repeat`, `run_once`, `email`, `knowledge_management`, `service_catalog`, `sla_task`, `remote_table_query`). `update` edits declared inputs by name (`trigger.inputs`) or the `table`/`condition` shortcuts where the saved trigger declares them; the table shortcut must be a non-empty string. Changing the trigger family would replace the trigger instance and is refused before any write.
 - **Mid-flow insertion**: add `"insert": true` to a `subflows` entry whose `order` is already occupied. Existing steps at and after that order shift up by one, keeping their identities, nesting, connections and input values. Insertion is its own update: it cannot be combined with actions, logic, trigger, stage, variable or another subflow entry in the same manifest, and only one insertion is accepted per update.
+
+## Who a flow runs as, and which records start it
+
+`jsn flows show` and `jsn flows export` say whether a flow runs as the user who started it (`runAs` `user`, the default) or as the system user (`system`). Change it with `jsn flows settings`, which previews until `--yes`:
+
+```bash
+jsn flows settings "Escalate stale incidents" --run-as system
+jsn flows settings "Escalate stale incidents" --run-as system --yes
+```
+
+The write goes to the flow record and is captured in an update set, so it needs `--expect-scope` and `--expect-update-set` as `update` does. A published flow runs its published snapshot, which keeps the old value until the flow's steps are next saved (with `update` or in Flow Designer) and it is published; publishing with no other change does not apply it. The result says when this applies. Inbound email flows always run as the user who started them.
+
+A record trigger fires only for records in its own table unless its `run_on_extended` input is on. When it is off and other tables extend the trigger's table, `create`, `update` and `show` say how many, and give the `update` that includes them.
 
 Remaining limitations: publishing/activation is a separate command, and a flow whose trigger type or logic block has no creation contract is still reported in `unsupported` by `flows export` rather than silently dropped. Preview and read-only runs write nothing.
 
