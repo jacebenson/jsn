@@ -179,6 +179,7 @@ const CONFIG_COMMANDS = [
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
   { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
+  { name: 'ailogs', desc: 'AI logs: Virtual Agent conversations, generative AI calls, usage, assists (read-only)' },
 ];
 
 const DEVELOPER_COMMANDS = [

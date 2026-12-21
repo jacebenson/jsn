@@ -985,6 +985,32 @@ that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
 
+## AI logs
+
+```sh
+jsn ailogs conversations --since 7d --state faulted
+jsn ailogs conversation <sys_id>
+jsn ailogs calls --skill "Incident summarisation" --errors
+jsn ailogs call <sys_id> --content
+jsn ailogs usage --by model --since 30d
+jsn ailogs assists
+```
+
+`conversations` lists Virtual Agent conversations by user, topic, channel, state
+and time, and `conversation-stats` counts them by state with live agent
+handoffs and the topics run, fallback topics included. `conversation` shows one
+as a transcript: each message with the topic it ran under, the NLU predictions
+with their confidence, the handoff, and any generative AI calls it made.
+`calls` lists generative AI calls (`sys_generative_ai_log`) with skill, model,
+tokens, time and error code; `call` shows one with its detail, metadata and
+usage rows, and the prompt and response only with `--content`. `usage` sums
+calls, errors, tokens and assists by skill, model or day, and warns when a
+model's logging is off or sampled. `assists` reads the entitlement tables.
+Message text, utterances, prompts and responses never appear in a list or a
+summary. When a table is missing or refused, the error names the role it
+needs: the generative AI log takes admin, and the entitlement tables take
+`sn_sub_man.admin`. All are read-only.
+
 ## SLAs on a record
 
 ```sh

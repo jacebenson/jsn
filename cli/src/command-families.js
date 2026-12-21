@@ -542,6 +542,14 @@ const deferredFamilies = {
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
   },
+  "ailogs": {
+    definition: {
+      command: "ailogs [subcommand]",
+      describe: "AI logs: Virtual Agent conversations, generative AI calls, usage and assist consumption (read-only)",
+    },
+    capabilities: { queryTable: "sys_generative_ai_log", mutationSubcommands: [] },
+    module: "./commands/ailogs.js", exportName: "ailogsCmd",
+  },
   "cleanup": {
     definition: {
       command: "cleanup [subcommand]",
