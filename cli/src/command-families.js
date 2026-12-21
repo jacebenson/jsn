@@ -533,6 +533,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "nowassist": {
+    definition: {
+      command: "nowassist [subcommand]",
+      aliases: ["na"],
+      describe: "Now Assist skills: where each is on, what it runs, its prompts and providers, and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sn_nowassist_skill_config", mutationSubcommands: [] },
+    module: "./commands/nowassist.js", exportName: "nowassistCmd",
+  },
   "aisearch": {
     definition: {
       command: "aisearch [subcommand]",
