@@ -1459,6 +1459,7 @@ system-category designs). The design (`sys_cb_topic`) takes create, write and
 delete only from `maint`, so its description, name and settings are Assistant
 Designer's alone. `sys_cs_topic` is an application file, so the write is held to
 the intended scope and update set.
+
 ## Now Assist skills
 
 `src/nowassist.js` reads Now Assist's skill tables and never runs a skill or
