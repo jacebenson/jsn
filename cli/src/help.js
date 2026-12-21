@@ -130,6 +130,7 @@ const UX_COMMANDS = [
   { name: 'uipages', desc: 'UI pages' },
   { name: 'uimacros', desc: 'UI macros' },
   { name: 'listcontrols', alias: 'lc', desc: 'List controls' },
+  { name: 'coreuidashboards', desc: 'Legacy Core UI dashboards: tabs, permissions, migration, audit (read-only)' },
 
   { divider: '── Service Portal ──' },
   { name: 'sppages', desc: 'Service Portal pages' },

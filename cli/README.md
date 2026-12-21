@@ -1335,6 +1335,31 @@ if a later step fails. `--dry-run` makes no instance requests and works on a
 read-only profile; a real deploy still needs a writable profile and intended
 scope/update-set context.
 
+## Legacy Core UI dashboards
+
+```sh
+jsn coreuidashboards list --group "Service desk"
+jsn coreuidashboards show "Incident Overview"
+jsn coreuidashboards tabs --name incident
+jsn coreuidashboards audit
+```
+
+These are the responsive dashboards of Core UI (`pa_dashboards`), apart from
+the Platform Analytics dashboards (`par_dashboard`) of `jsn dashboards` below.
+`show` gives a dashboard's tabs in order with each tab's page and canvas, its
+permissions, breakdown sources and group, the Platform Analytics dashboard it
+was migrated to, and any migration bridge row
+(`par_coreui_migration_bridge_dashboard`). `tabs` lists each `pa_tabs` row with
+its page and canvas and the dashboards that hold it, marking a link to a
+dashboard that is not on the instance. An instance with no Core UI dashboards
+lists none and exits 0.
+
+`audit` reads the dashboards, tabs, tab links, breakdown sources and
+permissions, then names link rows whose dashboard, tab or homepage is not on
+the instance, tabs whose page or canvas is not, dashboards naming a Platform
+Analytics dashboard that is not, and tabs that no dashboard on the instance
+holds.
+
 ## Fix scripts
 
 ```sh

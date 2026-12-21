@@ -1476,6 +1476,22 @@ Dispatch is not success; log and artifact readback are required.
 
 `src/flow-settings.js` owns `flows settings`. It reads the definition's `sys_flow_execution_setting` row by raw `source` and `source_type` with a two-row lookahead, refuses duplicates and foreign rows, and writes only the fields whose value changes. A failed read-back after a write is reported as unverified, never thrown away, because the write already happened. `--run-as` writes the flow's own `sys_hub_flow.run_as` and reads back that field and the master snapshot's, because a published flow runs its snapshot, and the platform rewrites the snapshot's run_as only when a publish follows a content save (a publish alone, or an Autosave version alone, keeps it); it is the one flag that brings `settings` under the capture-context guard (`mutationContextFlags`). `src/flow-run-notes.js` says who a flow runs as and counts the tables a record trigger with `run_on_extended` off leaves out, with one `sys_db_object` count over ten levels of `super_class`.
 
+## Legacy Core UI dashboards
+
+`src/coreui-dashboards.js` reads Core UI dashboards (`pa_dashboards`) and never
+changes them. A dashboard's tabs are `pa_m2m_dashboard_tabs` rows naming
+`pa_tabs`, whose `page` is a `sys_portal_page` and `canvas_page` a
+`sys_grid_canvas`; permissions, breakdown sources and the migration bridge row
+are read by the dashboard's raw sys_id, and a row naming another dashboard is a
+malformed response. A link to a dashboard, tab, page or canvas that is not on
+the instance is kept and marked missing, never dropped; the audit looks up by
+sys_id anything its own bounded reads did not return before calling it
+missing. A link row may name a homepage instead of a tab; only a tab sys_id
+that does not resolve is a missing tab. A tab is held only when a link row
+names a dashboard on the instance, and when the tab link read is cut no tab is
+called unheld. The audit's reads page by offset until an empty page, because a
+page thinned by row ACLs is shorter than asked for without being the end.
+
 ---
 
 ## ATF results
