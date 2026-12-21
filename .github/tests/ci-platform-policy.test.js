@@ -151,11 +151,15 @@ test('platform selection emits non-empty validated files and a visible count', (
     'cli/test/app-add.test.js',
     'cli/test/app-build-update-set.test.js',
     'cli/test/cli-e2e.test.js',
+    'cli/test/config-trust-persistence.test.js',
     'cli/test/credential-storage-platform.test.js',
     'cli/test/credential-storage-relative-path.test.js',
     'cli/test/credential-store.test.js',
+    'cli/test/credential-transport-security.test.js',
     'cli/test/docs-root-containment.test.js',
     'cli/test/extensions.test.js',
+    'cli/test/session-cache-cli.test.js',
+    'cli/test/session-cache-e2e.test.js',
   ];
 
   for (const platform of ['macos', 'windows']) {
@@ -176,7 +180,7 @@ test('platform selection emits non-empty validated files and a visible count', (
       assert.ok(selection.selected.length < allTests.length, `${platform} selection must stay focused, not the full suite`);
       assert.deepEqual(selection.selected, [...new Set(selection.selected)].sort(), 'selection is deduplicated and sorted');
       for (const file of selection.selected) {
-        assert.ok(expected.includes(file) || file.startsWith('cli/test/'), `unexpected selection path: ${file}`);
+        assert.ok(expected.includes(file) || (platform === 'macos' && file === 'cli/test/auth-escape.test.js'), `unexpected selection path: ${file}`);
         assert.match(file, /^cli\/test\/.+\.test\.js$/);
         assert.equal(file.includes('..'), false);
         assert.ok(fs.statSync(path.join(root, file)).isFile(), `missing selected test: ${file}`);

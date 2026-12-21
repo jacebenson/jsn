@@ -161,4 +161,3 @@ test('PR CI uses the explicit platform policy while the affected selector stays 
     assert.equal(source.includes('affected-tests'), false);
   }
 });
-
