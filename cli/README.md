@@ -903,6 +903,29 @@ and tokens are never requested; `oauth_entity` and `oauth_credential` are never
 read. A credential row hidden by ACLs keeps its name with type `null`; a 403 on
 any read fails the command rather than giving partial results.
 
+## Moving off Basic Auth
+
+```sh
+jsn basicauth status
+jsn basicauth users --blocked
+jsn basicauth audit --days 14
+```
+
+ServiceNow's Basic Auth restriction (Brazil) refuses a Basic Auth API call
+once enforcement starts, unless the account is web service access only, has
+MFA set up and sends a one-time password, is an allowed user, or holds an
+allowed role such as `snc_basic_auth_api_access`. `status` says which mode the
+instance is in (off, tracking or enforcing), when enforcement starts and
+whether its job is scheduled, and compares each setting with ServiceNow's
+recommended value. `users` lists the accounts the platform recorded using Basic
+Auth, with usage, last seen, decision, roles, MFA and UI sign-in, and whether
+enforcement blocks each one (`jsn users basic-auth` gives the same list).
+`audit` names what still uses Basic Auth and what replaces each: accounts that
+can sign in to the UI, integration accounts with admin, MID Server users,
+refused calls in the system log, API access policies that accept a Basic Auth
+profile, and the REST and SOAP messages, HTTP connections, credentials and
+profiles that send it. Every read names its fields, so no password is read.
+
 ## Schedules and their entries
 
 ```sh
