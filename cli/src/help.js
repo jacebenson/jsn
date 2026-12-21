@@ -110,6 +110,7 @@ const ACCESS_COMMANDS = [
   { name: 'grouproles', alias: 'gr', desc: 'Group roles' },
   { name: 'userroles', alias: 'ur', desc: 'Direct user roles' },
   { name: 'users', alias: 'user', desc: 'Manage users' },
+  { name: 'userprefs', desc: 'User preferences on the instance (sys_user_preference): list, get, set, copy, reset' },
 ];
 
 const UX_COMMANDS = [
