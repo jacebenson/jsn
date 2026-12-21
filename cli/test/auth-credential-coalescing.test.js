@@ -37,7 +37,7 @@ function countingStore(seed = {}) {
 
 const managerFor = (store, options = {}) => new AuthManager({ getUsername: () => 'fixture' }, { credentialStore: store, ...options });
 
-test('last_seen bookkeeping is coalesced per identity', (t) => {
+test('last_seen bookkeeping is coalesced per identity, and an already-fresh last_seen is not rewritten', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
   const { calls, store } = countingStore({ [key('fixture')]: { auth_method: 'basic', username: 'fixture', password: 'p', last_seen: 1 } });
   const auth = managerFor(store);
@@ -53,14 +53,11 @@ test('last_seen bookkeeping is coalesced per identity', (t) => {
   t.mock.timers.tick(301_000);
   auth.touchLastSeen(instance);
   assert.deepEqual({ load: calls.load, save: calls.save }, { load: 2, save: 2 });
-});
 
-test('an already-fresh last_seen is not rewritten', () => {
-  const now = Math.floor(Date.now() / 1000);
-  const { calls, store } = countingStore({ [key('fixture')]: { auth_method: 'basic', username: 'fixture', password: 'p', last_seen: now } });
-  const auth = managerFor(store);
-  auth.touchLastSeen(instance);
-  assert.deepEqual({ load: calls.load, save: calls.save }, { load: 1, save: 0 });
+  // An already-fresh last_seen is not rewritten.
+  const fresh = countingStore({ [key('fixture')]: { auth_method: 'basic', username: 'fixture', password: 'p', last_seen: Math.floor(Date.now() / 1000) } });
+  managerFor(fresh.store).touchLastSeen(instance);
+  assert.deepEqual({ load: fresh.calls.load, save: fresh.calls.save }, { load: 1, save: 0 });
 });
 
 test('concurrent expired-token requests share one refresh', async (t) => {
