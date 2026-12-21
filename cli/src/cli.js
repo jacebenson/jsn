@@ -551,6 +551,7 @@ export function buildCLI() {
     .command(deferredFamily('uxlists', wrap))
     .command(deferredFamily('uxapplicability', wrap))
     .command(deferredFamily('workspaces', wrap))
+    .command(deferredFamily('announcements', wrap))
     .command(deferredFamily('dashboards', wrap))
     .command(deferredFamily('pa', wrap))
     .command(deferredFamily('pawidgets', wrap))
