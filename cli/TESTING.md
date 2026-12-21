@@ -51,9 +51,10 @@ the saved summary with `node .github/scripts/check-test-budget.mjs <summary.json
 
 ## Native packed-artifact smoke pilot (#1126)
 
-This is an additive, opt-in experiment; it does not replace or weaken the full
-Ubuntu/macOS/Windows CLI gate in `.github/workflows/cli.yml` or the required
-`Tests` job in `.github/workflows/ci.yml`.
+This is an additive, opt-in experiment; it does not replace or weaken the
+required full Ubuntu suite and focused macOS/Windows platform checks in
+`.github/workflows/cli.yml` or the required `Tests` job in
+`.github/workflows/ci.yml`.
 
 - **Tooling (workflow-only, not distributed):** `.github/scripts/native-smoke.mjs`,
   `.github/tests/native-smoke.test.js`, and

@@ -286,11 +286,11 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases and stale articles; create, check out, publish, retire, republish and recall articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases, article templates and stale articles; create, update, check out, publish, retire, republish and recall articles",
       summary: "Knowledge articles, bases and stale articles",
     },
     // Articles are operational data, so their writes need no update set.
-    capabilities: { mutationContext: "operational", mutationSubcommands: ["create", "checkout", "publish", "retire", "republish", "recall"], operations: { checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
+    capabilities: { mutationContext: "operational", mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall"], operations: { update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
   "snippets": {
