@@ -588,9 +588,10 @@ const deferredFamilies = {
   "basicauth": {
     definition: {
       command: "basicauth [subcommand]",
-      describe: "Move off Basic Auth: the restriction's status, recorded accounts and what still uses it (read-only)",
+      describe: "Move off Basic Auth: the restriction's status, recorded accounts, what still uses it, per-account decisions and settings",
     },
-    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: [] },
+    // decide writes data rows; set writes sys_properties, which the current update set captures.
+    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: ["decide", "set"], mutationContextExemptSubcommands: ["decide"] },
     module: "./commands/basicauth.js", exportName: "basicauthCmd",
   },
   "nowassist": {

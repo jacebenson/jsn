@@ -124,6 +124,6 @@ export function evaluateBasicAuthAccount({ user, roleNames = [], policy, excepti
     return policy.allow_wsao === false ? blocked('decision converted, but allow_wsao is false') : allowed('decision converted: the enforcement job makes the account web service access only');
   }
   return blocked(pending
-    ? `decision ${effective} is recorded but not carried out, and the enforcement job has run; Execute decision on the exception row carries it out`
+    ? `decision ${effective} is recorded but not carried out, and the enforcement job has run; jsn basicauth decide carries it out`
     : `decision ${effective} was carried out, but the account no longer holds an allowed role or web service access only${wsaoNote}`);
 }
