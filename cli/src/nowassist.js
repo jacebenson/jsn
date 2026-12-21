@@ -123,7 +123,7 @@ export async function nowAssistList(sdk, { family, state, limit = 100, offset = 
 }
 
 const yes = value => value === null ? '?' : value ? 'yes' : 'no';
-const onText = value => value === null ? 'on unknown' : value ? 'on' : 'off';
+export const onText = value => value === null ? 'on unknown' : value ? 'on' : 'off';
 const familyText = f => !f ? 'no family' : f.missing ? `family ${f.sys_id} (not found)` : f.name ? f.path.join(' > ') : `family ${f.sys_id}`;
 export function formatList(data) {
   const lines = [...data.warnings.map(text => `! ${text}`)];
@@ -170,9 +170,9 @@ function providersOf(capId, parts) {
   return parts.definitions.filter(row => raw(row.capability) === capId).map(row => {
     const id = raw(row.sys_id), config = (configs.get(id) || [])[0], connection = raw(row.connection);
     return { sys_id: id, name: raw(row.name), api_type: raw(row.api_type), api: raw(row.api), connection: connection ? { sys_id: isSysId(connection) ? connection : null, name: aliases.get(connection) ?? (isSysId(connection) ? null : connection) } : null,
-      active: config ? isOn(config.active) : false, default: config ? isOn(config.default) : false, configured: !!config,
+      active: parts.configs === null ? null : config ? isOn(config.active) : false, default: parts.configs === null ? null : config ? isOn(config.default) : false, configured: parts.configs === null ? null : !!config,
       prompts: parts.prompts ? parts.prompts.filter(p => raw(p.definition) === id).map(p => ({ sys_id: raw(p.sys_id), name: raw(p.name), state: raw(p.state), version: int(p.version), active: isOn(p.active),
-        default: (defaults.get(raw(p.sys_id)) || []).some(c => isOn(c.is_default) && raw(c.definition) === id), previous_version: raw(p.parent) || null, model: raw(p.model), provider: raw(p.provider_company),
+        default: parts.promptConfigs === null ? null : (defaults.get(raw(p.sys_id)) || []).some(c => isOn(c.is_default) && raw(c.definition) === id), previous_version: raw(p.parent) || null, model: raw(p.model), provider: raw(p.provider_company),
         role: raw(p.prompt_template_role), temperature: raw(p.temperature), max_tokens: int(p.max_tokens), updated: raw(p.sys_updated_on), prompt: raw(p.prompt) })) : null };
   });
 }
@@ -190,7 +190,7 @@ export async function nowAssistShow(sdk, identifier) {
   const runsCapability = skill.runs.table === CAPABILITY && isSysId(skill.runs.sys_id);
   const parts = runsCapability ? await capabilityParts(sdk, [skill.runs.sys_id], warnings) : null;
   const cap = parts?.caps?.find(c => raw(c.sys_id) === skill.runs.sys_id);
-  const capability = !runsCapability ? null : cap ? { sys_id: raw(cap.sys_id), name: raw(cap.name), type: raw(cap.type), active: isOn(cap.active) } : { sys_id: skill.runs.sys_id, missing: parts.caps !== null };
+  const capability = !runsCapability ? null : cap ? { sys_id: raw(cap.sys_id), name: raw(cap.name), type: raw(cap.type), active: isOn(cap.active) } : parts.caps === null ? null : { sys_id: skill.runs.sys_id, missing: true };
   const providers = parts ? providersOf(skill.runs.sys_id, parts) : null;
   const attrs = runsCapability ? await children(sdk, 'sys_one_extend_definition_attribute', 'capability', [skill.runs.sys_id], 'sys_id,name,label,type,data_type,mandatory,active,definition,default_value', warnings, '^ORDERBYorder') : [];
   const io = attrs && attrs.map(a => ({ sys_id: raw(a.sys_id), name: raw(a.name), label: raw(a.label), data_type: raw(a.data_type), mandatory: isOn(a.mandatory), active: isOn(a.active), provider: raw(a.definition) || null, default_value: raw(a.default_value), type: raw(a.type) }));
@@ -230,7 +230,7 @@ async function applicabilityOf(sdk, row, skill, warnings) {
   const nap = isSysId(napId) ? await children(sdk, 'sys_gen_ai_skill_applicability', 'sys_id', [napId], 'sys_id,active,roles,condition,condition_mode,context_profile', warnings) : [];
   const napRow = nap?.find(r => raw(r.sys_id) === napId);
   return { roles: skill.roles, rules: rules && rules.map(r => ({ sys_id: raw(r.sys_id), order: int(r.order), filter_parameters: raw(r.filter_parameters) })),
-    skill_applicability: !isSysId(napId) ? null : napRow ? { sys_id: napId, active: isOn(napRow.active), roles: raw(napRow.roles), condition: raw(napRow.condition), condition_mode: raw(napRow.condition_mode), context_profile: raw(napRow.context_profile) || null } : { sys_id: napId, missing: nap !== null } };
+    skill_applicability: !isSysId(napId) ? null : napRow ? { sys_id: napId, active: isOn(napRow.active), roles: raw(napRow.roles), condition: raw(napRow.condition), condition_mode: raw(napRow.condition_mode), context_profile: raw(napRow.context_profile) || null } : nap === null ? { sys_id: napId, unknown: true } : { sys_id: napId, missing: true } };
 }
 
 // The findings show and audit share. Each is a code and a sentence; unknown reads produce none.
@@ -243,7 +243,7 @@ function checks(skill, capability, providers, applicability) {
   const rules = applicability?.rules, nap = applicability?.skill_applicability;
   if (skill.roles && !skill.roles.in_product && rules && !rules.length && !nap) add('on_no_applicability', 'It is on with no roles and no applicability rule, so anyone who reaches where it shows can use it.');
   if (capability && !capability.missing && !capability.active) add('on_capability_inactive', `It is on, but its capability ${capability.name} is inactive.`);
-  if (!capability || capability.missing) return out;
+  if (!capability || capability.missing || providers?.some(p => p.active === null)) return out;
   if (providers && !providers.some(p => p.active)) add('on_no_provider', 'It is on, but its capability has no active provider (sys_one_extend_definition_config).');
   else if (providers && !providers.some(p => p.active && p.default)) add('on_no_default_provider', 'It is on, but none of its active providers is the default.');
   const prompts = (providers || []).filter(p => p.active).flatMap(p => p.prompts || []);
@@ -261,7 +261,7 @@ export function formatShow(data) {
   else {
     lines.push(`Providers (${data.providers.length})`);
     for (const p of data.providers) {
-      lines.push(`  ${p.name}: ${p.api_type}${p.connection ? `, connection ${p.connection.name || p.connection.sys_id}` : ''}; ${p.configured ? `${p.active ? 'active' : 'inactive'}${p.default ? ', default' : ''}` : 'no definition config'}`);
+      lines.push(`  ${p.name}: ${p.api_type}${p.connection ? `, connection ${p.connection.name || p.connection.sys_id}` : ''}; ${p.configured === null ? 'config unknown' : p.configured ? `${p.active ? 'active' : 'inactive'}${p.default ? ', default' : ''}` : 'no definition config'}`);
       for (const q of p.prompts || []) lines.push(`    Prompt ${q.name || '(unnamed)'} v${q.version ?? '?'}: ${q.state}${q.active ? '' : ', inactive'}${q.default ? ', default' : ''}; ${q.model || 'no model'}${q.max_tokens ? `, ${q.max_tokens} tokens` : ''}`);
     }
   }
@@ -281,7 +281,7 @@ export function formatShow(data) {
   const a = data.applicability;
   lines.push('Applicability', `  Roles in product: ${a.roles ? a.roles.in_product || '(none)' : '?'}; in mobile: ${a.roles ? a.roles.in_mobile || '(none)' : '?'}`);
   lines.push(`  Rules: ${a.rules === null ? 'unknown' : a.rules.length ? a.rules.map(r => r.filter_parameters || '{}').join('; ') : '(none)'}`);
-  if (a.skill_applicability) lines.push(`  Skill applicability ${a.skill_applicability.sys_id}: ${a.skill_applicability.missing ? 'not found' : `${a.skill_applicability.active ? 'active' : 'inactive'}, roles ${a.skill_applicability.roles || '(none)'}${a.skill_applicability.condition ? `, when ${a.skill_applicability.condition}` : ''}`}`);
+  if (a.skill_applicability) lines.push(`  Skill applicability ${a.skill_applicability.sys_id}: ${a.skill_applicability.unknown ? 'unknown' : a.skill_applicability.missing ? 'not found' : `${a.skill_applicability.active ? 'active' : 'inactive'}, roles ${a.skill_applicability.roles || '(none)'}${a.skill_applicability.condition ? `, when ${a.skill_applicability.condition}` : ''}`}`);
   return lines.join('\n');
 }
 

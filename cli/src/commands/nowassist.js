@@ -1,5 +1,5 @@
 import { deferredFamilyDefinition } from '../command-families.js';
-import { formatAudit, formatList, formatShow, nowAssistAudit, nowAssistList, nowAssistShow, SKILL_STATES } from '../nowassist.js';
+import { formatAudit, formatList, formatShow, nowAssistAudit, nowAssistList, nowAssistShow, onText, SKILL_STATES } from '../nowassist.js';
 
 export function nowassistCmd(wrap) {
   const respond = (app, data, format, summary) => {
@@ -29,7 +29,7 @@ export function nowassistCmd(wrap) {
         app.requireInstance();
         const data = await nowAssistShow(app.sdk, argv.skill);
         const s = data.skill;
-        respond(app, data, formatShow, `${s.name}: ${s.state}, ${s.on ? 'on' : 'off'}; ${data.providers ? `${data.providers.length} provider(s)` : 'providers unknown'}, ${data.warnings.length} warning(s)`);
+        respond(app, data, formatShow, `${s.name}: ${s.state}, ${onText(s.on)}; ${data.providers ? `${data.providers.length} provider(s)` : 'providers unknown'}, ${data.warnings.length} warning(s)`);
       }),
     }).command({ command: 'audit', describe: 'Find Now Assist skills set up wrong: on but not in product, no active or default provider, no finalized prompt, no applicability, dangling references (read-only)',
       discoveryTasks: [{ phrases: ['audit now assist', 'now assist skill problems', 'skill not showing', 'skill with no provider', 'unpublished prompt'], args: [], description: 'Audit Now Assist skills for setup problems' }],

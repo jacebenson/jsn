@@ -108,10 +108,14 @@ test('nowassist list and audit say where each skill is on and in product, under 
   assert.deepEqual(naReads(bad), []);
   assert.equal((await bad.run(['nowassist', 'list', '--family', 'Nowhere'])).ok, false);
 
-  // A provider table that cannot be read is no finding about providers.
-  const blind = (await (await instance(t, { deny: { sys_one_extend_definition_config: 403, sys_one_extend_capability_definition: 403 } })).run(['nowassist', 'audit'])).data;
-  assert.ok(!blind.findings.some(f => /provider|prompt/.test(f.code)), JSON.stringify(blind.findings));
-  assert.ok(blind.warnings.some(text => /sys_one_extend_capability_definition could not be read/.test(text)));
+  // A provider or capability table that cannot be read is no finding about providers, and shows as unknown.
+  for (const [deny, unknown] of [[{ sys_one_extend_definition_config: 403 }, /provider|prompt/], [{ sys_one_extend_capability_definition: 403 }, /provider|prompt/], [{ sys_one_extend_capability: 403 }, /provider|prompt|capability/]]) {
+    const blind = (await (await instance(t, { deny })).run(['nowassist', 'audit'])).data;
+    assert.ok(!blind.findings.some(f => unknown.test(f.code)), JSON.stringify(blind.findings));
+    assert.ok(blind.warnings.some(text => text.startsWith(`${Object.keys(deny)[0]} could not be read`)), Object.keys(deny)[0]);
+  }
+  const unread = (await (await instance(t, { deny: { sys_one_extend_definition_config: 403, sys_generative_ai_prompt_config: 403 } })).run(['nowassist', 'show', 'Resolution notes'])).data;
+  assert.deepEqual([unread.providers[0].active, unread.providers[0].default, unread.providers[0].configured, unread.providers[0].prompts[1].default], [null, null, null, null]);
   assert.deepEqual(mock.writes(), []);
 
   const every = buildCLI().commandRegistry({ details: true });
