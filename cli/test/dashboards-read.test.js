@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createYamlWorkflowMock, failure } from './helpers/yaml-workflow-mock.js';
+import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
 
 const id = c => c.repeat(32);
 const BOARD = id('1'), TAB = id('2'), TOP = id('3'), CANVAS = id('4'), OTHER = id('5');
@@ -9,9 +9,12 @@ const W = { filter: id('d'), incident: id('e'), change: id('f'), score: 'd'.repe
 const widget = (sys_id, props, more = {}) => ({ sys_id, canvas: CANVAS, name: '', component: id('0'), x: '0', y: '0', w: '12', h: '8', component_props: JSON.stringify(props), ...more });
 const source = (table, filterQuery = '') => ({ dataSources: [{ id: 'd1', sourceType: 'table', tableOrViewName: table, filterQuery }], metrics: [{ dataSource: 'd1', aggregateFunction: 'COUNT' }] });
 
-async function world(t, deny) {
+// deny: a table whose reads are refused; hide: a table whose reads come back empty while the
+// count says one row matched, as when ACLs drop rows from the page.
+async function world(t, deny, hide) {
   return createYamlWorkflowMock(t, {
-    route: req => req.method === 'GET' && req.pathname === `/api/now/table/${deny}` ? failure(403, 'Insufficient rights') : undefined,
+    route: req => req.method !== 'GET' ? undefined : req.pathname === `/api/now/table/${deny}` ? failure(403, 'Insufficient rights')
+      : req.pathname === `/api/now/table/${hide}` ? json({ result: [] }, { headers: { 'X-Total-Count': '1' } }) : undefined,
     tables: {
       par_dashboard: [{ sys_id: BOARD, name: 'Desk', active: 'true' }, { sys_id: OTHER, name: 'Hidden', active: 'true' }],
       par_dashboard_tab: [{ sys_id: TAB, dashboard: BOARD, name: 'Work', order: '0', active: 'true' }],
@@ -37,10 +40,10 @@ async function world(t, deny) {
       par_dashboard_visibility: [],
       par_dashboard_filter: [],
       sys_user: [{ sys_id: USER, user_name: 'beth', name: 'Beth', active: 'true' }, { sys_id: id('3'), user_name: 'old', name: 'Old', active: 'false' }],
-      sys_user_has_role: [{ sys_id: id('0'), user: USER, role: ITIL }],
+      sys_user_has_role: [{ sys_id: id('0'), user: USER, role: ITIL, state: 'active' }, { sys_id: id('2'), user: USER, role: ADMIN_ROLE, state: 'requested' }],
       sys_user_grmember: [{ sys_id: id('0'), user: USER, group: GROUP }],
       sys_user_role: [{ sys_id: ITIL, name: 'itil' }, { sys_id: ADMIN_ROLE, name: 'dashboard_admin' }],
-      sys_user_group: [{ sys_id: GROUP, name: 'Desk' }],
+      sys_user_group: [{ sys_id: GROUP, name: 'Desk', active: 'true' }],
     },
   });
 }
@@ -52,7 +55,7 @@ test('dashboards access names the rows that give a user each right, and refuses 
   assert.deepEqual(out.data.rows.map(row => [row.subject.type, row.read, row.write, row.share]), [['role', true, false, false], ['group', true, true, false], ['user', true, true, true]]);
   assert.deepEqual([out.data.admins_only, out.data.user.read, out.data.user.write, out.data.user.share, out.data.user.why.write], [false, true, true, false, `row ${'0'.repeat(31)}1`]);
   // The group row is matched by the membership's raw sys_id; an admin role answers for every right.
-  mock.table('sys_user_has_role').push({ sys_id: id('1'), user: USER, role: ADMIN_ROLE });
+  mock.table('sys_user_has_role').push({ sys_id: id('1'), user: USER, role: ADMIN_ROLE, state: 'active' });
   const admin = await mock.run(['dashboards', 'access', BOARD, '--user', USER]);
   assert.deepEqual([admin.data.user.admin_role, admin.data.user.share, admin.data.user.why.share], ['dashboard_admin', true, 'role dashboard_admin']);
   const none = await mock.run(['dashboards', 'access', OTHER]);
@@ -65,6 +68,8 @@ test('dashboards access names the rows that give a user each right, and refuses 
     assert.match(refused.stdout + refused.stderr, /--user must be/);
   }
   assert.equal(mock.requests.length, before);
+  const hidden = await (await world(t, null, 'par_dashboard_permission')).run(['dashboards', 'access', OTHER]);
+  assert.deepEqual([hidden.exit, hidden.data.hidden_rows, hidden.data.admins_only], [0, 1, null]);
   const denied = await (await world(t, 'par_dashboard_permission')).run(['dashboards', 'access', BOARD]);
   assert.deepEqual([denied.exit !== 0, denied.ok], [true, false]);
 });
@@ -85,7 +90,7 @@ test('dashboards filters and audit match targets to the widgets that read them, 
   const audit = await mock.run(['dashboards', 'audit']);
   assert.equal(audit.exit, 0, audit.stdout + audit.stderr);
   const kinds = audit.data.findings.map(item => `${item.dashboard.name}:${item.kind}`).sort();
-  assert.deepEqual(kinds, ['Desk:filter_applies_to_nothing', 'Desk:layout_mismatch', 'Desk:missing_table', 'Desk:permission_user_inactive', 'Hidden:admins_only']);
+  assert.deepEqual(kinds, ['Desk:filter_applies_to_nothing', 'Desk:layout_mismatch', 'Desk:missing_table', 'Desk:permission_subject_inactive', 'Hidden:admins_only']);
   // The empty layout above the tabs is no finding; the tab's copy names a widget with no row and misses five.
   assert.match(audit.data.findings.find(item => item.kind === 'layout_mismatch').detail, new RegExp(`layout only ${W.gone}; rows only (${'[0-9a-f]{32}'}, ){4}[0-9a-f]{32}$`));
 
@@ -93,6 +98,11 @@ test('dashboards filters and audit match targets to the widgets that read them, 
   const before = mock.requests.length;
   assert.notEqual((await mock.run(['dashboards', 'audit', '--limit', '101'])).exit, 0);
   assert.equal(mock.requests.length, before);
+  // A lookup ACLs trimmed reports nothing missing from it; hidden permission rows leave admin-only unjudged.
+  const trimmed = await (await world(t, null, 'sys_db_object')).run(['dashboards', 'audit']);
+  assert.deepEqual([trimmed.data.hidden_rows, trimmed.data.findings.some(item => item.kind === 'missing_table')], [{ sys_db_object: 1 }, false]);
+  const unjudged = await (await world(t, null, 'par_dashboard_permission')).run(['dashboards', 'audit']);
+  assert.equal(unjudged.data.findings.some(item => item.kind === 'admins_only'), false);
   const denied = await (await world(t, 'sys_db_object')).run(['dashboards', 'audit']);
   assert.deepEqual([denied.exit !== 0, denied.ok], [true, false]);
 });

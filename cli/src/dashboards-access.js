@@ -21,9 +21,13 @@ export function permissionRow(row) {
   return { sys_id: raw(row.sys_id), subject: subjectOf(row), owner, read: owner || yes(row.can_read) || yes(row.can_write), write: owner || yes(row.can_write), share: owner || yes(row.can_share) };
 }
 
+// Reads every matching row or refuses. rows.hidden counts matching rows that ACLs kept from this
+// profile: the Table API drops them from the page without an error, so absence is not proof.
 async function bounded(sdk, table, query, limit, fieldList) {
-  const rows = await read(sdk, table, query, limit + 1, 0, fieldList);
+  const meta = {};
+  const rows = await read(sdk, table, query, limit + 1, 0, fieldList, meta);
   if (rows.length > limit) throw errUsage(`More than ${limit} ${table} rows match ${query.split('^')[0]}; this command reads at most ${limit}.`);
+  rows.hidden = Number.isSafeInteger(meta.total) && meta.total > rows.length ? meta.total - rows.length : 0;
   return rows;
 }
 
@@ -44,7 +48,7 @@ async function resolveUser(sdk, value) {
 // The user's roles (inherited ones included, as sys_user_has_role lists them) and groups, by raw sys_id.
 async function membership(sdk, user) {
   const id = raw(user.sys_id);
-  const roles = await bounded(sdk, 'sys_user_has_role', `user=${id}`, 2000, 'sys_id,user,role');
+  const roles = await bounded(sdk, 'sys_user_has_role', `user=${id}^state=active`, 2000, 'sys_id,user,role');
   const groups = await bounded(sdk, 'sys_user_grmember', `user=${id}`, 1000, 'sys_id,user,group');
   if ([...roles, ...groups].some(row => raw(row.user) !== id)) throw mismatch('sys_user_has_role or sys_user_grmember', 'user', id);
   const admins = await read(sdk, 'sys_user_role', `nameIN${ADMIN_ROLES.join(',')}`, 3, 0, 'sys_id,name');
@@ -70,7 +74,9 @@ export async function dashboardAccess(sdk, identifier, { user } = {}) {
   const data = {
     dashboard: { sys_id: id, name: text(dashboard.name), active: yes(dashboard.active), scope: ref(dashboard.sys_scope) },
     rows, experiences: visibility.map(row => ref(row.experience)).filter(Boolean),
-    admins_only: !rows.some(row => row.subject && row.read),
+    hidden_rows: permissionRows.hidden,
+    // Unknown (null) when ACLs hide rows from this profile and none it can read grants read.
+    admins_only: rows.some(row => row.subject && row.read) ? false : permissionRows.hidden ? null : true,
   };
   if (who !== undefined) {
     const found = await resolveUser(sdk, who);
@@ -88,13 +94,14 @@ export function formatAccess(data) {
   const lines = [`${d.name} [${d.sys_id}]${d.active ? '' : ' (inactive)'}`];
   lines.push(data.rows.length ? 'Permission rows:' : 'No permission rows.');
   for (const row of data.rows) lines.push(`  ${subjectLine(row.subject)}: ${row.owner ? 'owner (read, write, share)' : rights(row)} [${row.sys_id}]`);
+  if (data.hidden_rows) lines.push(`${data.hidden_rows} more permission row(s) are hidden from this profile by ACLs, so this list is incomplete.`);
   if (data.admins_only) lines.push('No row grants read, so only admin and dashboard_admin can open it.');
-  else lines.push('admin and dashboard_admin can also open, edit and share it.');
+  else if (data.admins_only === false) lines.push('admin and dashboard_admin can also open, edit and share it.');
   lines.push(data.experiences.length ? `Shown in: ${data.experiences.map(item => item.name || item.sys_id).join(', ')}` : 'Not added to any experience; it is reached from the dashboard library.');
   if (data.user) {
     const u = data.user;
     lines.push('', `${u.user_name}${u.active ? '' : ' (inactive)'}:`);
-    for (const key of ['read', 'write', 'share']) lines.push(`  ${key}: ${u[key] ? `yes, by ${u.why[key]}` : 'no'}`);
+    for (const key of ['read', 'write', 'share']) lines.push(`  ${key}: ${u[key] ? `yes, by ${u.why[key]}` : data.hidden_rows ? 'not by any row this profile can read' : 'no'}`);
     if (!u.matched.length && !u.admin_role) lines.push('  No permission row names this user, their groups or their roles.');
   }
   return lines.join('\n');
@@ -156,15 +163,22 @@ export function formatFilters(data) {
 
 // ---- audit ----
 
+// The rows that exist among values, keyed by field. found.hidden counts rows ACLs kept back, in
+// which case a value missing from the map may exist and is not reported as missing.
 async function existing(sdk, table, field, values, fieldList = `sys_id,${field}`) {
   const found = new Map();
+  found.hidden = 0;
   const list = [...new Set(values)].filter(Boolean);
   for (let at = 0; at < list.length; at += 100) {
-    const chunk = list.slice(at, at + 100);
-    for (const row of await read(sdk, table, `${field}IN${chunk.join(',')}`, chunk.length + 1, 0, fieldList)) found.set(raw(row[field]), row);
+    const chunk = list.slice(at, at + 100), meta = {};
+    const rows = await read(sdk, table, `${field}IN${chunk.join(',')}`, chunk.length + 1, 0, fieldList, meta);
+    for (const row of rows) found.set(raw(row[field]), row);
+    if (Number.isSafeInteger(meta.total) && meta.total > rows.length) found.hidden += meta.total - rows.length;
   }
   return found;
 }
+const parseJson = json => { try { const value = JSON.parse(json || ''); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch { return null; } };
+const absent = (map, key) => !map.hidden && !map.has(key);
 
 // A canvas with no layout copy at all (as the Fluent Dashboard API leaves it) is laid out from its
 // widget rows; only a copy that exists and disagrees with the rows is a finding.
@@ -184,7 +198,7 @@ export async function auditDashboards(sdk, { query = '', limit = 50, offset = 0 
   const page = await read(sdk, 'par_dashboard', [query, 'ORDERBYname', 'ORDERBYsys_id'].filter(Boolean).join('^'), limit + 1, offset, 'sys_id,name,active');
   const dashboards = page.slice(0, limit);
   const ids = dashboards.map(row => raw(row.sys_id));
-  const findings = [];
+  const findings = [], hidden = {};
   const add = (dashboard, kind, detail, extra = {}) => findings.push({ dashboard: { sys_id: raw(dashboard.sys_id), name: text(dashboard.name) }, kind, detail, ...extra });
   if (ids.length) {
     const tabs = await bounded(sdk, 'par_dashboard_tab', `dashboardIN${ids.join(',')}`, 2000, 'sys_id,dashboard,name');
@@ -194,7 +208,9 @@ export async function auditDashboards(sdk, { query = '', limit = 50, offset = 0 
     const canvasIds = canvases.map(row => raw(row.sys_id));
     for (let at = 0; at < canvasIds.length; at += 100) widgetRows.push(...await bounded(sdk, 'par_dashboard_widget', `canvasIN${canvasIds.slice(at, at + 100).join(',')}`, 5000, 'sys_id,canvas,name,component,stored_component,component_props'));
     if (widgetRows.some(row => !canvasIds.includes(raw(row.canvas)))) throw mismatch('par_dashboard_widget', 'canvas', 'one of the canvases read');
-    const permissions = (await bounded(sdk, PERMISSION, `dashboardIN${ids.join(',')}`, 5000, PERMISSION_FIELDS)).map(row => ({ ...permissionRow(row), dashboard: raw(row.dashboard) }));
+    const permissionRows = await bounded(sdk, PERMISSION, `dashboardIN${ids.join(',')}`, 5000, PERMISSION_FIELDS);
+    const permissions = permissionRows.map(row => ({ ...permissionRow(row), dashboard: raw(row.dashboard) }));
+    permissions.hidden = permissionRows.hidden;
 
     const library = await existing(sdk, 'par_component', 'sys_id', widgetRows.map(row => raw(row.stored_component)), 'sys_id,properties');
     const components = await existing(sdk, 'sys_ux_macroponent', 'sys_id', widgetRows.map(row => raw(row.component)));
@@ -205,11 +221,11 @@ export async function auditDashboards(sdk, { query = '', limit = 50, offset = 0 
       const stored = library.get(raw(row.stored_component));
       const fromLibrary = !decoded.reads.length && stored ? decodeWidgetProps(raw(stored.properties)) : null;
       const filter = decodeFilterProps(raw(row.component_props)) || (stored ? decodeFilterProps(raw(stored.properties)) : null);
-      let own; try { own = JSON.parse(raw(row.component_props) || '{}'); } catch { own = {}; }
+      const own = parseJson(raw(row.component_props));
       const canvas = canvasOf.get(raw(row.canvas));
       return { row, sys_id: raw(row.sys_id), title: decoded.title || text(row.name) || null, dashboard: raw(canvas.dashboard), tab: tabName.get(raw(canvas.dashboard_tab)) ?? null, filter,
         reads: fromLibrary?.reads.length ? fromLibrary.reads : decoded.reads, filters: decoded.filters.length || !stored ? decoded.filters : decodeWidgetProps(raw(stored.properties)).filters,
-        follows_filters: own?.followFilters !== false };
+        follows_filters: (own && 'followFilters' in own ? own : stored ? parseJson(raw(stored.properties)) || {} : {}).followFilters !== false };
     });
     const tables = await existing(sdk, 'sys_db_object', 'name', widgets.flatMap(widget => widget.reads.filter(item => item.source !== 'indicator').map(item => item.table)).filter(name => /^[a-z0-9_$]+$/i.test(name || '')));
     const indicatorIds = widgets.flatMap(widget => widget.reads.filter(item => item.source === 'indicator').map(item => String(item.indicator))).filter(isSysId);
@@ -217,20 +233,23 @@ export async function auditDashboards(sdk, { query = '', limit = 50, offset = 0 
     const breakdowns = await indicatorBreakdowns(sdk, [...indicators.keys()]);
     const subjects = {};
     for (const type of ['user', 'group', 'role']) {
-      subjects[type] = await existing(sdk, { user: 'sys_user', group: 'sys_user_group', role: 'sys_user_role' }[type], 'sys_id', permissions.filter(row => row.subject?.type === type).map(row => row.subject.sys_id), type === 'user' ? 'sys_id,active' : 'sys_id');
+      subjects[type] = await existing(sdk, { user: 'sys_user', group: 'sys_user_group', role: 'sys_user_role' }[type], 'sys_id', permissions.filter(row => row.subject?.type === type).map(row => row.subject.sys_id), type === 'role' ? 'sys_id' : 'sys_id,active');
     }
 
+    // Lookups ACLs trimmed: their absences are not reported, and the count says how many rows were kept back.
+    for (const [table, map] of [[PERMISSION, permissions], ['par_component', library], ['sys_ux_macroponent', components], ['sys_db_object', tables], ['pa_indicators', indicators], ['sys_user', subjects.user], ['sys_user_group', subjects.group], ['sys_user_role', subjects.role]]) if (map.hidden) hidden[table] = map.hidden;
     for (const dashboard of dashboards) {
       const id = raw(dashboard.sys_id);
       const mine = widgets.filter(widget => widget.dashboard === id);
       const where = widget => ({ widget: { sys_id: widget.sys_id, title: widget.title, tab: widget.tab } });
       for (const widget of mine) {
         const stored = raw(widget.row.stored_component), component = raw(widget.row.component);
-        if (stored && !library.has(stored)) add(dashboard, 'missing_visualization', `library component ${stored} does not exist`, where(widget));
-        if (component && !components.has(component)) add(dashboard, 'missing_component', `component ${component} does not exist`, where(widget));
+        if (stored && absent(library, stored)) add(dashboard, 'missing_visualization', `library component ${stored} does not exist`, where(widget));
+        if (component && absent(components, component)) add(dashboard, 'missing_component', `component ${component} does not exist`, where(widget));
         for (const item of widget.reads) {
-          if (item.source === 'indicator' && !indicators.has(String(item.indicator))) add(dashboard, 'missing_indicator', `indicator ${item.indicator} does not exist`, where(widget));
-          if (item.source !== 'indicator' && item.table && !tables.has(item.table)) add(dashboard, 'missing_table', `table ${item.table} does not exist`, where(widget));
+          if (item.source === 'indicator' && !item.indicator) add(dashboard, 'missing_indicator', 'an indicator source names no indicator', where(widget));
+          else if (item.source === 'indicator' && absent(indicators, String(item.indicator))) add(dashboard, 'missing_indicator', `indicator ${item.indicator} does not exist`, where(widget));
+          if (item.source !== 'indicator' && item.table && absent(tables, item.table)) add(dashboard, 'missing_table', `table ${item.table} does not exist`, where(widget));
         }
         if (widget.filter || widget.filters.length) {
           const readers = mine.filter(other => !other.filter && other.reads.length);
@@ -242,21 +261,24 @@ export async function auditDashboards(sdk, { query = '', limit = 50, offset = 0 
         if (problem) add(dashboard, 'layout_mismatch', problem, { canvas: raw(canvas.sys_id) });
       }
       const rows = permissions.filter(row => row.dashboard === id);
-      if (yes(dashboard.active) && !rows.some(row => row.subject && row.read)) add(dashboard, 'admins_only', 'no permission row grants read, so only admin and dashboard_admin can open it');
+      if (yes(dashboard.active) && !permissions.hidden && !rows.some(row => row.subject && row.read)) add(dashboard, 'admins_only', 'no permission row grants read, so only admin and dashboard_admin can open it');
       for (const row of rows) {
+        const subject = row.subject && subjects[row.subject.type].get(row.subject.sys_id);
         if (!row.subject) add(dashboard, 'permission_without_subject', `permission ${row.sys_id} names no user, group or role`, { permission: row.sys_id });
-        else if (!subjects[row.subject.type].has(row.subject.sys_id)) add(dashboard, 'permission_subject_missing', `permission ${row.sys_id} names ${row.subject.type} ${row.subject.sys_id}, which does not exist`, { permission: row.sys_id });
-        else if (row.subject.type === 'user' && !yes(subjects.user.get(row.subject.sys_id).active)) add(dashboard, 'permission_user_inactive', `permission ${row.sys_id} names inactive user ${row.subject.name || row.subject.sys_id}`, { permission: row.sys_id });
+        else if (absent(subjects[row.subject.type], row.subject.sys_id)) add(dashboard, 'permission_subject_missing', `permission ${row.sys_id} names ${row.subject.type} ${row.subject.sys_id}, which does not exist`, { permission: row.sys_id });
+        else if (subject && row.subject.type !== 'role' && !yes(subject.active)) add(dashboard, 'permission_subject_inactive', `permission ${row.sys_id} names inactive ${row.subject.type} ${row.subject.name || row.subject.sys_id}`, { permission: row.sys_id });
       }
     }
   }
   const hasMore = page.length > limit;
   const counts = findings.reduce((acc, item) => ({ ...acc, [item.kind]: (acc[item.kind] || 0) + 1 }), {});
-  return { checked: dashboards.length, finding_count: findings.length, counts, findings, pagination: { limit, offset, has_more: hasMore, next_offset: hasMore ? offset + limit : null } };
+  return { checked: dashboards.length, finding_count: findings.length, counts, findings, hidden_rows: hidden, pagination: { limit, offset, has_more: hasMore, next_offset: hasMore ? offset + limit : null } };
 }
 
 export function formatAudit(data) {
   const lines = [`Checked ${data.checked} dashboard(s): ${data.finding_count} finding(s).`];
+  const kept = Object.entries(data.hidden_rows || {});
+  if (kept.length) lines.push(`ACLs hid rows from this profile (${kept.map(([table, n]) => `${table} ${n}`).join(', ')}), so nothing is reported missing from those tables and admin-only dashboards are not judged.`);
   let last = null;
   for (const item of data.findings) {
     if (item.dashboard.sys_id !== last) { lines.push('', `${item.dashboard.name} [${item.dashboard.sys_id}]`); last = item.dashboard.sys_id; }

@@ -34,9 +34,10 @@ function bound(name, value, max) {
   if (!Number.isSafeInteger(value) || value < 1 || value > max) throw errUsage(`${name} must be an integer from 1 to ${max}.`);
 }
 
-export async function read(sdk, table, query, limit, offset = 0, fieldList = fields[table]) {
+// With meta, meta.total is the instance's count of matching rows, which counts rows ACLs hide.
+export async function read(sdk, table, query, limit, offset = 0, fieldList = fields[table], meta) {
   const params = new URLSearchParams({ sysparm_query: query, sysparm_fields: fieldList, sysparm_limit: String(limit), sysparm_offset: String(offset), sysparm_display_value: 'all' });
-  const rows = await sdk.listStrict(table, params);
+  const rows = await sdk.listStrict(table, params, meta ? { responseMetadata: meta } : {});
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row) || !isSysId(raw(row.sys_id)))) {
     throw Object.assign(new Error(`Malformed table response for ${table}`), { code: 'malformed_response' });
   }
@@ -182,11 +183,13 @@ export async function showDashboard(sdk, identifier, { widgets: widgetLimit = 10
   }
   // Widget groups (off on most instances): each group sits on one of this dashboard's canvases.
   const groupRows = canvasIds.length ? await read(sdk, GROUP, `canvasIN${canvasIds.join(',')}^ORDERBYsys_id`, 501) : [];
+  if (groupRows.length > 500) throw errUsage(`Dashboard ${id} has more than 500 widget groups; this command reads at most 500.`);
   if (groupRows.some(group => !canvasIds.includes(raw(group.canvas)))) throw mismatch(GROUP, 'canvas', `one of this dashboard's canvases`);
-  const groupIds = groupRows.slice(0, 500).map(group => raw(group.sys_id));
+  const groupIds = groupRows.map(group => raw(group.sys_id));
   const memberRows = groupIds.length ? await read(sdk, MEMBER, `groupIN${groupIds.join(',')}^ORDERBYsys_id`, 2001) : [];
+  if (memberRows.length > 2000) throw errUsage(`Dashboard ${id} has more than 2000 grouped widgets; this command reads at most 2000.`);
   const groupOf = new Map(memberRows.filter(member => groupIds.includes(raw(member.group))).map(member => [raw(member.widget), raw(member.group)]));
-  const groups = groupRows.slice(0, 500).map(group => ({ sys_id: raw(group.sys_id), name: text(group.name), canvas_id: raw(group.canvas), x: Number(raw(group.x)) || 0, y: Number(raw(group.y)) || 0, w: Number(raw(group.w)) || 0, h: Number(raw(group.h)) || 0, widgets: memberRows.filter(member => raw(member.group) === raw(group.sys_id)).map(member => raw(member.widget)) }));
+  const groups = groupRows.map(group => ({ sys_id: raw(group.sys_id), name: text(group.name), canvas_id: raw(group.canvas), x: Number(raw(group.x)) || 0, y: Number(raw(group.y)) || 0, w: Number(raw(group.w)) || 0, h: Number(raw(group.h)) || 0, widgets: memberRows.filter(member => raw(member.group) === raw(group.sys_id)).map(member => raw(member.widget)) }));
 
   const canvasById = new Map(canvases.map(canvas => [canvas.sys_id, canvas]));
   const order = new Map(canvases.map((canvas, index) => [canvas.sys_id, index]));

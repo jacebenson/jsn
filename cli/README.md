@@ -1247,7 +1247,10 @@ target's breakdown (`pa_indicator_breakdowns`), unless they ignore filters.
 visualisation or component; layout copies that disagree with the widget rows (a
 canvas with no copy, as Fluent leaves it, is not a finding); filters that apply
 to no widget; active dashboards only admins can open; and permission rows naming
-no one, or a missing or inactive user, group or role.
+no one, a missing user, group or role, or an inactive user or group. A role
+grants only while its `sys_user_has_role` row is active. When ACLs keep rows
+from the profile (the count is higher than the rows returned), `access` and
+`audit` say so and draw no conclusion from the missing rows.
 
 `create` writes the dashboard, the canvas above its tabs, one tab and that
 tab's canvas, the rows the Platform Analytics editor and the Fluent Dashboard
