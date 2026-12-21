@@ -1026,6 +1026,9 @@ jsn aiagents show "Triage agent"
 jsn aiagents runs --agent "Triage agent" --failed
 jsn aiagents audit
 jsn mcpservers list
+jsn aiagents create --name "Change agent" --instructions-file change.md --expect-scope global --expect-update-set "AI agents" --yes
+jsn aiagents add-tool "Change agent" --tool "Create incident" --expect-scope global --expect-update-set "AI agents" --yes
+jsn mcpservers add-client --client Cursor --type redirect_url --pattern cursor://auth --elevate security_admin --yes
 ```
 
 `aiagents` reads AI Agent Studio. `list` and `workflows` give agents and agentic
@@ -1039,7 +1042,19 @@ inactive workflow or agent. When AI Agent Studio is not installed, each says so.
 `mcpservers list` shows the MCP servers the instance serves with the tools each
 exposes, MCP server connections with their auth scopes, the known MCP client
 patterns (add `--elevate security_admin` to read them) and the external servers
-AI agents call. All are read-only, and none runs an agent.
+AI agents call.
+
+The writes preview until `--yes`, then read every record back. `aiagents`
+creates and updates agents (with their config and a first version), tools, an
+agent's tool links, agentic workflows (with their team and members) and
+workflow triggers, and switches each on or off with `--active` or
+`--no-active`. `mcpservers` creates and updates auth scopes, only for a server
+that an MCP server connection names, and known-client patterns, which need
+`--elevate security_admin`. AI Agent Studio records and auth scopes are
+application files, so those writes take `--expect-scope` and
+`--expect-update-set`. A write that fails stops the rest and names what was
+written. Nothing runs an agent, and a new agent or workflow gets no access ACL:
+set who may use it in AI Agent Studio.
 
 ## AI Search configuration
 

@@ -1378,6 +1378,26 @@ matched to connections on that value. `mcp_known_client_pattern` reads take
 `security_admin` with admin overrides off; rows the count shows but the read
 hides are reported as hidden, never as none.
 
+`src/aiagents-write.js` writes, through the Table API, the core records the
+SDK's writers write: an agent is `sn_aia_agent` (ReAct strategy, channel
+`nap_and_va`, `record_type` template, `internal_name` domain.scope.name), its
+`sn_aia_agent_config` and a `sn_aia_version` V1, published when it has
+instructions; a workflow is `sn_aia_team`, `sn_aia_usecase` (its instructions
+in `base_plan`), its `sn_aia_usecase_config_override`, one
+`sn_aia_team_member` per agent and a version. A trigger is a record trigger
+(`trigger_flow_definition_type` record_create, record_update or
+record_create_or_update) on the Now Assist Panel channel unless named, inactive
+unless `--active`, with its `sn_aia_trigger_agent_usecase_m2m` mapping. A tool's
+`target_document_table` follows the SDK's map from tool type. Switching an
+agent off switches its config off; new instructions go to its published
+version, or publish its newest version when none is published. The SDK's
+default context processing script, which is a comment, is not written. Every input is checked before the first write; a failed step stops
+the rest and the result lists what was written. The access ACL AI Agent Studio
+adds is not made. `src/mcp-servers-write.js` checks an auth scope's server
+against `auth_server_connection.resource` before writing, and refuses a
+known-client write while the count shows patterns the read hides, since a
+duplicate could not be ruled out.
+
 ## AI Search configuration
 
 `src/aisearch.js` reads AI Search's configuration tables and never indexes,

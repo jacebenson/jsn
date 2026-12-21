@@ -196,3 +196,146 @@ test('mcpservers list shows served servers with their tools, connections with th
   assert.equal(none.exit, 0, none.stdout + none.stderr);
   assert.deepEqual([none.data.server_console.installed, none.data.client.installed, none.data.client.agent_tools], [false, false, []]);
 });
+
+const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+const posted = (mock, table) => mock.writes().filter(req => req.method === 'POST' && req.pathname === `/api/now/table/${table}`).map(req => req.json());
+const patched = (mock, table) => mock.writes().filter(req => req.method === 'PATCH' && req.pathname.startsWith(`/api/now/table/${table}/`)).map(req => [req.pathname.split('/').at(-1), req.json()]);
+
+test('aiagents writes preview until --yes, write what AI Agent Studio writes, refuse bad input with no write, and stop at a failed step', async t => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const plan = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-aia-')), 'plan.md');
+  fs.writeFileSync(plan, 'Read the incident, then sort it.');
+  const mock = await instance(t, { tables: { sc_cat_item: [], sn_aia_version: [{ sys_id: id(400), target_table: 'sn_aia_agent', target_id: IDLE, version_number: '1', state: 'draft', instructions: '' }],
+    sn_aia_usecase: [...TABLES.sn_aia_usecase.map(row => row.sys_id === WF ? { ...row, base_plan: 'Read the incident, then sort it.' } : row)] } });
+  const preview = await mock.run(['aiagents', 'create', '--name', 'Change agent', '--role', 'Reviews changes', '--instructions-file', plan, ...INTENT]);
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.deepEqual([preview.data.dry_run, preview.data.steps.map(step => step.table), mock.writes()], [true, ['sn_aia_agent', 'sn_aia_agent_config', 'sn_aia_version'], []]);
+  // The rerun is the command as typed, so it keeps the scope and update set the guard needs.
+  assert.ok(preview.data.rerun.endsWith(`aiagents create --name 'Change agent' --role 'Reviews changes' --instructions-file ${plan} ${INTENT.slice(0, 3).join(' ')} 'Fixture Set' --json --yes`), preview.data.rerun);
+  // An application file needs the scope and update set it lands in.
+  const unguarded = await mock.run(['aiagents', 'create', '--name', 'Change agent']);
+  assert.match(unguarded.stdout + unguarded.stderr, /intended scope and update set/);
+  const made = await mock.run(['aiagents', 'create', '--name', 'Change agent', '--role', 'Reviews changes', '--instructions-file', plan, ...INTENT, '--yes']);
+  assert.equal(made.exit, 0, made.stdout + made.stderr);
+  const [agent] = posted(mock, 'sn_aia_agent');
+  const agentId = made.data.steps[0].sys_id;
+  assert.deepEqual([agent.name, agent.internal_name, agent.instructions, agent.strategy, agent.channel, agent.record_type, agent.active], ['Change agent', 'global.global.Change agent', 'Read the incident, then sort it.', 'f0bff21f9f13c6108f431597d90a1c74', 'nap_and_va', 'template', 'true']);
+  assert.deepEqual(posted(mock, 'sn_aia_agent_config'), [{ agent: agentId, active: 'true', public: 'false' }]);
+  assert.deepEqual(posted(mock, 'sn_aia_version')[0], { target_table: 'sn_aia_agent', target_id: agentId, version_name: 'V1', version_number: '1', instructions: 'Read the incident, then sort it.', state: 'published' });
+  assert.equal(made.data.verified, true);
+  const before = mock.writes().length;
+  const refusals = [
+    [['aiagents', 'create', '--name', 'Triage agent'], /An AI agent named Triage agent already exists/],
+    [['aiagents', 'create', '--name', 'X', '--instructions-file', `${plan}.missing`], /Cannot read --instructions-file/],
+    [['aiagents', 'update', 'Triage agent', '--role', 'Triage'], /already has those values/],
+    [['aiagents', 'create-tool', '--name', 'Lookup', '--type', 'catalog', '--target', id(999)], /No sc_cat_item record/],
+    [['aiagents', 'add-tool', 'Triage agent', '--tool', 'Create incident'], /already links Create incident/],
+    [['aiagents', 'update-tool-link', 'Triage agent', '--tool', 'Create incident', '--execution-mode', 'yolo'], /--execution-mode must be one of autopilot, supervised/],
+    [['aiagents', 'create-workflow', '--name', 'Twice', '--agents', 'Triage agent,Triage agent'], /names the same agent twice/],
+    [['aiagents', 'update-workflow', 'Incident triage', '--add-agents', 'Triage agent'], /Triage agent is already in Incident triage/],
+    [['aiagents', 'create-trigger', '--workflow', 'Incident triage', '--name', 'New P1', '--table', 'incident', '--condition', 'priority=1', '--when', 'record_create'], /already has a trigger named New P1/],
+    [['aiagents', 'add-tool', 'Triage agent', '--tool', 'Run subflow', '--max-auto-executions', '0'], /--max-auto-executions must be an integer from 1 to 100/],
+  ];
+  for (const [args, pattern] of refusals) {
+    const run = await mock.run([...args, ...INTENT, '--yes']);
+    assert.notEqual(run.exit, 0, args.join(' '));
+    assert.match(run.stdout + run.stderr, pattern, args.join(' '));
+  }
+  assert.equal(mock.writes().length, before);
+  // A bound or a name jsn will not put into a query is refused before the first request.
+  const reads = mock.requests.length;
+  for (const args of [['add-tool', 'Triage agent', '--tool', 'Run subflow', '--max-auto-executions', '101'], ['update', 'Triage agent', '--name', 'x^ORname=y']]) assert.notEqual((await mock.run(['aiagents', ...args, ...INTENT, '--yes'])).exit, 0);
+  assert.deepEqual(mock.requests.slice(reads).filter(req => /\/table\/sn_aia_/.test(req.pathname)), []);
+  // Switching an agent off switches its config off with it.
+  const off = await mock.run(['aiagents', 'update', 'Triage agent', '--no-active', ...INTENT, '--yes']);
+  assert.equal(off.exit, 0, off.stdout + off.stderr);
+  assert.deepEqual(patched(mock, 'sn_aia_agent').concat(patched(mock, 'sn_aia_agent_config')), [[TRIAGE, { active: 'false' }], [id(50), { active: 'false' }]]);
+  const tool = await mock.run(['aiagents', 'create-tool', '--name', 'Raise incident', '--type', 'action', '--target', ACTION, ...INTENT, '--yes']);
+  assert.deepEqual(posted(mock, 'sn_aia_tool'), [{ name: 'Raise incident', type: 'action', target_document_table: 'sys_hub_action_type_definition', target_document: ACTION, record_type: 'template', input_schema: '[]', active: 'true' }], tool.stderr);
+  await mock.run(['aiagents', 'add-tool', 'Idle agent', '--tool', 'Run subflow', '--execution-mode', 'supervised', ...INTENT, '--yes']);
+  assert.deepEqual(posted(mock, 'sn_aia_agent_tool_m2m'), [{ agent: IDLE, tool: FLOW, name: 'Run subflow', active: 'true', execution_mode: 'supervised', max_auto_executions: '10', display_output: 'false', tool_attributes: '{}' }]);
+  await mock.run(['aiagents', 'update-tool-link', 'Triage agent', '--tool', 'Create incident', '--execution-mode', 'autopilot', ...INTENT, '--yes']);
+  assert.deepEqual(patched(mock, 'sn_aia_agent_tool_m2m'), [[id(60), { execution_mode: 'autopilot' }]]);
+  const flow = await mock.run(['aiagents', 'create-workflow', '--name', 'Change review', '--agents', 'Triage agent,Idle agent', '--instructions-file', plan, ...INTENT, '--yes']);
+  assert.equal(flow.exit, 0, flow.stdout + flow.stderr);
+  const [team, usecase] = flow.data.steps.map(step => step.sys_id);
+  assert.deepEqual(posted(mock, 'sn_aia_usecase').map(row => [row.team, row.internal_name, row.base_plan, row.execution_mode]), [[team, 'global.global.Change review', 'Read the incident, then sort it.', 'copilot']]);
+  assert.deepEqual(posted(mock, 'sn_aia_usecase_config_override'), [{ usecase_configuration: usecase, active: 'true' }]);
+  assert.deepEqual(posted(mock, 'sn_aia_team_member'), [{ agent: TRIAGE, usecase, team }, { agent: IDLE, usecase, team }]);
+  await mock.run(['aiagents', 'update-workflow', 'Empty flow', '--add-agents', 'Idle agent', ...INTENT, '--yes']);
+  assert.deepEqual(posted(mock, 'sn_aia_team_member').at(-1), { agent: IDLE, usecase: WF_EMPTY });
+  const trigger = await mock.run(['aiagents', 'create-trigger', '--workflow', 'Incident triage', '--name', 'New P2', '--table', 'incident', '--condition', 'priority=2', '--when', 'record_create', ...INTENT, '--yes']);
+  assert.deepEqual(posted(mock, 'sn_aia_trigger_configuration'), [{ name: 'New P2', internal_name: 'global.global.New P2', usecase: WF, target_table: 'incident', condition: 'priority=2', trigger_flow_definition_type: 'record_create', channel: 'b023fcb3537321106167ddeeff7b12a8', active: 'false' }]);
+  assert.deepEqual(posted(mock, 'sn_aia_trigger_agent_usecase_m2m'), [{ trigger_configuration: trigger.data.steps[0].sys_id, related_resource_table: 'sn_aia_usecase', related_resource_record: WF, active: 'false' }]);
+  // New instructions for an agent with no published version publish its newest one.
+  const later = await mock.run(['aiagents', 'update', 'Idle agent', '--instructions-file', plan, ...INTENT, '--yes']);
+  assert.deepEqual(patched(mock, 'sn_aia_version'), [[id(400), { instructions: 'Read the incident, then sort it.', state: 'published' }]], later.stdout + later.stderr);
+  // A plan that has not changed is not sent again.
+  assert.match((await mock.run(['aiagents', 'update-workflow', 'Incident triage', '--instructions-file', plan, ...INTENT, '--yes'])).stdout, /already has those values/);
+  // The instance sends only the fields asked for, so the plan is asked for by name before it is compared.
+  assert.ok(mock.requests.some(req => req.pathname.endsWith('/sn_aia_usecase') && req.searchParams.get('sysparm_fields') === 'sys_id,base_plan'));
+  await mock.run(['aiagents', 'update-trigger', id(80), '--no-active', ...INTENT, '--yes']);
+  assert.deepEqual(patched(mock, 'sn_aia_trigger_configuration'), [[id(80), { active: 'false' }]]);
+  // A refused step stops the rest and names what was written; a value that does not read back exits 1.
+  const broken = await instance(t, { route: req => req.method === 'POST' && req.pathname.endsWith('/sn_aia_agent_config') ? failure(403, 'Insert denied')
+    : req.method === 'PATCH' && req.pathname.includes('/sn_aia_tool/') ? json({ result: {} }) : undefined });
+  const half = await broken.run(['aiagents', 'create', '--name', 'Half agent', ...INTENT, '--yes']);
+  assert.equal(half.exit, 1);
+  assert.deepEqual([half.data.steps.map(step => step.table), half.data.failed.table, posted(broken, 'sn_aia_version')], [['sn_aia_agent'], 'sn_aia_agent_config', []]);
+  assert.equal(half.data.failed.note, 'The records in steps were written before it and were not undone.');
+  const stale = await broken.run(['aiagents', 'update-tool', 'Create incident', '--description', 'Raises one', ...INTENT, '--yes']);
+  assert.deepEqual([stale.exit, stale.data.steps[0].mismatches], [1, ['description']]);
+  // No AI Agent Studio: a write says so before writing anything.
+  const absent = await instance(t, { route: req => /\/table\/sn_aia_/.test(req.pathname) ? failure(400, `Invalid table ${req.pathname.split('/').at(-1)}`) : undefined });
+  const none = await absent.run(['aiagents', 'create', '--name', 'Any', ...INTENT, '--yes']);
+  assert.match(none.stdout + none.stderr, /AI Agent Studio \(plugin com\.snc\.sn_aia\) is not installed/);
+  assert.deepEqual(absent.writes(), []);
+});
+
+test('mcpservers writes auth scopes only for a server the platform accepts and known clients only when every pattern is visible', async t => {
+  const META = id(300), AUTH = id(301), SCOPES = id(302);
+  let hidden = 0;
+  const mock = await createYamlWorkflowMock(t, {
+    tables: {
+      sys_db_object: [{ sys_id: META, name: 'sys_metadata', super_class: '' }, { sys_id: AUTH, name: 'sys_auth_scope', super_class: META }, { sys_id: SCOPES, name: 'mcp_auth_scopes', super_class: AUTH }],
+      auth_server_connection: [{ sys_id: id(220), resource: 'https://mcp.example.com/mcp' }],
+      mcp_auth_scopes: [{ sys_id: id(230), name: 'example_scope', mcp_server: 'https://mcp.example.com/mcp', tool_group: 'read' }],
+      mcp_known_client_pattern: [{ sys_id: id(250), client_name: 'Claude', pattern_type: 'redirect_url', pattern_value: 'https://claude.ai/api/mcp/auth_callback', active: 'true' }],
+      sys_choice: [{ sys_id: id(260), name: 'mcp_known_client_pattern', element: 'pattern_type', value: 'redirect_url', inactive: 'false' }, { sys_id: id(261), name: 'mcp_known_client_pattern', element: 'pattern_type', value: 'cimd_client_id', inactive: 'false' }],
+    },
+    route: req => hidden && req.method === 'GET' && req.pathname.endsWith('/mcp_known_client_pattern') ? json({ result: [] }, { headers: { 'X-Total-Count': String(hidden) } }) : undefined,
+  });
+  const scope = ['mcpservers', 'add-scope', '--name', 'write_scope', '--server', 'https://mcp.example.com/mcp', '--tool-group', 'write'];
+  const preview = await mock.run([...scope, ...INTENT]);
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.ok(preview.data.rerun.endsWith(`${scope.join(' ')} ${INTENT.slice(0, 3).join(' ')} 'Fixture Set' --json --yes`), preview.data.rerun);
+  // Auth scopes are application files: the guard asks for the scope and update set.
+  const unguarded = await mock.run(scope);
+  assert.match(unguarded.stdout + unguarded.stderr, /intended scope and update set/);
+  const made = await mock.run([...scope, ...INTENT, '--yes']);
+  assert.deepEqual([made.exit, made.data.verified, posted(mock, 'mcp_auth_scopes')], [0, true, [{ name: 'write_scope', mcp_server: 'https://mcp.example.com/mcp', tool_group: 'write' }]]);
+  const before = mock.writes().length;
+  for (const [args, pattern] of [
+    [['add-scope', '--name', 'other', '--server', 'https://nowhere.example.com', '--tool-group', 'all'], /No MCP server connection \(auth_server_connection\) has the resource https:\/\/nowhere\.example\.com/],
+    [['update-scope', 'example_scope', '--server', 'https://nowhere.example.com'], /No MCP server connection/],
+    [['update-scope', 'example_scope', '--name', 'write_scope'], /named write_scope already exists/],
+    [['add-scope', '--name', 'example_scope', '--server', 'https://mcp.example.com/mcp', '--tool-group', 'all'], /named example_scope already exists/],
+    [['add-client', '--client', 'Other', '--type', 'redirect_url', '--pattern', 'https://claude.ai/api/mcp/auth_callback'], /Claude already has the redirect_url pattern/],
+    [['add-client', '--client', 'Other', '--type', 'ftp', '--pattern', 'x'], /--type must be one of redirect_url, cimd_client_id/],
+  ]) {
+    const run = await mock.run(['mcpservers', ...args, ...INTENT, '--yes']);
+    assert.notEqual(run.exit, 0, args.join(' '));
+    assert.match(run.stdout + run.stderr, pattern, args.join(' '));
+  }
+  assert.equal(mock.writes().length, before);
+  // Known clients are not application files, so they need no update set.
+  const client = await mock.run(['mcpservers', 'add-client', '--client', 'Cursor', '--type', 'redirect_url', '--pattern', 'cursor://auth', '--yes']);
+  assert.deepEqual([client.exit, posted(mock, 'mcp_known_client_pattern')], [0, [{ client_name: 'Cursor', pattern_type: 'redirect_url', pattern_value: 'cursor://auth', active: 'true' }]], client.stderr);
+  await mock.run(['mcpservers', 'update-client', id(250), '--no-active', '--yes']);
+  assert.deepEqual(patched(mock, 'mcp_known_client_pattern'), [[id(250), { active: 'false' }]]);
+  // Patterns the session cannot see make a duplicate impossible to rule out: refuse and name the elevation.
+  hidden = 3;
+  const blind = await mock.run(['mcpservers', 'add-client', '--client', 'Zed', '--type', 'redirect_url', '--pattern', 'zed://auth', '--yes']);
+  assert.match(blind.stdout + blind.stderr, /3 known-client pattern\(s\) are hidden[\s\S]*--elevate security_admin/);
+  assert.equal(posted(mock, 'mcp_known_client_pattern').length, 1);
+});
