@@ -89,6 +89,7 @@ export const COMMAND_FAMILIES = {
       'cli/src/flow-export.js',
       'cli/src/flow-inspection.js',
       'cli/src/flow-publish.js',
+      'cli/src/flow-run-notes.js',
       'cli/src/flow-safe-edit.js',
       'cli/src/flow-search.js',
       'cli/src/flow-settings.js',

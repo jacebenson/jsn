@@ -1,5 +1,6 @@
 import { FLOW_LOGIC_DEFINITIONS, stageList } from './flow-create.js';
 import { SUPPORTED_TRIGGER_TYPES } from './flow-triggers.js';
+import { RUN_AS } from './flow-run-notes.js';
 
 const RECORD_TRIGGER_TYPES = new Set(['record_create', 'record_update', 'record_create_or_update']);
 
@@ -443,6 +444,7 @@ export function exportFlowToManifest(inspection, { origins = new Map() } = {}) {
       scope,
       active: Boolean(flow.active ?? payload.active),
       status: unwrapString(payload.status || flow.status),
+      ...(manifest.runAs ? { run_as: manifest.runAs } : {}),
     },
     manifest,
     unsupported,
@@ -454,6 +456,7 @@ export function formatFlowExport(result) {
   const lines = [];
   if (result.written_to) {
     lines.push(`Exported ${result.flow.type} "${result.flow.name}" (${result.flow.id}) to ${result.written_to}`);
+    if (result.flow.run_as) lines.push(`It runs as ${RUN_AS[result.flow.run_as]} (runAs "${result.flow.run_as}").`);
   } else {
     lines.push(JSON.stringify(result.manifest, null, 2));
   }
