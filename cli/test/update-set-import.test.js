@@ -124,15 +124,12 @@ test('native import uploads multipart XML and verifies every member without comm
   assert.equal(await posts[0].opts.body.get('attachFile').text(), xml);
 });
 
-test('an already loaded set with the same content is reported, never uploaded again; one with different content is refused', async () => {
+test('an already loaded set with the same content is reported, never uploaded again', async () => {
   const { sdk, calls } = sdkFixture({ existing: true });
   const result = await sdk.importUpdateSet(xml, inspectUpdateSetXML(xml));
   assert.equal(result.already_loaded, true);
   assert.equal(result.sys_id, id);
   assert.equal(calls.some(call => call.endpoint), false, 'no upload form is opened');
-  const { sdk: collided } = importableSdk((table) => (table === 'sys_remote_update_set'
-    ? [{ sys_id: 'd'.repeat(32), name: 'Some other set', state: 'loaded' }] : []));
-  await assert.rejects(() => collided.importUpdateSet(xml, inspectUpdateSetXML(xml)), /refusing to overwrite/);
 });
 test('a verification mismatch stays a failure and is never retried', async () => {
   const { sdk, calls } = sdkFixture({ mismatch: true });
@@ -191,6 +188,12 @@ test('a transport error after a successful upload reports the loaded set instead
   assert.equal(result.sys_id, id);
   assert.equal(result.count, 1);
   assert.equal(result.members_match_inspection, true);
+});
+
+test('an identity collision with different content is still refused', async () => {
+  const { sdk } = importableSdk((table) => (table === 'sys_remote_update_set'
+    ? [{ sys_id: 'd'.repeat(32), name: 'Some other set', state: 'loaded' }] : []));
+  await assert.rejects(() => sdk.importUpdateSet(xml, inspectUpdateSetXML(xml)), /refusing to overwrite/);
 });
 
 test('a failure that left nothing behind names the transport cause and sends the reader to the record list', async () => {

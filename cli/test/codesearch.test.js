@@ -172,20 +172,24 @@ test('slow groups do not stop the search when their tables are not slow alone', 
   assert.equal(queriesOf(calls).filter((query) => tablesIn(query).length > 1).length, Math.ceil(CATALOG.length / 10), 'tables of a slow group are read alone from then on');
 });
 
-test('a named table keeps the ordinary timeout, an unreadable row costs only its table, and access denial stops the lanes', async () => {
+test('a table asked for by name keeps the ordinary request timeout', async () => {
   const { app, calls } = fixture({ 0: [row(1)] });
   await search(app);
   assert.ok(calls.slice(1).every((call) => !Object.hasOwn(call.options, 'timeout')));
+});
 
-  const { app: unreadable } = fixture(groups((table, offset) => (offset ? [] : table === 'sys_script' ? [null] : [hit(table, 1)])));
-  const data = await search(unreadable, { table: undefined, limit: 1000 });
+test('an unreadable row costs its own table, not the others in the request', async () => {
+  const { app } = fixture(groups((table, offset) => (offset ? [] : table === 'sys_script' ? [null] : [hit(table, 1)])));
+  const data = await search(app, { table: undefined, limit: 1000 });
   assert.deepEqual(data.coverage.filter((source) => source.status !== 'complete').map((source) => [source.table, source.reason]), [['sys_script', 'GraphQL returned an unreadable row']]);
   assert.equal(data.recordCount, CATALOG.length - 1);
+});
 
-  const { app: denied, calls: deniedCalls } = fixture((query) => (tablesIn(query).includes('bsm_action') ? { errors: [{ message: 'Forbidden' }] } : groups((table) => [hit(table, 1)])(query)));
-  await assert.rejects(search(denied, { table: undefined }), /Forbidden/);
+test('access denial stops the lanes from starting another request', async () => {
+  const { app, calls } = fixture((query) => (tablesIn(query).includes('bsm_action') ? { errors: [{ message: 'Forbidden' }] } : groups((table) => [hit(table, 1)])(query)));
+  await assert.rejects(search(app, { table: undefined }), /Forbidden/);
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(queriesOf(deniedCalls).length, 4);
+  assert.equal(queriesOf(calls).length, 4);
 });
 
 test('the record limit keeps catalog order and skips only tables later than the ones that filled it', async () => {
