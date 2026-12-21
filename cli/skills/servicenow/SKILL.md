@@ -30,6 +30,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Create a knowledge article from an article template with `jsn knowledge create --template <name> -f <column>=value` (`jsn knowledge templates` lists each template's columns), and change a draft with `jsn knowledge update <article>`, not `records create` on `kb_knowledge`: the template's fields live on its own table.
 - Create or change an article template or its fields with `jsn knowledge template-create`, `template-field` and `template-update`, never by inserting into `sys_db_object` or `sys_dictionary`: the platform's own rules make the template's table and columns.
 - Check effective rules with `jsn preferences show --profile <p> --json` (denials cannot be forced past; never auto-create or auto-run tests).
+- Read or change a ServiceNow user's preferences (`sys_user_preference`) with `jsn userprefs`, which previews and knows the default row; `jsn preferences` is jsn's own settings.
 
 ## Development
 
@@ -60,3 +61,8 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - A create or update returns the id, the fields set or changed, the update set and any warnings; `meta.omitted` says what was left out. Add `--full` for the whole record. To see more after a write, read the record; do not repeat the write.
 - Save a large list with `--out <file>`; jsn prints a summary and a sample.
 - For script, XML or other large fields, save the field with `jsn records show --table <table> <sys_id> --field <name> --out <file>`, edit the file, and write it back with `jsn records update --table <table> --sys-id <sys_id> -f <name>=@<file>`.
+
+## Secrets
+
+- Never read or print a client secret, token, API key or shared secret, and never put one on a command line.
+- Create an inbound OAuth client with `jsn oauthclients create --secret-file <new file>`, never `records create` on `oauth_entity`: jsn writes the secret only to that new file, while a Table API insert echoes it back in the reply.

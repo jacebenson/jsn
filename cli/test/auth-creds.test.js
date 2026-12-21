@@ -142,12 +142,8 @@ describe('saveCredentials / loadCredentials — round-trips', () => {
     remove(auth, inst);
   });
 
-  it('returns null for unknown instance', () => {
-    const loaded = load(auth,'https://nope.service-now.com');
-    assert.strictEqual(loaded, null);
-  });
-
-  it('loadCredentials without username does not find compound-keyed creds', () => {
+  it('returns null for an unknown instance, and without username does not find compound-keyed creds', () => {
+    assert.strictEqual(load(auth,'https://nope.service-now.com'), null);
     const inst = uniqueInstance();
     save(auth, inst, {
       auth_method: 'oauth', access_token: 'compound-only',
@@ -218,22 +214,19 @@ describe('hasLegacyCredentials', () => {
     auth = await import('../src/auth.js');
   });
 
-  it('returns false when no credentials exist', () => {
+  it('returns false when no credentials exist, and when bare key has creds but profile has no username', () => {
     const { AuthManager } = auth;
-    const mgr = new AuthManager({
+    const empty = new AuthManager({
       config: { profiles: {}, activeProfile: null, defaultProfile: null },
       getEffectiveInstance() { return ''; },
     }, { credentialStore });
-    assert.strictEqual(mgr.hasLegacyCredentials('https://example.service-now.com'), false);
-  });
+    assert.strictEqual(empty.hasLegacyCredentials('https://example.service-now.com'), false);
 
-  it('returns false when bare key has creds but profile has no username', () => {
     const inst = uniqueInstance();
     save(auth, inst, {
       auth_method: 'oauth', access_token: 'tok',
     });
 
-    const { AuthManager } = auth;
     const mgr = new AuthManager({
       config: {
         profiles: { dev: { instance_url: inst } },

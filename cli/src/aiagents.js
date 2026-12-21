@@ -188,7 +188,7 @@ export function formatShow(data) {
   lines.push(`Workflows (${data.workflows.length})`);
   for (const w of data.workflows) {
     lines.push(w.missing ? `  ${w.sys_id}: not found` : `  ${w.name} [${w.sys_id}]${w.active ? '' : ', inactive'}`);
-    for (const t of w.triggers || []) lines.push(`    Trigger ${t.name}${t.active ? '' : ' (inactive)'}: ${t.table || t.channel || t.schedule || '-'}${t.condition ? ` where ${t.condition}` : ''}`);
+    for (const t of w.triggers || []) lines.push(`    Trigger ${t.name} [${t.sys_id}]${t.active ? '' : ' (inactive)'}: ${t.table || t.channel || t.schedule || '-'}${t.condition ? ` where ${t.condition}` : ''}`);
   }
   lines.push(`Triggers on the agent (${data.triggers.length})`);
   for (const t of data.triggers) lines.push(t.missing ? `  ${t.sys_id}: not found` : `  ${t.name}${t.active ? '' : ' (inactive)'}: ${t.table || t.channel || t.schedule || '-'}${t.condition ? ` where ${t.condition}` : ''}`);
