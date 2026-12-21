@@ -1081,6 +1081,22 @@ records which in `_resolved_from`. These hooks never write to stdout:
 `buildDevCmd` passes the lines an `onShow` hook returns to the styled view.
 Ticket commands and profiles with essential relationships ignore them.
 
+## Certificates, OIDC providers and JWT providers
+
+`src/certificates.js`, `src/oidc.js` and `src/jwt.js` read `sys_certificate`,
+`oidc_provider_configuration` and `jwt_provider` with `jwt_keystore_aliases`,
+and never write. Days left are counted from the local clock against the raw UTC
+`expires`; the stored `expires_in_days` is refreshed by a job and goes stale.
+A certificate's uses are the reference fields that hold one, listed in
+`CERT_USES`, plus what names a protocol profile that holds one
+(`PROFILE_USES`: connections, REST messages and methods, SOAP messages and
+functions, OAuth registries); a use table that is denied or missing is
+unknown, never unused. OIDC registries are `oauth_oidc_entity` rows joined on
+`oidc_provider_configuration`; claim validations are `jwt_claim_validation`
+rows joined on `oidc_provider` or `jwt_provider`. Reads name their fields, so
+`client_secret`, `signing_key_password` and `key_store_password` are never
+fetched. A child row that names another parent is an error, not data.
+
 ## REST message call log
 
 `src/restmessage-logs.js` is the layer behind
@@ -1360,6 +1376,44 @@ An unreadable count is an error, not zero. `update` previews by default, writes
 only the fields that differ and reads them back. Creating, deleting and
 switching rules on are outside this command.
 
+## AI agents and MCP servers
+
+`src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP
+configuration and never run an agent. Agent, tool, workflow and trigger columns
+are the ones the ServiceNow SDK's `AiAgent` and `AiAgenticWorkflow` writers set:
+`sn_aia_agent_tool_m2m` (agent, tool), `sn_aia_team_member` (agent, usecase),
+`sn_aia_trigger_configuration.usecase`, and `sn_aia_trigger_agent_usecase_m2m`
+(`related_resource_table`, `related_resource_record`). The docs name the
+execution tables and the MCP Server Console and MCP Client tables but not their
+columns, so those are found in `sys_dictionary`: by the table a reference points
+at, and by the labels the docs give. A missing `sn_aia_*` table means AI Agent
+Studio (`com.snc.sn_aia`) is not installed, and the command says so. An auth
+scope's `mcp_server` must be an `auth_server_connection.resource` (the platform's
+`validateMCPServerForMcpAuthScopes` rule refuses anything else), so scopes are
+matched to connections on that value. `mcp_known_client_pattern` reads take
+`security_admin` with admin overrides off; rows the count shows but the read
+hides are reported as hidden, never as none.
+
+`src/aiagents-write.js` writes, through the Table API, the core records the
+SDK's writers write: an agent is `sn_aia_agent` (ReAct strategy, channel
+`nap_and_va`, `record_type` template, `internal_name` domain.scope.name), its
+`sn_aia_agent_config` and a `sn_aia_version` V1, published when it has
+instructions; a workflow is `sn_aia_team`, `sn_aia_usecase` (its instructions
+in `base_plan`), its `sn_aia_usecase_config_override`, one
+`sn_aia_team_member` per agent and a version. A trigger is a record trigger
+(`trigger_flow_definition_type` record_create, record_update or
+record_create_or_update) on the Now Assist Panel channel unless named, inactive
+unless `--active`, with its `sn_aia_trigger_agent_usecase_m2m` mapping. A tool's
+`target_document_table` follows the SDK's map from tool type. Switching an
+agent off switches its config off; new instructions go to its published
+version, or publish its newest version when none is published. The SDK's
+default context processing script, which is a comment, is not written. Every input is checked before the first write; a failed step stops
+the rest and the result lists what was written. The access ACL AI Agent Studio
+adds is not made. `src/mcp-servers-write.js` checks an auth scope's server
+against `auth_server_connection.resource` before writing, and refuses a
+known-client write while the count shows patterns the read hides, since a
+duplicate could not be ruled out.
+
 ## AI Search configuration
 
 `src/aisearch.js` reads AI Search's configuration tables and never indexes,
@@ -1376,6 +1430,45 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## Now Assist skills
+
+`src/nowassist.js` reads Now Assist's skill tables and never runs a skill or
+calls an LLM. A skill is a `sn_nowassist_skill_config` row whose `state` is
+the choice 0 Draft, 1 Published, 2 Archive, 3 Deprecated, 4 Draft archive.
+Whether it is on is its one `sn_nowassist_skill_config_status` row's `active`,
+or the skill's own `active` when it has no status row, as AI Admin Hub's
+`NAASkilConfigActivateToggler` reads and writes it. The status row also holds
+`in_product_active`, `in_mobile_active` and their roles; ServiceNow's docs say a
+skill that is on but not In Product Active does not appear. A
+`sn_ns_skill_config_ui` row overrides how AI Admin Hub shows a skill by a
+script, often to hide it, so the audit leaves those skills out unless `--all`. Families nest workflow > product >
+feature through `parent`. `skill_table` and `skill_id` name what runs, normally
+a `sys_one_extend_capability`; its providers are
+`sys_one_extend_capability_definition` rows, made active and default by
+`sys_one_extend_definition_config`, and its prompts are
+`sys_generative_ai_config` rows on a definition, with `version`, `parent` for
+the previous version and `state` (draft, finalized, published, archived).
+Inputs and outputs are `sys_one_extend_definition_attribute` rows. Settings
+are var sets whose variables come from the set's config type and whose values
+are `sys_variable_value` rows keyed by the set's sys_id. Children are joined on
+raw sys_ids, and a row naming another parent is an error. A side table that
+cannot be read is unknown, never empty, and the audit draws no finding from it.
+
+The writes (`src/nowassist-write.js`) go through AI Admin Hub's scripted REST
+operation `now_assist_admin_console_api/util` (ACTIVATE_SKILL_CONFIG,
+DEACTIVATE_SKILL_CONFIG, UPDATE_SKILL_CONFIG_VAR_SET), the call its pages make.
+The script includes behind it are private to `sn_nowassist_admin`, and a
+background script is refused in that scope, so there is no other way to run
+them. Deactivating records a guided setup step in `sn_nowassist_gs_status`, as
+the platform's own Deactivate does; that row is data and no update set captures
+it. A skill with no status row gets one in global, so its write needs a global
+selection. `set` reads every stored value of the var set before and after, and
+a variable it did not name that changed fails the write. In Product Active is a Table API update of
+the status row. The status row is a global application file and a var set is
+one in its app's scope, so every write needs the verified scope and update set,
+and is refused when the selection is another scope. A boolean variable is
+stored as 1 or 0 and compared as a boolean.
+
 ## Skipped update review and impact analysis
 
 `src/skipped-updates.js` owns instance-wide unresolved skipped-finding discovery,
@@ -1391,13 +1484,48 @@ lives in `src/skipped-update-provider.js`, exposed through the SDK. A **revert**
 the observed provider version lifecycle, never a generic resolution-field update.
 Dispatch is not success; log and artifact readback are required.
 
+## Core UI to Platform Analytics migration
+
+`src/pa-migration.js` reports the migration and never changes it. Its summary
+matches `global.MigrationStats.getSummary` with no dashboards named: a fully
+migrated dashboard is a `par_coreui_migration_bridge_dashboard` row with
+`is_last` true, `par_dashboard` set and no `compatibility_mode`; a partially
+migrated one has a `compatibility_mode`, and the per-kind partial counts are
+rows whose mode contains `widget`, `report`, `content_block` or `other`;
+components are the latest `par_coreui_migration_bridge_component` rows naming
+a component that is not `unknown`, grouped by `type`. Every count comes from
+the Stats API, read strictly: a count that is not a number, or a grouped answer
+that is not an array, is an error. Not migrated yet counts `pa_dashboards` and
+`pa_widgets` rows with an `RLQUERY` that no bridge row names them, and counts
+those a bridge row does name too: the two must add up to the table's total,
+since an `RLQUERY` the instance cannot apply is dropped and both would equal
+it. The properties are read with `glide.war`, which every instance has; when it
+does not come back the profile cannot read properties, and no property is
+reported absent.
+
 ## Flow execution
 
 `src/flow-context.js` owns the `sys_flow_context` measurement shape. `normalizeFlowContext` resolves instance-specific runtime fields and reports `field_mapping` plus `missing_fields`; `sys_created_on` may describe context age, but it is not used as execution age or for derived runtime duration when the real start field is absent. `summarizeFlowContexts` provides local sample metrics, while summary commands may combine them with server-side Stats API counts. Dates and ages come from the raw UTC values, never the display values, which are in the user's zone; `run_time` is an Integer of milliseconds (its display value carries thousands separators), so `duration_seconds` keeps millisecond precision. `flows test`, `flows why` and `flows executions show` print the stored `run_time` and, beside it, `run_time_seconds`. `age_seconds` is the context's age from its start (`sys_created_on` when no start field is set) in every state. `flows executions` measures ages to the instance's clock, read from the `Date` header of the same Table API response (`responseClock` on `sdk.list`), so it costs no request and no script; `context.as_of` reports that time in UTC, and `context.clock` is `local` when the instance sent no `Date` header and this machine's clock stood in.
 
 `src/flow-execution.js` owns one run's detail for `flows executions show`. It reads the context, its definition, the context's Error rows in `sys_flow_log` and the action and step instances named in each row's `action` path, all by raw sys_id. `step_data.recorded` is false when the run's reporting level was Off, and `step_data.values_recorded` is true only for Full and Trace (null when the run does not say which level), because the flow log survives at any level and step inputs and outputs do not.
 
-`src/flow-settings.js` owns `flows settings`. It reads the definition's `sys_flow_execution_setting` row by raw `source` and `source_type` with a two-row lookahead, refuses duplicates and foreign rows, and writes only the fields whose value changes. A failed read-back after a write is reported as unverified, never thrown away, because the write already happened.
+`src/flow-settings.js` owns `flows settings`. It reads the definition's `sys_flow_execution_setting` row by raw `source` and `source_type` with a two-row lookahead, refuses duplicates and foreign rows, and writes only the fields whose value changes. A failed read-back after a write is reported as unverified, never thrown away, because the write already happened. `--run-as` writes the flow's own `sys_hub_flow.run_as` and reads back that field and the master snapshot's, because a published flow runs its snapshot, and the platform rewrites the snapshot's run_as only when a publish follows a content save (a publish alone, or an Autosave version alone, keeps it); it is the one flag that brings `settings` under the capture-context guard (`mutationContextFlags`). `src/flow-run-notes.js` says who a flow runs as and counts the tables a record trigger with `run_on_extended` off leaves out, with one `sys_db_object` count over ten levels of `super_class`.
+
+## Legacy Core UI dashboards
+
+`src/coreui-dashboards.js` reads Core UI dashboards (`pa_dashboards`) and never
+changes them. A dashboard's tabs are `pa_m2m_dashboard_tabs` rows naming
+`pa_tabs`, whose `page` is a `sys_portal_page` and `canvas_page` a
+`sys_grid_canvas`; permissions, breakdown sources and the migration bridge row
+are read by the dashboard's raw sys_id, and a row naming another dashboard is a
+malformed response. A link to a dashboard, tab, page or canvas that is not on
+the instance is kept and marked missing, never dropped; the audit looks up by
+sys_id anything its own bounded reads did not return before calling it
+missing. A link row may name a homepage instead of a tab; only a tab sys_id
+that does not resolve is a missing tab. A tab is held only when a link row
+names a dashboard on the instance, and when the tab link read is cut no tab is
+called unheld. The audit's reads page by offset until an empty page, because a
+page thinned by row ACLs is shorter than asked for without being the end.
 
 ---
 
