@@ -60,7 +60,7 @@ function renderGroup(name, commands, width = helpWidth()) {
 }
 
 const CORE_COMMANDS = [
-  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases and stale articles' },
+  { name: 'knowledge', alias: 'kb', desc: 'Knowledge articles, bases, blocks and stale articles' },
   { name: 'incidents', alias: 'inc', desc: 'Manage incidents' },
   { name: 'changes', alias: 'chg', desc: 'Manage change requests' },
   { name: 'requests', alias: 'req', desc: 'Manage service catalog requests' },
@@ -150,7 +150,7 @@ const UX_COMMANDS = [
   { name: 'uxlists', desc: 'Workspace lists (sys_ux_list)' },
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
-  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
+  { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: widgets, access, filters, audit; create, add widgets' },
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Virtual Agent ──' },
@@ -191,11 +191,12 @@ const CONFIG_COMMANDS = [
   { name: 'scopes', desc: 'Application scopes' },
   { name: 'domains', desc: 'Domains (domain separation)' },
   { name: 'midservers', desc: 'MID Servers and MID-run commands' },
-  { name: 'platform', desc: "Platform health, node statistics and the instance's current time (read-only)" },
+  { name: 'platform', desc: "Platform health, node statistics, the instance's current time and how it reads dates (read-only)" },
   { name: 'aiagents', alias: 'aia', desc: 'AI agents, tools, workflows, triggers: read, audit, create, update' },
   { name: 'mcpservers', alias: 'mcps', desc: 'MCP servers and tools; create, update auth scopes, known clients' },
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
   { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
+  { name: 'assistants', desc: 'Virtual Agent assistants: setup and promoted topics, search, messages, channels, audit' },
 ];
 
 const DEVELOPER_COMMANDS = [
