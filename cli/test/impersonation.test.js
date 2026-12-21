@@ -125,24 +125,27 @@ test('runs the command on the impersonated session by cookie only, then reverts,
   });
 });
 
-test('accepts a sys_id for the user to impersonate', async () => {
+test('accepts a sys_id for the user to impersonate, and refuses an unknown user before the switch', async () => {
   await withInstance({}, async ({ run, calls }) => {
     const envelope = JSON.parse((await run([...get.slice(0, -1), users['abel.tuter']])).stdout);
     assert.equal(envelope.data.short_description, 'read as abel.tuter');
     assert.ok(calls.some(call => call.query === `sys_id=${users['abel.tuter']}`));
   });
+  await withInstance({}, async ({ fail, calls }) => {
+    const error = await fail([...get.slice(0, -1), 'nobody']);
+    assert.match(error.stdout + error.stderr, /nobody/);
+    assert.equal(calls.some(call => call.pathname.startsWith('/api/now/ui/impersonate/')), false);
+    assert.equal(calls.at(-2).pathname, '/logout.do');
+  });
 });
 
-test('a switch the instance answers 201 but did not make is refused, and the session still ends', async () => {
+test('a switch the instance answers 201 but did not make, or a caller it says cannot impersonate, is refused and the session still ends', async () => {
   await withInstance({ refuseSwitch: true }, async ({ fail, calls }) => {
     const error = await fail(get);
     assert.match(error.stdout + error.stderr, /did not take effect/);
     assert.equal(calls.some(call => call.pathname.startsWith('/api/now/table/incident')), false);
     assertEnded(calls);
   });
-});
-
-test('a caller the instance says cannot impersonate is refused before the switch', async () => {
   await withInstance({ canImpersonate: false }, async ({ fail, calls }) => {
     const error = await fail(get);
     assert.match(error.stdout + error.stderr, /admin or impersonator role/);
@@ -152,25 +155,13 @@ test('a caller the instance says cannot impersonate is refused before the switch
   });
 });
 
-test('an unknown user is refused before the switch', async () => {
-  await withInstance({}, async ({ fail, calls }) => {
-    const error = await fail([...get.slice(0, -1), 'nobody']);
-    assert.match(error.stdout + error.stderr, /nobody/);
-    assert.equal(calls.some(call => call.pathname.startsWith('/api/now/ui/impersonate/')), false);
-    assert.equal(calls.at(-2).pathname, '/logout.do');
-  });
-});
-
-test('a failing command keeps its own error and exit code, and the session still ends', async () => {
+test('a failing command keeps its own error and exit code, a failed switch back still logs out, and the session is confirmed gone', async () => {
   await withInstance({ failCommand: true }, async ({ fail, calls }) => {
     const error = await fail(get);
     assert.equal(error.code, 1);
     assert.match(error.stdout + error.stderr, /synthetic failure|500/);
     assertEnded(calls);
   });
-});
-
-test('a failed switch back still logs out, and the session is confirmed gone', async () => {
   await withInstance({ failRevert: true }, async ({ run, calls }) => {
     await run(get);
     assertEnded(calls);
