@@ -584,6 +584,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "basicauth": {
+    definition: {
+      command: "basicauth [subcommand]",
+      describe: "Move off Basic Auth: the restriction's status, recorded accounts, what still uses it, per-account decisions and settings",
+    },
+    // decide writes data rows; set writes sys_properties, which the current update set captures.
+    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: ["decide", "set"], mutationContextExemptSubcommands: ["decide"] },
+    module: "./commands/basicauth.js", exportName: "basicauthCmd",
+  },
   "nowassist": {
     definition: {
       command: "nowassist [subcommand]",
@@ -601,6 +610,15 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
+  "vatopics": {
+    definition: {
+      command: "vatopics [subcommand]",
+      aliases: ["vat"],
+      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: [] },
+    module: "./commands/vatopics.js", exportName: "vatopicsCmd",
   },
   "taxonomy": {
     definition: {
@@ -1024,9 +1042,9 @@ const deferredFamilies = {
   "pawidgets": {
     definition: {
       command: "pawidgets [subcommand]",
-      describe: "Legacy Performance Analytics widgets (pa_widgets): what each shows, the pages and dashboards it sits on, and what the Platform Analytics migration made of it",
+      describe: "Legacy Performance Analytics widgets (pa_widgets): what each shows, the pages and dashboards it sits on, and what the Platform Analytics migration made of it; create and update score, time series and breakdown widgets, and migrate one to Platform Analytics",
     },
-    capabilities: { queryTable: "pa_widgets", mutationSubcommands: [] },
+    capabilities: { queryTable: "pa_widgets", mutationSubcommands: ["create", "update", "migrate"], operations: { migrate: "create" } },
     module: "./commands/pawidgets.js", exportName: "pawidgetsCmd",
   },
   "aiux": {
