@@ -1097,6 +1097,19 @@ rows joined on `oidc_provider` or `jwt_provider`. Reads name their fields, so
 `client_secret`, `signing_key_password` and `key_store_password` are never
 fetched. A child row that names another parent is an error, not data.
 
+`src/oidc-discovery.js` fetches only the metadata URL a provider names and the
+`jwks_uri` its document gives, with plain `fetch`, no credentials and no
+instance headers, HTTPS only, ten seconds and 1 MB at most, and each redirect
+checked as the first URL was; a loopback host is fetched only for a URL typed on
+the command line, never one read from the instance;
+a URL holding a `{placeholder}` is not fetched. The expected issuer is the
+provider's `issuer_uri`, or else the metadata URL less
+`/.well-known/openid-configuration`. `src/certs-audit.js` reads up to 1,000 rows
+of each table and looks a JWT key's keystore up by sys_id before calling it
+missing. `src/jwt-token.js` decodes locally: the token comes from `--file` or
+stdin, is never sent or printed, and parse errors do not quote it. HS tokens are
+not checked, as jsn takes no shared secret.
+
 ## REST message call log
 
 `src/restmessage-logs.js` is the layer behind
@@ -1449,6 +1462,44 @@ console says. A profile in `DRAFT` has unpublished changes and one in `NEW` was
 never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
+
+## Virtual Agent assistants
+
+`src/va-assistants.js` treats a Custom Greetings and Setup record
+(`sys_cs_context_profile`) as the assistant and reads its child tables by the
+assistant's raw sys_id. A conversation gets the lowest-ordered active assistant
+whose condition (an encoded query on `v_interaction_context`) matches, else the
+unconditional one, normally the Default chat experience at order 1000; Now
+Assist panel assistants (`model_type=nowassistpanel`) serve the panel and are
+left out of that choice. A custom assistant uses the default's setup topic for
+any type it does not set. Writes check what the platform checks: the setup and
+promoted topic pickers' reference qualifiers (`CsContextProfile`), and the
+business rules for order under 1000, one setup topic per type, the default's
+four required types, six promoted topics, one search mapping, one message per
+type and an AI Search fallback only while `glide.ais.enabled` is true. Types are
+read from `sys_choice`, never hard-coded. Each change is read back, and the first
+that does not hold stops the rest and exits 1. Channel credentials
+(`sys_cs_provider_application.message_auth`) are named as set or not, never read.
+
+## Virtual Agent topics
+
+`src/va-topics.js` reads topics and never creates, edits, publishes or runs one.
+A topic is two records: the design (`sys_cb_topic`, whose `graph` JSON holds
+goals, nodes, edges and variables) and the compiled topic (`sys_cs_topic`, whose
+`cb_topic_id` holds the design's raw sys_id). Publishing also keeps the published
+design in `sys_cb_design_topic.compiled_topic`. Status follows Assistant
+Designer: a compiled topic not published is a draft, and a design saved after the
+compiled topic's `last_published_on` has unpublished changes; a design with no
+compiled topic was never published. The read ACL on `sys_cb_topic` hides
+system-category designs from admin, so those flows come from the published
+design and their unpublished changes are unknown. Discovery is LLM when
+`model_type` is `llm`, NLU when the topic has an intent or model, keyword when it
+has key phrases; blocks (`library`) are never discovered. Nodes call a block by
+its compiled topic's sys_id, a subflow by `sys_hub_flow_base` and an action by
+`sys_hub_action_type_base` (definitions or snapshots). Script includes are the
+class names a script calls (`new X(` and `X.y(`), less comments, the script's own
+declarations and known platform API namespaces; a name built at run time is not
+seen. Rows returned outside the ids asked for are an error, not data.
 
 ## Now Assist skills
 

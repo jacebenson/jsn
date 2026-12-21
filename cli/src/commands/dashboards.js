@@ -1,6 +1,7 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { listDashboards, showDashboard, formatDashboardList, formatDashboard } from '../dashboards.js';
 import { planDashboard, createDashboard, planWidget, addWidget, WIDGET_KINDS } from '../dashboards-write.js';
+import { dashboardAccess, formatAccess, dashboardFilters, formatFilters, auditDashboards, formatAudit } from '../dashboards-access.js';
 import { quoteShellArg } from '../helpers.js';
 
 const formatted = (data, text) => Object.defineProperty(data, '_formatted', { value: text, enumerable: false, configurable: true });
@@ -38,6 +39,49 @@ export function dashboardsCmd(wrap) {
           const data = await showDashboard(app.sdk, argv.dashboard, { widgets: argv.widgets });
           formatted(data, formatDashboard(data));
           app.ok(data, { summary: `${data.dashboard.name}: ${data.tabs.length} tab(s), ${data.widget_count} widget(s)${data.pagination.has_more ? ', more available' : ''}` });
+        }),
+      })
+      .command({
+        command: 'access <dashboard>',
+        describe: 'Who can open, edit and share a dashboard, and why; with --user, that user\'s rights and the row or role that gives each',
+        builder: y => y
+          .positional('dashboard', { type: 'string', describe: 'Dashboard sys_id or name' })
+          .option('user', { type: 'string', describe: 'User name or sys_id to check against the rows, their roles and their groups' })
+          .epilogue('Reads par_dashboard_permission and par_dashboard_visibility; with --user, also sys_user_has_role and sys_user_grmember. admin and dashboard_admin have every right on every dashboard.'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const data = await dashboardAccess(app.sdk, argv.dashboard, { user: argv.user });
+          formatted(data, formatAccess(data));
+          const who = data.user ? `; ${data.user.user_name} can ${['read', 'write', 'share'].filter(key => data.user[key]).join(', ') || 'do nothing'}` : '';
+          app.ok(data, { summary: `${data.dashboard.name}: ${data.rows.length} permission row(s)${data.admins_only ? ', admins only' : ''}${who}` });
+        }),
+      })
+      .command({
+        command: 'filters <dashboard>',
+        describe: 'The filters on a dashboard, what each lists values from, and which widgets each target narrows',
+        builder: y => y.positional('dashboard', { type: 'string', describe: 'Dashboard sys_id or name' })
+          .epilogue('A target narrows the widgets that read its table, or whose indicator has its breakdown, unless the widget is set to ignore filters.'),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const data = await dashboardFilters(app.sdk, argv.dashboard);
+          formatted(data, formatFilters(data));
+          const idle = data.filters.filter(item => item.applies_to_nothing).length;
+          app.ok(data, { summary: `${data.dashboard.name}: ${data.filters.length} filter(s)${idle ? `, ${idle} applying to no widget` : ''}` });
+        }),
+      })
+      .command({
+        command: 'audit',
+        describe: 'Find broken dashboards: widgets reading a missing table, indicator or library visualisation, layout copies that disagree, filters applying to nothing, dashboards only admins can open, and permission rows naming missing or inactive users',
+        builder: y => y
+          .option('query', { type: 'string', describe: 'Encoded query on par_dashboard choosing which dashboards to check' })
+          .option('limit', { alias: 'l', type: 'number', default: 50, describe: 'Dashboards to check (1-100)' })
+          .option('offset', { type: 'number', default: 0, describe: 'Starting dashboard offset' }),
+        handler: wrap(async (argv, app) => {
+          app.requireInstance();
+          const data = await auditDashboards(app.sdk, { query: argv.query || '', limit: argv.limit, offset: argv.offset });
+          formatted(data, formatAudit(data));
+          const breadcrumbs = data.pagination.has_more ? [{ action: 'next', cmd: `jsn dashboards audit --limit ${data.pagination.limit} --offset ${data.pagination.next_offset}${argv.query ? ` --query ${quoteShellArg(argv.query)}` : ''}`, description: 'Check the next dashboards' }] : [];
+          app.ok(data, { summary: `Checked ${data.checked} dashboard(s): ${data.finding_count} finding(s)${data.pagination.has_more ? ', more dashboards available' : ''}`, breadcrumbs });
         }),
       })
       .command({
@@ -107,6 +151,6 @@ export function dashboardsCmd(wrap) {
           app.ok(data, { summary: `Added widget "${plan.title}"; read back`, breadcrumbs: [{ action: 'show', cmd: `jsn dashboards show ${plan.dashboard.sys_id}`, description: 'View the dashboard' }] });
         }),
       })
-      .demandCommand(1, 'Specify a dashboards subcommand: list, show, create or add-widget.'),
+      .demandCommand(1, 'Specify a dashboards subcommand: list, show, access, filters, audit, create or add-widget.'),
   };
 }
