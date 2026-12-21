@@ -43,7 +43,7 @@ function gate() {
   return { app: makeApp({ sdk }), calls };
 }
 
-test('a shell-truncated query is refused as invalid before any provider traffic', async () => {
+test('a shell-truncated query is refused as invalid before any provider traffic, and a filtered mutation refuses it with zero writes', async () => {
   for (const item of TRUNCATED) {
     const f = gate();
     await assert.rejects(validateReadQuery(f.app, { table: 'change_request', query: item.query }), (error) => {
@@ -56,9 +56,6 @@ test('a shell-truncated query is refused as invalid before any provider traffic'
     }, `${item.query}: ${item.why}`);
     assert.deepEqual(f.calls, [], `${item.query}: no identity, metadata or record read`);
   }
-});
-
-test('a filtered mutation refuses a cut filter with zero writes', async () => {
   for (const item of TRUNCATED) {
     const f = gate();
     f.app.sdk.delete = async () => { f.calls.push({ method: 'delete' }); };

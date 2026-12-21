@@ -66,11 +66,14 @@ test('export validates, counts, then GETs the unload processor and reports what 
   assert.equal(fs.readFileSync(out, 'utf8'), unload([1, 2]));
 });
 
-test('export refuses a query naming a column the table lacks before counting or exporting', async () => {
+test('export refuses a query naming a column the table lacks before counting or exporting, and exports nothing when nothing matches', async () => {
   const f = fixture();
   await assert.rejects(f.run({ query: 'active=true^zzz_nope=1' }), /Export refused: .*zzz_nope/);
   assert.equal(f.calls.count, 0);
   assert.deepEqual(f.calls.exports, []);
+  const none = fixture({ count: 0 });
+  await assert.rejects(none.run(), /No incident records match the query; nothing exported/);
+  assert.deepEqual(none.calls.exports, []);
 });
 
 test('export refuses bad input without any request', async () => {
@@ -101,12 +104,6 @@ test('export refuses a set over the instance cap, honouring the export limit pro
   await f.run({ limit: 2, json: true });
   assert.equal(f.calls.exports.length, 1);
   assert.equal(f.data.value.records, 2);
-});
-
-test('export refuses when nothing matches, without exporting', async () => {
-  const f = fixture({ count: 0 });
-  await assert.rejects(f.run(), /No incident records match the query; nothing exported/);
-  assert.deepEqual(f.calls.exports, []);
 });
 
 test('export never reports a short, wide, empty or non-XML response as success, and writes no file', async () => {
