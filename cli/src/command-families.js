@@ -882,6 +882,14 @@ const deferredFamilies = {
     },
     module: "./commands/catalog.js", exportName: "catalogCmd",
   },
+  "pamigration": {
+    definition: {
+      command: "pamigration [subcommand]",
+      describe: "The Core UI to Platform Analytics migration: its properties, what it has migrated as the Migration Center counts it, bridge rows, Core UI ACLs it turned off, and what is not migrated yet (read-only)",
+    },
+    capabilities: { queryTable: "par_coreui_migration_bridge_dashboard", mutationSubcommands: [] },
+    module: "./commands/pamigration.js", exportName: "pamigrationCmd",
+  },
   "atf": {
     definition: {
       command: "atf [subcommand]",

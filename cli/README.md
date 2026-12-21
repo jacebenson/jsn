@@ -1255,6 +1255,23 @@ found, and an endpoint whose host is a variable is listed as not matched. Basic 
 default, records no headers. Credential headers and query values are redacted and bodies are never
 read. It is a read and works on read-only profiles.
 
+## Core UI to Platform Analytics migration
+
+```sh
+jsn pamigration status
+jsn pamigration status --limit 100 --json
+```
+
+`status` reads what the migration from Core UI dashboards, widgets and reports
+to Platform Analytics has done, and changes nothing. It shows the properties
+that switch the migration on and record a bulk run (a property that is not on
+the instance is shown as absent, which reads as false), the summary the
+Migration Center shows, counted as `global.MigrationStats` counts it, the
+bridge rows for dashboards, components, dashboard elements and scheduled jobs,
+newest first up to `--limit`, the Core UI ACLs a bulk activation turned off,
+and how many Core UI dashboards (`pa_dashboards`) and PA widgets (`pa_widgets`)
+no bridge row names yet. Every count is a Stats API aggregate.
+
 ## Plugins and their dependencies
 
 ```sh
