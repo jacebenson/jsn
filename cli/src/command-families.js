@@ -534,6 +534,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "nowassist": {
+    definition: {
+      command: "nowassist [subcommand]",
+      aliases: ["na"],
+      describe: "Now Assist skills: where each is on, what it runs, its prompts and providers, an audit, and turning them on, off, in product and their settings",
+    },
+    capabilities: { queryTable: "sn_nowassist_skill_config", mutationSubcommands: ["activate", "deactivate", "in-product", "set"], operations: { activate: "update", deactivate: "update", "in-product": "update", set: "update" } },
+    module: "./commands/nowassist.js", exportName: "nowassistCmd",
+  },
   "aisearch": {
     definition: {
       command: "aisearch [subcommand]",
@@ -542,6 +551,24 @@ const deferredFamilies = {
     },
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
+  },
+  "aiagents": {
+    definition: {
+      command: "aiagents [subcommand]",
+      aliases: ["aia"],
+      describe: "AI Agent Studio: agents, their tools, workflows and triggers, recent runs and where they failed, and an audit (read-only)",
+    },
+    capabilities: { queryTable: "sn_aia_agent", mutationSubcommands: [] },
+    module: "./commands/aiagents.js", exportName: "aiagentsCmd",
+  },
+  "mcpservers": {
+    definition: {
+      command: "mcpservers [subcommand]",
+      aliases: ["mcps"],
+      describe: "MCP servers the instance serves and calls, their tools, connections, auth scopes and known clients (read-only)",
+    },
+    capabilities: { queryTable: "sn_mcp_server_registry", mutationSubcommands: [] },
+    module: "./commands/mcpservers.js", exportName: "mcpserversCmd",
   },
   "cleanup": {
     definition: {
