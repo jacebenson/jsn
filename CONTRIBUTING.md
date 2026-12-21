@@ -48,7 +48,13 @@ For branches inside this repository (maintainers), the same rule applies: use a 
 
 ## Releases
 
-The release workflows own version bumps, tags, and npm publication. Do not bump the package version, edit the lockfile for a release, or push release tags in a PR. See [`site/docs/maintainers/releases.md`](site/docs/maintainers/releases.md) for the channels and publishing flow.
+The release workflows own version bumps, tags, and npm publication. A maintainer
+starts a release from the manual Prepare release workflow, which opens a
+generated release pull request; merging that pull request authorizes tagging and
+publishing the exact merged commit. Do not bump the package version, edit the
+lockfile for a release, or push release tags in a PR. See
+[`site/docs/maintainers/releases.md`](site/docs/maintainers/releases.md) for the
+channels and publishing flow.
 
 ## Deeper detail
 
