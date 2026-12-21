@@ -103,6 +103,8 @@ const ACCESS_COMMANDS = [
   { name: 'roles', alias: 'role', desc: 'Roles' },
   { name: 'privileges', alias: 'priv', desc: 'Scope privileges' },
   { name: 'usercriteria', alias: 'uc', desc: 'User criteria (who can see catalog items and knowledge)' },
+  { name: 'apikeys', desc: 'Inbound REST API keys and HMAC: list, create, revoke' },
+  { name: 'apipolicies', desc: 'REST API access policies and inbound auth profiles: audit, create, update' },
   { name: 'aliases', alias: 'als', desc: 'Connection & credential aliases' },
   { name: 'connections', desc: 'HTTP connections and the credentials they use (read-only)' },
   { name: 'groups', alias: 'group', desc: 'Manage groups' },

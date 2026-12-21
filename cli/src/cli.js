@@ -511,6 +511,8 @@ export function buildCLI() {
     .command(deferredFamily('roles', wrap))
     .command(deferredFamily('privileges', wrap))
     .command(deferredFamily('usercriteria', wrap))
+    .command(deferredFamily('apikeys', wrap))
+    .command(deferredFamily('apipolicies', wrap))
     .command(deferredFamily('aliases', wrap))
     .command(deferredFamily('connections', wrap))
     .command(deferredFamily('groups', wrap))
