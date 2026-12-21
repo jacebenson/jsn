@@ -68,10 +68,9 @@ function queryMatches(row, query, context) {
     if (operatorAt > 0) {
       const field = token.slice(0, operatorAt);
       const predicate = token.slice(operatorAt);
-      if (predicate === 'ISEMPTY') return [undefined, null, ''].includes(raw(row[field]));
-      if (predicate === 'ISNOTEMPTY') {
+      if (predicate === 'ISNOTEMPTY' || predicate === 'ISEMPTY') {
         const value = raw(row[field]);
-        return value !== undefined && value !== null && String(value) !== '';
+        return (value !== undefined && value !== null && String(value) !== '') === (predicate === 'ISNOTEMPTY');
       }
       const inMatch = predicate.match(/^IN(.*)$/);
       if (inMatch) {

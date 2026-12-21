@@ -85,10 +85,16 @@ describe('AppError', () => {
     assert.strictEqual(e.cause, null);
   });
 
-  it('formats toString with and without a hint', async () => {
+  it('formats toString with hint', async () => {
     const { AppError, CodeUsage } = await import('../src/errors.js');
-    assert.ok(new AppError(CodeUsage, 'test', 'hint').toString().includes('hint'));
-    assert.strictEqual(new AppError(CodeUsage, 'test').toString(), 'usage_error: test');
+    const e = new AppError(CodeUsage, 'test', 'hint');
+    assert.ok(e.toString().includes('hint'));
+  });
+
+  it('formats toString without hint', async () => {
+    const { AppError, CodeUsage } = await import('../src/errors.js');
+    const e = new AppError(CodeUsage, 'test');
+    assert.strictEqual(e.toString(), 'usage_error: test');
   });
 });
 
@@ -110,56 +116,38 @@ describe('errUsageHint', () => {
   });
 });
 
-describe('errNotFound', () => {
-  it('creates not found error', async () => {
-    const { errNotFound } = await import('../src/errors.js');
+describe('errNotFound and errAuth', () => {
+  it('create a not found error with a hint and an auth error with the login hint', async () => {
+    const { errNotFound, errAuth } = await import('../src/errors.js');
     const e = errNotFound('incident', 'INC001');
     assert.strictEqual(e.code, 'not_found');
     assert.ok(e.message.includes('INC001'));
     assert.ok(e.hint);
-  });
-});
-
-describe('errAuth', () => {
-  it('creates auth error with default hint', async () => {
-    const { errAuth } = await import('../src/errors.js');
-    const e = errAuth('no token');
-    assert.strictEqual(e.code, 'auth_error');
-    assert.strictEqual(e.hint, 'Run: jsn auth login');
+    const auth = errAuth('no token');
+    assert.strictEqual(auth.code, 'auth_error');
+    assert.strictEqual(auth.hint, 'Run: jsn auth login');
   });
 });
 
 describe('errAPI', () => {
-  it('creates API error with 5xx hint', async () => {
+  it('creates API errors with a 5xx and a 4xx hint', async () => {
     const { errAPI } = await import('../src/errors.js');
     const e = errAPI(503, 'Service Unavailable');
     assert.strictEqual(e.code, 'api_error');
     assert.strictEqual(e.status, 503);
     assert.ok(e.hint.includes('issues'));
-  });
-
-  it('creates API error with 4xx hint', async () => {
-    const { errAPI } = await import('../src/errors.js');
-    const e = errAPI(400, 'Bad Request');
-    assert.strictEqual(e.hint.includes('API documentation'), true);
+    assert.strictEqual(errAPI(400, 'Bad Request').hint.includes('API documentation'), true);
   });
 });
 
-describe('errNetwork', () => {
-  it('creates network error', async () => {
-    const { errNetwork } = await import('../src/errors.js');
+describe('errNetwork and errForbidden', () => {
+  it('create a network error keeping its cause and a forbidden error with status 403', async () => {
+    const { errNetwork, errForbidden } = await import('../src/errors.js');
     const cause = new Error('ECONNREFUSED');
     const e = errNetwork(cause);
     assert.strictEqual(e.code, 'network_error');
     assert.strictEqual(e.cause, cause);
-  });
-});
-
-describe('errForbidden', () => {
-  it('creates forbidden error', async () => {
-    const { errForbidden } = await import('../src/errors.js');
-    const e = errForbidden('access denied');
-    assert.strictEqual(e.status, 403);
+    assert.strictEqual(errForbidden('access denied').status, 403);
   });
 });
 
@@ -268,13 +256,22 @@ describe('errAmbiguous', () => {
 });
 
 describe('asError', () => {
-  it('wraps a plain Error, passes an AppError through, and returns null for null', async () => {
-    const { asError, AppError, CodeUsage } = await import('../src/errors.js');
+  it('wraps plain Error as AppError', async () => {
+    const { asError, AppError } = await import('../src/errors.js');
     const result = asError(new Error('something broke'));
     assert.ok(result instanceof AppError);
     assert.strictEqual(result.code, 'unknown');
+  });
+
+  it('passes through AppError', async () => {
+    const { asError, AppError, CodeUsage } = await import('../src/errors.js');
     const original = new AppError(CodeUsage, 'test');
-    assert.strictEqual(asError(original), original);
+    const result = asError(original);
+    assert.strictEqual(result, original);
+  });
+
+  it('returns null for null input', async () => {
+    const { asError } = await import('../src/errors.js');
     assert.strictEqual(asError(null), null);
   });
 });
