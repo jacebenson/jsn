@@ -1,10 +1,11 @@
-name: "Release: Cut Production Release (manual)"
+name: "Release: Prepare Production Release PR (manual)"
+run-name: "Release prepare ${{ inputs.release_type }}"
 
 on:
   workflow_dispatch:
     inputs:
       release_type:
-        description: Version bump to apply
+        description: Version bump to prepare
         required: true
         type: choice
         options:
@@ -13,117 +14,199 @@ on:
           - major
 
 permissions:
-  actions: write
-  contents: write
+  contents: read
 
 concurrency:
   group: production-release
   cancel-in-progress: false
 
 jobs:
-  live-acceptance:
-    name: Live YAML acceptance gate
-    uses: ./.github/workflows/yaml-live-acceptance.yml
-    with:
-      sha: ${{ github.sha }}
-    secrets: inherit
-
-  cli-validation:
-    name: Full CLI validation (all platforms)
-    uses: ./.github/workflows/cli.yml
-    with:
-      full_suite: true
-      ref: ${{ github.sha }}
-
-  release:
-    name: Bump, tag, and release production package
-    needs: [live-acceptance, cli-validation]
+  prepare:
+    name: Prepare release pull request
+    if: github.repository == 'jacebenson/jsn' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: cli
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      pr: ${{ steps.pr.outputs.pr }}
     steps:
-      - name: Check out the gated candidate commit
+      - name: Check out canonical main
         uses: actions/checkout@v7
         with:
+          repository: jacebenson/jsn
+          ref: main
           fetch-depth: 0
-          ref: ${{ github.sha }}
 
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-          cache: npm
-          cache-dependency-path: cli/package-lock.json
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run tests
-        run: npm test
-
-      - name: Run lint
-        run: npm run lint
-
-      - name: Configure release identity
+      - name: Verify canonical main is current and no release PR is open
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -euo pipefail
+          git fetch --no-tags origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" || {
+            echo '::error::main advanced after this workflow started; rerun Prepare release'
+            exit 1
+          }
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+            --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("release/"))] | length')
+          if [ "$open" != "0" ]; then
+            echo '::error::An open release pull request already exists; close it before preparing another'
+            exit 1
+          fi
 
-      # npm only commits and tags when it runs from the repository root, and this
-      # job works inside cli/. Bump the package without touching git, then read
-      # the tag from the package itself instead of git describe, which returns an
-      # unrelated docs-index tag when one points at HEAD.
-      - name: Bump package version
+      - name: Bump version on release branch
         id: version
-        working-directory: ${{ github.workspace }}
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
         run: |
+          set -euo pipefail
           npm --prefix cli version "$RELEASE_TYPE" --no-git-tag-version
           version=$(node -p "require('./cli/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "branch=release/v$version" >> "$GITHUB_OUTPUT"
 
-      - name: Commit release commit and tag
-        working-directory: ${{ github.workspace }}
+      - name: Verify unpublished tag and safe abandoned branch
+        id: retry
         env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.version.outputs.branch }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
+          set -euo pipefail
+          tags=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          if [ -n "$tags" ]; then
+            echo "::error::Release tag $TAG already exists"
+            exit 1
+          fi
+          existing=$(git ls-remote --heads origin "refs/heads/$BRANCH" | cut -f1)
+          if [ -n "$existing" ]; then
+            git fetch origin "refs/heads/$BRANCH"
+            gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "$BRANCH" \
+              --limit 100 --json state,mergedAt,author > "$RUNNER_TEMP/release-retry-prs.json"
+            node .github/scripts/reuse-release-branch.mjs "$existing" "$TAG" "$RUNNER_TEMP/release-retry-prs.json"
+          fi
+          echo "previous=$existing" >> "$GITHUB_OUTPUT"
+
+      - name: Commit version bump on release branch
+        id: release
+        env:
+          BRANCH: ${{ steps.version.outputs.branch }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS_SHA: ${{ steps.retry.outputs.previous }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
           git add cli/package.json cli/package-lock.json
           git commit -m "chore: release $TAG"
-          git tag "$TAG"
+          git push --force-with-lease="refs/heads/$BRANCH:$PREVIOUS_SHA" origin "HEAD:refs/heads/$BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Push release commit and tag
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: git push origin HEAD:main "$TAG"
-
-      # The push above uses GITHUB_TOKEN, which starts no workflow, so promote
-      # the release commit to the dev channel explicitly.
-      - name: Dispatch dev channel promotion
-        working-directory: ${{ github.workspace }}
+      - name: Open release pull request
+        id: pr
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run promote-main-to-dev.yml --ref main
+          BRANCH: ${{ steps.version.outputs.branch }}
+          TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/release-pr-body.md"
+          cat > "$body" <<EOF
+          Release version: $TAG
+          Release commit: $RELEASE_SHA
 
-      - name: Dispatch production npm publish
+          This pull request was generated by the Prepare release workflow and changes
+          only the package version and lockfile. The same workflow runs the full
+          all-platform CLI suite and the protected vendor-2 live acceptance gate for
+          this exact commit, then records the required Tests check automatically. Wait
+          for that validation; if it fails or the branch becomes stale, close this pull
+          request and run Prepare release again. Merging this pull request authorizes
+          the finalizer to tag this version and dispatch the existing production
+          publish workflow.
+          EOF
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "Release $TAG" --body-file "$body"
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main --head "$BRANCH" \
+            --json number --jq '.[0].number')
+          test -n "$pr"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+  cli-validation:
+    name: Full CLI validation (all platforms)
+    needs: prepare
+    uses: ./.github/workflows/cli.yml
+    with:
+      full_suite: true
+      ref: ${{ needs.prepare.outputs.sha }}
+
+  live-acceptance:
+    name: Live YAML acceptance gate
+    needs: prepare
+    uses: ./.github/workflows/yaml-live-acceptance.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
+    secrets: inherit
+
+  evidence:
+    name: Record successful release validation
+    needs: [prepare, cli-validation, live-acceptance]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - name: Require prepare, all-platform CLI and live acceptance success
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          CLI: ${{ needs['cli-validation'].result }}
+          LIVE: ${{ needs['live-acceptance'].result }}
+        run: |
+          set -euo pipefail
+          test "$PREPARE" = success
+          test "$CLI" = success
+          test "$LIVE" = success
+
+      # GITHUB_TOKEN-created pull requests do not trigger pull_request CI, so
+      # publish the required Tests check only after every trusted gate passed.
+      # No workflow job is named Tests; both checks attach to the exact
+      # candidate SHA and cannot satisfy a later commit after branch updates.
+      - name: Publish Release validation and required Tests checks for candidate
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: gh workflow run publish-prod.yml --ref main -f tag="$TAG"
-
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
-
-      # GITHUB_TOKEN-created releases do not trigger release workflows. Dispatch
-      # the exact tag explicitly, independently of npm publication and gating.
-      - name: Dispatch observational acceptance for the exact release
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: gh workflow run acceptance.yml --ref "$TAG" -f mode=readonly
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr }}
+        run: |
+          set -euo pipefail
+          test "$(printf '%s' "$CANDIDATE_SHA" | grep -Ec '^[a-f0-9]{40}$')" = 1
+          for check_name in "Release validation" "Tests"; do
+            response=$(gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" \
+              -f name="$check_name" \
+              -f head_sha="$CANDIDATE_SHA" \
+              -f status=completed \
+              -f conclusion=success \
+              -f external_id="$GITHUB_RUN_ID" \
+              -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+            EXPECTED_NAME="$check_name" node -e '
+              const check = JSON.parse(process.argv[1]);
+              if (check.name !== process.env.EXPECTED_NAME ||
+                  check.head_sha !== process.env.CANDIDATE_SHA ||
+                  check.status !== "completed" ||
+                  check.conclusion !== "success" ||
+                  String(check.external_id) !== process.env.GITHUB_RUN_ID) {
+                console.error(`${process.env.EXPECTED_NAME} check run response did not match expectations`);
+                process.exit(1);
+              }
+              console.log(`Recorded ${process.env.EXPECTED_NAME} check ${check.id} for ${check.head_sha} PR #${process.env.PR_NUMBER}`);
+            ' "$response"
+          done
