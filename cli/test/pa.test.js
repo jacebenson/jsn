@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createYamlWorkflowMock, failure, json } from './helpers/yaml-workflow-mock.js';
 import { formatHealth, formatRun } from '../src/pa-health.js';
+import { isMutationCommand } from '../src/mutations.js';
 
 const id = c => c.repeat(32);
 const JOB_A = id('a'), JOB_B = id('b'), JOB_C = id('c'), JOB_D = id('d'), JOB_E = 'e'.repeat(31) + 'a', JOB_F = 'f'.repeat(31) + 'a';
@@ -14,10 +15,11 @@ const sourceRun = (sys_id, start, end, more = {}) => ({ sys_id, indicator_source
 
 // Only exact field=value terms filter; window and ordering terms are recorded and checked by the tests.
 const exact = (rows, query) => rows.filter(row => query.split('^').every(term => {
-  const m = term.match(/^([a-z_.]+)=([^=]*)$/);
-  if (!m || m[2].startsWith('javascript:')) return true;
+  const m = term.match(/^([a-z_.]+)(=|IN)([^=]*)$/);
+  if (!m || m[3].startsWith('javascript:') || m[1] === 'role.name') return true;
   const value = row[m[1]];
-  return String(value && typeof value === 'object' ? value.value : value) === m[2];
+  const have = String(value && typeof value === 'object' ? value.value : value);
+  return m[2] === 'IN' ? m[3].split(',').includes(have) : have === m[3];
 }));
 
 async function world(t) {
@@ -40,10 +42,18 @@ async function world(t) {
     pa_cubes: [{ sys_id: SOURCE, name: 'Incidents.Open' }],
   }, fail: {} };
   const mock = await createYamlWorkflowMock(t, { route: req => {
-    const [, kind, table] = req.pathname.match(/^\/api\/now\/(table|stats)\/([a-z_0-9]+)$/) || [];
+    if (req.pathname === '/xmlhttp.do' && s.ajax) return s.ajax(req);
+    const [, kind, table, rowId] = req.pathname.match(/^\/api\/now\/(table|stats)\/([a-z_0-9]+)(?:\/([0-9a-f]{32}))?$/) || [];
     if (!table || !(table in s.tables) && kind === 'table') return undefined;
-    if (s.fail[table]) return s.fail[table];
+    if (s.fail[table] && (!s.fail[table].method || s.fail[table].method === req.method)) return s.fail[table].response || s.fail[table];
+    if (rowId) {
+      const row = s.tables[table].find(r => r.sys_id === rowId);
+      if (!row) return failure(404, `No ${table} record ${rowId}`);
+      if (req.method === 'PATCH' || req.method === 'PUT') Object.assign(row, s.patch?.(table, req.json()) ?? req.json());
+      return json({ result: row });
+    }
     if (kind === 'stats') {
+      if (s.statsFor?.[table]) return json({ result: s.statsFor[table](req) });
       if (s.ungrouped === table) return json({ result: { stats: { count: '3' } } });
       if (table === 'pa_job_logs') return json({ result: [{ stats: { max: { sys_created_on: '2026-12-21 08:00:00' } }, groupby_fields: [{ field: 'job', value: JOB_A }] }, { stats: { max: { sys_created_on: '2026-12-21 06:00:00' } }, groupby_fields: [{ field: 'job', value: JOB_F }] }] });
       if (table === 'pa_scores_l1') return json({ result: [{ stats: { max: { start_at: '20261211' } }, groupby_fields: [{ field: 'indicator', value: '7' }] }] });
@@ -132,4 +142,129 @@ test('pa runs list, show and sources join by raw sys_ids, refuse bad ids before 
   delete s.fail.pa_job_run_stats;
   assert.match((await run('runs', 'show', id('9'))).stdout, /not found/);
   assert.equal(mock.writes().length, 0);
+});
+
+// --- diagnostics ---
+
+const DIAG_ERR = id('1').replace(/1$/, 'a'), DIAG_WARN = id('2').replace(/2$/, 'a'), DIAG_OFF = id('3').replace(/3$/, 'a');
+const EXEC = id('4').replace(/4$/, 'a'), EXEC_NEW = id('5').replace(/5$/, 'a'), MSG = id('6').replace(/6$/, 'a'), PROGRESS = id('7').replace(/7$/, 'a'), IND = id('8').replace(/8$/, 'a');
+const diag = (sys_id, name, table, severity, more = {}) => ({ sys_id, name, table, severity, active: 'true', advanced: 'true', log_when_empty: 'false',
+  description: `${name}.`, message: '', solution_description: 'Fix it.', condition: '', script: '(function(){})()', ...more });
+const indicatorRef = { value: IND, display_value: 'Indicator: Open incidents' };
+
+async function diagnosticsWorld(t) {
+  const w = await world(t);
+  Object.assign(w.s.tables, {
+    pa_diagnostic: [diag(DIAG_ERR, 'Indicator with invalid conditions', 'pa_indicators', 'error'), diag(DIAG_WARN, 'Job without indicators', 'sysauto_pa', 'warning'),
+      diag(DIAG_OFF, 'Old check', 'pa_indicators', 'info', { active: 'false' })],
+    pa_diagnostic_result: [{ sys_id: id('9').replace(/9$/, 'a'), pa_diagnostic: { value: DIAG_ERR, display_value: 'Indicator with invalid conditions' }, 'pa_diagnostic.severity': 'error',
+      problem_table: 'pa_indicators', problem_record: indicatorRef, sys_created_on: '2026-12-12 06:45:01' }],
+    pa_diagnostic_execution: [{ sys_id: EXEC, execution_date: '2026-12-20 23:00:00', state: 'completed', record_table: '', record_id: '', diagnostics_executed: '41', total_messages: '1', error_messages: '1', warning_messages: '0', information_messages: '0', sys_created_by: 'system' }],
+    pa_diagnostic_log: [{ sys_id: MSG, pa_diagnostic: { value: DIAG_ERR, display_value: 'Indicator with invalid conditions' }, 'pa_diagnostic.severity': 'error', pa_diagnostic_execution: EXEC,
+      problem_table: 'pa_indicators', problem_record: indicatorRef, state: 'new', sys_created_on: '2026-12-20 23:00:01' }],
+    pa_indicators: [{ sys_id: IND }],
+    sys_user_has_role: [{ sys_id: id('a').replace(/a$/, 'c') }],
+    sys_execution_tracker: [],
+  });
+  w.s.statsFor = { pa_diagnostic_result: () => [{ stats: { count: '1' }, groupby_fields: [{ field: 'pa_diagnostic', value: DIAG_ERR }] }] };
+  return w;
+}
+
+test('pa diagnostics list, show, findings and history read the plugin\'s tables with open counts, check identity, and refuse bad input before reading', async t => {
+  const { s, mock, run } = await diagnosticsWorld(t);
+  const listed = await run('diagnostics', 'list');
+  assert.equal(listed.exit, 0, listed.stdout + listed.stderr);
+  assert.deepEqual(listed.data.diagnostics.map(d => [d.sys_id, d.findings]), [[DIAG_ERR, 1], [DIAG_WARN, 0]]);
+  assert.deepEqual((await run('diagnostics', 'list', '--inactive')).data.diagnostics.map(d => d.sys_id), [DIAG_ERR, DIAG_WARN, DIAG_OFF]);
+  assert.equal(mock.requestsTo('GET', '/api/now/table/pa_diagnostic')[0].query, 'active=true^ORDERBYname^ORDERBYsys_id');
+  const shown = await run('diagnostics', 'show', 'Indicator with invalid conditions');
+  assert.deepEqual([shown.exit, shown.data.findings, shown.data.solution, shown.data.latest_findings[0].record], [0, 1, 'Fix it.', { table: 'pa_indicators', sys_id: IND, name: 'Indicator: Open incidents' }]);
+  const found = await run('diagnostics', 'findings', '--record', IND, '--severity', 'error');
+  assert.deepEqual(found.data.findings.map(f => [f.diagnostic.sys_id, f.record.sys_id]), [[DIAG_ERR, IND]]);
+  assert.match(mock.requestsTo('GET', '/api/now/table/pa_diagnostic_result').at(-1).query, new RegExp(`^pa_diagnostic\\.severity=error\\^problem_record=${IND}\\^`));
+  const history = await run('diagnostics', 'history');
+  assert.deepEqual(history.data.executions.map(e => [e.sys_id, e.diagnostics, e.errors]), [[EXEC, 41, 1]]);
+  const one = await run('diagnostics', 'history', EXEC);
+  assert.deepEqual(one.data.messages.map(m => [m.sys_id, m.state, m.record.sys_id]), [[MSG, 'new', IND]]);
+
+  const before = mock.requests.length;
+  for (const args of [['findings', '--record', 'INC1'], ['findings', '--severity', 'fatal'], ['list', '--table', 'pa indicators'], ['history', 'abc'], ['show', 'a^b']]) {
+    const bad = await run('diagnostics', ...args);
+    assert.notEqual(bad.exit, 0, args.join(' '));
+  }
+  assert.equal(mock.requests.length, before);
+  // A finding on another record, or an ungrouped count, is an error, not data.
+  s.unfiltered = 'pa_diagnostic_result';
+  s.tables.pa_diagnostic_result.push({ ...s.tables.pa_diagnostic_result[0], sys_id: id('b').replace(/b$/, 'c'), problem_record: { value: OTHER, display_value: 'x' } });
+  assert.match((await run('diagnostics', 'findings', '--record', IND)).stdout, /finding on another record/);
+  delete s.unfiltered;
+  s.unfiltered = 'pa_diagnostic_log';
+  s.tables.pa_diagnostic_log.push({ ...s.tables.pa_diagnostic_log[0], sys_id: id('c').replace(/c$/, 'd'), pa_diagnostic_execution: OTHER });
+  assert.match((await run('diagnostics', 'history', EXEC)).stdout, /message of another run/);
+  delete s.unfiltered;
+  s.statsFor = {};
+  assert.match((await run('diagnostics', 'list')).stdout, /pa_diagnostic_result stats had no groups/);
+  assert.equal(mock.writes().length, 0);
+});
+
+test('pa diagnostics run and mark preview first, refuse before writing, act the platform\'s way with --yes, and report what the run and the mark left', async t => {
+  const { s, mock, run } = await diagnosticsWorld(t);
+  const ajax = [];
+  s.ajax = req => {
+    ajax.push(Object.fromEntries(req.searchParams));
+    s.tables.sys_execution_tracker = [{ sys_id: PROGRESS, state: '2', message: '', result: JSON.stringify({ timeTaken: 1.5, cancelled: false, url: `pa_diagnostic_execution.do?sys_id=${EXEC_NEW}` }) }];
+    s.tables.pa_diagnostic_execution.push({ ...s.tables.pa_diagnostic_execution[0], sys_id: EXEC_NEW, record_table: 'pa_indicators', record_id: IND, diagnostics_executed: '1', sys_created_by: 'admin' });
+    return { status: 200, body: `<?xml version="1.0" encoding="UTF-8"?><xml answer="${PROGRESS}" sysparm_max="15" sysparm_name="start" sysparm_processor="sn_pa_diagnostics.PADiagnosticsAjax"/>`, headers: { 'content-type': 'text/xml' } };
+  };
+  // Preview: the active diagnostics on the record's table, nothing started.
+  const preview = await run('diagnostics', 'run', '--table', 'pa_indicators', '--record', IND);
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.deepEqual([preview.data.dry_run, preview.data.diagnostics.map(d => d.sys_id), ajax.length], [true, [DIAG_ERR], 0]);
+  assert.match(preview.data.rerun, new RegExp(`jsn pa diagnostics run --table pa_indicators --record ${IND} --yes`));
+
+  // Refusals write and start nothing.
+  for (const [args, why] of [[['--diagnostic', 'Job without indicators', '--table', 'pa_indicators'], /checks sysauto_pa, not pa_indicators/], [['--diagnostic', 'Old check'], /inactive/],
+    [['--record', IND], /--record needs --table/], [['--table', 'pa_indicators', '--record', OTHER], /No readable pa_indicators record/], [['--table', 'pa_widgets'], /No active diagnostic checks pa_widgets/]]) {
+    const bad = await run('diagnostics', 'run', ...args, '--yes');
+    assert.notEqual(bad.exit, 0, args.join(' '));
+    assert.match(bad.stdout + bad.stderr, why);
+  }
+  s.tables.sys_user_has_role = [];
+  assert.match((await run('diagnostics', 'run', '--table', 'pa_indicators', '--record', IND, '--yes')).stdout, /needs the sn_pa_diagnostics\.pa_diagnostic role/);
+  assert.equal(ajax.length, 0);
+  s.tables.sys_user_has_role = [{ sys_id: id('a').replace(/a$/, 'c') }];
+
+  // --yes starts the Run Diagnostics form action's processor call, follows the tracker and reads the run it recorded.
+  const ran = await run('diagnostics', 'run', '--table', 'pa_indicators', '--record', IND, '--yes');
+  assert.equal(ran.exit, 0, ran.stdout + ran.stderr);
+  assert.deepEqual(ajax[0], { sysparm_processor: 'sn_pa_diagnostics.PADiagnosticsAjax', sysparm_name: 'start', sysparm_scope: 'sn_pa_diagnostics', sysparm_ajax_processor_all: 'true',
+    sysparm_ajax_processor_sys_id: '', sysparm_ajax_processor_table: 'pa_indicators', sysparm_ajax_processor_record_id: IND });
+  assert.deepEqual([ran.data.ran, ran.data.seconds, ran.data.execution.sys_id, ran.data.execution.record], [true, 1.5, EXEC_NEW, { table: 'pa_indicators', sys_id: IND }]);
+  const named = await run('diagnostics', 'run', '--diagnostic', DIAG_ERR, '--yes');
+  assert.deepEqual([named.exit, ajax[1].sysparm_ajax_processor_all, ajax[1].sysparm_ajax_processor_sys_id], [0, 'false', DIAG_ERR]);
+  // The processor's own refusal is a refusal; a failed tracker is never a success.
+  s.ajax = () => ({ status: 200, body: '<xml answer="You do not have permission to execute this script"/>', headers: { 'content-type': 'text/xml' } });
+  assert.match((await run('diagnostics', 'run', '--table', 'pa_indicators', '--yes')).stdout, /refused to start the diagnostics: You do not have permission.*Nothing was changed/);
+  s.ajax = () => { s.tables.sys_execution_tracker = [{ sys_id: PROGRESS, state: '3', message: 'boom', result: JSON.stringify({ url: `pa_diagnostic_execution.do?sys_id=${EXEC_NEW}` }) }]; return { status: 200, body: `<xml answer="${PROGRESS}"/>` }; };
+  const failed = await run('diagnostics', 'run', '--table', 'pa_indicators', '--yes');
+  assert.notEqual(failed.exit, 0);
+  assert.match(failed.stdout, /ended failed \(boom\)/);
+
+  // mark: preview, refuse a bad state or an unknown message, then change only the state and read it back.
+  const markPreview = await run('diagnostics', 'mark', MSG, '--state', 'fixed');
+  assert.deepEqual([markPreview.exit, markPreview.data.changes, mock.writes().filter(w => w.pathname.includes('pa_diagnostic_log')).length], [0, [MSG], 0]);
+  for (const [args, why] of [[[MSG, '--state', 'done'], /--state must be/], [[OTHER, '--state', 'fixed'], /No readable diagnostic message 7{32}/], [['abc', '--state', 'fixed'], /32-character sys_id/]]) {
+    const bad = await run('diagnostics', 'mark', ...args, '--yes');
+    assert.notEqual(bad.exit, 0, args.join(' '));
+    assert.match(bad.stdout + bad.stderr, why);
+  }
+  assert.equal(mock.writes().filter(w => w.pathname.includes('pa_diagnostic_log')).length, 0);
+  const marked = await run('diagnostics', 'mark', MSG, '--state', 'fixed', '--yes');
+  assert.deepEqual([marked.exit, marked.data.updated, s.tables.pa_diagnostic_log[0].state], [0, [MSG], 'fixed']);
+  assert.deepEqual(mock.writes().filter(w => w.pathname.includes('pa_diagnostic_log')).map(w => [w.method, w.json?.() ?? JSON.parse(w.body || '{}')]), [['PATCH', { state: 'fixed' }]]);
+  // A message that does not read back in the new state exits 1.
+  s.patch = () => ({ state: 'new' });
+  const stuck = await run('diagnostics', 'mark', MSG, '--state', 'work_in_progress', '--yes');
+  assert.deepEqual([stuck.exit, stuck.data.failed.map(f => f.error)], [1, ['reads back as new']]);
+  assert.equal(isMutationCommand({ _: ['pa', 'diagnostics', 'run'] }) && isMutationCommand({ _: ['pa', 'diagnostics', 'mark'] }) && !isMutationCommand({ _: ['pa', 'diagnostics', 'list'] }) && !isMutationCommand({ _: ['pa', 'health'] }), true);
 });

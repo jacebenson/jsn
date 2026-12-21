@@ -569,10 +569,10 @@ const deferredFamilies = {
   "pa": {
     definition: {
       command: "pa [subcommand]",
-      describe: "Performance Analytics operations: collection health, job runs and source timings",
-      summary: "Performance Analytics health and runs",
+      describe: "Performance Analytics operations: collection health, job runs, source timings and diagnostics",
+      summary: "Performance Analytics health, runs and diagnostics",
     },
-    capabilities: { queryTable: "sysauto_pa", mutationSubcommands: [] },
+    capabilities: { queryTable: "sysauto_pa", mutationContext: "operational", mutationSubcommands: ["diagnostics run", "diagnostics mark"], executionSubcommands: ["diagnostics run"] },
     module: "./commands/pa.js", exportName: "paCmd",
   },
   "restmessage": {
