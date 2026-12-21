@@ -34,6 +34,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Create a knowledge article from an article template with `jsn knowledge create --template <name> -f <column>=value` (`jsn knowledge templates` lists each template's columns), and change a draft with `jsn knowledge update <article>`, not `records create` on `kb_knowledge`: the template's fields live on its own table.
 - Create or change an article template or its fields with `jsn knowledge template-create`, `template-field` and `template-update`, never by inserting into `sys_db_object` or `sys_dictionary`: the platform's own rules make the template's table and columns.
 - Check effective rules with `jsn preferences show --profile <p> --json` (denials cannot be forced past; never auto-create or auto-run tests).
+- Change Service Portal layout with `jsn sppages add-widget|move-widget|remove-widget|set-options` and widgets with `jsn spwidgets update`, not `records create` or `update` on `sp_instance` or `sp_widget`: they check options against the widget, the column against the page, and refuse base widgets.
 - Read or change a ServiceNow user's preferences (`sys_user_preference`) with `jsn userprefs`, which previews and knows the default row; `jsn preferences` is jsn's own settings.
 
 ## Development

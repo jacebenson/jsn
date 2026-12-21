@@ -43,12 +43,9 @@ for (const format of ['--json', '--quiet']) {
     assert.equal(output.context?.mutation, undefined);
   });
 }
-it('read-only REST GET remains blocked by existing policy', () => {
-  const result = run(['rest', '/api/now/table/incident', '--json'], { FIXTURE_READONLY: '1' });
-  assert.equal(result.status, 1, result.stderr); assert.equal(JSON.parse(result.stdout).code, 'read_only');
-});
-
-it('write-enabled REST GET runs without capture-context approval', () => {
+it('read-only REST GET remains blocked by existing policy; write-enabled REST GET runs without capture-context approval', () => {
+  const blocked = run(['rest', '/api/now/table/incident', '--json'], { FIXTURE_READONLY: '1' });
+  assert.equal(blocked.status, 1, blocked.stderr); assert.equal(JSON.parse(blocked.stdout).code, 'read_only');
   const result = run(['rest', '/api/now/table/incident', '--json']);
   assert.equal(result.status, 0, result.stderr); assert.equal(JSON.parse(result.stdout).ok, true);
 });
