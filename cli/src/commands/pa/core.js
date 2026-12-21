@@ -92,7 +92,7 @@ export function paCoreNouns(wrap) {
           const data = await showSource(app.sdk, argv.source);
           formatted(data, [`${data.source.name} [${data.source.sys_id}] on ${data.source.facts_table}, ${data.source.frequency ?? '-'}`, `  Conditions: ${data.source.conditions ?? 'none'}`,
             `  Indicators (${data.indicators.length}):`, ...data.indicators.map(i => `    ${i.name} [${i.sys_id}] ${i.aggregate ?? ''}${i.field ? ` of ${i.field}` : ''}`),
-            `  Breakdowns mapped to ${data.source.facts_table} (${data.mapped_breakdowns.length}):`, ...data.mapped_breakdowns.map(b => `    ${b.name}: ${b.scripted ? 'scripted' : b.field}`)].join('\n') + warn(data));
+            `  Breakdowns mapped to ${data.source.facts_table} or a table it extends (${data.mapped_breakdowns.length}):`, ...data.mapped_breakdowns.map(b => `    ${b.name}: ${b.scripted ? 'scripted' : b.field}${b.facts_table !== data.source.facts_table ? ` (mapped on ${b.facts_table})` : ''}`)].join('\n') + warn(data));
           app.ok(data, { summary: `${data.source.name}: ${data.indicators.length} indicator(s), ${data.mapped_breakdowns.length} mapped breakdown(s)` });
         } },
     ], wrap),
