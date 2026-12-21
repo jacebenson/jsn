@@ -1108,17 +1108,19 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health and job runs",
-      summary: "Performance Analytics indicators, jobs, scores, configuration and health",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health, job runs and diagnostics",
+      summary: "Performance Analytics indicators, jobs, scores, configuration, health and diagnostics",
     },
     // A configuration noun is one table; a write on an application-file table (extends sys_metadata) needs the scope and update set guard.
     capabilities: {
-      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
+      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats", diagnostics: "pa_diagnostic" })[argv._?.[1]] || "pa_indicators",
       table: argv => PA_TABLES[argv._?.[1]],
       mutationContext: "table",
       mutationSubcommands: ["groups create", "groups update", "groupmembers add", "groupmembers update", "units create", "units update", "scripts create", "scripts update",
         "bucketgroups create", "bucketgroups update", "buckets create", "buckets update", "chartschemes create", "chartschemes update", "targetschemes create", "targetschemes update",
-        "retention create", "retention update"],
+        "retention create", "retention update", "diagnostics run", "diagnostics mark"],
+      mutationContextExemptSubcommands: ["diagnostics run", "diagnostics mark"],
+      executionSubcommands: ["diagnostics run"],
     },
     module: "./commands/pa.js", exportName: "paCmd",
   },

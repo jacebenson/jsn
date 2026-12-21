@@ -1981,6 +1981,38 @@ its time, records processed, scores written, heap and whether it read a database
 `runs sources` ranks source runs by time; the table has no duration column, so jsn ranks the latest
 1,000 in the window. All three are reads and work on read-only profiles.
 
+## Performance Analytics diagnostics
+
+```sh
+jsn pa diagnostics list --severity error
+jsn pa diagnostics show "Indicator source with missing facts table"
+jsn pa diagnostics findings --record <sys_id>
+jsn pa diagnostics history
+jsn pa diagnostics history <run>
+jsn pa diagnostics run --table pa_cubes --record <sys_id>
+jsn pa diagnostics run --diagnostic "Collection job ended with an error" --yes
+jsn pa diagnostics mark <message> --state work_in_progress --yes
+```
+
+These read and run the PA Diagnostics plugin's checks. `list` gives each diagnostic's severity,
+the table it checks and its open findings. `show` adds what it checks and how to fix what it finds.
+`findings` lists the records flagged by the latest run; `--record` answers why one indicator, job,
+source or widget is flagged. `history` lists runs, and with a run's sys_id lists the messages it
+wrote.
+
+`run` previews the active diagnostics it would evaluate, then with `--yes` starts the plugin's own
+processor, the one the Execute Diagnostics actions and a PA record's Run Diagnostics link call. It
+waits for the run and reports it. A run writes one message per problem record, adds new findings
+and deletes findings no longer found, for the diagnostics and the record it checks. With
+`--table` and `--record` only that record's findings change. It needs the
+`sn_pa_diagnostics.pa_diagnostic` role (admin has it).
+
+`mark` sets a message's state to `new`, `work_in_progress` or `fixed`, the one field its form
+lets an admin change. It previews first and reads each message back. A finding stays open until a
+run no longer finds the problem. The plugin ships its diagnostics read-only, so jsn does not
+create or edit them.
+
+
 ## Legacy Performance Analytics widgets
 
 ```sh

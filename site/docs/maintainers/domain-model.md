@@ -1422,6 +1422,22 @@ A `pa_job_indicators` row whose indicator has no `id` points at a deleted or
 unreadable indicator. Rows that name another job or run than the one asked
 for are an error, not data.
 
+`src/pa-diagnostics.js` reads `pa_diagnostic`, `pa_diagnostic_result` (the
+current findings), `pa_diagnostic_execution` (runs) and `pa_diagnostic_log`
+(each run's messages). `run` calls `sn_pa_diagnostics.PADiagnosticsAjax.start`
+through `xmlhttp.do` with the parameters the Execute Diagnostics, Execute All and
+Run Diagnostics actions pass, then follows the execution tracker. The tracker's
+result names the execution, which is read back with its messages. The processor
+checks `sn_pa_diagnostics.pa_diagnostic` itself and answers with a sentence
+instead of a progress id when the role is missing; that answer is a refusal.
+With a table, `PADiagnostics` runs only the diagnostics on that table
+(`_getDiagnostic` filters on it whether or not a record is given); with a record
+it also evaluates and drops stale findings for that record alone. `pa_diagnostic_result` rows cannot
+be deleted by an admin through the Table API (its delete ACL has admin overrides
+off), so a run is the only way a finding goes away. `mark` writes only
+`pa_diagnostic_log.state`, the field with its own write ACL.
+
+
 ## AI agents and MCP servers
 
 `src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP
