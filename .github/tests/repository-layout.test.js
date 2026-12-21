@@ -54,3 +54,42 @@ test('repository policy rejects added evidence and blocker reports without banni
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('nested trusted-policy checkouts pass the layout boundary under .github and fail at the repository root', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'jsn-layout-nested-'));
+  const write = (file, text = 'export {};\n') => {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), text);
+  };
+  const git = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = () => spawnSync(process.execPath, ['--test', 'cli/test/repository-layout.test.js'], { cwd, env, encoding: 'utf8' });
+  const nestedCheckout = (relativePath) => {
+    const target = path.join(cwd, relativePath);
+    fs.mkdirSync(target, { recursive: true });
+    git(target, 'init');
+    write(`${relativePath}/.github/scripts/npm-release-state.mjs`);
+  };
+  try {
+    git(cwd, 'init');
+    write('cli/test/repository-layout.test.js', fs.readFileSync(policy, 'utf8'));
+    write('cli/src/index.js');
+    git(cwd, 'add', '.');
+    let result = run();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+
+    nestedCheckout('.github/trusted-release-policy');
+    result = run();
+    assert.equal(result.status, 0, `nested checkout under .github must pass:\n${result.stdout}${result.stderr}`);
+
+    fs.rmSync(path.join(cwd, '.github/trusted-release-policy'), { recursive: true, force: true });
+    nestedCheckout('.trusted-release-policy');
+    result = run();
+    assert.notEqual(result.status, 0, 'a trusted-policy checkout at the repository root must fail the layout policy');
+    assert.match(result.stdout + result.stderr, /Only \.github\/, cli\/, and site\/ are allowed/);
+    assert.ok((result.stdout + result.stderr).includes('.trusted-release-policy'));
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
