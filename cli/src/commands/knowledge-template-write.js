@@ -5,7 +5,9 @@ import { FIELD_TYPES, createTemplate, formatTemplateWrite, templateField, update
 const CAPTURE = 'Templates and their fields are application files, so the write needs --expect-scope and --expect-update-set and is captured in that update set. Needs knowledge_admin or admin.';
 
 function finish(app, argv, verb, data, rerun) {
-  if (data.dry_run) data.rerun = buildRerunCommand(argv, { rerun: [...rerun, '--yes'] });
+  // The preview already needed the intended context, so its rerun carries it.
+  const intent = [['--expect-scope', argv.expectScope], ['--expect-update-set', argv.expectUpdateSet], ['--expect-domain', argv.expectDomain]].filter(([, v]) => v).flat();
+  if (data.dry_run) data.rerun = buildRerunCommand(argv, { rerun: [...rerun, ...intent, '--yes'] });
   Object.defineProperty(data, '_formatted', { value: formatTemplateWrite(verb, data), enumerable: false });
   if (data.dry_run) return app.ok(data, { summary: 'Preview: nothing written', breadcrumbs: [{ action: verb, cmd: data.rerun, description: 'Make this change' }] });
   app.ok(data, { summary: data.verified ? 'Done, and it read back as expected' : 'Written, but it did not read back as expected' });

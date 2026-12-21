@@ -112,12 +112,13 @@ export async function templateField(sdk, { template, label, type, mandatory, act
   try { created = await sdk.create('kb_article_template_definition', write); } catch (error) { throw refused('field', error); }
   const sysId = raw(created?.sys_id);
   if (!/^[0-9a-f]{32}$/.test(sysId)) throw new AppError(CodeAPI, 'The insert returned no sys_id, so whether the field and its column were created is unknown.', `Look for it: jsn knowledge templates ${tpl.sys_id}`);
-  const [row] = await rows(sdk, 'kb_article_template_definition', `sys_id=${sysId}`, ['sys_id', 'article_template', 'table_column', 'column_type'], 1);
+  const [row] = await rows(sdk, 'kb_article_template_definition', `sys_id=${sysId}`, ['sys_id', 'article_template', 'table_column', 'column_type', 'column_label', 'mandatory', 'active', 'order', 'collapsible'], 1);
   const made = raw(row?.table_column);
   const [dict] = made ? await rows(sdk, 'sys_dictionary', `name=${tpl.table}^element=${made}`, ['name', 'element', 'internal_type', 'mandatory'], 1) : [];
   const mismatches = !row || raw(row.sys_id) !== sysId ? ['the field could not be read back'] : [
     raw(row.article_template) !== tpl.sys_id && 'template', !made && 'column (none was made)', made && raw(dict?.element) !== made && `column (${tpl.table}.${made} is not readable)`,
-    dict && raw(dict.internal_type) !== type && `column type (${raw(dict.internal_type)})`].filter(Boolean);
+    dict && raw(dict.internal_type) !== type && `column type (${raw(dict.internal_type)})`, shown(row.column_label) !== name && 'label',
+    ...Object.entries(write).filter(([key, value]) => !['article_template', 'column_label'].includes(key) && raw(row[key]) !== value).map(([key]) => key)].filter(Boolean);
   return { dry_run: false, writes_performed: true, ...plan, sys_id: sysId, column: made || null, verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}) };
 }
 

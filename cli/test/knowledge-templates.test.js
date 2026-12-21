@@ -8,6 +8,7 @@ import { formatCreate, formatUpdate } from '../src/knowledge-lifecycle.js';
 import { formatKnowledgeTemplates } from '../src/knowledge-templates.js';
 import { formatTemplateWrite } from '../src/knowledge-template-definitions.js';
 import { isMutationCommand } from '../src/mutations.js';
+import { operationOf } from '../src/capabilities.js';
 
 const id = c => c.repeat(32);
 const IT = id('1'), HR = id('2'), HOWTO = id('a'), KE = id('b'), FAQ = id('c'), NEW = id('d'), DRAFT = id('e'), LIVE = id('f'), PLAIN = id('9');
@@ -51,7 +52,7 @@ async function world(t) {
       }
       if (req.method === 'POST' && tableName === 'kb_article_template_definition') {
         const body = req.json(), owner = templates.find(row => row.sys_id === body.article_template);
-        const row = mock.add(tableName, { ...body, sys_id: id('5'), article_template: ref(owner.sys_id, owner.article_template), table_column: `u_kb_${body.column_label.toLowerCase()}` });
+        const row = mock.add(tableName, { ...body, ...(s.dropMandatory ? { mandatory: 'false' } : {}), sys_id: s.dropMandatory ? id('2') : id('5'), article_template: ref(owner.sys_id, owner.article_template), table_column: `u_kb_${body.column_label.toLowerCase()}` });
         mock.add('sys_dictionary', { sys_id: id('4'), name: owner.child_table, element: row.table_column, internal_type: body.column_type, mandatory: body.mandatory });
         return json({ result: { sys_id: row.sys_id } }, { status: 201 });
       }
@@ -188,6 +189,7 @@ test('knowledge template-create, template-update and template-field write the ro
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
   assert.deepEqual([preview.data.dry_run, preview.data.table, preview.data.write], [true, 'u_kb_template_troubleshooting', { article_template: 'troubleshooting', description: 'Symptom, cause, fix', active: 'false' }]);
   assert.match(formatTemplateWrite('create', preview.data), /^Preview: would create template troubleshooting, with table u_kb_template_troubleshooting extending kb_knowledge, inactive\. Nothing was changed\.\nThe platform makes the table or column itself\. Neither can be deleted/);
+  assert.match(preview.data.rerun, /--inactive --expect-scope global --expect-update-set 'Fixture Set' --yes/);
   assert.equal(writes().length, 0);
   const made = await run('template-create', 'troubleshooting', '--description', 'Symptom, cause, fix', '--inactive', ...capture, '--yes');
   assert.deepEqual([made.exit, made.data.verified, made.data.table, writes().map(req => req.json())], [0, true, 'u_kb_template_troubleshooting', [preview.data.write]]);
@@ -212,6 +214,10 @@ test('knowledge template-create, template-update and template-field write the ro
     ['create', 'u_kb_symptom', true, { article_template: id('6'), column_label: 'Symptom', column_type: 'html', mandatory: 'true', active: 'true', order: '100' }]);
   // The column is named as the platform names it: u_kb_, the label in lower case, each run of other characters one underscore.
   assert.equal((await run('template-field', 'troubleshooting', 'Root  cause (why)', '--type', 'html', ...capture)).data.column, 'u_kb_root_cause_why');
+  s.dropMandatory = true;
+  const kept = await run('template-field', 'troubleshooting', 'Impact', '--type', 'string', '--mandatory', ...capture, '--yes');
+  assert.deepEqual([kept.exit, kept.data.mismatches], [1, ['mandatory']]);
+  delete s.dropMandatory;
   const change = await run('template-field', 'troubleshooting', 'symptom', '--no-mandatory', '--order', '50', ...capture);
   assert.deepEqual([change.data.action, change.data.write], ['update', { mandatory: 'false', order: '50' }]);
   assert.match(formatTemplateWrite('field', change.data), /^Preview: would change field symptom \(u_kb_symptom\) of the troubleshooting template: mandatory "false", order "50"\. Nothing was changed\./);
@@ -223,6 +229,7 @@ test('knowledge template-create, template-update and template-field write the ro
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why, args.join(' '));
   }
-  assert.equal(writes().length, sent + 2);
+  assert.equal(writes().length, sent + 3);
   assert.deepEqual(['template-create', 'template-update', 'template-field'].map(verb => isMutationCommand({ _: ['knowledge', verb] })), [true, true, true]);
+  assert.deepEqual([operationOf({ _: ['knowledge', 'template-field'], type: 'html' }), operationOf({ _: ['knowledge', 'template-field'] })], ['create', 'update']);
 });

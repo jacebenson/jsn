@@ -286,12 +286,12 @@ const deferredFamilies = {
     definition: {
       command: "knowledge [subcommand]",
       aliases: ["kb"],
-      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases and stale articles; create and change article templates; create, update, check out, publish, retire, republish and recall articles",
+      describe: "Search and read knowledge articles through the Knowledge API; review knowledge bases, article templates and stale articles; create and change templates; create, update, check out, publish, retire, republish and recall articles",
       summary: "Knowledge articles, bases and stale articles",
     },
     // Articles are operational data, so their writes need no update set. Templates and their fields are application
     // files, so the template writes do.
-    capabilities: { mutationContextExemptSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall"], mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "template-create", "template-update", "template-field"], operations: { "template-create": "create", "template-update": "update", "template-field": "update", update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
+    capabilities: { mutationContextExemptSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall"], mutationSubcommands: ["create", "update", "checkout", "publish", "retire", "republish", "recall", "template-create", "template-update", "template-field"], operations: { "template-create": "create", "template-update": "update", "template-field": argv => argv.type !== undefined ? "create" : "update", update: "update", checkout: "create", publish: "update", retire: "update", republish: "update", recall: "update" } },
     module: "./commands/knowledge.js", exportName: "knowledgeCmd",
   },
   "snippets": {
