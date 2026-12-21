@@ -52,10 +52,13 @@ test('undelete reads the newest deleted-record entry for exactly that table and 
   assert.equal(f.reads[0].sysparm_display_value, 'false');
 });
 
-test('undelete refuses when no deletion is recorded, without running a script', async () => {
+test('undelete refuses when no deletion is recorded, or the record exists again, without running a script', async () => {
   const f = fixture({ entries: [] });
   await assert.rejects(f.run(), /No deleted record .*incident.*sys_audit_delete/s);
   assert.deepEqual(f.scripts, []);
+  const again = fixture({ exists: true });
+  await assert.rejects(again.run(), /already exists/);
+  assert.deepEqual(again.scripts, []);
 });
 
 test('undelete refuses an entry that does not match the table and sys_id asked for', async () => {
@@ -64,12 +67,6 @@ test('undelete refuses an entry that does not match the table and sys_id asked f
     await assert.rejects(f.run(), /does not match/);
     assert.deepEqual(f.scripts, []);
   }
-});
-
-test('undelete refuses when the record exists again, without running a script', async () => {
-  const f = fixture({ exists: true });
-  await assert.rejects(f.run(), /already exists/);
-  assert.deepEqual(f.scripts, []);
 });
 
 test('undelete without --yes or --force and no terminal asks for confirmation and writes nothing', async () => {
