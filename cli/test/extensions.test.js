@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe('extensions — name validation and PATH resolution', () => {
-  it('validates extension names strictly and rejects traversal tokens', () => {
+  it('validates extension names strictly, rejects traversal tokens, and ignores empty PATH segments and directories on POSIX', () => {
     assert.equal(isValidExtensionName('example'), true);
     assert.equal(isValidExtensionName('my_ext-2'), true);
     assert.equal(isValidExtensionName('../foo'), false);
@@ -73,9 +73,8 @@ describe('extensions — name validation and PATH resolution', () => {
     assert.equal(isValidExtensionName('..'), false);
     assert.equal(isValidExtensionName('-bad'), false);
     assert.equal(isValidExtensionName(''), false);
-  });
-
-  it('ignores empty PATH segments and directories on POSIX', () => {
+    {
+      // Ignores empty PATH segments and directories on POSIX.
     const cwdDir = makeTempDir('jsn-ext-cwd-');
     const binDir = makeTempDir('jsn-ext-bin-');
     writeExecutable(cwdDir, 'jsn-localonly', '#!/bin/sh\necho local\n');
@@ -90,6 +89,7 @@ describe('extensions — name validation and PATH resolution', () => {
       findExtensionOnPath('isdir', { env: { PATH: binDir }, platform: 'linux' }),
       null,
     );
+    }
   });
 
   it('resolves PATHEXT on win32 and enables shell only for .cmd/.bat', () => {
@@ -209,7 +209,7 @@ process.exit(42);
     });
   });
 
-  it('never executes jsn-<name> from cwd unless cwd is on PATH (and ignores empty PATH segments)', () => {
+  it('never executes jsn-<name> from cwd unless cwd is on PATH, nor a path-traversal name like ../foo', () => {
     const cwdDir = makeTempDir('jsn-ext-cwd-run-');
     const emptyBin = makeTempDir('jsn-ext-empty-bin-');
     writeNodeExtension(cwdDir, 'cwdonly', "console.log('RAN_FROM_CWD'); process.exit(0);\n");
@@ -222,9 +222,8 @@ process.exit(42);
     assert.equal(res.status, 2);
     assert.doesNotMatch(res.stdout, /RAN_FROM_CWD/);
     assert.match(`${res.stdout}\n${res.stderr}`, /Unknown command: cwdonly/);
-  });
-
-  it('rejects path-traversal command names like ../foo without executing', () => {
+    {
+      // Rejects path-traversal command names like ../foo without executing.
     const parentDir = makeTempDir('jsn-ext-trav-');
     const subDir = path.join(parentDir, 'sub');
     fs.mkdirSync(subDir);
@@ -237,6 +236,7 @@ process.exit(42);
     assert.equal(res.status, 2);
     assert.doesNotMatch(res.stdout, /EVIL/);
     assert.match(`${res.stdout}\n${res.stderr}`, /Unknown command: \.\.\/evil/);
+    }
   });
 
   it('resolveSession falls back to JSN_PROFILE when --profile is not passed', () => {
@@ -429,7 +429,7 @@ if (process.argv[2] === '--jsn-describe') {
     });
   });
 
-  it('R5-4: a second find reads the cache and does not run --jsn-describe again', () => {
+  it('R5-4: a second find reads the cache and does not run --jsn-describe again, but a timeout is not cached', () => {
     const binDir = makeTempDir('jsn-ext-cache-');
     const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
     describingExtension(binDir, 'demo', counter);
@@ -441,9 +441,8 @@ if (process.argv[2] === '--jsn-describe') {
     assert.equal(second.status, 0, second.stderr);
     assert.deepEqual(results(second), results(first));
     assert.equal(fs.readFileSync(counter, 'utf8'), 'x', '--jsn-describe ran once');
-  });
-
-  it('a timeout is not cached: an extension slow on its first start is asked again', () => {
+    {
+      // A timeout is not cached: an extension slow on its first start is asked again.
     const binDir = makeTempDir('jsn-ext-slow-');
     const marker = path.join(makeTempDir('jsn-ext-marker-'), 'started');
     writeNodeExtension(binDir, 'slowstart', `import fs from 'node:fs';
@@ -456,9 +455,10 @@ else console.log(JSON.stringify({ describe: 'Answers once warm' }));
     const second = runJsn(['find', 'slowstart', '--json'], { env });
     assert.equal(results(first)[0].description, 'jsn-slowstart on PATH; it gave no --jsn-describe answer');
     assert.equal(results(second)[0].description, 'Answers once warm');
+    }
   });
 
-  it('a bare find and a --table find run no extension', () => {
+  it('a bare find and a --table find run no extension, and a jsn-<name> a built-in shadows is never run or listed', () => {
     const binDir = makeTempDir('jsn-ext-bare-');
     const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
     describingExtension(binDir, 'demo', counter);
@@ -470,9 +470,8 @@ else console.log(JSON.stringify({ describe: 'Answers once warm' }));
       assert.equal(results(res).some((row) => row.source === 'extension'), false, args.join(' '));
     }
     assert.equal(fs.existsSync(counter), false, 'no extension ran');
-  });
-
-  it('never runs or lists a jsn-<name> that a built-in command shadows', () => {
+    {
+      // Never runs or lists a jsn-<name> that a built-in command shadows.
     const binDir = makeTempDir('jsn-ext-shadow-find-');
     const counter = path.join(makeTempDir('jsn-ext-count-'), 'count');
     describingExtension(binDir, 'version', counter);
@@ -481,6 +480,7 @@ else console.log(JSON.stringify({ describe: 'Answers once warm' }));
     assert.equal(res.status, 0, res.stderr);
     assert.equal(results(res).some((row) => row.source === 'extension'), false);
     assert.equal(fs.existsSync(counter), false, 'the shadowed program never ran');
+    }
   });
 
   it('a malformed or oversized answer falls back to the name and is never an error', () => {
