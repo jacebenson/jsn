@@ -6,6 +6,7 @@ import { basicAuthPolicy, evaluateBasicAuthAccount, resolveDecision } from '../s
 import { basicAuthReport, formatBasicAuthReport } from '../src/basic-auth-report.js';
 import { basicAuthStatus, formatBasicAuthStatus } from '../src/basic-auth-status.js';
 import { basicAuthAudit, formatBasicAuthAudit } from '../src/basic-auth-audit.js';
+import { decideBasicAuth, formatDecide, setBasicAuth } from '../src/basic-auth-decide.js';
 import { isMutationCommand } from '../src/mutations.js';
 import { makeApp } from './support/app-test-helpers.js';
 import { captureCommands, findHandler, wrapHandler } from './support/command-test-helpers.js';
@@ -291,12 +292,149 @@ describe('basicauth', () => {
     assert.deepEqual(none.calls, []);
   });
 
-  it('registers status, users and audit as read-only commands that answer through app.ok', async () => {
-    assert.deepEqual(family.map(c => c.command), ['status', 'users', 'audit']);
-    for (const sub of ['status', 'users', 'audit']) assert.equal(isMutationCommand({ _: ['basicauth', sub] }), false, sub);
+  it('registers the reads as read-only and decide and set as mutations, and answers through app.ok', async () => {
+    assert.deepEqual(family.map(c => c.command), ['status', 'users', 'audit', 'decide <user> <decision>', 'set <setting> <value>']);
+    for (const sub of ['status', 'users', 'audit', 'decide', 'set']) assert.equal(isMutationCommand({ _: ['basicauth', sub] }), ['decide', 'set'].includes(sub), sub);
     const run = async (name, argv) => { const app = makeApp({ sdk: sdk(auditTables) }); await findHandler(family, name)({ app, ...argv }); return app.lastOk; };
     assert.match((await run('status', {})).opts.summary, /^Basic Auth restriction: enforcing \(enforcement date 2026-10-15 14:38:12 UTC\); 2 setting\(s\) differ from the recommended value$/);
     assert.match((await run('users', { blocked: true, limit: 200 })).opts.summary, /2 exception row\(s\)/);
     assert.equal((await run('audit', { days: 7 })).opts.summary, '6 inbound and 6 outbound Basic Auth finding(s); 1 source(s) not readable');
+  });
+
+  // A small stateful Table API for the writes: simple encoded queries, rows merged on update.
+  const ADMIN = 'a'.repeat(32);
+  const ROLE_ID = 'e88934270a674eaf69ee1cc53ac89f2e';
+  function store(seed = {}, { fail = {} } = {}) {
+    const db = structuredClone({
+      sys_properties: properties.map((property, index) => ({ sys_id: String(index).padStart(32, '0'), ...property })),
+      sys_choice: choices.map(choice => ({ ...choice, name: 'sys_user_basic_auth_exception', element: 'decision', language: 'en', inactive: 'false' })), sys_trigger: [], sys_user_multi_factor_setup: [],
+      sys_user: [userA, { sys_id: ADMIN, user_name: 'admin', name: 'System Administrator', active: 'true', web_service_access_only: 'false', identity_type: 'human' }],
+      sys_user_role: [{ sys_id: ROLE_ID, name: 'snc_basic_auth_api_access' }, { sys_id: 'r'.repeat(32), name: 'itil' }],
+      sys_user_has_role: [],
+      sys_user_basic_auth_exception: [{ sys_id: 'x'.repeat(32), user: USER_A, decision: 'grant', action_taken: 'false' }, { sys_id: 'y'.repeat(32), user: ADMIN, decision: 'grant', action_taken: 'false' }],
+      ...seed,
+    });
+    const writes = [];
+    const match = (row, query) => query.split('^').filter(term => term && !term.startsWith('ORDERBY') && !term.startsWith('OR')).every(term => {
+      const [, field, op, value] = /^([\w.]+?)(IN|STARTSWITH|=)(.*)$/.exec(term) || [];
+      const have = String(row[field] ?? '');
+      return !field || (op === 'IN' ? value.split(',').includes(have) : op === 'STARTSWITH' ? have.startsWith(value) : have === value);
+    });
+    const guard = (table, verb) => { const error = fail[`${table}:${verb}`]; if (error) throw error; };
+    return {
+      db, writes,
+      getCurrentUser: async () => ({ sys_id: ADMIN, user_name: 'admin' }),
+      aggregateCount: async () => 0,
+      listStrict: async (table, params) => {
+        const query = Object.fromEntries(params);
+        return (db[table] || []).filter(row => match(row, query.sysparm_query || '')).slice(0, Number(query.sysparm_limit || 1000));
+      },
+      create: async (table, data) => {
+        guard(table, 'create');
+        const row = { sys_id: `new${writes.length}`.padEnd(32, '0'), ...data, ...(table === 'sys_user_has_role' ? { 'role.name': db.sys_user_role.find(r => r.sys_id === data.role)?.name, inherited: 'false' } : {}) };
+        writes.push({ verb: 'create', table, data });
+        db[table].push(row);
+        return row;
+      },
+      update: async (table, id, data, opts) => {
+        guard(table, 'update');
+        writes.push({ verb: 'update', table, id, data, method: opts?.method });
+        Object.assign(db[table].find(row => row.sys_id === id), data);
+      },
+    };
+  }
+
+  it('decide refuses before writing anything: a bad decision or user, its own account, an account with no row, and a row already carried out', async () => {
+    const s = store({ sys_user_basic_auth_exception: [{ sys_id: 'x'.repeat(32), user: USER_A, decision: 'grant', action_taken: 'true' }, { sys_id: 'y'.repeat(32), user: ADMIN, decision: 'grant', action_taken: 'false' }] });
+    await assert.rejects(decideBasicAuth(s, 'service.api', 'allow'), /Decision must be one of maintain, revoke, wsao, default/);
+    await assert.rejects(decideBasicAuth(s, 'a^b', 'maintain'), /Give a user name or 32-character sys_id/);
+    await assert.rejects(decideBasicAuth(s, 'admin', 'revoke'), /admin is the account this profile signs in as/);
+    await assert.rejects(decideBasicAuth(s, 'nobody', 'maintain'), /not found/);
+    await assert.rejects(decideBasicAuth(s, 'service.api', 'revoke', { yes: true }), error => /was already carried out, and the platform locks the row/.test(error.message) && /jsn userroles remove --role snc_basic_auth_api_access --user service\.api/.test(error.hint));
+    s.db.sys_user_basic_auth_exception = [];
+    await assert.rejects(decideBasicAuth(s, USER_A, 'maintain', { yes: true }), /has no Basic Auth exception row/);
+    assert.deepEqual(s.writes, []);
+  });
+
+  it('decide writes what Execute decision writes, in an order a refused row stops first, and reads it all back', async () => {
+    const preview = await decideBasicAuth(store(), 'service.api', 'maintain', { now: NOW });
+    assert.equal(preview.dry_run, true);
+    assert.deepEqual(preview.steps.map(step => step.action), ['record_decision', 'grant_role', 'mark_carried_out']);
+    assert.deepEqual(preview.rerun, ['basicauth', 'decide', 'service.api', 'maintain', '--yes']);
+
+    const granted = store();
+    const done = await decideBasicAuth(granted, 'service.api', 'maintain', { yes: true, now: NOW });
+    assert.deepEqual(granted.writes.map(w => [w.verb, w.table, w.data]), [
+      ['update', 'sys_user_basic_auth_exception', { decision: 'grant' }],
+      ['create', 'sys_user_has_role', { user: USER_A, role: ROLE_ID, state: 'active' }],
+      ['update', 'sys_user_basic_auth_exception', { action_taken: 'true' }],
+    ]);
+    assert.ok(granted.writes.filter(w => w.verb === 'update').every(w => w.method === 'PATCH'));
+    assert.deepEqual([done.verdict_before.verdict, done.verdict_after.verdict], ['blocked', 'allowed']);
+    assert.match(formatDecide(done), /^Decided maintain \(grant\) for service\.api; it was grant\.\nBefore: blocked/);
+
+    const twice = store({ sys_user_has_role: [1, 2].map(n => ({ sys_id: String(n).repeat(32), user: USER_A, role: ROLE_ID, 'role.name': 'snc_basic_auth_api_access', inherited: 'false' })) });
+    await decideBasicAuth(twice, 'service.api', 'maintain', { yes: true, now: NOW });
+    assert.deepEqual(twice.writes.map(w => w.data), [{ decision: 'grant' }, { action_taken: 'true' }], 'a role held twice is held');
+    const custom = store({ sys_properties: withProperty('allowed_roles', 'x_acme.integration').map((p, i) => ({ sys_id: String(i).padStart(32, '0'), ...p })) });
+    const customDone = await decideBasicAuth(custom, 'service.api', 'maintain', { yes: true, now: NOW });
+    assert.equal(custom.writes.length, 3, 'grants and reads back snc_basic_auth_api_access when another role is the allowed one');
+    assert.equal(customDone.dry_run, false);
+
+    const converted = store();
+    await decideBasicAuth(converted, 'service.api', 'wsao', { yes: true, now: NOW });
+    assert.deepEqual(converted.writes[1], { verb: 'update', table: 'sys_user', id: USER_A, data: { web_service_access_only: 'true' }, method: 'PATCH' }, 'identity_type is written only where the user record has it');
+
+    const revoked = store({ sys_user_has_role: [{ sys_id: 'h'.repeat(32), user: USER_A, role: ROLE_ID, 'role.name': 'snc_basic_auth_api_access', inherited: 'false' }] });
+    const revoke = await decideBasicAuth(revoked, 'service.api', 'revoke', { yes: true, now: NOW });
+    assert.deepEqual(revoked.writes.map(w => w.data), [{ decision: 'no_grant' }, { action_taken: 'true' }], 'revoke changes no role');
+    assert.match(revoke.warnings[0], /still passes \(holds allowed role snc_basic_auth_api_access\)/);
+
+    const byDefault = store({ sys_properties: withProperty('default_decision', 'Revoke Basic Auth API login - Basic Auth API login blocked; UI login allowed').map((p, i) => ({ sys_id: String(i).padStart(32, '0'), ...p })) });
+    const applied = await decideBasicAuth(byDefault, 'service.api', 'default', { yes: true, now: NOW });
+    assert.equal(applied.decision.effective, 'no_grant');
+    assert.deepEqual(byDefault.writes.map(w => w.data), [{ decision: 'global' }, { action_taken: 'true' }]);
+
+    const refused = store({}, { fail: { 'sys_user_basic_auth_exception:update': forbidden() } });
+    await assert.rejects(decideBasicAuth(refused, 'service.api', 'maintain', { yes: true, now: NOW }), error => /Nothing was written/.test(error.message) && /--elevate security_admin/.test(error.hint));
+    assert.deepEqual(refused.writes, []);
+
+    const lost = store();
+    lost.create = async () => ({});
+    await assert.rejects(decideBasicAuth(lost, 'service.api', 'maintain', { yes: true, now: NOW }), /read-back disagrees: service\.api does not hold snc_basic_auth_api_access/);
+  });
+
+  it('set checks the value first, stores what the gate reads, and reads it back', async () => {
+    const s = store();
+    for (const [setting, value, message] of [
+      ['enforce', 'true', /Setting must be one of/], ['allow-wsao', 'yes', /true or false/], ['default-decision', 'grant', /maintain, revoke or wsao/],
+      ['allowed-roles', 'snc_basic_auth_api_access,missing', /No role is named missing/], ['allowed-users', 'nobody', /not found/],
+      ['enforcement-date', '2026-11-30 00:00:00', /must be in the future/], ['enforcement-date', '2027-02-30 00:00:00', /UTC date and time/],
+    ]) await assert.rejects(setBasicAuth(s, setting, value, { yes: true, now: NOW }), message, `${setting} ${value}`);
+    assert.deepEqual(s.writes, []);
+    const unread = store();
+    let reads = 0;
+    unread.listStrict = async () => { reads += 1; return []; };
+    for (const [setting, value] of [['allow-wsao', 'yes'], ['default-decision', 'grant'], ['enforcement-date', '2026-11-30 00:00:00'], ['allowed-roles', 'a b'], ['allowed-users', 'x=y']]) {
+      await assert.rejects(setBasicAuth(unread, setting, value, { yes: true, now: NOW }), /takes|must be/, setting);
+    }
+    assert.equal(reads, 0, 'a malformed value is refused before the first request');
+
+    s.db.sys_properties.find(p => p.name.endsWith('default_decision')).choices = 'Maintain current login - Basic Auth API and UI login allowed,\nRevoke Basic Auth API login - Basic Auth API login blocked; UI login allowed';
+    const preview = await setBasicAuth(s, 'default-decision', 'revoke', { now: NOW });
+    assert.deepEqual([preview.dry_run, preview.to], [true, 'Revoke Basic Auth API login - Basic Auth API login blocked; UI login allowed']);
+    assert.deepEqual(preview.rerun, ['basicauth', 'set', 'default-decision', 'revoke', '--yes']);
+    const users = await setBasicAuth(s, 'allowed-users', 'service.api', { yes: true, now: NOW });
+    assert.deepEqual([users.written, users.to, s.writes[0].data, s.writes[0].method], [true, USER_A, { value: USER_A }, 'PATCH']);
+    const same = await setBasicAuth(s, 'allowed-users', USER_A, { yes: true, now: NOW });
+    assert.deepEqual([same.changed, same.written, s.writes.length], [false, false, 1]);
+    assert.match((await setBasicAuth(s, 'allowed-roles', 'snc_basic_auth_api_access,itil', { now: NOW })).warnings[0], /itil is held widely/);
+
+    const date = await setBasicAuth(store(), 'enforcement-date', '2027-01-15 00:00:00', { now: NOW });
+    assert.match(date.warnings[0], /turns restriction.enforce off and schedules the enforcement job/);
+    await assert.rejects(setBasicAuth(store(), 'enforcement-date', '2027-01-15 00:00:00', { yes: true, now: NOW }), /but the enforcement job is not scheduled/);
+    const ignored = store();
+    ignored.update = async () => {};
+    await assert.rejects(setBasicAuth(ignored, 'allow-wsao', 'false', { yes: true, now: NOW }), /reads back as "true", not "false"/);
   });
 });

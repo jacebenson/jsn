@@ -926,6 +926,29 @@ refused calls in the system log, API access policies that accept a Basic Auth
 profile, and the REST and SOAP messages, HTTP connections, credentials and
 profiles that send it. Every read names its fields, so no password is read.
 
+```sh
+jsn basicauth decide svc.legacy wsao --elevate security_admin
+jsn basicauth set allow-snc-external false --expect-scope global \
+  --expect-update-set "Basic Auth hardening" --elevate security_admin
+```
+
+`decide <user> maintain|revoke|wsao|default` does what Execute decision does on
+the account's Basic Auth User Exceptions row: it records the decision, grants
+`snc_basic_auth_api_access` (maintain) or makes the account web service access
+only (wsao), marks the row carried out, and reads it all back. Revoke removes no
+role, as on the page, and the preview says when the account would still pass.
+The platform locks a row once its decision is carried out, so `decide` refuses
+it and names the command that changes the account instead. `set` changes one
+restriction setting (`active`, `default-decision`, `allowed-roles`,
+`allowed-users`, `allow-wsao`, `allow-snc-external` or `enforcement-date`),
+checking roles, users and dates first; allowed users are stored as sys_ids,
+which is what the gate compares. A new enforcement date turns enforcement off
+until then and reschedules the enforcement job, which `set` checks. Both preview
+without `--yes`, and both need `security_admin`, held for the one command by
+`--elevate security_admin` once your user approves it. A property change is
+captured in the current update set, so `set` needs the intended scope and
+update set.
+
 ## Schedules and their entries
 
 ```sh
