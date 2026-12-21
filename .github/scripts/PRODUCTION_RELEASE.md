@@ -20,7 +20,7 @@ Main ancestry means reachable history, not only the current main tip.
 
 `release-prod.yml` is the manual Prepare release workflow (`patch`, `minor`,
 `major`). It checks out canonical `main`, refuses when a release pull request is
-already open or the version/tag/branch exists, bumps only `cli/package.json`
+already open or the version tag exists, bumps only `cli/package.json`
 and `cli/package-lock.json`, pushes a `release/vX.Y.Z` branch and opens a pull
 request. It does not merge, tag, publish or push to `main`.
 
@@ -36,7 +36,10 @@ still verifies the exact head SHA has the successful `Release validation` check
 tied to a successful trusted-main `release-prod.yml` run, so checks from an
 older commit cannot satisfy an updated branch. Merging the pull request is the
 release authorization. If validation fails or `main` advances, close the pull
-request and run Prepare release again.
+request and run Prepare release again. An abandoned branch is reused only if
+its previous PRs are closed and unmerged, its commit is the automation-owned
+version-only bump, and the tag does not exist. An exact SHA lease prevents
+overwriting a concurrently changed branch.
 
 `release-finalize.yml` runs on a `main` push that changes the version files. It
 compares `cli/package.json` with its parent commit, verifies the lockfile
@@ -49,8 +52,9 @@ verifier, full all-platform validation of the immutable tag SHA, `prod`
 environment and npm OIDC trusted-publishing identity. Development publishing is
 unchanged.
 
-The `vendor-2` and `pdi` environment required-reviewer protections remain
-unchanged; unattended live-instance approval changes are separate scope. See
+Release acceptance on `vendor-2` runs unattended; its reviewer rule was removed
+with maintainer authorization. The separate `pdi` reviewer rule is unchanged.
+Publication approval is the release PR merge. See
 `.github/scripts/acceptance/yaml-demo/README.md` for the workflow inputs, secrets,
 BLOCKED allowlist, fork limitation and evidence requirements.
 

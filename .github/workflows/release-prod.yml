@@ -74,26 +74,34 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "branch=release/v$version" >> "$GITHUB_OUTPUT"
 
-      - name: Verify branch and tag do not already exist
+      - name: Verify unpublished tag and safe abandoned branch
+        id: retry
         env:
+          GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.version.outputs.branch }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          if git ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null; then
-            echo "::error::Release branch $BRANCH already exists"
-            exit 1
-          fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" >/dev/null; then
+          tags=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          if [ -n "$tags" ]; then
             echo "::error::Release tag $TAG already exists"
             exit 1
           fi
+          existing=$(git ls-remote --heads origin "refs/heads/$BRANCH" | cut -f1)
+          if [ -n "$existing" ]; then
+            git fetch origin "refs/heads/$BRANCH"
+            gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "$BRANCH" \
+              --limit 100 --json state,mergedAt,author > "$RUNNER_TEMP/release-retry-prs.json"
+            node .github/scripts/reuse-release-branch.mjs "$existing" "$TAG" "$RUNNER_TEMP/release-retry-prs.json"
+          fi
+          echo "previous=$existing" >> "$GITHUB_OUTPUT"
 
       - name: Commit version bump on release branch
         id: release
         env:
           BRANCH: ${{ steps.version.outputs.branch }}
           TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS_SHA: ${{ steps.retry.outputs.previous }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -101,7 +109,7 @@ jobs:
           git checkout -b "$BRANCH"
           git add cli/package.json cli/package-lock.json
           git commit -m "chore: release $TAG"
-          git push origin "HEAD:refs/heads/$BRANCH"
+          git push --force-with-lease="refs/heads/$BRANCH:$PREVIOUS_SHA" origin "HEAD:refs/heads/$BRANCH"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Open release pull request
