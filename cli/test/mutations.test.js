@@ -31,11 +31,8 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['help'] }), false);
   });
 
-  it('should detect records delete as mutation', () => {
+  it('should detect records delete, and not setup, as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['records', 'delete'] }), true);
-  });
-
-  it('should not detect setup as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['setup'] }), false);
   });
 
@@ -59,11 +56,8 @@ describe('mutations.js', () => {
     assert.strictEqual(isMutationCommand({ _: ['access-analyzer', 'check'] }), false);
   });
 
-  it('should not detect removed dev scopes list as mutation', () => {
+  it('should not detect removed dev scopes list or empty argv as mutation', () => {
     assert.strictEqual(isMutationCommand({ _: ['dev', 'scopes', 'list'] }), false);
-  });
-
-  it('should handle empty argv', () => {
     assert.strictEqual(isMutationCommand({ _: [] }), false);
   });
 

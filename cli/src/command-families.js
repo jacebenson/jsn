@@ -901,7 +901,7 @@ const deferredFamilies = {
     definition: {
       command: "dashboards [subcommand]",
       aliases: ["dashboard"],
-      describe: "Platform Analytics dashboards: tabs, widgets and what each widget reads; create one, add widgets",
+      describe: "Platform Analytics dashboards: tabs, widgets and what each reads, who can open them, their filters, an audit; create one, add widgets",
     },
     capabilities: {
       queryTable: "par_dashboard",
