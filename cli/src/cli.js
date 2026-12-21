@@ -560,6 +560,7 @@ export function buildCLI() {
     .command(deferredFamily('knowledge', wrap))
     .command(deferredFamily('records', wrap))
     .command(deferredFamily('reports', wrap))
+    .command(deferredFamily('pa', wrap))
     .command(deferredFamily('attachments', wrap))
     .command(deferredFamily('transactions', wrap))
 

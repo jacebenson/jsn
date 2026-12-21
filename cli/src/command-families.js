@@ -566,6 +566,15 @@ const deferredFamilies = {
     capabilities: { queryTable: "sys_report", mutationSubcommands: ["create", "update"] },
     module: "./commands/reports.js", exportName: "reportsCmd",
   },
+  "pa": {
+    definition: {
+      command: "pa [subcommand]",
+      describe: "Performance Analytics operations: collection health, job runs and source timings",
+      summary: "Performance Analytics health and runs",
+    },
+    capabilities: { queryTable: "sysauto_pa", mutationSubcommands: [] },
+    module: "./commands/pa.js", exportName: "paCmd",
+  },
   "restmessage": {
     definition: {
       command: "restmessage [subcommand]",

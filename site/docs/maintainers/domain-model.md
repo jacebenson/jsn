@@ -1360,6 +1360,26 @@ An unreadable count is an error, not zero. `update` previews by default, writes
 only the fields that differ and reads them back. Creating, deleting and
 switching rules on are outside this command.
 
+## Performance Analytics operations
+
+`src/pa-health.js` reads Performance Analytics collection state and never runs,
+stops or changes a job. A run is one `pa_job_logs` row (state and run time) and
+one `pa_job_run_stats` row (error and warning codes, through `pa_job_config`,
+which names the job); each indicator source it collected is a
+`pa_indicator_source_run_stats` row, joined by raw `job_config`. A job is
+flagged on its latest log in the window: `collected_error`,
+`collected_warning`, or `collecting` for an hour or more, the rule
+`AnalyticsOverviewUtils` applies on Analytics Center's overview. A collecting
+log's age counts from its creation on the instance's clock, from the reply's
+`Date` header. `pa_scores_l1.indicator` holds the indicator's integer `id`,
+not its sys_id, so the latest score per indicator is a Stats API maximum of
+`start_at` grouped by that column and joined on `pa_indicators.id`. Only
+automated indicators (type 1) collected by a scheduled job are judged: stale
+after two periods of their frequency, never scored when they have no row.
+A `pa_job_indicators` row whose indicator has no `id` points at a deleted or
+unreadable indicator. Rows that name another job or run than the one asked
+for are an error, not data.
+
 ## AI Search configuration
 
 `src/aisearch.js` reads AI Search's configuration tables and never indexes,

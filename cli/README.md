@@ -1239,6 +1239,42 @@ written. It writes the widget row and adds the widget to the tab
 canvas's `layout` copy, then reads both back; a failed layout update names the
 widget row it left behind.
 
+## Performance Analytics health and job runs
+
+```sh
+jsn pa health
+jsn pa health --since 30 --limit 20
+jsn pa runs list --state error
+jsn pa runs list --job "[ITSM Analytics] Daily Data Collection" --since 30
+jsn pa runs show <run>
+jsn pa runs sources --since 1
+```
+
+`health` reads, in one command, what an admin checks when scores look wrong:
+
+- each active collection job's latest run in the window (`--since`, default 7 days), flagged when it
+  ended with errors or warnings or is still collecting after an hour, the states Analytics Center's
+  overview flags;
+- what is collecting now, and scheduled jobs that have not run in the window, with when they last ran;
+- the slowest indicator source runs;
+- automated indicators collected by a scheduled job whose latest score is more than two collection
+  periods old, or that have no score at all, and job links to an indicator that no longer exists;
+- the last PA diagnostics run and its error, warning and information counts, and the score cache's
+  row counts.
+
+A daily, weekly or monthly job is flagged as not run only when the window is at least its period;
+on-demand, run-once and calendar jobs, and jobs not due in the window, are counted but not flagged.
+When the window holds more job logs than jsn reads, the output says so and lists the jobs whose
+latest state it did not read. With no readable active job it says so, never that all is well.
+Ages are measured on the instance's clock.
+
+`runs list` reads `pa_job_run_stats`, newest first: each run's state, the error and warning codes the
+collector recorded (such as `ERROR_INVALID_CONFIG`), its node and how many indicators it collected.
+`runs show <run>` adds each indicator source the run collected from `pa_indicator_source_run_stats`:
+its time, records processed, scores written, heap and whether it read a database view.
+`runs sources` ranks source runs by time; the table has no duration column, so jsn ranks the latest
+1,000 in the window. All three are reads and work on read-only profiles.
+
 ## Outbound REST calls
 
 ```sh
