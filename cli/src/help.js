@@ -156,7 +156,7 @@ const UX_COMMANDS = [
   { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit; create, update, migrate' },
 
   { divider: '── Virtual Agent ──' },
-  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit (read-only)' },
+  { name: 'vatopics', alias: 'vat', desc: 'Virtual Agent topics: discovery, publish state, flow, audit, update' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },

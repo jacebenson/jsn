@@ -665,9 +665,9 @@ const deferredFamilies = {
     definition: {
       command: "vatopics [subcommand]",
       aliases: ["vat"],
-      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow and an audit (read-only)",
+      describe: "Virtual Agent topics: LLM, NLU or keyword discovery, publish state, a topic's flow, an audit, and Active, Discoverable and Visible updates",
     },
-    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: [] },
+    capabilities: { queryTable: "sys_cs_topic", mutationSubcommands: ["update"], mutationReadOnlyFlags: { update: ["dry-run"] } },
     module: "./commands/vatopics.js", exportName: "vatopicsCmd",
   },
   "taxonomy": {
