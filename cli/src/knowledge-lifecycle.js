@@ -297,7 +297,7 @@ export async function createArticle(sdk, { kb, category, title, textFile, templa
 export function formatCreate(data) {
   const where = `${data.knowledge_base.title}${data.category ? ` / ${data.category.full_category}` : ''}`;
   const validity = data.knowledge_base.article_validity_days ? `${data.knowledge_base.article_validity_days} days from today, from the base's Article validity` : '2100-01-01, as the base\'s Article validity is blank';
-  const body = data.template ? `${data.template.name} article "${data.title}" in ${where}, table ${data.template.table}; ${data.template_fields.map(f => `${f.label} ${f.length === null ? 'not set' : `${f.length} characters`}`).join(', ') || 'the template has no fields'}`
+  const body = data.template ? `article "${data.title}" in ${where} from the ${data.template.name} template (table ${data.template.table}); ${data.template_fields.map(f => `${f.label} ${f.length === null ? 'not set' : `${f.length} characters`}`).join(', ') || 'the template has no fields'}`
     : `article "${data.title}" in ${where}${data.text_length ? ` with ${data.text_length} characters of HTML` : ' with no body'}`;
   if (data.dry_run) {
     return [`Preview: would create a draft ${body}. Nothing was changed.`,
@@ -324,7 +324,7 @@ export async function updateArticle(sdk, { article: input, title, category, text
   if (table === 'kb_knowledge_block') throw errUsage(`${found.number} is a knowledge block, not an article. ${NOTHING}`);
   if (table === 'kb_knowledge' && Object.keys(values).length) throw errUsageHint(`${found.number} uses the Standard template, which has no template fields. ${NOTHING}`, 'Its body is the Text field: use --text-file.');
   const tpl = table === 'kb_knowledge' ? null : await templateForTable(sdk, table);
-  if (tpl && text !== null) throw errUsageHint(`${found.number} is a ${tpl.name} article; its body is in the template's fields, not Text. ${NOTHING}`, `Set them with --field: ${tpl.fields.filter(f => f.active).map(f => f.column).join(', ')}`);
+  if (tpl && text !== null) throw errUsageHint(`${found.number} was made from the ${tpl.name} template, so its body is in the template's fields, not Text. ${NOTHING}`, `Set them with --field: ${tpl.fields.filter(f => f.active).map(f => f.column).join(', ')}`);
   const fields = tpl ? templateValues(tpl, values, { update: true }).filter(f => f.length !== null) : null;
   const cat = categoryName ? await findCategory(sdk, categoryName, found.kb) : null;
   const write = { ...(title !== undefined ? { short_description: title.trim() } : {}), ...(cat ? { kb_category: cat.sys_id } : {}), ...(text !== null ? { text } : {}), ...values };
@@ -345,6 +345,6 @@ export function formatUpdate(data) {
   const a = data.article, name = `${a.number}${a.version ? ` v${a.version}` : ''} "${a.title}" [${a.sys_id}]`;
   const changes = [data.title !== null && `title "${data.title}"`, data.category && `category ${data.category.full_category}`, data.text_length !== null && `Text (${data.text_length} characters)`,
     ...(data.template_fields || []).map(f => `${f.label} (${f.length} characters)`)].filter(Boolean).join(', ');
-  if (data.dry_run) return [`Preview: would set ${changes} on ${name}${data.template ? `, a ${data.template.name} article` : ''}. Nothing was changed.`, ...(data.rerun ? [`Rerun with --yes to change it: ${data.rerun}`] : [])].join('\n');
+  if (data.dry_run) return [`Preview: would set ${changes} on ${name}${data.template ? `, made from the ${data.template.name} template` : ''}. Nothing was changed.`, ...(data.rerun ? [`Rerun with --yes to change it: ${data.rerun}`] : [])].join('\n');
   return data.verified ? `Updated ${name}: ${changes}.` : `Updated ${name}, but ${data.mismatches.join(', ')} did not read back as sent.`;
 }

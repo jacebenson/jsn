@@ -94,7 +94,7 @@ test('knowledge create --template and update write the template\'s fields on its
   assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
   assert.deepEqual([preview.data.dry_run, preview.data.template.table, preview.data.write], [true, 'kb_template_how_to', { kb_knowledge_base: IT, short_description: 'Mail', kb_introduction: '<p>When the mail stops.</p>', kb_steps: '3' }]);
   assert.equal(preview.data.rerun, `jsn knowledge create --kb ${IT} --title Mail --template ${HOWTO} --field kb_introduction=@${intro} --field kb_steps=3 --yes --profile fixture`);
-  assert.match(formatCreate(preview.data), /^Preview: would create a draft How To article "Mail" in IT, table kb_template_how_to; Introduction 27 characters, Steps 1 characters, Review on not set\. Nothing was changed\./);
+  assert.match(formatCreate(preview.data), /^Preview: would create a draft article "Mail" in IT from the How To template \(table kb_template_how_to\); Introduction 27 characters, Steps 1 characters, Review on not set\. Nothing was changed\./);
   assert.equal(posts().length, 0);
 
   const made = await run('create', '--kb', 'IT', '--template', HOWTO, '--title', 'Mail', '-f', `kb_introduction=@${intro}`, '-f', 'kb_steps=3', '--yes');
@@ -129,7 +129,7 @@ test('knowledge create --template and update write the template\'s fields on its
   // update: a PATCH of a draft on its template table, preview first; a published, Standard or emptied-mandatory change is refused.
   const change = await run('update', 'KB0010001', '-f', 'kb_steps=5', '--title', 'Mail v2');
   assert.deepEqual([change.exit, change.data.dry_run, change.data.write], [0, true, { short_description: 'Mail v2', kb_steps: '5' }]);
-  assert.match(formatUpdate(change.data), /^Preview: would set title "Mail v2", Steps \(1 characters\) on KB0010001 v0\.01 "Article KB0010001" \[e{32}\], a How To article\. Nothing was changed\./);
+  assert.match(formatUpdate(change.data), /^Preview: would set title "Mail v2", Steps \(1 characters\) on KB0010001 v0\.01 "Article KB0010001" \[e{32}\], made from the How To template\. Nothing was changed\./);
   assert.equal(posts().length, writes);
   const changed = await run('update', DRAFT, '-f', 'kb_steps=5', '--title', 'Mail v2', '--yes');
   assert.equal(changed.exit, 0, changed.stdout + changed.stderr);
@@ -137,7 +137,7 @@ test('knowledge create --template and update write the template\'s fields on its
   assert.deepEqual([changed.data.verified, mock.table('kb_template_how_to').find(r => r.sys_id === DRAFT).kb_introduction], [true, '<p>Old</p>']);
   for (const [args, why] of [[['KB0010002', '-f', 'kb_steps=1'], /KB0010002 version 0\.01 is published; update edits drafts only[\s\S]*jsn knowledge checkout KB0010002/],
     [['KB0010003', '-f', 'kb_steps=1'], /uses the Standard template, which has no template fields/], [['KB0010001', '-f', 'kb_introduction= '], /makes Introduction \(kb_introduction\) mandatory/],
-    [['KB0010001', '--text-file', intro], /is a How To article; its body is in the template's fields/], [['KB0010001'], /Name something to change/]]) {
+    [['KB0010001', '--text-file', intro], /was made from the How To template, so its body is in the template's fields/], [['KB0010001'], /Name something to change/]]) {
     const out = await run('update', ...args, '--yes');
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why, args.join(' '));
