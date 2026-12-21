@@ -518,6 +518,7 @@ export function buildCLI() {
     .command(deferredFamily('grouproles', wrap))
     .command(deferredFamily('userroles', wrap))
     .command(deferredFamily('users', wrap))
+    .command(deferredFamily('userprefs', wrap))
     // USER EXPERIENCE — Shared
     .command(deferredFamily('forms', wrap))
     .command(deferredFamily('lists', wrap))
@@ -531,16 +532,20 @@ export function buildCLI() {
     // USER EXPERIENCE — Core UI
     .command(deferredFamily('uipages', wrap))
     .command(deferredFamily('uimacros', wrap))
+    .command(deferredFamily('pamigration', wrap))
     .command(deferredFamily('listcontrols', wrap))
+    .command(deferredFamily('coreuidashboards', wrap))
     // USER EXPERIENCE — Service Portal
     .command(deferredFamily('sppages', wrap))
     .command(deferredFamily('spwidgets', wrap))
+    .command(deferredFamily('taxonomy', wrap))
     // USER EXPERIENCE — Next Experience
     .command(deferredFamily('uxscripts', wrap))
     .command(deferredFamily('uxlists', wrap))
     .command(deferredFamily('uxapplicability', wrap))
     .command(deferredFamily('workspaces', wrap))
     .command(deferredFamily('dashboards', wrap))
+    .command(deferredFamily('pawidgets', wrap))
     // USER EXPERIENCE — Navigation
     .command(deferredFamily('appmenu', wrap))
     .command(deferredFamily('appmodules', wrap))
@@ -564,7 +569,10 @@ export function buildCLI() {
     .command(deferredFamily('transactions', wrap))
 
     .command(deferredFamily('platform', wrap))
+    .command(deferredFamily('aiagents', wrap))
+    .command(deferredFamily('mcpservers', wrap))
     .command(deferredFamily('aisearch', wrap))
+    .command(deferredFamily('nowassist', wrap))
     .command(deferredFamily('snippets', wrap))
     .command(deferredFamily('tickets', wrap))
     .command(deferredFamily('codesearch', wrap))
