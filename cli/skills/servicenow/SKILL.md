@@ -56,6 +56,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - A write whose payload holds `YYYY-MM-DD HH:MM[:SS]` returns a warning naming the field.
 - `jsn flows executions` and `jsn flows executions show <context>` measure each run's `age_seconds` to the instance's clock and print that time as `context.as_of`; reading it needs no script.
 - `jsn platform time` prints the instance's current time in UTC (`data.utc`, as raw values are stored) and in your time zone (`data.local`, as reads print them); it runs no script.
+- Before a filter or import relies on a date, `jsn platform date <value|gs.relative()>...` shows what the platform makes of it (`data.values[].utc`, `.display`, `.flags`); `--user <name>` adds that user's wall clock. `jsn platform business-hours <schedule> --hours <n>` gives when n schedule hours from now end, holidays included. Neither runs a script.
 
 ## Large results
 

@@ -2,6 +2,7 @@ import { deferredFamilyDefinition } from '../command-families.js';
 import { errUsage } from '../errors.js';
 import { buildRerunCommand } from '../helpers.js';
 import { WRITE_TYPES, planCreate, planUpdate, writeWidget } from '../pa-widgets-write.js';
+import { migrateWidget, planMigrate } from '../pa-widgets-migrate.js';
 import { TYPES, auditWidgets, formatWidgets, listWidgets, showWidget, widgetUsage } from '../pa-widgets.js';
 
 const updateSet = app => app.mutationContext?.update_set ? { name: app.mutationContext.update_set.name, sys_id: app.mutationContext.update_set.sys_id } : null;
@@ -104,6 +105,30 @@ export function pawidgetsCmd(wrap) {
         const data = { ...result, ...plan, update_set: updateSet(app) };
         Object.defineProperty(data, '_formatted', { value: `Changed ${what}${data.update_set ? `; update set ${data.update_set.name}` : ''}.`, enumerable: false });
         app.ok(data, { summary: `Changed widget ${plan.sys_id}` });
+      }),
+    }).command({ command: 'migrate <widget>', describe: 'Migrate one widget to a Platform Analytics visualization, as the Migrate PA Widget list action does (preview unless --yes)',
+      builder: sub => sub.positional('widget', { type: 'string', describe: 'Widget name (exact) or sys_id' })
+        .option('yes', { type: 'boolean', default: false, describe: 'Run the migration; without --yes, preview only' })
+        .epilogue([
+          'Runs, in a background script, what the platform\'s Migrate PA Widget list action runs: MigrateDashboardAjax\'s condition, SNC.MigrationServiceScriptable.migratePAWidget, and the re-save that puts the new par_visualization and par_component in the update set. So it needs a write profile, an admin or pa_admin user, and the scope and update set (--expect-scope, --expect-update-set).',
+          'The preview only reads. A widget the platform will not migrate (Workbench, text, treemap, funnel, pyramid, spider, relative compare, previous period charts), or one a migration bridge row already names a visualization for, is refused before the script runs.',
+          'The platform has no undo for a widget migration: the legacy widget stays as it is, and the new visualization is deleted like any record. The visualization and its bridge row are read back; a run that does not record both exits 1.',
+          'Example: jsn pawidgets migrate "Open incidents by priority" --expect-scope global --expect-update-set "PA migration" --yes',
+        ].join('\n')),
+      handler: wrap(async (argv, app) => {
+        app.requireInstance();
+        const plan = await planMigrate(app.sdk, argv.widget);
+        const w = plan.widget;
+        if (!argv.yes) {
+          const rerun = `${buildRerunCommand(argv)} --yes`;
+          const data = { dry_run: true, ...plan, update_set: updateSet(app), rerun };
+          Object.defineProperty(data, '_formatted', { value: `Preview: would migrate ${w.type_label || w.type} widget "${w.name}" [${w.sys_id}] (${w.visualization_label || w.visualization}) to a Platform Analytics visualization. Nothing was migrated.\nRerun with --yes to migrate it: ${rerun}`, enumerable: false });
+          return app.ok(data, { summary: `Preview: would migrate widget "${w.name}"; nothing migrated`, breadcrumbs: [{ action: 'migrate', cmd: rerun, description: 'Migrate this widget' }] });
+        }
+        const result = await migrateWidget(app.sdk, plan);
+        const data = { widget: w, ...result, update_set: updateSet(app) };
+        Object.defineProperty(data, '_formatted', { value: `Migrated "${w.name}" [${w.sys_id}] to visualization ${result.visualization.name ? `"${result.visualization.name}" ` : ''}[${result.visualization.sys_id}]; bridge row ${result.bridge.sys_id}${data.update_set ? `; update set ${data.update_set.name}` : ''}.`, enumerable: false });
+        app.ok(data, { summary: `Migrated widget "${w.name}" to visualization ${result.visualization.sys_id}`, breadcrumbs: [{ action: 'show', cmd: `jsn pawidgets show ${w.sys_id}`, description: 'Read the widget and its migration back' }] });
       }),
     }).command({ command: 'audit', describe: 'Find widgets whose indicator or breakdown is missing, widgets on no page, and widgets the platform will not migrate',
       builder: sub => sub.option('limit', { type: 'number', default: 2000, describe: 'Most widgets and widget indicator rows to read (1-10000)' })
