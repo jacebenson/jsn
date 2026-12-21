@@ -1266,6 +1266,24 @@ on no page, and widgets the platform's Migrate PA Widget action will not
 migrate (Workbench and text widgets, treemap, funnel, pyramid, spider and
 relative compare, previous period charts).
 
+```sh
+jsn pawidgets create --name "Open incidents by priority" --type breakdown \
+  --indicator "Number of open incidents" --breakdown Priority \
+  --expect-scope global --expect-update-set "PA widgets" --yes
+jsn pawidgets update "Open incidents by priority" --visualization donut \
+  --expect-scope global --expect-update-set "PA widgets" --yes
+```
+
+`create` and `update` write score, time series and breakdown widgets that show
+one indicator. Without `--yes` they preview. The name must be unused, the
+indicator must be on the instance, the breakdown must be one applied to that
+indicator (so a name several breakdowns share still resolves), and the
+visualization must be one the widget form offers for the type; any failure
+writes nothing. A widget is an application file, so the write needs the scope
+and update set it is captured in. `update` writes only the fields that change
+and never the type, and refuses to change the indicator or breakdown of a widget
+whose elements or extra indicators were chosen for them. Both read the row back.
+
 ## Outbound REST calls
 
 ```sh

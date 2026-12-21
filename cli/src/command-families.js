@@ -912,9 +912,9 @@ const deferredFamilies = {
   "pawidgets": {
     definition: {
       command: "pawidgets [subcommand]",
-      describe: "Legacy Performance Analytics widgets (pa_widgets): what each shows, the pages and dashboards it sits on, and what the Platform Analytics migration made of it",
+      describe: "Legacy Performance Analytics widgets (pa_widgets): what each shows, the pages and dashboards it sits on, and what the Platform Analytics migration made of it; create and update score, time series and breakdown widgets",
     },
-    capabilities: { queryTable: "pa_widgets", mutationSubcommands: [] },
+    capabilities: { queryTable: "pa_widgets", mutationSubcommands: ["create", "update"] },
     module: "./commands/pawidgets.js", exportName: "pawidgetsCmd",
   },
   "aiux": {
