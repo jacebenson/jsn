@@ -93,7 +93,8 @@ export async function listSnapshots(sdk, { indicator, breakdown, element, from, 
   const query = [ind && `indicator=${ind.sys_id}`, bd && `breakdown=${raw(bd.sys_id)}^element=${el}`, start && `start_at>=${compact(start)}`, end && `start_at<=${compact(end)}`, 'ORDERBYDESCstart_at^ORDERBYsys_id'].filter(Boolean).join('^');
   const rows = await read(sdk, 'pa_snapshots', query, FIELDS, bounds.limit + 1, bounds.offset);
   const snapshots = rows.slice(0, bounds.limit).map(record);
-  if (ind && snapshots.some(s => s.indicator?.sys_id !== ind.sys_id)) throw malformed(`pa_snapshots returned a snapshot of another indicator than ${ind.sys_id}`);
+  const outside = s => (ind && s.indicator?.sys_id !== ind.sys_id) || (bd && (s.breakdown?.sys_id !== raw(bd.sys_id) || s.element?.sys_id !== el)) || (start && s.date < start) || (end && s.date > end);
+  if (snapshots.some(outside)) throw malformed('pa_snapshots returned a snapshot outside the filter');
   return { ...(ind ? { indicator: { sys_id: ind.sys_id, name: ind.name, collect_records: ind.collect_records } } : {}), count: snapshots.length, snapshots,
     pagination: { limit: bounds.limit, offset: bounds.offset, has_more: rows.length > bounds.limit, ...(rows.length > bounds.limit ? { next_offset: bounds.offset + bounds.limit } : {}) },
     ...(ind && !ind.collect_records ? { warnings: [`"${ind.name}" does not collect records now, so no new snapshots are made.`] } : {}) };
@@ -149,6 +150,8 @@ export async function compareSnapshots(sdk, { indicator, from, to, breakdown, el
 }
 
 // ---- Clean ----
+
+export const MAX_CLEAN_RUN = MAX_CLEAN;
 
 export async function planClean(sdk, { before, indicator, limit = 100 }) {
   const cut = dateArg(before, '--before');
@@ -209,8 +212,7 @@ export function formatCompare(d) {
 }
 
 export function formatClean(d) {
-  const head = d.dry_run === false ? `${d.ok ? 'Deleted' : 'Deleted only'} ${d.deleted} of ${d.total} snapshot(s) dated before ${d.before}; ${d.remaining} left.` : `Dry run: ${d.total} snapshot(s) dated before ${d.before}${d.indicator ? ` of ${d.indicator.name}` : ''} would be deleted; nothing written.${d.over_limit ? ` That is more than --limit ${d.limit}: raise it or narrow the filter.` : ''}`;
+  const head = d.dry_run === false ? `${d.ok ? 'Deleted' : 'Deleted only'} ${d.deleted} of ${d.total} snapshot(s) dated before ${d.before}; ${d.remaining} left.` : `Dry run: ${d.total} snapshot(s) dated before ${d.before}${d.indicator ? ` of ${d.indicator.name}` : ''} would be deleted; nothing written.${d.over_limit ? ` That is more than --limit ${d.limit}: ${d.total > MAX_CLEAN ? `more than one run may delete (${MAX_CLEAN}), so narrow it with an earlier --before or --indicator` : 'raise it or narrow the filter'}.` : ''}`;
   return [head, ...d.indicators.map(i => `  ${i.name ?? i.indicator}: ${i.count} (${i.oldest} to ${i.newest}); the platform keeps ${i.retention?.periods ?? '?'} period(s) (${i.retention?.from ?? 'indicator not readable'})`),
     ...(d.failed || []).map(f => `  Failed ${f.sys_id}: ${f.error}`)].join('\n');
 }
-

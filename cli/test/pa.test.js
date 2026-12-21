@@ -136,7 +136,7 @@ test('pa snapshots read the records behind a score and compare two dates by raw 
     route: req => {
       if (s.fail[req.pathname]) return s.fail[req.pathname];
       const rows = mock.table('pa_snapshots');
-      if (req.pathname === '/api/now/table/pa_snapshots' && req.method === 'GET') return json({ result: rows.filter(r => match(r, req.query)).slice(0, Number(req.searchParams.get('sysparm_limit'))) });
+      if (req.pathname === '/api/now/table/pa_snapshots' && req.method === 'GET') return json({ result: rows.filter(r => s.unfiltered || match(r, req.query)).slice(0, Number(req.searchParams.get('sysparm_limit'))) });
       if (req.pathname === '/api/now/stats/pa_snapshots') {
         const hit = rows.filter(r => match(r, req.searchParams.get('sysparm_query')));
         if (!req.searchParams.get('sysparm_group_by')) return json({ result: { stats: { count: String(hit.length) } } });
@@ -174,6 +174,15 @@ test('pa snapshots read the records behind a score and compare two dates by raw 
   assert.deepEqual([cleaned.exit, cleaned.data.deleted, cleaned.data.remaining], [0, 2, 0]);
   assert.deepEqual(mock.writes().map(w => `${w.method} ${w.pathname}`), [`DELETE /api/now/table/pa_snapshots/${id('4')}`, `DELETE /api/now/table/pa_snapshots/${id('5')}`]);
   assert.deepEqual(mock.table('pa_snapshots').map(r => r.sys_id), [id('1'), id('2'), id('3')]);
+  // A list that comes back outside its filter is an error, not data.
+  s.unfiltered = true;
+  assert.match((await run('list', '--indicator', IND, '--breakdown', PRIO, '--element', ELEMENT)).stdout, /outside the filter/);
+  delete s.unfiltered;
+  // A delete the instance refuses stops the run, exits 1 and says what is left.
+  mock.table('pa_snapshots').push(snap(id('6'), '20250101', [R(1)]), snap(id('7'), '20250102', [R(2)]));
+  s.fail[`/api/now/table/pa_snapshots/${id('6')}`] = failure(403, 'ACL denied');
+  const partial = await run('clean', '--before', '2025-01-03', '--yes');
+  assert.deepEqual([partial.exit, partial.data.ok, partial.data.failed.map(f => f.sys_id), partial.data.deleted, partial.data.remaining], [1, false, [id('6')], 0, 2]);
   s.fail['/api/now/table/pa_snapshots'] = failure(403, 'ACL denied');
   const denied = await run('list');
   assert.deepEqual([denied.exit !== 0, /ACL denied|403/.test(denied.stdout + denied.stderr)], [true, true]);

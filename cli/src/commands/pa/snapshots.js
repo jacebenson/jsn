@@ -1,5 +1,5 @@
 import { buildRerunCommand } from '../../helpers.js';
-import { listSnapshots, showSnapshot, snapshotRecords, compareSnapshots, planClean, applyClean, formatSnapshots, formatSnapshot, formatRecords, formatCompare, formatClean } from '../../pa-snapshots.js';
+import { MAX_CLEAN_RUN, listSnapshots, showSnapshot, snapshotRecords, compareSnapshots, planClean, applyClean, formatSnapshots, formatSnapshot, formatRecords, formatCompare, formatClean } from '../../pa-snapshots.js';
 import { paRespond } from './operations.js';
 
 // Snapshots: the records collected with each score of an indicator that collects records. Reads, and a guarded clean.
@@ -59,7 +59,7 @@ function snapshotsCommand(wrap) {
           app.requireInstance();
           const plan = await planClean(app.sdk, { before: argv.before, indicator: argv.indicator, limit: argv.limit });
           if (argv.yes !== true || !plan.total) {
-            const data = { ...plan, dry_run: true, ...(plan.total ? { rerun: buildRerunCommand(argv, { rerun: ['pa', 'snapshots', 'clean', '--before', plan.before, ...plan.indicator ? ['--indicator', plan.indicator.sys_id] : [], '--limit', String(Math.max(plan.limit, plan.total)), '--yes'] }) } : {}) };
+            const data = { ...plan, dry_run: true, ...(plan.total && plan.total <= MAX_CLEAN_RUN ? { rerun: buildRerunCommand(argv, { rerun: ['pa', 'snapshots', 'clean', '--before', plan.before, ...plan.indicator ? ['--indicator', plan.indicator.sys_id] : [], '--limit', String(Math.max(plan.limit, plan.total)), '--yes'] }) } : {}) };
             return paRespond(app, data, formatClean, `Dry run: ${plan.total} snapshot(s) before ${plan.before}; nothing written`, data.rerun ? [{ action: 'clean', cmd: data.rerun, description: 'Delete them' }] : undefined);
           }
           const data = await applyClean(app.sdk, plan);
