@@ -64,7 +64,7 @@ test('records delete on an ignored update set with customer updates explains the
   assert.deepEqual(f.calls.filter(call => call[0] === 'aggregateCount'), [['aggregateCount', 'sys_update_xml', `update_set=${SET}`]]);
 });
 
-test('records delete names Default and current-set reasons instead of suggesting member deletion', async () => {
+test('records delete names Default and current-set reasons instead of suggesting member deletion, and keeps the generic 403 hint for other tables and other refusal reasons', async () => {
   const defaultSet = fixture({ record: { sys_id: SET, name: 'Default', state: 'In progress', is_default: 'true' } });
   await assert.rejects(defaultSet.run(), (error) => {
     assert.match(error.hint, /Default update set/);
@@ -80,14 +80,13 @@ test('records delete names Default and current-set reasons instead of suggesting
     assert.doesNotMatch(error.hint, /records delete-many/);
     return true;
   });
-});
+  {
+    const original = errAPI(403, ACL_BODY, { mutation: true, authMethod: 'oauth' });
+    const otherTable = fixture({ deleteError: original });
+    await assert.rejects(otherTable.run({ table: 'incident' }), error => error === original && /An ACL\/role/.test(error.hint));
 
-test('records delete keeps the generic 403 hint for other tables and other refusal reasons', async () => {
-  const original = errAPI(403, ACL_BODY, { mutation: true, authMethod: 'oauth' });
-  const otherTable = fixture({ deleteError: original });
-  await assert.rejects(otherTable.run({ table: 'incident' }), error => error === original && /An ACL\/role/.test(error.hint));
-
-  const otherReason = errAPI(403, JSON.stringify({ error: { message: 'Operation Failed', detail: 'ACL Restricted' } }), { mutation: true, authMethod: 'oauth' });
-  const updateSet = fixture({ deleteError: otherReason });
-  await assert.rejects(updateSet.run(), error => error === otherReason && /An ACL\/role/.test(error.hint));
+    const otherReason = errAPI(403, JSON.stringify({ error: { message: 'Operation Failed', detail: 'ACL Restricted' } }), { mutation: true, authMethod: 'oauth' });
+    const updateSet = fixture({ deleteError: otherReason });
+    await assert.rejects(updateSet.run(), error => error === otherReason && /An ACL\/role/.test(error.hint));
+  }
 });

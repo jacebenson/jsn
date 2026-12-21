@@ -46,7 +46,7 @@ function appFor(table, fields, { dictionary = true } = {}) {
 
 const SLA_FIELDS = { name: 'string', start_condition: 'conditions', stop_condition: 'conditions' };
 
-test('records update and create and the generic factory refuse a condition\'s display text and write nothing', async () => {
+test('records update and create refuse a condition display text and write nothing, while an encoded query, a non-condition field and an unreadable dictionary are written as before', async () => {
   const commands = captureCommands(recordsCmd(fn => fn));
   for (const [command, argv] of [['update', { table: 'contract_sla', 'sys-id': SLA }], ['create', { table: 'contract_sla' }]]) {
     const run = appFor('contract_sla', SLA_FIELDS);
@@ -70,24 +70,23 @@ test('records update and create and the generic factory refuse a condition\'s di
   const generic = appFor('sys_ui_policy', { short_description: 'string', conditions: 'conditions' });
   await assert.rejects(findHandler(captureCommands(buildProfileCommand('uipolicies', fn => fn)), 'update')({ identifier: SLA, field: ['conditions=Category = Network .or. Priority = 1 - Critical'] }, generic.app), /conditions/);
   assert.equal(generic.writes.length, 0);
-});
+  {
+    const commands = captureCommands(recordsCmd(fn => fn));
+    const encoded = appFor('contract_sla', SLA_FIELDS);
+    await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`start_condition=${ENCODED}`] }, encoded.app);
+    assert.deepEqual(encoded.writes, [{ start_condition: ENCODED }]);
+    for (const query of ['short_descriptionSTARTSWITHATF SLA Incident^EQ', 'GOTOnameLIKEcore switch', 'Incident']) {
+      const spaced = appFor('contract_sla', SLA_FIELDS);
+      await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`stop_condition=${query}`] }, spaced.app);
+      assert.deepEqual(spaced.writes, [{ stop_condition: query }], `${query} is not display text`);
+    }
 
-test('an encoded query, a non-condition field and an unreadable dictionary are written as before', async () => {
-  const commands = captureCommands(recordsCmd(fn => fn));
-  const encoded = appFor('contract_sla', SLA_FIELDS);
-  await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`start_condition=${ENCODED}`] }, encoded.app);
-  assert.deepEqual(encoded.writes, [{ start_condition: ENCODED }]);
-  for (const query of ['short_descriptionSTARTSWITHATF SLA Incident^EQ', 'GOTOnameLIKEcore switch', 'Incident']) {
-    const spaced = appFor('contract_sla', SLA_FIELDS);
-    await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`stop_condition=${query}`] }, spaced.app);
-    assert.deepEqual(spaced.writes, [{ stop_condition: query }], `${query} is not display text`);
+    const prose = appFor('contract_sla', SLA_FIELDS);
+    await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`name=${SHOWN}`] }, prose.app);
+    assert.deepEqual(prose.writes, [{ name: SHOWN }]);
+
+    const denied = appFor('contract_sla', SLA_FIELDS, { dictionary: false });
+    await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`start_condition=${SHOWN}`] }, denied.app);
+    assert.deepEqual(denied.writes, [{ start_condition: SHOWN }], 'no dictionary, no opinion');
   }
-
-  const prose = appFor('contract_sla', SLA_FIELDS);
-  await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`name=${SHOWN}`] }, prose.app);
-  assert.deepEqual(prose.writes, [{ name: SHOWN }]);
-
-  const denied = appFor('contract_sla', SLA_FIELDS, { dictionary: false });
-  await findHandler(commands, 'update')({ table: 'contract_sla', 'sys-id': SLA, field: [`start_condition=${SHOWN}`] }, denied.app);
-  assert.deepEqual(denied.writes, [{ start_condition: SHOWN }], 'no dictionary, no opinion');
 });
