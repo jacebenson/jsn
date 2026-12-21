@@ -16,8 +16,9 @@ const skill = (sys_id, name, extra) => ({ sys_id, name, internal_name: `${name.t
   parent: '', is_template: 'false', edited_in_nask: 'false', nap_skill_applicability: '', sys_scope: 'global', sys_updated_on: '2026-12-01 00:00:00', ...extra });
 const status = (n, skill_config, active, in_product_active, in_product_roles = '') => ({ sys_id: id(60 + n), skill_config, active, in_product_active, in_mobile_active: 'false', in_product_roles, in_mobile_roles: '', sys_scope: 'global' });
 
-async function instance(t, { deny = {}, route, tables = {} } = {}) {
+async function instance(t, { deny = {}, route, tables = {}, context } = {}) {
   return createYamlWorkflowMock(t, {
+    ...(context ? { context } : {}),
     tables: {
       sn_nowassist_skill_family: [{ sys_id: F1, name: 'Technology', type: 'workflow', category: '', parent: '' }, { sys_id: F2, name: 'ITSM', type: 'product', category: '', parent: F1 },
         { sys_id: F3, name: 'Resolution', type: 'feature', category: 'oob', parent: F2 }, { sys_id: F4, name: 'Mine', type: 'product', category: 'custom', parent: '' }],
@@ -172,7 +173,7 @@ test('nowassist show gives a skill\'s providers with their prompt versions, inpu
 test('nowassist activate, deactivate, in-product and set preview, then write through AI Admin Hub and read back, inside the verified scope', async t => {
   const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
   const API = '/api/sn_nowassist_admin/now_assist_admin_console_api/util';
-  const hub = { refuse: false, keep: true, noop: false };
+  const hub = { refuse: false, keep: true, noop: false, clobber: false };
   const mock = await instance(t, { route(req) {
     if (hub.noop && req.method === 'PATCH') return json({ result: {} });
     if (req.pathname !== API) return undefined;
@@ -183,6 +184,7 @@ test('nowassist activate, deactivate, in-product and set preview, then write thr
     // What NAASkilConfigActivateToggler does to the status row.
     if (body.operation === 'DEACTIVATE_SKILL_CONFIG') Object.assign(row, { active: 'false', in_product_active: 'false', in_mobile_active: 'false' });
     if (body.operation === 'ACTIVATE_SKILL_CONFIG') Object.assign(row, { active: 'true' }, body.hasVarSet ? {} : { in_product_active: 'true' });
+    if (hub.clobber) mock.table('sys_variable_value').find(v => v.variable === id(102)).value = '';
     if (body.operation === 'UPDATE_SKILL_CONFIG_VAR_SET' && hub.keep) {
       for (const [name, value] of Object.entries(body.skillConfigVarSetData.props)) {
         const variable = mock.table('sn_nowassist_skill_config_var').find(v => v.element === name).sys_id;
@@ -269,9 +271,14 @@ test('nowassist activate, deactivate, in-product and set preview, then write thr
   assert.match(formatSet(set.data), /tone: "friendly" -> "calm" \(read back\)\n {2}length: null -> "300" \(read back\)\n {2}brief: "1" -> "true" \(read back\)$/);
   const kept = await mock.run(['nowassist', 'set', 'Resolution notes', 'brief=1', '--yes', ...INTENT]);
   assert.deepEqual([kept.data.unchanged, calls().length], [true, 8]);
+  hub.clobber = true;
+  const clobbered = await mock.run(['nowassist', 'set', 'Resolution notes', 'length=400', '--yes', ...INTENT]);
+  assert.deepEqual([clobbered.exit, clobbered.data.others_changed], [1, [{ name: 'tone', before: 'calm', after: '' }]]);
+  assert.match(formatSet(clobbered.data), /tone, not named, changed: "calm" -> ""\nA variable that was not named changed\.$/);
+  hub.clobber = false;
   hub.keep = false;
   const lost = await mock.run(['nowassist', 'set', 'Resolution notes', 'tone=warm', '--yes', ...INTENT]);
-  assert.deepEqual([lost.exit, lost.data.ok, lost.data.changes[0].after], [1, false, 'calm']);
+  assert.deepEqual([lost.exit, lost.data.ok, lost.data.changes[0].after], [1, false, '']);
   for (const [args, message] of [[['brief=maybe'], /brief is a boolean: give true or false/], [['mood=happy'], /has no variable mood\.[^]*Its variables: tone, length, brief/],
     [['tone=calm', '--var-set', 'nope'], /No var set of Resolution notes .* matches "nope"/], [['tone'], /"tone" is not name=value/]]) {
     const out = await mock.run(['nowassist', 'set', 'Resolution notes', ...args, '--yes', ...INTENT]);
@@ -283,5 +290,11 @@ test('nowassist activate, deactivate, in-product and set preview, then write thr
   mock.table('sn_nowassist_skill_config_var_set')[0].sys_scope = id(9);
   const foreign = await mock.run(['nowassist', 'set', 'Resolution notes', 'tone=calm', '--yes', ...INTENT]);
   assert.match(said(foreign), /Prompt parameters .* belongs to scope x_other, not the selected global/);
-  assert.equal(calls().length, 9);
+  assert.equal(calls().length, 10);
+  // A skill with no status row gets one in global, so a selection in another scope is refused before anything is sent.
+  const other = await instance(t, { context: { scope: id(9), scopeName: 'x_other', updateSetName: 'Other Set' } });
+  const first = await other.run(['nowassist', 'deactivate', 'Dangling', '--yes', '--expect-scope', id(9), '--expect-update-set', 'Other Set']);
+  assert.equal(first.exit, 2, first.stdout);
+  assert.match(said(first), /The status row of Dangling .* belongs to scope global, not the selected x_other/);
+  assert.equal(other.requestsTo('POST', API).length, 0);
 });

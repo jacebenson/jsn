@@ -1406,7 +1406,10 @@ DEACTIVATE_SKILL_CONFIG, UPDATE_SKILL_CONFIG_VAR_SET), the call its pages make.
 The script includes behind it are private to `sn_nowassist_admin`, and a
 background script is refused in that scope, so there is no other way to run
 them. Deactivating records a guided setup step in `sn_nowassist_gs_status`, as
-the platform's own Deactivate does. In Product Active is a Table API update of
+the platform's own Deactivate does; that row is data and no update set captures
+it. A skill with no status row gets one in global, so its write needs a global
+selection. `set` reads every stored value of the var set before and after, and
+a variable it did not name that changed fails the write. In Product Active is a Table API update of
 the status row. The status row is a global application file and a var set is
 one in its app's scope, so every write needs the verified scope and update set,
 and is refused when the selection is another scope. A boolean variable is

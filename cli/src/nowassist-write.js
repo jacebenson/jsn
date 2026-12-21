@@ -44,7 +44,7 @@ const snap = (row, status) => status
 // The status row and a var set are application files, so the platform captures each write in the selected update set.
 // The write guard has verified the selection; this checks it is the scope of the record written.
 async function assertScope(sdk, context, scopeId, what) {
-  if (context?.verified && (!scopeId || context.application_id === scopeId)) return;
+  if (context?.verified && context.application_id === scopeId) return;
   const [scopeRow] = scopeId ? await read(sdk, 'sys_scope', `sys_id=${scopeId}`, 'sys_id,scope', 1) : [];
   const name = scopeId === 'global' ? 'global' : raw(scopeRow?.scope) || scopeId;
   throw errUsageHint(`${what} belongs to scope ${name}${context?.scope ? `, not the selected ${context.scope}` : ''}. ${NOTHING}`,
@@ -66,7 +66,8 @@ export async function toggleSkill(sdk, context, verb, { skill, yes = false } = {
   const hasVarSet = sets.some(s => raw(s.skill_config) === id);
   const base = { action: verb, skill: { sys_id: id, name: raw(row.name), state }, has_var_sets: hasVarSet, before };
   if (before.on === activate) return { ...base, dry_run: !yes, writes_performed: false, unchanged: true };
-  await assertScope(sdk, context, status ? raw(status.sys_scope) : '', `The status row of ${skillName(row)}`);
+  // With no status row the platform makes one in global.
+  await assertScope(sdk, context, status ? raw(status.sys_scope) : 'global', `The status row of ${skillName(row)}`);
   if (!yes) return { ...base, dry_run: true, writes_performed: false };
   const refused = await adminCall(sdk, activate ? { operation: 'ACTIVATE_SKILL_CONFIG', skillConfigId: id, hasVarSet } : { operation: 'DEACTIVATE_SKILL_CONFIG', skillConfigId: id });
   const [again] = await read(sdk, 'sn_nowassist_skill_config', `sys_id=${id}`, 'sys_id,active', 1);
@@ -136,7 +137,9 @@ async function storedValues(sdk, setId, vars) {
   const rows = await read(sdk, 'sys_variable_value', `document=${VAR_SET}^document_key=${setId}`, 'sys_id,document,document_key,variable,value', 501);
   if (rows.some(r => raw(r.document_key) !== setId)) throw new AppError(CodeAPI, `sys_variable_value returned a value of another record. ${NOTHING}`);
   const byVar = new Map(rows.map(r => [raw(r.variable), raw(r.value)]));
-  return name => byVar.has(raw(vars.get(name).sys_id)) ? byVar.get(raw(vars.get(name).sys_id)) : null;
+  const value = name => byVar.has(raw(vars.get(name).sys_id)) ? byVar.get(raw(vars.get(name).sys_id)) : null;
+  value.all = byVar;
+  return value;
 }
 
 const same = (change, stored) => stored !== null && (change.type === 'boolean' ? isOn(stored) === (change.value === 'true') : stored === change.value);
@@ -179,7 +182,11 @@ export async function setVariables(sdk, context, { skill, varSet, assignments, y
     skillConfigVarSetData: { props: Object.fromEntries(values), step_completed: isOn(set.step_completed) } });
   const now = await storedValues(sdk, setId, vars);
   for (const change of changes) change.after = now(change.name);
-  return { ...base, dry_run: false, writes_performed: true, ok: !refused && changes.every(c => same(c, c.after)), ...(refused ? { error: refused } : {}) };
+  // The variables not named must come back as they were.
+  const named = new Set(changes.map(c => raw(vars.get(c.name).sys_id)));
+  const others = [...vars].filter(([, v]) => !named.has(raw(v.sys_id)) && was.all.get(raw(v.sys_id)) !== now.all.get(raw(v.sys_id)))
+    .map(([name, v]) => ({ name, before: was.all.get(raw(v.sys_id)) ?? null, after: now.all.get(raw(v.sys_id)) ?? null }));
+  return { ...base, dry_run: false, writes_performed: true, ok: !refused && !others.length && changes.every(c => same(c, c.after)), ...(others.length ? { others_changed: others } : {}), ...(refused ? { error: refused } : {}) };
 }
 
 export function formatSet(data) {
@@ -187,6 +194,9 @@ export function formatSet(data) {
   for (const c of data.changes) lines.push(`  ${c.name}: ${JSON.stringify(c.before)} -> ${JSON.stringify(c.value)}${c.after === undefined ? '' : same(c, c.after) ? ' (read back)' : ` (read back as ${JSON.stringify(c.after)})`}`);
   if (data.unchanged) lines.push(`Every value is already set. ${NOTHING}`);
   else if (data.dry_run) lines.push(NOTHING, ...(data.rerun ? [`Rerun with --yes to set them: ${data.rerun}`] : []));
-  else if (!data.ok) lines.push(data.error ? `AI Admin Hub refused: ${data.error}` : 'A value did not read back as sent.');
+  else if (!data.ok) {
+    for (const o of data.others_changed || []) lines.push(`  ${o.name}, not named, changed: ${JSON.stringify(o.before)} -> ${JSON.stringify(o.after)}`);
+    lines.push(data.error ? `AI Admin Hub refused: ${data.error}` : data.others_changed ? 'A variable that was not named changed.' : 'A value did not read back as sent.');
+  }
   return lines.join('\n');
 }
