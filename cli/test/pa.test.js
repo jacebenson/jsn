@@ -15,11 +15,11 @@ const sourceRun = (sys_id, start, end, more = {}) => ({ sys_id, indicator_source
 
 // Only exact field=value terms filter; window and ordering terms are recorded and checked by the tests.
 const exact = (rows, query) => rows.filter(row => query.split('^').every(term => {
-  const m = term.match(/^([a-z_.]+)(=|IN)([^=]*)$/);
+  const m = term.match(/^([a-z_.]+)(=|IN|STARTSWITH)([^=]*)$/);
   if (!m || m[3].startsWith('javascript:') || m[1] === 'role.name') return true;
   const value = row[m[1]];
   const have = String(value && typeof value === 'object' ? value.value : value);
-  return m[2] === 'IN' ? m[3].split(',').includes(have) : have === m[3];
+  return m[2] === 'IN' ? m[3].split(',').includes(have) : m[2] === 'STARTSWITH' ? have.startsWith(m[3]) : have === m[3];
 }));
 
 async function world(t) {
@@ -40,6 +40,13 @@ async function world(t) {
       collection_state: 'collected_error', node_name: 'node1', errors: '[ERROR_INVALID_CONFIG]', warnings: '[]', sys_created_on: '2026-12-21 08:00:16' }],
     pa_diagnostic_execution: [{ sys_id: id('f').replace(/f$/, '0'), execution_date: '2026-12-20 23:00:00', state: 'completed', diagnostics_executed: '41', error_messages: '6', warning_messages: '139', information_messages: '168', total_messages: '313' }],
     pa_cubes: [{ sys_id: SOURCE, name: 'Incidents.Open' }],
+    pa_indicator_aggregated_metrics: [
+      { sys_id: id('1').replace(/1$/, 'f'), indicator: { value: IND_X, display_value: 'Open incidents' }, views: '12', unique_users: '3', viewed: '2026-12-20', average_load_time_in_seconds: '', is_above_row_count_limit: 'false', is_data_collection_enabled: '1', sys_updated_on: '2026-12-21 06:00:00' },
+      { sys_id: id('2').replace(/2$/, 'f'), indicator: { value: IND_Y, display_value: 'Closed incidents' }, views: '0', unique_users: '0', viewed: '', average_load_time_in_seconds: '', is_above_row_count_limit: 'true', is_data_collection_enabled: '1', sys_updated_on: '2026-12-20 06:00:00' },
+      { sys_id: id('3').replace(/3$/, 'f'), indicator: { value: IND_GONE, display_value: 'Retired' }, views: '0', unique_users: '0', viewed: '', average_load_time_in_seconds: '', is_above_row_count_limit: 'false', is_data_collection_enabled: '2', sys_updated_on: '2026-12-20 06:00:00' }],
+    pa_cached_scores: [{ sys_id: id('4').replace(/4$/, 'f'), uuid: `${IND_X}:${SOURCE}:${CONFIG}`, from: '20261201', to: '20261220', limit: '-1', scores_modified_at: '2026-12-19 01:00:00', sys_updated_on: '2026-12-19 02:00:00' },
+      { sys_id: id('5').replace(/5$/, 'f'), uuid: IND_Y, from: '20261210', to: '20261211', limit: '2', scores_modified_at: '2026-12-21 01:00:00', sys_updated_on: '2026-12-21 02:00:00' }],
+    pa_indicators: [{ sys_id: IND_X, name: 'Open incidents', scores_modified_at: '2026-12-21 01:00:00' }, { sys_id: IND_Y, name: 'Closed incidents', scores_modified_at: '2026-12-20 01:00:00' }, { sys_id: OTHER, name: 'Not cached' }],
   }, fail: {} };
   const mock = await createYamlWorkflowMock(t, { route: req => {
     if (req.pathname === '/xmlhttp.do' && s.ajax) return s.ajax(req);
@@ -107,7 +114,7 @@ test('pa health flags failing, long-running and idle scheduled jobs, stale, unsc
   assert.equal(mock.requests.length, before);
 });
 
-test('pa runs list, show and sources join by raw sys_ids, refuse bad ids before reading, and never report a denied or foreign read as success', async t => {
+test('pa runs, usage and cache join by raw sys_ids, refuse bad input before reading, and never report a denied, hidden or foreign read as success', async t => {
   const { s, mock, run } = await world(t);
   const listed = await run('runs', 'list', '--job', 'Daily A', '--state', 'error');
   assert.equal(listed.exit, 0, listed.stdout + listed.stderr);
@@ -141,6 +148,29 @@ test('pa runs list, show and sources join by raw sys_ids, refuse bad ids before 
   assert.deepEqual([denied.exit !== 0, /ACL denied|403/.test(denied.stdout + denied.stderr)], [true, true]);
   delete s.fail.pa_job_run_stats;
   assert.match((await run('runs', 'show', id('9'))).stdout, /not found/);
+
+  // Usage: collected and never viewed, ranked; a load time the field ACL hides is never ranked as zero.
+  const usage = await run('usage', '--unused');
+  assert.equal(usage.exit, 0, usage.stdout + usage.stderr);
+  assert.deepEqual([usage.data.indicators, usage.data.collecting, usage.data.collected_unviewed, usage.data.items.map(i => i.indicator.sys_id), usage.data.refreshed], [3, 2, 1, [IND_Y], '2026-12-21 06:00:00']);
+  assert.deepEqual((await run('usage', '--limit', '1')).data.items.map(i => [i.indicator.sys_id, i.views]), [[IND_X, 12]]);
+  assert.match((await run('usage', '--sort', 'load')).stdout, /Average load time is not readable/);
+  s.tables.pa_indicator_aggregated_metrics[0].average_load_time_in_seconds = '4.5';
+  assert.deepEqual((await run('usage', '--sort', 'load', '--limit', '1')).data.items.map(i => i.load_seconds), [4.5]);
+  // Cache: uuid parts, dates, and an entry older than its indicator's latest scores.
+  const cache = await run('cache');
+  assert.equal(cache.exit, 0, cache.stdout + cache.stderr);
+  assert.deepEqual(cache.data.entries.map(e => [e.indicator, e.breakdown, e.element, e.from, e.older_than_scores]).sort(), [[IND_X, SOURCE, CONFIG, '2026-12-01', true], [IND_Y, null, null, '2026-12-10', false]]);
+  const one = await run('cache', '--indicator', 'Closed incidents');
+  assert.deepEqual([one.data?.indicator?.sys_id, one.data?.entries.length], [IND_Y, 1], one.stdout + one.stderr);
+  s.unfiltered = 'pa_cached_scores';
+  assert.match((await run('cache', '--indicator', IND_Y)).stdout, /another indicator/);
+  s.unfiltered = 'pa_indicators';
+  assert.match((await run('cache')).stdout, /not asked for/);
+  delete s.unfiltered;
+  const quiet = mock.requests.length;
+  for (const args of [['usage', '--sort', 'speed'], ['usage', '--limit', '0'], ['cache', '--indicator', 'a^b']]) assert.notEqual((await run(...args)).exit, 0, args.join(' '));
+  assert.equal(mock.requests.length, quiet);
   assert.equal(mock.writes().length, 0);
 });
 

@@ -1306,6 +1306,28 @@ lets an admin change. It previews first and reads each message back. A finding s
 run no longer finds the problem. The plugin ships its diagnostics read-only, so jsn does not
 create or edit them.
 
+## Performance Analytics usage and score cache
+
+```sh
+jsn pa usage --unused
+jsn pa usage --sort users --limit 50
+jsn pa cache
+jsn pa cache --indicator "Number of open incidents"
+```
+
+`usage` reads Usage Insights' per-indicator roll-up, `pa_indicator_aggregated_metrics`, which the
+daily PA Indicator Aggregated Metrics Table Refresh job rewrites: views, unique users, when last
+viewed, average load time, whether collection is on and whether the indicator is above the row
+count limit. `--unused` lists indicators that are collected but have never been viewed, the ones
+worth turning off. `--sort` ranks by `views`, `users` or `load`. Average load time has its own
+read ACL; when this user cannot read it jsn says so and refuses to rank by it rather than rank
+every indicator as zero.
+
+`cache` reads `pa_cached_scores`, one row per indicator (or indicator, breakdown and element),
+date range and score limit, and counts `pa_dm_single_score_cache`. An entry whose scores changed
+before its indicator's latest score change holds older scores than the indicator has now. The
+platform has no action that clears the cache, so jsn only reads it. Both are reads.
+
 ## Outbound REST calls
 
 ```sh
