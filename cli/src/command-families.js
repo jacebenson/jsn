@@ -132,7 +132,8 @@ const deferredFamilies = {
   }),
   sppages: profileFamily("sppages", "./commands/_simple.js", "spPagesCmd", { mutationSubcommands: ["create", "update", "add-widget", "move-widget", "remove-widget", "set-options"],
     mutationReadOnlyFlags: { create: ["dry-run"] }, operations: { "add-widget": "create", "move-widget": "update", "remove-widget": "delete", "set-options": "update" } }),
-  spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create", "update"], mcpUnavailableSubcommands: ["create", "update"] }),
+  spwidgets: profileFamily("spwidgets", "./commands/_simple.js", "spWidgetsCmd", { mutationSubcommands: ["create", "update", "schema-set", "run", "clone"],
+    executionSubcommands: ["run", "clone"], operations: { "schema-set": "update", clone: "create" }, mcpUnavailableSubcommands: ["create", "update", "pull", "run", "clone"] }),
   uipages: profileFamily("uipages", "./commands/_simple.js", "uiPagesCmd"),
   appmenu: profileFamily("appmenu", "./commands/_simple.js", "appMenuCmd"),
   acls: profileFamily("acls", "./commands/acls.js", "aclsCmd", { mutationSubcommands: ["add-role", "remove-role"], operations: { "add-role": "create", "remove-role": "delete" } }),
@@ -656,6 +657,14 @@ const deferredFamilies = {
     capabilities: { queryTable: "ais_search_profile", mutationSubcommands: [] },
     module: "./commands/aisearch.js", exportName: "aisearchCmd",
   },
+  "ailogs": {
+    definition: {
+      command: "ailogs [subcommand]",
+      describe: "AI logs: Virtual Agent conversations, generative AI calls, usage and assist consumption (read-only)",
+    },
+    capabilities: { queryTable: "sys_generative_ai_log", mutationSubcommands: [] },
+    module: "./commands/ailogs.js", exportName: "ailogsCmd",
+  },
   "assistants": {
     definition: {
       command: "assistants [subcommand]",
@@ -1098,23 +1107,38 @@ const deferredFamilies = {
     },
     module: "./commands/dashboards.js", exportName: "dashboardsCmd",
   },
+  "visualizations": {
+    definition: {
+      command: "visualizations [subcommand]",
+      aliases: ["visualization", "viz"],
+      describe: "Platform Analytics library visualisations: what each reads, who has it, where it is used; create, update, share, delete",
+    },
+    capabilities: {
+      queryTable: "par_visualization",
+      mutationSubcommands: ["create", "update", "share", "unshare", "delete"],
+      operations: { share: "update", unshare: "delete" },
+    },
+    module: "./commands/visualizations.js", exportName: "visualizationsCmd",
+  },
   "pa": {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health and job runs",
-      summary: "Performance Analytics indicators, jobs, scores, configuration and health",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health, job runs and diagnostics",
+      summary: "Performance Analytics indicators, jobs, scores, configuration, health and diagnostics",
     },
     // A configuration noun is one table; a write on an application-file table (extends sys_metadata) needs the scope and update set guard.
     capabilities: {
-      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
+      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats", diagnostics: "pa_diagnostic" })[argv._?.[1]] || "pa_indicators",
       table: argv => PA_TABLES[argv._?.[1]],
       mutationContext: "table",
       mutationSubcommands: ["groups create", "groups update", "groupmembers add", "groupmembers update", "units create", "units update", "scripts create", "scripts update",
         "bucketgroups create", "bucketgroups update", "buckets create", "buckets update", "chartschemes create", "chartschemes update", "targetschemes create", "targetschemes update",
-        "retention create", "retention update",
+        "retention create", "retention update", "diagnostics run", "diagnostics mark",
         "indicatorbreakdowns add", "indicatorbreakdowns update", "matrixexclusions add", "timeseriesexclusions add", "jobexclusions add",
         "manualelements create", "manualelements update", "elementfilters create", "elementfilters update"],
+      mutationContextExemptSubcommands: ["diagnostics run", "diagnostics mark"],
+      executionSubcommands: ["diagnostics run"],
     },
     module: "./commands/pa.js", exportName: "paCmd",
   },

@@ -1306,6 +1306,31 @@ that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
 
+## AI logs
+
+```sh
+jsn ailogs conversations --since 7d --state faulted
+jsn ailogs conversation <sys_id>
+jsn ailogs calls --skill "Incident summarisation" --errors
+jsn ailogs call <sys_id> --content
+jsn ailogs usage --by model --since 30d
+jsn ailogs assists
+```
+
+`conversations` lists Virtual Agent conversations by user, topic, channel, state
+and time, and `conversation-stats` counts them by state with live agent
+handoffs and the topics run, fallback topics included. `conversation` shows one
+as a transcript: each message with the topic it ran under, the NLU predictions
+with their confidence, the handoff, and any generative AI calls it made.
+`calls` lists generative AI calls (`sys_generative_ai_log`) with skill, model,
+tokens, time and error code; `call` shows one with its detail, metadata and
+usage rows, and the prompt and response only with `--content`. `usage` sums
+calls, errors, tokens and assists by skill, model or day, and warns when a
+model's logging is off or sampled. `assists` reads the entitlement tables.
+Message text, utterances, prompts and responses never appear in a list or a
+summary. When a table is missing or refused, the error names the role it
+needs: the generative AI log takes admin, and the entitlement tables take
+`sn_sub_man.admin`. All are read-only.
 ## Virtual Agent assistants
 
 ```sh
@@ -1602,10 +1627,32 @@ Each one also takes `--expect-scope <scope> --expect-update-set <set>`, left out
 the change field by field and writes nothing until `--yes`; with `--yes` it writes
 only the fields that differ and reads them back. These are application files, so each needs a
 writable profile and the capture context, the preview included, and the record changed must be in
-the scope named. A base system widget is refused: clone it with the platform's Clone Widget action first. Widget options are checked
+the scope named. A base system widget is refused: clone it first with `jsn spwidgets clone`. Widget options are checked
 against the widget's option schema and field list, and a column against the page, before anything
 is written. Instance and column ids come from `jsn sppages tree <page>`, menu item ids from
 `jsn portals menu <menu>`.
+
+## Develop a Service Portal widget
+
+```sh
+jsn spwidgets clone widget-simple-list --id acme-list --name "Acme list" --yes
+jsn spwidgets pull acme-list --dir widgets/acme-list      # one file a part; --force to overwrite
+jsn spwidgets update acme-list --dir widgets/acme-list    # preview, then --yes
+jsn spwidgets schema-set acme-list --option '{"name":"max","type":"integer","label":"Maximum"}' --remove old
+jsn spwidgets run acme-list --option max=3 --input '{"action":"refresh"}'
+jsn spwidgets options-audit --widget acme-list
+```
+
+The writes take `--expect-scope` and `--expect-update-set` as above. `clone` follows the platform's
+Clone Widget action: the clone lands in the capture scope with the same dependencies and Angular
+providers, and a clone of a base widget is recorded against it so upgrades can be compared; Angular
+ng-templates are not copied, as the platform does not copy them. `run` executes the server script on
+the instance as a background script, with `data`, `options` (schema defaults filled in), `input` and
+`$sp` set, and prints `data`; a script that writes records writes them, so it needs a profile that
+may run scripts, as `jsn eval` does. `options-audit` reads up to 2000 instances and reports option
+names the widget does not declare, integer, boolean, choice and reference values that do not fit,
+required options not set, and options that are not valid JSON.
+
 
 
 ## Announcements
@@ -1888,6 +1935,39 @@ part way names what it left behind.
   table.field (default the field itself), several values at a time unless
   `--single`. `jsn dashboards filters` then shows the widgets it narrows.
 
+## Platform Analytics visualisations
+
+```sh
+jsn visualizations list --query "nameLIKEincident"
+jsn visualizations show "Incidents by channel" --user abel.tuter
+jsn visualizations create --name "Open P1 incidents" --type score --table incident \
+  --filter "active=true^priority=1" --expect-scope global --expect-update-set "Dashboards" --yes
+jsn visualizations update "Open P1 incidents" --filter "active=true^priority<=2" ...
+jsn visualizations share "Open P1 incidents" --group "Service Desk" --write ...
+jsn visualizations unshare "Open P1 incidents" --group "Service Desk" ...
+jsn dashboards add-widget "Service desk" --visualization "Open P1 incidents" --tab Overview ...
+jsn visualizations delete "Open P1 incidents" ...
+```
+
+`show` (aliases `usage`, `access`) gives what a library visualisation
+(`par_visualization`) reads, its `par_visualization_permission` rows (one user,
+group or role each; a row grants read, `write` and `can_share` add the rest; the
+owner row grants all three), and where it is used: the dashboard widgets that
+place it and the scheduled exports (`par_export_visualization` in a
+`sysauto_par` schedule) that send it. `--user` gives that user's rights and the
+row or role (`admin`, `viz_admin`) that grants each; a visualisation with no
+row the user matches is not shown to them.
+
+`create` writes a score, bar, donut or list over a table, as `dashboards
+add-widget` would, and an owner row for the profile's user. `update` changes the
+name, description, active flag, or the filter of a visualisation with one table
+source. `share` and `unshare` write or delete one row for a `--user`, `--group`
+or `--role`; owner rows are never changed. `delete` refuses a visualisation that
+any dashboard widget or scheduled export uses. Each previews unless `--yes`,
+checks the visualisation's scope against the capture context, and reads the
+result back. `dashboards add-widget --visualization` places a library
+visualisation on a tab with its component and properties, linked to it.
+
 ## Performance Analytics configuration
 
 ```sh
@@ -1979,6 +2059,38 @@ collector recorded (such as `ERROR_INVALID_CONFIG`), its node and how many indic
 its time, records processed, scores written, heap and whether it read a database view.
 `runs sources` ranks source runs by time; the table has no duration column, so jsn ranks the latest
 1,000 in the window. All three are reads and work on read-only profiles.
+
+## Performance Analytics diagnostics
+
+```sh
+jsn pa diagnostics list --severity error
+jsn pa diagnostics show "Indicator source with missing facts table"
+jsn pa diagnostics findings --record <sys_id>
+jsn pa diagnostics history
+jsn pa diagnostics history <run>
+jsn pa diagnostics run --table pa_cubes --record <sys_id>
+jsn pa diagnostics run --diagnostic "Collection job ended with an error" --yes
+jsn pa diagnostics mark <message> --state work_in_progress --yes
+```
+
+These read and run the PA Diagnostics plugin's checks. `list` gives each diagnostic's severity,
+the table it checks and its open findings. `show` adds what it checks and how to fix what it finds.
+`findings` lists the records flagged by the latest run; `--record` answers why one indicator, job,
+source or widget is flagged. `history` lists runs, and with a run's sys_id lists the messages it
+wrote.
+
+`run` previews the active diagnostics it would evaluate, then with `--yes` starts the plugin's own
+processor, the one the Execute Diagnostics actions and a PA record's Run Diagnostics link call. It
+waits for the run and reports it. A run writes one message per problem record, adds new findings
+and deletes findings no longer found, for the diagnostics and the record it checks. With
+`--table` and `--record` only that record's findings change. It needs the
+`sn_pa_diagnostics.pa_diagnostic` role (admin has it).
+
+`mark` sets a message's state to `new`, `work_in_progress` or `fixed`, the one field its form
+lets an admin change. It previews first and reads each message back. A finding stays open until a
+run no longer finds the problem. The plugin ships its diagnostics read-only, so jsn does not
+create or edit them.
+
 
 ## Legacy Performance Analytics widgets
 

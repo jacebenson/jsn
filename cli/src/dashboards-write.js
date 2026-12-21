@@ -61,7 +61,7 @@ export async function createDashboard(sdk, plan) {
 
 // add-widget kinds: the platform macroponent each one is (the same sys_id on every instance),
 // its default size on the 48-column grid, and whether it groups.
-const KINDS = {
+export const KINDS = {
   score: { component: 'd24d53f60350de7a652caf3188a46ed2', label: 'Single score', w: 12, h: 14 },
   bar: { component: '23051643b7e03010097cb81cde11a910', label: 'Vertical bar', w: 24, h: 16, groups: true },
   donut: { component: 'a2b0596cec6b9d49dd1ff9bf76b5084b', label: 'Donut', w: 24, h: 16, groups: true },
@@ -90,16 +90,18 @@ export function widgetProps(kind, { table, filter, title, metric, field, groupBy
   return props;
 }
 
-export async function planWidget(app, argv) {
+// The data a score, bar, donut or list reads: the type's flags, the table, its fields and the
+// filter, all checked as the caller sees them. With filterOnly, just the table and filter.
+export async function checkSource(app, argv) {
   const sdk = app.sdk;
-  const kind = KINDS[argv.type];
-  if (!kind) throw errUsage(`--type must be one of ${WIDGET_KINDS.join(', ')}. ${NOTHING}`);
   const table = typeof argv.table === 'string' ? argv.table.trim() : '';
   if (!/^[a-z0-9_]{1,80}$/.test(table)) throw errUsage(`--table must be a table name such as incident. ${NOTHING}`);
-  const title = name('--title', argv.title);
   const filter = argv.filter === undefined ? '' : String(argv.filter).trim();
   const metric = String(argv.metric ?? 'COUNT').toUpperCase();
-  if (argv.type === 'list') {
+  const kind = KINDS[argv.type];
+  if (argv.filterOnly) {
+    /* only the table and filter */
+  } else if (argv.type === 'list') {
     if (argv.metric !== undefined || argv.field !== undefined || argv.groupBy !== undefined) throw errUsage(`A list takes --columns, not --metric, --field or --group-by. ${NOTHING}`);
   } else {
     if (argv.columns !== undefined) throw errUsage(`--columns is for --type list. ${NOTHING}`);
@@ -107,10 +109,48 @@ export async function planWidget(app, argv) {
     if ((metric === 'COUNT') !== (argv.field === undefined)) throw errUsage(`--field names the number to ${metric === 'COUNT' ? 'aggregate; COUNT takes none' : `${metric}; it is required`}. ${NOTHING}`);
     if (Boolean(kind.groups) !== (argv.groupBy !== undefined)) throw errUsage(`${kind.groups ? `A ${argv.type} needs --group-by` : 'A score takes no --group-by'}. ${NOTHING}`);
   }
-  const columns = argv.type === 'list' ? String(argv.columns ?? '').split(',').map(item => item.trim()).filter(Boolean) : [];
-  if (argv.type === 'list' && !columns.length) throw errUsage(`A list needs --columns, such as number,short_description. ${NOTHING}`);
-  const w = size('--width', argv.width, kind.w, 48);
-  const h = size('--height', argv.height, kind.h, 100);
+  const columns = argv.type === 'list' && !argv.filterOnly ? String(argv.columns ?? '').split(',').map(item => item.trim()).filter(Boolean) : [];
+  if (argv.type === 'list' && !argv.filterOnly && !columns.length) throw errUsage(`A list needs --columns, such as number,short_description. ${NOTHING}`);
+  return { table, filter, metric, field: argv.field, groupBy: argv.groupBy, columns: columns.join(','), verify: async () => {
+    const metadata = await readTableMetadata(sdk, table);
+    if (metadata.state !== 'observed') throw errUsage(`Table ${table} could not be checked: ${metadata.reason || metadata.state}. ${NOTHING}`);
+    const fieldOf = (flag, element) => {
+      const found = /^[a-z0-9_]+$/.test(element) ? resolveField(metadata, table, element) : null;
+      if (!found) throw errUsage(`${flag} ${element} is not a field of ${table}. ${NOTHING}`);
+      return found;
+    };
+    if (argv.field !== undefined && !NUMERIC.has(fieldOf('--field', String(argv.field)).type)) throw errUsage(`--field ${argv.field} is not a number field, so it cannot be ${metric}. ${NOTHING}`);
+    if (argv.groupBy !== undefined) fieldOf('--group-by', String(argv.groupBy));
+    for (const column of columns) fieldOf('--columns', column);
+    // A widget keeps its filter, so it must verify fully, as a write's would: an unknown field is refused.
+    if (filter) await assertWriteQuery(app, { table, query: filter, action: 'Widget filter' });
+  } };
+}
+
+// The library visualisation an add-widget --visualization places: its component, and its props as the widget's own.
+async function libraryWidget(app, identifier) {
+  const value = String(identifier).trim();
+  if (!value || /[\^\r\n]/.test(value)) throw errUsage(`--visualization must be a sys_id or exact name. ${NOTHING}`);
+  const rows = await app.sdk.listStrict('par_visualization', new URLSearchParams({ sysparm_query: isSysId(value) ? `sys_id=${value}` : `name=${value}`, sysparm_fields: 'sys_id,name,macroponent,properties,active', sysparm_limit: '2' }));
+  if (rows.length !== 1 || (isSysId(value) && rows[0].sys_id !== value)) throw errUsage(`${rows.length ? `${rows.length} visualisations are named "${value}"` : `No visualisation "${value}"`}. ${NOTHING}`);
+  const [viz] = rows;
+  if (viz.active !== 'true') throw errUsage(`Visualisation "${viz.name}" is inactive. ${NOTHING}`);
+  let props;
+  try { props = JSON.parse(viz.properties || '{}'); } catch { /* refused below */ }
+  if (!props || typeof props !== 'object' || Array.isArray(props) || !isSysId(viz.macroponent)) throw errUsage(`Visualisation "${viz.name}" has no component or readable properties. ${NOTHING}`);
+  return { sys_id: viz.sys_id, name: viz.name, component: viz.macroponent, props };
+}
+
+export async function planWidget(app, argv) {
+  const sdk = app.sdk;
+  const library = argv.visualization !== undefined;
+  if (library && [argv.type, argv.table, argv.title, argv.filter, argv.metric, argv.field, argv.groupBy, argv.columns].some(value => value !== undefined)) throw errUsage(`--visualization places a library visualisation as it is, under its own name; it takes no --type, --table, --title, --filter, --metric, --field, --group-by or --columns. ${NOTHING}`);
+  const kind = library ? null : KINDS[argv.type];
+  if (!library && !kind) throw errUsage(`--type must be one of ${WIDGET_KINDS.join(', ')}, or give --visualization. ${NOTHING}`);
+  const source = library ? null : await checkSource(app, argv);
+  const title = library ? null : name('--title', argv.title);
+  const w = size('--width', argv.width, kind?.w ?? 24, 48);
+  const h = size('--height', argv.height, kind?.h ?? 16, 100);
   const widgetLimit = 500;
 
   // The dashboard, its tab and the canvas the widget goes on; every widget is read to place it.
@@ -134,33 +174,30 @@ export async function planWidget(app, argv) {
   try { layout = JSON.parse(canvas.layout || '[]'); } catch { /* refused below */ }
   if (!Array.isArray(layout)) throw errUsage(`The layout of tab "${tab.name}" is not a JSON list, so a widget cannot be added to it. ${NOTHING}`);
 
-  // The table and every field named, read as the caller sees them; the filter through query validation.
-  const metadata = await readTableMetadata(sdk, table);
-  if (metadata.state !== 'observed') throw errUsage(`Table ${table} could not be checked: ${metadata.reason || metadata.state}. ${NOTHING}`);
-  const fieldOf = (flag, element) => {
-    const found = /^[a-z0-9_]+$/.test(element) ? resolveField(metadata, table, element) : null;
-    if (!found) throw errUsage(`${flag} ${element} is not a field of ${table}. ${NOTHING}`);
-    return found;
-  };
-  if (argv.field !== undefined && !NUMERIC.has(fieldOf('--field', String(argv.field)).type)) throw errUsage(`--field ${argv.field} is not a number field, so it cannot be ${metric}. ${NOTHING}`);
-  if (argv.groupBy !== undefined) fieldOf('--group-by', String(argv.groupBy));
-  for (const column of columns) fieldOf('--columns', column);
-  // A widget keeps its filter, so it must verify fully, as a write's would: an unknown field is refused.
-  if (filter) await assertWriteQuery(app, { table, query: filter, action: 'Widget filter' });
-  const [component] = await sdk.listStrict('sys_ux_macroponent', new URLSearchParams({ sysparm_query: `sys_id=${kind.component}`, sysparm_fields: 'sys_id', sysparm_limit: '1' }));
-  if (component?.sys_id !== kind.component) throw errUsage(`This instance has no ${kind.label} component (${kind.component}). ${NOTHING}`);
+  let component, props, stored = null, widgetTitle = title;
+  if (library) {
+    const viz = await libraryWidget(app, argv.visualization);
+    ({ component, props } = viz);
+    stored = viz.sys_id;
+    widgetTitle = viz.name;
+  } else {
+    await source.verify();
+    component = kind.component;
+    props = widgetProps(argv.type, { ...source, title });
+  }
+  const [macroponent] = await sdk.listStrict('sys_ux_macroponent', new URLSearchParams({ sysparm_query: `sys_id=${component}`, sysparm_fields: 'sys_id', sysparm_limit: '1' }));
+  if (macroponent?.sys_id !== component) throw errUsage(`This instance has no ${kind?.label ?? 'such'} component (${component}). ${NOTHING}`);
 
   const own = board.widgets.filter(widget => widget.canvas_id === canvas.sys_id);
   const y = Math.max(0, ...own.map(widget => widget.y + widget.h), ...layout.map(item => (Number(item?.y) || 0) + (Number(item?.h) || 0)));
-  const props = widgetProps(argv.type, { table, filter, title, metric, field: argv.field, groupBy: argv.groupBy, columns: columns.join(',') });
   // A canvas with widgets and an empty layout (a Fluent dashboard) is laid out from its rows; keep it so.
   const rowsOnly = !String(canvas.layout ?? '').trim() && own.length > 0;
-  return { dashboard: board.dashboard, tab, canvas: canvas.sys_id, layout, rowsOnly, kind: argv.type, component: kind.component, title, props, x: 0, y, w, h };
+  return { dashboard: board.dashboard, tab, canvas: canvas.sys_id, layout, rowsOnly, kind: library ? 'visualization' : argv.type, component, stored, title: widgetTitle, props, x: 0, y, w, h };
 }
 
 export async function addWidget(sdk, plan) {
   const json = JSON.stringify(plan.props);
-  const row = await sdk.create('par_dashboard_widget', { canvas: plan.canvas, name: plan.title, component: plan.component, component_props: json, x: String(plan.x), y: String(plan.y), w: String(plan.w), h: String(plan.h) });
+  const row = await sdk.create('par_dashboard_widget', { canvas: plan.canvas, name: plan.title, component: plan.component, ...(plan.stored ? { stored_component: plan.stored } : {}), component_props: json, x: String(plan.x), y: String(plan.y), w: String(plan.w), h: String(plan.h) });
   if (!isSysId(row?.sys_id)) throw errAPI(200, `Adding widget "${plan.title}" returned no sys_id; check jsn dashboards show ${plan.dashboard.sys_id} before trying again.`);
   const where = `Widget "${plan.title}" (${row.sys_id}) was added to tab "${plan.tab.name}"`;
   const entry = { sys_id: row.sys_id, x: plan.x, y: plan.y, w: plan.w, h: plan.h, name: plan.title, component_id: plan.component, component_props: json };
@@ -181,6 +218,7 @@ export async function addWidget(sdk, plan) {
   const expected = JSON.stringify(decodeWidgetProps(json));
   const ok = widget && widget.canvas_id === plan.canvas && widget.component?.sys_id === plan.component && [widget.x, widget.y, widget.w, widget.h].join() === [plan.x, plan.y, plan.w, plan.h].join()
     && JSON.stringify({ ...(widget.title ? { title: widget.title } : {}), reads: widget.reads, filters: widget.filters }) === expected
+    && (widget.saved_visualization?.sys_id ?? null) === plan.stored
     && !canvas?.layout_error && !canvas?.layout_mismatch?.rows_only.includes(row.sys_id);
   if (!ok) throw errAPI(200, `${where} but reads back differently${widget ? '' : ': it is not on the dashboard'}.`);
   return { widget, dashboard: back.dashboard };
