@@ -541,6 +541,7 @@ export function buildCLI() {
     .command(deferredFamily('uxapplicability', wrap))
     .command(deferredFamily('workspaces', wrap))
     .command(deferredFamily('dashboards', wrap))
+    .command(deferredFamily('pawidgets', wrap))
     // USER EXPERIENCE — Navigation
     .command(deferredFamily('appmenu', wrap))
     .command(deferredFamily('appmodules', wrap))
