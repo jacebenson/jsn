@@ -5,7 +5,8 @@ import { prepareFlowClone, cloneFlow } from '../flow-clone.js';
 import { canUsePicker, CONFIRM_FLAG, confirmFlag } from '../helpers.js';
 import { formatRecordForDisplay, formatCommandList, getStringField, interactiveList, lookaheadLimit, cutList } from '../helpers.js';
 import { showFlowExecution, formatFlowExecution } from '../flow-execution.js';
-import { requestedLevels, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
+import { requestedLevels, requestedRunAs, setFlowSettings, flowSettingsSummary, formatFlowSettings } from '../flow-settings.js';
+import { childTables } from '../flow-run-notes.js';
 import { discoverFlowContextFields, normalizeFlowContext, summarizeFlowContexts, formatFlowContextSummary, aggregateFlowContextMappings, mergeFlowContextStats, buildFlowContextQuery, instanceClock, utcStamp } from '../flow-context.js';
 import { docLink } from '../docs-links.js';
 import { inspectFlow } from '../flow-inspection.js';
@@ -92,7 +93,7 @@ const FLOW_COMMANDS = [
   { name: 'show [identifier]', description: 'Show a flow: structure, inputs, steps and conditions' },
   { name: 'export [identifier]', description: 'Export a flow or subflow into a replayable JSON manifest' },
   { name: 'status [identifier]', description: 'Check whether a flow is actually able to run' },
-  { name: 'settings [identifier]', description: 'Show or set a flow\'s reporting and logging levels; preview by default, --yes writes' },
+  { name: 'settings [identifier]', description: 'Show or set a flow\'s reporting and logging levels and who it runs as; preview by default, --yes writes' },
   { name: 'why <identifier>', description: 'Say why a flow did not run for one record (read-only)' },
   { name: 'publish [identifier]', description: 'Publish (activate) a flow, or a custom action with --action' },
   { name: 'test [identifier]', description: 'Execute a record-triggered flow against one record, or a subflow with --inputs' },
@@ -109,6 +110,7 @@ function flowInspectionAdapter(app) {
   return {
     inspectFlow: app.sdk.inspectFlow.bind(app.sdk),
     inspectCustomAction: app.sdk.inspectCustomAction.bind(app.sdk),
+    aggregateCount: app.sdk.aggregateCount.bind(app.sdk),
   };
 }
 
@@ -687,9 +689,10 @@ export function flowsCmd(wrap) {
               && (result.update_set_capture.available || result.update_set_capture.verification_failed)
               ? `; WARNING: update-set capture ${result.update_set_capture.status}${result.update_set_capture.diagnosis ? ` (${result.update_set_capture.diagnosis})` : ''}`
               : '';
-            app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger) }, {
+            const reach = await childTables(app.sdk, result.processflow, result.flow.id);
+            app.ok({ ...result, trigger_guidance: triggerGuidance(result.trigger), ...(reach ? { child_tables: reach } : {}) }, {
               omit: ['processflow', 'payload', 'inputs', 'outputs'],
-              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}${leaseNote(result)}`,
+              summary: `Created draft flow "${result.flow.name}" (${result.flow.id}) with trigger ${result.trigger?.type ?? 'unknown'} (${result.trigger?.id ?? 'no trigger id'}) without activation${captureNote}${leaseNote(result)}${reach ? `. ${reach.message}` : ''}`,
               breadcrumbs: [{ action: 'show', cmd: `jsn flows show ${result.flow.id}`, description: 'Inspect the draft flow' }],
             });
           }),
@@ -769,7 +772,9 @@ export function flowsCmd(wrap) {
               : '';
             const keptNote = result.kept_steps?.length ? `. Kept ${result.kept_steps.length} step(s) the manifest leaves out (order ${result.kept_steps.map(step => step.order).join(', ')}); list them in deleteSteps to remove them` : '';
             const keptValues = result.kept_values?.length ? `. Kept values the manifest leaves out: ${result.kept_values.join(', ')}` : '';
-            return app.ok({ ...result, _formatted: [diff || (result.unchanged ? 'No changes' : ''), `${keptNote}${keptValues}`.slice(2)].filter(Boolean).join('\n') }, {
+            // A preview's changes are not saved yet, so only a saved or unchanged flow is judged.
+            const reach = result.processflow && (!result.preview || result.unchanged) ? await childTables(app.sdk, result.processflow, result.flow.id) : null;
+            return app.ok({ ...result, ...(reach ? { child_tables: reach } : {}), _formatted: [diff || (result.unchanged ? 'No changes' : ''), `${keptNote}${keptValues}`.slice(2), reach?.message].filter(Boolean).join('\n') }, {
               omit: ['processflow', 'payload'],
               summary: result.unchanged
                 ? `Flow "${result.flow.name}" (${result.flow.id}) ${keptNote || keptValues ? 'holds every value in' : 'already matches'} the manifest; nothing written${keptNote}${keptValues}`
@@ -809,26 +814,35 @@ export function flowsCmd(wrap) {
         })
         .command({
           command: 'settings [identifier]',
-          describe: 'Show or set a flow\'s reporting and logging levels (preview by default)',
+          describe: 'Show or set a flow\'s reporting and logging levels and who it runs as (preview by default)',
           builder: (y) => y
             .option('reporting', { type: 'string', describe: 'Reporting level: OFF, BASIC, FULL or TRACE' })
             .option('logging', { type: 'string', describe: 'Logging level: DEBUG, INFO, WARN or ERROR' })
+            .option('run-as', { type: 'string', describe: 'Run the flow as user (the user who started it) or system (the system user)' })
             .option('action', { type: 'boolean', default: false, describe: 'Target a custom action instead of a flow' })
             .option('yes', { type: 'boolean', default: false, describe: 'Write the change; without it nothing is written' })
             .epilogue('Reads and writes the flow\'s one sys_flow_execution_setting row (source = the flow), which\n'
               + 'overrides com.snc.process_flow.reporting.level for that flow, as Workflow Studio\'s Reporting\n'
               + 'settings do. With no level given it shows the current row. --yes creates or updates only the\n'
               + 'fields that change, then reads the row back; an unconfirmed write exits 1. A subflow or action\n'
-              + 'called from a flow runs at the parent flow\'s setting.'),
+              + 'called from a flow runs at the parent flow\'s setting.\n'
+              + '--run-as sets the flow record\'s run_as, Flow Designer\'s Run As property: user (the default) runs\n'
+              + 'it as the user who started it, within that user\'s access; system runs it as the system user. That\n'
+              + 'write is captured in an update set, so it needs the intended scope and update set, as flows update\n'
+              + 'does. A published flow runs its published snapshot, so the output says when it must be published\n'
+              + 'again for the change to take effect. Inbound email flows always run as the user who started them.'),
           handler: wrap(async (argv, app) => {
             app.requireInstance();
             const requested = requestedLevels(argv);
+            const runAs = requestedRunAs(argv);
+            if (runAs && argv.action) throw errUsage('--run-as applies to flows and subflows, not custom actions. Nothing was written.');
             const identifier = await pickFlow(argv, app);
             if (identifier === undefined) return;
             const table = argv.action ? 'sys_hub_action_type_definition' : 'sys_hub_flow';
-            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type'], partial: !Object.keys(requested).length });
+            const record = await resolveRecord(app.sdk, { table, identifier, matchField: 'name', resource: argv.action ? 'Action' : 'Flow', fields: ['name', 'type', 'sys_scope'], partial: !Object.keys(requested).length && !runAs });
+            if (runAs && argv.yes && app.mutationContext?.verified) assertMutationScope(app.mutationContext, record.sys_scope, 'Flow run-as target');
             const flow = { sys_id: unwrapSysId(record), name: getStringField(record, 'name'), type: argv.action ? 'action' : (getStringField(record, 'type').toLowerCase() || 'flow'), table };
-            const data = await setFlowSettings(app.sdk, { flow, requested, write: argv.yes, rerunFlags: argv.action ? ['--action'] : [] });
+            const data = await setFlowSettings(app.sdk, { flow, requested, runAs, write: argv.yes, rerunFlags: argv.action ? ['--action'] : [] });
             Object.defineProperty(data, '_formatted', { value: formatFlowSettings(data), enumerable: false });
             app.ok(data, { summary: flowSettingsSummary(data),
               breadcrumbs: data.rerun ? [{ action: 'write', cmd: data.rerun, description: 'Write this change' }] : [] });

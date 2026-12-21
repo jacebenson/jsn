@@ -398,9 +398,21 @@ test('flows create runs the manifest its help prints, links the steps by identit
   assert.deepEqual([entries['current.priority'], entries['current.caller_id.name'], entries['item.short_description'], entries['current.no_such'][0]], [['choice', 'choice', 'Record➛Priority'], ['string', 'string', 'Record➛Caller➛Name'], ['string', 'string', 'Record➛Short description'], 'string']);
 
   // A handler can be made switched off.
-  const off = await run('create', '--json', '--data', JSON.stringify({ ...example, name: 'Off', actions: [example.actions[0]], logic: [{ order: 2, type: 'Try' }, { order: 3, type: 'Catch', connectedToOrder: 2, inputs: { enabled: false } }] }));
+  const off = await run('create', '--json', '--data', JSON.stringify({ ...example, name: 'Off', trigger: { ...example.trigger, table: 'task' }, actions: [example.actions[0]], logic: [{ order: 2, type: 'Try' }, { order: 3, type: 'Catch', connectedToOrder: 2, inputs: { enabled: false } }] }));
   assert.equal(off.code, 0, off.stdout + off.stderr);
-  assert.equal(pills([...state.flows.values()].find(candidate => candidate.name === 'Off').flowLogicInstances[1]).enabled, '0');
+  const offFlow = [...state.flows.values()].find(candidate => candidate.name === 'Off');
+  assert.equal(pills(offFlow.flowLogicInstances[1]).enabled, '0');
+
+  // A record trigger that leaves out the tables extending its own says so after create and update, and in show; a table nothing extends says nothing.
+  const reach = 'Records in the 2 tables that extend task will not start this flow, because its trigger has run_on_extended off.';
+  assert.deepEqual([data.child_tables, JSON.parse(updated.stdout).data.child_tables], [undefined, undefined]);
+  assert.deepEqual(JSON.parse(off.stdout).data.child_tables, { table: 'task', count: 2, message: `${reach} To include them: jsn flows update ${offFlow.id} --data '{"trigger":{"inputs":{"run_on_extended":"true"}}}'` });
+  const edited = await run('update', offFlow.id, '--force', '--styled', '--data', '{"trigger":{"condition":"priority=3"}}');
+  assert.ok(edited.stdout.includes(reach), edited.stdout + edited.stderr);
+  assert.ok((await run('show', offFlow.id, '--styled')).stdout.includes(reach));
+  offFlow.triggerInstances[0].inputs.push({ name: 'run_on_extended', value: 'true' });
+  const shown = await run('show', offFlow.id, '--json');
+  assert.deepEqual([shown.code, JSON.parse(shown.stdout).data.child_tables, JSON.parse(shown.stdout).data.run_as], [0, undefined, 'user'], shown.stderr);
 }));
 
 test('flows create refuses what will not resolve before any write and says what would', async () => {
@@ -519,10 +531,10 @@ const withRoundTrip = operation => withCli(flowDesignerServer({ subflows: ['Find
     const result = await run('update', 'Round trip', '--json', ...(flags.includes('--preview') ? flags : ['--force', ...flags]), '--data', typeof manifest === 'string' ? manifest : JSON.stringify(manifest));
     return { ...result, text: result.stdout + result.stderr, data: result.code === 0 ? JSON.parse(result.stdout).data : null, writes: flowWrites(requests) };
   };
-  return operation({ run, update, flow, exported: exported.stdout, manifest: JSON.parse(exported.stdout).data.manifest, state });
+  return operation({ run, update, flow, exported: exported.stdout, manifest: JSON.parse(exported.stdout).data.manifest, state, requests });
 });
 
-test('flows update accepts what flows export prints, writes nothing when it is unchanged and only the differences when it is not', () => withRoundTrip(async ({ run, update, flow, exported, manifest, state }) => {
+test('flows update accepts what flows export prints, writes nothing when it is unchanged and only the differences when it is not', () => withRoundTrip(async ({ run, update, flow, exported, manifest, state, requests }) => {
   const { name, description, runAs, trigger, subflows } = roundTripFlow;
   assert.deepEqual([manifest.name, manifest.description, manifest.runAs, manifest.trigger, manifest.subflows], [name, description, runAs, trigger, subflows]);
   assert.deepEqual([manifest.actions[1].parentOrder, manifest.logic[0].condition, manifest.logic[1].values, manifest.actions[3].inputs.ah_subject], [2, '{{step_1.Record}}ISNOTEMPTY', { counter: '1' }, 'Owner {{step_4.owner}}']);
@@ -595,6 +607,32 @@ test('flows update accepts what flows export prints, writes nothing when it is u
   delete flow.stages.blank;
   const third = await update(whole, '--preview');
   assert.equal(third.data?.changes.length, 2, third.text);
+
+  // Who the flow runs as: settings previews, refuses a value it does not know, then writes only run_as; show and export say it, and the export still goes back unchanged.
+  const settings = async (...flags) => {
+    const result = await run('settings', flow.id, '--json', ...flags);
+    return { code: result.code, text: result.stdout + result.stderr, data: result.code === 0 ? JSON.parse(result.stdout).data : null, writes: flowWrites(requests) };
+  };
+  const asked = await settings('--run-as', 'user');
+  assert.deepEqual([asked.data?.run_as, asked.data?.written, asked.data?.rerun, asked.writes], [{ before: 'system', requested: 'user', published: null, snapshot: null }, false, `jsn flows settings ${flow.id} --run-as user --yes`, []], asked.text);
+  for (const refused of [await settings('--run-as', 'someone', '--yes'), await settings('--run-as', 'user', '--action', '--yes')]) {
+    assert.match(refused.text, /--run-as must be user or system|--run-as applies to flows and subflows/);
+    assert.deepEqual([refused.code !== 0, refused.writes], [true, []]);
+  }
+  const set = await settings('--run-as', 'user', '--yes');
+  assert.deepEqual([set.data?.run_as.after, set.data?.verified, flow.runAs], ['user', true, 'user'], set.text);
+  assert.deepEqual(set.writes.map(({ method, pathname, body }) => [method, pathname, JSON.parse(body)]), [['PUT', `/api/now/table/sys_hub_flow/${flow.id}`, { run_as: 'user' }]]);
+  assert.match(set.data.run_as.note, /not published, so this takes effect when it is/);
+  // A published flow runs its snapshot, which keeps the old value until the flow is published again.
+  flow.snapshot = { sys_id: sysId('snapshot'), run_as: 'user' };
+  const republish = await run('settings', flow.id, '--run-as', 'system', '--yes', '--styled');
+  assert.equal(flow.runAs, 'system', republish.stderr);
+  assert.ok(republish.stdout.includes(`Run as: the user who started it -> the system user\nThe published flow still runs as the user who started it; publish it again for this to take effect: jsn flows publish ${flow.id}`), republish.stdout);
+  const runsAs = JSON.parse((await run('export', flow.id, '--json')).stdout).data;
+  assert.deepEqual([runsAs.manifest.runAs, runsAs.flow.run_as], ['system', 'system']);
+  const back = await update(runsAs.manifest);
+  assert.deepEqual([back.data?.unchanged, back.writes], [true, []], back.text);
+  assert.match((await run('show', flow.id, '--styled')).stdout, /Run as: the system user/);
 }));
 
 test('flows update finds a step by its order or exported name, keeps what is left out, and refuses the rest before any write', () => withRoundTrip(async ({ run, update, state, flow, exported, manifest }) => {
