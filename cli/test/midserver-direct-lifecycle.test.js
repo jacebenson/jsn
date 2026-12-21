@@ -92,17 +92,19 @@ test('PID identity changes fail closed without a kill, metadata write or deletio
   }
 });
 
-for (const kind of ['denied-census', 'denied-stop', 'still-running', 'unknown-path', 'missing-identity']) test(`${kind}: no deletion or metadata writes on rejection`, t => {
-  const m = installation(t), p = owned(m), before = contents(m);
-  const transport = fixture([p]);
-  if (kind === 'denied-census') transport.list = () => { throw new Error('access denied'); };
-  if (kind === 'denied-stop') transport.terminate = () => { throw new Error('access denied'); };
-  if (kind === 'still-running') transport.terminate = () => true;
-  if (kind === 'unknown-path') transport.set([{ ...p, executable: null }]);
-  if (kind === 'missing-identity') transport.set([{ ...p, identity: null }]);
-  assert.throws(() => removeDirectInstallation(m, undefined, { transport }));
-  assert.equal(contents(m), before);
-  assert.equal(fs.existsSync(path.join(m.installDir, 'keep')), true);
+test('a denied census or stop, a process still running, an unknown path or a missing identity: no deletion or metadata writes on rejection', t => {
+  for (const kind of ['denied-census', 'denied-stop', 'still-running', 'unknown-path', 'missing-identity']) {
+    const m = installation(t), p = owned(m), before = contents(m);
+    const transport = fixture([p]);
+    if (kind === 'denied-census') transport.list = () => { throw new Error('access denied'); };
+    if (kind === 'denied-stop') transport.terminate = () => { throw new Error('access denied'); };
+    if (kind === 'still-running') transport.terminate = () => true;
+    if (kind === 'unknown-path') transport.set([{ ...p, executable: null }]);
+    if (kind === 'missing-identity') transport.set([{ ...p, identity: null }]);
+    assert.throws(() => removeDirectInstallation(m, undefined, { transport }), undefined, kind);
+    assert.equal(contents(m), before, kind);
+    assert.equal(fs.existsSync(path.join(m.installDir, 'keep')), true, kind);
+  }
 });
 
 test('a process that exits before identity recheck needs no kill; respawn during stop preserves files', t => {
