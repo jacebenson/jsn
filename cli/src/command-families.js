@@ -598,9 +598,10 @@ const deferredFamilies = {
   "connections": {
     definition: {
       command: "connections [subcommand]",
-      describe: "Inspect HTTP connections and the credentials they use; secrets are never read (read-only)",
+      describe: "HTTP connections and the credentials they use; find outbound calls on Basic Auth, make an OAuth 2.0 credential and repoint them; secrets are never read",
     },
-    capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
+    // A registry and a REST message are application files, so these writes go through the capture guard.
+    capabilities: { queryTable: "http_connection", mutationContext: "table", table: "oauth_entity", mutationSubcommands: ["oauth-credential", "repoint"] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
   "basicauth": {
