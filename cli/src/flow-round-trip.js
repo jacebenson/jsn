@@ -78,7 +78,7 @@ export function changesToFlow(definition, input, { flow, flowVariables } = {}) {
   for (const key of ['name', 'description', 'type', 'runAs']) {
     if (manifest[key] === undefined) { if (whole && current[key] !== undefined) keptParts.push(key); continue; }
     const saved = current[key] ?? (key === 'runAs' ? 'user' : '');
-    if (text(manifest[key]) !== text(saved)) refuse(`flows update does not change a flow's ${key} (${JSON.stringify(saved)} to ${JSON.stringify(manifest[key])}); change it in Flow Designer, or leave ${key} as exported`);
+    if (text(manifest[key]) !== text(saved)) refuse(`flows update does not change a flow's ${key} (${JSON.stringify(saved)} to ${JSON.stringify(manifest[key])}); ${key === 'runAs' ? `change it with jsn flows settings ${definition.id || definition.sys_id || '<flow>'} --run-as ${manifest[key]}` : 'change it in Flow Designer'}, or leave ${key} as exported`);
     delete manifest[key];
   }
 
