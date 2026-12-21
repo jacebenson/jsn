@@ -76,16 +76,13 @@ const yes = async () => true;
 const noRoles = () => new Response(dialog({}).replace('<input type="HIDDEN"', '<input class="role_input checkbox" type="checkbox" name="elevated_role" id="" checked="checked" value=""><input type="HIDDEN"'));
 const signIns = f => f.requests.filter(r => r.path === '/angular.do').length;
 
-test('list reads the dialog and changes nothing', async t => {
+test('list reads the dialog and changes nothing, and says so when no role is available and the session is not kept', async t => {
   const f = fixture(t, { roles: { security_admin: true, workspace_list_admin: false } });
   assert.deepEqual(await listElevation(f.sdk), {
     session: 'kept',
     roles: [{ name: 'security_admin', elevated: true }, { name: 'workspace_list_admin', elevated: false }],
   });
   assert.equal(f.posts().length, 0);
-});
-
-test('list says so when no role is available, and when the session is not kept', async t => {
   assert.deepEqual(await listElevation(fixture(t, { roles: {}, keep: false }).sdk), { session: 'per_command', roles: [] });
 });
 
