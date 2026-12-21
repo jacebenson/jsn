@@ -1827,6 +1827,33 @@ collects, active jobs whose last run collected with errors, breakdowns with no
 mapping for an indicator's facts table, formulas that name missing indicators,
 and collected indicators with no recent score.
 
+The writes follow the PA forms: one record per Table API call, so the
+platform's own business rules still run, and each previews until `--yes`.
+
+```sh
+jsn pa sources create --name "Open incidents" --table incident --conditions active=true
+jsn pa indicators create --name "Open P1 incidents" --source "Open incidents" --conditions priority=1 --unit "#" --direction minimize
+jsn pa indicators create --name "Reassignments per incident" --formula "[[Reassignments]] / [[Open incidents]]"
+jsn pa breakdowns map "Assignment Group" --table task --field assignment_group
+jsn pa indicators add-breakdown "Open P1 incidents" --breakdown "Assignment Group"
+jsn pa targets create --indicator "Open P1 incidents" --value 5 --from 2027-01-01
+jsn pa jobs create --name "Open P1 history" --run on_demand --start-ago 30 --end-ago 0
+jsn pa jobs add-indicator "Open P1 history" --indicator "Open P1 incidents"
+jsn pa jobs run "Open P1 history" --yes
+```
+
+jsn refuses before writing what the platform would refuse or collect nothing
+from: an automated indicator whose frequency differs from its source's, a
+field that cannot be summed, conditions on fields the table lacks, a taken
+name, a breakdown with no mapping on the indicator's facts table or a table it
+extends, a formula indicator in a job, a second target for one element. Every
+field written is read back; one that reads back differently exits 1 and names
+it. `jobs run` does what the job's Execute Now button does, then waits for the
+run's log and lists its warnings and errors. A historic collection is a job
+with a wide `--start-ago`, run once. Configuration writes are application files
+captured in the update set, so they take `--expect-scope` and
+`--expect-update-set`; `jobs run` writes scores and logs only.
+
 ## Platform Analytics dashboards
 
 ```sh

@@ -15,7 +15,10 @@ async function world(t, { cards } = {}) {
   const mock = await createYamlWorkflowMock(t, {
     tables: {
       sys_db_object: [{ sys_id: INCIDENT, name: 'incident', super_class: TASK }, { sys_id: TASK, name: 'task', super_class: '' }],
-      pa_cubes: [{ sys_id: CUBE, name: 'Open incidents', facts_table: 'incident', frequency: '10', conditions: 'active=true' }],
+      sys_dictionary: [['task', 'priority', 'integer'], ['task', 'active', 'boolean'], ['task', 'assignment_group', 'reference', 'sys_user_group'], ['task', 'short_description', 'string'], ['incident', 'reopen_count', 'integer']]
+        .map(([name, element, internal_type, reference = ''], n) => ({ sys_id: id(String(n)).slice(0, 31) + 'd', name, element, internal_type, reference })),
+      pa_units: [{ sys_id: '0'.repeat(31) + 'e', name: '#' }],
+      pa_cubes: [{ sys_id: CUBE, name: 'Open incidents', facts_table: 'incident', frequency: '10', conditions: 'active=true', sys_scope: 'global' }],
       pa_indicators: [ind(IND, 'Number of open incidents', '1', '7'), ind(FORM, '% open', '2', '20', { formula: `[[${IND}]] / [[${GONE} / ${PRIO} / x]] * 100` }),
         ind(ORPHAN, 'Orphan', '1', '8'), ind(STALE, 'Stale', '1', '9'), ind(TWIN_A, 'Twin', '3', '10'), ind(TWIN_B, 'Twin', '3', '11')],
       pa_breakdowns: [{ sys_id: PRIO, name: 'Priority', type: '1', dimension: dv(DIM, 'Priorities') }, { sys_id: GROUP, name: 'Assignment group', type: '1', dimension: '' }],
@@ -39,7 +42,23 @@ async function world(t, { cards } = {}) {
       if (req.pathname === '/api/now/stats/pa_scores_l1') return s.stats ? json(s.stats) : json({ result: [{ groupby_fields: [{ field: 'indicator', value: '7' }], stats: { max: { start_at: today } } }] });
       // Encoded-query operators the generic fixture does not evaluate.
       if (req.pathname === '/api/now/table/pa_job_logs' && /sys_created_on>=/.test(req.query)) return json({ result: mock.table('pa_job_logs').slice().reverse() });
-      if (req.pathname === '/api/now/table/pa_job_log_rows') return json({ result: [{ sys_id: id('0'), joblog: dv(LOG_BAD, ''), level: '2', message: 'Invalid query conditions\n\tat com.snc', insert_sequence: '3' }] });
+      if (req.pathname === '/sys.scripts.do') {
+        if (req.method === 'GET') return { status: 200, headers: { 'content-type': 'text/html' }, body: '<html><input name="sysparm_ck" type="hidden" value="ck"></html>' };
+        s.ran = (s.ran || 0) + 1;
+        // Execute Now only queues the job: its log appears on the second read, so the first read still finds the last run.
+        if (s.started !== false) s.queued = () => mock.table('pa_job_logs').unshift({ sys_id: '6'.repeat(31) + 'e', job: dv(JOB, 'Daily'), state: s.runState || 'collected_ok', sys_created_on: '2026-12-21 09:00:00', inserts: '31', updates: '0', deletes: '0', errors: '0', warnings: '0' });
+        return { status: 200, headers: { 'content-type': 'text/html' }, body: `<html><PRE>*** Script: JSN_PA_RUN:${JSON.stringify({ found: true, allowed: s.allowed !== false, collecting: null, started: s.started !== false }).replace(/"/g, '&quot;')}<BR></PRE></html>` };
+      }
+      if (req.pathname === '/api/now/table/pa_job_logs' && s.queued && (s.reads = (s.reads || 0) + 1) === 2) { s.queued(); s.queued = null; s.reads = 0; }
+      if (s.keep && req.method === 'PATCH' && req.pathname.startsWith(`/api/now/table/${s.keep.table}/`)) {
+        const row = mock.table(s.keep.table).find(r => r.sys_id === req.pathname.split('/').pop());
+        return json({ result: row });
+      }
+      if (req.pathname === '/api/now/table/pa_targets' && req.query.includes('breakdownISEMPTY')) {
+        const ind = /indicator=(\w{32})/.exec(req.query)[1];
+        return json({ result: mock.table('pa_targets').filter(r => (r.indicator?.value ?? r.indicator) === ind && !(r.breakdown?.value ?? r.breakdown)) });
+      }
+      if (req.pathname === '/api/now/table/pa_job_log_rows') return json({ result: !req.query.startsWith(`joblog=${LOG_BAD}`) ? [] : [{ sys_id: id('0'), joblog: dv(LOG_BAD, ''), level: '2', message: 'Invalid query conditions\n\tat com.snc', insert_sequence: '3' }] });
       return undefined;
     },
   });
@@ -111,4 +130,97 @@ test('pa audit finds uncollected indicators, failed jobs, unmapped breakdowns, b
   assert.equal(log.exit, 0, log.stdout + log.stderr);
   assert.match(mock.requestsTo('GET', '/api/now/table/pa_job_log_rows').at(-1).query, new RegExp(`^joblog=${LOG_BAD}\\^level>=1\\^`));
   assert.deepEqual([log.data.log.state, log.data.rows], ['collected with errors', [{ level: 'error', message: 'Invalid query conditions\n\tat com.snc', at: null }]]);
+});
+
+const INTENT = ['--expect-scope', 'global', '--expect-update-set', 'Fixture Set'];
+
+test('pa writes preview without writing, refuse what the platform would refuse before any request, and read every field back', async t => {
+  const { s, mock, run } = await world(t);
+  // Previews write nothing and give the rerun; a formula's names become sys_ids as the form stores them.
+  const formula = await run('indicators', 'create', '--name', 'Share', '--formula', '[[Number of open incidents]] / [[Stale]] * 100', ...INTENT);
+  assert.equal(formula.exit, 0, formula.stdout + formula.stderr);
+  assert.deepEqual(formula.data.records, [{ table: 'pa_indicators', fields: { name: 'Share', type: '2', frequency: '10', formula: `[[${IND}]] / [[${STALE}]] * 100` } }]);
+  assert.match(formula.data.rerun, /--yes/);
+  assert.equal(mock.writes().length, 0);
+
+  // Refused with nothing written, each for the platform's reason: a frequency unlike the source's, a count with a field,
+  // a sum of a string, conditions on a field the table lacks, a taken name, a breakdown with no mapping on the facts
+  // table's ancestry, a formula in a job, a second target, a range that runs backwards.
+  mock.add('pa_targets', { sys_id: id('0'), indicator: dv(IND, 'Number of open incidents'), breakdown: '', element: '' });
+  for (const [args, why] of [
+    [['indicators', 'create', '--name', 'X', '--source', 'Open incidents', '--frequency', 'weekly'], /takes its source's frequency/],
+    [['indicators', 'create', '--name', 'X', '--source', 'Open incidents', '--field', 'priority'], /count takes none/],
+    [['indicators', 'create', '--name', 'X', '--source', 'Open incidents', '--aggregate', 'sum', '--field', 'short_description'], /is a string field/],
+    [['indicators', 'create', '--name', 'X', '--source', 'Open incidents', '--conditions', 'u_nope=1'], /u_nope/],
+    [['indicators', 'create', '--name', 'Stale', '--source', 'Open incidents'], /already named ..?Stale/],
+    [['indicators', 'add-breakdown', 'Orphan', '--breakdown', 'Assignment group'], /no mapping on incident or a table it extends \(task\)/],
+    [['jobs', 'add-indicator', 'Daily', '--indicator', '% open'], /a job collects only automated indicators/],
+    [['targets', 'create', '--indicator', IND, '--value', '5', '--from', '2027-01-01'], /already has a target/],
+    [['jobs', 'create', '--name', 'H', '--start-ago', '1', '--end-ago', '5'], /--end-ago must be at most --start-ago/],
+    [['thresholds', 'create', '--indicator', IND, '--condition', 'all_time_high', '--value', '3'], /takes no --value/],
+    [['indicators', 'update', IND, '--formula', `[[Stale / Priority / High]]`], /by sys_id/],
+  ]) {
+    const out = await run(...args, '--yes', ...INTENT);
+    assert.notEqual(out.exit, 0, args.join(' '));
+    assert.match(out.stdout + out.stderr, why, `${args.join(' ')}: exit ${out.exit}`);
+  }
+  assert.equal(mock.writes().length, 0);
+  // Input alone settles it before the job is read.
+  const reads = mock.requestsTo('GET', '/api/now/table/sysauto_pa').length;
+  const late = await run('jobs', 'update', 'Daily', '--time', '25:00', '--yes', ...INTENT);
+  assert.deepEqual([late.exit, mock.requestsTo('GET', '/api/now/table/sysauto_pa').length], [2, reads]);
+
+  // A mapping on task covers an indicator on incident, so the breakdown can be assigned.
+  const assigned = await run('indicators', 'add-breakdown', 'Orphan', '--breakdown', 'Priority', '--hidden', '--yes', ...INTENT);
+  assert.equal(assigned.exit, 0, assigned.stdout + assigned.stderr);
+  assert.deepEqual([assigned.data.verified, mock.table('pa_indicator_breakdowns').at(-1).display], [true, 'false']);
+  const created = await run('indicators', 'create', '--name', 'P1', '--source', 'Open incidents', '--aggregate', 'sum', '--field', 'reopen_count', '--conditions', 'priority=1', '--unit', '#', '--yes', ...INTENT);
+  assert.equal(created.exit, 0, created.stdout + created.stderr);
+  const row = mock.table('pa_indicators').at(-1);
+  assert.deepEqual([row.cube, row.frequency, row.aggregate, row.field, row.conditions, row.unit], [CUBE, '10', '2', 'reopen_count', 'priority=1', '0'.repeat(31) + 'e']);
+  // An update sends only what changes, and a field that reads back differently exits 1 and names it.
+  const same = await run('indicators', 'update', created.data.sys_id, '--conditions', 'priority=1', '--yes', ...INTENT);
+  assert.match(same.stdout + same.stderr, /Nothing to change/);
+  const target = await run('targets', 'create', '--indicator', 'P1', '--value', '5', '--from', '2027-01-01', '--yes', ...INTENT);
+  assert.equal(target.exit, 0, target.stdout + target.stderr);
+  assert.deepEqual(mock.table('pa_target_values').map(v => [v.target, v.value, v.target_at]), [[target.data.sys_id, '5', '20270101']]);
+  Object.assign(mock.table('pa_target_values')[0], { target: target.data.sys_id, target_review: '20270401' });
+  mock.table('pa_targets').at(-1).sys_scope = 'global';
+  // A value's range runs to its review date inclusive, as the platform's date rule checks it.
+  const overlap = await run('targets', 'update', target.data.sys_id, '--value', '4', '--from', '2027-04-01', '--yes', ...INTENT);
+  assert.match(overlap.stdout + overlap.stderr, /overlaps 20270401/);
+  const next = await run('targets', 'update', target.data.sys_id, '--value', '4', '--from', '2027-04-02', '--yes', ...INTENT);
+  assert.deepEqual([next.exit, next.data?.sys_id, mock.table('pa_target_values').length], [0, target.data.sys_id, 2]);
+  // A business rule that keeps its own value is caught on readback: exit 1, naming the field.
+  s.keep = { table: 'pa_cubes', field: 'conditions' };
+  const drift = await run('sources', 'update', 'Open incidents', '--conditions', 'active=false', '--yes', ...INTENT);
+  assert.deepEqual([drift.exit, drift.data.verified, drift.data.records[0].differs], [1, false, [{ field: 'conditions', sent: 'active=false', stored: 'active=true' }]]);
+  const job = await run('jobs', 'create', '--name', 'History', '--run', 'on_demand', '--start-ago', '30', '--end-ago', '0', '--yes', ...INTENT);
+  assert.deepEqual([job.exit, mock.table('sysauto_pa').at(-1).score_relative_start, mock.table('sysauto_pa').at(-1).score_relative_end], [0, '30', '0']);
+});
+
+test('pa jobs run previews the range, refuses a job that collects nothing, runs Execute Now once, and waits for the new log', async t => {
+  const { s, mock, run } = await world(t);
+  const preview = await run('jobs', 'run', 'Daily');
+  assert.equal(preview.exit, 0, preview.stdout + preview.stderr);
+  assert.deepEqual([preview.data.indicators.length, preview.data.last_run.sys_id, s.ran], [2, LOG_OK, undefined]);
+  const empty = await run('jobs', 'run', 'Broken', '--yes');
+  assert.match(empty.stdout + empty.stderr, /collects no indicator/);
+  assert.equal(s.ran, undefined);
+
+  const ran = await run('jobs', 'run', 'Daily', '--yes', '--timeout', '10');
+  assert.equal(ran.exit, 0, ran.stdout + ran.stderr);
+  assert.deepEqual([s.ran, ran.data.finished, ran.data.log.sys_id, ran.data.log.inserts], [1, true, '6'.repeat(31) + 'e', 31]);
+  assert.match(decodeURIComponent(mock.requestsTo('POST', '/sys.scripts.do').at(-1).bodyText.replace(/\+/g, ' ')), new RegExp(`SncTriggerSynchronizer.executeNow\\(gr\\)[\\s\\S]*gr.get\\('${JOB}'\\)|gr.get\\('${JOB}'\\)[\\s\\S]*executeNow`));
+  assert.equal(mock.writes().filter(w => w.pathname.includes('/api/now/table/')).length, 0);
+
+  // A run the platform refuses, or one that ends in errors, exits 1.
+  s.allowed = false; s.started = false;
+  const denied = await run('jobs', 'run', 'Daily', '--yes');
+  assert.match(denied.stdout + denied.stderr, /does not let this user run/);
+  assert.deepEqual([denied.exit, s.ran], [2, 2]);
+  s.allowed = true; s.started = true; s.runState = 'collected_error';
+  mock.table('pa_job_logs').shift();
+  const failed = await run('jobs', 'run', 'Daily', '--yes', '--timeout', '10');
+  assert.deepEqual([failed.exit, failed.data?.log?.state], [1, 'collected with errors']);
 });
