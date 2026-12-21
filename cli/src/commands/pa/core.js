@@ -24,10 +24,8 @@ function listCommand(noun, describe, read, format, extra = y => y, show = true) 
     } };
 }
 
-function noun(name, describe, subcommands, wrap) {
-  return { command: `${name} <subcommand>`, describe,
-    builder: y => { y.strict(); for (const sub of subcommands) y.command({ ...sub, handler: wrap(async (argv, app) => { app.requireInstance(); await sub.handler(argv, app); }) }); return y.demandCommand(1, `Specify a pa ${name} subcommand.`); } };
-}
+// A noun's subcommands; commands/pa.js joins every area's subcommands for one noun and wraps their handlers.
+const noun = (name, describe, subcommands) => ({ noun: name, describe, subcommands });
 
 const formatIndicator = data => {
   const i = data.indicator;
@@ -66,7 +64,7 @@ export function paCoreNouns(wrap) {
           app.ok(data, { summary: `${data.indicator.name}: ${data.indicator.type}, ${data.breakdowns.length} breakdown(s), ${data.jobs.length} job(s), latest ${trend(data.latest)}`,
             breadcrumbs: [{ action: 'scores', cmd: `jsn pa scores ${data.indicator.sys_id}`, description: 'Read its scores' }] });
         } },
-    ], wrap),
+    ]),
     { command: 'scores <indicator>', describe: 'Read an indicator\'s scores through the Scorecards API, for a date range, by breakdown or for one element',
       builder: y => y.strict().positional('indicator', { type: 'string', describe: 'Indicator name or sys_id' })
         .option('from', { type: 'string', describe: 'First date, YYYY-MM-DD' }).option('to', { type: 'string', describe: 'Last date, YYYY-MM-DD' })
@@ -95,7 +93,7 @@ export function paCoreNouns(wrap) {
             `  Breakdowns mapped to ${data.source.facts_table} or a table it extends (${data.mapped_breakdowns.length}):`, ...data.mapped_breakdowns.map(b => `    ${b.name}: ${b.scripted ? 'scripted' : b.field}${b.facts_table !== data.source.facts_table ? ` (mapped on ${b.facts_table})` : ''}`)].join('\n') + warn(data));
           app.ok(data, { summary: `${data.source.name}: ${data.indicators.length} indicator(s), ${data.mapped_breakdowns.length} mapped breakdown(s)` });
         } },
-    ], wrap),
+    ]),
     noun('breakdowns', 'Breakdowns: source, mappings per facts table, and the indicators they apply to', [
       listCommand('breakdowns', 'List breakdowns with type, breakdown source and mappings',
         (sdk, argv) => listBreakdowns(sdk, { source: argv.source, name: argv.name, query: argv.query, limit: argv.limit, offset: argv.offset }),
@@ -112,7 +110,7 @@ export function paCoreNouns(wrap) {
           const unmapped = data.indicators.filter(i => i.mapped === false).length;
           app.ok(data, { summary: `${b.name}: ${b.mappings.length} mapping(s), ${data.indicators.length} indicator(s)${unmapped ? `, ${unmapped} with no mapping` : ''}` });
         } },
-    ], wrap),
+    ]),
     noun('breakdown-sources', 'Breakdown sources (pa_dimensions): the table and field that list a breakdown\'s elements', [
       listCommand('breakdown-sources', 'List breakdown sources with facts table, field and the breakdowns that use them',
         (sdk, argv) => listBreakdownSources(sdk, { table: argv.table, name: argv.name, query: argv.query, limit: argv.limit, offset: argv.offset }),
@@ -126,7 +124,7 @@ export function paCoreNouns(wrap) {
             `  Breakdowns: ${data.breakdowns.map(b => b.name).join(', ') || 'none'}`].join('\n'));
           app.ok(data, { summary: `${data.source.name}: ${data.breakdowns.length} breakdown(s)` });
         } },
-    ], wrap),
+    ]),
     noun('jobs', 'Data collection jobs (sysauto_pa): schedule, range, indicators, runs and logs', [
       listCommand('jobs', 'List data collection jobs with schedule, next run, indicator count and last run',
         (sdk, argv) => listJobs(sdk, { active: argv.active, name: argv.name, query: argv.query, limit: argv.limit, offset: argv.offset }),
@@ -149,19 +147,19 @@ export function paCoreNouns(wrap) {
             ...(data.rows.length ? data.rows.map(r => { const [first, ...rest] = r.message.split('\n'); return `  ${r.level.toUpperCase()}: ${first}${rest.length ? ` (${rest.length} more lines in --json)` : ''}`; }) : [`  No ${argv.all ? '' : 'warning or error '}rows.`])].join('\n') + warn(data) : `${data.job.name} has never run.`);
           app.ok(data, { summary: data.log ? `${data.job.name}: last run ${data.log.state}, ${data.log.errors ?? 0} error(s), ${data.log.warnings ?? 0} warning(s)` : `${data.job.name} has no log` });
         } },
-    ], wrap),
+    ]),
     noun('targets', 'Indicator targets (pa_targets) and their values over time', [
       listCommand('targets', 'List targets with indicator, breakdown element and values',
         (sdk, argv) => listTargets(sdk, { indicator: argv.indicator, query: argv.query, limit: argv.limit, offset: argv.offset }),
         r => `${r.name ?? r.sys_id} [${r.sys_id}] on ${r.indicator?.name ?? '-'}${r.breakdown ? ` / ${r.breakdown.name} ${r.element ?? ''}` : ''}${r.active ? '' : ' (inactive)'}: ${r.values.map(v => `${v.value} from ${v.from}`).join(', ') || 'no values'}`,
         y => y.option('indicator', { type: 'string', describe: 'Only targets of this indicator' }), false),
-    ], wrap),
+    ]),
     noun('thresholds', 'Indicator thresholds (pa_thresholds)', [
       listCommand('thresholds', 'List thresholds with indicator, condition, value and breakdown element',
         (sdk, argv) => listThresholds(sdk, { indicator: argv.indicator, query: argv.query, limit: argv.limit, offset: argv.offset }),
         r => `${r.sys_id} on ${r.indicator?.name ?? '-'}: ${r.condition} ${num(r.value)}${r.breakdown ? ` / ${r.breakdown.name} ${r.element ?? ''}` : ''}${r.active ? '' : ' (inactive)'}; last check ${r.last_check ?? 'never'}`,
         y => y.option('indicator', { type: 'string', describe: 'Only thresholds of this indicator' }), false),
-    ], wrap),
+    ]),
     { command: 'audit', describe: 'Find Performance Analytics configuration that will not collect: uncollected indicators, failed jobs, unmapped breakdowns, broken formulas, stale scores',
       builder: y => y.strict().option('days', { type: 'number', default: 7, describe: 'Job logs to read, in days back (1-90)' })
         .option('periods', { type: 'number', default: 3, describe: 'Stale when the last score is older than this many of the indicator\'s periods (1-100)' })
