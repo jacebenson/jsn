@@ -72,6 +72,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.cli == 'true'
     uses: ./.github/workflows/cli.yml
+    with:
+      # PRs and ordinary main pushes run the full suite on Ubuntu and explicit
+      # focused platform tests on macOS/Windows. Manual dispatch and release
+      # callers request full_suite for all three.
+      full_suite: false
 
   workflows:
     name: GitHub tooling tests
@@ -102,7 +107,21 @@ jobs:
     if: always()
     needs: [target, changes, cli, workflows, site, docs]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Require successful release validation for generated release branches
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/scripts/verify-release-gate.mjs "$RELEASE_SHA" "$PR_NUMBER"
       - name: Require successful checks for affected applications
         env:
           TARGET: ${{ needs.target.result }}
