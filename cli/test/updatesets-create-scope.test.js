@@ -55,16 +55,14 @@ function fixture({ missing = false, denied = false, ineffective = false, selecti
 
 const SESSION_NOTE = "Current only in jsn's session and saved as your preference; other open signed-in sessions for the same user (such as a separate browser) keep their own selection until they reselect it or sign in again.";
 
-it('advertises --scope and the jsn-session caveat through the executable help', () => {
+it('advertises --scope and the jsn-session caveat through the executable help, resolves and verifies scope before creating, then selects the new set', async () => {
   const result = spawnSync(process.execPath, ['bin/jsn.js', 'updatesets', 'create', '--help'], {
     encoding: 'utf8', env: { ...process.env, JSN_NO_VERSION_CHECK: '1', JSN_NO_SKILL_CHECK: '1' },
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /--scope/);
   assert.ok(result.stdout.replace(/\s+/g, ' ').includes(SESSION_NOTE), result.stdout);
-});
 
-it('resolves and verifies scope before creating, then selects the new set', async () => {
   const f = fixture();
   await f.command.handler({ name: 'Feature', scope: 'sn_sow' }, f.app);
   const operations = f.calls.filter(call => call.picker || call.create);
