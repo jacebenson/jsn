@@ -1995,6 +1995,34 @@ checks the visualisation's scope against the capture context, and reads the
 result back. `dashboards add-widget --visualization` places a library
 visualisation on a tab with its component and properties, linked to it.
 
+## Platform Analytics scheduled exports
+
+```sh
+jsn analytics-exports list
+jsn analytics-exports show "Weekly service desk"
+jsn analytics-exports create --name "Weekly service desk" --dashboard "Service desk" \
+  --visualization "Open P1 incidents" --user abel.tuter --group "Service Desk" \
+  --run weekly --time 08:00:00 --expect-scope global --expect-update-set "Dashboards" --yes
+jsn analytics-exports update "Weekly service desk" --active false ...
+jsn analytics-exports run "Weekly service desk" --yes
+jsn analytics-exports delete "Weekly service desk" ...
+```
+
+A scheduled export is a `sysauto_par` row whose `to_export` lists
+`par_export_dashboard` and `par_export_visualization` items and whose
+notification (`par_notification_email` with a
+`par_notification_email_recipients` row) names who gets the files. `list` and
+`show` give each schedule's items, recipients, run type, next run
+(`sys_trigger`) and recent runs (`par_export_job`). `create`, `update`, `run`
+and `delete` go through `/api/now/par_scheduled_export`, the API the Schedule
+export screen uses, so its access checks and side rows are the platform's.
+`create` sends to instance users and groups only, never to typed addresses.
+`update` changes the name or active flag and sends the current items back
+unchanged. `run` is Execute now: it starts the export and waits up to 20 seconds for
+the run to show, as a `par_export_job` row or as the email it queues for the
+schedule's recipients (`sys_email`). Whether that email leaves the instance is
+up to its outbound mail settings. Each previews unless `--yes`.
+
 ## Performance Analytics configuration
 
 ```sh
