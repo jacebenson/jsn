@@ -51,14 +51,15 @@ async function existing(sdk, table, ids) {
   return found;
 }
 
-// Every row of a table, paged by sys_id, up to `cap`.
+// Every row of a table, paged by sys_id, up to `cap`. A short page is not the end (row ACLs thin a page); an empty one is.
 async function readAll(sdk, table, fields, cap) {
   const rows = [];
-  for (;;) {
+  for (let offset = 0; ;) {
     const want = Math.min(PAGE, cap + 1 - rows.length);
-    const got = await read(sdk, table, 'ORDERBYsys_id', fields, want, rows.length);
+    const got = await read(sdk, table, 'ORDERBYsys_id', fields, want, offset);
     rows.push(...got);
-    if (got.length < want || rows.length > cap) break;
+    offset += want;
+    if (!got.length || rows.length > cap) break;
   }
   return { rows: rows.slice(0, cap), complete: rows.length <= cap };
 }
@@ -92,7 +93,7 @@ async function findDashboard(sdk, identifier) {
   const rows = await read(sdk, 'pa_dashboards', bySysId ? `sys_id=${id}` : `name=${identifier}^ORDERBYsys_id`, DASHBOARD_FIELDS, 6);
   if (!rows.length) throw errNotFound('Core UI dashboard', identifier);
   if (rows.length > 1) throw errUsage(`More than one Core UI dashboard is named ${identifier} (${rows.slice(0, 5).map(row => raw(row.sys_id)).join(', ')}${rows.length > 5 ? ', ...' : ''}). Give its sys_id.`);
-  if (bySysId ? raw(rows[0].sys_id) !== id : shown(rows[0].name).toLowerCase() !== identifier.toLowerCase()) throw malformed(`asked for ${identifier}, got ${shown(rows[0].name) || raw(rows[0].sys_id)}`);
+  if (bySysId ? raw(rows[0].sys_id) !== id : raw(rows[0].name).toLowerCase() !== identifier.toLowerCase()) throw malformed(`asked for ${identifier}, got ${shown(rows[0].name) || raw(rows[0].sys_id)}`);
   return rows[0];
 }
 
@@ -101,9 +102,10 @@ const owned = (table, rows, field, id) => {
   return rows;
 };
 
+// A link row may name a homepage rather than a tab; only a tab sys_id that does not resolve is missing.
 const tabOf = (tabs, id) => {
-  const tab = tabs.find(t => raw(t.sys_id) === id);
-  return tab ? { sys_id: id, name: shown(tab.name) || null, missing: false, page: ref(tab.page), canvas: ref(tab.canvas_page) } : { sys_id: id, name: null, missing: true, page: null, canvas: null };
+  const tab = id && tabs.find(t => raw(t.sys_id) === id);
+  return tab ? { sys_id: id, name: shown(tab.name) || null, missing: false, page: ref(tab.page), canvas: ref(tab.canvas_page) } : { sys_id: id || null, name: null, missing: !!id, page: null, canvas: null };
 };
 
 export async function showDashboard(sdk, identifier) {
@@ -116,7 +118,7 @@ export async function showDashboard(sdk, identifier) {
   const bridges = owned('par_coreui_migration_bridge_dashboard', await read(sdk, 'par_coreui_migration_bridge_dashboard', `pa_dashboard=${id}^ORDERBYDESCsys_created_on^ORDERBYsys_id`, 'sys_id,pa_dashboard,par_dashboard,compatibility_mode,migration_type,active,is_last,sys_created_on', 21), 'pa_dashboard', id);
   const experience = data.experience_dashboard ? await existing(sdk, 'par_dashboard', [data.experience_dashboard.sys_id]) : new Set();
   return { ...data, experience_dashboard: data.experience_dashboard && { ...data.experience_dashboard, missing: !experience.has(data.experience_dashboard.sys_id) },
-    tabs: links.slice(0, LINK_LIMIT).map(link => ({ link: raw(link.sys_id), order: raw(link.order) || null, home: flag(link.home), ...tabOf(tabs, raw(link.tab)) })),
+    tabs: links.slice(0, LINK_LIMIT).map(link => ({ link: raw(link.sys_id), order: raw(link.order) || null, home: flag(link.home), homepage: ref(link.homepage), ...tabOf(tabs, raw(link.tab)) })),
     permissions: permissions.slice(0, LINK_LIMIT).map(p => ({ sys_id: raw(p.sys_id), type: shown(p.type) || null, identity: shown(p.identity) || null,
       user: ref(p.user), group: ref(p.group), role: ref(p.role), read: flag(p.read), write: flag(p.write), delete: flag(p.delete) })),
     breakdown_sources: sources.slice(0, LINK_LIMIT).map(s => ({ sys_id: raw(s.sys_id), breakdown_source: ref(s.breakdown_source), publisher: ref(s.publisher), order: raw(s.order) || null })),
@@ -210,7 +212,7 @@ export function formatDashboards(data, mode) {
     return ['Core UI dashboard (read-only)', dashLine(d),
       ...(d.experience_dashboard?.missing ? ['  The Platform Analytics dashboard it names is not on the instance.'] : []),
       `  Tabs: ${d.tabs.length ? '' : '(none)'}`.trimEnd(),
-      ...d.tabs.map(t => `    ${t.order ?? '-'} ${t.missing ? `missing tab ${t.sys_id}` : `${label(t)}, page ${label(t.page)}${t.canvas ? `, canvas ${label(t.canvas)}` : ''}`}${t.home ? ', home' : ''}`),
+      ...d.tabs.map(t => `    ${t.order ?? '-'} ${t.missing ? `missing tab ${t.sys_id}` : t.sys_id ? `${label(t)}, page ${label(t.page)}${t.canvas ? `, canvas ${label(t.canvas)}` : ''}` : 'no tab'}${t.homepage ? `, homepage ${label(t.homepage)}` : ''}${t.home ? ', home' : ''}`),
       `  Permissions: ${d.permissions.length ? '' : '(none)'}`.trimEnd(),
       ...d.permissions.map(p => `    ${p.identity || label(p.user || p.group || p.role)} (${p.type || 'no type'}): ${rights(p)}`),
       `  Breakdown sources: ${d.breakdown_sources.length ? '' : '(none)'}`.trimEnd(),

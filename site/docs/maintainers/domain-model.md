@@ -1409,8 +1409,11 @@ are read by the dashboard's raw sys_id, and a row naming another dashboard is a
 malformed response. A link to a dashboard, tab, page or canvas that is not on
 the instance is kept and marked missing, never dropped; the audit looks up by
 sys_id anything its own bounded reads did not return before calling it
-missing. A tab is held only when a link row names a dashboard on the instance,
-and when the tab link read is cut no tab is called unheld.
+missing. A link row may name a homepage instead of a tab; only a tab sys_id
+that does not resolve is a missing tab. A tab is held only when a link row
+names a dashboard on the instance, and when the tab link read is cut no tab is
+called unheld. The audit's reads page by offset until an empty page, because a
+page thinned by row ACLs is shorter than asked for without being the end.
 
 ---
 
