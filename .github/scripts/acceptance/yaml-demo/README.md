@@ -104,16 +104,18 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   ordinary PR CI receives no protected instance secrets. A same-repository PR author/operator
   manually dispatches the workflow from canonical `main` with the PR head SHA as
   `sha` after the PR exists. Maintainers may also dispatch it manually for a
-  main SHA. The production release workflow calls it via `workflow_call` for its
-  exact candidate `github.sha` before version bump, tag, GitHub release or npm
-  publish. No automatic lane runs writes on the older acceptance workflow.
+  main SHA. The release prepare workflow (`release-prod.yml`), itself dispatched
+  from canonical `main`, calls it via `workflow_call` for the exact generated
+  release branch commit only after creating the release pull request. No
+  automatic lane runs writes on the older acceptance workflow.
 - **Fork limitation:** the workflow is only loadable from canonical
   `jacebenson/jsn` on `refs/heads/main`, and the guard accepts only a commit
   reachable from canonical origin branches (`main` or a same-repository branch).
-  Fork PR heads are not present in canonical branch refs and are refused; fork
-  PRs cannot access the protected environment or its secrets automatically.
-  Fork contributors need a maintainer to mirror the commit on a same-repository
-  branch/PR before live evidence can be produced.
+  Branch-dispatched YAML is not trusted. Fork PR heads are not present in
+  canonical branch refs and are refused; fork PRs cannot access the protected
+  environment or its secrets automatically. Fork contributors need a maintainer
+  to mirror the commit on a same-repository branch/PR before live evidence can be
+  produced.
 - **Protected environment:** the execution job uses the `vendor-2` environment with
   required reviewers. Before any credentials are injected the workflow rechecks
   through the GitHub API that `vendor-2` still has `required_reviewers` with at least
@@ -157,14 +159,16 @@ has only `workflow_call` and `workflow_dispatch`, with one required exact input:
   blocked entry, missing pinned `BLOCKED` entry, or any unexpected `BLOCKED`
   path fails the gate, and reported counts/path totals must reconcile with the
   exact expected inventory.
-- **Gate visibility:** in `release-prod.yml`, the reusable workflow is the
-  `Live YAML acceptance gate` job and the `release` job declares
-  `needs: live-acceptance` with no `continue-on-error`, so its pending/approved,
-  failed, cancelled or skipped state is visible in the release workflow graph
-  and blocks version bump, tag push, npm publish and GitHub release. Keep the
-  existing required `Tests` check in branch protection/rulesets for PR merges;
-  the live gate is intentionally a protected manual/dispatch evidence workflow
-  plus an internal release dependency, not an automatic PR status check.
+- **Gate visibility:** in `release-prod.yml` (dispatched from `main`), the
+  reusable workflow is the `Live YAML acceptance gate` job and the final
+  `Record successful release validation` job requires `prepare`,
+  `cli-validation` and `live-acceptance` with no `continue-on-error`. Only after
+  all three pass does it attach `Release validation` and required `Tests` checks
+  to the exact candidate SHA. Ordinary `Tests` on generated release branches
+  refuses to pass without that `Release validation` check, so pending/approved,
+  failed, cancelled or skipped gate state blocks merge. Keep the existing
+  required `Tests` check in branch protection/rulesets for PR merges; the live
+  gate remains a protected dispatch/release lane, not a normal feature PR check.
 
 ### New coverage rule
 
