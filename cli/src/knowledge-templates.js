@@ -19,7 +19,7 @@ const NO_PLUGIN = () => errUsageHint('This instance has no article templates: kb
 const TYPES = { integer: [/^-?\d+$/, 'a whole number'], glide_date: [/^\d{4}-\d{2}-\d{2}$/, 'a date as YYYY-MM-DD'],
   glide_date_time: [/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, 'a date and time as YYYY-MM-DD HH:MM:SS, stored as UTC'] };
 
-const plain = (value, what) => {
+export const plain = (value, what) => {
   const text = typeof value === 'string' ? value.trim() : '';
   if (!text || /[\^\p{Cc}]/u.test(text)) throw errUsage(`${what} must be a name or sys_id without ^ or line breaks. ${NOTHING}`);
   return text;
@@ -79,19 +79,20 @@ export async function readKnowledgeTemplates(sdk, { template, kb } = {}) {
   const withBases = templates.map(t => ({ ...t, offered_in: bases.filter(b => offered(t, b.sys_id, links)).map(b => ({ sys_id: b.sys_id, title: b.title, listed: links.some(l => l.kb === b.sys_id && l.template === t.sys_id) })) }));
   if (kbName === undefined) return { knowledge_base: null, templates: withBases, has_more, bases_has_more: rows.length > BASE_LIMIT };
   const [base] = bases;
+  if (SYS_ID.test(kbName) ? base.sys_id !== kbName : base.title.toLowerCase() !== kbName.toLowerCase()) throw malformed(`asked for knowledge base ${kbName}, got ${base.title}`);
   return { knowledge_base: { ...base, lists_templates: links.length > 0 }, templates: withBases.filter(t => t.offered_in.length), has_more, bases_has_more: false };
 }
 
 const fieldLine = f => `  ${f.label} (${f.column}, ${f.type})${f.mandatory ? ' mandatory' : ''}${f.active ? '' : ' inactive'}`;
 export function formatKnowledgeTemplates(data) {
   const kb = data.knowledge_base;
-  const head = kb ? [`Templates the form offers in ${kb.title} [${kb.sys_id}]${kb.lists_templates ? ', which lists its templates' : ', which lists none, so every active template'}:`,
+  const head = kb ? [`Templates the form offers in ${kb.title} [${kb.sys_id}]${kb.lists_templates ? ', which lists its templates' : ', which lists none (or this profile cannot read kb_template_m2m_knowledge_base), so every active template'}:`,
     `Standard (kb_knowledge, the Text field)${kb.standard ? '' : ': disabled for this base'}`] : [];
   const body = data.templates.flatMap(t => [
     `${t.name} [${t.sys_id}] table ${t.table}${t.active ? '' : ' (inactive: the form does not offer it)'}`,
     ...(t.fields.length ? t.fields.map(fieldLine) : ['  no fields']),
     ...(kb ? [] : [`  Offered in: ${t.active ? t.offered_in.map(b => `${b.title}${b.listed ? ' (listed)' : ''}`).join(', ') || 'no active base' : 'none'}`]), '']);
-  return [...head, ...(head.length ? [''] : []), ...body,
+  return [...head, ...(head.length ? [''] : []), ...body, ...(data.templates.length || kb ? [] : ['No article templates came back. A profile that cannot read kb_article_template gets an empty reply too.']),
     ...(data.has_more ? [`Only the first ${TEMPLATE_LIMIT} templates are shown; name one to see it.`] : []),
     ...(data.bases_has_more ? [`Only the first ${BASE_LIMIT} active bases were checked; add --kb to check one.`] : []),
     ...(kb ? [] : ['A base that lists templates offers only those; one that lists none offers every active template. Every base also offers Standard unless it disables it.'])].join('\n').trimEnd();

@@ -37,6 +37,7 @@ async function world(t) {
         const [, key, value] = q.match(/^(sys_id|child_table|article_template)=([^^]*)/) || [];
         return json({ result: templates.filter(row => !key || row[key].toLowerCase() === value.toLowerCase() || (key === 'article_template' && row.child_table === value)) });
       }
+      if (s.dropText && req.method === 'PATCH' && req.pathname.includes('/kb_knowledge/')) return json({ result: {} });
       if (s.refuse && req.method !== 'GET' && req.pathname.includes('/kb_template_')) return failure(403, s.refuse);
       if (req.method === 'POST' && table === 'kb_template_how_to') {
         const row = { ...req.json(), sys_id: [NEW, id('3'), id('4')][s.inserts = (s.inserts ?? -1) + 1], number: 'KB0010009', workflow_state: 'draft', version: '0.01', valid_to: '2100-01-01', sys_class_name: table, ...s.insert };
@@ -111,7 +112,7 @@ test('knowledge create --template and update write the template\'s fields on its
   // Refusals write nothing: input errors send no request at all, the rest only read.
   const sent = mock.requests.length;
   for (const args of [['--kb', 'IT', '--title', 'x', '-f', 'kb_steps=1'], ['--kb', 'IT', '--template', 'How To', '--title', 'x', '--text-file', intro],
-    ['--kb', 'IT', '--template', 'How To', '--title', 'x', '-f', 'bad name=1'], ['--kb', 'IT', '--template', 'How To', '--title', 'x', '-f', `kb_steps=@${path.join(scratch, 'missing')}`]]) {
+    ['--kb', 'IT', '--template', 'How^To', '--title', 'x'], ['--kb', 'IT', '--template', 'How To', '--title', 'x', '-f', 'bad name=1'], ['--kb', 'IT', '--template', 'How To', '--title', 'x', '-f', `kb_steps=@${path.join(scratch, 'missing')}`]]) {
     assert.notEqual((await run('create', ...args, '--yes')).exit, 0, args.join(' '));
   }
   assert.equal(mock.requests.length, sent);
@@ -142,7 +143,11 @@ test('knowledge create --template and update write the template\'s fields on its
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why, args.join(' '));
   }
+  // A Text the instance did not keep reads back empty, so the update exits 1.
+  s.dropText = true;
+  const lost = await run('update', 'KB0010003', '--text-file', intro, '--yes');
+  assert.deepEqual([lost.exit, lost.data.mismatches], [1, ['Text']]);
   s.refuse = 'You do not have permission to contribute to this knowledge base.';
   assert.match((await run('update', 'KB0010001', '-f', 'kb_steps=1', '--yes')).stdout, /The instance refused the change: .*permission to contribute/);
-  assert.equal(posts().length, writes + 2, 'only the update that passed and the one the instance refused were sent');
+  assert.equal(posts().length, writes + 3, 'only the two updates that passed checks and the one the instance refused were sent');
 });

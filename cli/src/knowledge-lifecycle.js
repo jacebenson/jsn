@@ -5,7 +5,7 @@
 // and the rest), and with --yes calls the Knowledge method that button calls. Only validated sys_ids reach the script.
 import fs from 'node:fs';
 import { AppError, CodeAPI, CodeAmbiguous, errNotFound, errUsage, errUsageHint } from './errors.js';
-import { parseTemplateFields, resolveTemplate, templateForTable, templateMismatches, templateValues } from './knowledge-templates.js';
+import { parseTemplateFields, plain, resolveTemplate, templateForTable, templateMismatches, templateValues } from './knowledge-templates.js';
 
 const SYS_ID = /^[0-9a-f]{32}$/;
 const MARK = 'JSN_KB_LIFECYCLE:';
@@ -267,6 +267,7 @@ export async function createArticle(sdk, { kb, category, title, textFile, templa
   const kbName = named(kb, '--kb');
   const categoryName = category === undefined ? null : named(category, '--category');
   if (template !== undefined && textFile !== undefined) throw errUsageHint(`--text-file fills the Standard template's Text field; a template's own fields hold the body. ${NOTHING}`, 'Set them with --field <column>=@file; jsn knowledge templates lists each template\'s columns.');
+  if (template !== undefined) plain(template, '--template');
   const values = parseTemplateFields(field, template ?? null);
   const text = readBody(textFile, readFile);
   const base = await findBase(sdk, kbName);
@@ -334,10 +335,10 @@ export async function updateArticle(sdk, { article: input, title, category, text
     if (error?.status !== 400 && error?.status !== 403) throw error;
     throw new AppError(error.code || CodeAPI, `The instance refused the change: ${error.message}`, `jsn usercriteria check <user> --article ${found.number} says whether a user can contribute.`, error.status, error);
   }
-  const [row] = await read(sdk, table, `sys_id=${found.sys_id}`, ['sys_id,number,short_description,workflow_state,version,kb_category', ...Object.keys(values)].join(','), 1);
+  const [row] = await read(sdk, table, `sys_id=${found.sys_id}`, ['sys_id,number,short_description,workflow_state,version,kb_category,text', ...Object.keys(values)].join(','), 1);
   const mismatches = !row || raw(row.sys_id) !== found.sys_id ? ['the article could not be read back'] : [
     title !== undefined && shown(row.short_description) !== title.trim() && 'title', cat && raw(row.kb_category) !== cat.sys_id && 'category',
-    raw(row.workflow_state) !== 'draft' && `state (${raw(row.workflow_state)})`, ...(tpl ? templateMismatches(tpl, values, row) : [])].filter(Boolean);
+    raw(row.workflow_state) !== 'draft' && `state (${raw(row.workflow_state)})`, text !== null && !raw(row.text).trim() && 'Text', ...(tpl ? templateMismatches(tpl, values, row) : [])].filter(Boolean);
   return { dry_run: false, writes_performed: true, ...plan, verified: !mismatches.length, ...(mismatches.length ? { mismatches } : {}) };
 }
 
