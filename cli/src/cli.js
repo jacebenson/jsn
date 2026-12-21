@@ -565,7 +565,10 @@ export function buildCLI() {
     .command(deferredFamily('transactions', wrap))
 
     .command(deferredFamily('platform', wrap))
+    .command(deferredFamily('aiagents', wrap))
+    .command(deferredFamily('mcpservers', wrap))
     .command(deferredFamily('aisearch', wrap))
+    .command(deferredFamily('nowassist', wrap))
     .command(deferredFamily('snippets', wrap))
     .command(deferredFamily('tickets', wrap))
     .command(deferredFamily('codesearch', wrap))
