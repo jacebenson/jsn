@@ -1,5 +1,6 @@
 import { deferredFamilyDefinition } from '../command-families.js';
 import { formatCommandList } from '../helpers.js';
+import { portalWriteCommands } from './sp-write.js';
 import { auditPortals, auditSummary, formatAudit, formatMenu, formatMenus, formatPortal, formatPortals, formatTheme, formatThemes, listMenus, listPortals, listThemes, showMenu, showPortal, showTheme } from '../sp-portal.js';
 
 const out = (app, data, text, summary, breadcrumbs = []) => {
@@ -64,7 +65,7 @@ export function portalsCmd(wrap) {
     ...deferredFamilyDefinition('portals'),
     handler: wrap(async (argv, app) => app.ok({ subcommands: argv.subcommands || [], _formatted: formatCommandList({ title: 'Service Portal portals, menus and themes', commands: argv.subcommands || [] }) },
       { summary: 'Service Portal portals, menus and themes', breadcrumbs: [{ action: 'list', cmd: 'jsn portals list', description: 'List portals' }] })),
-    builder: y => portalReadCommands(wrap).reduce((y, command) => y.command(command), y
+    builder: y => [...portalReadCommands(wrap), ...portalWriteCommands(wrap)].reduce((y, command) => y.command(command), y
       .epilogue('Pages and widgets have their own commands: jsn sppages tree <page> lays a page out; jsn spwidgets where <widget> finds every page and portal a widget is on.')),
   };
 }

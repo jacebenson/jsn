@@ -554,6 +554,7 @@ export function buildCLI() {
     .command(deferredFamily('workspaces', wrap))
     .command(deferredFamily('announcements', wrap))
     .command(deferredFamily('dashboards', wrap))
+    .command(deferredFamily('visualizations', wrap))
     .command(deferredFamily('pa', wrap))
     .command(deferredFamily('pawidgets', wrap))
     // USER EXPERIENCE — Navigation
@@ -584,6 +585,7 @@ export function buildCLI() {
     .command(deferredFamily('aisearch', wrap))
     .command(deferredFamily('nowassist', wrap))
     .command(deferredFamily('assistants', wrap))
+    .command(deferredFamily('ailogs', wrap))
     .command(deferredFamily('vatopics', wrap))
     .command(deferredFamily('snippets', wrap))
     .command(deferredFamily('tickets', wrap))
