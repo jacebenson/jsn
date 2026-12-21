@@ -584,6 +584,14 @@ const deferredFamilies = {
     capabilities: { queryTable: "http_connection", mutationSubcommands: [] },
     module: "./commands/connections.js", exportName: "connectionsCmd",
   },
+  "basicauth": {
+    definition: {
+      command: "basicauth [subcommand]",
+      describe: "Move off Basic Auth: the restriction's status, recorded accounts and what still uses it (read-only)",
+    },
+    capabilities: { queryTable: "sys_user_basic_auth_exception", mutationSubcommands: [] },
+    module: "./commands/basicauth.js", exportName: "basicauthCmd",
+  },
   "nowassist": {
     definition: {
       command: "nowassist [subcommand]",
