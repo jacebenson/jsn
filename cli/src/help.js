@@ -144,6 +144,7 @@ const UX_COMMANDS = [
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
   { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
+  { name: 'portals', alias: 'portal', desc: 'Service Portal portals, menus, themes and audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
   { name: 'announcements', desc: 'Portal and banner announcements: live, audit, create, update' },
 
@@ -180,7 +181,7 @@ const DATA_COMMANDS = [
 
   { name: 'records', desc: 'Generic Table API (any table)' },
   { name: 'reports', desc: 'Reports: list, show, create and update' },
-  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, configuration, audit' },
+  { name: 'pa', desc: 'Performance Analytics: indicators, jobs, scores, configuration, audit, health and job runs' },
   { name: 'transactions', desc: 'Transaction timings; list and kill running transactions' },
   { name: 'snippets', desc: 'Saved query snippets' },
 ];

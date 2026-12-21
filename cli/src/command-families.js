@@ -1101,12 +1101,12 @@ const deferredFamilies = {
     definition: {
       command: "pa [subcommand]",
       aliases: ["performance-analytics"],
-      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit",
-      summary: "Performance Analytics indicators, jobs, scores and configuration",
+      describe: "Performance Analytics: indicators, sources, breakdowns, collection jobs and their logs, scores, targets, thresholds, configuration (groups, units, scripts, buckets, colour schemes, retention), audit, collection health and job runs",
+      summary: "Performance Analytics indicators, jobs, scores, configuration and health",
     },
     // A configuration noun is one table; a write on an application-file table (extends sys_metadata) needs the scope and update set guard.
     capabilities: {
-      queryTable: argv => PA_TABLES[argv._?.[1]] || "pa_indicators",
+      queryTable: argv => PA_TABLES[argv._?.[1]] || ({ health: "sysauto_pa", runs: "pa_job_run_stats" })[argv._?.[1]] || "pa_indicators",
       table: argv => PA_TABLES[argv._?.[1]],
       mutationContext: "table",
       mutationSubcommands: ["groups create", "groups update", "groupmembers add", "groupmembers update", "units create", "units update", "scripts create", "scripts update",
@@ -1135,6 +1135,16 @@ const deferredFamilies = {
       mutationReadOnlyFlags: { deploy: ["dry-run"] },
     },
     module: "./commands/aiux.js", exportName: "aiuxCmd",
+  },
+  "portals": {
+    definition: {
+      command: "portals [subcommand]",
+      aliases: ["portal", "spportals"],
+      describe: "Service Portal portals with their pages, theme and menu; menus, themes and an audit of broken links",
+      summary: "Service Portal portals, menus and themes",
+    },
+    capabilities: { queryTable: "sp_portal", mutationContext: "table", table: "sp_portal", mutationSubcommands: [] },
+    module: "./commands/portals.js", exportName: "portalsCmd",
   },
   "workspaces": {
     definition: {
