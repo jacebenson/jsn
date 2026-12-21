@@ -923,6 +923,7 @@ const deferredFamilies = {
         "breakdowns create", "breakdowns update", "breakdowns map", "targets create", "targets update", "thresholds create", "thresholds update", "jobs create", "jobs update", "jobs add-indicator", "jobs run"],
       operations: { "indicators add-breakdown": "create", "breakdowns map": "create", "jobs add-indicator": "create" },
       mutationContextExemptSubcommands: ["jobs run"],
+      executionSubcommands: ["jobs run"],
     },
     module: "./commands/pa.js", exportName: "paCmd",
   },

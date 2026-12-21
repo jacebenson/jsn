@@ -4,10 +4,10 @@
 // (formula and frequency checks, mapping and uniqueness checks). jsn checks the same things first, so a plan the
 // platform would refuse is refused before anything is written, and every write is read back field by field.
 // Running a job calls SncTriggerSynchronizer.executeNow, as the job form's Execute Now button does.
-import { AppError, CodeAPI, errUsage, errUsageHint } from './errors.js';
+import { AppError, CodeAPI, CodeForbidden, errUsage, errUsageHint } from './errors.js';
 import { readTableMetadata, resolveField } from './query-metadata.js';
 import { assertWriteQuery } from './query-validate.js';
-import { CHOICES, SYS_ID, ancestry, choice, choiceValue, dateArg, formulaRefs, jobLog, malformed, raw, read, resolve, shown } from './pa-core.js';
+import { CHOICES, SYS_ID, ancestry, choice, choiceValue, dateArg, jobLog, malformed, raw, read, resolve, shown } from './pa-core.js';
 
 const NOTHING = 'Nothing was written.';
 const refuse = (message, hint) => hint ? errUsageHint(`${message} ${NOTHING}`, hint) : errUsage(`${message} ${NOTHING}`);
@@ -63,17 +63,26 @@ const number = (value, flag) => {
 };
 
 // Formulas are stored with [[sys_id]] for each indicator, as the form saves them; a name is looked up exactly.
-async function formula(sdk, value, self) {
+function formulaParts(value) {
   const source = typeof value === 'string' ? value.trim() : '';
   if (!source || source.length > 4000 || /[\r\n]/.test(source)) throw refuse('--formula must be one line of at most 4000 characters, such as "[[Number of resolved incidents]] / [[Number of new incidents]] * 100".');
   const parts = [...source.matchAll(/(\[\[|\{\{)([^\]}]*)(\]\]|\}\})/g)];
   if (!parts.length) throw refuse('--formula names no indicator; write each as [[name]] or [[sys_id]].');
+  for (const [whole, , inner] of parts) {
+    const rest = inner.split('/').slice(1).map(part => part.trim());
+    // Only the indicator is looked up by name; a breakdown and element are stored as the form stores them, by sys_id.
+    if (inner.includes('>') || rest.some(part => !SYS_ID.test(part) && !/^[a-z_]+$/.test(part))) throw refuse(`--formula ${whole}: give a breakdown and element by sys_id, [[indicator / breakdown sys_id / element sys_id]].`);
+  }
+  return { source, parts };
+}
+
+async function formula(sdk, value, self) {
+  const { source, parts } = formulaParts(value);
   let out = source;
   const used = [];
   for (const [whole, open, inner, close] of parts) {
     const [head, ...rest] = inner.split('/');
     const name = head.trim();
-    if (inner.includes('>')) throw refuse(`--formula ${whole}: name a breakdown element in the stored form, [[indicator / breakdown / element]], with sys_ids.`);
     const row = await resolve(sdk, 'indicators', name, 'type');
     if (self && raw(row.sys_id) === self) throw refuse('--formula cannot name the indicator itself.');
     used.push({ sys_id: raw(row.sys_id), name: shown(row.name) });
@@ -85,13 +94,22 @@ async function formula(sdk, value, self) {
 const comparable = (fieldName, value) => {
   const v = String(value ?? '').trim();
   if (fieldName === 'conditions') return v.replace(/\^EQ$/, '');
-  if (fieldName === 'formula') return formulaRefs(v).join(',');
+  if (fieldName === 'formula') return v.replace(/\s+/g, '');
   return /^-?\d+(\.\d+)?$/.test(v) ? String(Number(v)) : v;
 };
 
 /** Write one planned record and read it back; every field sent must read back as sent. */
 export async function applyRecord(sdk, plan) {
-  const row = plan.sys_id ? await sdk.update(plan.table, plan.sys_id, plan.body, { method: 'PATCH' }) : await sdk.create(plan.table, plan.body);
+  let row;
+  try {
+    row = plan.sys_id ? await sdk.update(plan.table, plan.sys_id, plan.body, { method: 'PATCH' }) : await sdk.create(plan.table, plan.body);
+  } catch (error) {
+    // The create (and delete) ACLs of indicators and breakdowns call SNC.PAUtils.isPremium(), and admin does not override them.
+    if (error?.code === CodeForbidden && !plan.sys_id && ['pa_indicators', 'pa_breakdowns'].includes(plan.table)) {
+      throw new AppError(CodeForbidden, `${error.message}. Nothing was written.`, `Creating ${plan.table === 'pa_indicators' ? 'an indicator' : 'a breakdown'} needs Performance Analytics premium on the instance: the platform's create ACL checks SNC.PAUtils.isPremium(), and admin does not override it. Updating an existing one does not.`, 403, error);
+    }
+    throw error;
+  }
   const id = plan.sys_id || raw(row?.sys_id);
   if (!SYS_ID.test(id)) throw new AppError(CodeAPI, `Creating the ${plan.label} returned no sys_id; check before trying again.`);
   const fields = Object.keys(plan.body);
@@ -101,11 +119,14 @@ export async function applyRecord(sdk, plan) {
   return { sys_id: id, verified: !differs.length, ...(differs.length ? { differs } : {}), stored: Object.fromEntries(fields.map(name => [name, raw(back[name])])) };
 }
 
+/** The fields of body that differ from the record as read. */
+const unchanged = (row, body) => Object.fromEntries(Object.entries(body).filter(([name, value]) => comparable(name, raw(row[name])) !== comparable(name, value)));
+
 /** Changes an update would make, from the record as read; an update that changes nothing is refused. */
 function changes(kind, row, body) {
-  const diff = Object.entries(body).filter(([name, value]) => comparable(name, raw(row[name])) !== comparable(name, value)).map(([name, value]) => ({ field: name, from: raw(row[name]), to: value }));
-  if (!diff.length) throw refuse(`Nothing to change: the ${kind} already has those values.`);
-  return Object.fromEntries(diff.map(change => [change.field, change.to]));
+  const diff = unchanged(row, body);
+  if (!Object.keys(diff).length) throw refuse(`Nothing to change: the ${kind} already has those values.`);
+  return diff;
 }
 
 // ---- Indicators ----
@@ -139,9 +160,9 @@ async function automatedFields(app, source, argv, current = {}) {
 async function commonFields(sdk, argv) {
   const body = {};
   if (argv.name !== undefined) body.name = text(argv.name, '--name');
-  if (argv.unit !== undefined) body.unit = await unitId(sdk, argv.unit);
   if (argv.direction !== undefined) body.direction = choiceValue(CHOICES.direction, argv.direction, '--direction');
   if (argv.precision !== undefined) body.precision = String(int(argv.precision, '--precision', 0, 10));
+  if (argv.unit !== undefined) body.unit = await unitId(sdk, argv.unit);
   if (argv.description !== undefined) body.description = String(argv.description).slice(0, 4000);
   return body;
 }
@@ -156,6 +177,8 @@ export async function planIndicator(app, argv) {
   if (type === '1' && argv.source === undefined) throw refuse('An automated indicator needs --source, its indicator source.');
   if (type === '2' && argv.formula === undefined) throw refuse('A formula indicator needs --formula.');
   const frequency = argv.frequency === undefined ? undefined : choiceValue(CHOICES.frequency, argv.frequency, '--frequency');
+  if (argv.precision !== undefined) int(argv.precision, '--precision', 0, 10);
+  if (type === '2') formulaParts(argv.formula);
   const body = { name, type, ...await commonFields(sdk, argv) };
   let source = null, used = [];
   if (type === '1') {
@@ -174,6 +197,9 @@ export async function planIndicator(app, argv) {
 export async function planIndicatorUpdate(app, argv) {
   const sdk = app.sdk;
   if (argv.name !== undefined) text(argv.name, '--name');
+  if (argv.precision !== undefined) int(argv.precision, '--precision', 0, 10);
+  if (argv.formula !== undefined) formulaParts(argv.formula);
+  if (argv.conditions !== undefined && /[\r\n]/.test(String(argv.conditions))) throw refuse('--conditions must be an encoded query on one line.');
   const row = await resolve(sdk, 'indicators', argv.indicator, 'type,cube,aggregate,field,conditions,frequency,formula,unit,direction,precision,description,sys_scope');
   const type = raw(row.type);
   if (type !== '1' && (argv.aggregate !== undefined || argv.field !== undefined || argv.conditions !== undefined)) throw refuse('--aggregate, --field and --conditions are for automated indicators.');
@@ -221,6 +247,7 @@ export async function planSource(app, argv) {
 
 export async function planSourceUpdate(app, argv) {
   if (argv.name !== undefined) text(argv.name, '--name');
+  if (argv.conditions !== undefined && /[\r\n]/.test(String(argv.conditions))) throw refuse('--conditions must be an encoded query on one line.');
   const row = await resolve(app.sdk, 'sources', argv.source, 'facts_table,frequency,conditions,sys_scope');
   const body = {};
   if (argv.name !== undefined) { body.name = text(argv.name, '--name'); if (body.name.toLowerCase() !== shown(row.name).toLowerCase()) await unique(app.sdk, 'sources', body.name); }
@@ -244,6 +271,7 @@ export async function planBreakdownSource(app, argv) {
 
 export async function planBreakdownSourceUpdate(app, argv) {
   if (argv.name !== undefined) text(argv.name, '--name');
+  if (argv.conditions !== undefined && /[\r\n]/.test(String(argv.conditions))) throw refuse('--conditions must be an encoded query on one line.');
   const row = await resolve(app.sdk, 'breakdown-sources', argv.source, 'facts_table,field,conditions,sys_scope');
   const body = {};
   if (argv.name !== undefined) { body.name = text(argv.name, '--name'); if (body.name.toLowerCase() !== shown(row.name).toLowerCase()) await unique(app.sdk, 'breakdown-sources', body.name); }
@@ -276,6 +304,8 @@ export async function planBreakdownUpdate(app, argv) {
 
 /** A breakdown's mapping for one facts table: created, or its field changed when the table already has one. */
 export async function planMapping(app, argv) {
+  if (!/^[a-z0-9_]{1,80}$/.test(String(argv.table ?? '').trim())) throw refuse('--table must be a table name such as incident.');
+  if (!/^[a-z0-9_]+$/.test(String(argv.field ?? '').trim())) throw refuse('--field must be a field name such as assignment_group.');
   const bd = await resolve(app.sdk, 'breakdowns', argv.breakdown, 'type');
   if (raw(bd.type) === '3') throw refuse('An external breakdown is fed by API and takes no mapping.');
   const facts = await table(app.sdk, argv.table);
@@ -327,13 +357,15 @@ export async function planTargetUpdate(app, argv) {
   const [row] = await read(app.sdk, 'pa_targets', `sys_id=${id}`, 'sys_id,indicator,display_name,active,sys_scope', 1);
   if (!row) throw refuse(`No target ${id}.`);
   const body = { ...(label ? { display_name: label } : {}), ...(argv.active !== undefined ? { active: argv.active ? 'true' : 'false' } : {}) };
-  const plan = { table: 'pa_targets', sys_id: id, label: `target on "${shown(row.indicator)}"`, scope: raw(row.sys_scope), body: Object.keys(body).length ? changes('target', row, body) : {} };
+  if (!Object.keys(body).length && value === undefined) throw refuse('Give something to change: --value with --from, --label, or --active.');
+  const plan = { table: 'pa_targets', sys_id: id, label: `target on "${shown(row.indicator)}"`, scope: raw(row.sys_scope), body: unchanged(row, body) };
   if (value !== undefined) {
     const [at] = await read(app.sdk, 'pa_target_values', `target=${id}^target_at=${from}`, 'sys_id,target,value,target_at,target_review', 1);
     const valueBody = { value: String(value), target_at: from, ...(review ? { target_review: review } : {}) };
-    plan.value = at ? { table: 'pa_target_values', sys_id: raw(at.sys_id), label: 'target value', body: changes('target value', at, valueBody) } : { table: 'pa_target_values', label: 'target value', body: valueBody };
+    const changed = at ? unchanged(at, valueBody) : valueBody;
+    if (Object.keys(changed).length) plan.value = { table: 'pa_target_values', ...(at ? { sys_id: raw(at.sys_id) } : {}), label: 'target value', body: changed };
   }
-  if (!Object.keys(plan.body).length && !plan.value) throw refuse('Give something to change: --value with --from, --label, or --active.');
+  if (!Object.keys(plan.body).length && !plan.value) throw refuse('Nothing to change: the target already has those values.');
   return plan;
 }
 
@@ -385,13 +417,17 @@ function jobFields(argv, current = {}) {
 
 export async function planJob(app, argv) {
   const name = text(argv.name, '--name');
-  const body = { name, run_type: 'daily', run_time: '1970-01-01 00:00:00', active: 'true', score_operator: 'relative', score_relative_start: '1', score_relative_start_interval: 'days', score_relative_end: '1', score_relative_end_interval: 'days', ...jobFields(argv) };
+  const body = { name, run_type: 'daily', run_time: '1970-01-01 00:00:00', active: 'true', score_operator: 'relative', score_relative_start: '1', score_relative_start_interval: 'days', score_relative_end: '1', score_relative_end_interval: 'days', ...jobFields(argv, { start: 1, end: 1, unit: 'days' }) };
   await unique(app.sdk, 'jobs', name);
   return { table: 'sysauto_pa', label: `job "${name}"`, body };
 }
 
 export async function planJobUpdate(app, argv) {
   if (argv.name !== undefined) text(argv.name, '--name');
+  jobFields({ ...argv, startAgo: undefined, endAgo: undefined, unit: undefined }); // the input-only checks, before any read
+  if (argv.unit !== undefined && !UNITS.includes(argv.unit)) throw refuse(`--unit must be one of ${UNITS.join(', ')}.`);
+  int(argv.startAgo, '--start-ago', 0, 10000); int(argv.endAgo, '--end-ago', 0, 10000);
+  if (argv.startAgo !== undefined && argv.endAgo !== undefined && argv.endAgo > argv.startAgo) throw refuse('--end-ago must be at most --start-ago: collection runs from the older date to the newer.');
   const row = await resolve(app.sdk, 'jobs', argv.job, 'run_type,run_time,active,score_operator,score_relative_start,score_relative_start_interval,score_relative_end,score_relative_end_interval,sys_scope');
   const body = jobFields(argv, raw(row.score_operator) === 'relative' ? { start: Number(raw(row.score_relative_start)), end: Number(raw(row.score_relative_end)), unit: raw(row.score_relative_start_interval) } : {});
   if (argv.name !== undefined) { body.name = text(argv.name, '--name'); if (body.name.toLowerCase() !== shown(row.name).toLowerCase()) await unique(app.sdk, 'jobs', body.name); }
@@ -465,6 +501,6 @@ export async function runJob(app, plan, { wait = true, poll = 5000 } = {}) {
       return { ...result, waited: true, finished: true, log: detail.log, problems: detail.rows };
     }
     if (Date.now() >= deadline) return { ...result, waited: true, finished: false, log: log && raw(log.sys_id) !== before ? { sys_id: raw(log.sys_id), state: choice(CHOICES.log_state, log.state) } : null };
-    await sleep(Math.min(poll, 1000 * attempt));
+    await sleep(Math.min(poll, 250 * attempt));
   }
 }

@@ -18,7 +18,7 @@ async function world(t, { cards } = {}) {
       sys_dictionary: [['task', 'priority', 'integer'], ['task', 'active', 'boolean'], ['task', 'assignment_group', 'reference', 'sys_user_group'], ['task', 'short_description', 'string'], ['incident', 'reopen_count', 'integer']]
         .map(([name, element, internal_type, reference = ''], n) => ({ sys_id: id(String(n)).slice(0, 31) + 'd', name, element, internal_type, reference })),
       pa_units: [{ sys_id: '0'.repeat(31) + 'e', name: '#' }],
-      pa_cubes: [{ sys_id: CUBE, name: 'Open incidents', facts_table: 'incident', frequency: '10', conditions: 'active=true' }],
+      pa_cubes: [{ sys_id: CUBE, name: 'Open incidents', facts_table: 'incident', frequency: '10', conditions: 'active=true', sys_scope: 'global' }],
       pa_indicators: [ind(IND, 'Number of open incidents', '1', '7'), ind(FORM, '% open', '2', '20', { formula: `[[${IND}]] / [[${GONE} / ${PRIO} / x]] * 100` }),
         ind(ORPHAN, 'Orphan', '1', '8'), ind(STALE, 'Stale', '1', '9'), ind(TWIN_A, 'Twin', '3', '10'), ind(TWIN_B, 'Twin', '3', '11')],
       pa_breakdowns: [{ sys_id: PRIO, name: 'Priority', type: '1', dimension: dv(DIM, 'Priorities') }, { sys_id: GROUP, name: 'Assignment group', type: '1', dimension: '' }],
@@ -158,12 +158,17 @@ test('pa writes preview without writing, refuse what the platform would refuse b
     [['targets', 'create', '--indicator', IND, '--value', '5', '--from', '2027-01-01'], /already has a target/],
     [['jobs', 'create', '--name', 'H', '--start-ago', '1', '--end-ago', '5'], /--end-ago must be at most --start-ago/],
     [['thresholds', 'create', '--indicator', IND, '--condition', 'all_time_high', '--value', '3'], /takes no --value/],
+    [['indicators', 'update', IND, '--formula', `[[Stale / Priority / High]]`], /by sys_id/],
   ]) {
     const out = await run(...args, '--yes', ...INTENT);
     assert.notEqual(out.exit, 0, args.join(' '));
     assert.match(out.stdout + out.stderr, why, `${args.join(' ')}: exit ${out.exit}`);
   }
   assert.equal(mock.writes().length, 0);
+  // Input alone settles it before the job is read.
+  const reads = mock.requestsTo('GET', '/api/now/table/sysauto_pa').length;
+  const late = await run('jobs', 'update', 'Daily', '--time', '25:00', '--yes', ...INTENT);
+  assert.deepEqual([late.exit, mock.requestsTo('GET', '/api/now/table/sysauto_pa').length], [2, reads]);
 
   // A mapping on task covers an indicator on incident, so the breakdown can be assigned.
   const assigned = await run('indicators', 'add-breakdown', 'Orphan', '--breakdown', 'Priority', '--hidden', '--yes', ...INTENT);
@@ -206,6 +211,7 @@ test('pa jobs run previews the range, refuses a job that collects nothing, runs 
   s.allowed = false; s.started = false;
   const denied = await run('jobs', 'run', 'Daily', '--yes');
   assert.match(denied.stdout + denied.stderr, /does not let this user run/);
+  assert.deepEqual([denied.exit, s.ran], [2, 2]);
   s.allowed = true; s.started = true; s.runState = 'collected_error';
   mock.table('pa_job_logs').shift();
   const failed = await run('jobs', 'run', 'Daily', '--yes', '--timeout', '10');

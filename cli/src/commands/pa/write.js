@@ -19,7 +19,7 @@ function write(command, describe, options, plan, example, extra = '') {
     handler: async (argv, app) => {
       const p = await plan(app, argv);
       // An update lands in the record's own scope, so it must be the verified one.
-      if (p.sys_id && p.scope) assertMutationScope(app.mutationContext, p.scope, 'PA record');
+      if (p.sys_id) assertMutationScope(app.mutationContext, p.scope, 'PA record');
       const verb = p.sys_id ? 'update' : 'create';
       const records = [{ table: p.table, ...(p.sys_id ? { sys_id: p.sys_id } : {}), fields: p.body }, ...(p.value ? [{ table: p.value.table, ...(p.value.sys_id ? { sys_id: p.value.sys_id } : {}), fields: p.value.body }] : [])].filter(r => Object.keys(r.fields).length);
       if (!argv.yes) {
@@ -36,9 +36,10 @@ function write(command, describe, options, plan, example, extra = '') {
         catch (error) { throw new AppError(CodeAPI, `The ${p.label} [${target}] was written, but its value was not: ${error.message}. Add it with jsn pa targets update ${target} --value <value> --from <date>.`); }
       }
       const verified = done.every(r => r.verified);
-      const data = { [verb === 'create' ? 'created' : 'updated']: true, label: p.label, sys_id: done[0].sys_id, verified, records: done };
+      const id = p.sys_id || done[0].sys_id;
+      const data = { [verb === 'create' ? 'created' : 'updated']: true, label: p.label, sys_id: id, verified, records: done };
       const bad = done.flatMap(r => (r.differs || []).map(d => `${r.table}.${d.field}: sent ${d.sent}, stored ${d.stored}`));
-      formatted(data, `${verb === 'create' ? 'Created' : 'Updated'} the ${p.label} [${done[0].sys_id}]${verified ? '; read back.' : `, but it reads back differently:\n  ${bad.join('\n  ')}`}`);
+      formatted(data, `${verb === 'create' ? 'Created' : 'Updated'} the ${p.label} [${id}]${verified ? '; read back.' : `, but it reads back differently:\n  ${bad.join('\n  ')}`}`);
       app.ok(data, { summary: `${verb === 'create' ? 'Created' : 'Updated'} the ${p.label}${verified ? '; read back' : ', reads back differently'}` });
       if (!verified) process.exitCode = 1;
     } };
