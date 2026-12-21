@@ -880,6 +880,11 @@ jsn oidc list
 jsn oidc show Okta
 jsn jwt list
 jsn jwt keys
+jsn oidc check Okta
+jsn oidc check --url https://accounts.google.com/.well-known/openid-configuration
+jsn certs audit --days 60
+pbpaste | jsn jwt decode --oidc Okta
+jsn jwt decode --file token.txt --cert "Okta signing"
 ```
 
 `certs list` gives each X.509 certificate and keystore with its subject,
@@ -896,6 +901,19 @@ and the OAuth OIDC registries and protected resources that use it. `jwt list`,
 keystore certificate and its expiry, claims, and the OAuth registries and
 profiles that name it. All are read-only; passwords and client secrets are
 never read.
+
+`oidc check` fetches a provider's public discovery document and JWKS from this
+machine, with no credentials, and says whether they answer, whether the issuer
+matches the provider's Issuer URI (or the one its metadata URL implies), and
+which signing algorithms and keys are offered; it exits 1 on a finding.
+`certs audit` names certificates expiring within `--days`, expired ones still
+used, JWT keys whose keystore is missing or of a type the instance cannot sign from, active OIDC
+providers whose metadata or JWKS does not answer, and OIDC claim validations
+with no value and no lookup path. `jwt decode` reads a token from `--file` or
+standard input, never from an argument, and shows its header, claims and times
+as UTC and whether it has expired; `--jwks`, `--oidc`, `--cert` or `--pem-file`
+checks its signature (RS, PS, ES and EdDSA), and `--oidc` also checks the
+issuer. The token is never sent anywhere or printed.
 
 ## Register an event
 

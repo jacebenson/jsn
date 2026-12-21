@@ -1097,6 +1097,19 @@ rows joined on `oidc_provider` or `jwt_provider`. Reads name their fields, so
 `client_secret`, `signing_key_password` and `key_store_password` are never
 fetched. A child row that names another parent is an error, not data.
 
+`src/oidc-discovery.js` fetches only the metadata URL a provider names and the
+`jwks_uri` its document gives, with plain `fetch`, no credentials and no
+instance headers, HTTPS only, ten seconds and 1 MB at most, and each redirect
+checked as the first URL was; a loopback host is fetched only for a URL typed on
+the command line, never one read from the instance;
+a URL holding a `{placeholder}` is not fetched. The expected issuer is the
+provider's `issuer_uri`, or else the metadata URL less
+`/.well-known/openid-configuration`. `src/certs-audit.js` reads up to 1,000 rows
+of each table and looks a JWT key's keystore up by sys_id before calling it
+missing. `src/jwt-token.js` decodes locally: the token comes from `--file` or
+stdin, is never sent or printed, and parse errors do not quote it. HS tokens are
+not checked, as jsn takes no shared secret.
+
 ## REST message call log
 
 `src/restmessage-logs.js` is the layer behind
