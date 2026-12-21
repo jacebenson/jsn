@@ -25,7 +25,7 @@ const tables = () => ({
   sys_dictionary_override: [{ sys_id: id('e'), sys_scope: 'global', name: 'u_vehicle', element: 'u_state', base_table: 'u_asset', default_value: 'parked', default_value_override: 'true', mandatory: 'false', mandatory_override: 'false' }],
 });
 
-test('columns override works out the base table, previews first, and adds to an existing override instead of making a second', async t => {
+test('columns override works out the base table, previews first and adds to an existing override, and refuses what cannot work before any write or fails when the saved record differs', async t => {
   const mock = await createYamlWorkflowMock(t, { tables: tables() });
   const run = (...args) => mock.run(['columns', 'override', ...args, ...INTENT]);
 
@@ -73,45 +73,44 @@ test('columns override works out the base table, previews first, and adds to an 
   assert.deepEqual(mock.writes()[2].json(), { base_table: 'u_asset' });
   assert.match(formatColumnOverride(repaired.data), /Updated the override of u_van\.u_state, a column from u_asset[\s\S]*named no table that holds the column, so it had no effect/);
   assert.match(formatColumnOverride(preview.data), /Would create[\s\S]*default value: parked \(from u_vehicle\) -> awaiting_keys[\s\S]*Run: jsn columns override/);
-});
+  {
+    let stored = body => body;
+    const mock = await createYamlWorkflowMock(t, { tables: tables(), route: req => {
+      if (req.method !== 'POST' || req.pathname !== FILES) return undefined;
+      const row = { sys_id: id('f'), ...stored(req.json()) };
+      mock.add('sys_dictionary_override', row);
+      return json({ result: row }, { status: 201 });
+    } });
+    const refused = async (args, reason) => {
+      const out = await mock.run(['columns', 'override', ...args, '--yes', ...INTENT]);
+      assert.notEqual(out.exit, 0, args.join(' '));
+      assert.match(out.stdout, reason);
+      assert.equal(mock.writes().length, 0, args.join(' '));
+    };
+    await refused(['u_van', '--default', 'x'], /<table>\.<column>/);
+    await refused(['u_van.u_state'], /--default, --mandatory, --reference-qual or --attributes/);
+    await refused(['u_van.u_owner', '--reference-qual', 'x'.repeat(256)], /256 characters; an override holds 255/);
+    await refused(['u_vehicle.u_plate', '--default', 'x'], /u_plate is defined on u_vehicle itself.*jsn columns update d{32}/);
+    await refused(['u_van.u_missing', '--default', 'x'], /u_van does not inherit a column u_missing/);
+    await refused(['u_asset.u_state', '--default', 'x'], /u_state is defined on u_asset itself/);
+    await refused(['u_van.u_state', '--reference-qual', 'active=true'], /not a reference/);
+    await refused(['x_app_van.u_state', '--default', 'x'], /scope/i);
+    mock.add('sys_dictionary_override', { sys_id: id('6'), sys_scope: id('9'), name: 'u_vehicle', element: 'u_cost', base_table: 'u_asset' });
+    await refused(['u_vehicle.u_cost', '--default', '1'], /Existing override/);
+    const pair = ['7', '8'].map(c => ({ sys_id: id(c), name: 'u_van', element: 'u_cost', base_table: 'u_asset' }));
+    mock.add('sys_dictionary_override', pair[0]); mock.add('sys_dictionary_override', pair[1]);
+    await refused(['u_van.u_cost', '--mandatory'], /2 overrides.*7{32}, 8{32}/);
 
-test('columns override refuses what cannot work before any write, and fails when the saved record differs', async t => {
-  let stored = body => body;
-  const mock = await createYamlWorkflowMock(t, { tables: tables(), route: req => {
-    if (req.method !== 'POST' || req.pathname !== FILES) return undefined;
-    const row = { sys_id: id('f'), ...stored(req.json()) };
-    mock.add('sys_dictionary_override', row);
-    return json({ result: row }, { status: 201 });
-  } });
-  const refused = async (args, reason) => {
-    const out = await mock.run(['columns', 'override', ...args, '--yes', ...INTENT]);
-    assert.notEqual(out.exit, 0, args.join(' '));
-    assert.match(out.stdout, reason);
-    assert.equal(mock.writes().length, 0, args.join(' '));
-  };
-  await refused(['u_van', '--default', 'x'], /<table>\.<column>/);
-  await refused(['u_van.u_state'], /--default, --mandatory, --reference-qual or --attributes/);
-  await refused(['u_van.u_owner', '--reference-qual', 'x'.repeat(256)], /256 characters; an override holds 255/);
-  await refused(['u_vehicle.u_plate', '--default', 'x'], /u_plate is defined on u_vehicle itself.*jsn columns update d{32}/);
-  await refused(['u_van.u_missing', '--default', 'x'], /u_van does not inherit a column u_missing/);
-  await refused(['u_asset.u_state', '--default', 'x'], /u_state is defined on u_asset itself/);
-  await refused(['u_van.u_state', '--reference-qual', 'active=true'], /not a reference/);
-  await refused(['x_app_van.u_state', '--default', 'x'], /scope/i);
-  mock.add('sys_dictionary_override', { sys_id: id('6'), sys_scope: id('9'), name: 'u_vehicle', element: 'u_cost', base_table: 'u_asset' });
-  await refused(['u_vehicle.u_cost', '--default', '1'], /Existing override/);
-  const pair = ['7', '8'].map(c => ({ sys_id: id(c), name: 'u_van', element: 'u_cost', base_table: 'u_asset' }));
-  mock.add('sys_dictionary_override', pair[0]); mock.add('sys_dictionary_override', pair[1]);
-  await refused(['u_van.u_cost', '--mandatory'], /2 overrides.*7{32}, 8{32}/);
-
-  // The instance answered 201 but kept something else.
-  stored = body => ({ ...body, base_table: '' });
-  const differs = await mock.run(['columns', 'override', 'u_van.u_owner', '--attributes', 'ref_auto_completer=AJAXTableCompleter', '--yes', ...INTENT]);
-  assert.equal(differs.exit, 1);
-  assert.equal(differs.ok, false);
-  assert.deepEqual(mock.writes()[0].json(), { name: 'u_van', element: 'u_owner', base_table: 'u_asset', attributes: 'ref_auto_completer=AJAXTableCompleter', attributes_override: 'true' });
-  assert.match(differs.stdout, /f{32}.*reads back different base_table/);
-  stored = body => ({ ...body, sys_id: 'not-a-record' });
-  const unsaved = await mock.run(['columns', 'override', 'u_vehicle.u_owner', '--default', 'x', '--yes', ...INTENT]);
-  assert.equal(unsaved.exit, 1);
-  assert.match(unsaved.stdout, /returned no sys_id/);
+    // The instance answered 201 but kept something else.
+    stored = body => ({ ...body, base_table: '' });
+    const differs = await mock.run(['columns', 'override', 'u_van.u_owner', '--attributes', 'ref_auto_completer=AJAXTableCompleter', '--yes', ...INTENT]);
+    assert.equal(differs.exit, 1);
+    assert.equal(differs.ok, false);
+    assert.deepEqual(mock.writes()[0].json(), { name: 'u_van', element: 'u_owner', base_table: 'u_asset', attributes: 'ref_auto_completer=AJAXTableCompleter', attributes_override: 'true' });
+    assert.match(differs.stdout, /f{32}.*reads back different base_table/);
+    stored = body => ({ ...body, sys_id: 'not-a-record' });
+    const unsaved = await mock.run(['columns', 'override', 'u_vehicle.u_owner', '--default', 'x', '--yes', ...INTENT]);
+    assert.equal(unsaved.exit, 1);
+    assert.match(unsaved.stdout, /returned no sys_id/);
+  }
 });
