@@ -54,10 +54,15 @@ const getSettings = async (sdk, uuid) => settingsOf(await sdk.request(api(sdk, `
 
 // The KPI to act on: an indicator, or one element of a breakdown assigned to it. An element is checked to exist in its
 // breakdown source's table, so a mistyped sys_id never starts a configuration.
-async function kpi(sdk, { indicator, breakdown, element }) {
+function elementArg({ breakdown, element }) {
   if ((breakdown === undefined) !== (element === undefined)) throw errUsage('--breakdown and --element go together: KPI Signals watches an indicator, or one element of one of its breakdowns.');
   const el = element === undefined ? null : String(element).trim();
   if (el !== null && !SYS_ID.test(el)) throw errUsage('--element must be the sys_id of a breakdown element; jsn pa scores <indicator> --breakdown <breakdown> lists them.');
+  return el;
+}
+
+async function kpi(sdk, { indicator, breakdown, element }) {
+  const el = elementArg({ breakdown, element });
   const ind = await resolve(sdk, 'indicators', indicator, 'type');
   const id = raw(ind.sys_id);
   let bd = null;
@@ -122,6 +127,7 @@ export async function showSignal(sdk, input) {
   const [config] = signal.configuration ? await read(sdk, 'pa_xmr_processes', `sys_id=${signal.configuration}`, PROCESS_FIELDS, 1) : [];
   if (signal.configuration && raw(config?.sys_id) !== signal.configuration) throw malformed(`configuration ${signal.configuration} did not read back`);
   const [base] = signal.baseline ? await read(sdk, 'pa_xmr_baselines', `sys_id=${signal.baseline}`, 'sys_id,start_at,point_count,x_bar,r_bar,trend,reset_type', 1) : [];
+  if (signal.baseline && raw(base?.sys_id) !== signal.baseline) throw malformed(`baseline ${signal.baseline} did not read back`);
   const actions = await read(sdk, 'pa_xmr_signal_actions', `signal=${signal.sys_id}^ORDERBYsys_created_on`, 'sys_id,signal,action_type,note,sys_created_by,sys_created_on', 51);
   if (actions.some(row => raw(row.signal) !== signal.sys_id)) throw malformed(`pa_xmr_signal_actions returned an action on another signal than ${signal.sys_id}`);
   return { ...signal, configuration: config ? processRecord(config) : null,
@@ -149,8 +155,11 @@ export async function signalsSummary(sdk) {
     item.configurations.push({ sys_id: p.sys_id, breakdown: p.breakdown, element: p.element, element_name: p.element_name, other_level: p.other_level, active: p.active, open_signals: o.count, responsible_users: p.responsible_users.length });
   }
   const indicators = [...byIndicator.values()].sort((a, b) => b.open_signals - a.open_signals || String(a.indicator.name).localeCompare(String(b.indicator.name)));
+  // Both properties are optional (the switch is absent unless an admin adds it), so an empty read proves nothing unless
+  // sys_properties is readable at all: then absence means on, and an unreadable table leaves both unknown.
+  const readable = props.length > 0 || (await read(sdk, 'sys_properties', 'name=glide.product.description', 'sys_id,name', 1)).length > 0;
   const limit = prop('pa.xmr.processes.limit') ? Number(raw(prop('pa.xmr.processes.limit').value)) : null;
-  return { feature_enabled: raw(prop('com.snc.pa.activate_kpi_signals')?.value) !== 'false', configuration_limit: limit, configurations: configs.length, truncated: rows.length > MAX_CONFIGS,
+  return { feature_enabled: readable ? raw(prop('com.snc.pa.activate_kpi_signals')?.value) !== 'false' : null, configuration_limit: limit, ...(readable ? {} : { properties_unread: true }), configurations: configs.length, truncated: rows.length > MAX_CONFIGS,
     active: configs.filter(p => p.active).length, open_signals: [...open.values()].reduce((sum, o) => sum + o.count, 0), indicators };
 }
 
@@ -183,6 +192,7 @@ export async function planEnable(sdk, { indicator, breakdown, element, baselineS
   if (start && start > today()) throw errUsage('--baseline-start cannot be in the future.');
   const trendMethod = trend === undefined ? undefined : Object.entries(API_TRENDS).find(([, name]) => name === String(trend).trim().toLowerCase())?.[0];
   if (trend !== undefined && !trendMethod) throw errUsage('--trend must be linear or none.');
+  elementArg({ breakdown, element });
   const add = await users(sdk, addResponsible, '--add-responsible'), remove = await users(sdk, removeResponsible, '--remove-responsible');
   if (add.some(u => remove.some(r => r.sys_id === u.sys_id))) throw errUsage('A user cannot be both added and removed.');
   const k = await kpi(sdk, { indicator, breakdown, element });
@@ -194,6 +204,7 @@ export async function planEnable(sdk, { indicator, breakdown, element, baselineS
   if (!kept.length && !adding.length) {
     const me = await sdk.getCurrentUser({ touchLastSeen: false });
     if (!me?.sys_id) throw errUsage('KPI Signals needs a responsible user and the signed-in user could not be read; pass --add-responsible.');
+    if (remove.some(r => r.sys_id === me.sys_id)) throw errUsage('KPI Signals needs a responsible user: pass --add-responsible <someone else> to hand it over.');
     adding.push({ sys_id: me.sys_id, name: me.name || me.user_name, default: true });
   }
   const removing = remove.filter(r => before.responsible_users.some(u => u.sys_id === r.sys_id));
@@ -300,7 +311,7 @@ export function formatSignal(s) {
 }
 
 export function formatSummary(d) {
-  const lines = [`KPI Signals ${d.feature_enabled ? 'is on' : 'is switched off (com.snc.pa.activate_kpi_signals is false)'}: ${d.configurations} configuration(s)${d.configuration_limit !== null ? ` of ${d.configuration_limit} allowed` : ''}, ${d.active} active, ${d.open_signals} open signal(s).`];
+  const lines = [`KPI Signals ${d.feature_enabled === null ? 'may be on or off (sys_properties is not readable by this user)' : d.feature_enabled ? 'is on' : 'is switched off (com.snc.pa.activate_kpi_signals is false)'}: ${d.configurations} configuration(s)${d.configuration_limit !== null ? ` of ${d.configuration_limit} allowed` : ''}, ${d.active} active, ${d.open_signals} open signal(s).`];
   if (d.truncated) lines.push(`Only the first ${MAX_CONFIGS} configurations were read.`);
   if (!d.indicators.length) lines.push('No indicator has KPI Signals switched on. Start with: jsn pa signals enable <indicator>');
   for (const i of d.indicators) {

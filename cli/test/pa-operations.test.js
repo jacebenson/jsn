@@ -224,6 +224,11 @@ test('pa signals reads configurations and signals by raw sys_id, previews every 
   assert.deepEqual([dismissed.exit, api().at(-1).json(), dismissed.data.after.open, dismissed.data.after.actions.map(a => a.action)], [0, { action: 'dismiss', note: 'Holiday backlog' }, false, ['dismissed']]);
   assert.match((await run('reset-baseline', ids.SIG, '--note', 'again', '--yes')).stdout, /already closed/);
   assert.equal(api().length, 3);
+  // Reopened, the same signal takes a baseline reset that defaults to the signal's first date and the configuration's points.
+  s.tables.pa_xmr_signals[0].active = 'true';
+  const reset = await run('reset-baseline', ids.SIG, '--note', 'New intake', '--yes');
+  assert.deepEqual([reset.exit, api().at(-1).json(), reset.data.after.actions.map(a => a.action)], [0, { action: 'ACCEPT', note: 'New intake', baselineStart: '2026-12-12', baselinePoints: 5 }, ['dismissed', 'baseline reset']]);
+  assert.equal(api().at(-1).pathname, `/api/now/pa/predictive/${ids.IND}/signals/${ids.SIG}/actions`);
 
   s.fail.pa_xmr_signals = failure(403, 'ACL denied');
   const denied = await run('list');
