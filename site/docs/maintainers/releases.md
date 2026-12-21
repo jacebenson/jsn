@@ -43,20 +43,30 @@ checkout's package version to match the channel's current npm tag.
 ## Publishing from the repository
 
 Package commands run in `cli/`; the repository root is private and must not be published.
-Production releases use the `Release: Cut Production Release (manual)` (`release-prod.yml`) GitHub Actions workflow with
-`patch`, `minor`, or `major`. The workflow runs the protected `vendor-2` live YAML acceptance gate for the exact candidate
-`github.sha` and requires that job before testing, linting, bumping the version, pushing the commit and tag, dispatching
-npm publishing, and creating the GitHub release; a missing, skipped or failing gate (or unapproved protected environment)
-blocks the release. It then tests and lints, bumps the version, pushes the commit and tag, dispatches npm publishing, and
-creates the GitHub release. Do not push release tags or publish locally as a substitute.
+Production releases use the manual Prepare release workflow (`release-prod.yml`)
+with `patch`, `minor`, or `major`. It opens a generated release pull request
+changing only `cli/package.json` and `cli/package-lock.json`; it never merges,
+tags or publishes. The same workflow runs the full Ubuntu, macOS and Windows CLI
+suite plus the protected `vendor-2` live YAML acceptance gate for that exact
+commit, then records both `Release validation` and the required `Tests` check on
+the exact candidate SHA automatically, so no manual rerun is needed. Ordinary
+release-branch `Tests` in `ci.yml` still refuses to pass without that exact
+`Release validation` check tied to the successful trusted-main workflow run, so
+a check from an older commit cannot satisfy an updated branch. Merging the pull
+request is the release authorization. The finalizer (`release-finalize.yml`)
+detects the merged version bump, ensures one immutable version tag on the
+merged commit, creates the GitHub release from generated notes, and dispatches
+npm publishing for that exact tag. If validation fails or `main` advances,
+close the pull request and run Prepare release again. A missing, skipped or
+failing gate (or unapproved protected environment) blocks the release. Do not
+push release tags or publish locally as a substitute.
 
 Pushes to `main` are validated once by CI, then promoted to `dev` and published
 as a prerelease under npm's `dev` tag. Promotion triggers on that commit's
 completed CI run, and the publish job refuses any commit without a passing
 post-merge run, so a change is never on the dev channel ahead of its tests.
-Release commits are pushed by the release workflow with `GITHUB_TOKEN` and start
-no CI run of their own; they inherit their parent's run only when the whole
-difference is `cli/package.json` and `cli/package-lock.json`.
+Release merges are normal reviewed `main` commits and the finalizer explicitly
+dispatches promotion.
 
 Versions include the workflow run number and attempt
 (for example, `4.3.9-dev.123.1`); they do not move npm's stable `latest` tag.
@@ -69,8 +79,11 @@ See [contribution rules](../../../AGENTS.md) and the workflow definitions under
 ## What ships in a release
 
 A release publishes everything merged to `main` since the previous tag. There is
-no release branch and no cherry-pick step, so the decision about what ships
-belongs at the merge button, not at release time.
+no long-lived release branch and no cherry-pick step, so the decision about what
+ships belongs at the merge button, not at release time. The generated release
+pull request only records the version bump, lockfile update, release notes and
+release marker for the tree already on `main`; merging it authorizes tagging and
+publishing that exact merged commit.
 
 Before merging, answer one question: would this be fine on a user's machine
 tonight? If yes, merge. If no, leave the pull request open. An open pull request

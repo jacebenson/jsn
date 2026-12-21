@@ -418,7 +418,7 @@ test('trusted workflow rejects unsafe trigger/regression and restores pass', () 
   for (const mutate of [x => { x.on.pull_request = {}; }, x => { x.jobs.delivery.if = 'success()'; }, x => { x.concurrency['cancel-in-progress'] = true; }]) {
     const changed = structuredClone(w); mutate(changed); assert.throws(() => workflowGuard(changed)); workflowGuard(w);
   }
-  const release = load(fs.readFileSync(path.join(root, '.github/workflows/release-prod.yml'), 'utf8'));
+  const release = load(fs.readFileSync(path.join(root, '.github/workflows/release-finalize.yml'), 'utf8'));
   const dispatch = release.jobs.release.steps.find(s => s.run?.includes('gh workflow run acceptance.yml'));
   assert.match(dispatch.run, /--ref "\$TAG"/); assert.equal(dispatch['continue-on-error'], true);
 });
