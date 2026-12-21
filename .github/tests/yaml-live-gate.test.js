@@ -334,7 +334,9 @@ test('reusable live workflow, release gate and PR template encode the required c
   assert.equal(gate.with.sha, '${{ github.sha }}');
   assert.equal(gate.secrets, 'inherit');
   assert.equal(gate['continue-on-error'], undefined);
-  assert.equal(release.jobs.release.needs, 'live-acceptance');
+  assert.deepEqual([...release.jobs.release.needs].sort(), ['cli-validation', 'live-acceptance']);
+  assert.equal(release.jobs['cli-validation'].uses, './.github/workflows/cli.yml');
+  assert.equal(release.jobs['cli-validation'].with.full_suite, true);
   const releaseSteps = release.jobs.release.steps;
   assert.equal(releaseSteps[0].with.ref, '${{ github.sha }}');
   const requiredSteps = releaseSteps.filter(step => !step.name?.includes('observational acceptance'));
@@ -342,7 +344,7 @@ test('reusable live workflow, release gate and PR template encode the required c
   const bump = releaseSteps.findIndex(step => step.name === 'Bump package version');
   const publish = releaseSteps.findIndex(step => step.name === 'Dispatch production npm publish');
   assert.ok(bump > 0 && publish > bump);
-  assert.equal(release.jobs.release.needs, 'live-acceptance');
+  assert.deepEqual([...release.jobs.release.needs].sort(), ['cli-validation', 'live-acceptance']);
 
   const template = fs.readFileSync(templatePath, 'utf8');
   for (const phrase of [
