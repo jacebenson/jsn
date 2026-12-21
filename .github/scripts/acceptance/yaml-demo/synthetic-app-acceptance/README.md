@@ -1,11 +1,11 @@
-# Synthetic acceptance app — server-side ATF
+# Synthetic acceptance app — server-side ATF and diagnostics
 
 One data-only `yaml-demo` scenario using **one** disposable scoped app, fixture
 role, table, and app-scoped capture update set. It uses JSN commands only and
 no imported community application, credentials, profile names, or production
 data.
 
-**Status: live-proven on `dev506821`.** The scenario passed setup, the ATF case,
+**Status: live-proven on `dev506821`.** The scenario passed setup, both cases,
 and cleanup with an active ATF browser runner (`sn_atf.runner.enabled=true`).
 It remains listed in `PENDING_LIVE_SCENARIOS` because the browser-runner
 prerequisite is not guaranteed in unattended runs.
@@ -22,11 +22,21 @@ prerequisite is not guaranteed in unattended runs.
   - `Impersonate`: `user` (disposable user sys_id)
   - `Record Update`: `table`, `record_id`, `field_values=state=approved^status=set-by-atf^EQ`
   - `Record Validation`: `table`, `record_id`, `field_values=state=approved^status=set-by-atf^EQ`
+- Case `Diagnostics: rejection, JSN evidence, known fix, same change succeeds`:
+  creates a fixture Script Include and before-update business rule on the
+  fixture table, then updates a record to `state=blocked`. Rejection uses
+  `current.setAbortAction(true)` plus `gs.error`; a thrown exception in a
+  before-update business rule is logged but does not block the write. The
+  update is refused with `code: forbidden` (`HTTP 403`, business rule abort),
+  the readback proves nothing persisted, the case reads evidence through
+  `records inspect`, `rules list` and `logs list`, applies the known fix
+  (`guard-allow.js.template`), and repeats the same change successfully.
 - `cleanup`: deletes exact owned ATF result step rows, result row, ATF test,
-  fixture record, role grant and user; uninstalls the owned scoped app through
-  the native `app uninstall` path; deletes owned update-set XML rows and update
-  sets; restores the original scope and update set; verifies the app/scope/table/
-  update set are absent and context matches the snapshot.
+  fixture and diagnostic records, business rule, Script Include, role grant and
+  user; uninstalls the owned scoped app through the native `app uninstall` path;
+  deletes owned update-set XML rows and update sets; restores the original scope
+  and update set; verifies the app/scope/table/update set are absent and context
+  matches the snapshot.
 
 ## Commands
 
