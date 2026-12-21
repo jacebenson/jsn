@@ -201,6 +201,7 @@ const CONFIG_COMMANDS = [
   { name: 'aisearch', alias: 'ais', desc: 'AI Search: status, indexed sources, search applications, profiles (read-only)' },
   { name: 'nowassist', alias: 'na', desc: 'Now Assist skills: on, prompts, providers, audit, activate, settings' },
   { name: 'assistants', desc: 'Virtual Agent assistants: setup and promoted topics, search, messages, channels, audit' },
+  { name: 'ailogs', desc: 'AI logs: Virtual Agent conversations, generative AI calls, usage, assists (read-only)' },
 ];
 
 const DEVELOPER_COMMANDS = [

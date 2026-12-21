@@ -584,6 +584,7 @@ export function buildCLI() {
     .command(deferredFamily('aisearch', wrap))
     .command(deferredFamily('nowassist', wrap))
     .command(deferredFamily('assistants', wrap))
+    .command(deferredFamily('ailogs', wrap))
     .command(deferredFamily('vatopics', wrap))
     .command(deferredFamily('snippets', wrap))
     .command(deferredFamily('tickets', wrap))

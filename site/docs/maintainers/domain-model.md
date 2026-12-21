@@ -1476,6 +1476,26 @@ never published. `ais_publish_history` is not read: its read ACL takes the
 `maint` role with admin overrides off, so the Table API refuses it to an admin.
 Linked rows that name another parent are an error, not data.
 
+## AI logs
+
+`src/ai-logs.js` reads Virtual Agent and generative AI logs and changes nothing.
+A conversation's messages (`sys_cs_message`) and topic runs
+(`sys_cs_conversation_task`, `topic_type` to `sys_cs_topic`) point at it; a
+message's `task` names the topic it ran under. NLU predictions are
+`open_nlu_predict_intent_feedback` rows whose `app_document` is the
+conversation's sys_id; `open_nlu_predict_log` extends `syslog` and rotates, so
+it is not read. A generative AI call points at its usage row
+(`gen_ai_usage_log`, which carries assists), its skill and any conversation,
+and `sys_gen_ai_log_detail` and `sys_gen_ai_log_metadata` point back at it. A
+usage row has no model of its own and takes the model of the call that points
+at it. Message text, utterances, prompts and responses are personal data: lists
+and summaries never ask for them, and one call's content is read only with
+`--content`. Several read ACLs turn admin overrides off: the generative AI log
+has a deny-unless ACL for admin and maint, and the entitlement tables ask for
+`sn_sub_man.admin`, so a refused read names the role. Child rows that name
+another parent are an error, not data. Model configs with logging off or a
+sampling percentage under 100 are named as a gap in the log; they are not
+changed here.
 ## Virtual Agent assistants
 
 `src/va-assistants.js` treats a Custom Greetings and Setup record
