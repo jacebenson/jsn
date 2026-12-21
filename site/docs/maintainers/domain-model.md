@@ -1552,6 +1552,12 @@ would migrate a widget follows `MigrateDashboardAjax.paWidgetMigrationCondition`
 A read cut at its bound marks the widgets it covers as incomplete, and the
 audit claims nothing about them.
 
+`src/pa-widgets-write.js` creates and changes score, time series and breakdown
+widgets, checking the visualization against the form's `sys_choice` rows for
+the type, resolving the indicator, and finding the breakdown through the
+indicator's `pa_indicator_breakdowns` rows (breakdown names repeat), all before
+the first write.
+
 ## Release channel
 
 The installed package version determines the npm update channel: versions with

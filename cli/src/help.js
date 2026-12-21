@@ -149,7 +149,7 @@ const UX_COMMANDS = [
   { name: 'uxapplicability', desc: 'Workspace applicability (m2m)' },
   { name: 'workspaces', alias: 'workspace', desc: 'Workspaces: routes, screens and page properties (read-only)' },
   { name: 'dashboards', alias: 'dashboard', desc: 'Platform Analytics dashboards: tabs and widgets; create, add widgets' },
-  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit, migration (read-only)' },
+  { name: 'pawidgets', desc: 'Legacy PA widgets: pages they sit on, audit, migration; create, update' },
 
   { divider: '── Navigation ──' },
   { name: 'appmenu', desc: 'Application menus' },
