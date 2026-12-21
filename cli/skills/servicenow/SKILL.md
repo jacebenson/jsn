@@ -27,7 +27,7 @@ replace the Fluent compiler; do not reimplement it or keep a command catalog her
 - Change or delete many records in one previewed command, not a shell loop: `jsn records update-many --table <table> --data '[{"sys_id":"<id>","<field>":"<value>"}]'` gives each record its own fields (or `--data-file <file>`); `jsn records delete-many --table <table> --query "sys_idIN<id>,<id>"` deletes a set.
 - Publish, retire, check out, republish or recall a knowledge article with `jsn knowledge <verb> <article>`, never by setting `workflow_state` with `records update`: that skips the knowledge base's flows, approvals and versioning.
 - Read Performance Analytics scores with `jsn pa scores <indicator>`, not `records list` on `pa_scores_l1`: score rows key indicators and breakdowns by integer ids, and formula indicators store no scores.
-- Change Performance Analytics groups, units, scripts, buckets, colour schemes or retention with `jsn pa <noun> create|update`, which checks what the forms' business rules check before writing.
+- Change Performance Analytics groups, units, scripts, buckets, colour schemes, retention, indicator breakdowns, exclusions, manual breakdown elements or element filters with `jsn pa <noun> create|add|update`, which checks what the forms' business rules check before writing.
 - Check effective rules with `jsn preferences show --profile <p> --json` (denials cannot be forced past; never auto-create or auto-run tests).
 
 ## Development

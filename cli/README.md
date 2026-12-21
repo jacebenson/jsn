@@ -1293,7 +1293,31 @@ something uses it, target range limits that do not rise. It goes through the
 Table API, so the platform's own rules still run, and reads the record back.
 Most of these tables are application files, so their writes need
 `--expect-scope` and `--expect-update-set`. `config-audit` reports bucket gaps
-and overlaps, groups with no indicators and scripts nothing uses.
+and overlaps, groups with no indicators, scripts nothing uses, element filters
+that leave no elements, and exclusions that do nothing.
+
+```sh
+jsn pa indicatorbreakdowns add --indicator "Number of open incidents" --breakdown Priority \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa matrixexclusions add --indicator "Number of open incidents" --breakdown Priority --with Category \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa jobexclusions add --job "[PA Incident] Daily Data Collection" \
+  --indicator "Number of open incidents" --breakdown "Assignment Group" \
+  --expect-scope global --expect-update-set "PA" --yes
+jsn pa elementfilters show "Groups I manage"
+```
+
+The links between indicators and breakdowns have their own nouns:
+`indicatorbreakdowns` (add, change order or visibility), `matrixexclusions` (a
+breakdown pair left out of the matrix), `timeseriesexclusions`, `jobexclusions`
+(a breakdown a collection job leaves out for one indicator), `manualelements`
+for manual breakdowns, and `elementfilters` on breakdown sources, whose `show`
+counts the elements a filter leaves. An automated breakdown must have a mapping
+on the indicator source's facts table or one of its parents; both breakdowns of
+a matrix pair must already be on the indicator; a job exclusion warns when the
+job does not collect the indicator with "Exclude these breakdowns". A link's
+breakdown cannot change once made, because the platform deletes the exclusions
+that name the old one: add a new link instead.
 
 ## Outbound REST calls
 

@@ -24,7 +24,7 @@ function rerunTokens(spec, verb, plan, argv) {
     const given = argv[camel(flag)];
     if (given === undefined) continue;
     if (def.type === 'bool') tokens.push(given ? `--${flag}` : `--no-${flag}`);
-    else if (def.type === 'ref') tokens.push(`--${flag}`, plan.body[def.field]);
+    else if (def.type === 'ref') tokens.push(`--${flag}`, plan.refs[flag].sys_id?.value ?? plan.refs[flag].sys_id);
     else if (def.type === 'refs') tokens.push(`--${flag}`, plan.refs[flag].map(row => row.sys_id?.value ?? row.sys_id).join(','));
     else tokens.push(`--${flag}`, String(given).trim());
   }
@@ -78,7 +78,7 @@ export function listCommand(spec, wrap) {
       const data = await listNoun(app.sdk, spec, argv);
       formatted(data, `${data.records.length ? data.records.map(r => recordLine(spec, r)).join('\n') : `No ${spec.what}s.`}${data.pagination.has_more ? `\n(more: --offset ${data.pagination.next_offset})` : ''}${warnText(data.warnings)}`);
       app.ok(data, { summary: `${data.count} ${spec.what}${data.count === 1 ? '' : 's'}${data.pagination.has_more ? ', more available' : ''}`,
-        breadcrumbs: data.records.slice(0, 2).map(r => ({ action: 'show', cmd: `jsn pa ${spec.noun} show ${r.sys_id}`, description: `Show ${nameOf(spec, r)}` })) });
+        breadcrumbs: data.records.slice(0, 2).map(r => ({ action: 'show', cmd: `jsn pa ${spec.noun} show ${r.sys_id}`, description: spec.name === 'sys_id' ? `Show this ${spec.what}` : `Show ${nameOf(spec, r)}` })) });
     }) };
 }
 

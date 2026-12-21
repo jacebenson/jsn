@@ -124,18 +124,13 @@ describe('errAuth', () => {
 });
 
 describe('errAPI', () => {
-  it('creates API error with 5xx hint', async () => {
+  it('creates API error with a 5xx or a 4xx hint', async () => {
     const { errAPI } = await import('../src/errors.js');
     const e = errAPI(503, 'Service Unavailable');
     assert.strictEqual(e.code, 'api_error');
     assert.strictEqual(e.status, 503);
     assert.ok(e.hint.includes('issues'));
-  });
-
-  it('creates API error with 4xx hint', async () => {
-    const { errAPI } = await import('../src/errors.js');
-    const e = errAPI(400, 'Bad Request');
-    assert.strictEqual(e.hint.includes('API documentation'), true);
+    assert.strictEqual(errAPI(400, 'Bad Request').hint.includes('API documentation'), true);
   });
 });
 
@@ -269,15 +264,11 @@ describe('asError', () => {
     assert.strictEqual(result.code, 'unknown');
   });
 
-  it('passes through AppError', async () => {
+  it('passes through AppError, and returns null for null input', async () => {
     const { asError, AppError, CodeUsage } = await import('../src/errors.js');
     const original = new AppError(CodeUsage, 'test');
     const result = asError(original);
     assert.strictEqual(result, original);
-  });
-
-  it('returns null for null input', async () => {
-    const { asError } = await import('../src/errors.js');
     assert.strictEqual(asError(null), null);
   });
 });
