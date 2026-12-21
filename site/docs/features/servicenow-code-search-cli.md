@@ -97,17 +97,19 @@ matching record/field. `count` and `fieldCount` are row counts; `recordCount`
 is distinct matching source records, and `matchCount` counts literal,
 case-insensitive non-overlapping occurrences, not context lines. `lines` contains
 only matching 1-based line numbers. The first matching line is a compact excerpt
-(up to 240 characters, centred on the match when the line is longer, as in a
-minified bundle); full source is not returned by the command.
+(240 characters; a longer line, as in a minified bundle, shows the 240 characters
+from a little before the match, marked with `...`); full source is not returned by the command.
 
 A field whose value parses as a JSON object or array also gets `paths`: one
 `{path, context}` entry for each key or value that holds the term, such as
 `composition[3].elementId` or `data[0].definition.id`, with the excerpt of that
-value. `context` is then the first path and its value. Styled output lists the
-first ten paths per field; `--json` has them all. A field that does not parse,
+value. `context` is then the first path and its value. A key whose value is a
+multi-line string shows its first line. `paths` keeps the first 50 per field and
+`pathCount` counts them all; styled output lists the first ten. A field that does not parse,
 or whose term matches only across JSON punctuation, keeps the line excerpt.
 Custom component bundles (`sys_ux_lib_source_script`) come back whole when they
-match, so that table is read ten matching records a page.
+match, so that table is read ten matching records a page: with the default `--max-pages`
+it stops at 200 matching bundles and says `page budget` under `coverage`.
 
 JSON, CSV, Markdown, styled, quiet, auto, and `--get` use the existing output
 controller. `_formatted` is non-enumerable and is not part of machine data.

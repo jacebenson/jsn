@@ -20,6 +20,7 @@ function literal(text, label) {
 function fail(message, code = 'api_error') {
   return new AppError(code, message);
 }
+const MAX_PATHS = 50;
 // A long line (a minified bundle, a JSON value) shows the text around its first match, not its start.
 const excerpt = (line, needle) => {
   const text = line.trim();
@@ -37,7 +38,7 @@ function jsonPaths(text, needle) {
     if (node && typeof node === 'object') {
       for (const [key, child] of Object.entries(node)) {
         const next = Array.isArray(node) ? `${path}[${key}]` : identifier.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
-        if (!Array.isArray(node) && key.toLowerCase().includes(needle)) paths.push({ path: next, context: excerpt(typeof child === 'string' ? child : JSON.stringify(child), needle) });
+        if (!Array.isArray(node) && key.toLowerCase().includes(needle)) paths.push({ path: next, context: excerpt(typeof child === 'string' ? child.split(/\r?\n/)[0] : JSON.stringify(child), needle) });
         else if (child === null || typeof child !== 'object') {
           const line = String(child).split(/\r?\n/).find((part) => part.toLowerCase().includes(needle));
           if (line !== undefined) paths.push({ path: next, context: excerpt(line, needle) });
@@ -74,9 +75,11 @@ export function matchingRows(record, table, fields, term) {
     }
     if (!matches) continue;
     // A field that does not parse, or matches only across its JSON punctuation, keeps the line view.
-    const paths = jsonPaths(text, needle).map((hit) => ({ ...hit, path: `${field}${hit.path}` }));
+    // Paths are capped like the excerpt, so a common term cannot return more than the source; pathCount keeps the total.
+    const found = jsonPaths(text, needle);
+    const paths = found.slice(0, MAX_PATHS).map((hit) => ({ ...hit, path: `${field}${hit.path}` }));
     rows.push({ table, name: String(value(record.name) ?? value(record.label) ?? value(record.short_description) ?? value(record.sys_id)),
-      field, lines: lines.join(','), matches, context: paths.length ? `${paths[0].path}: ${paths[0].context}` : context, sys_id: value(record.sys_id), ...(paths.length ? { paths } : {}) });
+      field, lines: lines.join(','), matches, context: paths.length ? `${paths[0].path}: ${paths[0].context}` : context, sys_id: value(record.sys_id), ...(paths.length ? { paths, pathCount: found.length } : {}) });
   }
   return rows;
 }

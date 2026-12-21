@@ -70,6 +70,10 @@ test('literal matches count occurrences, not surrounding context or just lines',
   const [json] = matchingRows({ sys_id: { value: id(1) }, name: { value: 'Page' }, composition: { value: composition } }, 'sys_ux_macroponent', ['composition'], 'needle');
   assert.deepEqual(json.paths, [{ path: 'composition[1].elementId', context: 'Needle_card' }, { path: 'composition[1]["needle-style"]', context: '{"color":"red"}' }, { path: 'composition[1].data.items[0].definition', context: 'c.needle()' }]);
   assert.equal(json.context, 'composition[1].elementId: Needle_card');
+  // A key that holds the term shows the first line of its value, and a field keeps at most 50 paths with their total.
+  const many = matchingRows({ sys_id: { value: id(1) }, data: { value: JSON.stringify({ needleScript: 'function y() {\n  c();\n}', list: Array.from({ length: 60 }, () => 'needle') }) } }, 't', ['data'], 'needle')[0];
+  assert.deepEqual([many.paths[0], many.paths.length, many.pathCount], [{ path: 'data.needleScript', context: 'function y() {' }, 50, 61]);
+  assert.match(renderCodeSearch({ recordCount: 1, fieldCount: 1, matchCount: 61, status: 'complete', records: [many], coverage: [], configuration: { status: 'complete' }, hint: '' }), /\n {4}and 51 more path\(s\) \(up to 50 in --json\)\n/);
   assert.equal(json.matches, 3);
   const page = renderCodeSearch({ recordCount: 1, fieldCount: 1, matchCount: 3, status: 'complete', records: [json], coverage: [], configuration: { status: 'complete' }, hint: '' });
   assert.match(page, /\n {4}composition\[1\]\.data\.items\[0\]\.definition: c\.needle\(\)\n/);
