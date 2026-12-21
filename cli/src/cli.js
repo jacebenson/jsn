@@ -579,6 +579,7 @@ export function buildCLI() {
     .command(deferredFamily('mcpservers', wrap))
     .command(deferredFamily('aisearch', wrap))
     .command(deferredFamily('nowassist', wrap))
+    .command(deferredFamily('vatopics', wrap))
     .command(deferredFamily('snippets', wrap))
     .command(deferredFamily('tickets', wrap))
     .command(deferredFamily('codesearch', wrap))

@@ -1028,6 +1028,29 @@ refused calls in the system log, API access policies that accept a Basic Auth
 profile, and the REST and SOAP messages, HTTP connections, credentials and
 profiles that send it. Every read names its fields, so no password is read.
 
+```sh
+jsn basicauth decide svc.legacy wsao --elevate security_admin
+jsn basicauth set allow-snc-external false --expect-scope global \
+  --expect-update-set "Basic Auth hardening" --elevate security_admin
+```
+
+`decide <user> maintain|revoke|wsao|default` does what Execute decision does on
+the account's Basic Auth User Exceptions row: it records the decision, grants
+`snc_basic_auth_api_access` (maintain) or makes the account web service access
+only (wsao), marks the row carried out, and reads it all back. Revoke removes no
+role, as on the page, and the preview says when the account would still pass.
+The platform locks a row once its decision is carried out, so `decide` refuses
+it and names the command that changes the account instead. `set` changes one
+restriction setting (`active`, `default-decision`, `allowed-roles`,
+`allowed-users`, `allow-wsao`, `allow-snc-external` or `enforcement-date`),
+checking roles, users and dates first; allowed users are stored as sys_ids,
+which is what the gate compares. A new enforcement date turns enforcement off
+until then and reschedules the enforcement job, which `set` checks. Both preview
+without `--yes`, and both need `security_admin`, held for the one command by
+`--elevate security_admin` once your user approves it. A property change is
+captured in the current update set, so `set` needs the intended scope and
+update set.
+
 ## Schedules and their entries
 
 ```sh
@@ -1148,6 +1171,26 @@ that use it, and says plainly when it has unpublished changes:
 searches use only what was published. All three are read-only; indexing,
 publishing and running a search are not covered.
 
+## Virtual Agent topics
+
+```sh
+jsn vatopics list --model llm
+jsn vatopics show "Order a laptop" --scripts
+jsn vatopics audit --min-words 25
+```
+
+`list` gives each topic how it is discovered (LLM on its description, NLU on its
+intent and model, keyword on its key phrases), whether it is active, and
+Assistant Designer's status: draft, published, or with unpublished changes when
+the design was saved after the last publish. `show` walks one topic's flow from
+Start, node by node, with the topic blocks, subflows, actions and script
+includes each node calls and whether they exist and are active, its scripts and
+branch conditions, its variables and the topics that call it. `audit` reads
+every topic and flags active, discoverable LLM topics with a missing or short
+description, unpublished changes, designs never published, and calls to missing
+or inactive blocks, subflows, actions and script includes. An ACL hides system
+topics' designs, so their flow is read from the published design. All three are
+read-only; creating, editing, publishing and testing topics are not covered.
 ## Now Assist skills
 
 ```sh
