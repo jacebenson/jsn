@@ -1447,6 +1447,7 @@ element (and a second level when present); `from` and `to` are integer dates.
 An entry is older than its indicator's scores when its `scores_modified_at`
 is before `pa_indicators.scores_modified_at`.
 
+
 ## AI agents and MCP servers
 
 `src/aiagents.js` and `src/mcp-servers.js` read AI Agent Studio and MCP

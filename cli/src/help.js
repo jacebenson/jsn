@@ -144,6 +144,7 @@ const UX_COMMANDS = [
   { name: 'sppages', desc: 'Service Portal pages' },
   { name: 'spwidgets', desc: 'Service Portal widgets' },
   { name: 'taxonomy', desc: 'Portal taxonomies: topic trees, connected content, contributors, audit' },
+  { name: 'portals', alias: 'portal', desc: 'Service Portal portals, menus, themes and audit' },
   { name: 'aiux', desc: 'Deploy built AIUX frontend artifacts to UI Pages or Service Portal widgets' },
   { name: 'announcements', desc: 'Portal and banner announcements: live, audit, create, update' },
 
