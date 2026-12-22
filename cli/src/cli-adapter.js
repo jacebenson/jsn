@@ -4,7 +4,7 @@ import { renderSubcommandHelp } from './help.js';
 import { resolveDocLink } from './docs-links.js';
 import { collectCapabilities } from './capabilities.js';
 import { isMutationCommand } from './mutations.js';
-import { MUTATION_CONTEXT_HELP } from './customization-guidance.js';
+import { mutationContextHelp } from './customization-guidance.js';
 import { levenshtein } from './query-parse.js';
 
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -28,6 +28,9 @@ function requiresMutationContext(path) {
   if (caps.mutationContextFlags?.[path.slice(1).join(' ')]?.length) return true;
   return !exempt.some((sub) => sub.split(' ').every((part, index) => path[index + 1] === part));
 }
+// A command given the update set it acts on (updatesets complete <name>) selects nothing.
+const mutationContextNote = path => requiresMutationContext(path)
+  && mutationContextHelp({ selects: !collectCapabilities().get(path[0])?.mutationContextNamedSetSubcommands?.includes(path[1]) });
 // --full is global, so the pages of creates and updates name it.
 const printsShortWrite = (node, path) => ['create', 'update'].includes(path.at(-1)) && !node.options.has('full') && isMutationCommand({ _: path });
 // Query shorthand belongs only to commands that declare the query option.
@@ -558,9 +561,8 @@ export class LocalCLI {
     let base = typeof node.epilogueText === 'function'
       ? node.epilogueText(this.parseGlobalOptions(this.args) || {}) : node.epilogueText;
     // A command whose write needs the intent flags says how they behave on its page.
-    if (requiresMutationContext(path)) {
-      base = base ? `${base}\n\n${MUTATION_CONTEXT_HELP}` : MUTATION_CONTEXT_HELP;
-    }
+    const note = mutationContextNote(path);
+    if (note) base = base ? `${base}\n\n${note}` : note;
     const link = path.length ? resolveDocLink(path[0]) : null;
     if (!link || (base && base.includes(link))) return base;
     const line = `Documentation: ${link}`;
