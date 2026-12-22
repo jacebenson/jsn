@@ -1,6 +1,7 @@
 // What an IRE preview would do to each matched CI, field by field. Reads only, and bounded: at most MAX_PREVIEW_CIS CIs, one
-// request per payload class, then one each for class ancestry, static reconciliation rules and recorded sources. A read that
-// fails is reported as unknown; it is never shown as "no rule" or "no recorded source".
+// request per payload class, then one each for class ancestry, static reconciliation rules and recorded sources, and one for
+// column types when a sent number is written another way. A read that fails is reported as unknown; it is never shown as "no rule"
+// or "no recorded source".
 
 export const MAX_PREVIEW_CIS = 50;
 const MAX_RULES = 500;
@@ -16,6 +17,19 @@ const sentText = value => (value !== null && typeof value === 'object' ? JSON.st
 const unique = values => [...new Set(values)];
 // Rules cannot be created for system fields or for the engine's own discovery_source.
 const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
+
+const NUMBER = /^-?\d+(\.\d+)?$/;
+const NUMBER_TYPES = ['integer', 'int', 'long', 'longint', 'decimal', 'float', 'percent_complete'];
+const plainNumber = text => text.replace(/^(-?)0+(?=\d)/, '$1').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+// A sent value that is the stored one written another way: a reference by its display value, or a date-time with zero fractions of a second.
+function sameValue(cell, sent) {
+  const current = raw(cell);
+  if (current === sent) return true;
+  if (SYS_ID.test(current)) return sent !== '' && sent === shown(cell);
+  return /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.0+$/.test(sent) && sent.replace(/\.0+$/, '') === current;
+}
+// 1960 and 1960.0 are one number, but only in a number column: a version "9" is not "9.0".
+const sameNumber = (cell, sent) => NUMBER.test(raw(cell)) && NUMBER.test(sent) && plainNumber(raw(cell)) === plainNumber(sent);
 
 async function read(sdk, table, query, fields, limit, display = 'false') {
   const rows = await sdk.listStrict(table, new URLSearchParams({
@@ -69,6 +83,11 @@ function requireFields(table, rows, fields) {
     if (missing.length) throw new Error(`${table} omitted ${missing.join(', ')}`);
   }
   return rows;
+}
+
+async function readTypes(sdk, classes, fields) {
+  const rows = requireFields('sys_dictionary', await read(sdk, 'sys_dictionary', `nameIN${classes.join(',')}^elementIN${fields.join(',')}`, ['element', 'internal_type'], MAX_RULES), ['element', 'internal_type']);
+  return new Map(rows.map(row => [raw(row.element), raw(row.internal_type)]));
 }
 
 async function readRules(sdk, classes) {
@@ -155,6 +174,12 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
     if (unread.length) warnings.push(`Reconciliation rules are unknown for ${unread.join(', ')}: the parent classes could not be read.`);
   }
 
+  const rewritten = unique(compared.flatMap(target => target.names.filter(name => NAME.test(name) && Object.hasOwn(target.row, name) && Object.hasOwn(target.sent, name)
+    && raw(target.row[name]) !== sentText(target.sent[name]) && sameNumber(target.row[name], sentText(target.sent[name])))));
+  const types = rewritten.length && tables.length ? await attempt(() => readTypes(sdk, tables, rewritten)) : {};
+  const untyped = rewritten.filter(name => !types.value?.has(name));
+  if (untyped.length) warnings.push(`The column type of ${untyped.join(', ')} could not be read, so an equal number written another way, such as 1960 and 1960.0, is shown as different.`);
+
   for (const target of compared) {
     const chain = rules.error ? undefined : chains.value.get(target.class);
     target.item.fields = target.names.map(field => {
@@ -165,7 +190,7 @@ export async function addFieldPreview(sdk, items, responseItems, payloadItems) {
       const { found = null, ranked = null } = chain ? rulesFor(field, chain, rules.value) : {};
       return {
         field, current, current_display: readable ? shown(target.row[field]) : null, sent,
-        differs: readable && wasSent ? current !== sent : null,
+        differs: readable && wasSent ? !sameValue(target.row[field], sent) && !(NUMBER_TYPES.includes(types.value?.get(field)) && sameNumber(target.row[field], sent)) : null,
         held_back: target.item.held_back ? target.item.held_back.includes(field) : null,
         source: null, rules: found, unprotected: ranked,
       };
@@ -218,7 +243,7 @@ export function formatFieldPreview(item) {
     return reason && !item.hasError && reason !== 'new record' ? [...held, `      Fields not compared: ${reason}`] : held;
   }
   const lines = item.fields.map(entry => {
-    const now = entry.current === null ? '(not readable)' : clip(entry.current) + (entry.current_display && entry.current_display !== entry.current ? ` (${clip(entry.current_display)})` : '');
+    const now = entry.current === null ? '(not on this record, or hidden from you)' : clip(entry.current) + (entry.current_display && entry.current_display !== entry.current ? ` (${clip(entry.current_display)})` : '');
     const change = entry.differs === false ? `${now} (already matches)` : entry.sent === null ? `${now} (not in the payload)` : `${now} → ${clip(entry.sent)}${entry.sent === '' && entry.rules?.length ? " (by default a rule's source cannot clear a value)" : ''}`;
     const state = entry.held_back ? ['held back by a reconciliation rule'] : [];
     const source = entry.source.state === 'recorded' ? `source: ${entry.source.name}${entry.source.updated_on ? ` at ${entry.source.updated_on} UTC` : ''}`

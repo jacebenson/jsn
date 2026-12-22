@@ -536,6 +536,26 @@ test('10-mid-ecc-discovery-ire scenario: BLOCKED MID prerequisite gate and read-
   assert.ok(previewReads.every(req => req.method === 'GET' && Number(req.searchParams.get('sysparm_limit')) > 0), 'every extra read is a bounded GET');
   assert.equal(mock.requestsTo('POST', '/api/now/identifyreconcile').filter(req => !req.pathname.endsWith('/query')).length, 0);
 
+  // The stored value written another way is no difference: a reference by name, zero fractions of a second, an equal number in a number column.
+  const samePath = path.join(mock.directory, 'reconcile-same.json');
+  fs.writeFileSync(samePath, JSON.stringify({ items: [{ className: 'cmdb_ci_server', values: { name: 'db1', ram: '4096.0', capacity: '880.390625', os_version: '9.0', maker: 'Acme', owned_by: 'Sam Roe', install_date: '2026-12-17 09:02:54.000000000', warranty: '2026-12-17 09:02:54.500' } }] }));
+  const saved = { reply, row: mock.table('cmdb_ci_server').find(row => row.sys_id === DB) };
+  reply = [{ className: 'cmdb_ci_server', operation: 'UPDATE', sysId: DB, inputIndices: [0] }];
+  Object.assign(saved.row, { capacity: '880', os_version: '9', maker: { value: OLD_OWNER, display_value: 'Acme' }, owned_by: { value: OLD_OWNER, display_value: 'Pat Lee' }, install_date: '2026-12-17 09:02:54', warranty: '2026-12-17 09:02:54' });
+  const differing = async () => {
+    const start = mock.requests.length, { data } = (await mock.run(['cmdb', 'reconcile', samePath])).envelope;
+    return { fields: data.items[0].fields.filter(entry => entry.differs).map(entry => entry.field), warning: data.warnings.find(text => /column type/.test(text)), reads: mock.requests.slice(start).filter(req => req.pathname.endsWith('/sys_dictionary')) };
+  };
+  const untyped = await differing();
+  assert.deepEqual([untyped.fields, untyped.warning], [['ram', 'capacity', 'os_version', 'owned_by', 'warranty'], 'The column type of ram, os_version could not be read, so an equal number written another way, such as 1960 and 1960.0, is shown as different.']);
+  mock.add('sys_dictionary', { sys_id: '1'.repeat(32), name: 'cmdb_ci_server', element: 'ram', internal_type: 'integer' });
+  mock.add('sys_dictionary', { sys_id: '2'.repeat(32), name: 'cmdb_ci', element: 'os_version', internal_type: 'string' });
+  const typed = await differing();
+  assert.deepEqual([typed.fields, typed.warning], [['capacity', 'os_version', 'owned_by', 'warranty'], undefined]);
+  assert.deepEqual(typed.reads.map(req => [req.method, req.searchParams.get('sysparm_query'), req.searchParams.get('sysparm_limit')]), [['GET', 'nameINcmdb_ci_server,cmdb_ci^elementINram,os_version', '501']]);
+  reply = saved.reply;
+  for (const name of ['capacity', 'os_version', 'maker', 'owned_by', 'install_date', 'warranty']) delete saved.row[name];
+
   reply = reply.slice(0, 2);
   const human = (await mock.run(['cmdb', 'reconcile', fieldPath, '--styled'])).stdout;
   assert.match(human, /os: Linux → Windows \| held back by a reconciliation rule \| source: ImportSet at 2026-12-01 02:03:04 UTC \| rules: Filtered \(priority 1, filter not checked\), ImportSet \(priority 5, filter not checked\), Manual Entry \(priority 20\)/);
