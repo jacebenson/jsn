@@ -464,7 +464,7 @@ export function cmdbCmd(wrap) {
     builder: (yargs) => {
       return yargs
         .command(cmdbSearchCmd(wrap))
-        .command(cmdbReconciliationCmd(wrap))
+        .command(cmdbReconciliationCmd(wrap, resolveCI))
         .command({
           command: 'list',
           describe: 'List CIs from the CMDB (cmdb_ci)',

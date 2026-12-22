@@ -26,7 +26,7 @@ const FIELDS = Array.from({ length: 30 }, (_, i) => `u_field_${String(i + 1).pad
 
 /** Runs from the CMDB workflow test, which keeps the suite at its ceiling. Each scenario has its own mock and puts the caller's back. */
 export async function cmdbReconciliationScenarios() {
-  for (const scenario of [showScenario]) {
+  for (const scenario of [showScenario, dataScenario]) {
     const after = [];
     try {
       await scenario({ after: work => after.push(work) });
@@ -157,5 +157,120 @@ async function showScenario(t) {
     assert.deepEqual([refused.exit, exit === 2 && mock.requests.length !== before], [exit, false], refused.stdout);
     assert.match(refused.envelope.error, message);
   }
+  assert.equal(mock.writes().length, 0);
+}
+
+/** One CI with 80 attributes, three of them governed: what is in the CMDB, who put it there, and what each source reported. */
+async function dataScenario(t) {
+  const CI = hex(1), LIN = 'cmdb_ci_linux_server', ago = days => new Date(Date.now() - days * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+  const record = { sys_id: CI, name: 'host-01', sys_class_name: LIN, os: 'Linux 8', ram: '4096', cost: '10', department: { value: hex(9), display_value: 'Payroll' }, ...Object.fromEntries(Array.from({ length: 73 }, (_, i) => [`u_other_${i}`, `v${i}`])) };
+  const last = (attribute, discovery_source, days) => ({ sys_id: hex(7000 + days), record: CI, attribute, discovery_source, updated_on: ago(days) });
+  const reports = (source, json, extra) => ({ sys_id: hex(8000 + source.charCodeAt(5)), ci: CI, class: LIN, discovery_source: source, sys_updated_on: ago(1), json: typeof json === 'string' ? json : JSON.stringify(json), ...Object.fromEntries(Array.from({ length: 55 }, (_, i) => [`col${i}`, ''])), ...extra });
+  let denied;
+  const mock = await createYamlWorkflowMock(t, {
+    route: req => (denied && req.pathname.endsWith(`/${denied}`) ? failure(403, 'Denied by ACL') : undefined),
+    tables: {
+      ...reconciliationTables({
+        rules: [[LIN, 'Feed A', 100, 'os,ram,cost'], [LIN, 'Feed B', 200, 'os,ram,cost'], [LIN, 'Feed C', 300, 'ram']],
+        refresh: [[LIN, 'Feed A', DAYS(7)]], properties: { [MULTISOURCE]: 'true' },
+      }),
+      cmdb_ci: [record, { sys_id: hex(2), name: 'twin', sys_class_name: LIN }, { sys_id: hex(3), name: 'twin', sys_class_name: 'cmdb_ci_kiosk' }], [LIN]: [record],
+      cmdb_datasource_last_update: [last('os', 'Feed B', 2), last('os', 'Feed A', 3), last('ram', 'Feed B', 1), last('ram', 'Feed A', 30), last('cost', 'Feed A', 4)],
+      cmdb_multisource_data: [reports('Feed A', { os: 'Linux 9', ram: 2048, cost: 12, sys_class_name: LIN }), reports('Feed B', { os: 'Linux 8', department: hex(9), sys_class_name: LIN }, { col36: '4096.0' }), reports('Feed C', 'not json', { col12: 'Linux 7', col13: 'the parent class column' })],
+      cmdb_multisource_column_metadata: [['cmdb_ci_computer', 'os', 'col12'], ['cmdb_ci', 'os', 'col13'], ['cmdb_ci_computer', 'ram', 'col36']].map(([table, field, ms_table_field], i) => ({ sys_id: hex(9000 + i), table, field, ms_table_field })),
+    },
+  });
+  const data = async (...args) => {
+    const run = await mock.run(['cmdb', 'reconciliation', 'data', 'host-01', ...args]);
+    assert.equal(run.exit, 0, run.stdout + run.stderr);
+    return run.data;
+  };
+
+  // Feed A outranks Feed B on os and reported it 3 days ago, so os is flagged. On ram Feed A went stale after 7 days, so Feed B's value stands.
+  const governed = await data();
+  assert.deepEqual([governed.ci, governed.attributes.map(row => row.attribute), governed.omitted, governed.flagged], [{ sys_id: CI, name: 'host-01', class: LIN }, ['os', 'cost', 'ram'], 77, 1]);
+  const [os, cost, ram] = governed.attributes;
+  assert.deepEqual([os.value, os.set_by, os.expected_sources, os.not_from_top_source], ['Linux 8', 'Feed B', ['Feed A'], true]);
+  assert.match(os.notes.join(), /^Feed A ranks above Feed B here and is not stale, so the next update from Feed A should replace this value\.$/);
+  assert.deepEqual(os.sources.map(({ source, rank, value, stale }) => [source, rank, value, stale]), [['Feed A', 1, 'Linux 9', false], ['Feed B', 2, 'Linux 8', false], ['Feed C', null, 'Linux 7', false]]);
+  assert.deepEqual([ram.set_by, ram.expected_sources, ram.not_from_top_source, ram.sources.map(({ source, rank, value, stale }) => [source, rank, value, stale])],
+    ['Feed B', ['Feed B'], false, [['Feed A', 1, '2048', true], ['Feed B', 2, '4096.0', false], ['Feed C', 3, null, false]]]);
+  assert.deepEqual(ram.notes, []);
+  // The right source is recorded, but the CMDB no longer holds what it sent.
+  assert.deepEqual([cost.not_from_top_source, cost.notes], [false, ['Feed A reported "12", so something else changed the value after it was set.']]);
+  assert.match(governed.warnings.join('\n'), /^What Feed C reported could not be read in full/);
+  assert.match((await mock.run(['cmdb', 'reconciliation', 'data', CI, '--styled'])).stdout, /os = Linux 8 {2}set by Feed B[^\n]*NOT FROM THE TOP SOURCE \(Feed A\)[\s\S]*1 {2}Feed A[^\n]*Linux 9/);
+
+  // --all shows every attribute with a value. A reference is compared by its sys_id and shown by its name.
+  const everything = await data('--all');
+  assert.deepEqual([everything.attributes.length, everything.omitted], [80, 0]);
+  const department = everything.attributes.find(row => row.attribute === 'department');
+  assert.deepEqual([department.value, department.display_value, department.not_from_top_source, department.sources.map(entry => entry.source)], [hex(9), 'Payroll', null, ['Feed B']]);
+
+  // The two values agree, so only the source is out of order. With no recorded source the reported values settle it.
+  const [updates, stored] = ['cmdb_datasource_last_update', 'cmdb_multisource_data'].map(table => mock.tables.get(table));
+  stored[0].json = JSON.stringify({ os: 'Linux 8', ram: 2048, cost: 12 });
+  assert.deepEqual((await data()).attributes.find(row => row.attribute === 'os').notes, ['Feed A reported the same value, so only the source is out of order.']);
+  mock.tables.set('cmdb_datasource_last_update', []);
+  mock.tables.get('cmdb_datasource_staleness')[0].active = 'false';
+  assert.deepEqual((await data()).attributes.map(row => [row.attribute, row.set_by, row.not_from_top_source, row.notes[0]]), [
+    ['cost', null, true, 'No source is recorded for this value, and it is not what Feed A reported.'], ['ram', null, true, 'No source is recorded for this value, and it is not what Feed A reported.'], ['os', null, false, 'No source is recorded for this value, and it is what Feed A reported.'],
+  ]);
+  mock.tables.get('cmdb_datasource_staleness')[0].active = 'true';
+  mock.tables.set('cmdb_datasource_last_update', updates);
+  stored[0].json = JSON.stringify({ os: 'Linux 9', ram: 2048, cost: 12 });
+
+  // Where the rules cannot settle it, the answer is unknown: a filter that is not evaluated, a dynamic rule, or no rule at all.
+  const rules = mock.tables.get('cmdb_reconciliation_definition');
+  rules[0].condition = 'department=1^EQ';
+  const filtered = (await data()).attributes.find(row => row.attribute === 'os');
+  assert.deepEqual([filtered.not_from_top_source, filtered.notes], [null, ['The rule for Feed A has a filter, which is not evaluated, so the top source is not known.']]);
+  mock.tables.set('cmdb_reconciliation_definition', []);
+  mock.tables.set('cmdb_dynamic_reconciliation_definition', reconciliationTables({ dynamic: [[LIN, 'largest_value', 'ram']] }).cmdb_dynamic_reconciliation_definition);
+  const loose = await data();
+  assert.deepEqual(loose.attributes.map(row => [row.attribute, row.dynamic ?? null, row.not_from_top_source, row.notes[0] ?? null]), [['os', null, null, null], ['ram', 'largest_value', null, 'A dynamic rule picks the largest value here, so no one source is expected.']]);
+  mock.tables.set('cmdb_dynamic_reconciliation_definition', []);
+  mock.tables.set('cmdb_reconciliation_definition', rules); rules[0].condition = '';
+
+  const refreshRows = mock.tables.get('cmdb_datasource_staleness');
+  // A stale refresh rule on a parent class, a source nobody can place, and a source whose data cannot be read.
+  mock.tables.get('cmdb_datasource_staleness')[0].applies_to = 'cmdb_ci';
+  assert.match((await data()).warnings.join('\n'), /^ServiceNow does not document whether a data refresh rule on a parent class covers cmdb_ci_linux_server/m);
+  mock.tables.get('cmdb_datasource_staleness')[0].applies_to = LIN;
+  mock.tables.set('cmdb_reconciliation_definition', reconciliationTables({ rules: [[LIN, 'Feed C', 5, 'ram,os'], [LIN, 'Feed B', 10, 'cost'], [LIN, 'Feed A', 100, 'os,ram,cost']] }).cmdb_reconciliation_definition);
+  const outside = await data(), [cost2, ram2, os2] = ['cost', 'ram', 'os'].map(name => outside.attributes.find(entry => entry.attribute === name));
+  assert.deepEqual([ram2.not_from_top_source, ram2.notes], [null, ['What Feed C reported could not be read, so the top source is not known.']]);
+  assert.deepEqual([os2.expected_sources, os2.not_from_top_source, os2.notes], [['Feed C'], true, ['The rules do not let Feed B update this attribute. They let Feed C.', 'The next update from Feed C should replace this value.']]);
+  assert.deepEqual([cost2.expected_sources, cost2.not_from_top_source], [['Feed A'], false]); // Feed B ranks first and has sent no cost.
+  // Two sources share first place, then every ranked source is stale, then a refresh rule has no recorded update to measure.
+  const osWith = async (order, refresh, recorded = updates) => {
+    Object.entries(reconciliationTables({ rules: order, refresh })).forEach(([table, rows]) => /definition$|staleness$/.test(table) && mock.tables.set(table, rows));
+    mock.tables.set('cmdb_datasource_last_update', recorded);
+    const { expected_sources, not_from_top_source, notes } = (await data()).attributes.find(entry => entry.attribute === 'os');
+    return [expected_sources, not_from_top_source, notes];
+  };
+  const both = [[LIN, 'Feed A', 100, 'os'], [LIN, 'Feed B', 100, 'os']], late = [[LIN, 'Feed A', 100, 'os'], [LIN, 'Feed B', 200, 'os']], days = DAYS(1);
+  assert.deepEqual(await osWith(both, []), [['Feed A', 'Feed B'], false, []]);
+  assert.deepEqual(await osWith(late, [[LIN, 'Feed A', days], [LIN, 'Feed B', days]]), [['Feed A', 'Feed B'], false, []]);
+  assert.deepEqual(await osWith(late, [[LIN, 'Feed A', days]], updates.filter(entry => entry.discovery_source !== 'Feed A')), [[], null, ['Feed A has a refresh rule and no recorded update here, so the top source is not known.']]);
+  mock.tables.set('cmdb_datasource_last_update', updates);
+  mock.tables.set('cmdb_datasource_staleness', refreshRows);
+  mock.tables.set('cmdb_reconciliation_definition', rules);
+
+  // With CMDB 360 off there are no reported values, and the output says so. The recorded sources still settle the flag.
+  mock.tables.get('sys_properties')[0].value = 'false';
+  const before = mock.requests.length, off = await data();
+  assert.equal(mock.requests.slice(before).some(req => /multisource/.test(req.pathname)), false);
+  assert.match(off.warnings[0], /^CMDB 360 is off .* so what each source reported is not kept/);
+  assert.deepEqual(off.attributes.map(row => [row.attribute, row.value, row.set_by, row.not_from_top_source, row.sources[0].value]), [['os', 'Linux 8', 'Feed B', true, null], ['cost', '10', 'Feed A', false, null], ['ram', '4096', 'Feed B', false, null]]);
+
+  mock.tables.get('sys_properties')[0].value = 'true';
+  for (denied of ['cmdb_datasource_last_update', 'cmdb_multisource_data', 'cmdb_reconciliation_definition']) {
+    const refused = await mock.run(['cmdb', 'reconciliation', 'data', CI]);
+    assert.deepEqual([refused.exit, /HTTP 403/.test(refused.envelope.error)], [1, true], denied);
+  }
+  denied = undefined;
+  const twin = await mock.run(['cmdb', 'reconciliation', 'data', 'twin']);
+  assert.deepEqual([twin.exit, twin.envelope.code], [1, 'ambiguous'], twin.stdout);
   assert.equal(mock.writes().length, 0);
 }

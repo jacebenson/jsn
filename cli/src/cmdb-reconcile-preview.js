@@ -10,13 +10,13 @@ const CHAIN = Array.from({ length: 12 }, (_, level) => 'super_class.'.repeat(lev
 const SYS_ID = /^[0-9a-f]{32}$/i;
 export const NAME = /^[a-z][a-z0-9_]*$/i;
 
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const raw = value => String((isObject(value) && Object.hasOwn(value, 'value') ? value.value : value) ?? '');
 const shown = value => (isObject(value) && value.display_value != null ? String(value.display_value) : raw(value));
 const sentText = value => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
 export const unique = values => [...new Set(values)];
 // Rules cannot be created for system fields or for the engine's own discovery_source.
-const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
+export const canHaveRule = field => !field.startsWith('sys_') && field !== 'discovery_source';
 
 export async function read(sdk, table, query, fields, limit, display = 'false') {
   const rows = await sdk.listStrict(table, new URLSearchParams({
@@ -94,8 +94,8 @@ export async function readRules(sdk, classes, extra = []) {
   }));
 }
 
-async function readSources(sdk, ids, attributes) {
-  const rows = await read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}^attributeIN${attributes.join(',')}^ORDERBYDESCupdated_on`, SOURCE_FIELDS, MAX_SOURCES);
+export async function readSources(sdk, ids, attributes = null) {
+  const rows = await read(sdk, 'cmdb_datasource_last_update', `recordIN${ids.join(',')}${attributes ? `^attributeIN${attributes.join(',')}` : ''}^ORDERBYDESCupdated_on`, SOURCE_FIELDS, MAX_SOURCES);
   // updated_on only adds a time; record, attribute and discovery_source decide the state.
   return requireFields('cmdb_datasource_last_update', rows, SOURCE_KEY_FIELDS);
 }
