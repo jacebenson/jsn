@@ -8,20 +8,21 @@ import { errAPI } from './errors.js';
 
 const MAX_REPORTS = 100;
 const MAX_COLUMNS = 1000;
-const COLUMNS = Array.from({ length: 55 }, (_, i) => `col${i}`);
-const REPORT_FIELDS = ['ci', 'discovery_source', 'class', 'json', 'sys_updated_on'];
+export const COLUMNS = Array.from({ length: 55 }, (_, i) => `col${i}`);
+export const REPORT_FIELDS = ['ci', 'discovery_source', 'class', 'json', 'sys_updated_on'];
 
 const shown = value => (isObject(value) && value.display_value != null ? String(value.display_value) : raw(value));
 const UNTOUCHED = 'A rule covers the whole class, but no source has a recorded update or report on this CI. Add --all to see the source order for each attribute.';
 const FLAGS = { true: '1', false: '0' };
 // The CMDB and a source's stored data can spell one value two ways: true or 1, 4096 or 4096.0. A version 8.1 is not 8.10.
-const plain = value => (FLAGS[value] ?? value).replace(/^(-?\d+)\.0+$/, '$1'), same = (x, y) => plain(x) === plain(y);
+const plain = value => (FLAGS[value] ?? value).replace(/^(-?\d+)\.0+$/, '$1');
+export const same = (x, y) => plain(x) === plain(y);
 // Table API date-times are UTC. The display value is in the user's own zone, so styled output shows the stored one.
 const isTime = value => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value);
 const about = (table, rows, field, id) => { if (rows.some(row => raw(row[field]) !== id)) throw errAPI(200, `${table} returned a row for another record`); };
 
 /** What one source reported: the JSON it sent, then the columns ServiceNow copies some attributes to. `partial` when the JSON is no use. */
-function reportOf(row, columns, ci) {
+export function reportOf(row, columns, ci) {
   let sent = null;
   try { sent = JSON.parse(raw(row.json)); } catch { /* partial */ }
   const usable = isObject(sent) && Object.keys(sent).some(name => Object.hasOwn(ci, name));
@@ -30,15 +31,19 @@ function reportOf(row, columns, ci) {
   return { source: raw(row.discovery_source), class: raw(row.class), reported_at: raw(row.sys_updated_on), partial: !usable, values };
 }
 
+/** Which colN column holds which attribute for a class. The mapping on the nearest class wins, so it is written last. */
+export function columnsFor(mapped, chain) {
+  requireFields('cmdb_multisource_column_metadata', mapped, ['table', 'field', 'ms_table_field']);
+  return new Map(mapped.map(entry => ({ table: raw(entry.table), field: raw(entry.field), column: raw(entry.ms_table_field) })).filter(entry => COLUMNS.includes(entry.column) && chain.includes(entry.table))
+    .sort((x, y) => chain.indexOf(y.table) - chain.indexOf(x.table)).map(entry => [entry.field, entry.column]));
+}
+
 async function readReports(sdk, ci, chain, row) {
   const [reports, mapped] = await boundedReads([
     () => read(sdk, 'cmdb_multisource_data', `ci=${ci.sys_id}^ORDERBYDESCsys_updated_on`, [...REPORT_FIELDS, ...COLUMNS], MAX_REPORTS),
     () => read(sdk, 'cmdb_multisource_column_metadata', `tableIN${chain.join(',')}`, ['table', 'field', 'ms_table_field'], MAX_COLUMNS),
   ], work => work());
-  requireFields('cmdb_multisource_column_metadata', mapped, ['table', 'field', 'ms_table_field']);
-  // The mapping on the nearest class wins, so it is written last.
-  const columns = new Map(mapped.map(entry => ({ table: raw(entry.table), field: raw(entry.field), column: raw(entry.ms_table_field) })).filter(entry => COLUMNS.includes(entry.column))
-    .sort((x, y) => chain.indexOf(y.table) - chain.indexOf(x.table)).map(entry => [entry.field, entry.column]));
+  const columns = columnsFor(mapped, chain);
   requireFields('cmdb_multisource_data', reports, [...REPORT_FIELDS, ...columns.values()]);
   about('cmdb_multisource_data', reports, 'ci', ci.sys_id);
   return reports.map(entry => reportOf(entry, columns, row));

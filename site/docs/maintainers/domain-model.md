@@ -432,6 +432,21 @@ with no recorded update to measure. With no recorded source, the reported values
 value from a source that ranked first and has since gone stale is not flagged, because a refresh
 rule only opens the attribute to the next update.
 
+`cmdb reconciliation recompute` starts ServiceNow's own Recompute through
+`/api/now/multisource_recompute`, the endpoint the CI Class Manager page uses. It is not in
+the public REST reference. `mutationWriteFlags` names only `execute`, so the dry run is a read
+to every guard; `--no-dry-run` alone never starts anything. ServiceNow counts the CIs that
+have a stored report, not every CI of the class, takes no filter, and begins as soon as the
+task is posted. That is why `--query` only picks the CIs the dry run samples and is refused with
+`--execute`. ServiceNow answers 0 for a source name it does not know, so the name is checked
+against the stored reports.
+
+The sample is jsn's own comparison of stored reports with the rules, and differs from
+`reconciliation data` in one way seen live: a recompute ignores data refresh rules, so the
+top-ranked source wins even when it is stale. An attribute no source reported stays as it is,
+and one that any source reported is overwritten, whether or not a rule covers it. The
+sample gives no value where a dynamic rule, a filter or a tie decides between different reports.
+
 ## Record metadata reader
 
 An invocation-scoped SDK-bound reader of shared form layouts, table inheritance,
