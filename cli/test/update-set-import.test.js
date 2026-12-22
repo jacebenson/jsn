@@ -263,10 +263,10 @@ test('a preview that finds problems lists them, a skipped collision counts as re
   const proposes = (...rows) => mock.tables.set('sys_update_preview_xml', rows.map(([remote_update, proposed_action], n) => ({ sys_id: String(n).repeat(32), remote_update, proposed_action })));
   const mail = mock.table('sys_update_preview_problem')[1];
   for (const [rows, error] of [
-    [[[UPDATE, 'commit'], [MISSING, 'skip']], /2 preview problem\(s\) read as skipped, but the preview does not leave their updates out[^]*\[sys_script_include_fees\] 1{32} \(skip_collision\): commit will "commit" it\n[^]* 3{32} \(skip_collision\): commit will "commit" it\n[^]*preview the set again[^]*jsn updatesets resolve <set> <problem sys_id> --skip/i],
+    [[[UPDATE, 'commit'], [MISSING, 'skip']], /2 preview problem\(s\) read as skipped, but the preview does not show their updates being left out[^]*\[sys_script_include_fees\] 1{32} \(skip_collision\): commit will "commit" it\n[^]* 3{32} \(skip_collision\): commit will "commit" it\n[^]*Proposed action to Skip in ServiceNow, or preview the set again[^]*jsn updatesets resolve <set> <problem sys_id> --skip\.$/],
     [[[UPDATE, 'commit'], [UPDATE, 'skip'], [MISSING, 'skip']], /2 preview problem\(s\) read as skipped/],
-    [[[UPDATE, 'skip']], /1 preview problem\(s\) read as skipped[^]* 2{32} \(skip_collision\): jsn could not read what commit will do with it\n/],
-    [[[UPDATE, 'skip'], [MISSING, '']], /could not read what commit will do with it/],
+    [[[UPDATE, 'skip']], /1 preview problem\(s\) read as skipped[^]* 2{32} \(skip_collision\): jsn could not read what commit will do with it\nWhere jsn could not read it, check that this account can read sys_update_preview_xml, or/],
+    [[[UPDATE, 'commit'], [MISSING, '']], /Writing a problem's status does not skip its update[^]*\nWhere jsn could not read it/],
     [Array(500).fill([UPDATE, 'skip']), /list of what commit would do with the skipped updates is truncated/],
   ]) {
     proposes(...rows);

@@ -1360,7 +1360,8 @@ export function updateSetsCmd(wrap) {
             .positional('name', { type: 'string', array: true, describe: 'Retrieved update set name or sys_id; several with --ordered' })
             .option('ordered', { type: 'boolean', describe: 'Commit every set in the given order with one CICD commitMultiple request' })
             .option('yes', { type: 'boolean', describe: 'Confirm applying the update set(s) to the selected target' })
-            .option('timeout', { type: 'number', describe: 'Seconds to wait for the commit tracker (default 600)' }),
+            .option('timeout', { type: 'number', describe: 'Seconds to wait for the commit tracker (default 600)' })
+            .epilogue('ServiceNow commits by the proposed action on each previewed update, not by the status of its problem. A problem marked skipped whose update would still be committed stops the commit before anything is sent.'),
           handler: wrap(async (argv, app) => {
             const identifiers = (Array.isArray(argv.name) ? argv.name : [argv.name])
               .map((value) => String(value ?? '').trim())

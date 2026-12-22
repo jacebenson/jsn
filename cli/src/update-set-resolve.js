@@ -52,9 +52,10 @@ export async function assertSkipsHold(sdk, { problems }) {
   const wrong = skipped.map(problem => ({ problem, proposed: actions.get(problem.remote_update_id) || [''] })).filter(({ proposed }) => !proposed.every(value => DECISIONS.skip.proposed.includes(value)));
   if (!wrong.length) return;
   const lines = wrong.slice(0, 10).map(({ problem, proposed }) => `${problemLine(problem)}: ${proposed.every(Boolean) ? `commit will "${proposed.find(value => !DECISIONS.skip.proposed.includes(value))}" it` : 'jsn could not read what commit will do with it'}`);
-  throw errUsage(`Refusing to commit: ${wrong.length} preview problem(s) read as skipped, but the preview does not leave their updates out.\n`
+  throw errUsage(`Refusing to commit: ${wrong.length} preview problem(s) read as skipped, but the preview does not show their updates being left out.\n`
     + `${[...lines, ...(wrong.length > 10 ? [`… and ${wrong.length - 10} more`] : [])].join('\n')}\n`
-    + 'Writing a problem\'s status does not skip its update. Preview the set again, which discards every decision on it, then have your user skip each one in ServiceNow or with jsn updatesets resolve <set> <problem sys_id> --skip.');
+    + [wrong.some(({ proposed }) => proposed.some(Boolean)) && 'Writing a problem\'s status does not skip its update. Have your user set the update\'s Proposed action to Skip in ServiceNow, or preview the set again, which discards every decision on it, and skip each problem with jsn updatesets resolve <set> <problem sys_id> --skip.',
+      wrong.some(({ proposed }) => !proposed.every(Boolean)) && 'Where jsn could not read it, check that this account can read sys_update_preview_xml, or review and commit the set in ServiceNow.'].filter(Boolean).join('\n'));
 }
 
 /** Everything a person needs before they say yes. Reads only. */
