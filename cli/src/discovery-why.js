@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { QUEUE_FIELDS, clip, decodeRow, describeAnswer, requestParameters, succeeded } from './discovery-answer.js';
 import { malformed, nameArg, raw, read, relatedRows, shown } from './discovery-core.js';
 import { DEVICE_FIELDS, describeDevice, resolveRun } from './discovery-runs.js';
+import { decodeXml } from './commands/midservers.js';
 import { errNotFoundHint } from './errors.js';
 
 const HISTORY = 'discovery_device_history', HISTORY_ROWS = 100, PATTERN_RUNS = 10, LINKS = 100, WITH_CI = 1000, TOPIC = 'HorizontalDiscoveryProbe';
@@ -45,6 +46,24 @@ async function patternRuns(sdk, related, run, ip) {
     if (unread && !parts.some(other => other.failed_steps)) related.warn(`Pattern answer ${entry.answer}: steps not shown, ${unread}.`);
     return { ...entry, ...(parts.length > 1 ? { parts: parts.length } : {}) };
   });
+}
+
+const attribute = (tag, name) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1] ?? '';
+const child = (xml, name) => xml.match(new RegExp(`<${name}>([^<]*)</${name}>`))?.[1] ?? '';
+
+/** What this run's port scan (the Shazzam probe) got back from one address: null when it was not read, false when no row left says.
+    The answer has a line for a port that is open or that refused. A port it asked for and has no line for sent nothing back, as when a firewall drops the traffic; only the request shows that one. */
+async function portScan(related, run, ip) {
+  const named = `ip_address="${ip}"`, answers = await related.rows('port_scan', 'ecc_queue', `agent_correlator=${run}^topic=Shazzam^queue=input^payloadLIKE${named}^ORDERBYDESCsys_created_on`, 'agent_correlator,response_to,payload',
+    row => raw(row.agent_correlator) === run && raw(row.payload).includes(named), { ...OPTIONAL, most: 1 });
+  if (!answers?.length) return answers && false;
+  const asked = raw(answers[0].response_to), [request] = asked ? await related.rows('port_scan_request', 'ecc_queue', `sys_id=${asked}`, 'payload', row => raw(row.sys_id) === asked, { ...OPTIONAL, most: 1 }) ?? [] : [];
+  const [, body = ''] = raw(answers[0].payload).split(/<result\s/).find(part => part.slice(0, part.indexOf('>')).includes(named))?.match(/>([^]*)/) ?? [];
+  const ports = [...body.matchAll(/<scanner\s[^>]*>/g)].map(([tag]) => ({ port: `${attribute(tag, 'port')} ${attribute(tag, 'service')}`, result: attribute(tag, 'result') })).sort((a, b) => parseInt(a.port, 10) - parseInt(b.port, 10)), having = wanted => ports.filter(p => p.result === wanted).map(p => p.port);
+  // A conditional port probe is sent only when another one asks for it, so having no line for it says nothing.
+  const probes = [...decodeXml(raw(request?.payload).match(/<parameter name="port_probe_spec" value="([^"]*)"/)?.[1] ?? '').matchAll(/<portprobe>([^]*?)<\/portprobe>/g)].map(([, xml]) => xml);
+  const sent = probes.filter(xml => child(xml, 'conditional') !== 'true').flatMap(xml => [...xml.matchAll(/<service>([^]*?)<\/service>/g)].map(([, service]) => `${child(service, 'port')} ${child(service, 'name')}`));
+  return { answer: raw(answers[0].sys_id), open: having('open'), no_answer: probes.length ? sent.filter(port => !ports.some(p => p.port === port)) : null, refused: having('refused') };
 }
 
 /** Which history row each pattern run worked on, as the run's log records it: a log row holds both the ECC row and the device. */
@@ -98,13 +117,15 @@ function findings({ run, ip, devices, missed, anyDevice, logs, errors, patterns,
 
 /** What is known to have stopped one row: a pattern run or log entry recorded against that row, never one of another row. */
 function cause(row, { patterns, logs }) {
-  const pattern = failedRuns(patterns).find(p => p.row === row), entry = logs?.find(log => log.row === row);
+  // The first entry of the worst level is what went wrong; the later ones say what was then skipped for it.
+  const pattern = failedRuns(patterns).find(p => p.row === row), mine = (logs ?? []).filter(log => log.row === row), entry = mine.findLast(log => log.level === mine[0].level);
   return pattern ? { code: 'pattern_not_success', text: failure(pattern) } : entry ? { code: entry.level === 'warning' ? 'log_warning' : 'log_error', text: `"${entry.message}"` } : null;
 }
 
 /** What was not read: --limit bounds some lists, and the rest is out of its reach, so naming --limit for that would send a reader in circles. */
 function leftOut({ truncated = [], ...rest }, run, ip) {
   const fixed = { patterns: `Only the newest ${PATTERN_RUNS} pattern answers were decoded. All: jsn records list --table ecc_queue --query "agent_correlator=${run.sys_id}^source=${ip}^topic=${TOPIC}^queue=input"`,
+    port_scan: 'Only the newest port scan answer that names this address was read.',
     pattern_links: `Only the first ${LINKS} log entries that tie pattern runs to rows were read, so a run may have no row.`,
     addresses_with_a_ci: `Only the first ${WITH_CI} rows with a CI were read, so an address counted as missed may have one.`, ...(ip ? { devices: `Only the first ${HISTORY_ROWS} history rows of this address were read.` } : {}) };
   const limited = truncated.filter(key => !fixed[key]), unread = [...(ip ? [] : ['Pattern runs were not checked. They are read for one address, in its newest run: jsn discovery runs why <ip>']), ...truncated.map(key => fixed[key]).filter(Boolean)];
@@ -134,11 +155,12 @@ export async function whyRun(sdk, input, { limit }) {
     anyDevice = devices.length > 0 || (await read(sdk, HISTORY, `status=${id}`, 'sys_id', 1)).length > 0;
   }
   const mine = devices?.map(d => d.sys_id) ?? [];
-  const [logRows, errorRows, timeline, answers] = await Promise.all([
+  const [logRows, errorRows, timeline, answers, ports] = await Promise.all([
     related.rows('log', 'discovery_log', `status=${id}${ip ? `^device_historyIN${mine.join(',')}` : ''}^levelIN1,2,3^ORDERBYDESClevel^ORDERBYDESCsys_created_on`, LOG_FIELDS, row => raw(row.status) === id && (!ip || mine.includes(raw(row.device_history))), OPTIONAL),
     related.rows('ecc_errors', 'ecc_queue', `agent_correlator=${id}${here}^state=error^ORerror_stringISNOTEMPTY^ORDERBYsys_created_on`, ECC_FIELDS, queued, OPTIONAL),
     ip ? related.rows('ecc', 'ecc_queue', `agent_correlator=${id}${here}^ORDERBYsys_created_on`, ECC_FIELDS, queued, OPTIONAL) : undefined,
     ip ? patternRuns(sdk, related, id, ip) : undefined,
+    ip ? portScan(related, id, ip) : undefined,
   ]);
   // A cleaned-up queue reads the same as a run whose probes all worked, or as an address nothing was sent to, so the run is then asked for any row at all.
   const eccLeft = (ip ? timeline : errorRows)?.length === 0 ? await read(sdk, 'ecc_queue', `agent_correlator=${id}`, 'sys_id', 1).then(found => found.length > 0, error => { related.warn(`ecc_queue was not read: ${error.message}`); return null; }) : null;
@@ -153,6 +175,6 @@ export async function whyRun(sdk, input, { limit }) {
     ? `${kept.length ? `CI ${list([...new Set(kept.map(d => d.ci.name ?? d.ci.sys_id))])} from row${kept.length === 1 ? '' : 's'} ${list(kept.map(d => d.row))}` : `no CI from any of ${plural(devices.length, 'row')}`}${kept.length && missed.length ? `; ${cut}${plural(missed.length, 'row')} ended without a CI` : ''}${running}`
     : `${anyDevice ? `${cut}${plural(new Set(missed.map(d => d.ip)).size, 'address', 'addresses')} without a CI on any row` : 'no devices'}${running}`;
   if (ip) devices = devices.map(d => ({ ...d, ...(!d.ci && cause(d.row, { patterns, logs }) ? { cause: cause(d.row, { patterns, logs }) } : {}) }));
-  return { run, ...(ip ? { ip } : {}), summary, ...(ip ? { devices } : {}), findings: findings({ run, ip, devices, missed, anyDevice, logs, errors: errorRows?.map(event(ip)) ?? null, patterns, unanswered, eccLeft, cut: related.cut }),
+  return { run, ...(ip ? { ip } : {}), summary, ...(ip ? { devices, ports } : {}), findings: findings({ run, ip, devices, missed, anyDevice, logs, errors: errorRows?.map(event(ip)) ?? null, patterns, unanswered, eccLeft, cut: related.cut }),
     ...(ip ? { patterns, ecc: timeline?.map(event(ip)) ?? null } : {}), ...leftOut(related.notes(), run, ip) };
 }

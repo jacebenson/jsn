@@ -10,10 +10,11 @@ export const formatRun = d => [line(d), ...(d.description ? [d.description] : []
 const outcome = d => `row ${d.row}: ${d.classified_as ? `classified ${d.classified_as}` : 'not classified'}; ${d.ci ? `CI ${named(d.ci)}` : 'no CI'}${d.cause ? ` (${d.cause.code}: ${d.cause.text})` : d.last_state ? ` (${d.last_state})` : ''}`;
 const queued = e => `${e.created} UTC ${e.queue} ${e.topic}${e.name ? ` ${e.name}` : ''}, ${e.state || '-'}${e.error ? `: ${e.error}` : ''} [${e.sys_id}]`;
 const whole = d => !(d.warnings || d.missing_tables || d.truncated || d.not_read);
+const ports = p => p === false ? ['Port scan: no ECC Queue row left names this address.'] : p ? [`Port scan: open ${p.open.join(', ') || 'none'}; no answer from ${p.no_answer?.join(', ') || (p.no_answer ? 'none' : 'unknown, the request was not read')}; refused ${p.refused.join(', ') || 'none'}`] : [];
 const NO_ROWS = ['still_running', 'canceled', 'no_devices', 'ip_scan_only', 'no_ecc_rows', 'address_not_in_ecc'];
 const evidence = e => [e.row && `row ${e.row}`, e.ip, e.created && `${e.created} UTC`, e.level, e.topic, e.topic && e.state, e.pattern, e.classified_as, e.last_state, e.issues && `${e.issues} issue(s)`, e.message ?? e.reason ?? e.error, e.answer ?? (e.topic && e.sys_id)].filter(Boolean).join(', ');
 export const formatWhy = d => [`run ${d.run.number} (${d.run.state})${d.ip ? `: ${d.devices.length} history row${d.devices.length === 1 ? '' : 's'} for ${d.ip}` : `, ${d.run.created} UTC, ${d.run.probes_completed ?? '-'} of ${d.run.probes_started ?? '-'} probes done`}`,
-  ...(d.ip ? d.devices.map(outcome) : []), `summary: ${d.summary}`, ...(d.findings.length ? [] : [whole(d) ? 'Nothing recorded went wrong.' : 'Nothing went wrong in the records that were read.']),
+  ...(d.ip ? d.devices.map(outcome) : []), `summary: ${d.summary}`, ...ports(d.ports), ...(d.findings.length ? [] : [whole(d) ? 'Nothing recorded went wrong.' : 'Nothing went wrong in the records that were read.']),
   ...d.findings.flatMap(f => [f.explanation, ...(NO_ROWS.includes(f.code) ? [] : f.evidence.map(e => `  ${evidence(e)}`))]), ...(d.ip ? [section('ECC Queue', d.ecc, queued)] : []), ...notes(d), ...(d.not_read ?? [])].join('\n');
 
 export const runsNouns = () => [{ noun: 'runs', aliases: ['run'], describe: 'Discovery runs (discovery_status) and the devices each scanned', subcommands: [
