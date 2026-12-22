@@ -145,7 +145,7 @@ steps:
         data.data.GlideRecord_Query.kb_knowledge._results.0.text.value: "<p>JSN knowledge fixture ${run.name}</p>"
         data.data.GlideRecord_Query.kb_knowledge._results.0.kb_knowledge_base.value: "${base_id}"
   - name: verify read-only code search executes with configured search sources and no owned-name match
-    argv: [codesearch, search, "${run.name}", --limit, "5"]
+    argv: [codesearch, search, "${run.name}", --table, sys_script, --limit, "5"]
     expect:
       exit: 0
       json:
